@@ -42,7 +42,7 @@ afkd_selfupdate :: service(interval) {
         // A cold install outlasts a `$` line's 10m, so it writes its own bound.
         $(timeout=1h) cargo xtask install
       }
-      Err(_) => { }
+      Err(_) => {}
     }
   }
 }
@@ -57,7 +57,7 @@ afkd_selfrestart :: service(fswatch) {
   // process manager (`Restart=always`) relaunches afkd into the new binary.
   on_run proc(_run, _changes) {
     match afkd.quit() {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.quit: #{err.message}")
     }
   }

@@ -43,7 +43,7 @@ docs_audit :: service(interval) {
 
   on_run proc(_run) {
     match ask reviewer("Scan the docs for anything stale and list the fixes.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("reviewer: #{e.message}")
     }
   }

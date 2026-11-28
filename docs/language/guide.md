@@ -634,7 +634,7 @@ Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings]
 <!-- validate: steps -->
 ```afk
 match ask fixer("Make cargo test pass, then stop — テストを直して") {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(e) => fail("fixer: #{e.message}")
 }
 ```
@@ -660,7 +660,7 @@ match ask fixer(`
   Fix the code, not the tests, and run them again before you stop.
   `
 ) {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(e) => fail("fixer: #{e.message}")
 }
 ```
@@ -760,7 +760,7 @@ nightly :: service(daily) {
       Fix the code, not the tests, and run them again before you stop.
       `
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("fixer: #{e.message}")
     }
     $ echo fixer took #{fixer.turns} turns and cost #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
@@ -808,7 +808,7 @@ nightly :: service(daily) {
 - A call is the name and its arguments. A call that returns a value goes wherever the value does, here a condition, and one that returns nothing is a statement of its own.
 - A proc may call itself, directly or through other procs, up to 256 calls deep: a call past that fails the run.
 
-A proc that declares `-> T` ends every path on its value, a `return` or a `fail(…)`. Say its `match` were `Ok(_) => return true` and `Err(_) => { }`, with nothing after it. The load refuses it:
+A proc that declares `-> T` ends every path on its value, a `return` or a `fail(…)`. Say its `match` were `Ok(_) => return true` and `Err(_) => {}`, with nothing after it. The load refuses it:
 
 ```text
 daemon.afk:9:1: error: proc "run_tests" can reach its end without returning bool
@@ -835,7 +835,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := 30s) -> bool {
     r := sh(cmd, timeout=30m)
     match r {
       Ok(_) => return true
-      Err(_) => { }
+      Err(_) => {}
     }
     time.sleep(pause)
   }
@@ -922,7 +922,7 @@ count_failures :: proc(cmds: list[str]) -> (int, str) {
   mut first := ""
   for cmd in cmds {
     match sh(cmd, timeout=30m) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => {
         failed = failed + 1
         if first == "" {
@@ -1121,7 +1121,7 @@ repair :: service(manual) {
 
   on_run proc(_run) {
     match ask fixer("Make cargo test and cargo clippy pass. Run each check with run_check.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("fixer: #{e.message}")
     }
   }
@@ -1156,7 +1156,7 @@ DEMO :: Project{ name: "demo — デモ", tools: [ build ] }
 
 implement :: proc(chat: claude.Session, p: str, project: Project) {
   match ask chat(p, tools=project.tools) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("no change: #{e.message}")
   }
 }
@@ -1242,7 +1242,7 @@ ask_fixer :: proc(run: afkd.Run) {
     Fix the code, not the tests, and run them again before you stop.
     `
   ) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
 }
@@ -1410,7 +1410,7 @@ count_failures :: proc() -> int {
   mut failed := 0
   for check in CHECKS {
     match sh(check.cmd, timeout=check.timeout) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => failed = failed + 1
     }
   }
@@ -1482,7 +1482,7 @@ fix :: proc(check: Check, run: afkd.Run) {
     #{check.hint ?? ""}
     `
   ) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
 }
@@ -1635,13 +1635,13 @@ $ git pull --ff-only
 jailed build_jail {
   r := $(timeout=30m) cargo test --workspace
   match r {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(_) => $ touch #{run.scratch_dir}/tests.failed
   }
 }
 if fs.is_file("#{run.scratch_dir}/tests.failed") {
   match ask fixer("The workspace tests fail. Fix the code, not the tests.") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
 }
@@ -1721,7 +1721,7 @@ fix :: proc(check: Check, run: afkd.Run) {
     #{check.hint ?? ""}
     `
   ) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
 }
@@ -1777,7 +1777,7 @@ with git.worktree("HEAD") {
   match ask fixer(
     "The workspace tests fail. Fix the code, not the tests, and commit your fix.",
   ) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
   ref := "HEAD:refs/heads/fix/#{run.id}"
@@ -1836,7 +1836,7 @@ with git.worktree("HEAD") {
   match ask fixer(
     "The workspace tests fail. Fix the code, not the tests, and commit your fix.",
   ) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
   with env.vars({ CARGO_TARGET_DIR: "/home/you/src/app/target" }) {
@@ -1923,7 +1923,7 @@ fix :: proc(check: Check, run: afkd.Run) {
     Commit your fix.
     `
   ) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
 }
@@ -2075,7 +2075,7 @@ parts := [ "api", "web", "docs — ドキュメント" ]
 parallel(max=2) for part in parts {
   with git.worktree("HEAD") {
     match exec([ "make", "-C", part, "test" ], timeout=20m) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(r) => fail("#{part}: #{r.message}")
     }
   }
@@ -2186,7 +2186,7 @@ fix :: proc(check: Check, run: afkd.Run) {
     Commit your fix.
     `
   ) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
 }
@@ -2298,12 +2298,12 @@ Any other call hands its failure back as a value, and the run goes on. `sh`, `gi
 <!-- validate: steps -->
 ```afk
 match git.fetch("origin", "master") {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(fetched) => fail("git fetch: #{fetched.message}")
 }
 tests := $ cargo test --workspace
 match tests {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(e) => $ echo exit #{e.code}: #{e.message} >> #{run.scratch_dir}/flaky.txt
 }
 _ = $ cargo clean --doc
@@ -2335,7 +2335,7 @@ Every call that can fail returns a `result`, as section 5 showed for a proc. One
 ```afk
 dir := "#{run.scratch_dir}/レポート"
 match fs.make_dir(dir, parents=true) {
-  Ok() => { }
+  Ok() => {}
   Err(made) => fail("cannot make #{made.path}: #{made.message}")
 }
 mut notes := "(no notes)"
@@ -2344,7 +2344,7 @@ match fs.read_file("NOTES — メモ.md") {
   Err(err) => notes = "(no notes: #{err.message})"
 }
 match fs.write_file("#{dir}/夜間.md", notes) {
-  Ok() => { }
+  Ok() => {}
   Err(written) => fail(written.message)
 }
 match git.is_merged("HEAD", into="origin/master") {
@@ -2402,7 +2402,7 @@ for row in rows {
     break
   }
   match ask researcher("Fill catalog row #{row.id} — 日本語の行も.") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("researcher: #{e.message}")
   }
 }
@@ -2517,7 +2517,7 @@ fix :: proc(check: Check, run: afkd.Run) {
     Commit your fix.
     `
   ) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
 }
@@ -2782,7 +2782,7 @@ fix :: proc(check: Check, run: afkd.Run) {
     Commit your fix.
     `
   ) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("fixer: #{e.message}")
   }
 }
@@ -2927,7 +2927,7 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.move_to(card, "In Progress", at=Top) {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
@@ -2943,7 +2943,7 @@ develop :: service(trello) {
   on_fail proc(run, card, outcome) {
     if outcome.error == nil { return }
     match trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("trello.comment: #{err.message}")
     }
   }
@@ -2986,13 +2986,13 @@ build_and_review :: proc(run: afkd.Run) {
     match ask builder(
       "Implement the card in $AFKD_SCRATCH_DIR/task/README.md, and address review.md there if it exists.",
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("builder, round #{round + 1}: #{e.message}")
     }
     match ask critic(
       "Review the work. Create $AFKD_SCRATCH_DIR/review.ok if it is sound, or write review.md there.",
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("critic, round #{round + 1}: #{e.message}")
     }
     if fs.is_file(verdict) {
@@ -3095,7 +3095,7 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
       Build and test as you go, and leave the tree green.
       `
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("builder, round #{round + 1}: #{e.message}")
     }
     match ask critic(`
@@ -3104,7 +3104,7 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
       If not, write what to fix to $AFKD_SCRATCH_DIR/review.md.
       `
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("critic, round #{round + 1}: #{e.message}")
     }
     if fs.is_file(verdict) {
@@ -3130,7 +3130,7 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.move_to(card, "In Progress", at=Top) {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
@@ -3152,7 +3152,7 @@ develop :: service(trello) {
     _ = trello.move_to(card, "Backlog", at=Bottom)
     if outcome.error == nil { return }
     match trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("trello.comment: #{err.message}")
     }
   }
@@ -3353,7 +3353,7 @@ production :: Target {
 
 deploy_target :: proc(t: Target) {
   match exec([ "./deploy.sh", t.host, "#{t.retries}" ], timeout=30m) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(r) => fail("#{t.host}: #{r.message}")
   }
   t.on_done()
@@ -3385,7 +3385,7 @@ publish :: service(manual) {
     status := sh("git status --porcelain")
     match status { Ok(s) => { if s.stdout != "" { fail("the tree is dirty") } }; Err(e) => fail(e.message) }
     match ask reviewer("Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail(e.message)
     }
   }
@@ -3421,7 +3421,7 @@ publish :: service(manual) {
     match ask reviewer(
       "Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.",
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail(e.message)
     }
   }
@@ -3504,7 +3504,7 @@ check_site :: proc(site: Site) -> bool {
 }
 
 find_down_sites :: proc() -> map[str, str] {
-  mut down: map[str, str] = { }
+  mut down: map[str, str] = {}
   for site in SITES {
     if list.contains(MUTED, site.name) {
       $ echo #{site.name} is muted
@@ -3536,7 +3536,7 @@ write_report :: proc(down: map[str, str], run: afkd.Run) -> str {
   }
   path := "#{run.scratch_dir}/down.md"
   match fs.write_file(path, report) {
-    Ok() => { }
+    Ok() => {}
     Err(err) => fail("cannot write #{err.path}: #{err.message}")
   }
   path
@@ -3662,13 +3662,13 @@ main :: proc(args: list[str]) {
   for host in args {
     target := afkd.connect(host, password=password)
     match afkd.stop("lunchbox.develop", wait=true, daemon=target, timeout=30m) {
-      Ok() => { }
+      Ok() => {}
       Err(stopped) => fail("#{host}: #{stopped.message}")
     }
     io.println("stopped on #{host}")
   }
   match afkd.reload() {
-    Ok() => { }
+    Ok() => {}
     Err(reloaded) => io.eprintln("reload here: #{reloaded.message}")
   }
 }

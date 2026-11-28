@@ -22,7 +22,7 @@ nightly_job :: service(interval) {
     $ ./scripts/build-report.sh cache
     match sh("test -f cache/report.json") {
       Ok(_) => $ ./scripts/publish.sh cache/report.json
-      Err(_) => { }
+      Err(_) => {}
     }
   }
 

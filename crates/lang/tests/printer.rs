@@ -601,12 +601,119 @@ fn a_block_or_body_value_keeps_the_authors_spacing() {
 "#;
     let after = r#"svc :: service(interval) {
   every 1h
-  env { }
+  env {}
   keys { global { quit "ctrl-q" } }
   queue heavy
 }
 "#;
     assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn an_empty_block_body_or_map_prints_as_empty_braces() {
+    // Written `{ }` or `{` and `}` on separate lines, each comes out `{}`.
+    let after = r"svc :: service(manual) {
+  env {}
+}
+
+run :: proc(r: result[int, str]) {
+  match r {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+  if r == r {} else {}
+  counts: map[str, int] = {}
+}
+";
+    for before in [
+        r"svc :: service(manual) {
+  env { }
+}
+
+run :: proc(r: result[int, str]) {
+  match r {
+    Ok(_) => { }
+    Err(_) => { }
+  }
+  if r == r { } else { }
+  counts: map[str, int] = { }
+}
+",
+        r"svc :: service(manual) {
+  env {
+  }
+}
+
+run :: proc(r: result[int, str]) {
+  match r {
+    Ok(_) => {
+    }
+    Err(_) => {
+
+    }
+  }
+  if r == r {
+  } else {
+  }
+  counts: map[str, int] = {
+  }
+}
+",
+    ] {
+        assert_format_keeps_values(before, after);
+    }
+}
+
+#[test]
+fn empty_braces_format_to_themselves() {
+    let text = r"svc :: service(manual) {
+  env {}
+}
+
+run :: proc(r: result[int, str]) {
+  match r {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+  if r == r {} else {}
+  counts: map[str, int] = {}
+}
+";
+    assert_format_keeps_values(text, text);
+}
+
+#[test]
+fn an_empty_declaration_is_refused_not_printed() {
+    // A struct, enum or schema declares at least one field or member, so `afkd fmt`
+    // never reaches the printer's empty form for one: it reports the load error.
+    for text in [
+        "Empty :: struct {}\n",
+        "Empty :: struct { }\n",
+        "Empty :: struct {\n}\n",
+        "Empty :: enum {}\n",
+        "Empty :: enum { }\n",
+    ] {
+        let Err(FormatError::Syntax(diagnostics)) = format(text, support::agents()) else {
+            panic!("an empty declaration formats: {text:?}");
+        };
+        assert_ne!(diagnostics, Vec::<Diagnostic>::new(), "{text:?}");
+    }
+}
+
+#[test]
+fn braces_with_something_in_them_keep_their_layout() {
+    let text = r#"run :: proc(r: result[int, str]) {
+  match r {
+    Ok(_) => { fail("one") }
+    Err(_) => {
+      fail("two")
+      fail("three")
+    }
+  }
+  counts: map[str, int] = { a: 1 }
+}
+"#;
+    assert_format_keeps_values(text, text);
 }
 
 #[test]
@@ -641,7 +748,7 @@ fn a_test_block_prints_like_a_proc_and_keeps_its_comments_and_its_name() {
     // lines are kept to one between statements and none at the edges; a test sits a blank
     // line from a proc and a constant, as a proc does.
     let before = "// 検査\nhelper :: proc() -> int {\n  1\n}\ntest   \"rejects a full stop — 日本 \\\"x\\\"\"   {\n\n  x := helper() // one\n  /* two */\n  _ = x\n\n\n  // last\n}\n\n\ntest \"b\" { }\nLIMIT :: 72\n";
-    let after = "// 検査\nhelper :: proc() -> int {\n  1\n}\n\ntest \"rejects a full stop — 日本 \\\"x\\\"\" {\n  x := helper() // one\n  /* two */\n  _ = x\n\n  // last\n}\n\ntest \"b\" { }\n\nLIMIT :: 72\n";
+    let after = "// 検査\nhelper :: proc() -> int {\n  1\n}\n\ntest \"rejects a full stop — 日本 \\\"x\\\"\" {\n  x := helper() // one\n  /* two */\n  _ = x\n\n  // last\n}\n\ntest \"b\" {}\n\nLIMIT :: 72\n";
     assert_format_keeps_values(before, after);
 }
 
@@ -818,7 +925,7 @@ maybe :: proc(
 ) -> (proc() -> bool)? {
   x: int = 1
   names: list[str] = [ "日本 🦀" ]
-  by_key: map[str, proc() -> (int, str)] = { }
+  by_key: map[str, proc() -> (int, str)] = {}
   f: proc(x: int) -> proc() -> bool = make
   nil
 }
@@ -1443,7 +1550,7 @@ site::service(manual) {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run, card) { }
+  on_run proc(run: afkd.Run, card) {}
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -1452,7 +1559,7 @@ site :: service(manual) {
 #[test]
 fn a_literal_place_prints_as_its_source_beside_the_names_and_discards() {
     // An arm's place may be a literal (§4.14): each prints as an expression of its kind
-    // does, `[ ]` and `{ }` with the space, and `Failed(_, 1)` keeps its `_`.
+    // does, `[ ]` with the space and `{}` without, and `Failed(_, 1)` keeps its `_`.
     let before = r#"go::proc(r:result[list[str],str],b:Build) {
   match r {
     Ok( [] )=>stop()
@@ -1481,7 +1588,7 @@ fn a_literal_place_prints_as_its_source_beside_the_names_and_discards() {
   match b {
     Failed(_, 1) => stop()
     Failed("赤", true) => stop()
-    Tagged({ }, [ ]) => stop()
+    Tagged({}, [ ]) => stop()
     Failed(mut why, code) => stop()
     Queued => stop()
   }
@@ -1605,7 +1712,7 @@ I :: xs[ 0 ]
     let after = r#"A :: [ 1, 2 ]
 B :: { lang: "ja" }
 C :: [ ]
-D :: { }
+D :: {}
 E :: max(a, b)
 F :: Repo{ path: "." }
 G :: Repo{}
@@ -1997,7 +2104,7 @@ top :: service(manual) {
 fn an_empty_container_without_comments_keeps_its_one_line_form() {
     // A comment after the closer is not inside the container, and stays after it.
     let text = r"A :: [ ]
-B :: { }
+B :: {}
 C :: Repo{}
 D :: now()
 Z :: [ ] // after
@@ -2622,7 +2729,7 @@ open :: proc(
   mode: Mode = Fast,
   stage: Mode = Mode.Full,
   none: list[str] = [ ],
-  empty: map[str, int] = { },
+  empty: map[str, int] = {},
   ratio: float = 1,
   mixed: list[float] = [ 1, 2.5 ],
   loop: int = LOOP_A,
@@ -2662,7 +2769,7 @@ fn the_fail_expression_form_round_trips() {
     // `fail(…)` inside an expression (reference §4.9) prints as written.
     let src = r##"import "std:env"
 
-greet :: proc(name: str) { }
+greet :: proc(name: str) {}
 
 count :: proc(state: map[str, str]) -> int {
   branch := state["web-ui"] ?? fail("no branch for 日本 ✓")
@@ -2828,7 +2935,7 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   _m["k"] = $ make check
   health := $ curl -fsS http://localhost:8080/health
   match health {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(_) => return health
   }
   return $ cargo build --release
@@ -2851,7 +2958,7 @@ fn sh_inside_an_expression_stays_a_call() {
     Ok(_) => {
       report(sh("git status --porcelain"))
     }
-    Err(_) => { }
+    Err(_) => {}
   }
   built := ok(sh("cargo check")) ?? fail("no check")
   out := (ok(sh("make")) ?? fail("no make")).stdout
@@ -3014,7 +3121,7 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
   // the suite, 日本
   r := $ make test
   match r {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(_) => {
       // start over
       _ = $ make clean
@@ -3176,7 +3283,7 @@ watch :: proc(name: str) {
 route :: proc(name: str) -> int {
   match lane_of(name) {
     Ok(_) => fail("known")
-    Err(_) => { }
+    Err(_) => {}
   }
   match lane_of(name) {
     Ok(lane) => lane

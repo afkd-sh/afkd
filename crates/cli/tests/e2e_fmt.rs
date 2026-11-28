@@ -347,6 +347,31 @@ fn stdin_keeps_an_arm_value_on_the_line_after_its_arrow() {
 }
 
 #[test]
+fn fmt_writes_an_empty_block_and_map_as_empty_braces() {
+    // Written by hand: `{ }` in a match arm, an `if` and a map is out of style, and `afkd
+    // fmt` writes `{}` in its place, which `--check` then accepts.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let spaced = "go :: proc(r: result[int, str]) {\n  match r {\n    Ok(_) => { }\n    Err(_) => return\n  }\n  if r == r { } else {\n    return\n  }\n  counts: map[str, int] = { }\n}\n";
+    let tight = "go :: proc(r: result[int, str]) {\n  match r {\n    Ok(_) => {}\n    Err(_) => return\n  }\n  if r == r {} else {\n    return\n  }\n  counts: map[str, int] = {}\n}\n";
+    write(root, "d/empty.afk", spaced);
+    let (code, out, err) = afkd(root, &["fmt", "--check", "d/empty.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(1), "d/empty.afk\n", "")
+    );
+    assert_eq!(read(root, "d/empty.afk"), spaced);
+    let (code, out, err) = afkd(root, &["fmt", "d/empty.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "d/empty.afk\n", "")
+    );
+    assert_eq!(read(root, "d/empty.afk"), tight);
+    let (code, out, err) = afkd(root, &["fmt", "--check", "d/empty.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+}
+
+#[test]
 fn fmt_prints_a_block_agent_as_a_block() {
     // The real binary keeps a block agent a block: its reply type after `->`, one setting a
     // line lined up as any body's, and a bare list kept bare; `--check` takes its own output.

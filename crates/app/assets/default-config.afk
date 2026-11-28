@@ -147,7 +147,7 @@ welcome :: service(interval) {
 //         // `sh` returns a result, `Ok` on exit 0; matching it never fails the run.
 //         match sh("cargo test") {
 //           Ok(_) => break
-//           Err(_) => { }
+//           Err(_) => {}
 //         }
 //       }
 //       // 3) A read-only review before handing the work off.

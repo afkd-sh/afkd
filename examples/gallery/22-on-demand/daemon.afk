@@ -23,7 +23,7 @@ reindex_search :: service(manual) {
     match ask maintainer(
       "Rebuild the search index from scratch and report the new document count.",
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("maintainer: #{e.message}")
     }
   }

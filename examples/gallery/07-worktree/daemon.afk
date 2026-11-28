@@ -30,13 +30,13 @@ fix_flaky :: service(interval) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {
         match ask fixer("Make `cargo test` pass. Keep changes minimal.") {
-          Ok(_) => { }
+          Ok(_) => {}
           Err(e) => fail("fixer: #{e.message}")
         }
         // stop the loop once the suite is green
         match sh("cargo test", timeout=30m) {
           Ok(_) => break
-          Err(_) => { }
+          Err(_) => {}
         }
       }
     }

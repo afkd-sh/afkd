@@ -443,7 +443,7 @@ impl<'s> Printer<'s> {
     /// deeper than the item's.
     fn braces(&self, inner: &str) -> Doc {
         if inner.is_empty() {
-            return Doc::text("{ }");
+            return Doc::text("{}");
         }
         let pad = " ".repeat(self.indent);
         Doc::Raw(format!("{{\n{inner}\n{pad}}}"))
@@ -650,7 +650,7 @@ impl<'s> Printer<'s> {
                     comma: true,
                 })
                 .collect();
-            return comma_group("{", "}", "{ }", items, true);
+            return comma_group("{", "}", "{}", items, true);
         }
         let indent = self.indent + INDENT;
         let (entries, end) = self.line_level(
@@ -695,7 +695,7 @@ impl<'s> Printer<'s> {
     fn body(&mut self, body: &Body) -> Doc {
         if self.short_body(body) {
             return match body.settings.first() {
-                None => Doc::text("{ }"),
+                None => Doc::text("{}"),
                 Some(setting) => short_braces(self.setting(setting).doc),
             };
         }
@@ -803,7 +803,7 @@ impl<'s> Printer<'s> {
     fn block(&mut self, block: &Block) -> Doc {
         if self.short_block(block) {
             return match block.stmts.first() {
-                None => Doc::text("{ }"),
+                None => Doc::text("{}"),
                 Some(stmt) => short_braces(self.stmt(stmt)),
             };
         }
@@ -901,7 +901,7 @@ impl<'s> Printer<'s> {
         }
     }
 
-    /// `parallel [(max=N)] { }` or `parallel [(max=N)] for …`, a statement or a value.
+    /// `parallel [(max=N)] {}` or `parallel [(max=N)] for …`, a statement or a value.
     fn parallel(&mut self, max: Option<&Expr>, body: &ParallelBody) -> Doc {
         let mut docs = vec![Doc::text("parallel")];
         if let Some(max) = max {
@@ -923,7 +923,7 @@ impl<'s> Printer<'s> {
         self.scoped("jailed ", jail, body)
     }
 
-    /// `with scope { }` or `jailed NAME { }`: the keyword and its space, the head, the block.
+    /// `with scope {}` or `jailed NAME {}`: the keyword and its space, the head, the block.
     fn scoped(&mut self, keyword: &'static str, scope: &Expr, body: &Block) -> Doc {
         Doc::Concat(vec![
             Doc::text(keyword),
@@ -1397,7 +1397,7 @@ impl<'s> Printer<'s> {
                 let end = End::Closer(closer(expr.span));
                 let entries =
                     self.deeper(|p| p.listed(entries, end, |entry| &entry.trivia, Self::map_entry));
-                container("{", "}", "{ }", entries, held(expr), true)
+                container("{", "}", "{}", entries, held(expr), true)
             }
             ExprKind::StructLit {
                 name,

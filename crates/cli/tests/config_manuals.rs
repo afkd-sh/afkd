@@ -2358,7 +2358,7 @@ fn option_only_sh_call(line: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// Whether the three lines after a `match … {` are only `Ok(_) => { }`, then
+/// Whether the three lines after a `match … {` are only `Ok(_) => {}`, then
 /// `Err(<name>) => fail(…)` and the closing `}`: a result read only to fail on an error.
 fn fails_only_on_error(arms: &[&str]) -> bool {
     let [ok, err, close] = arms else {
@@ -2368,12 +2368,12 @@ fn fails_only_on_error(arms: &[&str]) -> bool {
         rest.split_once(") => fail(")
             .is_some_and(|(name, call)| is_plain_ident(name) && call.ends_with(')'))
     });
-    ok.trim() == "Ok(_) => { }" && fails && close.trim() == "}"
+    ok.trim() == "Ok(_) => {}" && fails && close.trim() == "}"
 }
 
 /// The 1-based lines of `text` that write a literal `sh("…", <option>=…)` only for its
 /// option: the whole right side of `<name> :=`, `<name> =`, `_ =` or `return`, or the
-/// scrutinee of a `match` whose only arms are `Ok(_) => { }` and `Err(<name>) => fail(…)`.
+/// scrutinee of a `match` whose only arms are `Ok(_) => {}` and `Err(<name>) => fail(…)`.
 /// A call in a condition or an argument, and a command held in a string, are not found. The
 /// scan relies on `afkd fmt --check` holding `examples/` to one layout.
 fn option_only_sh_lines(text: &str) -> Vec<(usize, String)> {
@@ -2411,7 +2411,7 @@ build :: proc() {
   out = sh(\"echo ok\", capture=true)
   return sh(\"./scripts/build.sh\", env={ MODE: \"release\" })
   match sh(\"make docs\", timeout=30m) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(docs) => fail(\"make docs: #{docs.message}\")
   }
 }

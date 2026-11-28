@@ -74,33 +74,33 @@ release :: service(manual) {
     // Each call returns a result; a refused one is matched, so it stops the release there.
     // Drain in-flight jobs first: one can outlast the 10m default, so wait up to an hour.
     match afkd.stop("background_worker", wait=true, timeout=1h) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.stop: #{err.message}")
     }
     // Hold the shared lane down for the swap.
     match afkd.set_capacity("build", 1) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.set_capacity: #{err.message}")
     }
     $(timeout=30m) ./scripts/swap-release.sh
     // Put its declared capacity back.
     match afkd.reset_capacity("build") {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.reset_capacity: #{err.message}")
     }
     // Bounce onto the new release.
     match afkd.restart("api_server", wait=true) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.restart: #{err.message}")
     }
     // Resume background jobs.
     match afkd.start("background_worker", wait=true) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.start: #{err.message}")
     }
     // An immediate post-deploy run.
     match afkd.run("api_server", wait=true) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.run: #{err.message}")
     }
   }

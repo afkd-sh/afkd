@@ -81,7 +81,7 @@ nightly :: service(daily) {
     match r {
       Ok(_) => return
       Err(t) => match ask fixer("Fix it: #{t.stderr}") {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(e) => fail(e.message)
       }
     }
@@ -219,11 +219,11 @@ coder :: agent(claude) { timeout 1h }
 develop :: service(manual) {
   on_run proc(_run) {
     match ask coder(TASK) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("coder: #{e.message}")
     }
     match ask coder(REVIEW) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("coder: #{e.message}")
     }
   }
@@ -293,7 +293,7 @@ ci :: service(manual) {
   on_run proc(_run) {
     for check in CHECKS {
       match sh(check, timeout=10m) {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(r) => fail("#{check}: #{r.message}")
       }
     }
@@ -324,7 +324,7 @@ deploy :: service(manual) {
     for _ in 0..<TRIES {
       match exec([ "./deploy", target ]) {
         Ok(_) => return
-        Err(_) => { }
+        Err(_) => {}
       }
       attempt = attempt + 1
       target = "#{TARGET}-#{attempt}"
@@ -350,7 +350,7 @@ retry :: proc(cmd: str, tries := RETRIES, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd) {
       Ok(_) => return true
-      Err(_) => { }
+      Err(_) => {}
     }
     time.sleep(pause)
   }
@@ -508,7 +508,7 @@ verify :: proc(repo: Repo) {
   $ git -C #{repo.path} checkout #{repo.branch}
   for check in repo.checks {
     match sh(check, timeout=30m) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(r) => fail("#{check}: #{r.message}")
     }
   }
@@ -637,7 +637,7 @@ triage :: service(kanban) {
 
 note :: proc(card: kanban.Card) {
   match kanban.comment(card, "On it: #{card.key}") {
-    Ok() => { }
+    Ok() => {}
     Err(err) => fail(err.message)
   }
 }
@@ -805,7 +805,7 @@ fetch :: service(manual) {
           got = true
           break
         }
-        Err(_) => { }
+        Err(_) => {}
       }
     }
     if !got {
@@ -931,7 +931,7 @@ backup :: service(manual) {
   on_run proc(_run) {
     notify("ops", "backup started")
     match sh("./backup") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => {
         notify("ops", "backup failed", true)
         fail("backup failed")
@@ -958,7 +958,7 @@ release :: service(manual) {
   on_run proc(_run) {
     notify("ops", "release started", via="slack")
     match sh("./smoke-test", timeout=10m) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => {
         notify("ops", "smoke test failed", true, via="pager", retries=5)
         fail("smoke test failed")
@@ -983,7 +983,7 @@ count_failures :: proc(checks: list[str]) -> int {
   mut failed := 0
   for check in checks {
     match sh(check, timeout=20m) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => failed = failed + 1
     }
   }
@@ -1149,7 +1149,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
       Ok(_) => return true
-      Err(_) => { }
+      Err(_) => {}
     }
     time.sleep(pause)
   }
@@ -1232,17 +1232,17 @@ publish :: service(manual) {
     $ cargo build --release
 
     match git.fetch("origin", "main") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(fetched) => fail("git fetch: #{fetched.message}")
     }
 
     match sh("docker stop old-web") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => $ echo no old container to stop
     }
 
     match fs.remove_dir("dist/old — 古い", recursive=true) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => $ echo kept #{err.path}: #{err.message}
     }
 
@@ -1359,7 +1359,7 @@ ci :: service(manual) {
   on_run proc(_run) {
     for check in CHECKS {
       match sh(check, timeout=20m) {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(r) => fail("#{check}: #{r.message}")
       }
     }
@@ -1435,11 +1435,11 @@ develop :: service(manual) {
 
   on_run proc(_run) {
     match ask builder("Implement the task in TODO.md and run the tests.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("builder: #{e.message}")
     }
     match ask reviewer("Review the last commit and list anything unsafe.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("reviewer: #{e.message}")
     }
   }
@@ -1480,7 +1480,7 @@ develop :: service(manual) {
     for attempt in 1..<4 {
       match sh("cargo test", timeout=20m) {
         Ok(_) => break
-        Err(_) => { }
+        Err(_) => {}
       }
       _ = ask coder("The tests fail. Implement task/README.md, try #{attempt} of 3.")
     }
@@ -1489,7 +1489,7 @@ develop :: service(manual) {
       Keep the subject under 72 characters.
       `
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("coder: #{e.message}")
     }
     mut review := ""
@@ -1498,7 +1498,7 @@ develop :: service(manual) {
       Err(err) => fail("cannot read #{err.path}: #{err.message}")
     }
     match ask coder(review) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("coder: #{e.message}")
     }
   }
@@ -1614,7 +1614,7 @@ develop :: service(kanban) {
 
   on_run proc(_run, card) {
     match ask worker("Work on the card \"#{card.title}\". Pick up where you left off.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("worker: #{e.message}")
     }
   }
@@ -1638,7 +1638,7 @@ pairing :: agent(claude) { timeout 30m }
 
 review :: proc(chat: claude.Session) {
   match ask chat("List the risks in what you just wrote.") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail(e.message)
   }
 }
@@ -1647,11 +1647,11 @@ change :: service(manual) {
   on_run proc(_run) {
     chat := claude.session(pairing)
     match ask chat("Read task/README.md and plan the change.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail(e.message)
     }
     match ask chat("Now implement the plan.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail(e.message)
     }
     review(chat)
@@ -1747,9 +1747,9 @@ nightly :: service(daily) {
   on_run proc(_run) {
     r := $(timeout=30m) cargo test --offline
     match r {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(t) => match ask fixer("Fix the failing tests:\n#{t.stderr}") {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(e) => fail("fixer: #{e.message}")
       }
     }
@@ -1808,13 +1808,13 @@ review_master :: service(manual) {
 
   on_run proc(_run) {
     match git.fetch("origin", "master") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(fetched) => fail("git fetch: #{fetched.message}")
     }
     with git.worktree("origin/master") {
       $ cargo test
       match ask reviewer("Review the newest commit in this checkout.") {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(e) => fail("reviewer: #{e.message}")
       }
     }
@@ -1879,7 +1879,7 @@ release_check :: service(manual) {
 
   on_run proc(_run) {
     match git.fetch("origin", "release") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(fetched) => fail("git fetch: #{fetched.message}")
     }
     with env.vars({ RUST_BACKTRACE: "1" }) {
@@ -1889,7 +1889,7 @@ release_check :: service(manual) {
         }
         jailed repo_jail {
           match sh("cargo test --release", timeout=45m) {
-            Ok(_) => { }
+            Ok(_) => {}
             Err(_) => fail("the release branch fails its tests")
           }
           $ cargo bench --no-run
@@ -1960,7 +1960,7 @@ backup :: service(daily) {
         timeout=1h,
       )
       match r {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(e) => fail("backup #{name}: #{e.message}")
       }
     }
@@ -1989,7 +1989,7 @@ rollout :: service(manual) {
     }
     parallel(max=3) for host in HOSTS {
       match exec([ "./deploy", host ], timeout=15m) {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(_) => $ ./page-ops #{host} "deploy failed, carrying on"
       }
     }
@@ -2023,11 +2023,11 @@ preview :: service(interval) {
 
   on_start proc() {
     match fs.make_dir(CACHE, parents=true) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("cannot make #{CACHE}: #{err.message}")
     }
     match exec([ "./serve-preview", "--port", "4321", "--root", CACHE ], detached=true) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(server) => fail("preview server: #{server.message}")
     }
   }
@@ -2128,7 +2128,7 @@ mirror :: service(interval) {
 
   on_run proc(_run) {
     match git.fetch("origin", "master") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(fetched) => fail("git fetch: #{fetched.message}")
     }
     $ git reset --hard origin/master
@@ -2349,7 +2349,7 @@ work :: proc(run: afkd.Run, card: kanban.Card) {
     Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
   match ask coder(task) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("coder: #{e.message}")
   }
   $ cargo test --workspace
@@ -2393,11 +2393,11 @@ develop :: service(kanban) {
 
   on_claim proc(card) {
     match kanban.add_member(card) {
-      Ok() => { }
+      Ok() => {}
       Err(added) => fail("kanban.add_member: #{added.message}")
     }
     match kanban.move_to(card, "In Progress", at=Top) {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
   }
@@ -2408,7 +2408,7 @@ develop :: service(kanban) {
 
   on_done proc(run, card, outcome) {
     match kanban.move_to(card, "Review", at=Top) {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
     _ = kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
@@ -2451,10 +2451,10 @@ develop :: service(kanban) {
   on_run proc(run, card) {
     tests := $(timeout=30m) cargo test --workspace
     match tests {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(failed) => {
         match kanban.add_label(card, "needs-help") {
-          Ok() => { }
+          Ok() => {}
           Err(r) => {
             $ echo could not label #{card.key}: #{r.message} >> #{run.scratch_dir}/notes.txt
           }
@@ -2464,7 +2464,7 @@ develop :: service(kanban) {
     }
     _ = report(card, "Tests pass for #{card.key}, run #{run.id}.")
     match kanban.move_to(card, "Review", at=Bottom) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("cannot move #{card.key}: #{err.message}")
     }
   }
@@ -2600,12 +2600,12 @@ maintenance :: service(manual) {
 
   on_run proc(_run) {
     match afkd.stop("web", wait=true, timeout=2m) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.stop: #{err.message}")
     }
     $ ./migrate --apply
     match afkd.start("web", wait=true) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.start: #{err.message}")
     }
     _ = afkd.run("warm_cache", wait=true)
@@ -2623,7 +2623,7 @@ watchdog :: service(interval) {
       return
     }
     match sh("curl -fsS http://127.0.0.1:8080/health", timeout=10s) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => _ = afkd.restart("web", wait=true)
     }
   }
@@ -2695,13 +2695,13 @@ config_watch :: service(fswatch) {
   on_run proc(_run, changes) {
     check := $(timeout=1m) afkd validate
     match check {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => {
         fail("#{len(changes)} changed file(s), and the config does not load:\n#{e.stdout}")
       }
     }
     match afkd.reload() {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("reload: #{err.message}")
     }
   }
@@ -2711,7 +2711,7 @@ upgrade :: service(manual) {
   on_run proc(_run) {
     $ /usr/local/bin/install-afkd-release
     match afkd.quit() {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.quit: #{err.message}")
     }
   }
@@ -2737,7 +2737,7 @@ release :: service(manual) {
     lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
     for host in [ orion, lab ] {
       match afkd.stop("lunchbox.develop", wait=true, daemon=host, timeout=30m) {
-        Ok() => { }
+        Ok() => {}
         Err(err) => fail("stop: #{err.message}")
       }
     }

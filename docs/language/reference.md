@@ -24,7 +24,7 @@ A message is quoted as afkd prints it. Angle brackets stand for the name, type o
 
 ```text
 daemon.afk:2:6: error: a condition is a bool, found int
-  if retries { }
+  if retries {}
      ^^^^^^^
   hint: compare it: retries > 0
 ```
@@ -194,7 +194,7 @@ run_check :: proc(name: str, dir := ".") -> bool {
 
 - A statement, a setting or a declaration ends at a line break, at `;`, or at the `}` that closes its block.
 - Two statements, two settings or two declarations on one line are separated by `;`.
-- Inside `( )`, `[ ]` and a map literal's `{ }`, line breaks are not significant. An expression that has to span lines is wrapped in parentheses.
+- Inside `( )`, `[ ]` and a map literal's `{}`, line breaks are not significant. An expression that has to span lines is wrapped in parentheses.
 - A setting whose list value ends in `,` continues on the next line. Blank lines and comment lines in between are skipped, and the next item either ends the value or carries it on with another `,`.
 - A line whose first token is `|>` continues the line before, past blank and comment lines, so a chain of calls broken before each `|>` is one expression (§3.8).
 - A line that ends in a match arm's `=>` continues on the next line, which holds the arm's statement (§4.14).
@@ -217,7 +217,7 @@ docs :: service(fswatch) {
     if len(changes) > 20 { fail("too many changes at once: #{len(changes)}") }
     for check in CHECKS {
       match sh(check, timeout=20m) {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(r) => fail("#{check}: #{r.message}")
       }
     }
@@ -385,7 +385,7 @@ entry         = ( identifier | string_lit ) ':' expr
 
 **Lists** are `[ a, b, c ]`, items separated by commas. A list on one line has no trailing comma; a list over several lines ends every item, the last one included, with a comma. `[ ]` is the empty list. A setting writes a list without its brackets, `paths "docs/", "README.md"` (§5.3); code and constants always write them.
 
-**Maps** are `{ key: value, … }`, with the comma rules of lists. A key is literal: a bare identifier key is the string of its spelling and is never looked up, and a key that is not an identifier is quoted, `{ "web-ui": 8788 }`. `afkd fmt` writes an identifier key bare. `{ }` is the empty map. Lists and maps are typed in §2.3.
+**Maps** are `{ key: value, … }`, with the comma rules of lists. A key is literal: a bare identifier key is the string of its spelling and is never looked up, and a key that is not an identifier is quoted, `{ "web-ui": 8788 }`. `afkd fmt` writes an identifier key bare. `{}` is the empty map. Lists and maps are typed in §2.3.
 
 ```afk
 RETRIES :: 3
@@ -602,7 +602,7 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 - A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ Staging: 1 }`, as a `Member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
 - Reading a key gives a `V?`, since the key may be missing (§2.6).
 - A literal's items, or its values, share one type: the first item's. A `Member` item takes the enum a typed context gives, or the one the first item names.
-- An empty `[ ]` or `{ }` takes its item type from where it stands: an argument, as in `list.concat(xs, [ ])`, or an assignment to a typed local or field. Where nothing gives it one, such as `x := [ ]`, it is an error.
+- An empty `[ ]` or `{}` takes its item type from where it stands: an argument, as in `list.concat(xs, [ ])`, or an assignment to a typed local or field. Where nothing gives it one, such as `x := [ ]`, it is an error.
 - A list or map is copied on assignment and on every call (§2.12), and changed only through the name that holds it (§4.4).
 - Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `list.contains` and `map.has_key` look for one (§3.3), and `list.concat` joins two lists (§14.24). `list.sort`, `list.reverse`, `list.slice` and `list.unique` give a new list from one (§14.24), and `map.keys` and `map.values` list a map's keys and values in key order (§14.25).
 
@@ -610,7 +610,7 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 ```afk
 mut repos := [ "blog", "web-ui", "日本語サイト" ]
 ports := { blog: 8789, "web-ui": 8788 }
-mut served: map[str, bool] = { }
+mut served: map[str, bool] = {}
 for repo in repos {
   served[repo] = map.has_key(ports, repo)
 }
@@ -772,7 +772,7 @@ init        = identifier [ ':' expr ]
 - `repo.path` reads a field. On a local or a parameter, `repo.branch = "main"` changes that copy only (§2.12). A constant of a struct type is immutable.
 - `==` and `!=` compare every field. A struct compares only when all its fields do, so one holding a proc value, an `afkd.Process_Result` or an `afkd.Run` does not compare. An enum whose members carry values compares the same way, member and values, only when every place's type does (§2.4).
 - A struct does not interpolate; interpolate a field. There are no methods or embedding.
-- **Type parameters.** A struct takes them in brackets on its name, `Box[T] :: struct { value: T, seen: list[T] }`, as a proc does (§6.7), and is then written with its types wherever a type is written, `Box[int]`, `list[Box[str]]`: a parameter, a field, a schema field, an agent's reply type, `json.decode[Box[int]]`, whose JSON shape is the struct's with its types written in. A literal reads its types from the brackets after its name, `Bag[int]{ items: [ ] }`, then from the type expected where it stands, such as the annotated local it goes to, then from its fields' values, an empty `[ ]` or `{ }` and a `nil` checked last. Its types are matched exactly, so a `Box[int]` does not stand where a `Box[int?]` is wanted. A struct holds itself only with its own type parameters, `Tree[T] :: struct { value: T, kids: list[Tree[T]] }`, and one with type parameters is declared at the top level.
+- **Type parameters.** A struct takes them in brackets on its name, `Box[T] :: struct { value: T, seen: list[T] }`, as a proc does (§6.7), and is then written with its types wherever a type is written, `Box[int]`, `list[Box[str]]`: a parameter, a field, a schema field, an agent's reply type, `json.decode[Box[int]]`, whose JSON shape is the struct's with its types written in. A literal reads its types from the brackets after its name, `Bag[int]{ items: [ ] }`, then from the type expected where it stands, such as the annotated local it goes to, then from its fields' values, an empty `[ ]` or `{}` and a `nil` checked last. Its types are matched exactly, so a `Box[int]` does not stand where a `Box[int?]` is wanted. A struct holds itself only with its own type parameters, `Tree[T] :: struct { value: T, kids: list[Tree[T]] }`, and one with type parameters is declared at the top level.
 - **A plugin's own struct.** A plugin's manifest may declare structs of its own (§13.3), typed `<leaf>.<Struct>`, `helpdesk.Account`, built, read, copied and compared as a config's own struct is, with the defaults the manifest gives: a literal may leave a defaulted field out, `helpdesk.Account{ token: KEY }`, the value then holding the default, and a field with none is required unless it is `T?`. A field the manifest marks `secret` holds a credential that afkd shows as `***` wherever it prints it (§13.3). An alias of it builds it as its own name does, defaults and secret included, `Acct{ token: KEY }` beside `Acct :: helpdesk.Account` (§2.14).
 - A named settings object that code slots fill, or that a settings body sets at the top level, is a schema instance instead (§5.4).
 
@@ -791,12 +791,12 @@ AFKD_REPO :: Repo{ path: "/srv/afkd", branch: MASTER, checks: [ "cargo test --wo
 
 nightly :: proc(repo: Repo) {
   match git.fetch("origin", repo.branch) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(fetched) => fail("git fetch: #{fetched.message}")
   }
   for check in repo.checks {
     match sh(check, timeout=30m) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(r) => fail("#{check}: #{r.message}")
     }
   }
@@ -824,7 +824,7 @@ local_repo :: proc(path: str) -> Repo {
 - `a struct with type parameters is declared at the top level`, for one in a block. Hint: `move Inner to the top level of the file`.
 - `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
 - `Repo is missing field "checks"`, or `fields "branch" and "checks"`, for a literal that leaves out a field with no default whose type is not `T?`, a proc field included. Hint: `add checks: … to the literal`, the same for a plugin's own struct.
-- `nil has no type of its own`, `cannot infer the item type of an empty list` and `cannot infer the value type of an empty map`, for a field default `notify := nil`, `tags := [ ]` or `labels := { }`, and `unknown name "Canary"` for `stage := Canary`, as on a schema's field (§5.4). Hint: ``write `notify: T = default` ``, or `did you mean Stage.Canary?`.
+- `nil has no type of its own`, `cannot infer the item type of an empty list` and `cannot infer the value type of an empty map`, for a field default `notify := nil`, `tags := [ ]` or `labels := {}`, and `unknown name "Canary"` for `stage := Canary`, as on a schema's field (§5.4). Hint: ``write `notify: T = default` ``, or `did you mean Stage.Canary?`.
 - `Repo has no field "<field>"`. Hint: `did you mean "path"?`, or `its fields are path, branch and checks`.
 - `field "<field>" is set twice`, with a note at the first. Hint: `remove one of them`.
 - `a field alone takes a plain name`, for `Repo{ cfg.path }` or `Repo{ pick() }`. Hint: `write path: cfg.path`, or `write name: pick()`. A value with no name of its own, `pick()`, fills no field, so the literal is also missing one.
@@ -1106,7 +1106,7 @@ A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13
 <!-- validate: steps -->
 ```afk
 match fs.make_dir("cache/日本", parents=true) {
-  Ok() => { }
+  Ok() => {}
   Err(err) => fail("cannot make #{err.path}: #{err.message}")
 }
 text := ok(fs.read_file("notes/今日.md")) ?? "0"
@@ -1159,7 +1159,7 @@ triage :: service(kanban) {
 
 note :: proc(card: kanban.Card, text: str) {
   match kanban.comment(card, text) {
-    Ok() => { }
+    Ok() => {}
     Err(err) => fail(err.message)
   }
 }
@@ -1189,11 +1189,11 @@ note :: proc(card: kanban.Card, text: str) {
 tries := 3
 ratio: float = 1.5
 items: list[str] = [ ]
-seen: map[str, int] = { }
+seen: map[str, int] = {}
 maybe: str? = nil
 reply: result[str, claude.Error] = ask reviewer("Review the diff — 差分を確認して")
 match reply {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(e) => fail(e.message)
 }
 $ echo #{tries} #{ratio} #{len(items)} #{len(seen)} #{maybe ?? "none"}
@@ -1331,7 +1331,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
       Ok(_) => return true
-      Err(_) => { }
+      Err(_) => {}
     }
     time.sleep(pause)
   }
@@ -1649,7 +1649,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
       Ok(_) => return true
-      Err(_) => { }
+      Err(_) => {}
     }
     time.sleep(pause)
   }
@@ -1755,6 +1755,7 @@ block = '{' { statement } '}'
 - A block whose value is used gives the value of its last statement when that statement is an expression, and no value otherwise. Such a block is the body of a proc that declares one return type, `-> T`, which returns that value (§4.8), and a branch of an `if … else` (§4.5), an arm of a `match` written `=> { … }` (§4.14), the block of a `with` (§4.12), the block of a `jailed` (§8.2) or a bare block that is a branch of a `parallel` (§4.11) whose value is used: where a value stands, or as the last statement of a block whose value is used. The statements above the last run first, in the block's scope.
 - An `if … else`, a `match`, a `with` or a `jailed` as that last statement gives the value its blocks give. When none of its blocks gives a value, each ending on a statement or on `return`, `break`, `continue` or `fail(…)`, it is a statement, and the block gives nothing.
 - A bare `{ … }` where a value stands is a map literal (§2.3), never a block.
+- `afkd fmt` writes a block with nothing in it as `{}`, and lays out a block with statements as usual.
 
 <!-- validate: steps -->
 ```afk
@@ -2039,7 +2040,7 @@ The sites print in the order `blog`, `web-ui`, `日本`.
 for attempt in 0..<5 {
   match sh("curl -fsS https://afkd.sh/") {
     Ok(_) => break
-    Err(_) => { }
+    Err(_) => {}
   }
   $ echo attempt #{attempt} failed — retrying
   time.sleep(30s)
@@ -2201,7 +2202,7 @@ deploy :: service(manual) {
       pnpm install --frozen-lockfile && \
       pnpm build
     match ship("web — ウェブ") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("tests: #{e.message}")
     }
     $(timeout=1h) ./migrate.sh #{path}
@@ -2247,7 +2248,7 @@ parallel_stmt = 'parallel' [ '(' 'max' '=' expr ')' ] ( block | for_stmt )
 - A branch reads the outer locals as they were when it started. It never assigns one, nor passes one `mut` to a call (§3.7); a local it declares with `:=` is its own.
 - `return`, `break` and `continue` never leave a branch.
 - A `parallel` where a value stands gives its branches' values, so a result comes out of a branch without a file. `parallel { … }` gives one value per branch, in written order, each of its branch's own type: a statement branch's expression, or a bare block's last expression (§4.1). `parallel for …` gives a `list[T]` of its body's last expression, in the loop's order, whatever order the iterations end in. `max`, failing, cancelling and the outer-locals rule are as for the statement.
-- Two or more branches are a multi-value: they stand only where a multi-value call stands (§4.3), on the right of `a, b := …`, `a, b = …` or `_ = …`, with exactly as many names as branches. One branch is an ordinary value, where an expression stands, and an empty `parallel { }` gives no value. `return parallel { a; b }` is not spread into several values, as `return g()` is not.
+- Two or more branches are a multi-value: they stand only where a multi-value call stands (§4.3), on the right of `a, b := …`, `a, b = …` or `_ = …`, with exactly as many names as branches. One branch is an ordinary value, where an expression stands, and an empty `parallel {}` gives no value. `return parallel { a; b }` is not spread into several values, as `return g()` is not.
 - A branch of a `parallel` whose value is used gives a value: a `$` line gives none, so a branch that must run one ends on the value it gives, in a bare block.
 - A `parallel` that starts a line is a statement and gives nothing, even as the last line of a block whose value is used. Write `x := parallel …` or `return parallel …` to use its value; `afkd fmt` keeps that `return`.
 
@@ -2263,7 +2264,7 @@ parallel {
 sites := [ "blog", "web-ui", "日本語サイト" ]
 parallel(max=2) for site in sites {
   match exec([ "./deploy.sh", site ], timeout=15m) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(r) => fail("#{site}: #{r.message}")
   }
 }
@@ -2395,15 +2396,15 @@ Read one with `match` (§4.14), which runs the `Ok` or the `Err` arm, or with `o
 <!-- validate: steps -->
 ```afk
 match sh("make lint", timeout=20m) {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(r) => fail("lint: #{r.message}")
 }
 match fs.make_dir("cache/日本", parents=true) {
-  Ok() => { }
+  Ok() => {}
   Err(err) => fail(err.message)
 }
 match ask builder("Implement task/README.md — 実装して") {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(e) => fail("builder: #{e.message}")
 }
 _ = afkd.stop("develop", wait=true, timeout=2h)
@@ -2436,7 +2437,7 @@ literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 
 - On a result, `Ok(v)` takes a result that worked, binding `v` to its `T`, and `Err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing. On a `result[nil, E]`, `Ok` carries no value, so its pattern has no place: `Ok()` takes a result that worked.
 - On an enum, a member written `Low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `Failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `Failed(why, _)`. Two places of one pattern bind no name twice.
-- A place may be a literal: a plain string, an int, `true` or `false`, `nil`, the empty list `[ ]` or the empty map `{ }`, as in `Ok("done")`, `Failed(_, 1)` and `Ok(nil)`. The arm takes the value when the member matches and each literal place equals what the member carries there, by §3.3's `==`. A float, a duration, a negative int, a string with `#{…}` and a list or map with items are no literal places: bind the value and test it in the arm.
+- A place may be a literal: a plain string, an int, `true` or `false`, `nil`, the empty list `[ ]` or the empty map `{}`, as in `Ok("done")`, `Failed(_, 1)` and `Ok(nil)`. The arm takes the value when the member matches and each literal place equals what the member carries there, by §3.3's `==`. A float, a duration, a negative int, a string with `#{…}` and a list or map with items are no literal places: bind the value and test it in the arm.
 - Arms are tried top to bottom, so a literal arm above the arm for the same member takes its values first: `Ok([ ]) => …` above `Ok(w) => …` runs for an empty list and `Ok(w)` for every other.
 - A literal arm covers nothing, so a member whose only arms hold literals still needs an arm without them, or `_`. Such an arm may come after the literal ones; before them, it takes every value, and they are a second arm for the case.
 - `_` alone takes every case no arm above it names, and is the last arm.
@@ -2993,7 +2994,7 @@ deploy :: service(manual) {
     for t in TARGETS {
       host := t.pick([ t.host ])
       match exec([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], timeout=30m) {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(r) => fail("#{t.host}: #{r.message}")
       }
       t.on_done()
@@ -3119,7 +3120,7 @@ prompt :: proc(name: str) -> str {
 gate :: proc(run: afkd.Run, phase: str) -> Verdict {
   for _ in 0..<3 {
     match ask builder(prompt("#{phase}-build.md")) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("builder: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return Blocked }
@@ -3188,7 +3189,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
       Ok(_) => return true
-      Err(_) => { }
+      Err(_) => {}
     }
     time.sleep(pause)
   }
@@ -3197,7 +3198,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
 
 ship :: proc(name: str, target: Target = Staging, ~into: str, ~notes: list[str] = [ ]) {
   match exec(list.concat([ "./ship.sh", name, "#{target}", into ], notes), timeout=30m) {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(r) => fail("ship #{name}: #{r.message}")
   }
 }
@@ -3251,7 +3252,7 @@ build_all :: proc() -> int {
   mut failed := 0
   for root in ROOTS {
     match build(root) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => {
         failed = failed + 1
         $ echo "#{root}: #{e.message}"
@@ -3372,7 +3373,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
       Ok(_) => return true
-      Err(_) => { }
+      Err(_) => {}
     }
     time.sleep(pause)
   }
@@ -3454,7 +3455,7 @@ report :: proc(s: afkd.Service, run: afkd.Run, outcome: afkd.Outcome) {
 publish :: proc(dir: str) {
   jailed repo_jail {
     match exec([ "./publish.sh", dir ], timeout=15m) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(r) => fail("publish #{dir}: #{r.message}")
     }
   }
@@ -3760,7 +3761,7 @@ call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 <!-- validate: steps -->
 ```afk
 match ask builder("Implement task/README.md, try 1 of 3 — 実装して") {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(e) => fail("builder: #{e.message}")
 }
 mut plan := ""
@@ -3778,7 +3779,7 @@ if reply == "yes" {
   $ echo approved in #{critic.duration}
 }
 match ask critic("Review it again — 再確認", model="opus", effort=High, timeout=2h) {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(e) => fail("critic: #{e.message}")
 }
 _ = ask builder("Summarise what changed for the changelog")
@@ -3978,7 +3979,7 @@ develop :: service(kanban) {
 
   on_run proc(_run, card) {
     match ask coder("Plan #{card.title}") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail(e.message)
     }
 
@@ -3993,7 +3994,7 @@ develop :: service(kanban) {
 
 review :: proc(chat: claude.Session) {
   match ask chat("Now write the tests for those risks") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail(e.message)
   }
 }
@@ -4088,7 +4089,7 @@ import "@acme/kanban"
 ///   text : The comment, in markdown.
 comment :: proc(card: kanban.Card, text: str) {
   match kanban.comment(card, text) {
-    Ok() => { }
+    Ok() => {}
     Err(err) => fail("kanban.comment: #{err.message}")
   }
 }
@@ -4239,7 +4240,7 @@ The environment:
 
 - **Only the names it lists.** A command or agent inside a jail gets none of the daemon's environment variables but the ones its `env` lists, each with the daemon's value. A jail with no `env`, or with `env [ ]`, passes none of them, not even `HOME` or `PATH`. A listed name the daemon does not have stays unset.
 - **What the config sets is added.** The service's `env` setting, afkd's `AFKD_SCRATCH_DIR` and `AFKD_INSTANCE`, each `env.vars(…)` around the step and an `sh` call's own `env` reach it whatever `env` lists (§17.4), and so do the variables afkd sets for the step itself: a network list's proxy variables, above, and an agent's own, such as codex's `CODEX_HOME`. Where one of them sets a name `env` lists, its value wins over the daemon's.
-- **Names, not values.** A jail's `env` lists names, `env "HOME", "PATH"`, and passes the daemon's values. A service's `env { }` is a map that sets values, `env { GH_TOKEN: TOKEN }`. A map written in a jail is a type error.
+- **Names, not values.** A jail's `env` lists names, `env "HOME", "PATH"`, and passes the daemon's values. A service's `env {}` is a map that sets values, `env { GH_TOKEN: TOKEN }`. A map written in a jail is a type error.
 - **What an agent needs.** afkd starts an agent's command-line tool by name, and the tool keeps its login and settings under the home directory, so a jail that confines an agent lists `PATH` and `HOME`, and the variable its credential is in when it logs in with one, such as `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. The same holds for a command that reads its tools' caches from the home directory, as `cargo` and `npm` do.
 - **The shell's own search path.** A `$` line whose jail passes no `PATH` still finds a program in `/usr/bin` and `/bin`, through the shell's built-in default, which is the shell's and not the daemon's.
 - An entry is a variable's name, letters, digits and `_`, not starting with a digit, written as a string.
@@ -4465,7 +4466,7 @@ indexer :: service(interval) {
 <!-- validate: steps -->
 ```afk
 match afkd.set_capacity("heavy", 1) {
-  Ok() => { }
+  Ok() => {}
   Err(err) => fail("cannot narrow the lane: #{err.message}")
 }
 $ ./migrate-database.sh --region 東京
@@ -4607,7 +4608,7 @@ nightly :: service(daily) {
 
   on_start proc() {
     match fs.make_dir("cache/tmp", parents=true) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail(err.message)
     }
   }
@@ -4691,7 +4692,7 @@ The rules:
 ```afk
 report := "#{run.scratch_dir}/report — 報告.md"
 match fs.write_file(report, "run #{run.id}\n") {
-  Ok() => { }
+  Ok() => {}
   Err(err) => fail(err.message)
 }
 $ ./summarise.sh "$AFKD_SCRATCH_DIR"
@@ -4776,7 +4777,7 @@ preview :: service(interval) {
 
   on_run proc(_run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => fail("the preview server stopped answering — 応答なし")
     }
   }
@@ -4861,7 +4862,7 @@ bosse :: service(manual) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
     with env.vars({ CLAUDE_CONFIG_DIR: dir }) {
       match ask builder("Take the next task in the queue, in English or 日本語.") {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(e) => fail("builder: #{e.message}")
       }
     }
@@ -4877,7 +4878,7 @@ _ = afkd.restart("develop", wait=true)
 _ = afkd.stop("develop.1", wait=true)
 for i in 0..<3 {
   match afkd.run("develop.#{i}", wait=true) {
-    Ok() => { }
+    Ok() => {}
     Err(err) => fail("develop.#{i}: #{err.message}")
   }
 }
@@ -5317,11 +5318,11 @@ develop :: service(kanban) {
 
   on_claim proc(card) {
     match kanban.add_member(card) {
-      Ok() => { }
+      Ok() => {}
       Err(added) => fail("kanban.add_member: #{added.message}")
     }
     match kanban.move_to(card, "In Progress", at=Top) {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
   }
@@ -5332,7 +5333,7 @@ develop :: service(kanban) {
 
   on_done proc(_run, card, outcome) {
     match kanban.comment(card, "Landed in #{outcome.duration} — 完了") {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("kanban.comment: #{err.message}")
     }
   }
@@ -5344,7 +5345,7 @@ develop :: service(kanban) {
   on_fail proc(run, card, outcome) {
     if outcome.error == nil { return }
     match kanban.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("kanban.comment: #{err.message}")
     }
   }
@@ -5604,7 +5605,7 @@ triage :: service(hook) {
     if count > 3 { return }
     reply: result[str, claude_agent.Error] = ask reviewer(request.body)
     match reply {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail(e.message)
     }
   }
@@ -5855,7 +5856,7 @@ digest :: service(interval) {
 
   on_run proc(run) {
     match inbox.note("digest ran in #{run.id} — 要約", labels=[ "digest", "日次" ]) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("inbox.note: #{err.message}")
     }
   }
@@ -5878,7 +5879,7 @@ nightly :: service(interval) {
       Ok(msg) => {
         $ make nightly
         match telegram.edit(msg, "#{msg.body}, done ✓") {
-          Ok() => { }
+          Ok() => {}
           Err(edited) => fail("telegram.edit: #{edited.message}")
         }
       }
@@ -6116,7 +6117,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 ```afk
 name := "café menu; v2 — メニュー"
 match exec([ "cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}" ], timeout=2m) {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(copied) => fail("cp: #{copied.message}\n#{copied.stderr}")
 }
 count := match sh("ls drafts | wc -l", capture=true, cwd="site") {
@@ -6124,7 +6125,7 @@ count := match sh("ls drafts | wc -l", capture=true, cwd="site") {
   Err(e) => fail("ls: #{e.message}")
 }
 match sh("./serve --port 5173", detached=true, env={ PORT: "5173", LANG: "ja_JP.UTF-8" }) {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(served) => fail("the server did not launch: #{served.message}")
 }
 $ echo #{count} #{len(name)} #{list.contains([ "a", "b" ], "b")}
@@ -6197,7 +6198,7 @@ $ echo #{count} #{len(name)} #{list.contains([ "a", "b" ], "b")}
 ```afk
 dir := "#{run.scratch_dir}/notes — メモ"
 match fs.make_dir(dir, parents=true) {
-  Ok() => { }
+  Ok() => {}
   Err(made) => fail("cannot make #{made.path}: #{made.message}")
 }
 mut plan := ""
@@ -6206,7 +6207,7 @@ match fs.read_file("plans/今週の計画.md") {
   Err(err) => plan = "no plan yet: #{err.message}"
 }
 match fs.write_file("#{dir}/plan.md", plan) {
-  Ok() => { }
+  Ok() => {}
   Err(written) => fail(written.message)
 }
 if fs.exists("cache") && !fs.is_file("cache") {
@@ -6233,14 +6234,14 @@ main :: proc() {
     with fs.temp_dir() {
       for page in pages {
         match fs.copy(page, path.base(page)) {
-          Ok() => { }
+          Ok() => {}
           Err(copied) => fail("cannot copy #{copied.path}: #{copied.message}")
         }
       }
       $ tar -czf pages.tgz *.md
       _ = fs.make_dir("#{site}/releases", parents=true)
       match fs.move("pages.tgz", "#{site}/releases/pages.tgz") {
-        Ok() => { }
+        Ok() => {}
         Err(moved) => fail("cannot keep the build: #{moved.message}")
       }
     }
@@ -6324,7 +6325,7 @@ release_notes :: service(manual) {
 
   on_run proc(_run) {
     match git.fetch("origin", "release/2.0") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(fetched) => fail("git fetch: #{fetched.message}")
     }
     merged := ok(git.is_merged("feat/日本語", into="origin/release/2.0")) ?? fail("cannot tell")
@@ -6352,20 +6353,20 @@ changelog :: service(manual) {
   on_run proc(_run) {
     if !fs.is_dir("vendor/plugins") {
       match git.clone("https://example.com/afkd-plugins.git", "vendor/plugins") {
-        Ok() => { }
+        Ok() => {}
         Err(cloned) => fail(cloned.message)
       }
     }
     match git.fetch("origin", "feat/日本語") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(fetched) => fail("git fetch: #{fetched.message}")
     }
     match git.checkout("feat/日本語") {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail(moved.message)
     }
     match git.rebase("origin/main") {
-      Ok() => { }
+      Ok() => {}
       Err(stopped) => fail("the rebase stopped, and was aborted: #{stopped.message}")
     }
     mut on := ""
@@ -6379,20 +6380,20 @@ changelog :: service(manual) {
       Err(diff_err) => fail(diff_err.message)
     }
     match fs.write_file("ノート/changes — 日本.md", "#{len(files)} files differ from main\n") {
-      Ok() => { }
+      Ok() => {}
       Err(wrote) => fail(wrote.message)
     }
     if ok(git.is_clean()) ?? false { return }
     match git.add([ "ノート/changes — 日本.md" ]) {
-      Ok() => { }
+      Ok() => {}
       Err(staged) => fail(staged.message)
     }
     match git.commit("docs: what #{on} changes ✓") {
-      Ok() => { }
+      Ok() => {}
       Err(done) => fail(done.message)
     }
     match git.push("origin", "HEAD:refs/heads/#{on}") {
-      Ok() => { }
+      Ok() => {}
       Err(pushed) => {
         _ = git.reset("HEAD~1")
         fail("the push was refused: #{pushed.message}")
@@ -6421,15 +6422,15 @@ bump_plugins :: service(manual) {
       with git.worktree("origin/main", repo=plugins) {
         $ ./bump-afkd.sh #{version}
         match git.add([ "." ]) {
-          Ok() => { }
+          Ok() => {}
           Err(staged) => fail(staged.message)
         }
         match git.commit("chore: build against afkd #{version} ✓") {
-          Ok() => { }
+          Ok() => {}
           Err(done) => fail(done.message)
         }
         match git.push("origin", "HEAD:refs/heads/main") {
-          Ok() => { }
+          Ok() => {}
           Err(pushed) => fail(pushed.message)
         }
       }
@@ -6518,20 +6519,20 @@ sync :: service(interval) {
 <!-- validate: steps -->
 ```afk
 match afkd.stop("develop", wait=true, timeout=2h) {
-  Ok() => { }
+  Ok() => {}
   Err(stopped) => fail("#{stopped.service} did not drain: #{stopped.message}")
 }
 $ ./migrate-database.sh --region 東京
 _ = afkd.start("develop", wait=false)
 for i in 0..<2 {
   match afkd.run("develop.#{i}", wait=true) {
-    Ok() => { }
+    Ok() => {}
     Err(ran) => fail("develop.#{i}: #{ran.message}")
   }
 }
 orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
 match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
-  Ok() => { }
+  Ok() => {}
   Err(drained) => fail("stop on orion: #{drained.message}")
 }
 ```
@@ -6582,13 +6583,13 @@ match afkd.get_capacity("heavy") {
   Err(err) => fail("cannot read the lane: #{err.message}")
 }
 match afkd.set_capacity("heavy", 1) {
-  Ok() => { }
+  Ok() => {}
   Err(narrowed) => fail("cannot narrow the lane: #{narrowed.message}")
 }
 $ ./reindex.sh --lang ja
 _ = afkd.set_capacity("heavy", capacity)
 match afkd.reload() {
-  Ok() => { }
+  Ok() => {}
   Err(reloaded) => $ echo "no reload: #{reloaded.message}"
 }
 lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
@@ -6668,7 +6669,7 @@ for round in 0..<12 {
     break
   }
   match ask writer("Draft section #{round + 1} of the café guide — カフェ ✓") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("writer: #{e.message}")
   }
 }
@@ -6865,7 +6866,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 
 **Encoding.** `json.encode(value)` writes a value as JSON text, so a job that posts to an API passes `json.encode(row)` rather than quoting and escaping each field itself.
 
-- **`value` is JSON data**, the set `json.decode` reads and a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. Anything else, a duration, a proc, an agent, a handle, an `afkd` value, a `time.Time` or a schema's instance, is a load error at the value. A `nil`, `[ ]` or `{ }` written as the value has no type to write, so it is an error, as anywhere no type is expected (§2.11).
+- **`value` is JSON data**, the set `json.decode` reads and a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. Anything else, a duration, a proc, an agent, a handle, an `afkd` value, a `time.Time` or a schema's instance, is a load error at the value. A `nil`, `[ ]` or `{}` written as the value has no type to write, so it is an error, as anywhere no type is expected (§2.11).
 - **It cannot fail**, so it returns one value and no error (§14.1).
 - **A struct** is an object of its fields in declaration order, a field that holds `nil` written `null`, never left out. **A map** is an object with its keys in byte-wise order, as `map.keys` gives them. **An enum** is its member's name as a string, and a member that carries values an object of its one key, holding its one value or an object keyed `"0"`, `"1"` and on for several, as a typed reply's (§7.4). **`nil`** is `null`.
 - **An `int`** is written whole. **A `float`** is written in the shortest form that reads back as the same number, always with a fraction or an exponent: `690.0`, `0.1`, `1e+21`.
@@ -6950,7 +6951,7 @@ catalog :: service(manual) {
     for row in rows {
       if row.level == High {
         match ask researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
-          Ok(_) => { }
+          Ok(_) => {}
           Err(e) => fail("researcher: #{e.message}")
         }
       }
@@ -6981,7 +6982,7 @@ catalog :: service(manual) {
     body := json.encode(row)
     posted := $ curl -fsS -X POST -H 'Content-Type: application/json' --data #{body} https://catalog.example.com/api/rows
     match posted {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(failed) => fail("catalog: #{failed.message}")
     }
   }
@@ -8048,7 +8049,7 @@ There is no ambient run. A run's data arrives as its slots' parameters (§10.3),
 ```afk
 report := "#{run.scratch_dir}/report — 報告.md"
 match fs.write_file(report, "run #{run.id}\n") {
-  Ok() => { }
+  Ok() => {}
   Err(written) => fail(written.message)
 }
 $ ./summarise.sh "$AFKD_SCRATCH_DIR" "copy ${AFKD_INSTANCE:-0}"
@@ -8128,7 +8129,7 @@ watcher :: service(interval) {
       }
       match sh("curl -fsS http://localhost:5173/", timeout=10s) {
         Ok(_) => return
-        Err(_) => { }
+        Err(_) => {}
       }
       time.sleep(30s)
     }
@@ -8269,12 +8270,12 @@ main :: proc() {
   orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
 
   match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
-    Ok() => { }
+    Ok() => {}
     Err(stopped) => fail("stop on orion: #{stopped.message}")
   }
 
   match afkd.reload() {
-    Ok() => { }
+    Ok() => {}
     Err(reloaded) => io.println("reload here: #{reloaded.message}")
   }
 }

@@ -2550,7 +2550,7 @@ mod tests {
             "list[(proc(dir: str) -> bool)?]",
             "map[str, proc() -> (proc()?, duration)]",
         ] {
-            let src = format!("p :: proc(t: {written}) {{ }}\n");
+            let src = format!("p :: proc(t: {written}) {{}}\n");
             assert_eq!(
                 crate::format(&src, crate::agent::fixture()).as_deref(),
                 Ok(src.as_str()),
@@ -2602,7 +2602,7 @@ mod tests {
     /// The checked type of the type `written` as a proc's parameter, and the source that
     /// declares it.
     fn written_param(written: &str) -> (String, Type) {
-        let src = format!("p :: proc(t: {written}) {{ }}\n");
+        let src = format!("p :: proc(t: {written}) {{}}\n");
         let parsed = crate::parse(&src, crate::agent::fixture());
         let ast::Item::Decl(decl) = &parsed.file.items[0] else {
             panic!("a declaration");

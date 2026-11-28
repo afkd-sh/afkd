@@ -97,7 +97,7 @@ directory, its own `run.log`, and a `trace.jsonl` you can re-render later with
 A **step** is one node of the run: a `$` line (a shell command), an agent call
 (`ask reviewer("…")`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
 a proc call, and the blocks — `jailed repo_only { … }`, `with git.worktree(…)` and
-`parallel { }`, each of whose branches is a node too — which wrap a block of other
+`parallel {}`, each of whose branches is a node too — which wrap a block of other
 steps. Control flow (`if`, `for`, `break`, `continue`) and `with env.vars(…)` open no node of
 their own: the steps they run take their place in the tree.
 
@@ -231,13 +231,13 @@ bump :: proc() {
       migration guide, then migrate.
     `
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail(e.message)
     }
     // no changes: the run ends here
     r := $ git commit -am deps
     match r {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => return
     }
     // don't take the agent's word
@@ -254,7 +254,7 @@ weekly_bump :: service(daily) {
 
   on_run proc(_run) {
     match git.fetch("origin", "main") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(r) => fail(r.message)
     }
     bump()

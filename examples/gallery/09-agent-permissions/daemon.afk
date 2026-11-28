@@ -45,11 +45,11 @@ implement_and_review :: service(interval) {
 
   on_run proc(_run) {
     match ask coder("Implement the next item in TODO.md. Keep changes minimal and tested.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("coder: #{e.message}")
     }
     match ask reviewer("Review the diff for correctness and clarity. Do not modify anything.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("reviewer: #{e.message}")
     }
 
@@ -59,7 +59,7 @@ implement_and_review :: service(interval) {
     match fs.read_file("prompts/summarize-release.md") {
       Ok(prompt) => {
         match ask coder(prompt) {
-          Ok(_) => { }
+          Ok(_) => {}
           Err(e) => fail("coder: #{e.message}")
         }
       }

@@ -895,7 +895,7 @@ intake :: service(inbox) {
 
   on_done proc(run, item, _outcome) {
     match inbox.archive(item) {
-      Ok() => { }
+      Ok() => {}
       Err(archived) => fail("inbox.archive: #{archived.message}")
     }
     _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
@@ -1258,7 +1258,7 @@ digest :: service(interval) {
 
   on_run proc(run) {
     match inbox.note("digest ran in #{run.id}", labels=[ "digest" ]) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("inbox.note: #{err.message}")
     }
   }
@@ -1394,7 +1394,7 @@ nightly :: service(interval) {
       Ok(msg) => {
         $ make nightly
         match telegram.edit(msg, "#{msg.body}, done ✓") {
-          Ok() => { }
+          Ok() => {}
           Err(edited) => fail("telegram.edit: #{edited.message}")
         }
       }
@@ -1425,7 +1425,7 @@ deploys :: service(telegram) {
 
   on_claim proc(message) {
     match telegram.react(message, "👀") {
-      Ok() => { }
+      Ok() => {}
       Err(seen) => fail("telegram.react: #{seen.message}")
     }
   }
@@ -1435,7 +1435,7 @@ deploys :: service(telegram) {
       Ok(sent) => {
         $ make deploy
         match telegram.edit(sent, "deployed ✓") {
-          Ok() => { }
+          Ok() => {}
           Err(edited) => fail("telegram.edit: #{edited.message}")
         }
       }
@@ -1549,7 +1549,7 @@ triage :: service(interval) {
       Ok(issues) => {
         for issue in issues {
           match tracker.comment(TEAM, issue, "#{issue.title}: queued for triage") {
-            Ok() => { }
+            Ok() => {}
             Err(commented) => fail("tracker.comment: #{commented.message}")
           }
         }
@@ -1711,16 +1711,16 @@ order :: service(interval) {
         if len(issues) < 2 { return }
         lead := issues[0]
         match tracker.move_to(TEAM, lead, "Next") {
-          Ok() => { }
+          Ok() => {}
           Err(moved) => fail("tracker.move_to: #{moved.message}")
         }
         for issue in list.slice(issues, 1) {
           match tracker.relate(TEAM, issue, Blocked_By, lead) {
-            Ok() => { }
+            Ok() => {}
             Err(related) => fail("tracker.relate: #{related.message}")
           }
           match tracker.move_to(TEAM, issue, "Next", after=lead) {
-            Ok() => { }
+            Ok() => {}
             Err(moved) => fail("tracker.move_to: #{moved.message}")
           }
         }
@@ -1832,7 +1832,7 @@ watch :: service(interval) {
       Ok(ticket) => {
         if ticket.priority != Urgent {
           match desk.escalate(ticket, Urgent) {
-            Ok() => { }
+            Ok() => {}
             Err(e) => fail("desk.escalate: #{e.message}")
           }
         }
@@ -2039,7 +2039,7 @@ deploy :: service(interval) {
 
   on_run proc(run) {
     match audit.record("deployed build 412 — デプロイ", run=run) {
-      Ok() => { }
+      Ok() => {}
       Err(e) => fail("audit.record: #{e.message}")
     }
   }

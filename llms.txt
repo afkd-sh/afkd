@@ -543,7 +543,7 @@ nightly_review :: service(daily) {
     )) ?? "clean"
     if found != "clean" {
       match ask nightly_codex("Fix what the review found: #{found}") {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(e) => fail("nightly_codex: #{e.message}")
       }
     }
@@ -608,7 +608,7 @@ A **jail** is a named OS confinement policy, enforced by the platform backend
   with the daemon's value, written as strings: `env "HOME", "PATH"`. It gets no others: a
   jail with no `env` passes none, not even `HOME` or `PATH`, and a listed name the daemon
   lacks stays unset. What the config sets for the run is added whatever the list names: the
-  service's `env { }` map, which sets values where a jail's `env` names them,
+  service's `env {}` map, which sets values where a jail's `env` names them,
   `env.vars(…)`, an `sh` call's `env`, afkd's `AFKD_*` variables and the proxy variables
   above. An agent's CLI needs `PATH`, since afkd starts it by name, `HOME` for its own
   files, and the variable its credential is in. An entry that is not a variable's name is
@@ -676,7 +676,7 @@ fix_flaky :: service(interval) {
       _ = ask fixer("Make `cargo test` pass. Keep changes minimal.")
       match sh("cargo test", timeout=20m) {
         Ok(_) => break
-        Err(_) => { }
+        Err(_) => {}
       }
     }
     jailed offline {
@@ -808,7 +808,7 @@ hotfix :: service(manual) {
   on_run proc(_run) {
     // Hold the lane down for the swap.
     match afkd.set_capacity("heavy", 1) {
-      Ok() => { }
+      Ok() => {}
       Err(err) => fail("afkd.set_capacity: #{err.message}")
     }
     $ ./ship-hotfix.sh
@@ -1019,7 +1019,7 @@ Target :: enum { Staging, Production }
 
 ship :: proc(run: afkd.Run, target: Target) {
   match ask architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("architect: #{e.message}")
   }
   if !fs.is_file("#{run.scratch_dir}/notes.md") {
@@ -1296,7 +1296,7 @@ coder :: agent(claude) {
 
 task :: proc(_run: afkd.Run, card: trello.Card) {
   match ask coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("coder: #{e.message}")
   }
   $ cargo test
@@ -1314,11 +1314,11 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.add_member(card) {
-      Ok() => { }
+      Ok() => {}
       Err(added) => fail("trello.add_member: #{added.message}")
     }
     match trello.move_to(card, "In Progress", at=Top) {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
@@ -1327,7 +1327,7 @@ develop :: service(trello) {
 
   on_done proc(_run, card, outcome) {
     match trello.move_to(card, "Review", at=Top) {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
     _ = trello.comment(card, "landed in #{outcome.duration}")
@@ -1570,7 +1570,7 @@ backup :: service(daily) {
 
   on_run proc(_run) {
     match fs.make_dir("/srv/backups/daily", parents=true) {
-      Ok() => { }
+      Ok() => {}
       Err(made) => fail("cannot make the backup dir: #{made.message}")
     }
     $(timeout=30m) ./backup.sh
@@ -1599,7 +1599,7 @@ vite :: service(interval) {
 
   on_run proc(_run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => fail("vite stopped answering")
     }
   }
@@ -1690,7 +1690,7 @@ task :: proc(run: afkd.Run) {
       Build and test as you go.
       `
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("builder: #{e.message}")
     }
     match ask critic(`
@@ -1698,7 +1698,7 @@ task :: proc(run: afkd.Run) {
       Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
       `
     ) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("critic: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/review.ok") { break }

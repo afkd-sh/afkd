@@ -202,7 +202,7 @@ without its `ask`, `critic(prompt)`, is a load error that says so and writes the
 <!-- validate: steps -->
 ```conf
 match ask coder("Implement task/README.md in $AFKD_SCRATCH_DIR; try #{run.id}.") {
-  Ok(_) => { }
+  Ok(_) => {}
   Err(e) => fail("coder: #{e.message}")
 }
 prompt := ok(fs.read_file("docs/agents/40-commit.md")) ?? fail("cannot read 40-commit.md")
@@ -293,12 +293,12 @@ makes one as a value, with a call of the agent kind's package:
 plan_and_build :: proc(coder: claude.Agent, key: str) {
   chat := claude.session(coder) // a new conversation, for this run
   match ask chat("read task/README.md and plan the change") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail(e.message)
   }
   // the same conversation
   match ask chat("now implement the plan") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail(e.message)
   }
   review(chat)
@@ -309,7 +309,7 @@ plan_and_build :: proc(coder: claude.Agent, key: str) {
 
 review :: proc(chat: claude.Session) {
   match ask chat("list the risks in what you just wrote") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail(e.message)
   }
 }
@@ -353,7 +353,7 @@ Bubblewrap (`bwrap`) on Linux.
 - **`env` names the daemon's environment variables a confined step gets**, each with the
   daemon's value: `env "HOME", "PATH"`. It gets no others, so a jail with no `env` passes
   none, not even `HOME` or `PATH`, and a listed name the daemon lacks stays unset. What the
-  config sets for the run reaches it whatever the list names: the service's `env { }`, a map
+  config sets for the run reaches it whatever the list names: the service's `env {}`, a map
   that sets values where a jail's `env` lists names, `env.vars(…)`, an `sh` call's `env`,
   afkd's `AFKD_*` variables and the proxy variables `network` adds. An agent's CLI needs
   `PATH`, since afkd starts it by name, `HOME` for its own files, and the variable its
@@ -430,7 +430,7 @@ fix_flaky :: service(interval) {
     $ git fetch origin main
     jailed repo_only {
       match ask fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.") {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(e) => fail("fixer: #{e.message}")
       }
     }
@@ -822,7 +822,7 @@ vite :: service(interval) {
 
   on_run proc(_run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(_) => fail("vite stopped answering")
     }
   }
@@ -972,7 +972,7 @@ bosse :: service(manual) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
     with env.vars({ CLAUDE_CONFIG_DIR: dir }) {
       match ask builder("Take the next task in the queue, in English or 日本語.") {
-        Ok(_) => { }
+        Ok(_) => {}
         Err(e) => fail("builder: #{e.message}")
       }
     }
@@ -1059,7 +1059,7 @@ design :: service(manual) {
 
   on_run proc(run) {
     match ask architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.") {
-      Ok(_) => { }
+      Ok(_) => {}
       Err(e) => fail("architect: #{e.message}")
     }
     if !fs.is_file("#{run.scratch_dir}/design.md") {
@@ -1403,26 +1403,26 @@ housekeeping :: service(interval) {
   every      24h
   run_missed true
 
-  on_run proc(_run) { }
+  on_run proc(_run) {}
 }
 nightly_report :: service(daily) {
   at         "02:00"
   run_missed true
 
-  on_run proc(_run) { }
+  on_run proc(_run) {}
 }
 sweep :: service(hourly) {
   at         ":15"
   run_missed true
 
-  on_run proc(_run) { }
+  on_run proc(_run) {}
 }
 invoices :: service(monthly) {
   day        1
   at         "06:00"
   run_missed true
 
-  on_run proc(_run) { }
+  on_run proc(_run) {}
 }
 ```
 
@@ -1499,7 +1499,7 @@ coder :: agent(claude) {
 
 task :: proc(_run: afkd.Run, card: trello.Card) {
   match ask coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
-    Ok(_) => { }
+    Ok(_) => {}
     Err(e) => fail("coder: #{e.message}")
   }
   $ cargo test
@@ -1517,11 +1517,11 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.add_member(card) {
-      Ok() => { }
+      Ok() => {}
       Err(added) => fail("trello.add_member: #{added.message}")
     }
     match trello.move_to(card, "In Progress", at=Top) {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
@@ -1530,7 +1530,7 @@ develop :: service(trello) {
 
   on_done proc(_run, card, outcome) {
     match trello.move_to(card, "Review", at=Top) {
-      Ok() => { }
+      Ok() => {}
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
     _ = trello.comment(card, "landed in #{outcome.duration}")
