@@ -804,7 +804,7 @@ nightly :: service(daily) {
 
 - `name :: proc(parameters) -> T { … }` declares a proc at the top level of the file. Its name is `lower_snake`, as a service's is.
 - `-> bool` is the type it returns, and the body's last expression, the `match`, is the value it gives back: `true` or `false`, from the arm that runs. `return value` gives one back early, from inside an `if` or a loop. A proc that returns nothing, such as `note`, leaves the arrow out.
-- An `if` with an `else` gives a value the same way, the last line of the branch that runs: `word := if passed { "pass" } else { "fail" }`. Without the `else` it gives none, so using one as a value is a load error whose hint adds the `else`.
+- An `if` with an `else` gives a value the same way, the last line of the branch that runs: `word := if passed { "pass" } else { "fail" }`. Every branch gives one type, except that a branch of `nil` beside one of a type `X`, in either order, makes the value an `X?`: `card := if len(cards) > 0 { cards[0] } else { nil }` is a `Card?`, read with `card ?? fallback` or `if card != nil { … }`. Without the `else` it gives none, so using one as a value is a load error whose hint adds the `else`.
 - A call is the name and its arguments. A call that returns a value goes wherever the value does, here a condition, and one that returns nothing is a statement of its own.
 - A proc may call itself, directly or through other procs, up to 256 calls deep: a call past that fails the run.
 
@@ -982,7 +982,7 @@ route :: service(manual) {
 - `Ok` and `Err` take the result's other type from where they stand: `Ok(lane)` here is a `result[int, str]` because the proc returns one.
 - `match` runs the arm of the case the result holds, with its value, or its error, under the arm's name. Each case needs an arm, or a last `_ =>` arm takes the rest; a case left out is a load error.
 - `match` takes an enum value too, one arm per member, as `Low => …`. A member that carries values, declared `Failed(str, int)` and built `Failed("red", 101)`, is matched with a place for each value: `Failed(why, _) => fail(why)`.
-- A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, and an arm that ends in `fail(…)` or `return` fits beside any.
+- A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, but arms of `nil` beside arms of a type `X` give an `X?`, and an arm that ends in `fail(…)` or `return` fits beside any.
 - A place may be a literal as well as a name: `Ok([ ]) => return 0, [ ]` takes only an empty list, and the `Ok(w) => w` arm below it takes every other one. A literal arm covers nothing by itself, so each case still needs an arm without literals, or `_`.
 - `ok` is a prelude function: `ok(r)` gives the `Ok` value, or `nil` on `Err`, so `ok(r) ??` gives the value or the fallback. `??` takes a `T?` alone: a result on its left is a load error, because an error says what went wrong and a fallback over it would hide it.
 

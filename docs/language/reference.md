@@ -1910,7 +1910,7 @@ if_stmt = 'if' expr block [ 'else' ( if_stmt | block ) ]
 - `else` and `else if` follow the closing `}` on the same line.
 - A check against `nil` narrows a `T?` local or parameter where the check holds (§2.6).
 - When every branch of an `if … else` ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, code after it never runs, which is a warning.
-- An `if … else` where a value stands is a value: the value of the branch that runs, each branch's block giving its last expression (§4.1). Every branch gives one type. A typed local, a parameter or a return type gives each branch its type, so one branch's `nil` fits a `T?`.
+- An `if … else` where a value stands is a value: the value of the branch that runs, each branch's block giving its last expression (§4.1). Every branch gives one type. A typed local, a parameter or a return type gives each branch its type, so one branch's `nil` fits a `T?`. With no type from the context, branches that give one type `X` and `nil`, or `X` and `X?`, in any order and any number, give an `X?`: `card := if len(cards) > 0 { cards[0] } else { nil }` is a `Card?`. Branches of two other types are `expected <first>, found <later>`, and `nil` in every branch has no type.
 - A branch that ends its path with `return`, `break`, `continue` or a call typed `!` such as `fail(…)` gives no value, so it fits beside a branch of any type. Its `return`, `break` or `continue` leaves the statement the `if` stands in, as it would on a line of its own.
 - An `if` without `else` gives no value. Where a value stands it is an error, and so is one that ends a block whose value is used when its own block ends on a value.
 - An `if`, `match` or `with` value is code, so a constant, a parameter's default and a setting, which are known at load, cannot be one (§5.2, §6.1).
@@ -1931,6 +1931,13 @@ owner :: proc(name: str, claimed: bool) -> str {
     return "free"
   }
   "#{who ?? "nobody"} (#{width})"
+}
+
+Card :: struct { title: str }
+
+first_card :: proc(cards: list[Card]) -> str {
+  card := if len(cards) > 0 { cards[0] } else { nil }
+  (card ?? Card{ title: "none — なし" }).title
 }
 ```
 
@@ -2435,7 +2442,7 @@ literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 - A `match` each of whose arms ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
 - An arm whose `=>` ends its line takes its one statement from the next line, whatever it is: an `if`, a call, a literal, a `{ … }` block or a `$` line. The arm after it starts at the next pattern. The statement has to start on the very next line: a blank line or a comment line between is an error, as is a `}` or the end of the file there. A comment that ends the `=>`'s own line is allowed, `Ok(c) => // the first card`; a `/* … */` that spans lines counts as the line break, and the lines inside it count for nothing, so `Ok(c) => /* a⏎ b */ v` and `Ok(c) => /* a⏎ b */⏎ v` both take `v` from the next line, and `afkd fmt` prints the second. `afkd fmt` keeps the value on the next line, one step past the pattern, and does not join it to the `=>`.
-- A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { Ok(v) => v; Err(_) => 0 }`. An arm that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value and fits beside the others, so `Err(e) => fail(…)` stands next to `Ok(v) => v`.
+- A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { Ok(v) => v; Err(_) => 0 }`. With no type from the context, arms that give one type `X` and `nil`, or `X` and `X?`, in any order and any number, give an `X?`; arms of two other types are `expected <first>, found <later>`, and a typed local, a parameter or a return type gives each arm its type. An arm that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value and fits beside the others, so `Err(e) => fail(…)` stands next to `Ok(v) => v`.
 - `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.` or an `<op>=` follows it, and where a value stands and a value follows it, but not a `(` that touches it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
 - `afkd fmt` puts each arm on a line of its own, and keeps the comments between arms.
 

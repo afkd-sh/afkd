@@ -4392,6 +4392,16 @@ impl<'a> Checker<'a> {
         self.unpathed(sc, |this, sc| this.expr_kind(sc, expr, expected, pos))
     }
 
+    /// Reports the `nil` at `span`, which has no type to take from where it stands.
+    pub(super) fn nil_has_no_type(&mut self, sc: &Scope<'a>, span: Span) {
+        self.push(
+            sc.file,
+            Diagnostic::error(span, "nil has no type here").hint(
+                "nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place",
+            ),
+        );
+    }
+
     /// [`Checker::expr`] by `expr`'s kind.
     fn expr_kind(
         &mut self,
@@ -4415,12 +4425,7 @@ impl<'a> Checker<'a> {
                     Type::Unknown
                 }
                 None => {
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(expr.span, "nil has no type here").hint(
-                            "nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place",
-                        ),
-                    );
+                    self.nil_has_no_type(sc, expr.span);
                     Type::Unknown
                 }
             },

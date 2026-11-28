@@ -1,0 +1,72 @@
+// case: check
+// spec: 4.5, 4.14
+// An `if` or a `match` with no type around it whose branches give one type `X` and `nil`, in
+// any order and any number of each, gives an `X?`, and so do branches of `X` and `X?`. Each
+// result below is read with `??` or checked against `nil`, so it loads only as an optional:
+// `??` on a value that is never nil is an error.
+Card :: struct { title: str, lane: str }
+
+Stage :: enum { Todo, Doing, Done }
+
+first_title :: proc(cards: list[Card]) -> str {
+  // `nil` last.
+  last := if len(cards) > 0 { cards[0] } else { nil }
+  // `nil` first.
+  early := if len(cards) == 0 { nil } else { cards[0] }
+  // Several branches, several of them `nil`.
+  chain := if len(cards) == 0 {
+    nil
+  } else if len(cards) == 1 {
+    cards[0]
+  } else if len(cards) == 2 {
+    nil
+  } else {
+    nil
+  }
+  fallback := Card{ title: "未定 — ñandú", lane: "待ち" }
+  a := last ?? fallback
+  b := early ?? fallback
+  c := chain ?? fallback
+  "#{a.title} #{b.title} #{c.lane}"
+}
+
+lane_of :: proc(cards: list[Card], stage: Stage) -> str {
+  // A `nil` arm first, and one last.
+  head := match stage {
+    Todo => nil
+    Doing => cards[0]
+    Done => cards[1]
+  }
+  tail := match stage {
+    Todo => cards[0]
+    Doing => cards[1]
+    Done => nil
+  }
+  if head != nil {
+    return head.lane
+  }
+  (tail ?? Card{ title: "なし", lane: "ünknown" }).lane
+}
+
+widen :: proc(cards: list[Card], maybe: Card?, stage: Stage) -> str {
+  n := len(cards)
+  // `X` beside `X?`, in both orders.
+  x_first := if n > 0 { cards[0] } else { maybe }
+  x_last := if n > 0 { maybe } else { cards[0] }
+  // `nil` beside an `X?` value.
+  maybe_or_nil := if n > 0 { maybe } else { nil }
+  nil_or_maybe := if n > 0 { nil } else { maybe }
+  mixed := match stage {
+    Todo => maybe
+    Doing => nil
+    Done => cards[0]
+  }
+  spare := Card{ title: "代わり", lane: "ø" }
+  a := x_first ?? spare
+  b := x_last ?? spare
+  c := maybe_or_nil ?? spare
+  if nil_or_maybe != nil {
+    return nil_or_maybe.title
+  }
+  "#{a.title} #{b.title} #{c.lane} #{(mixed ?? spare).title}"
+}

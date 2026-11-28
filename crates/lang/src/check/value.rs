@@ -3,6 +3,9 @@
 //! its last statement when that is an expression (§4.5, §4.12, §4.14, §8.2). A branch that ends
 //! its path with `return`, `break`, `continue` or a statement that is a call typed `!`,
 //! `fail(…)` or a call of a proc that returns `!`, gives `!`, which fits beside any value.
+//! With no type from the context, blocks that give one type `X` and `nil`, or `X` and `X?`,
+//! in any order and any number, give an `X?`; blocks of two other types are an error, and a
+//! typed local, a parameter or a return type gives each block its type.
 
 use super::{bind_locals, strip_parens, Checker, Declared, Scope, Site, Why, DEFAULT_HINT, VALUE};
 use crate::ast::{Block, Else, Expr, ExprKind, IfStmt, ParallelBody, Stmt, StmtKind};
@@ -97,6 +100,12 @@ impl<'a> Branch<'a> {
         }
     }
 
+    /// Whether its last statement is a bare `nil`.
+    fn ends_in_nil(self) -> bool {
+        self.last()
+            .is_some_and(|stmt| matches!(&stmt.kind, StmtKind::Expr(value) if super::is_nil(value)))
+    }
+
     /// Whether its last statement is a value that takes its type from the context:
     /// `nil`, an empty literal, a member's word.
     fn takes_context(self, checker: &Checker<'a>, sc: &Scope<'a>) -> bool {
@@ -106,7 +115,10 @@ impl<'a> Branch<'a> {
     }
 }
 
-/// The values of one construct's blocks, joined as each is walked.
+/// The values of one construct's blocks, joined as each is walked. With no type from the
+/// context, blocks that give one type `X` and `nil`, in any order, give an `X?` (§4.5, §4.14):
+/// a `nil` after a block that gave `X` is checked as an `X?`, and one before any is kept
+/// in `nils` until a block gives a type.
 pub(super) struct Joined {
     construct: Construct,
     /// The type the blocks give so far, and where the first that gave it gives it.
@@ -117,6 +129,10 @@ pub(super) struct Joined {
     broken: bool,
     /// Where each block that gave no value ends, reported once every block is walked.
     nothing: Vec<Span>,
+    /// Where each `nil` a block gave stands, while no block had yet given a type. The
+    /// blocks give an `X?` when one does later; each is reported as having no type when
+    /// none does.
+    nils: Vec<Span>,
 }
 
 impl Joined {
@@ -127,6 +143,7 @@ impl Joined {
             gave: false,
             broken: false,
             nothing: Vec::new(),
+            nils: Vec::new(),
         }
     }
 
@@ -139,6 +156,9 @@ impl Joined {
         let ty = match (expected, &self.common) {
             _ if !self.gave && !self.broken => Type::Never,
             (Some((ty, _)), _) => ty.clone(),
+            (None, Some((ty, _))) if !self.broken && !self.nils.is_empty() => {
+                Type::optional(ty.clone())
+            }
             (None, Some((ty, _))) if !self.broken => ty.clone(),
             (None, _) => Type::Unknown,
         };
@@ -562,12 +582,20 @@ impl<'a> Checker<'a> {
                     .hint("end it on the value it gives, or on return, break, continue or fail(…)"),
             );
         }
+        if expected.is_none() && joined.common.is_none() {
+            for &at in &joined.nils {
+                self.nil_has_no_type(sc, at);
+            }
+        }
         joined.gives(expected)
     }
 
     /// Walks `branch`, one block of a construct, and joins what it gives into `joined`
     /// when `want` asks for its value. Without a type from the context, a value that
-    /// takes one takes the type the blocks before it gave.
+    /// takes one takes the type the blocks before it gave, and a `nil` takes that type's
+    /// optional, so blocks of an `X` and a `nil` give an `X?` (§4.5, §4.14). A `nil` before
+    /// any block gave a type is walked with none and kept in `joined`, to be reported
+    /// there when none ever does.
     fn branch_value(
         &mut self,
         sc: &mut Scope<'a>,
@@ -583,6 +611,16 @@ impl<'a> Checker<'a> {
             return;
         };
         let shared = match (&joined.common, expected) {
+            // A `nil` fits the `X?` the blocks give with an `X`; before any block gave a
+            // type it is walked with none, and kept for when one does.
+            (Some((ty, at)), None) if branch.ends_in_nil() => Some((
+                Type::optional(ty.clone()),
+                Why::Branch {
+                    what: joined.construct.branch(),
+                    at: *at,
+                },
+            )),
+            (None, None) if branch.ends_in_nil() => Some((Type::Unknown, Why::Plain)),
             (Some((ty, at)), None) if branch.takes_context(self, sc) => Some((
                 ty.clone(),
                 Why::Branch {
@@ -605,6 +643,10 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let at = value.map_or_else(|| branch.last_span(), |value| value.span);
+                if joined.common.is_none() && value.is_some_and(super::is_nil) {
+                    joined.nils.push(at);
+                    return;
+                }
                 let Some((common, first)) = joined.common.take() else {
                     joined.common = Some((ty, at));
                     return;
