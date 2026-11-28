@@ -567,6 +567,26 @@ daemon.afk:7:5: error: unexpected `|` before a match arm
     | Ok(v) => return v
     ^
   hint: write the arm without it: Ok(v) => return v
+== parser/arm_arrow_before_a_blank_line ==
+daemon.afk:7:11: error: expected the arm's statement after `=>`, found a blank line
+    Ok(v) =>
+          ^^
+  hint: a line ending in `=>` takes its statement from the next line: write it there, or on the `=>`'s line
+== parser/arm_arrow_before_the_close ==
+daemon.afk:8:12: error: expected the arm's statement after `=>`, found `}`
+    Err(e) =>
+           ^^
+  hint: a line ending in `=>` takes its statement from the next line: write it there, or on the `=>`'s line
+== parser/arm_arrow_before_a_comment_line ==
+daemon.afk:7:11: error: expected the arm's statement after `=>`, found a comment line
+    Ok(v) =>
+          ^^
+  hint: a line ending in `=>` takes its statement from the next line: write it there, or on the `=>`'s line
+== parser/arm_arrow_before_a_blank_line_after_a_block_comment ==
+daemon.afk:7:11: error: expected the arm's statement after `=>`, found a blank line
+    Ok(v) => /* 半分
+          ^^
+  hint: a line ending in `=>` takes its statement from the next line: write it there, or on the `=>`'s line
 == parser/parallel_argument ==
 daemon.afk:2:11: error: `parallel` takes only `max=N`
   parallel(limit=2) {

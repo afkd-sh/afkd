@@ -1972,3 +1972,35 @@ fn a_list_item_that_does_not_read_breaks_a_literal_but_not_a_call_or_a_proc() {
         "kanban/kanban.afk:1:17: error: expected an expression, found `]`\nX :: [\"日本\", 1 + ]\n                  ^\nkanban/kanban.afk:2:17: error: expected an expression, found `]`\nY :: {\"k\": [2 + ]}\n                ^\nkanban/kanban.afk:3:12: error: expected an expression, found `,`\nZ :: f(1 + , 2)\n           ^\nkanban/kanban.afk:4:14: error: expected a type, found `,`\np :: proc(a: , b: int) -> int { return b }\n             ^\n"
     );
 }
+
+#[test]
+fn an_arm_value_on_the_next_line_parses_as_on_the_arrows_line() {
+    // The value on the line after `=>` is the arm's one statement, as on the `=>`'s line:
+    // the same tree, for an `if`, a call, a literal, a block and a `$` line.
+    let same = "p :: proc() {\n  match r {\n    Ok(c) => if c > 0 { go(c) } else { stop() }\n    Err(e) => fail(\"✗ #{e}\")\n    Ok(_) => \"日本\"\n    Err(_) => { go(1) }\n    _ => $ echo ü\n  }\n}\n";
+    let next = "p :: proc() {\n  match r {\n    Ok(c) =>\n      if c > 0 { go(c) } else { stop() }\n    Err(e) => // why\n      fail(\"✗ #{e}\")\n    Ok(_) =>\n      \"日本\"\n    Err(_) =>\n      { go(1) }\n    _ =>\n      $ echo ü\n  }\n}\n";
+    assert_eq!(support::parse_diagnostics(same), "");
+    assert_eq!(support::parse_diagnostics(next), "");
+    let tree = support::tree(same);
+    assert!(tree.contains("Ok(c)"), "{tree}");
+    assert_eq!(support::tree(next), tree);
+}
+
+#[test]
+fn a_line_break_inside_a_block_comment_on_an_arm_arrow_is_not_counted() {
+    // A `/* */` that spans lines ends its line where it closes, so the value after it is
+    // the next line's, on the comment's last line or the one after: the tree of the arm
+    // with its value on the `=>`'s line. A blank line after the comment is still one.
+    let same = "p :: proc() {\n  match r {\n    Ok(c) => go(c)\n    Err(_) => \"日本\"\n  }\n}\n";
+    for next in [
+        "p :: proc() {\n  match r {\n    Ok(c) => /* a\n b */ go(c)\n    Err(_) => /* ü */\n      \"日本\"\n  }\n}\n",
+        "p :: proc() {\n  match r {\n    Ok(c) => /* a\n b */\n      go(c)\n    Err(_) => /* ü\n */ \"日本\"\n  }\n}\n",
+    ] {
+        assert_eq!(support::parse_diagnostics(next), "", "{next}");
+        assert_eq!(support::tree(next), support::tree(same), "{next}");
+    }
+    let blank = "p :: proc() {\n  match r {\n    Ok(c) => /* a\n b */\n\n    Err(_) => 0\n  }\n}\n";
+    let out = support::parse_diagnostics(blank);
+    assert_eq!(out.matches("error:").count(), 1, "{out}");
+    assert!(out.contains("found a blank line"), "{out}");
+}

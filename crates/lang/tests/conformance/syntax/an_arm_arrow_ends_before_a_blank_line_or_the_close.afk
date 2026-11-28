@@ -1,0 +1,40 @@
+// case: fail
+// spec: 4.14
+// An arm's `=>` that ends its line takes the very next line. A blank line, a comment line,
+// a `}` or the end of the file there is the one error, at the `=>`, and nothing cascades.
+lane_of :: proc(name: str) -> result[int, str] {
+  if name == "ops" {
+    return Ok(1)
+  }
+  Err("no lane named #{name} — 日本")
+}
+
+blank :: proc(name: str) -> int {
+  match lane_of(name) {
+    Ok(lane) => // error: expected the arm's statement after `=>`, found a blank line // hint: a line ending in `=>` takes its statement from the next line: write it there, or on the `=>`'s line
+
+    Err(_) => 0
+  }
+}
+
+close :: proc(name: str) -> int {
+  match lane_of(name) {
+    Ok(lane) => lane
+    Err(_) => // error: expected the arm's statement after `=>`, found `}` // hint: a line ending in `=>` takes its statement from the next line: write it there, or on the `=>`'s line
+  }
+}
+
+comment :: proc(name: str) -> int {
+  match lane_of(name) {
+    Ok(lane) => // error: expected the arm's statement after `=>`, found a comment line // hint: a line ending in `=>` takes its statement from the next line: write it there, or on the `=>`'s line
+      // the lane it names
+      lane
+    Err(_) => 0
+  }
+}
+
+// The file's own `{`s are unclosed there too, which is the file's end, not the arm's.
+eof :: proc(name: str) -> int { // error: unclosed `{` // hint: close it with `}`
+  match lane_of(name) { // error: unclosed `{` // hint: close it with `}`
+    Ok(lane) => lane
+    Err(_) => // error: expected the arm's statement after `=>`, found the end of the file // hint: a line ending in `=>` takes its statement from the next line: write it there, or on the `=>`'s line

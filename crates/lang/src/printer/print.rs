@@ -19,7 +19,7 @@ use crate::ast::{
     SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
-use crate::lexer::lex;
+use crate::lexer::{gap_lines, lex};
 
 /// A package file's canonical text.
 pub(super) fn file(file: &File, src: &str) -> String {
@@ -1000,12 +1000,52 @@ impl<'s> Printer<'s> {
             // A file that does not parse is never printed.
             PatternKind::Error => Doc::text(self.slice(arm.pattern.span)),
         };
-        let body = self.stmt(&arm.body);
-        Doc::Concat(vec![
-            pattern,
-            Doc::text(" => "),
-            self.with_trivia(arm.body.span, &arm.body.trivia, body),
-        ])
+        // A value the author broke onto the line after the `=>` stays there, one step
+        // past the pattern, and is not joined to the `=>` (reference §4.14). The parser
+        // refuses a comment line between, so the comments leading the value are the
+        // ones that ended the `=>`'s own line, and any `/* */` on the value's own line. A
+        // line break inside a `/* */` is none, but a `/* */` that spans lines ends its
+        // line, as the parser reads it.
+        let from = arm.pattern.span.end;
+        let broke = gap_lines(self.slice(Span::new(from, arm.body.span.start))).len() > 1;
+        if !broke {
+            let body = self.stmt(&arm.body);
+            return Doc::Concat(vec![
+                pattern,
+                Doc::text(" => "),
+                self.with_trivia(arm.body.span, &arm.body.trivia, body),
+            ]);
+        }
+        let mut docs = vec![pattern, Doc::text(" =>")];
+        // The comments that began on the `=>`'s line stay on it; the rest began on the
+        // value's line, after a line break, so they lead the value there.
+        let (on_arrow, on_value): (Vec<&Comment>, Vec<&Comment>) = arm
+            .body
+            .trivia
+            .leading()
+            .iter()
+            .partition(|c| gap_lines(self.slice(Span::new(from, c.span.start))).len() == 1);
+        for comment in on_arrow {
+            docs.push(Doc::text(" "));
+            docs.push(comment_doc(comment));
+        }
+        let value = self.deeper(|p| {
+            let mut value = vec![Doc::HardLine];
+            for comment in on_value {
+                value.push(comment_doc(comment));
+                value.push(Doc::text(" "));
+            }
+            value.push(p.stmt(&arm.body));
+            let trailing = arm.body.trivia.trailing();
+            if arm.body.span.end == p.item_end {
+                p.hoisted.extend(trailing.iter().cloned());
+            } else {
+                value.extend(p.trailing(trailing));
+            }
+            Doc::Concat(value)
+        });
+        docs.push(Doc::indent(value));
+        Doc::Concat(docs)
     }
 
     fn for_stmt(&mut self, stmt: &ForStmt) -> Doc {

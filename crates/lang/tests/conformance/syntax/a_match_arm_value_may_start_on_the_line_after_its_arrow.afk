@@ -1,0 +1,109 @@
+// case: check
+// spec: 4.14
+// An arm whose `=>` ends its line takes its one statement from the next line: an `if`, a
+// call, a literal, a `{ … }` block, a `$` line or a `return`. The arm after it starts at
+// the next pattern, and the same `if` on the `=>`'s line still loads.
+import "std:io"
+
+cards :: proc(label: str) -> result[list[str], str] {
+  if label == "" {
+    return Err("no label — ラベルなし")
+  }
+  Ok([ "カード #{label}" ])
+}
+
+first_card :: proc(label: str) -> str? {
+  card: str? = match cards(label) {
+    Ok(c) =>
+      if len(c) > 0 {
+        c[0]
+      } else {
+        nil
+      }
+    Err(e) => fail("could not fetch cards: #{e}")
+  }
+  card
+}
+
+same_line :: proc(label: str) -> str? {
+  card: str? = match cards(label) {
+    Ok(c) => if len(c) > 0 { c[0] } else { nil }
+    Err(e) => fail("could not fetch cards: #{e}")
+  }
+  card
+}
+
+in_a_statement :: proc(label: str) -> int {
+  match cards(label) {
+    Ok(c) =>
+      io.println("cards: #{len(c)}")
+    Err(e) =>
+      io.println("✗ #{e}")
+  }
+  match cards(label) {
+    Ok(_) =>
+      io.println("日本")
+    Err(_) =>
+      {
+        io.println("naïve — 失敗")
+        io.println("again")
+      }
+  }
+  match cards(label) {
+    Ok(_) =>
+      $ echo "ü — 成功"
+    Err(_) =>
+      return 0
+  }
+  1
+}
+
+in_a_value :: proc(label: str) -> str {
+  a := match cards(label) {
+    Ok(c) =>
+      "first #{c[0]}"
+    Err(e) =>
+      fail("✗ #{e}")
+  }
+  b := match cards(label) {
+    Ok(c) =>
+      len(c)
+    Err(_) =>
+      0
+  }
+  third := match cards(label) {
+    Ok(c) =>
+      {
+        n := len(c)
+        "あ #{n}"
+      }
+    Err(e) =>
+      "ü #{e}"
+  }
+  d := match cards(label) {
+    Ok(c) =>
+      c[0]
+    Err(_) =>
+      return "none — 無"
+  }
+  "#{a} #{b} #{third} #{d}"
+}
+
+// A `/* */` that spans lines ends its line where it closes, so the value is the next
+// line's whether it follows on the line break or on the comment's own last line.
+after_a_block_comment :: proc(label: str) -> int {
+  a := match cards(label) {
+    Ok(c) => /* the cards
+      of 日本 */
+      len(c)
+    Err(_) => /* none,
+      ü */ 0
+  }
+  a
+}
+
+main :: proc() {
+  io.println("#{first_card("ops") ?? "—"} #{same_line("ops") ?? "—"}")
+  io.println("#{in_a_statement("ウェブ")} #{in_a_value("ops")}")
+  io.println("#{after_a_block_comment("ops")}")
+}

@@ -1,0 +1,43 @@
+// case: run
+// spec: 4.14
+// An arm whose `=>` ends its line takes its statement from the next line: an `if` gives
+// the value it picks, and a `$` line runs, as when they sit on the `=>`'s line.
+import "afkd"; import "svc:manual"
+
+lane_of :: proc(name: str) -> result[int, str] {
+  if name == "ops" {
+    return Ok(2)
+  }
+  if name == "idle" {
+    return Ok(0)
+  }
+  Err("no lane named #{name}")
+}
+
+describe :: proc(name: str) -> str {
+  match lane_of(name) {
+    Ok(lane) =>
+      if lane > 0 {
+        "lane #{lane} — 日本"
+      } else {
+        "an idle lane"
+      }
+    Err(e) =>
+      "✗ #{e}"
+  }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    for name in [ "ops", "idle", "ウェブ" ] {
+      text := describe(name)
+      $ echo #{text}
+      match lane_of(name) {
+        Ok(lane) =>
+          $ echo ran #{lane}
+        Err(_) =>
+          $ echo skipped #{name}
+      }
+    }
+  }
+}

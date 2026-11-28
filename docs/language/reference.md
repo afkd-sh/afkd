@@ -197,6 +197,7 @@ run_check :: proc(name: str, dir := ".") -> bool {
 - Inside `( )`, `[ ]` and a map literal's `{ }`, line breaks are not significant. An expression that has to span lines is wrapped in parentheses.
 - A setting whose list value ends in `,` continues on the next line. Blank lines and comment lines in between are skipped, and the next item either ends the value or carries it on with another `,`.
 - A line whose first token is `|>` continues the line before, past blank and comment lines, so a chain of calls broken before each `|>` is one expression (§3.8).
+- A line that ends in a match arm's `=>` continues on the next line, which holds the arm's statement (§4.14).
 - `\` continues a line only on a `$` line, where it belongs to the shell (§4.10).
 
 `work_jail :: jail { network []; read_only [ "/srv" ] }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
@@ -2413,7 +2414,7 @@ match git.is_merged("HEAD", into="origin/master") {
 
 ```text
 match_stmt = 'match' expr '{' { arm term } '}'
-arm        = pattern '=>' ( statement | block )
+arm        = pattern '=>' [ newline ] ( statement | block )
 pattern    = name [ '(' place { ',' place } [ ',' ] ')' ] | [ 'mut' ] name | '_'
 place      = [ 'mut' ] name | '_' | literal
 literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
@@ -2433,6 +2434,7 @@ literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 - Every case is covered: a case no arm takes, an arm after `_` or after a name that binds the value whole, and a second arm for one case are each an error. A `_`, or a name, that takes nothing left is allowed.
 - A `match` each of whose arms ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
+- An arm whose `=>` ends its line takes its one statement from the next line, whatever it is: an `if`, a call, a literal, a `{ … }` block or a `$` line. The arm after it starts at the next pattern. The statement has to start on the very next line: a blank line or a comment line between is an error, as is a `}` or the end of the file there. A comment that ends the `=>`'s own line is allowed, `Ok(c) => // the first card`; a `/* … */` that spans lines counts as the line break, and the lines inside it count for nothing, so `Ok(c) => /* a⏎ b */ v` and `Ok(c) => /* a⏎ b */⏎ v` both take `v` from the next line, and `afkd fmt` prints the second. `afkd fmt` keeps the value on the next line, one step past the pattern, and does not join it to the `=>`.
 - A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { Ok(v) => v; Err(_) => 0 }`. An arm that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value and fits beside the others, so `Err(e) => fail(…)` stands next to `Ok(v) => v`.
 - `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.` or an `<op>=` follows it, and where a value stands and a value follows it, but not a `(` that touches it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
 - `afkd fmt` puts each arm on a line of its own, and keeps the comments between arms.
@@ -2515,6 +2517,7 @@ latest :: proc(body: str) -> result[str, str] {
 - `cannot match <type>, which may be nil`, as in `cannot match a Level?, which may be nil`. Its hint checks it first or gives a fallback, as §2.6's does.
 - `cannot match <type>`, as in `cannot match a str`. Hint: `match takes a result[T, E] or an enum value`.
 - `` unexpected `|` before a match arm ``. Hint: `write the arm without it: Ok(v) => v`, the arm as written.
+- `` expected the arm's statement after `=>`, found a blank line ``, and the same for `a comment line`, `` `}` `` and `the end of the file`, at the `=>`. Hint: ``a line ending in `=>` takes its statement from the next line: write it there, or on the `=>`'s line``.
 - `expected a pattern: Member, Member(…) or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
 - `expected a name to bind, _ or a literal, found <token>`, inside `Ok(…)`, `Err(…)` or a member's places, as for a float, a duration or `-1`.
 - `a list place is the empty list [ ]` and `a map place is the empty map { }`, for a list or map with items in a place, and `a literal place holds no #{…}`, for a string that interpolates. Hint: `bind it and test it in the arm`.

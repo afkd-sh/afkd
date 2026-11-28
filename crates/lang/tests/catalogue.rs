@@ -801,6 +801,26 @@ fn cases() -> Vec<Case> {
             "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | Ok(v) => return v\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
+            "parser/arm_arrow_before_a_blank_line",
+            "found a blank line",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) =>\n\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+        ),
+        main_case(
+            "parser/arm_arrow_before_the_close",
+            "expected the arm's statement after `=>`, found `}`",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) => return v\n    Err(e) =>\n  }\n}\n",
+        ),
+        main_case(
+            "parser/arm_arrow_before_a_comment_line",
+            "found a comment line",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) =>\n      // 半分\n      return v\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+        ),
+        main_case(
+            "parser/arm_arrow_before_a_blank_line_after_a_block_comment",
+            "found a blank line",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) => /* 半分\n      ü */\n\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+        ),
+        main_case(
             "parser/parallel_argument",
             "takes only `max=N`",
             "go :: proc() {\n  parallel(limit=2) {\n  }\n}\n",
@@ -4151,7 +4171,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 524;
+const SITES: usize = 525;
 
 #[test]
 fn the_catalogue_covers_every_site() {

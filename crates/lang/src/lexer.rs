@@ -367,6 +367,53 @@ pub fn lex(src: &str) -> Lexed {
     }
 }
 
+/// The lines of `gap`, text that holds only blanks and comments, such as what lies
+/// between a match arm's `=>` and its statement (§4.14). It splits at each `\n` outside a
+/// comment, so one inside a `/* */` ends no line, the way a comment holds no token. A
+/// `/* */` that spans lines is a line end where it closes (§2.3, the lexer's `Newline`),
+/// so when no `\n` outside a comment is there, it leaves an empty second line. The
+/// number of line breaks is one less than the lines.
+pub(crate) fn gap_lines(gap: &str) -> Vec<&str> {
+    let bytes = gap.as_bytes();
+    let mut lines = Vec::new();
+    let (mut from, mut i, mut spans_lines) = (0, 0, false);
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"//") {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i..].starts_with(b"/*") {
+            let mut depth = 0usize;
+            while i < bytes.len() {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    spans_lines |= bytes[i] == b'\n';
+                    i += 1;
+                }
+            }
+        } else {
+            if bytes[i] == b'\n' {
+                lines.push(&gap[from..i]);
+                from = i + 1;
+            }
+            i += 1;
+        }
+    }
+    lines.push(&gap[from..]);
+    if lines.len() == 1 && spans_lines {
+        lines.push("");
+    }
+    lines
+}
+
 /// How to fix a `$` command where a value cannot be one; the parser's misplaced `$`
 /// shares it.
 pub(crate) const DOLLAR_HINT: &str = "the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`";

@@ -19,7 +19,7 @@ use crate::ast::{
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::dollar::{self, Quote};
-use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
+use crate::lexer::{gap_lines, lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::{is_type_cased, Case};
 use crate::suggest::{shortened, snippet};
 use crate::trivia;
@@ -3558,16 +3558,20 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `pattern => statement`. A `|` before it, as other languages write an arm, is
-    /// reported, and the arm read on without it, so nothing cascades.
+    /// `pattern => statement`. A `=>` that ends its line takes its one statement from the
+    /// very next line (§4.14), whatever it is, and the arm after it starts at the next
+    /// pattern; a blank line, a comment line, a `}` or the end of the file after the
+    /// `=>` is an error at the `=>`. A `|` before the pattern, as other languages write
+    /// an arm, is reported, and the arm read on without it, so nothing cascades.
     fn arm(&mut self) -> PResult<MatchArm> {
         let bar = self.eat(&TokenKind::Pipe);
         let start = self.peek().span.start;
         let pattern = self.pattern()?;
-        if self.eat(&TokenKind::FatArrow).is_none() {
+        let Some(arrow) = self.eat(&TokenKind::FatArrow) else {
             let hint = "an arm is <pattern> => <statement>".to_owned();
             return Err(self.expected_hint("`=>` after the pattern", hint));
-        }
+        };
+        self.arm_break(arrow)?;
         let mut body = self.stmt()?;
         // A declaration is scoped to a block (§4.4), so one standing alone as the arm's
         // statement reads as one in braces.
@@ -3595,6 +3599,59 @@ impl<'s> Parser<'s> {
             span,
             trivia: Trivia::NONE,
         })
+    }
+
+    /// What follows an arm's `=>` at `arrow`, read from the source between it and the next
+    /// token that is not a line break. No line break there leaves the arm's statement on
+    /// the `=>`'s line. Exactly one is stepped over, so the statement is the next line's.
+    /// A line break inside a `/* */` is not counted, but a `/* */` that spans lines ends
+    /// the line where it closes (§2.3), so `=> /* a⏎ b */ v` has `v` on the next line.
+    /// A `}` or the end of the file next, or a blank line between, is reported at the
+    /// `=>` and bails, without reading on, since the next line may be the next arm. A
+    /// comment line between is reported too, but the line break is stepped over and the
+    /// value read, so nothing cascades.
+    fn arm_break(&mut self, arrow: Span) -> PResult<()> {
+        let next = (self.pos..self.tokens.len())
+            .find(|&i| self.tokens[i].kind != TokenKind::Newline)
+            .unwrap_or(self.tokens.len() - 1);
+        let token = &self.tokens[next];
+        let gap = &self.src[arrow.end..token.span.start.max(arrow.end)];
+        let lines = gap_lines(gap);
+        let breaks = lines.len() - 1;
+        if breaks == 0 {
+            return Ok(());
+        }
+        let found = if matches!(token.kind, TokenKind::RBrace | TokenKind::Eof) {
+            Some(self.describe(token))
+        } else if breaks > 1 {
+            // The lines between the `=>`'s own and the value's, whose last is its indent.
+            if lines[1..breaks].iter().any(|line| line.trim().is_empty()) {
+                Some("a blank line".to_owned())
+            } else {
+                Some("a comment line".to_owned())
+            }
+        } else {
+            None
+        };
+        if let Some(found) = &found {
+            self.diags.push(
+                Diagnostic::error(
+                    arrow,
+                    format!("expected the arm's statement after `=>`, found {found}"),
+                )
+                .hint(
+                    "a line ending in `=>` takes its statement from the next line: write it \
+                     there, or on the `=>`'s line",
+                ),
+            );
+            if found != "a comment line" {
+                return Err(Bail);
+            }
+        }
+        if self.tokens[self.pos].kind == TokenKind::Newline {
+            self.advance();
+        }
+        Ok(())
     }
 
     /// A match arm's pattern: `Member`, `Member(name, …)` with `_` for any place and a

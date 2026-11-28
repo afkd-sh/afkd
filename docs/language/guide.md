@@ -525,6 +525,23 @@ match tests {
 }
 ```
 
+An arm whose `=>` ends its line takes its value from the next line, which reads best for a long `if`; the arm after it starts at the next pattern:
+
+<!-- validate: steps -->
+```afk
+tests := $(timeout=30m) cargo test --workspace
+summary := match tests {
+  Ok(done) =>
+    if done.stdout != "" {
+      done.stdout
+    } else {
+      "no output — 出力なし"
+    }
+  Err(e) => fail("cargo test exited #{e.code}: #{e.message}")
+}
+$ echo #{summary}
+```
+
 An `afkd.Process_Result` has three fields: `stdout` and `stderr`, the output, which reaches the run's log as well, and `duration`. An `afkd.Process_Error` has the same three, and two more: `message` says why in words, such as `exit status 101` or `timed out after 30m`, and `code` is the exit status, `127` when the program does not exist and `-1` when there is none, as after a timeout.
 
 Full rules: [runtime and agent types](reference.md#28-runtime-and-agent-types), [prelude](reference.md#142-prelude).

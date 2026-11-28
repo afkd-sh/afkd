@@ -326,6 +326,27 @@ fn stdin_keeps_a_short_pipe_chain_on_one_line_and_breaks_a_long_one() {
 }
 
 #[test]
+fn stdin_keeps_an_arm_value_on_the_line_after_its_arrow() {
+    // Written by hand, so the printer is not the judge of its own output: a value the
+    // author put on the line after an arm's `=>` stays there, one step past the pattern, a
+    // block under it lined up, and is never joined to the `=>`; a same-line arm stays put.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let messy =
+        "go :: proc(n: int) -> str? {\n  card: str? = match cards(n) {\n  Ok(c) =>\n            \
+                 if len(c)>0 {\n      c[0]\n        } else {\n   nil\n    }\n  \
+                 Err(e) =>   fail(\"取得できません: #{e}\")\n  }\n  card\n}\n";
+    let canonical =
+        "go :: proc(n: int) -> str? {\n  card: str? = match cards(n) {\n    Ok(c) =>\n      \
+                     if len(c) > 0 {\n        c[0]\n      } else {\n        nil\n      }\n    \
+                     Err(e) => fail(\"取得できません: #{e}\")\n  }\n  card\n}\n";
+    let (code, out, err) = afkd_stdin(root, &["-"], messy);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), canonical, ""));
+    let (code, out, err) = afkd_stdin(root, &["--check", "-"], canonical);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+}
+
+#[test]
 fn fmt_prints_a_block_agent_as_a_block() {
     // The real binary keeps a block agent a block: its reply type after `->`, one setting a
     // line lined up as any body's, and a bare list kept bare; `--check` takes its own output.

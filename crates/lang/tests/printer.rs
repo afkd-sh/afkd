@@ -4874,3 +4874,89 @@ nightly :: service(daily) {
     assert_eq!(fmt_markers("A :: 1 // fmt: off\n"), vec![], "no marker");
     assert_eq!(fmt_markers("// fmt: on\nA :: (\n"), vec![], "no parse");
 }
+
+#[test]
+fn a_match_arm_keeps_its_value_on_the_line_after_its_arrow() {
+    // A value the author put on the line after the `=>` stays there, one step past the
+    // pattern, whatever it is, and a block laid out over lines lines up under it; a
+    // same-line arm in the same match stays on its line.
+    let canonical = "go :: proc(n: int) -> str? {
+  card: str? = match cards(n) {
+    Ok(c) =>
+      if len(c) > 0 {
+        c[0]
+      } else {
+        nil
+      }
+    Err(e) => fail(\"could not fetch cards: #{e}\")
+  }
+  match cards(n) {
+    Ok(_) => // 理由
+      \"日本\"
+    Err(_) =>
+      {
+        stop(\"ü\")
+        stop(\"again\")
+      }
+  }
+  card
+}
+";
+    assert_format_keeps_values(canonical, canonical);
+    let messy = "go :: proc(n: int) -> str? {
+  card: str? = match cards(n) {
+  Ok(c) =>
+            if len(c)>0 {
+      c[0]
+        } else {
+   nil
+    }
+  Err(e) =>   fail(\"could not fetch cards: #{e}\")
+  }
+  match cards(n) {
+        Ok(_) =>    // 理由
+   \"日本\"
+     Err(_) =>
+  {
+          stop(\"ü\")
+ stop(\"again\")
+  }
+  }
+  card
+}
+";
+    assert_format_keeps_values(messy, canonical);
+}
+
+#[test]
+fn a_match_arm_with_a_block_comment_on_its_arrow_formats_to_what_reparses() {
+    // A line break inside a `/* */` is none, but a `/* */` that spans lines ends its line,
+    // so the value after it is the next line's and stays there: the output reparses, to the
+    // same tree, and formats to itself.
+    let before = "go :: proc(n: int) -> int {
+  match half(n) {
+    Ok(v) => /* 半分
+ ü */ v
+    Err(_) => /* ü */
+      0
+    _ => /* 日本
+ */
+        1
+  }
+}
+";
+    let after = "go :: proc(n: int) -> int {
+  match half(n) {
+    Ok(v) => /* 半分
+ ü */
+      v
+    Err(_) => /* ü */
+      0
+    _ => /* 日本
+ */
+      1
+  }
+}
+";
+    assert_format_keeps_values(before, after);
+}
