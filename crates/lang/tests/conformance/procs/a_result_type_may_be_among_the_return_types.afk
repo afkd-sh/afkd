@@ -8,7 +8,7 @@ fetch :: proc() -> (int, result[nil, fs.Error]) {
 fetched :: proc() -> bool {
   n, r := fetch()
   match r {
-    Ok(_) => n > 0
+    Ok() => n > 0
     Err(_) => false
   }
 }

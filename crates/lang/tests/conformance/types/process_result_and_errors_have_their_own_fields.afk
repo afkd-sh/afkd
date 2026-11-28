@@ -17,7 +17,7 @@ site :: service(manual) {
       }
     }
     match fs.make_dir("out/ünï 日本") {
-      Ok(_) => { }
+      Ok() => { }
       Err(d) => {
         $ echo "#{d.message} — #{d.path}"
         // error-next: fs.Error has no field "code" // hint: its fields are message and path
@@ -29,7 +29,7 @@ site :: service(manual) {
       Err(f) => $ echo "#{f.message}: #{f.stderr}"
     }
     match afkd.reload() {
-      Ok(_) => { }
+      Ok() => { }
       Err(s) => {
         $ echo "#{s.message} #{s.service}"
         // error-next: afkd.Daemon_Error has no field "path" // hint: its fields are message and service
@@ -37,7 +37,7 @@ site :: service(manual) {
       }
     }
     match fs.remove_file("x") {
-      Ok(_) => { }
+      Ok() => { }
       Err(q) => {
         // error-next: fs.Error has no field "stdout" // hint: its fields are message and path
         $ echo #{q.stdout}

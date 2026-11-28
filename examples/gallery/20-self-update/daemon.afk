@@ -60,7 +60,7 @@ afkd_selfrestart :: service(fswatch) {
   // process manager (`Restart=always`) relaunches afkd into the new binary.
   on_run proc(run, changes) {
     match afkd.quit() {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("afkd.quit: #{err.message}")
     }
   }

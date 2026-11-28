@@ -1517,11 +1517,11 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.add_member(card) {
-      Ok(_) => { }
+      Ok() => { }
       Err(added) => fail("trello.add_member: #{added.message}")
     }
     match trello.move_to(card, "In Progress", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
@@ -1530,7 +1530,7 @@ develop :: service(trello) {
 
   on_done proc(run, card, outcome) {
     match trello.move_to(card, "Review", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
     _ = trello.comment(card, "landed in #{outcome.duration}")

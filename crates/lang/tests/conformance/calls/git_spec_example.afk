@@ -11,25 +11,25 @@ main :: proc(args: list[str]) {
     Err(err) => fail(err.message)
   }
   match git.rebase("origin/main") {
-    Ok(_) => { }
+    Ok() => { }
     Err(stopped) => fail("the rebase onto origin/main stopped, and was aborted: #{stopped.message}")
   }
   match fs.write_file("ノート/changelog — 日本.md", "# #{on}\n") {
-    Ok(_) => { }
+    Ok() => { }
     Err(wrote) => fail(wrote.message)
   }
   if ok(git.is_clean()) ?? false { return }
   match git.add([ "ノート" ]) {
-    Ok(_) => { }
+    Ok() => { }
     Err(staged) => fail(staged.message)
   }
   match git.commit("docs: the changelog of #{on} ✓") {
-    Ok(_) => { }
+    Ok() => { }
     Err(done) => fail(done.message)
   }
   files := ok(git.changed_files("HEAD~1")) ?? [ ]
   match git.push("origin", "HEAD:refs/heads/#{on}") {
-    Ok(_) => { }
+    Ok() => { }
     Err(pushed) => fail("the push was refused: #{pushed.message}")
   }
   sha := ok(git.rev_parse("HEAD")) ?? "HEAD"

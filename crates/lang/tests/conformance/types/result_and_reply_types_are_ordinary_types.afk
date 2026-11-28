@@ -34,8 +34,8 @@ draft :: proc(task: str) -> result[str, claude.Error] {
 }
 
 settle :: proc(r: result[nil, fs.Error]? = nil) -> str {
-  match r ?? Ok(nil) {
-    Ok(_) => "nothing failed"
+  match r ?? Ok() {
+    Ok() => "nothing failed"
     Err(e) => e.message
   }
 }

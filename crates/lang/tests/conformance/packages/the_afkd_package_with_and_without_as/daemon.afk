@@ -48,7 +48,7 @@ upkeep :: service(manual) {
     _ = afkd.set_capacity("heavy", 1)
     _ = afkd.reset_capacity("heavy")
     match afkd.reload() {
-      Ok(_) => { }
+      Ok() => { }
       Err(reloaded) => show(reloaded)
     }
     _ = afkd.quit()

@@ -268,50 +268,67 @@ impl<'a> Checker<'a> {
         member: &str,
         carried: &Type,
     ) {
-        let hint = if *carried == Type::Nil {
-            format!("a result that gives nothing carries nil: write {member}(nil)")
+        // A result that gives nothing is written `Ok()`: it has no value to leave out.
+        let (message, hint) = if *carried == Type::Nil {
+            (
+                format!("{ty}.{member} is written {member}()"),
+                format!("a result that gives nothing carries no value: write {member}()"),
+            )
         } else {
             let types = member_types(member, std::slice::from_ref(carried));
-            format!("write {member}(…) with a value for each of {types}")
+            (
+                format!("{ty}.{member} takes {}", count_values(1)),
+                format!("write {member}(…) with a value for each of {types}"),
+            )
         };
-        self.push(
-            sc.file,
-            Diagnostic::error(span, format!("{ty}.{member} takes {}", count_values(1))).hint(hint),
-        );
+        self.push(sc.file, Diagnostic::error(span, message).hint(hint));
     }
 
     /// The types the places of `pattern`, an arm of a match whose cases are `cases`, bind,
     /// one for each place written; `Unknown` where the member or its types are not known.
-    /// A result's `Ok` and `Err` each carry one value, its `T` or its `E`. A member
-    /// pattern whose places are not one for each value the member carries is reported.
+    /// A result's `Ok` and `Err` each carry one value, its `T` or its `E`, except the `Ok` of
+    /// a `result[nil, E]`, which carries none and is written `Ok()`. A member pattern whose
+    /// places are not one for each value the member carries is reported, which the second
+    /// of the pair says: that arm still takes its case, as the one mistake is the one error.
     pub(super) fn place_types(
         &mut self,
         sc: &Scope<'a>,
         cases: &Cases,
         pattern: &ast::Pattern,
-    ) -> Vec<Type> {
+    ) -> (Vec<Type>, bool) {
         let PatternKind::Member { name, places } = &pattern.kind else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let written = places.as_ref().map_or(0, Vec::len);
         let unknown = || vec![Type::Unknown; written];
         let member = &name.name;
+        // A result that gives nothing is matched `Ok()`: no place, so nothing it binds.
+        let mut gives_nothing = false;
         let (values, pattern_shown) = match cases {
             Cases::Result(value, error) => match result_member(member) {
+                Some(true) if **value == Type::Nil => {
+                    gives_nothing = true;
+                    (Rc::from([]), format!("{member}()"))
+                }
                 Some(ok) => {
                     let carried = if ok { value } else { error };
                     (Rc::from([(**carried).clone()]), format!("{member}(_)"))
                 }
-                None => return unknown(),
+                None => return (unknown(), false),
             },
             Cases::Enum(e) if e.has(member) => (
                 self.member_values(e, member),
                 self.member_pattern(e, member),
             ),
-            _ => return unknown(),
+            _ => return (unknown(), false),
         };
         let carried = values.len();
         let message = match places {
+            // `Ok()` is the whole pattern of a result that gives nothing.
+            Some(places) if gives_nothing && places.is_empty() => return (Vec::new(), false),
+            None if gives_nothing => {
+                format!("{member} is written {member}() on a result that gives nothing")
+            }
             None if carried > 0 => format!("{member} carries {}", count_values(carried)),
             Some(_) if carried == 0 => format!("{member} carries no values"),
             Some(places) if places.len() != carried => format!(
@@ -319,11 +336,11 @@ impl<'a> Checker<'a> {
                 count_values(carried),
                 places.len()
             ),
-            _ => return values.to_vec(),
+            _ => return (values.to_vec(), false),
         };
         let hint = format!("write {pattern_shown}");
         self.push(sc.file, Diagnostic::error(pattern.span, message).hint(hint));
-        unknown()
+        (unknown(), true)
     }
 
     /// Judges the literal places of `pattern`, an arm of a match whose places have the
@@ -372,14 +389,9 @@ impl<'a> Checker<'a> {
     ) {
         if matches!(literal.kind, ExprKind::Nil) {
             match held {
-                Type::Optional(_) | Type::Never | Type::Unknown => {}
+                // No place of a result that gives nothing reaches here: `Ok()` has none.
+                Type::Optional(_) | Type::Never | Type::Unknown | Type::Nil => {}
                 Type::Result(..) => self.not_comparable_as(sc, span, shown, held),
-                Type::Nil => self.push(
-                    sc.file,
-                    Diagnostic::error(span, format!("{shown} is always nil")).hint(
-                        "it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …",
-                    ),
-                ),
                 _ => self.push(
                     sc.file,
                     Diagnostic::error(span, format!("{shown} is {}, which is never nil", a(held)))

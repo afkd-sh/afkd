@@ -1070,7 +1070,7 @@ spent :: proc(a: claude.Agent) -> float {
 
 ### 2.9 Error types
 
-A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13): `Ok` of what it gives, or `Err` of its package's error. One that gives nothing returns a `result[nil, E]`, `Ok(nil)` when it worked. An agent call is one of these, its kind's error in the `Err` (§7.3), and so is a plugin's action (§13.5). So is a call that runs a program: `Ok` of an `afkd.Process_Result` when it exited 0, `Err` of an `afkd.Process_Error` when it did not, both with its output (§2.8). Only a tracker hook's `afkd.Outcome` carries its failure as its `error`, an `afkd.Error?`.
+A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13): `Ok` of what it gives, or `Err` of its package's error. One that gives nothing returns a `result[nil, E]`, `Ok()` when it worked. An agent call is one of these, its kind's error in the `Err` (§7.3), and so is a plugin's action (§13.5). So is a call that runs a program: `Ok` of an `afkd.Process_Result` when it exited 0, `Err` of an `afkd.Process_Error` when it did not, both with its output (§2.8). Only a tracker hook's `afkd.Outcome` carries its failure as its `error`, an `afkd.Error?`.
 
 | Type | Fields | Returned by |
 | --- | --- | --- |
@@ -1099,7 +1099,7 @@ A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13
 <!-- validate: steps -->
 ```afk
 match fs.make_dir("cache/日本", parents=true) {
-  Ok(_) => { }
+  Ok() => { }
   Err(err) => fail("cannot make #{err.path}: #{err.message}")
 }
 text := ok(fs.read_file("notes/今日.md")) ?? "0"
@@ -1112,11 +1112,11 @@ match int.from_str(text) {
 **Errors**
 
 - `result[nil, fs.Error] values cannot be compared`, for `err != nil` on a call's result, such as `err := fs.make_dir(p)`. Hint: `read a result with match, or drop the error where it shows: ok(err) ?? …`, with the value as written.
-- `result[nil, fs.Error] has no field "message"`, and so for `path` and `ok`, read off a call's result. Hint: `read the error with match: match err { Ok(_) => { }; Err(e) => … }`.
+- `result[nil, fs.Error] has no field "message"`, and so for `path` and `ok`, read off a call's result. Hint: `read the error with match: match err { Ok() => { }; Err(e) => … }`.
 - `fs.Error? has no field "ok"`, for an `fs.Error?` a config holds of its own. Hint, for a local `err`: `an optional error is nil or the error itself: test err != nil, and read err.message there`. For a field path it adds the local: `an optional error is nil or the error itself: copy it into a local, err := t.last, then test err != nil, and read err.message there`.
 - `fs.Error has no field "<field>"`. Hint: `its fields are message and path`.
 - `fs.Error? values cannot be compared`. Hint: `an error compares only with nil: err != nil`. For an `fs.Error` that is not optional, as an `Err` binds it: `fs.Error values cannot be compared`, hint `an error never compares: compare its fields, as in e.message`.
-- `a condition is a bool, found result[nil, kanban.Error]`. Hint: `match it: match moved { Ok(_) => …; Err(e) => … }`. For a `kanban.Error?` it is `found kanban.Error?`, hint `compare it with nil: moved != nil`.
+- `a condition is a bool, found result[nil, kanban.Error]`. Hint: `match it: match moved { Ok() => …; Err(e) => … }`. For a `kanban.Error?` it is `found kanban.Error?`, hint `compare it with nil: moved != nil`.
 - `cannot interpolate an fs.Error`. Hint: `interpolate one of its fields: #{err.<field>}`. Before the check it is `cannot interpolate an fs.Error?`, hint `err may be nil: check it first, then read a field: if err != nil { … #{err.message} … }`.
 - `unknown type "fs.Eror"`. Hint: `did you mean "fs.Error"?`.
 - `unknown type "afkd.Result"`. Hint: `write result[T, E], as in result[str, fs.Error]`.
@@ -1152,7 +1152,7 @@ triage :: service(kanban) {
 
 note :: proc(card: kanban.Card, text: str) {
   match kanban.comment(card, text) {
-    Ok(_) => { }
+    Ok() => { }
     Err(err) => fail(err.message)
   }
 }
@@ -1239,8 +1239,8 @@ A `result[T, E]` holds either a `T`, built by `Ok(value)`, or an `E`, built by `
 
 - A result is a type as `list[T]` is: a parameter, a return value, a struct field, a local, a list or map item and a `T?` may each be one.
 - `Ok(…)` and `Err(…)` are written bare where a result is expected, and take their other type from where they stand: a typed local, a `return`, an argument by position or by name, a parameter's or a field's default, a field, a list item or a map's value whose type is known, a match arm's pattern. There they are that result's members before any name of their spelling, a struct `Ok` included. A constant, a default and a setting hold a result through a proc they call at load, `PORT :: parse_port("443")`, since `Ok(…)` is no load-time value. With nothing to say the type, `x := Ok(3)` is an unknown name whose hint types the local.
-- Each carries one value, positional and without a name. `Ok` written alone, where a result is expected, is an error, as a member that carries values is without them.
-- A result that has no value to give, as a call that acts and gives nothing back (§2.9), is a `result[nil, E]`: `nil` is its value type, whose one value is `nil`. It is built with `Ok(nil)` and read with `Ok(_)`. `nil` is a type only there: a parameter, a field, a list item or a result's `E` of type `nil` is an error.
+- Each carries one value, positional and without a name, but the `Ok` of a `result[nil, E]`, which carries none. `Ok` written alone, where a result is expected, is an error, as a member that carries values is without them.
+- A result that has no value to give, as a call that acts and gives nothing back (§2.9), is a `result[nil, E]`: `nil` is its value type, and it carries no value. It is built with `Ok()` and read with `Ok()`, where `Ok(nil)`, `Ok(_)` and a bare `Ok` are errors. `Ok()` on a result of any other value is an error too. `nil` is a type only there: a parameter, a field, a list item or a result's `E` of type `nil` is an error.
 - A result is read with `match` (§4.14), which runs the arm of the case it holds, or with `ok(r) ??` (§3.5), which gives the `Ok` value or the fallback on `Err` and drops the error where it shows. `result.is_ok` and `result.is_err` (§14.26) give whether it holds an `Ok` or an `Err`, as a `bool`.
 - A result has no fields, never compares, not even with `nil`, does not interpolate, is not a condition, and is never the left side of `??`: `ok(r)` is its `Ok` value or `nil`, a `T?`.
 - `ok(r: result[T, E]) -> T?` is a prelude function (§1.6, §14.2): the `Ok` value of `r`, or `nil` on `Err`. Of a `result[str?, E]` it is a `str?`, as `ok(git.current_branch())` is.
@@ -1274,9 +1274,10 @@ route :: proc(name: str) {
 **Errors**
 
 - `unknown name "Ok"`, and `unknown name "Err"`, where no result is expected: `x := Ok(3)` or `_ = Err(e)`. Hint, at a `:=`: `type the local: x: result[int, …] = Ok(3)`, or `type the local: x: result[…, str] = Err("bad")`, the argument's type on its own side and `…` on the other; elsewhere: `a result is built where one is expected: a return, a typed local or an argument`. Where another type is expected, `n: int = Ok(3)`, the error carries the note `an int is expected here`.
-- `Ok takes 1 value, found 2`, and `Err takes 1 value, found 0`, for any other count. Hint: `write Ok(value)`, or `write Err(error)`.
+- `Ok takes 1 value, found 2`, and `Err takes 1 value, found 0`, for any other count, and `Ok takes 1 value, found 0` for `Ok()` where the result's value is not `nil`. Hint: `write Ok(value)`, or `write Err(error)`.
+- `result[nil, str].Ok takes no values`, for `Ok(nil)` or `Ok(value)` where a result of `nil` is expected. Hint: `write Ok()`.
 - `the values a member carries have no names`, for `Ok(value=3)`. Hint: `drop the names: Ok(3)`.
-- `result[int, str].Ok takes 1 value`, for `Ok` or `Err` alone where a result is expected. Hint: `write Ok(…) with a value for each of Ok(int)`, the type the member carries, and for a result of `nil`, `a result that gives nothing carries nil: write Ok(nil)`.
+- `result[int, str].Ok takes 1 value`, for `Ok` or `Err` alone where a result is expected. Hint: `write Ok(…) with a value for each of Ok(int)`, the type the member carries. For a result of `nil` it is `result[nil, str].Ok is written Ok()`, hint `a result that gives nothing carries no value: write Ok()`.
 - `` `nil` is a type only as a result's value type ``, for `nil` written as a type anywhere else, as in `last: nil` or `result[str, nil]`. Hint: `a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]`.
 - `Low is not a pattern of a result[int, str]`, for a member's name that is neither `Ok` nor `Err` as a pattern of a result, and for any name before a `(` that is not. A name alone, as `Okk`, that is no member of any enum the file sees is this error above the last arm. In the last arm it binds the whole value (§4.14), and a name that binds must be lower_snake, so `Okk` there is `local "Okk" is not lower_snake` and a misspelled member is still an error. Hint: `its patterns are Ok(…), Err(…) and _`.
 - `<type> has no field "value"`, as in `result[int, str] has no field "value"`. Hint: `read the value with match: match r { Ok(v) => …; Err(e) => … }, or drop the error where it shows: ok(r) ?? …`, with the result as written. Any other field: `read the error with match: match r { Ok(v) => …; Err(e) => … }`, but `cost`, `turns` and `duration` on an agent call's result: `read cost off the agent, which sums its sends this run: <agent>.cost` (§7.4).
@@ -1511,7 +1512,7 @@ if name != "" && len(notes) > 0 || fs.exists("RELEASE.md") {
 
 **Errors**
 
-- `a condition is a bool, found <type>`. The hint says how to make one: `compare it: name != ""`, `compare it: len(xs) > 0`, `test its length: len(xs) > 0` for a list, `test whether it failed: outcome.error != nil` for an outcome, `match it: match made { Ok(_) => …; Err(e) => … }` for a `result[nil, E]` and `read it with match, or drop the error where it shows: ok(r) ?? …` for any other `result[T, E]` (§2.13), `compare it with nil: moved != nil` for an error, and `flag may be nil: give a fallback, flag ?? false` for a `bool?`.
+- `a condition is a bool, found <type>`. The hint says how to make one: `compare it: name != ""`, `compare it: len(xs) > 0`, `test its length: len(xs) > 0` for a list, `test whether it failed: outcome.error != nil` for an outcome, `match it: match made { Ok() => …; Err(e) => … }` for a `result[nil, E]` and `read it with match, or drop the error where it shows: ok(r) ?? …` for any other `result[T, E]` (§2.13), `compare it with nil: moved != nil` for an error, and `flag may be nil: give a fallback, flag ?? false` for a `bool?`.
 
 ### 3.5 Fallback
 
@@ -1781,7 +1782,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that ask re
 **Errors**
 
 - `an expression statement must be a call`. Hint: `assign it to a local with :=, or remove it`.
-- Warning: `the <type> that <callee> returns is never used`, the callee of an agent call written with its `ask`, `ask critic(…)`. Hint: `match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)` for a result, `Ok(_) => { }` for a `result[nil, E]`, `check it, as in err := last_error(…) then if err != nil { fail(err.message) }, or drop it with _ = last_error(…)` for a proc of a config's own that returns an `E?`, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
+- Warning: `the <type> that <callee> returns is never used`, the callee of an agent call written with its `ask`, `ask critic(…)`. Hint: `match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)` for a result, `Ok() => { }` for a `result[nil, E]`, `check it, as in err := last_error(…) then if err != nil { fail(err.message) }, or drop it with _ = last_error(…)` for a proc of a config's own that returns an `E?`, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
 - Warning: `the result[bool, git.Error] that git.is_merged returns is never used`, and `the result[str, claude.Error] that ask critic(…) returns is never used`. Hint: `match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)`, and `match it, as in match ask critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask critic(…)` for the agent's.
 - Warning: `the 2 values that split returns are never used`. Hint: `use them: a, b := split(…), or drop them with _ = split(…)`.
 
@@ -2342,7 +2343,7 @@ match sh("make lint", timeout=20m) {
   Err(r) => fail("lint: #{r.message}")
 }
 match fs.make_dir("cache/日本", parents=true) {
-  Ok(_) => { }
+  Ok() => { }
   Err(err) => fail(err.message)
 }
 match ask builder("Implement task/README.md — 実装して") {
@@ -2377,7 +2378,7 @@ literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 
 `match` runs the first arm whose pattern takes its value, a `result[T, E]` (§2.13) or an enum value (§2.4). Arms stand one per line, or separated by `;`, as `match r { Ok(_) => io.println("known"); Err(_) => io.println("unknown") }`.
 
-- On a result, `Ok(v)` takes a result that worked, binding `v` to its `T`, and `Err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing.
+- On a result, `Ok(v)` takes a result that worked, binding `v` to its `T`, and `Err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing. On a `result[nil, E]`, `Ok` carries no value, so its pattern has no place: `Ok()` takes a result that worked.
 - On an enum, a member written `Low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `Failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `Failed(why, _)`. Two places of one pattern bind no name twice.
 - A place may be a literal: a plain string, an int, `true` or `false`, `nil`, the empty list `[ ]` or the empty map `{ }`, as in `Ok("done")`, `Failed(_, 1)` and `Ok(nil)`. The arm takes the value when the member matches and each literal place equals what the member carries there, by §3.3's `==`. A float, a duration, a negative int, a string with `#{…}` and a list or map with items are no literal places: bind the value and test it in the arm.
 - Arms are tried top to bottom, so a literal arm above the arm for the same member takes its values first: `Ok([ ]) => …` above `Ok(w) => …` runs for an empty list and `Ok(w)` for every other.
@@ -2474,9 +2475,9 @@ latest :: proc(body: str) -> result[str, str] {
 - `expected a pattern: Member, Member(…) or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
 - `expected a name to bind, _ or a literal, found <token>`, inside `Ok(…)`, `Err(…)` or a member's places, as for a float, a duration or `-1`.
 - `a list place is the empty list [ ]` and `a map place is the empty map { }`, for a list or map with items in a place, and `a literal place holds no #{…}`, for a string that interpolates. Hint: `bind it and test it in the arm`.
-- `cannot compare <place type> with <literal type>`, as in `cannot compare str with int` for `Ok(1)` of a `result[str, str]`, as a comparison of the two reads (§6.3). Hint: `compare values of one type`. A type that does not compare is `<type> values cannot be compared`, and `nil` at a place that is never nil is `Ok's value is a str, which is never nil`, `Ok's value is always nil` at a place of type `nil`. A place is named `<Member>'s value`, or `<Member>'s value <n>` for a member that carries several.
-- `match does not cover Ok`, for a member whose only arms hold literal places, with the hint `add an arm for it: Ok(v) => …, or _ => … for the rest`. An arm with literals after the member's full arm is `Ok has two arms`.
-- `Failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `Failed carries 2 values` for `Failed` alone. Hint: `write Failed(_, _)`, a `_` for each value. For a member that carries none, `Queued(x)`, it is `Queued carries no values`, hint `write Queued`. On a result it is `Ok carries 1 value, found 2`, and `Ok carries 1 value` for `Ok` alone, hint `write Ok(_)`.
+- `cannot compare <place type> with <literal type>`, as in `cannot compare str with int` for `Ok(1)` of a `result[str, str]`, as a comparison of the two reads (§6.3). Hint: `compare values of one type`. A type that does not compare is `<type> values cannot be compared`, and `nil` at a place that is never nil is `Ok's value is a str, which is never nil`. A place is named `<Member>'s value`, or `<Member>'s value <n>` for a member that carries several.
+- `match does not cover Ok`, for a member whose only arms hold literal places, with the hint `add an arm for it: Ok(v) => …, or _ => … for the rest`, `Ok() => …` for a `result[nil, E]`. An arm with literals after the member's full arm is `Ok has two arms`.
+- `Failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `Failed carries 2 values` for `Failed` alone. Hint: `write Failed(_, _)`, a `_` for each value. For a member that carries none, `Queued(x)`, it is `Queued carries no values`, hint `write Queued`. On a result it is `Ok carries 1 value, found 2`, and `Ok carries 1 value` for `Ok` alone, hint `write Ok(_)`; `Ok()` is `Ok carries 1 value, found 0`. On a `result[nil, E]`, whose `Ok` carries no value, `Ok(_)`, `Ok(v)` and `Ok(nil)` are `Ok carries no values`, hint `write Ok()`, and `Ok` alone is `Ok is written Ok() on a result that gives nothing`, hint `write Ok()`.
 - A missing member that carries values is written with its places in the coverage hint: `match does not cover Failed`, hint `add an arm for it: Failed(_, _) => …, or _ => … for the rest`.
 - `"<name>" is already declared`, for an arm that binds a name a local, parameter or local definition around it holds (§4.3).
 - `` `<name>` is not mut ``, for an arm that changes a name it binds without `mut`. Hint: `write mut before it where the arm binds it: mut <name>`.
@@ -4027,7 +4028,7 @@ import "@acme/kanban"
 ///   text : The comment, in markdown.
 comment :: proc(card: kanban.Card, text: str) {
   match kanban.comment(card, text) {
-    Ok(_) => { }
+    Ok() => { }
     Err(err) => fail("kanban.comment: #{err.message}")
   }
 }
@@ -4404,7 +4405,7 @@ indexer :: service(interval) {
 <!-- validate: steps -->
 ```afk
 match afkd.set_capacity("heavy", 1) {
-  Ok(_) => { }
+  Ok() => { }
   Err(err) => fail("cannot narrow the lane: #{err.message}")
 }
 $ ./migrate-database.sh --region 東京
@@ -4546,7 +4547,7 @@ nightly :: service(daily) {
 
   on_start proc() {
     match fs.make_dir("cache/tmp", parents=true) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail(err.message)
     }
   }
@@ -4630,7 +4631,7 @@ The rules:
 ```afk
 report := "#{run.scratch_dir}/report — 報告.md"
 match fs.write_file(report, "run #{run.id}\n") {
-  Ok(_) => { }
+  Ok() => { }
   Err(err) => fail(err.message)
 }
 $ ./summarise.sh "$AFKD_SCRATCH_DIR"
@@ -4816,7 +4817,7 @@ _ = afkd.restart("develop", wait=true)
 _ = afkd.stop("develop.1", wait=true)
 for i in 0..<3 {
   match afkd.run("develop.#{i}", wait=true) {
-    Ok(_) => { }
+    Ok() => { }
     Err(err) => fail("develop.#{i}: #{err.message}")
   }
 }
@@ -5256,11 +5257,11 @@ develop :: service(kanban) {
 
   on_claim proc(card) {
     match kanban.add_member(card) {
-      Ok(_) => { }
+      Ok() => { }
       Err(added) => fail("kanban.add_member: #{added.message}")
     }
     match kanban.move_to(card, "In Progress", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
   }
@@ -5271,7 +5272,7 @@ develop :: service(kanban) {
 
   on_done proc(run, card, outcome) {
     match kanban.comment(card, "Landed in #{outcome.duration} — 完了") {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("kanban.comment: #{err.message}")
     }
   }
@@ -5283,7 +5284,7 @@ develop :: service(kanban) {
   on_fail proc(run, card, outcome) {
     if outcome.error == nil { return }
     match kanban.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("kanban.comment: #{err.message}")
     }
   }
@@ -5771,7 +5772,7 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 
 - **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes a bare member (§2.4), and an action takes each handle it acts on, in any parameter (§13.7).
 - **It may take the run it is called in.** A parameter the manifest types `afkd.Run` or `afkd.Run?` takes the run its slot was passed, `notes.note("deployed", run=run)`, or a proc's `afkd.Run` parameter that a slot passed on; `afkd.Run?` takes `nil` too. It follows a parameter's rules (§3.7), positional or named-only, and has no default. It crosses as the four facts that name the run, `{"machine":…,"service":…,"instance":…,"id":…}`, `instance` a string, as `run.instance` holds it; the run's `scratch_dir` is a path on this machine and stays here. `nil` is sent as `null`, and a named-only one left out is not sent. A withable's parameter takes it the same way (§13.8).
-- **It returns a `result[nil, <leaf>.Error]`:** `Ok(nil)` when the plugin did it, and otherwise `Err` of an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
+- **It returns a `result[nil, <leaf>.Error]`:** `Ok()` when the plugin did it, and otherwise `Err` of an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
 - **An action that makes something returns it.** One whose `[[action]]` names a handle type of its manifest as its `returns` gives `result[<leaf>.<Handle>, <leaf>.Error]` (§4.14): `Ok` of the handle the plugin made, `Err` of its refusal. The handle is of the type the plugin's trigger kinds pass a hook (§13.7), so an action that takes one takes a handle the plugin made and one a service was passed alike. One whose `returns` names a list of a handle type, `returns = "list[Issue]"`, gives `result[list[<leaf>.<Handle>], <leaf>.Error]`, `Ok` of the handles the plugin read, in its order; one element that does not fit its type makes the whole reply malformed, a false result.
 - **An action may return a value.** One whose `returns` names any type a parameter takes but `enum`, a scalar, a `time`, a `list[…]`, a `map[str, …]` or one of the plugin's own enums or structs, each optional by a `?`, gives a `result` of it, `result[list[str], helpdesk.Error]` or `result[helpdesk.Account, helpdesk.Error]`: `Ok` of the value the plugin's reply carries, read as an argument of that type is sent. A reply whose value is of another type, or an ok one with none where the type is not optional, is the call's `Err`, ``it answered `files` with a `value` of [3], and its manifest says it returns a list[str]``; a `null` or absent value is `nil` for a `T?`.
 - **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and jail, as a command would run, sends it the plugin's own settings file (§13.9) and the plugin's state directory, which its jail lets it write, and ends it after the reply.
@@ -5794,7 +5795,7 @@ digest :: service(interval) {
 
   on_run proc(run) {
     match inbox.note("digest ran in #{run.id} — 要約", labels=[ "digest", "日次" ]) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("inbox.note: #{err.message}")
     }
   }
@@ -5817,7 +5818,7 @@ nightly :: service(interval) {
       Ok(msg) => {
         $ make nightly
         match telegram.edit(msg, "#{msg.body}, done ✓") {
-          Ok(_) => { }
+          Ok() => { }
           Err(edited) => fail("telegram.edit: #{edited.message}")
         }
       }
@@ -5835,7 +5836,7 @@ nightly :: service(interval) {
 - `kanban.comment is an action of plugin kanban, not a value`. Hint: `call it: kanban.comment(…)`.
 - The errors of binding the arguments are §3.7's, as in `expected str, found int`, with the note `parameter name of locker.release takes a str`. A run parameter passed anything but a run is `expected afkd.Run?, found str`, note `parameter run of notes.note takes an afkd.Run?`.
 - `unknown name "<word>"`, for a bare word as an enum argument (§2.4).
-- Warning: `the result[nil, kanban.Error] that kanban.comment returns is never used` (§4.2), hint `match it, as in match kanban.comment(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)`. For an action that returns a handle it is `the result[telegram.Message, telegram.Error] that telegram.send returns is never used`, hint `match it, as in match telegram.send(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = telegram.send(…)`.
+- Warning: `the result[nil, kanban.Error] that kanban.comment returns is never used` (§4.2), hint `match it, as in match kanban.comment(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)`. For an action that returns a handle it is `the result[telegram.Message, telegram.Error] that telegram.send returns is never used`, hint `match it, as in match telegram.send(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = telegram.send(…)`.
 - `result[telegram.Message, telegram.Error] values cannot be compared`, for a returning action's call compared with `nil`. Hint: `read a result with match, or drop the error where it shows: ok(telegram.send(…)) ?? …`, the call as written.
 - Fails the run when the plugin's answer does not fit the call: an action the running plugin does not declare, or an argument it cannot take.
 
@@ -6116,7 +6117,7 @@ $ echo #{count} #{len(name)} #{list.contains([ "a", "b" ], "b")}
 - **`fs.read_file`** returns a result: `Ok` of the text, or `Err` of the error, read with `match` or `ok(…) ??` (§4.13). Its error's `message` is the bare reason: `no such file`, `permission denied`, `is a directory`, `not UTF-8 text`, or the host's own text.
 - **`fs.write_file`** creates the file or replaces its whole content, as UTF-8. It writes a temporary file beside it and renames it over, so a reader never sees half a file and a failed write leaves the old content. It never creates a missing parent: call `fs.make_dir(dir, parents=true)` first. Its error's `message` is `no such directory`, `permission denied`, `is a directory`, or the host's text.
 - **The predicates** answer and cannot fail, so they return a `bool`. One alone as a statement is §4.2's warning.
-- **`fs.make_dir`, `fs.remove_file` and `fs.remove_dir`** return `Ok(nil)`, or `Err` of an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
+- **`fs.make_dir`, `fs.remove_file` and `fs.remove_dir`** return `Ok()`, or `Err` of an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
 - **`fs.list_dir`** gives every name in the directory but `.` and `..`, a hidden one too, sorted byte-wise, as `list.sort` sorts strings. A link to a directory is listed through. Its error's `message` is `no such directory`, `not a directory`, `permission denied`, `a name in it is not UTF-8`, or the host's text.
 - **`fs.glob`** splits its pattern on `/` and drops empty names. `*` matches any run of characters within one name, and `?` one character. `**`, which must be a whole name, matches zero or more directories, so `docs/**/*.md` finds `docs/a.md` and `docs/日本/b.md`; as the last name it matches every entry beneath. None of the three matches a name that starts with `.` unless the pattern's name starts with one too, so `**` never walks into `.git`. `**` never enters a symlinked directory, so it cannot loop, but a `*` or a literal name follows one. There is no escape and no `[…]`: `[` is an ordinary character.
 - **A glob's paths** are the pattern's literal names as written, joined by `/` to the names matched: relative for a relative pattern, so `./docs/*.md` gives `./docs/a.md`, and absolute for an absolute one. They are sorted byte-wise, with no path twice. A pattern that matches nothing gives `Ok([ ])`. A directory the walk cannot read, and a name that is not UTF-8, are skipped, as a shell skips them. The error, whose `path` is the pattern, is only `the pattern is empty` or `** must be a whole name between separators, as in "docs/**/*.md"`.
@@ -6136,7 +6137,7 @@ $ echo #{count} #{len(name)} #{list.contains([ "a", "b" ], "b")}
 ```afk
 dir := "#{run.scratch_dir}/notes — メモ"
 match fs.make_dir(dir, parents=true) {
-  Ok(_) => { }
+  Ok() => { }
   Err(made) => fail("cannot make #{made.path}: #{made.message}")
 }
 mut plan := ""
@@ -6145,7 +6146,7 @@ match fs.read_file("plans/今週の計画.md") {
   Err(err) => plan = "no plan yet: #{err.message}"
 }
 match fs.write_file("#{dir}/plan.md", plan) {
-  Ok(_) => { }
+  Ok() => { }
   Err(written) => fail(written.message)
 }
 if fs.exists("cache") && !fs.is_file("cache") {
@@ -6172,14 +6173,14 @@ main :: proc(args: list[str]) {
     with fs.temp_dir() {
       for page in pages {
         match fs.copy(page, path.base(page)) {
-          Ok(_) => { }
+          Ok() => { }
           Err(copied) => fail("cannot copy #{copied.path}: #{copied.message}")
         }
       }
       $ tar -czf pages.tgz *.md
       _ = fs.make_dir("#{site}/releases", parents=true)
       match fs.move("pages.tgz", "#{site}/releases/pages.tgz") {
-        Ok(_) => { }
+        Ok() => { }
         Err(moved) => fail("cannot keep the build: #{moved.message}")
       }
     }
@@ -6239,12 +6240,12 @@ main :: proc(args: list[str]) {
 - **`git.is_clean`** gives `true` when `git status --porcelain` lists nothing: no change staged, no change unstaged and no untracked file. An ignored file does not count.
 - **`git.changed_files`** runs `git diff --name-only` between the commits `from` and `to`: every path that differs between the two, in git's order, relative to the repository's top. A rename lists its old path and its new one, and a deleted file is listed. A name comes back as git stores it, with no quoting: `notes — メモ.md`, `it's "quoted".md`.
 - **A read that fails**, as outside a repository, for an unknown revision, or with git missing, gives an `Err` of a `git.Error`. Each read returns a result (§4.13).
-- **The writes**, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, give `Ok(nil)` when git exits 0, and `Err` of a `git.Error` when it does not.
+- **The writes**, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, give `Ok()` when git exits 0, and `Err` of a `git.Error` when it does not.
 - **A `git.Error`'s `message`** is how git ended, and what git wrote to stderr, or to stdout when stderr is empty: `exit status 128: fatal: Not a valid object name nope`, and for a commit with nothing staged `exit status 1: On branch main` and the rest of git's status, which ends `nothing to commit, working tree clean`. A command that wrote nothing gives the bare `exit status 128`, a killed one `killed by SIGTERM`, a timed-out one `timed out after 10m`.
 - **`git.checkout(rev)`** checks out a branch, or detaches `HEAD` at any other revision. A branch only a remote has, such as `feat/日本` beside `origin/feat/日本`, is created to track it.
 - **`git.reset(rev)`** is git's mixed reset: it moves the current branch and the index to `rev`, and leaves the working tree. `hard=true` resets the working tree too.
 - **`git.rebase(onto)`** replays the current branch's commits onto `onto`. A rebase that stops, as on a conflict, is aborted before the call returns, so the branch and the working tree are as the call found them, and its `git.Error` carries git's own message. A rebase already in progress, from a `$ git rebase` that stopped or a run killed mid-rebase, is left as it is, with whatever was resolved in it: git refuses to start another, and that refusal is the call's `git.Error`. A job that resolves conflicts runs `$ git rebase` itself.
-- **`git.add(paths)`** stages each path, a removed file's removal included: `git.add([ "." ])` stages everything under the current directory. An empty list stages nothing and gives `Ok(nil)`.
+- **`git.add(paths)`** stages each path, a removed file's removal included: `git.add([ "." ])` stages everything under the current directory. An empty list stages nothing and gives `Ok()`.
 - **`git.commit(message)`** commits what is staged. Nothing staged is an error.
 - **`git.push(remote, ref)`** pushes `ref`, one word that may be a refspec: `"HEAD:refs/heads/main"`. `force=true` pushes with `--force`.
 - **`git.clone(url, dir)`** clones into `dir`, relative to the current directory, which must be missing or empty.
@@ -6291,7 +6292,7 @@ changelog :: service(manual) {
   on_run proc(run) {
     if !fs.is_dir("vendor/plugins") {
       match git.clone("https://example.com/afkd-plugins.git", "vendor/plugins") {
-        Ok(_) => { }
+        Ok() => { }
         Err(cloned) => fail(cloned.message)
       }
     }
@@ -6300,11 +6301,11 @@ changelog :: service(manual) {
       Err(fetched) => fail("git fetch: #{fetched.message}")
     }
     match git.checkout("feat/日本語") {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail(moved.message)
     }
     match git.rebase("origin/main") {
-      Ok(_) => { }
+      Ok() => { }
       Err(stopped) => fail("the rebase stopped, and was aborted: #{stopped.message}")
     }
     mut on := ""
@@ -6318,20 +6319,20 @@ changelog :: service(manual) {
       Err(diff_err) => fail(diff_err.message)
     }
     match fs.write_file("ノート/changes — 日本.md", "#{len(files)} files differ from main\n") {
-      Ok(_) => { }
+      Ok() => { }
       Err(wrote) => fail(wrote.message)
     }
     if ok(git.is_clean()) ?? false { return }
     match git.add([ "ノート/changes — 日本.md" ]) {
-      Ok(_) => { }
+      Ok() => { }
       Err(staged) => fail(staged.message)
     }
     match git.commit("docs: what #{on} changes ✓") {
-      Ok(_) => { }
+      Ok() => { }
       Err(done) => fail(done.message)
     }
     match git.push("origin", "HEAD:refs/heads/#{on}") {
-      Ok(_) => { }
+      Ok() => { }
       Err(pushed) => {
         _ = git.reset("HEAD~1")
         fail("the push was refused: #{pushed.message}")
@@ -6360,15 +6361,15 @@ bump_plugins :: service(manual) {
       with git.worktree("origin/main", repo=plugins) {
         $ ./bump-afkd.sh #{version}
         match git.add([ "." ]) {
-          Ok(_) => { }
+          Ok() => { }
           Err(staged) => fail(staged.message)
         }
         match git.commit("chore: build against afkd #{version} ✓") {
-          Ok(_) => { }
+          Ok() => { }
           Err(done) => fail(done.message)
         }
         match git.push("origin", "HEAD:refs/heads/main") {
-          Ok(_) => { }
+          Ok() => { }
           Err(pushed) => fail(pushed.message)
         }
       }
@@ -6389,7 +6390,7 @@ bump_plugins :: service(manual) {
 - `std namespace git has no member "checkuot"`. Hint: `did you mean "checkout"?`, or `its members are fetch, is_merged, worktree, rev_parse, current_branch, is_clean, changed_files, checkout, reset, rebase, add, commit, push and clone`.
 - `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }` (§4.12).
 - Warning: `the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used` (§4.2).
-- Warning: `the result[nil, git.Error] that git.commit returns is never used`. Hint: `match it, as in match git.commit(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = git.commit(…)` (§4.2).
+- Warning: `the result[nil, git.Error] that git.commit returns is never used`. Hint: `match it, as in match git.commit(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = git.commit(…)` (§4.2).
 - Warning: `this sh command duplicates git.fetch` (§14.2).
 - Fails the run: `could not create worktree from '<rev>': the run is inside the worktree <dir> of the same repository; a parallel branch can cut one of its own`, for a `with git.worktree` inside another of the same repository, and `could not create worktree from '<rev>': <git's message>`, for one git cannot cut, as from an unknown revision or in a `repo` that is no checkout.
 
@@ -6446,31 +6447,31 @@ sync :: service(interval) {
 | `afkd.run(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | the run is delivered, not finished | no |
 
 - **`s`** is the service's name as a string, or `self` (§10.7). The name is the service's identity, the one the CLI and `afkd top` print: `develop` in package main and `lunchbox.develop` in package `lunchbox`, whatever package the call is written in. The plain name reaches the service and every live copy of it, `"develop.1"` one copy, and `"develop.#{i}"` a computed one (§10.6).
-- **A name written as a literal** in a daemon config's code, with no `daemon`, is checked at load against the config's own services, so a misspelt one is an error with the did-you-mean an unknown name gets (§1.4). A copy's literal names a declared service, whatever its index. A computed name is judged when the call runs: one the daemon has no service by is a no-op that returns `Ok(nil)`, as an index past the last copy is. A script's call, and any call with a `daemon`, is the daemon's it reaches to judge, which returns `no service named … at <endpoint>` for a name it has no service by (§18.4).
+- **A name written as a literal** in a daemon config's code, with no `daemon`, is checked at load against the config's own services, so a misspelt one is an error with the did-you-mean an unknown name gets (§1.4). A copy's literal names a declared service, whatever its index. A computed name is judged when the call runs: one the daemon has no service by is a no-op that returns `Ok()`, as an index past the last copy is. A script's call, and any call with a `daemon`, is the daemon's it reaches to judge, which returns `no service named … at <endpoint>` for a name it has no service by (§18.4).
 - **`daemon`** is the daemon the call reaches, from `afkd.connect` (§14.7). `nil`, written or left out, is the daemon the code runs on, or a script's local daemon. With a daemon the call sends what `afkd @host stop` sends, over TCP with the same waits, `timeout` and results, and a name there is never the running service: `self` names this daemon's, so `self` with a `daemon` is an error.
-- **`wait`** is `false` unless written: the call sends the action and returns `Ok(nil)` at once. With `wait=true` it returns when the action completes, as the table says, bounded by `timeout`. A call on the running service, named as `self`, by its identity or by its family's base name, never waits: `wait=true` on it is an error.
+- **`wait`** is `false` unless written: the call sends the action and returns `Ok()` at once. With `wait=true` it returns when the action completes, as the table says, bounded by `timeout`. A call on the running service, named as `self`, by its identity or by its family's base name, never waits: `wait=true` on it is an error.
 - **`timeout`** bounds a wait and nothing else, 10 minutes unless written. The action is sent first, and only the waiting is bounded: when the bound runs out, the call returns `Err` of an `afkd.Daemon_Error` whose `message` is `timed out after 10m`, in the timeout's own spelling, and the action still goes ahead. A call without `wait=true` does not wait, so it takes no `timeout`. There is no unbounded wait: a long drain writes its bound, `afkd.stop("develop", wait=true, timeout=2h)`.
-- **Actions on the running service are deferred.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)`, and the same through the service's identity, return `Ok(nil)` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `afkd.start(self)` is an error: the service is running.
-- **Each returns** `Ok(nil)` when it completed or was deferred, and `Err` of an `afkd.Daemon_Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`. A call that reaches a daemon over its endpoint also returns one when the daemon is unreachable, refuses the password or asks for one the call has none for, has no service by the name, or does not answer. Its `message` starts with the call and names the endpoint: `afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, password=…)`.
+- **Actions on the running service are deferred.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)`, and the same through the service's identity, return `Ok()` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `afkd.start(self)` is an error: the service is running.
+- **Each returns** `Ok()` when it completed or was deferred, and `Err` of an `afkd.Daemon_Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`. A call that reaches a daemon over its endpoint also returns one when the daemon is unreachable, refuses the password or asks for one the call has none for, has no service by the name, or does not answer. Its `message` starts with the call and names the endpoint: `afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, password=…)`.
 - A wait returns early when the calling service is stopped or the daemon drains (§17.6).
 
 <!-- validate: steps -->
 ```afk
 match afkd.stop("develop", wait=true, timeout=2h) {
-  Ok(_) => { }
+  Ok() => { }
   Err(stopped) => fail("#{stopped.service} did not drain: #{stopped.message}")
 }
 $ ./migrate-database.sh --region 東京
 _ = afkd.start("develop", wait=false)
 for i in 0..<2 {
   match afkd.run("develop.#{i}", wait=true) {
-    Ok(_) => { }
+    Ok() => { }
     Err(ran) => fail("develop.#{i}: #{ran.message}")
   }
 }
 orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
 match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
-  Ok(_) => { }
+  Ok() => { }
   Err(drained) => fail("stop on orion: #{drained.message}")
 }
 ```
@@ -6521,13 +6522,13 @@ match afkd.get_capacity("heavy") {
   Err(err) => fail("cannot read the lane: #{err.message}")
 }
 match afkd.set_capacity("heavy", 1) {
-  Ok(_) => { }
+  Ok() => { }
   Err(narrowed) => fail("cannot narrow the lane: #{narrowed.message}")
 }
 $ ./reindex.sh --lang ja
 _ = afkd.set_capacity("heavy", capacity)
 match afkd.reload() {
-  Ok(_) => { }
+  Ok() => { }
   Err(reloaded) => $ echo "no reload: #{reloaded.message}"
 }
 lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
@@ -7986,7 +7987,7 @@ There is no ambient run. A run's data arrives as its slots' parameters (§10.3),
 ```afk
 report := "#{run.scratch_dir}/report — 報告.md"
 match fs.write_file(report, "run #{run.id}\n") {
-  Ok(_) => { }
+  Ok() => { }
   Err(written) => fail(written.message)
 }
 $ ./summarise.sh "$AFKD_SCRATCH_DIR" "copy ${AFKD_INSTANCE:-0}"
@@ -8207,18 +8208,18 @@ main :: proc() {
   orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
 
   match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
-    Ok(_) => { }
+    Ok() => { }
     Err(stopped) => fail("stop on orion: #{stopped.message}")
   }
 
   match afkd.reload() {
-    Ok(_) => { }
+    Ok() => { }
     Err(reloaded) => io.println("reload here: #{reloaded.message}")
   }
 }
 ```
 
-- A service call with `wait=true` waits as in a daemon config, bounded by its `timeout`, and returns `Ok(nil)` however the service settled. One without it returns `Ok(nil)` once the daemon took the action. `afkd.reload()` returns `Ok(nil)` once the daemon applied the reload. `afkd.quit()` returns `Ok(nil)` once the daemon began to quit, and the daemon drains and exits as a SIGTERM makes it (§17.6).
+- A service call with `wait=true` waits as in a daemon config, bounded by its `timeout`, and returns `Ok()` however the service settled. One without it returns `Ok()` once the daemon took the action. `afkd.reload()` returns `Ok()` once the daemon applied the reload. `afkd.quit()` returns `Ok()` once the daemon began to quit, and the daemon drains and exits as a SIGTERM makes it (§17.6).
 - **Each returns** what the same call returns in a daemon config (§14.6, §14.7), and `Err` of an `afkd.Daemon_Error` for what only a script meets. Its `message` starts with the call, and its `service` is the name a service call was given, and empty for the others:
   - ``afkd.<call>: no afkd daemon reachable at <socket> - start one with `afkd` (or its systemd unit)``, with no daemon running;
   - `afkd.<call>: no service named <name> at <socket>` and `afkd.<call>: no queue named <name> at <socket>`, for a name the daemon has no service or lane by;

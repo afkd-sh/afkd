@@ -118,7 +118,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `fs.copy(from, to)` or `fs.move(from, to)` (§14.2), `verb` naming which, as its own
-    /// node: `Ok(nil)`, or `Err` of the `fs.Error` of the side that failed.
+    /// node: `Ok()`, or `Err` of the `fs.Error` of the side that failed.
     pub(super) fn fs_transfer(
         &self,
         frame: &mut Frame,
@@ -159,7 +159,7 @@ impl Evaluator<'_, '_> {
         })))
     }
 
-    /// `fs.append_file(path, text)` (§14.2) as its own node: `Ok(nil)`, or `Err` of the
+    /// `fs.append_file(path, text)` (§14.2) as its own node: `Ok()`, or `Err` of the
     /// `fs.Error` of why `text` could not be added.
     pub(super) fn fs_append_file(
         &self,
@@ -183,7 +183,7 @@ impl Evaluator<'_, '_> {
         ))
     }
 
-    /// `fs.symlink(target, link)` (§14.2) as its own node: `Ok(nil)`, or `Err` of the
+    /// `fs.symlink(target, link)` (§14.2) as its own node: `Ok()`, or `Err` of the
     /// `fs.Error` of why the link could not be made, whose `path` is the link. The target is
     /// written as given.
     pub(super) fn fs_symlink(

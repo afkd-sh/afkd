@@ -20,25 +20,25 @@ develop :: service(kanban) {
 
   on_claim proc(card: kanban.Card) {
     match kanban.add_member(card) {
-      Ok(_) => { }
+      Ok() => { }
       Err(added) => fail("kanban.add_member: #{added.message}")
     }
     match kanban.move_to(card, "In Progress", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
   }
   on_run proc(run: afkd.Run, card: kanban.Card) { task(run, card) }
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     match kanban.comment(card, "landed in #{outcome.duration} ✓") {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("kanban.comment: #{err.message}")
     }
   }
   on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     if outcome.error != nil {
       match kanban.comment(card, "失敗: #{outcome.error.message}") {
-        Ok(_) => { }
+        Ok() => { }
         Err(err) => fail(err.message)
       }
     }

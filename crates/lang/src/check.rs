@@ -3454,10 +3454,12 @@ impl<'a> Checker<'a> {
             } else if whole.is_some() {
                 any = Some(pattern.span);
             } else if let Some(case) = self.pattern_case(sc, &cases, &ty, pattern) {
-                places = self.place_types(sc, &cases, pattern);
+                let refused;
+                (places, refused) = self.place_types(sc, &cases, pattern);
                 // An arm with a literal place covers nothing: it takes the case only for
-                // the values it names.
-                let literal = self.literal_places(sc, pattern, &places);
+                // the values it names. One whose places were refused is the one error, and
+                // takes its case.
+                let literal = self.literal_places(sc, pattern, &places) && !refused;
                 match taken.iter().find(|(seen, _)| *seen == case) {
                     Some((_, first)) => {
                         let note = format!("the first is here {}", self.at(sc.file, *first));
@@ -3519,6 +3521,10 @@ impl<'a> Checker<'a> {
             [case] => {
                 let member = case.as_str();
                 let arm = match (&cases, parser::result_member(member)) {
+                    // A result that gives nothing is matched `Ok()`.
+                    (Cases::Result(value, _), Some(true)) if **value == Type::Nil => {
+                        format!("{case}()")
+                    }
                     (Cases::Result(..), Some(true)) => format!("{case}(v)"),
                     (Cases::Result(..), _) => format!("{case}(e)"),
                     (Cases::Enum(e), _) => self.member_pattern(e, member),
@@ -3609,7 +3615,9 @@ impl<'a> Checker<'a> {
     /// `Ok(value)` or `Err(error)`, `call`, whose callee is `callee`, which builds the result
     /// type `expected` is (§5.4): its value is checked against that type's `T` or `E`, and
     /// the callee is recorded for the IR builder. With no type to give the result, `expected`
-    /// open or already reported, its value is typed with nothing expected of it.
+    /// open or already reported, its value is typed with nothing expected of it. The `Ok` of
+    /// a `result[nil, E]` carries no value, so it is built `Ok()`, and a value written there
+    /// is reported.
     fn result_call(
         &mut self,
         sc: &mut Scope<'a>,
@@ -3625,6 +3633,30 @@ impl<'a> Checker<'a> {
             parser::ERR_MEMBER
         };
         let what = if ok { "value" } else { "error" };
+        // A result that gives nothing is built `Ok()`: no value is written (§5.4).
+        if ok {
+            match expected.map(Type::non_nil) {
+                Some(want @ Type::Result(value_ty, _)) if **value_ty == Type::Nil => {
+                    if args.is_empty() {
+                        self.result_calls.insert((sc.file, callee.span), ok);
+                    } else {
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(call.span, format!("{want}.{word} takes no values"))
+                                .hint(format!("write {word}()")),
+                        );
+                        // A `nil` says nothing more; any other value is typed alone.
+                        for arg in args.iter().filter(|arg| !is_nil(&arg.value)) {
+                            self.expr(sc, &arg.value, None, VALUE);
+                        }
+                    }
+                    return want.clone();
+                }
+                // Open or already reported: `Ok()` gives no type, and no error.
+                Some(Type::Unknown | Type::Never) if args.is_empty() => return Type::Unknown,
+                _ => {}
+            }
+        }
         let value = self.result_member_value(sc, call, word, what, args);
         let Some(value) = value else {
             for arg in args {
@@ -3921,7 +3953,14 @@ impl<'a> Checker<'a> {
             }
             let ((ok, ok_body), (err, err_body)) = (arm(ok, "v", assigns), arm(err, "e", assigns));
             let shown = snippet(self.text(sc.file, value.span));
-            let arms = format!("Ok({ok}) => {ok_body}; Err({err}) => {err_body}");
+            // A result that gives nothing is matched `Ok()`, which binds no name.
+            let ok_arm = match result {
+                Type::Result(value, _) if **value == Type::Nil => {
+                    format!("{}() => …", parser::OK_MEMBER)
+                }
+                _ => format!("Ok({ok}) => {ok_body}"),
+            };
+            let arms = format!("{ok_arm}; Err({err}) => {err_body}");
             // A `$` command is the whole right side of its line, so it is named to be matched.
             let hint = if matches!(value.kind, ExprKind::Shell(_)) {
                 format!("give it one name and match that: r := {shown}, then match r {{ {arms} }}")
@@ -4297,7 +4336,7 @@ impl<'a> Checker<'a> {
             Type::Duration => format!("compare it: {shown} > 0s"),
             Type::List(_) | Type::Map(..) => format!("test its length: len({shown}) > 0"),
             Type::Result(value, _) if **value == Type::Nil => {
-                format!("match it: match {shown} {{ Ok(_) => …; Err(e) => … }}")
+                format!("match it: match {shown} {{ Ok() => …; Err(e) => … }}")
             }
             Type::Result(..) => {
                 format!("read it with match, or drop the error where it shows: ok({shown}) ?? …")
@@ -4346,8 +4385,8 @@ impl<'a> Checker<'a> {
             ExprKind::Duration { .. } => Type::Duration,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Nil => match expected {
-                // A `T?`, or the value of a result that gives nothing, `Ok(nil)`.
-                Some(ty @ (Type::Optional(_) | Type::Nil | Type::Unknown)) => ty.clone(),
+                // A `T?`.
+                Some(ty @ (Type::Optional(_) | Type::Unknown)) => ty.clone(),
                 // Beside a `fail(…)`, which gives no type.
                 Some(Type::Never) => Type::Unknown,
                 Some(ty) => {
@@ -5280,7 +5319,7 @@ impl<'a> Checker<'a> {
             .unwrap_or_default()
             .iter()
             .map(|arg| {
-                // A result that gives nothing carries `nil`, which says its own type.
+                // A literal `nil` says its own type; the hint writes it as `Ok()`.
                 if is_nil(&arg.value) {
                     Type::Nil
                 } else {
@@ -5302,7 +5341,12 @@ impl<'a> Checker<'a> {
             diag = diag.note(format!("{} is expected here", a(ty)));
         }
         let hint = if let Some(ok) = parser::result_member(name) {
+            // `Ok()` writes a result that gives nothing, whose value is `nil`; an `Ok(nil)`
+            // written for one is hinted as the `Ok()` that is accepted.
+            let gives_nothing =
+                ok && args.is_some_and(|args| args.iter().all(|arg| is_nil(&arg.value)));
             let shown = match args {
+                _ if gives_nothing => format!("{name}()"),
                 Some(args) if !args.is_empty() => {
                     let values = Span::new(args[0].span.start, args[args.len() - 1].span.end);
                     format!("{name}({})", snippet(self.text(sc.file, values)))
@@ -5310,6 +5354,7 @@ impl<'a> Checker<'a> {
                 _ => format!("{name}(…)"),
             };
             let given = match given_types.as_slice() {
+                _ if gives_nothing => Type::Nil.to_string(),
                 [Type::Unknown | Type::Never] | [] => "…".to_owned(),
                 [ty] => ty.to_string(),
                 _ => "…".to_owned(),
@@ -6141,9 +6186,8 @@ impl<'a> Checker<'a> {
         if ty == Type::Nil {
             self.push(
                 sc.file,
-                Diagnostic::error(expr.span, format!("{shown} is always nil")).hint(
-                    "it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …",
-                ),
+                Diagnostic::error(expr.span, format!("{shown} is always nil"))
+                    .hint("it is what a result[nil, E] carries on Ok: match the result, Ok() => …"),
             );
             return;
         }
@@ -6383,7 +6427,7 @@ impl<'a> Checker<'a> {
         let r = snippet(self.text(sc.file, base_span));
         // A result that gives nothing has nothing to read on `Ok`.
         let on_ok = match ty {
-            Type::Result(value, _) if **value == Type::Nil => "Ok(_) => { }",
+            Type::Result(value, _) if **value == Type::Nil => "Ok() => { }",
             _ => "Ok(v) => …",
         };
         let arms = format!("match {r} {{ {on_ok}; Err(e) => … }}");
@@ -10499,7 +10543,7 @@ fn unused_hint(ty: &Type, form: &str) -> String {
         };
         // A result that gives nothing has nothing to read on `Ok`.
         let on_ok = if **value == Type::Nil {
-            "Ok(_) => { }"
+            "Ok() => { }"
         } else {
             "Ok(v) => …"
         };

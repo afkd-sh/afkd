@@ -7083,7 +7083,7 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
     ];
     for row in rows {
         let body = format!(
-            "match {} {{\n  Ok(_) => $ echo nil\n  Err(r) => $ echo #{{r.path}} — #{{r.message}}\n}}",
+            "match {} {{\n  Ok() => $ echo nil\n  Err(r) => $ echo #{{r.path}} — #{{r.message}}\n}}",
             row.call
         );
         let h = Harness::new(&body, "");
@@ -7127,7 +7127,7 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
     let h = Harness::new(
         r##"text := "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n"
 wrote := match fs.write_file("notes ünï/plan ✓.md", text) {
-  Ok(_) => true
+  Ok() => true
   Err(_) => false
 }
 back := ok(fs.read_file("notes ünï/plan ✓.md")) ?? "unread"
@@ -7440,7 +7440,7 @@ fn each_fs_copy_move_append_and_link_ends_as_it_says() {
     ];
     for row in rows {
         let body = format!(
-            "match {} {{\n  Ok(_) => $ echo nil\n  Err(r) => $ echo #{{r.path}} — #{{r.message}}\n}}",
+            "match {} {{\n  Ok() => $ echo nil\n  Err(r) => $ echo #{{r.path}} — #{{r.message}}\n}}",
             row.call
         );
         let h = Harness::new(&body, "");
@@ -7796,13 +7796,13 @@ fn git_writes_run_their_command_lines_and_hand_back_gits_message() {
     let h = Harness::new(
         r#"worked :: proc(r: result[nil, git.Error]) -> bool {
   match r {
-    Ok(_) => true
+    Ok() => true
     Err(_) => false
   }
 }
 why :: proc(r: result[nil, git.Error]) -> str {
   match r {
-    Ok(_) => "worked"
+    Ok() => "worked"
     Err(e) => e.message
   }
 }
@@ -7969,7 +7969,7 @@ _ = git.is_clean(repo=none)"#,
 }
 
 /// A proc a daemon call's test body prints the call's result with: `true` when it worked.
-const WORKED: &str = "worked :: proc(r: result[nil, afkd.Daemon_Error]) -> bool {\n  match r {\n    Ok(_) => true\n    Err(_) => false\n  }\n}\n";
+const WORKED: &str = "worked :: proc(r: result[nil, afkd.Daemon_Error]) -> bool {\n  match r {\n    Ok() => true\n    Err(_) => false\n  }\n}\n";
 
 /// `body` after [`WORKED`], which it calls.
 fn with_worked(body: &str) -> String {
@@ -8016,7 +8016,7 @@ fn daemon_start_and_restart_send_their_control_and_wait() {
     ];
     for (verb, outcome, sent) in rows {
         let h = Harness::new(
-            &format!("r := match afkd.{verb}(\"web\", wait=true) {{\n  Ok(_) => true\n  Err(_) => false\n}}\n$ echo #{{r}}"),
+            &format!("r := match afkd.{verb}(\"web\", wait=true) {{\n  Ok() => true\n  Err(_) => false\n}}\n$ echo #{{r}}"),
             WEB,
         );
         let (signal, command, scope) = answered(&h, outcome);
@@ -8036,7 +8036,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
     // is refused by the supervisor's ack: an error the caller sees, its node failed, and
     // an ignored one dropped (§7.9).
     let h = Harness::new(
-        "r := afkd.start(\"web\", wait=true)\nmatch r {\n  Ok(_) => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\nafkd.start(\"web\", wait=true)\n$ echo after",
+        "r := afkd.start(\"web\", wait=true)\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\nafkd.start(\"web\", wait=true)\n$ echo after",
         WEB,
     );
     let (ctx, rx) = h.controlled();
@@ -8066,7 +8066,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
     // A quitting daemon queues no reload (the restart reads the config anyway), and its
     // reporter says so to the body that asked.
     let mut h = Harness::new(
-        "r := afkd.reload()\nmatch r {\n  Ok(_) => { }\n  Err(e) => {\n    $ echo #{e.message}\n  }\n}",
+        "r := afkd.reload()\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.message}\n  }\n}",
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().refusing_reload(QUIT_REFUSAL));
@@ -8082,7 +8082,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
 #[test]
 fn daemon_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
-        "r := afkd.stop(\"web\", wait=true, timeout=30s)\nmatch r {\n  Ok(_) => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\nafkd.stop(\"web\", wait=true, timeout=30s)\n$ echo after",
+        "r := afkd.stop(\"web\", wait=true, timeout=30s)\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\nafkd.stop(\"web\", wait=true, timeout=30s)\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
@@ -8110,7 +8110,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
     // `~timeout: duration = 10m` (§14.3): the stop is sent first, and only the waiting
     // on `web`'s drain gives up, failing its node.
     let mut h = Harness::new(
-        "r := afkd.stop(\"web\", wait=true)\nmatch r {\n  Ok(_) => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\n$ echo after",
+        "r := afkd.stop(\"web\", wait=true)\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
@@ -8192,7 +8192,7 @@ fn a_computed_name_the_daemon_has_no_service_by_is_a_no_op() {
         for wait in [false, true] {
             let mut h = Harness::new(
                 &format!(
-                    "who := \"nosuch\"\nr := match afkd.{verb}(\"#{{who}}\", wait={wait}) {{\n  Ok(_) => true\n  Err(_) => false\n}}\n$ echo #{{r}}"
+                    "who := \"nosuch\"\nr := match afkd.{verb}(\"#{{who}}\", wait={wait}) {{\n  Ok() => true\n  Err(_) => false\n}}\n$ echo #{{r}}"
                 ),
                 WEB,
             );
@@ -8386,7 +8386,7 @@ fn a_scripts_service_calls_go_to_its_daemon_through_the_reporter() {
     // computed copy sent without a wait, and one the daemon has no service by, whose
     // message is the call's error, `service` the name as written.
     let mut h = Harness::new(
-        &with_worked("svc := \"lunchbox.develop\"\na := afkd.stop(svc, wait=true, timeout=2h)\ni := 1\nb := afkd.run(\"develop.#{i}\", wait=false)\nweb := \"ウェブ\"\nc := afkd.restart(web)\nmatch c {\n  Ok(_) => { }\n  Err(e) => {\n    $ echo #{worked(a)} #{worked(b)} [#{e.service}] #{e.message}\n  }\n}"),
+        &with_worked("svc := \"lunchbox.develop\"\na := afkd.stop(svc, wait=true, timeout=2h)\ni := 1\nb := afkd.run(\"develop.#{i}\", wait=false)\nweb := \"ウェブ\"\nc := afkd.restart(web)\nmatch c {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{worked(a)} #{worked(b)} [#{e.service}] #{e.message}\n  }\n}"),
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().answering([
@@ -8429,7 +8429,7 @@ fn a_scripts_lane_calls_go_to_its_daemon_through_the_reporter() {
     // The read is the daemon's answer, the set and the reset are sent, and a capacity out
     // of range is refused before anything is sent, as in a daemon's run.
     let mut h = Harness::new(
-        &with_worked("lane := \"ops.重い\"\nn := ok(afkd.get_capacity(lane)) ?? -1\ns := afkd.set_capacity(lane, 2)\nr := afkd.reset_capacity(lane)\nwide := 40\nbig := afkd.set_capacity(lane, wide)\nnope := \"nope\"\nmissing := ok(afkd.get_capacity(nope)) ?? -1\nmatch r {\n  Ok(_) => { }\n  Err(r_err) => match big {\n    Ok(_) => { }\n    Err(big_err) => {\n      $ echo #{n} #{worked(s)} #{missing} [#{r_err.service}] #{r_err.message} / #{big_err.message}\n    }\n  }\n}"),
+        &with_worked("lane := \"ops.重い\"\nn := ok(afkd.get_capacity(lane)) ?? -1\ns := afkd.set_capacity(lane, 2)\nr := afkd.reset_capacity(lane)\nwide := 40\nbig := afkd.set_capacity(lane, wide)\nnope := \"nope\"\nmissing := ok(afkd.get_capacity(nope)) ?? -1\nmatch r {\n  Ok() => { }\n  Err(r_err) => match big {\n    Ok() => { }\n    Err(big_err) => {\n      $ echo #{n} #{worked(s)} #{missing} [#{r_err.service}] #{r_err.message} / #{big_err.message}\n    }\n  }\n}"),
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().answering([
@@ -8472,7 +8472,7 @@ fn a_call_with_a_daemon_goes_to_that_daemon_even_from_a_daemons_run() {
     // on, never deferred.
     let mut h = Harness::new(
         &with_worked(&format!(
-            "orion := afkd.connect(\"orion\", password=\"{SECRET}\")\na := afkd.stop(\"site\", daemon=orion, wait=true, timeout=2h)\nb := afkd.set_capacity(\"ops.重い\", 2, daemon=orion)\nn := ok(afkd.get_capacity(\"ops.重い\", daemon=orion)) ?? -1\nr := afkd.reset_capacity(\"ops.重い\", daemon=orion)\nl := afkd.reload(daemon=orion)\nq := afkd.quit(daemon=orion)\nmatch l {{\n  Ok(_) => {{ }}\n  Err(e) => {{\n    $ echo #{{worked(a)}} #{{worked(b)}} #{{n}} #{{worked(r)}} #{{worked(q)}} [#{{e.service}}] #{{e.message}}\n  }}\n}}"
+            "orion := afkd.connect(\"orion\", password=\"{SECRET}\")\na := afkd.stop(\"site\", daemon=orion, wait=true, timeout=2h)\nb := afkd.set_capacity(\"ops.重い\", 2, daemon=orion)\nn := ok(afkd.get_capacity(\"ops.重い\", daemon=orion)) ?? -1\nr := afkd.reset_capacity(\"ops.重い\", daemon=orion)\nl := afkd.reload(daemon=orion)\nq := afkd.quit(daemon=orion)\nmatch l {{\n  Ok() => {{ }}\n  Err(e) => {{\n    $ echo #{{worked(a)}} #{{worked(b)}} #{{n}} #{{worked(r)}} #{{worked(q)}} [#{{e.service}}] #{{e.message}}\n  }}\n}}"
         )),
         "",
     );
@@ -8532,7 +8532,7 @@ fn a_daemons_password_shows_in_no_trace_or_message() {
     // written or in a computed endpoint's daemon, is in none of them.
     let mut h = Harness::new(
         &format!(
-            "d := afkd.connect(\"build-box.lan:9000\", password=\"{SECRET}\")\nr := afkd.restart(\"ウェブ\", wait=true, daemon=d)\nep := \"東京:http\"\nbad := afkd.connect(ep, password=\"{SECRET}\")\ns := afkd.stop(\"ウェブ\", wait=true, daemon=bad)\nmatch r {{\n  Ok(_) => {{ }}\n  Err(r_err) => match s {{\n    Ok(_) => {{ }}\n    Err(s_err) => {{\n      $ echo #{{r_err.message}} / [#{{s_err.service}}] #{{s_err.message}}\n    }}\n  }}\n}}"
+            "d := afkd.connect(\"build-box.lan:9000\", password=\"{SECRET}\")\nr := afkd.restart(\"ウェブ\", wait=true, daemon=d)\nep := \"東京:http\"\nbad := afkd.connect(ep, password=\"{SECRET}\")\ns := afkd.stop(\"ウェブ\", wait=true, daemon=bad)\nmatch r {{\n  Ok() => {{ }}\n  Err(r_err) => match s {{\n    Ok() => {{ }}\n    Err(s_err) => {{\n      $ echo #{{r_err.message}} / [#{{s_err.service}}] #{{s_err.message}}\n    }}\n  }}\n}}"
         ),
         "",
     );
@@ -8599,7 +8599,7 @@ fn a_daemon_value_never_shows_its_password_and_compares_by_what_named_it() {
 fn a_run_that_reaches_no_daemon_says_so_in_its_error() {
     // The reporter's default: a detached run with nobody to serve its call.
     let h = Harness::new(
-        "r := afkd.stop(\"web\", wait=true)\nmatch r {\n  Ok(_) => { }\n  Err(e) => {\n    $ echo [#{e.service}] #{e.message}\n  }\n}",
+        "r := afkd.stop(\"web\", wait=true)\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo [#{e.service}] #{e.message}\n  }\n}",
         WEB,
     );
     let ctx = h.ctx().with_report(ReportHandle::noop());
@@ -8613,7 +8613,7 @@ fn a_run_that_reaches_no_daemon_says_so_in_its_error() {
 #[test]
 fn daemon_reload_and_quit_are_nodes_of_their_own() {
     let h = Harness::new(
-        "r := match afkd.reload() {\n  Ok(_) => true\n  Err(_) => false\n}\nq := match afkd.quit() {\n  Ok(_) => true\n  Err(_) => false\n}\n$ echo #{r} #{q}",
+        "r := match afkd.reload() {\n  Ok() => true\n  Err(_) => false\n}\nq := match afkd.quit() {\n  Ok() => true\n  Err(_) => false\n}\n$ echo #{r} #{q}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -8633,7 +8633,7 @@ fn daemon_quit_that_reaches_no_daemon_is_a_daemon_error() {
     // A script has no daemon in its process: its reporter says the quit reached none,
     // and the body decides; the run carries on.
     let mut h = Harness::new(
-        "q := afkd.quit()\nmatch q {\n  Ok(_) => { }\n  Err(e) => {\n    $ echo #{e.message}\n  }\n}\n$ echo after",
+        "q := afkd.quit()\nmatch q {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.message}\n  }\n}\n$ echo after",
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().refusing_quit("no afkd daemon reachable"));
@@ -8788,7 +8788,7 @@ const HEAVY: &str = "\nheavy :: queue {\n  capacity 3\n}\n";
 #[test]
 fn daemon_set_capacity_sets_a_lanes_capacity() {
     let h = Harness::new(
-        "afkd.set_capacity(\"heavy\", 1)\nafkd.set_capacity(\"heavy\", 0)\nn := 40\nr := afkd.set_capacity(\"heavy\", n)\nm := -1\nq := afkd.set_capacity(\"heavy\", m)\nmatch r {\n  Ok(_) => { }\n  Err(r_err) => match q {\n    Ok(_) => { }\n    Err(q_err) => {\n      $ echo [#{r_err.service}] #{r_err.message} #{q_err.message}\n    }\n  }\n}\nafkd.set_capacity(\"heavy\", n)\n$ echo after",
+        "afkd.set_capacity(\"heavy\", 1)\nafkd.set_capacity(\"heavy\", 0)\nn := 40\nr := afkd.set_capacity(\"heavy\", n)\nm := -1\nq := afkd.set_capacity(\"heavy\", m)\nmatch r {\n  Ok() => { }\n  Err(r_err) => match q {\n    Ok() => { }\n    Err(q_err) => {\n      $ echo [#{r_err.service}] #{r_err.message} #{q_err.message}\n    }\n  }\n}\nafkd.set_capacity(\"heavy\", n)\n$ echo after",
         HEAVY,
     );
     // The bare one out of range is dropped, and the run goes on (§7.9).
@@ -8831,7 +8831,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 
     // An interpreter given no lanes cannot restore one.
     let mut h = Harness::new(
-        "r := afkd.reset_capacity(\"heavy\")\nmatch r {\n  Ok(_) => { }\n  Err(e) => {\n    $ echo [#{e.service}] #{e.message}\n  }\n}\nafkd.reset_capacity(\"heavy\")\n$ echo after",
+        "r := afkd.reset_capacity(\"heavy\")\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo [#{e.service}] #{e.message}\n  }\n}\nafkd.reset_capacity(\"heavy\")\n$ echo after",
         HEAVY,
     );
     h.queues.clear();
@@ -10763,7 +10763,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
     kanban.move_to("In Progress — 進行中 ✓", at=Top)
     kanban.add_member("afkd-bot ✓")
     match kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2]) {
-      Ok(_) => { }
+      Ok() => { }
       Err(r) => {
         $ echo #{r.message}
       }
@@ -10960,7 +10960,7 @@ import "@test/kanban"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match kanban.note("read ✓") {
-      Ok(_) => { }
+      Ok() => { }
       Err(r) => {
         $ echo #{r.message}
       }
@@ -11530,7 +11530,7 @@ fn a_plugin_action_that_fails_closes_its_node_failed_with_why() {
     let h = Harness::files(&[(
         "daemon.afk",
         &kanban_run(
-            "match kanban.comment(\"hej — 日本\", 3) {\n  Ok(_) => { }\n  Err(r) => {\n    $ echo #{r.message}\n  }\n}\nkanban.frobnicate()\n$ echo never",
+            "match kanban.comment(\"hej — 日本\", 3) {\n  Ok() => { }\n  Err(r) => {\n    $ echo #{r.message}\n  }\n}\nkanban.frobnicate()\n$ echo never",
             "",
         ),
     )]);

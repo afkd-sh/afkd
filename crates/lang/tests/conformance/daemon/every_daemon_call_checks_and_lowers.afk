@@ -30,7 +30,7 @@ upkeep :: service(manual) {
     _ = afkd.quit()
     $ echo "再起動 — 容量 #{ok(n) ?? 0}"
     match q {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => $ echo "#{err.message} #{err.service}"
     }
     _ = ok(started) ?? fail("web did not start")

@@ -176,7 +176,7 @@ fn the_complete_example_parses_clean() {
         .map(|p| (p.name.name.as_str(), p.ty.is_some()))
         .collect();
     assert_eq!(params, [("card", true)]);
-    // Each action's result is matched: `match kanban.….(…) { Ok(_) => { }; Err(e) => fail(…) }`.
+    // Each action's result is matched: `match kanban.….(…) { Ok() => { }; Err(e) => fail(…) }`.
     assert_eq!(on_claim.body.stmts.len(), 2);
     assert!(on_claim.body.stmts.iter().all(|stmt| matches!(
         &stmt.kind,
@@ -316,40 +316,40 @@ fn the_complete_example_reads_as_written() {
         hooks,
         r#"  on_claim(card: kanban.Card)
     match kanban.add_member(card)
-      Ok(_) =>
+      Ok() =>
         {block}
       Err(added) =>
         fail("kanban.add_member: #{added.message}")
     match kanban.move_to(card, "In Progress", at=Top)
-      Ok(_) =>
+      Ok() =>
         {block}
       Err(moved) =>
         fail("kanban.move_to: #{moved.message}")
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     match kanban.move_to(card, "Review", at=Top)
-      Ok(_) =>
+      Ok() =>
         {block}
       Err(moved) =>
         fail("kanban.move_to: #{moved.message}")
     match kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
-      Ok(_) =>
+      Ok() =>
         {block}
       Err(commented) =>
         fail("kanban.comment: #{commented.message}")
   on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     match kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
-      Ok(_) =>
+      Ok() =>
         {block}
       Err(commented) =>
         fail("kanban.comment: #{commented.message}")
   on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     match kanban.move_to(card, "Backlog", at=Bottom)
-      Ok(_) =>
+      Ok() =>
         {block}
       Err(moved) =>
         fail("kanban.move_to: #{moved.message}")
     match kanban.add_label(card, "Problem")
-      Ok(_) =>
+      Ok() =>
         {block}
       Err(labelled) =>
         fail("kanban.add_label: #{labelled.message}")

@@ -1,8 +1,8 @@
 // case: check
 // spec: 2.13
-// A result that gives nothing is a `result[nil, E]`: `Ok(nil)` builds one wherever its type is
-// known, a return, a typed local, an argument, a field and the right of `??`, and `Ok(_)`
-// reads it.
+// A result that gives nothing is a `result[nil, E]`: `Ok()` builds one wherever its type is
+// known, a return, a typed local, an argument, a field and the right of `??`, and `Ok()`
+// reads it. No value is written, as none is there.
 import "afkd"; import "std:fs"; import "svc:manual"
 
 Step :: struct {
@@ -13,24 +13,27 @@ tidy :: proc(dir: str) -> result[nil, str] {
   if dir == "" {
     return Err("no directory — ディレクトリなし")
   }
-  Ok(nil)
+  if dir == "." {
+    return Ok()
+  }
+  Ok()
 }
 
 said :: proc(r: result[nil, str]) -> str {
   match r {
-    Ok(_) => "done ✓"
+    Ok() => "done ✓"
     Err(why) => why
   }
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    first: result[nil, fs.Error] = Ok(nil)
-    step := Step{ done: Ok(nil) }
+    first: result[nil, fs.Error] = Ok()
+    step := Step{ done: Ok() }
     kept: result[nil, str]? = nil
-    $ echo "#{said(tidy(run.scratch_dir))} #{said(Ok(nil))} #{said(step.done)} #{said(kept ?? Ok(nil))}"
+    $ echo "#{said(tidy(run.scratch_dir))} #{said(Ok())} #{said(step.done)} #{said(kept ?? Ok())}"
     match first {
-      Ok(_) => { }
+      Ok() => { }
       Err(e) => fail(e.message)
     }
   }

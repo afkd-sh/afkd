@@ -2084,6 +2084,7 @@ impl<'a> Builder<'a> {
                 None => Pattern::Any,
             },
             // No enum's `Ok` or `Err` member carries values, so places make it a result's.
+            // `Ok()`, the pattern of a result that gives nothing, has no place: it skips.
             ast::PatternKind::Member {
                 name,
                 places: Some(places),
@@ -2217,6 +2218,10 @@ impl<'a> Builder<'a> {
             ) {
                 (Some(reason), _) => {
                     Expr::Fail(reason.map(|reason| Box::new(self.expr(cx, reason))))
+                }
+                // `Ok()` builds a result that gives nothing: it carries `nil`.
+                (None, Some(true)) if args.is_empty() => {
+                    Expr::Ok(Box::new(Expr::Value(Value::Nil)))
                 }
                 (None, Some(ok)) if args.len() == 1 => {
                     let value = Box::new(self.expr(cx, &args[0].value));

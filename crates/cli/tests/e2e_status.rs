@@ -351,7 +351,7 @@ prober :: service(interval) {
 // Whether a daemon call worked.
 worked :: proc(r: result[nil, afkd.Daemon_Error]) -> bool {
   match r {
-    Ok(_) => true
+    Ok() => true
     Err(_) => false
   }
 }

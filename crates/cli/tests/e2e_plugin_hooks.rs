@@ -168,7 +168,7 @@ const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify",
 /// the action, since no call fails the run by itself (§4.13).
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
-        "  on_claim proc(card: kanban.Card) {\n    match kanban.add_member(card) {\n      Ok(_) => { }\n      Err(added) => fail(\"@acme/kanban.add_member: #{added.message}\")\n    }\n    match kanban.move_to(card, \"In Progress — 進行中 ✓\", at=Top) {\n      Ok(_) => { }\n      Err(moved) => fail(\"@acme/kanban.move_to: #{moved.message}\")\n    }\n  }\n"
+        "  on_claim proc(card: kanban.Card) {\n    match kanban.add_member(card) {\n      Ok() => { }\n      Err(added) => fail(\"@acme/kanban.add_member: #{added.message}\")\n    }\n    match kanban.move_to(card, \"In Progress — 進行中 ✓\", at=Top) {\n      Ok() => { }\n      Err(moved) => fail(\"@acme/kanban.move_to: #{moved.message}\")\n    }\n  }\n"
     } else {
         ""
     };
@@ -188,7 +188,7 @@ develop :: service(kanban) {{
   }}
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
     match kanban.comment(card, "landed ✓ — 着地 #{{card.key}} ok=#{{outcome.error == nil}}") {{
-      Ok(_) => {{ }}
+      Ok() => {{ }}
       Err(err) => fail("@acme/kanban.comment: #{{err.message}}")
     }}
   }}
@@ -196,7 +196,7 @@ develop :: service(kanban) {{
     mut why := ""
     if outcome.error != nil {{ why = outcome.error.message }}
     match kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.error == nil}}: #{{why}}") {{
-      Ok(_) => {{ }}
+      Ok() => {{ }}
       Err(err) => fail("@acme/kanban.comment: #{{err.message}}")
     }}
   }}
@@ -204,7 +204,7 @@ develop :: service(kanban) {{
     mut why := ""
     if outcome.error != nil {{ why = outcome.error.message }}
     match kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.error == nil}} error=#{{why}}") {{
-      Ok(_) => {{ }}
+      Ok() => {{ }}
       Err(err) => fail("@acme/kanban.comment: #{{err.message}}")
     }}
   }}
@@ -817,7 +817,7 @@ fn stopper(home: &Path, key: &str, release: &str) -> String {
     if fs.is_file("{key}") && !fs.is_file("{sent}") {{
       $ touch '{sent}'
       match afkd.stop("develop", wait=true, timeout=1s) {{
-        Ok(_) => $ echo true > '{release}'
+        Ok() => $ echo true > '{release}'
         Err(_) => $ echo false > '{release}'
       }}
     }}

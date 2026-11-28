@@ -982,7 +982,7 @@ run_tests :: proc(run: afkd.Run) -> bool {
   match tests {
     Ok(_) => true
     Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", "#{e.stdout}#{e.stderr}") {
-      Ok(_) => false
+      Ok() => false
       Err(err) => fail("cannot keep the test output: #{err.message}")
     }
   }
@@ -1005,7 +1005,7 @@ nightly :: service(daily) {
 - **A proc has no run of its own.** One that needs the run's data takes it as a parameter, `run: afkd.Run`, and the slot passes its own.
 - **A proc's failure is its caller's.** A proc whose body fails, as at its `fail(…)`, fails its caller, which cannot catch it, and so the run. Chapter 10 covers what fails a run.
 
-`fs.write_file(path, text)` writes a file, here the test output into the run's directory, from `import "std:fs"`. It returns a result, `Ok(nil)` or `Err` of an error that says why it could not write, which chapter 10 covers too.
+`fs.write_file(path, text)` writes a file, here the test output into the run's directory, from `import "std:fs"`. It returns a result, `Ok()` or `Err` of an error that says why it could not write, which chapter 10 covers too.
 
 A slot can name a proc of its type in place of `proc(…) { … }`. With `check :: proc(run: afkd.Run) { … }` holding `nightly`'s steps, `on_run check` runs them as `nightly`'s own code, in its `work_dir`, and a second service can name the same proc.
 
@@ -1025,7 +1025,7 @@ check :: proc(run: afkd.Run, name: str, args: list[str]) -> bool {
   match exec(list.concat([ "cargo" ], args), timeout=30m) {
     Ok(_) => true
     Err(r) => match fs.write_file("#{run.scratch_dir}/#{name}.log", "#{r.stdout}#{r.stderr}") {
-      Ok(_) => false
+      Ok() => false
       Err(err) => fail("cannot keep the #{name} output: #{err.message}")
     }
   }
@@ -1212,7 +1212,7 @@ run_tests :: proc(run: afkd.Run) -> bool {
   match tests {
     Ok(_) => true
     Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", "#{e.stdout}#{e.stderr}") {
-      Ok(_) => false
+      Ok() => false
       Err(err) => fail("cannot keep the test output: #{err.message}")
     }
   }
@@ -1452,7 +1452,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
       "#{run.scratch_dir}/#{check.name}.log",
       "#{r.stdout}#{r.stderr}",
     ) {
-      Ok(_) => false
+      Ok() => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
@@ -1691,7 +1691,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
       "#{run.scratch_dir}/#{check.name}.log",
       "#{r.stdout}#{r.stderr}",
     ) {
-      Ok(_) => false
+      Ok() => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
@@ -1892,7 +1892,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
       "#{run.scratch_dir}/#{check.name}.log",
       "#{r.stdout}#{r.stderr}",
     ) {
-      Ok(_) => false
+      Ok() => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
@@ -2137,7 +2137,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
       "#{run.scratch_dir}/#{check.name}.log",
       "#{r.stdout}#{r.stderr}",
     ) {
-      Ok(_) => false
+      Ok() => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
@@ -2293,14 +2293,14 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return a result
 
-Every call that can fail returns a `result`, as section 5 showed for a proc. One that gives nothing back, such as the `fs` writes `fs.make_dir` and `fs.write_file`, the `git` writes such as `git.push`, and the `afkd` calls, returns a `result[nil, E]`: `Ok(nil)` when the call worked, and `Err` of an error with a `message` when it did not. So does a call that gives a value: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str`, `float.from_str` and `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders, the `net` calls and a call to an agent. Its `Ok` holds the value, and its `Err` the error.
+Every call that can fail returns a `result`, as section 5 showed for a proc. One that gives nothing back, such as the `fs` writes `fs.make_dir` and `fs.write_file`, the `git` writes such as `git.push`, and the `afkd` calls, returns a `result[nil, E]`: `Ok()` when the call worked, and `Err` of an error with a `message` when it did not. So does a call that gives a value: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str`, `float.from_str` and `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders, the `net` calls and a call to an agent. Its `Ok` holds the value, and its `Err` the error.
 
 
 <!-- validate: steps -->
 ```afk
 dir := "#{run.scratch_dir}/レポート"
 match fs.make_dir(dir, parents=true) {
-  Ok(_) => { }
+  Ok() => { }
   Err(made) => fail("cannot make #{made.path}: #{made.message}")
 }
 mut notes := "(no notes)"
@@ -2309,7 +2309,7 @@ match fs.read_file("NOTES — メモ.md") {
   Err(err) => notes = "(no notes: #{err.message})"
 }
 match fs.write_file("#{dir}/夜間.md", notes) {
-  Ok(_) => { }
+  Ok() => { }
   Err(written) => fail(written.message)
 }
 match git.is_merged("HEAD", into="origin/master") {
@@ -2322,7 +2322,7 @@ match git.is_merged("HEAD", into="origin/master") {
 }
 ```
 
-- `fs.make_dir` and `fs.write_file` give nothing back, so they return a `result[nil, fs.Error]`. A `match` runs `Ok(_)` when the call worked and `Err(err)` when it did not, where `err` names the error with its `message` and `path`.
+- `fs.make_dir` and `fs.write_file` give nothing back, so they return a `result[nil, fs.Error]`. A `match` runs `Ok()` when the call worked and `Err(err)` when it did not, where `err` names the error with its `message` and `path`.
 - `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `Ok(text)` names the text, `Err(err)` the error. `int.from_str` and `bool.from_str` work the same way.
 - To go on after an error, assign a fallback in the `Err` arm, as `notes` does when the file is missing, or write it with `ok(…) ??`: `ok(fs.read_file("NOTES — メモ.md")) ?? "(no notes)"`.
 
@@ -2461,7 +2461,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
       "#{run.scratch_dir}/#{check.name}.log",
       "#{r.stdout}#{r.stderr}",
     ) {
-      Ok(_) => false
+      Ok() => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
@@ -2706,7 +2706,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
       "#{run.scratch_dir}/#{check.name}.log",
       "#{r.stdout}#{r.stderr}",
     ) {
-      Ok(_) => false
+      Ok() => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
@@ -2892,7 +2892,7 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.move_to(card, "In Progress", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
@@ -2908,7 +2908,7 @@ develop :: service(trello) {
   on_fail proc(run, card, outcome) {
     if outcome.error == nil { return }
     match trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("trello.comment: #{err.message}")
     }
   }
@@ -3095,7 +3095,7 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.move_to(card, "In Progress", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
@@ -3117,7 +3117,7 @@ develop :: service(trello) {
     _ = trello.move_to(card, "Backlog", at=Bottom)
     if outcome.error == nil { return }
     match trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("trello.comment: #{err.message}")
     }
   }
@@ -3501,7 +3501,7 @@ write_report :: proc(down: map[str, str], run: afkd.Run) -> str {
   }
   path := "#{run.scratch_dir}/down.md"
   match fs.write_file(path, report) {
-    Ok(_) => { }
+    Ok() => { }
     Err(err) => fail("cannot write #{err.path}: #{err.message}")
   }
   path
@@ -3627,13 +3627,13 @@ main :: proc(args: list[str]) {
   for host in args {
     target := afkd.connect(host, password=password)
     match afkd.stop("lunchbox.develop", wait=true, daemon=target, timeout=30m) {
-      Ok(_) => { }
+      Ok() => { }
       Err(stopped) => fail("#{host}: #{stopped.message}")
     }
     io.println("stopped on #{host}")
   }
   match afkd.reload() {
-    Ok(_) => { }
+    Ok() => { }
     Err(reloaded) => io.eprintln("reload here: #{reloaded.message}")
   }
 }

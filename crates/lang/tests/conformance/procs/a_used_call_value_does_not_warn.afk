@@ -28,7 +28,7 @@ uses :: proc(p: str, card: kanban.Card) -> result[afkd.Process_Result, afkd.Proc
   match sh("make check") {
     Ok(_) => {
       made := match err {
-        Ok(_) => "made"
+        Ok() => "made"
         Err(e) => e.message
       }
       tested := match r {
@@ -40,7 +40,7 @@ uses :: proc(p: str, card: kanban.Card) -> result[afkd.Process_Result, afkd.Proc
     Err(_) => { }
   }
   match fs.make_dir(p) {
-    Ok(_) => { }
+    Ok() => { }
     Err(_) => report(sh("make clean"))
   }
   rs := [ sh("a"), sh("b") ]

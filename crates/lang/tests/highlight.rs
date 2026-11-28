@@ -273,9 +273,8 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 #[test]
 fn nil_paints_as_a_literal_as_a_results_value_type_too() {
     let src = "import \"std:fs\"\n\nmake :: proc(p: str) -> result[nil, fs.Error] {\n  \
-               Ok(nil) // 日本 ✓\n}\n";
+               Ok() // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "nil", 0), Role::Literal);
-    assert_eq!(role_of(src, "nil", 1), Role::Literal);
     assert_tiles(src);
 }
 

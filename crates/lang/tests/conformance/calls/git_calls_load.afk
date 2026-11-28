@@ -29,35 +29,35 @@ ship :: proc(branch: str, notes: list[str]) -> str {
   }
   checked_out: result[nil, git.Error] = git.checkout("feat/日本 — \"ünï\" it's")
   match checked_out {
-    Ok(_) => { }
+    Ok() => { }
     Err(failed) => fail(failed.message)
   }
   match git.reset("origin/#{branch}", hard=true) {
-    Ok(_) => { }
+    Ok() => { }
     Err(_) => return ""
   }
   _ = git.reset("HEAD~1")
   match git.rebase("origin/main") {
-    Ok(_) => { }
+    Ok() => { }
     Err(stopped) => fail("the rebase stopped, and was aborted: #{stopped.message}")
   }
   if !clean {
     match git.add(list.concat([ "a — 日本.md", "." ], notes)) {
-      Ok(_) => { }
+      Ok() => { }
       Err(staged) => fail(staged.message)
     }
     match git.commit("docs: 日本 ✓\n\nit's \"quoted\"") {
-      Ok(_) => { }
+      Ok() => { }
       Err(nothing) => fail(nothing.message)
     }
   }
   match git.push("origin", "HEAD:refs/heads/#{on}", force=true) {
-    Ok(_) => { }
+    Ok() => { }
     Err(pushed) => fail(pushed.message)
   }
   _ = git.push("origin", "HEAD")
   match git.clone("https://example.com/afkd.git", "work — 日本") {
-    Ok(_) => { }
+    Ok() => { }
     Err(cloned) => fail(cloned.message)
   }
   "#{sha} #{len(files)}"

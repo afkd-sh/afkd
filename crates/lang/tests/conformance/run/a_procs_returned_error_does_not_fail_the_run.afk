@@ -9,7 +9,7 @@ site :: service(manual) {
     make("logs/今日 ✓") // warning: never used
     $ echo next
     match make("logs/今日 ✓") {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => $ echo #{err.path}
     }
     $ echo after

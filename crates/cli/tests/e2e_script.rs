@@ -1668,7 +1668,7 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     let place = Place::new();
     let script = place.write(
         "reload.afk",
-        "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n  match afkd.reload() {\n    Ok(_) => $ echo reloaded\n    Err(err) => $ echo #{err.message}\n  }\n}\n",
+        "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n  match afkd.reload() {\n    Ok() => $ echo reloaded\n    Err(err) => $ echo #{err.message}\n  }\n}\n",
     );
     let script = script.to_str().unwrap();
 
@@ -1793,7 +1793,7 @@ fn calls_script(calls: &[&str]) -> String {
         out
     });
     format!(
-        "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok(_) => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n{body}}}\n"
+        "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok() => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n{body}}}\n"
     )
 }
 
@@ -1839,7 +1839,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     let script = place.write(
         "names.afk",
         &format!(
-            "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok(_) => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", wait=true, timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := ok(afkd.get_capacity(args[0])) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
+            "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok() => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", wait=true, timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := ok(afkd.get_capacity(args[0])) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
         ),
     );
     let out = place.run(&[script.to_str().unwrap(), LANE]);
@@ -1930,7 +1930,7 @@ fn daemon_quit_from_a_script_drains_the_daemon() {
     let place = Place::new();
     let script = place.write(
         "quit.afk",
-        "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n  match afkd.quit() {\n    Ok(_) => $ echo true\n    Err(_) => $ echo false\n  }\n}\n",
+        "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n  match afkd.quit() {\n    Ok() => $ echo true\n    Err(_) => $ echo false\n  }\n}\n",
     );
     let daemon = place.daemon();
     let out = place.run(&[script.to_str().unwrap()]);
@@ -2986,7 +2986,7 @@ import "std:io"
 // Whether a git write worked.
 worked :: proc(r: result[nil, git.Error]) -> bool {
   match r {
-    Ok(_) => true
+    Ok() => true
     Err(_) => false
   }
 }
@@ -2995,7 +2995,7 @@ main :: proc(args: list[str]) {
   first := git.clone(args[0], "work — 日本")
   io.println("» first #{worked(first)}")
   match git.clone(args[0], "work — 日本") {
-    Ok(_) => { }
+    Ok() => { }
     Err(again) => io.println("» again #{again.message}")
   }
 }
@@ -3025,7 +3025,7 @@ import "std:re"
 // Whether a git write worked.
 worked :: proc(r: result[nil, git.Error]) -> bool {
   match r {
-    Ok(_) => true
+    Ok() => true
     Err(_) => false
   }
 }
@@ -3036,7 +3036,7 @@ main :: proc(args: list[str]) {
   io.println("» on #{on ?? "detached"} #{clean}")
   for name in [ "notes — メモ.md", "it's \"quoted\".md", "two\nlines.md" ] {
     match fs.write_file(name, "日本 ✓\n") {
-      Ok(_) => { }
+      Ok() => { }
       Err(wrote) => fail(wrote.message)
     }
   }
@@ -3054,7 +3054,7 @@ main :: proc(args: list[str]) {
   pushed := git.push("origin", "HEAD:refs/heads/main")
   io.println("» pushed #{worked(pushed)}")
   match git.commit("again") {
-    Ok(_) => { }
+    Ok() => { }
     Err(nothing) => io.println("» nothing #{nothing.message}")
   }
   rebased := git.rebase("origin/feat/日本")
@@ -3177,7 +3177,7 @@ main :: proc(args: list[str]) {
   clean := ok(git.is_clean()) ?? false
   on := ok(git.current_branch())
   match stopped {
-    Ok(_) => { }
+    Ok() => { }
     Err(_) => io.println("» stopped #{clean} #{on ?? "detached"}")
   }
 }
@@ -3213,15 +3213,15 @@ main :: proc(args: list[str]) {
     Err(e) => e.code
   }
   match fs.write_file("notes — メモ.md", "resolved — 日本 ✓\n") {
-    Ok(_) => { }
+    Ok() => { }
     Err(wrote) => fail(wrote.message)
   }
   staged := match git.add([ "notes — メモ.md" ]) {
-    Ok(_) => true
+    Ok() => true
     Err(_) => false
   }
   match git.rebase("main") {
-    Ok(_) => { }
+    Ok() => { }
     Err(again) => io.println("» again #{stopped} #{staged} #{again.message}")
   }
 }
@@ -3372,7 +3372,7 @@ import "std:io"
 // Whether a git write worked, or git's message.
 how :: proc(r: result[nil, git.Error]) -> str {
   match r {
-    Ok(_) => "ok"
+    Ok() => "ok"
     Err(e) => e.message
   }
 }
@@ -3453,7 +3453,7 @@ import "std:io"
 
 main :: proc(args: list[str]) {
   match git.rebase("origin/main", repo=args[0]) {
-    Ok(_) => io.println("» rebased")
+    Ok() => io.println("» rebased")
     Err(e) => io.println("» refused #{e.message}")
   }
 }
@@ -3606,7 +3606,7 @@ main :: proc(args: list[str]) {
       Err(e) => io.println("» read #{e.message}")
     }
     match git.commit("docs: ✓", repo=dir) {
-      Ok(_) => io.println("» write ok")
+      Ok() => io.println("» write ok")
       Err(e) => io.println("» write #{e.message}")
     }
     match git.fetch("origin", "main", repo=dir) {

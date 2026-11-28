@@ -233,6 +233,53 @@ last :: proc(level: Level) -> int {
 }
 
 #[test]
+fn an_ok_with_no_value_lowers_to_an_ok_of_nil_and_its_pattern_to_a_skip() {
+    // A result that gives nothing is built `Ok()` and matched `Ok()`: no value is written, and
+    // the IR holds the `nil` it carries and the place that takes it.
+    let program = ir_of(
+        r#"
+tidy :: proc(dir: str) -> result[nil, str] {
+  if dir == "" {
+    return Err("no directory — ディレクトリなし")
+  }
+  Ok()
+}
+
+said :: proc(r: result[nil, str]) -> str {
+  match r {
+    Ok() => "done ✓"
+    Err(why) => why
+  }
+}
+"#,
+        &[],
+    );
+    let proc_named = |name: &str| {
+        program
+            .procs
+            .iter()
+            .find(|proc| proc.origin.identity == name)
+            .unwrap_or_else(|| panic!("proc {name}: {:?}", program.procs))
+    };
+    let stmts = &proc_named("tidy").code.body.stmts;
+    let StmtKind::Return(values) = &stmts[1].kind else {
+        panic!("a return: {:?}", stmts[1]);
+    };
+    assert_eq!(
+        values.as_slice(),
+        [Expr::Ok(Box::new(Expr::Value(Value::Nil)))]
+    );
+    let stmts = &proc_named("said").code.body.stmts;
+    let StmtKind::Return(values) = &stmts[0].kind else {
+        panic!("a return: {:?}", stmts[0]);
+    };
+    let [Expr::Match { arms, .. }] = values.as_slice() else {
+        panic!("a match: {values:?}");
+    };
+    assert_eq!(arms[0].pattern, Pattern::Ok(Place::Skip));
+}
+
+#[test]
 fn the_before_after_task_is_a_resolved_statement_tree() {
     let program = ir_of(include_str!("fixtures/before_after.afk"), &[]);
     let [task] = program.procs.as_slice() else {

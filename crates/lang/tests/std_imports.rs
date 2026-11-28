@@ -360,7 +360,7 @@ fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
 fn runtime_user(import: &str, ty: &str, call: &str) -> String {
     format!(
         "{import}\nimport \"svc:manual\"\n\nnightly :: service(manual) {{\n  on_run \
-         proc(run: {ty}.Run) {{\n    match {call}.reload() {{\n      Ok(_) => {{ }}\n      \
+         proc(run: {ty}.Run) {{\n    match {call}.reload() {{\n      Ok() => {{ }}\n      \
          Err(err) => {{\n        $ echo \"再読込 #{{run.id}}: #{{err.message}}\"\n      }}\n    \
          }}\n  }}\n}}\n"
     )

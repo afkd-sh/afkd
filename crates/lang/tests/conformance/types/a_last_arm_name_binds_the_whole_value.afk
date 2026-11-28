@@ -13,7 +13,7 @@ lane_of :: proc(name: str) -> result[str, str] {
 
 hand_on :: proc(name: str) -> result[nil, str] {
   match lane_of(name) {
-    Ok(_) => Ok(nil)
+    Ok(_) => Ok()
     e => e // error: expected result[nil, str], found result[str, str] // note: hand_on returns result[nil, str] (daemon.afk:14) // note: "e" is a result[str, str], declared here (daemon.afk:17)
   }
 }

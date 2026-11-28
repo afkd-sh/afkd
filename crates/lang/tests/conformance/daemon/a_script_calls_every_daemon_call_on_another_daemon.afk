@@ -10,7 +10,7 @@ main :: proc(args: list[str]) {
   orion := afkd.connect("orion")
   lab := afkd.connect(args[0], password=env.get("LAB_PW") ?? "s3cret-秘密")
   match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
-    Ok(_) => { }
+    Ok() => { }
     Err(stopped) => fail("stop on orion: #{stopped.message}")
   }
   _ = afkd.start("selfdev.develop", daemon=lab, wait=false)
@@ -23,7 +23,7 @@ main :: proc(args: list[str]) {
   _ = afkd.set_capacity("ops.heavy", 1, daemon=lab)
   _ = afkd.reset_capacity("重い", daemon=lab)
   match afkd.reload(daemon=orion) {
-    Ok(_) => { }
+    Ok() => { }
     Err(reloaded) => io.println("reload on orion: #{reloaded.message}")
   }
   _ = afkd.quit(daemon=lab)

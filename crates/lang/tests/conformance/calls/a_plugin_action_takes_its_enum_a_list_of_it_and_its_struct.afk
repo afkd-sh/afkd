@@ -21,7 +21,7 @@ nightly :: service(interval) {
     issue := ok(tracker.create(WS, "Fix the login — ログイン", priority=High)) ?? fail("not created")
     _ = tracker.create(workspace("lin_api_other"), "second\nline")
     match tracker.filter(WS, [ Urgent, High ]) {
-      Ok(_) => { }
+      Ok() => { }
       Err(e) => fail("tracker.filter: #{e.message}")
     }
     _ = tracker.filter(workspace("k"), [ ])

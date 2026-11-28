@@ -654,7 +654,7 @@ fn named_runs_daemon() -> (tempfile::TempDir, Daemon) {
   on_run proc(run: afkd.Run) {{
     line := "#{{run.machine}} #{{run.service}} #{{run.instance}} #{{run.id}}\n"
     match fs.append_file("{WRITTEN}", line) {{
-      Ok(_) => {{ }}
+      Ok() => {{ }}
       Err(err) => fail(err.message)
     }}
     $ {RUN_CMD}

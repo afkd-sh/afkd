@@ -368,7 +368,7 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `fs.write_file(path, text)` (§14.2) as its own node: `Ok(nil)`, or `Err` of the
+    /// `fs.write_file(path, text)` (§14.2) as its own node: `Ok()`, or `Err` of the
     /// `fs.Error` of why `text` could not be written.
     fn fs_write_file(
         &self,
@@ -1168,7 +1168,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Closes the `Lifecycle` node `id` opened at `started`, failed when the call returns
-    /// `error`, and returns the call's value: `Ok(nil)`, or `Err` of the `afkd.Daemon_Error`
+    /// `error`, and returns the call's value: `Ok()`, or `Err` of the `afkd.Daemon_Error`
     /// naming `name`.
     fn closed_lifecycle(
         &self,
@@ -1236,7 +1236,7 @@ impl Evaluator<'_, '_> {
         Val::Ok(Box::new(Val::Int(capacity)))
     }
 
-    /// Sets `queue`'s capacity to `capacity`, `Ok(nil)`, or gives `Err` of an
+    /// Sets `queue`'s capacity to `capacity`, `Ok()`, or gives `Err` of an
     /// `afkd.Daemon_Error` outside `0..=MAX_QUEUE_CAPACITY` (§14.4). A script, or a call with a
     /// `daemon`, asks that daemon.
     fn set_capacity(
@@ -1339,7 +1339,7 @@ fn http_response(response: HttpResponse) -> Val {
     ])
 }
 
-/// What an `fs` call on `path`, as the call was given it, returns: `Ok(nil)`, or `Err` of
+/// What an `fs` call on `path`, as the call was given it, returns: `Ok()`, or `Err` of
 /// the `fs.Error` of its leaf's `fault`.
 fn fs_done(path: String, fault: Option<String>) -> Val {
     done(fault.map(|fault| CallError::new(fault).with("path", path)))

@@ -2,7 +2,8 @@
 // spec: 4.14, 3.3
 // A literal place is judged as a comparison of the place with the literal is: a literal of
 // another type than the place's, `nil` for a place that is never nil, and a literal of a
-// type that does not compare are each the one error, naming the place.
+// type that does not compare are each the one error, naming the place. A result that gives
+// nothing has no place to hold a literal: `Ok(nil)` on one is `Ok carries no values`.
 Build :: enum { Queued, Failed(str, int), Tagged(list[str], map[str, int]) }
 
 route :: proc(word: result[str, str], build: Build, found: result[nil, str]) {
@@ -23,7 +24,7 @@ route :: proc(word: result[str, str], build: Build, found: result[nil, str]) {
     _ => $ echo rest
   }
   match found {
-    Ok(nil) => $ echo nothing // error: Ok's value is always nil // hint: it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …
+    Ok(nil) => $ echo nothing // error: Ok carries no values // hint: write Ok()
     _ => $ echo rest
   }
 }

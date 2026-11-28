@@ -596,7 +596,8 @@ pub struct MatchArm {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pattern {
     /// `Ok(v)`: a result that worked, its value held by the place: bound to `v`, `Ok(_)`
-    /// takes any, `Ok([ ])` only an empty list.
+    /// takes any, `Ok([ ])` only an empty list. A result that gives nothing is `Ok()`, which
+    /// holds `Place::Skip`.
     Ok(Place),
     /// `Err(e)`: a result that did not, its error held by the place.
     Err(Place),

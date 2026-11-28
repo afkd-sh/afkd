@@ -27,7 +27,7 @@ show :: proc(err: rt.Daemon_Error) {
 
 main :: proc(args: list[str]) {
   match rt.reload() {
-    Ok(_) => { }
+    Ok() => { }
     Err(err) => show(err)
   }
   _ = rt.quit()

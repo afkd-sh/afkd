@@ -389,7 +389,7 @@ driver :: service(interval) {
       Ok(_) => {
         $ touch driven.marker
         match afkd.stop("db", wait=true, timeout=300ms) {
-          Ok(_) => { }
+          Ok() => { }
           Err(err) => fail("afkd.stop: #{err.message}")
         }
         $ touch never.marker

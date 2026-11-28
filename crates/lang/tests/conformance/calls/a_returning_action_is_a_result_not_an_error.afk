@@ -19,7 +19,7 @@ nightly :: service(interval) {
     _ = chat.edit(chat.send(c, t), "x") // error: expected chat.Message, found result[chat.Message, chat.Error] // note: parameter message of chat.edit takes a chat.Message
     m := ok(chat.send(c, t)) ?? fail("not sent")
     match chat.edit(m, "x") {
-      Ok(_) => { }
+      Ok() => { }
       Err(_) => fail("not edited")
     }
   }

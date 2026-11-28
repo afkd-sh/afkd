@@ -27,7 +27,7 @@ show :: proc(err: afkd.Daemon_Error) {
 
 main :: proc(args: list[str]) {
   match afkd.reload() {
-    Ok(_) => { }
+    Ok() => { }
     Err(reloaded) => show(reloaded)
   }
   _ = afkd.quit()

@@ -808,7 +808,7 @@ hotfix :: service(manual) {
   on_run proc(run) {
     // Hold the lane down for the swap.
     match afkd.set_capacity("heavy", 1) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("afkd.set_capacity: #{err.message}")
     }
     $ ./ship-hotfix.sh
@@ -1314,11 +1314,11 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.add_member(card) {
-      Ok(_) => { }
+      Ok() => { }
       Err(added) => fail("trello.add_member: #{added.message}")
     }
     match trello.move_to(card, "In Progress", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
@@ -1327,7 +1327,7 @@ develop :: service(trello) {
 
   on_done proc(run, card, outcome) {
     match trello.move_to(card, "Review", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
     _ = trello.comment(card, "landed in #{outcome.duration}")
@@ -1369,7 +1369,7 @@ or `import "@acme/git" as acme_git`.
 | hooks                 | slots of a service of its kind             | `on_claim`, `on_done`       |
 | skills                | a name under its install name              | `@afkd/trello/trello`       |
 
-An action returns a `result[nil, <leaf>.Error]`, `Ok(nil)` when it was done, or, when its
+An action returns a `result[nil, <leaf>.Error]`, `Ok()` when it was done, or, when its
 manifest says what it gives back, a `result[<leaf>.<Handle>, <leaf>.Error]` of the handle
 it made or a `result[list[<leaf>.<Handle>], <leaf>.Error]` of the handles it read, or a
 `result[T, <leaf>.Error]` of any other type its manifest says it returns, a `str` or a
@@ -1570,7 +1570,7 @@ backup :: service(daily) {
 
   on_run proc(run) {
     match fs.make_dir("/srv/backups/daily", parents=true) {
-      Ok(_) => { }
+      Ok() => { }
       Err(made) => fail("cannot make the backup dir: #{made.message}")
     }
     $(timeout=30m) ./backup.sh

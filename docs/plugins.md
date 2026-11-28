@@ -892,7 +892,7 @@ intake :: service(inbox) {
 
   on_done proc(run, item, outcome) {
     match inbox.archive(item) {
-      Ok(_) => { }
+      Ok() => { }
       Err(archived) => fail("inbox.archive: #{archived.message}")
     }
     _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
@@ -1104,7 +1104,7 @@ give the parameter a `default` or offer an action that takes no argument.
 
 An action returns a result of your plugin's error type, `result[nil, <leaf>.Error]`
 (`result[nil, inbox.Error]`), whose error afkd provides without your manifest declaring it:
-`Ok(nil)` when the action was done, else `Err` of an error whose `message` is your reason.
+`Ok()` when the action was done, else `Err` of an error whose `message` is your reason.
 An action that names a handle type as its `returns` gives back what it made instead, as a
 `result[<leaf>.<Handle>, <leaf>.Error]`
 ([An action that returns a handle](#an-action-that-returns-a-handle)), and one that names a
@@ -1196,7 +1196,7 @@ answers it.
   `{"machine":…,"service":…,"instance":…,"id":…}`, `instance` a string; its `scratch_dir`,
   a path on afkd's machine, is not sent. `nil` is `null`, and a named-only one left out is not
   in `args` ([The run a call is made in](#the-run-a-call-is-made-in)).
-- **Your reply is the call's result**: `Ok(nil)` when `ok`, else `Err` of an error whose
+- **Your reply is the call's result**: `Ok()` when `ok`, else `Err` of an error whose
   `message` is your `error`, or `the plugin refused the action` when you send none. A
   returning action's ok reply also carries the `handle` it made, the `handles`, or the
   `value` it answers, and is the call's `Ok`
@@ -1255,7 +1255,7 @@ digest :: service(interval) {
 
   on_run proc(run) {
     match inbox.note("digest ran in #{run.id}", labels=[ "digest" ]) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("inbox.note: #{err.message}")
     }
   }
@@ -1391,7 +1391,7 @@ nightly :: service(interval) {
       Ok(msg) => {
         $ make nightly
         match telegram.edit(msg, "#{msg.body}, done ✓") {
-          Ok(_) => { }
+          Ok() => { }
           Err(edited) => fail("telegram.edit: #{edited.message}")
         }
       }
@@ -1422,7 +1422,7 @@ deploys :: service(telegram) {
 
   on_claim proc(message) {
     match telegram.react(message, "👀") {
-      Ok(_) => { }
+      Ok() => { }
       Err(seen) => fail("telegram.react: #{seen.message}")
     }
   }
@@ -1432,7 +1432,7 @@ deploys :: service(telegram) {
       Ok(sent) => {
         $ make deploy
         match telegram.edit(sent, "deployed ✓") {
-          Ok(_) => { }
+          Ok() => { }
           Err(edited) => fail("telegram.edit: #{edited.message}")
         }
       }
@@ -1546,7 +1546,7 @@ triage :: service(interval) {
       Ok(issues) => {
         for issue in issues {
           match tracker.comment(TEAM, issue, "#{issue.title}: queued for triage") {
-            Ok(_) => { }
+            Ok() => { }
             Err(commented) => fail("tracker.comment: #{commented.message}")
           }
         }
@@ -1708,16 +1708,16 @@ order :: service(interval) {
         if len(issues) < 2 { return }
         lead := issues[0]
         match tracker.move_to(TEAM, lead, "Next") {
-          Ok(_) => { }
+          Ok() => { }
           Err(moved) => fail("tracker.move_to: #{moved.message}")
         }
         for issue in list.slice(issues, 1) {
           match tracker.relate(TEAM, issue, Blocked_By, lead) {
-            Ok(_) => { }
+            Ok() => { }
             Err(related) => fail("tracker.relate: #{related.message}")
           }
           match tracker.move_to(TEAM, issue, "Next", after=lead) {
-            Ok(_) => { }
+            Ok() => { }
             Err(moved) => fail("tracker.move_to: #{moved.message}")
           }
         }
@@ -1829,7 +1829,7 @@ watch :: service(interval) {
       Ok(ticket) => {
         if ticket.priority != Urgent {
           match desk.escalate(ticket, Urgent) {
-            Ok(_) => { }
+            Ok() => { }
             Err(e) => fail("desk.escalate: #{e.message}")
           }
         }
@@ -2036,7 +2036,7 @@ deploy :: service(interval) {
 
   on_run proc(run) {
     match audit.record("deployed build 412 — デプロイ", run=run) {
-      Ok(_) => { }
+      Ok() => { }
       Err(e) => fail("audit.record: #{e.message}")
     }
   }

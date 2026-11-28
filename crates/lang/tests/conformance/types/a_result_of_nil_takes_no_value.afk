@@ -1,0 +1,91 @@
+// case: fail
+// spec: 2.13, 4.14
+// A result that gives nothing carries no value, so it is `Ok()` as a value and as a pattern:
+// `Ok(nil)` and `Ok("x")` as a value, a bare `Ok`, and `Ok(_)`, `Ok(v)`, `Ok(nil)` and a bare
+// `Ok` as a pattern are each an error whose hint writes `Ok()`. A result of any other value
+// keeps `Ok(value)`, so `Ok()` on one is the error it always was.
+import "afkd"; import "svc:manual"
+
+said :: proc(r: result[nil, str]) -> str {
+  match r {
+    Ok() => "done ✓"
+    Err(why) => why
+  }
+}
+
+by_nil :: proc(skip: bool) -> result[nil, str] {
+  if skip {
+    return Ok(nil) // error: result[nil, str].Ok takes no values // hint: write Ok()
+  }
+  Err("late — 遅い")
+}
+
+by_text :: proc() -> result[nil, str] {
+  Ok("x — 日本") // error: result[nil, str].Ok takes no values // hint: write Ok()
+}
+
+bare :: proc() -> result[nil, str] {
+  Ok // error: result[nil, str].Ok is written Ok() // hint: a result that gives nothing carries no value: write Ok()
+}
+
+read :: proc(r: result[nil, str]) -> str {
+  match r {
+    Ok(_) => "a" // error: Ok carries no values // hint: write Ok()
+    Err(e) => e
+  }
+}
+
+bound :: proc(r: result[nil, str]) -> str {
+  match r {
+    Ok(v) => "b" // error: Ok carries no values // hint: write Ok()
+    Err(e) => e
+  }
+}
+
+nothing :: proc(r: result[nil, str]) -> str {
+  match r {
+    Ok(nil) => "c" // error: Ok carries no values // hint: write Ok()
+    Err(e) => e
+  }
+}
+
+alone :: proc(r: result[nil, str]) -> str {
+  match r {
+    Ok => "d" // error: Ok is written Ok() on a result that gives nothing // hint: write Ok()
+    Err(e) => e
+  }
+}
+
+lost :: proc(r: result[nil, str]) -> str {
+  match r { // error: match does not cover Ok // hint: add an arm for it: Ok() => …, or _ => … for the rest
+    Err(e) => e
+  }
+}
+
+value :: proc() -> result[str, str] {
+  Ok() // error: Ok takes 1 value, found 0 // hint: write Ok(value)
+}
+
+pattern :: proc(r: result[str, str]) -> str {
+  match r {
+    Ok() => "e" // error: Ok carries 1 value, found 0 // hint: write Ok(_)
+    Err(e) => e
+  }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    first: result[nil, str] = Ok(nil) // error: result[nil, str].Ok takes no values // hint: write Ok()
+    second: result[nil, str] = Ok("x") // error: result[nil, str].Ok takes no values // hint: write Ok()
+    $ echo #{said(Ok(nil))} // error: result[nil, str].Ok takes no values // hint: write Ok()
+    $ echo #{said(Ok)} // error: result[nil, str].Ok is written Ok() // hint: a result that gives nothing carries no value: write Ok()
+    match first {
+      Ok() => { }
+      Err(e) => fail(e)
+    }
+    match second {
+      Ok() => { }
+      Err(e) => fail(e)
+    }
+  }
+}

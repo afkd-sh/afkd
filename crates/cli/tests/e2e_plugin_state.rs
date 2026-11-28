@@ -119,7 +119,7 @@ fn config(home: &Path, phase: Phase) -> String {
         let _ = write!(
             calls,
             "    match keeper.{action}(\"{VALUE}\") {{\n      \
-             Ok(_) => {{ }}\n      \
+             Ok() => {{ }}\n      \
              Err(err) => fail(\"keeper.{action}: #{{err.message}}\")\n    }}\n"
         );
     }

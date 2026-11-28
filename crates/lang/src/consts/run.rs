@@ -2278,6 +2278,10 @@ impl<'p> Resolver<'p, '_> {
                 for arg in args {
                     values.push(self.run_expr(frame, &arg.value)?);
                 }
+                // `Ok()` is a result that gives nothing, which carries `nil`.
+                if name == parser::OK_MEMBER && values.is_empty() {
+                    values.push(Value::Nil);
+                }
                 Value::Member { name, values }
             }
             Callee::Builtin("fail") => {

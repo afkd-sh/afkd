@@ -1576,11 +1576,6 @@ daemon.afk:3:11: error: fs.Error? has no field "ok"
   if made.ok {
           ^^
   hint: an optional error is nil or the error itself: test made != nil, and read made.message there
-== check/nil_of_a_result_compared ==
-daemon.afk:5:10: error: made is always nil
-      if made == nil {
-         ^^^^^^^^^^^
-  hint: it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …
 == check/ok_on_a_result ==
 daemon.afk:4:16: error: afkd.Process_Result has no field "ok"
   return built.ok
@@ -2852,11 +2847,21 @@ daemon.afk:7:8: error: Ok's value is an int, which is never nil
     Ok(nil) => $ echo nothing
        ^^^
   hint: only a T? may be nil, and an int always holds a value: drop the literal
-== check/a_match_nil_at_a_place_that_is_always_nil ==
-daemon.afk:4:8: error: Ok's value is always nil
-    Ok(nil) => $ echo made
-       ^^^
-  hint: it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …
+== check/a_result_of_nil_matched_with_a_value ==
+daemon.afk:4:5: error: Ok carries no values
+    Ok(_) => $ echo made
+    ^^^^^
+  hint: write Ok()
+== check/a_result_of_nil_built_with_a_value ==
+daemon.afk:3:10: error: result[nil, fs.Error].Ok takes no values
+  return Ok(nil)
+         ^^^^^^^
+  hint: write Ok()
+== check/nil_of_a_result_compared ==
+daemon.afk:4:6: error: done is always nil
+  if done == nil {
+     ^^^^^^^^^^^
+  hint: it is what a result[nil, E] carries on Ok: match the result, Ok() => …
 == check/a_match_missing_a_case ==
 daemon.afk:4:3: error: match does not cover Medium and High
   match level {

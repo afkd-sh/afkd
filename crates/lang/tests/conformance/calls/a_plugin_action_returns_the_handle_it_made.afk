@@ -19,7 +19,7 @@ nightly :: service(interval) {
       Ok(msg) => {
         $ make nightly
         match chat.edit(msg, "#{msg.body} nu") {
-          Ok(_) => { }
+          Ok() => { }
           Err(err) => fail(err.message)
         }
       }
@@ -28,7 +28,7 @@ nightly :: service(interval) {
     sent := ok(chat.send("-100", "second line\n二行目")) ?? fail("no message sent")
     last: result[nil, chat.Error] = chat.edit(sent, "x")
     match last {
-      Ok(_) => { }
+      Ok() => { }
       Err(e) => fail("#{sent.chat}/#{sent.id}: #{e.message}")
     }
     _ = chat.send("-100", "dropped")

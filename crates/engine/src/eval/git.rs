@@ -13,7 +13,7 @@
 //! - The reads, `is_merged`, `rev_parse`, `current_branch`, `is_clean` and `changed_files`,
 //!   return a result: `Ok` of their value, or `Err` of a `git.Error`.
 //! - The writes, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, return
-//!   a result too: `Ok(nil)`, or `Err` of a `git.Error`. A rebase that stops is aborted, so
+//!   a result too: `Ok()`, or `Err` of a `git.Error`. A rebase that stops is aborted, so
 //!   the branch and the tree are as the call found them; one already in progress is left as it
 //!   is, and git's refusal to start another is the error.
 //!
@@ -251,7 +251,7 @@ fn error(result: &CallResult) -> Option<CallError> {
     Some(CallError::new(message))
 }
 
-/// A write's result: `Ok(nil)`, or `Err` of the `git.Error` of why git failed.
+/// A write's result: `Ok()`, or `Err` of the `git.Error` of why git failed.
 fn settled(result: &CallResult) -> Val {
     done(error(result))
 }

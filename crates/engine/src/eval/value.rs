@@ -231,7 +231,7 @@ pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
     }
 }
 
-/// A std call's `result[nil, E]` (§5.4), when it gives nothing: `Ok(nil)` when it worked, or
+/// A std call's `result[nil, E]` (§5.4), when it gives nothing: `Ok()` when it worked, or
 /// `Err` of `error`, its package's error of why it did not.
 pub(super) fn done(error: Option<CallError>) -> Val {
     outcome(error.map_or(Ok(Val::Nil), Err))

@@ -29,7 +29,7 @@ restart_all :: proc(s: rt.Service, q: str) {
   _ = rt.set_capacity(q, 3)
   _ = rt.reset_capacity(q)
   match rt.reload() {
-    Ok(_) => { }
+    Ok() => { }
     Err(err) => show(err)
   }
   _ = rt.quit()

@@ -8,11 +8,11 @@ import "afkd"; import "std:fs"; import "svc:manual"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match fs.make_dir("ノート", parents=true) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail(err.message)
     }
     match fs.write_file("ノート/note.txt", "日本 ✓\nsecond line\n") {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail(err.message)
     }
     $ cat ノート/note.txt

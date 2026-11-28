@@ -62,7 +62,7 @@ site :: service(manual) {
     }
     reason := "deployed — 完了 ✓"
     match locker.release("deploy", reason=reason) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail(err.message)
     }
     chat := claude.session(coder, key="notes 日本")
@@ -82,7 +82,7 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
     match kanban.move_to(card, "In Progress — 進行中 ✓", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail(err.message)
     }
   }

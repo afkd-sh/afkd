@@ -2,7 +2,7 @@
 // spec: 2.13
 // `nil` is a type only as a result's value type, so a result that gives nothing is written
 // `result[nil, E]`; anywhere else it is an error whose hint writes one. Such a result carries
-// `nil`, so it is built with `Ok(nil)`, not `Ok` alone.
+// no value, so it is built with `Ok()`, not `Ok` alone.
 import "afkd"; import "svc:manual"
 
 Kept :: struct {
@@ -14,24 +14,23 @@ many :: proc() -> list[nil] { [ ] } // error: `nil` is a type only as a result's
 failed :: proc() -> result[str, nil] { Ok("日本") } // error: `nil` is a type only as a result's value type
 
 tidy :: proc() -> result[nil, str] {
-  Ok // error: result[nil, str].Ok takes 1 value // hint: a result that gives nothing carries nil: write Ok(nil)
+  Ok // error: result[nil, str].Ok is written Ok() // hint: a result that gives nothing carries no value: write Ok()
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ echo #{run.id}
     made := tidy()
-    if made { // error: a condition is a bool, found result[nil, str] // hint: match it: match made { Ok(_) => …; Err(e) => … }
+    if made { // error: a condition is a bool, found result[nil, str] // hint: match it: match made { Ok() => …; Err(e) => … }
       $ echo made
     }
     match made {
-      Ok(v) => {
-        if v == nil { // error: v is always nil // hint: it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …
-          $ echo nil
-        }
+      Ok(v) => { // error: Ok carries no values // hint: write Ok()
+        $ echo #{v}
       }
       Err(e) => fail(e)
     }
-    t := Ok(nil) // error: unknown name "Ok" // hint: type the local: t: result[nil, …] = Ok(nil)
+    t := Ok() // error: unknown name "Ok" // hint: type the local: t: result[nil, …] = Ok()
+    u := Ok(nil) // error: unknown name "Ok" // hint: type the local: u: result[nil, …] = Ok()
   }
 }

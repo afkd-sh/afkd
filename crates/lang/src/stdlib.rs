@@ -540,7 +540,7 @@ const DAEMON: StdParam = named_default("daemon", StdTy::OptDaemon, "nil");
 const REPO: StdParam = named_default("repo", StdTy::OptStr, "nil");
 
 /// A std function that acts and gives nothing back, which can fail: its call is a
-/// `result[nil, E]`, `Ok(nil)` when it worked and `Err` of `error` when it did not (§5.4).
+/// `result[nil, E]`, `Ok()` when it worked and `Err` of `error` when it did not (§5.4).
 const fn effect(
     ns: Option<&'static str>,
     name: &'static str,

@@ -5289,7 +5289,7 @@ flaky :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match fs.append_file("@HOME@/cloud-runs", "#{run.machine} #{run.service} #{run.id}\n") {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail(err.message)
     }
     $ sh -c "echo flaky-output-9c1e 監視; test -e cloud-fixed"

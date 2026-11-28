@@ -914,7 +914,7 @@ safe :: service(interval) {{
     copy.token = env.get("VAULT_OTHER") ?? fail("VAULT_OTHER is unset")
     $ echo now #{{copy.token}}
     match vault.open(copy) {{
-      Ok(_) => {{ }}
+      Ok() => {{ }}
       Err(e) => fail("vault.open: #{{e.message}}")
     }}
   }}

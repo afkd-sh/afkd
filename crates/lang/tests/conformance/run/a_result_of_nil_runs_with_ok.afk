@@ -1,0 +1,43 @@
+// case: run
+// spec: 2.13, 4.14, 14.26
+// A result that gives nothing is built `Ok()` and matched `Ok()`: a proc returns `Ok()` or
+// `Err(…)`, and a run reads it with a match, as a constant computed at load does, with
+// `result.is_ok` and `result.is_err` too. The load runner, the IR and the engine agree.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:result"
+
+tidy :: proc(dir: str) -> result[nil, str] {
+  if dir == "" {
+    return Err("no directory — ディレクトリなし")
+  }
+  if dir == "/tmp" {
+    return Ok()
+  }
+  Ok()
+}
+
+said :: proc(r: result[nil, str]) -> str {
+  match r {
+    Ok() => "done ✓"
+    Err(why) => "failed: #{why}"
+  }
+}
+
+LOADED_DONE   :: said(tidy("/srv/日本"))
+LOADED_FAILED :: said(tidy(""))
+LOADED_OK     :: result.is_ok(tidy("/tmp"))
+LOADED_ERR    :: result.is_err(tidy(""))
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    io.println(said(tidy("/srv/日本")))
+    io.println(said(tidy("")))
+    io.println(said(Ok()))
+    r := tidy("/tmp")
+    match r {
+      Ok() => io.println("matched ✓")
+      Err(e) => fail(e)
+    }
+    io.println("#{result.is_ok(r)} #{result.is_err(r)} #{result.is_ok(tidy(""))} #{result.is_err(tidy(""))}")
+    io.println("#{LOADED_DONE} | #{LOADED_FAILED} | #{LOADED_OK} | #{LOADED_ERR}")
+  }
+}

@@ -38,7 +38,7 @@ convert_webm_to_mp4 :: proc(src: str, dst: str) -> result[nil, str] {
   if src == dst {
     return Err("same file — 同じ")
   }
-  Ok(nil)
+  Ok()
 }
 
 /// Converts every webm under a folder to an mp4 beside it, one at a time,

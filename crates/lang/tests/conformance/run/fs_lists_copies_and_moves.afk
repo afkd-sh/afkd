@@ -41,14 +41,14 @@ site :: service(manual) {
     again := fs.copy("docs — 日本", "backup")
     $ echo copy #{worked(copied)} #{worked(tree)} #{fs.is_file("backup/深い/c.md")}
     match again {
-      Ok(_) => { }
+      Ok() => { }
       Err(e) => $ echo "  " #{e.path} — #{e.message}
     }
     moved := fs.move("copie ✓.md", "docs — 日本/moved.md")
     gone := fs.move("gone", "x")
     $ echo move #{worked(moved)} #{fs.exists("copie ✓.md")} #{fs.is_file("docs — 日本/moved.md")}
     match gone {
-      Ok(_) => { }
+      Ok() => { }
       Err(e) => $ echo "  " #{e.path} — #{e.message}
     }
     _ = fs.append_file("log ✓.txt", "一\n")
@@ -61,7 +61,7 @@ site :: service(manual) {
     through := ok(fs.list_dir("current")) ?? [ ]
     $ echo symlink #{worked(linked)} #{len(through)} $(readlink current)
     match taken {
-      Ok(_) => { }
+      Ok() => { }
       Err(e) => $ echo "  " #{e.path} — #{e.message}
     }
     for path in [ "top.md", "docs — 日本", "current", "gone ✓" ] {
@@ -83,7 +83,7 @@ site :: service(manual) {
 // Whether a call that gives nothing worked.
 worked :: proc(r: result[nil, fs.Error]) -> bool {
   match r {
-    Ok(_) => true
+    Ok() => true
     Err(_) => false
   }
 }

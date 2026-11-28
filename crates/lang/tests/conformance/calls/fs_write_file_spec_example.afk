@@ -4,7 +4,7 @@ import "std:fs"
 
 save :: proc(dir: str, notes: str) {
   match fs.write_file("#{dir}/notes.md", notes) {
-    Ok(_) => { }
+    Ok() => { }
     Err(err) => fail("could not save notes: #{err.message}")
   }
 

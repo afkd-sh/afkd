@@ -3101,9 +3101,20 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
 #[test]
 fn a_result_of_nil_prints_as_written() {
     let before = "import \"std:fs\"\n\nmake :: proc(p: str) -> result[  nil,fs.Error ] {\n  \
-                  match fs.make_dir(p) {Ok(_)=>Ok(nil);Err(e)=>Err(e)}\n}\n";
+                  match fs.make_dir(p) {Ok()=>Ok();Err(e)=>Err(e)}\n}\n";
     let after = "import \"std:fs\"\n\nmake :: proc(p: str) -> result[nil, fs.Error] {\n  \
-                 match fs.make_dir(p) {\n    Ok(_) => Ok(nil)\n    Err(e) => Err(e)\n  }\n}\n";
+                 match fs.make_dir(p) {\n    Ok() => Ok()\n    Err(e) => Err(e)\n  }\n}\n";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn an_ok_with_no_value_is_kept_as_a_value_and_as_a_pattern() {
+    // `Ok()` is how a result that gives nothing is built and matched: `fmt` writes no space in
+    // the empty parentheses and adds no `nil` or `_` inside them.
+    let before = "tidy :: proc(dir: str) -> result[nil, str] {\n  if dir == \"\" {\n    return Err( \"no directory — ディレクトリなし\" )\n  }\n  Ok( )\n}\n\n\
+                  said :: proc(r: result[nil, str]) -> str {\n  match r {Ok( )=>\"done ✓\";Err(why)=>why}\n}\n";
+    let after = "tidy :: proc(dir: str) -> result[nil, str] {\n  if dir == \"\" {\n    return Err(\"no directory — ディレクトリなし\")\n  }\n  Ok()\n}\n\n\
+                 said :: proc(r: result[nil, str]) -> str {\n  match r {\n    Ok() => \"done ✓\"\n    Err(why) => why\n  }\n}\n";
     assert_format_keeps_values(before, after);
 }
 

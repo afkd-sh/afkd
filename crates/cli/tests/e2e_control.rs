@@ -561,7 +561,7 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
 /// of a script whose body is `body`.
 fn remote_script(body: &str) -> String {
     format!(
-        "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok(_) => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc() {{\n{body}}}\n"
+        "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok() => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc() {{\n{body}}}\n"
     )
 }
 
@@ -652,7 +652,7 @@ fn a_service_stops_a_service_on_another_daemon_with_the_password_it_writes() {
     let home = tempfile::TempDir::new().expect("tempdir");
     let result = home.path().join("result.txt");
     let caller = format!(
-        "import \"afkd\"; import \"svc:manual\"\nimport \"std:fs\"\n\ncaller :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    orion := afkd.connect(\"127.0.0.1:{port}\", password=\"s3cret\")\n    said := match afkd.stop(\"{SVC}\", wait=true, daemon=orion, timeout=10s) {{\n      Ok(_) => \"nil\"\n      Err(r) => \"[#{{r.service}}] #{{r.message}}\"\n    }}\n    _ = fs.write_file(\"{}\", said)\n  }}\n}}\n",
+        "import \"afkd\"; import \"svc:manual\"\nimport \"std:fs\"\n\ncaller :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    orion := afkd.connect(\"127.0.0.1:{port}\", password=\"s3cret\")\n    said := match afkd.stop(\"{SVC}\", wait=true, daemon=orion, timeout=10s) {{\n      Ok() => \"nil\"\n      Err(r) => \"[#{{r.service}}] #{{r.message}}\"\n    }}\n    _ = fs.write_file(\"{}\", said)\n  }}\n}}\n",
         result.display()
     );
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");

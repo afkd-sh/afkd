@@ -1842,11 +1842,6 @@ fn cases() -> Vec<Case> {
             "import \"std:fs\"\ngo :: proc(made: fs.Error?) {\n  if made.ok {\n    $ echo \"made /srv/キャッシュ ✓\"\n  }\n}\n",
         ),
         main_case(
-            "check/nil_of_a_result_compared",
-            "is always nil",
-            "import \"std:fs\"\ngo :: proc() {\n  match fs.make_dir(\"/srv/キャッシュ ✓\") {\n    Ok(made) => {\n      if made == nil {\n        $ echo made\n      }\n    }\n    Err(e) => fail(e.message)\n  }\n}\n",
-        ),
-        main_case(
             "check/ok_on_a_result",
             "afkd.Process_Result has no field \"ok\"",
             "import \"afkd\"\ngo :: proc() -> bool {\n  built := ok(sh(\"cargo build — 日本\")) ?? fail(\"no build\")\n  return built.ok\n}\n",
@@ -3102,9 +3097,19 @@ fn cases() -> Vec<Case> {
             "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(nil) => $ echo nothing\n    Ok(v) => $ echo #{v}\n    Err(e) => fail(e)\n  }\n}\n",
         ),
         main_case(
-            "check/a_match_nil_at_a_place_that_is_always_nil",
-            "Ok's value is always nil",
-            "import \"std:fs\"\ngo :: proc() {\n  match fs.make_dir(\"/srv/キャッシュ ✓\") {\n    Ok(nil) => $ echo made\n    Ok(_) => $ echo again\n    Err(e) => fail(e.message)\n  }\n}\n",
+            "check/a_result_of_nil_matched_with_a_value",
+            "Ok carries no values",
+            "import \"std:fs\"\ngo :: proc() {\n  match fs.make_dir(\"/srv/キャッシュ ✓\") {\n    Ok(_) => $ echo made\n    Err(e) => fail(e.message)\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_result_of_nil_built_with_a_value",
+            "result[nil, fs.Error].Ok takes no values",
+            "import \"std:fs\"\ngo :: proc() -> result[nil, fs.Error] {\n  return Ok(nil)\n}\n",
+        ),
+        main_case(
+            "check/nil_of_a_result_compared",
+            "done is always nil",
+            "import \"std:fs\"\ngo :: proc() {\n  done := ok(fs.make_dir(\"/srv/キャッシュ ✓\")) ?? fail(\"キャッシュ ✗\")\n  if done == nil {\n    $ echo 作成済み\n  }\n}\n",
         ),
         main_case(
             "check/a_match_missing_a_case",

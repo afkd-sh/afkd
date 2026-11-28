@@ -637,7 +637,7 @@ triage :: service(kanban) {
 
 note :: proc(card: kanban.Card) {
   match kanban.comment(card, "On it: #{card.key}") {
-    Ok(_) => { }
+    Ok() => { }
     Err(err) => fail(err.message)
   }
 }
@@ -1207,7 +1207,7 @@ Full rules: [`fail`](reference.md#49-fail), [failure rules](reference.md#413-fai
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a `result[T, E]`: `sh`, `exec` and `git.fetch` return a `result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders and the `net` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions a `result[nil, E]`, `Ok(nil)` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `Err`, read with `match` or given a fallback with `ok(…) ??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a `result[T, E]`: `sh`, `exec` and `git.fetch` return a `result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders and the `net` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions a `result[nil, E]`, `Ok()` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `Err`, read with `match` or given a fallback with `ok(…) ??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
 A call whose value is never used, standing alone as a statement, is a warning, which `afkd lint` reports with a hint that writes the `match` and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
@@ -1242,7 +1242,7 @@ publish :: service(manual) {
     }
 
     match fs.remove_dir("dist/old — 古い", recursive=true) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => $ echo kept #{err.path}: #{err.message}
     }
 
@@ -2023,7 +2023,7 @@ preview :: service(interval) {
 
   on_start proc() {
     match fs.make_dir(CACHE, parents=true) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("cannot make #{CACHE}: #{err.message}")
     }
     match exec([ "./serve-preview", "--port", "4321", "--root", CACHE ], detached=true) {
@@ -2393,11 +2393,11 @@ develop :: service(kanban) {
 
   on_claim proc(card) {
     match kanban.add_member(card) {
-      Ok(_) => { }
+      Ok() => { }
       Err(added) => fail("kanban.add_member: #{added.message}")
     }
     match kanban.move_to(card, "In Progress", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
   }
@@ -2408,7 +2408,7 @@ develop :: service(kanban) {
 
   on_done proc(run, card, outcome) {
     match kanban.move_to(card, "Review", at=Top) {
-      Ok(_) => { }
+      Ok() => { }
       Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
     _ = kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
@@ -2431,7 +2431,7 @@ Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds), [slot
 
 ### Actions
 
-`kanban.action(card, ...)` sends one request to the plugin and returns a `result[nil, kanban.Error]`: `Ok(nil)` when the plugin did it, else `Err` of the error, whose `message` is the plugin's reason. An action takes the handles it acts on as arguments, in any parameter. It never fails the slot by itself: match it, `Err(e) => fail(e.message)`, to stop on it, or drop it with `_ =`. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
+`kanban.action(card, ...)` sends one request to the plugin and returns a `result[nil, kanban.Error]`: `Ok()` when the plugin did it, else `Err` of the error, whose `message` is the plugin's reason. An action takes the handles it acts on as arguments, in any parameter. It never fails the slot by itself: match it, `Err(e) => fail(e.message)`, to stop on it, or drop it with `_ =`. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
 
 ```afk
 import "@acme/kanban"
@@ -2454,7 +2454,7 @@ develop :: service(kanban) {
       Ok(_) => { }
       Err(failed) => {
         match kanban.add_label(card, "needs-help") {
-          Ok(_) => { }
+          Ok() => { }
           Err(r) => {
             $ echo could not label #{card.key}: #{r.message} >> #{run.scratch_dir}/notes.txt
           }
@@ -2464,7 +2464,7 @@ develop :: service(kanban) {
     }
     _ = report(card, "Tests pass for #{card.key}, run #{run.id}.")
     match kanban.move_to(card, "Review", at=Bottom) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("cannot move #{card.key}: #{err.message}")
     }
   }
@@ -2559,7 +2559,7 @@ Full rules: [joining a queue](reference.md#92-joining-a-queue).
 
 ## The daemon
 
-`afkd.*` calls act on the running daemon from any slot or script, or on another daemon named by `daemon`: its services, its config and its queue lanes. Each returns a `result[nil, afkd.Daemon_Error]`, `Ok(nil)` when it worked, and never fails the slot by itself: match it to stop on a failure. The error's `service` names the service the call acted on, and is empty for the calls that name none.
+`afkd.*` calls act on the running daemon from any slot or script, or on another daemon named by `daemon`: its services, its config and its queue lanes. Each returns a `result[nil, afkd.Daemon_Error]`, `Ok()` when it worked, and never fails the slot by itself: match it to stop on a failure. The error's `service` names the service the call acted on, and is empty for the calls that name none.
 
 ### Controlling services
 
@@ -2600,12 +2600,12 @@ maintenance :: service(manual) {
 
   on_run proc(run) {
     match afkd.stop("web", wait=true, timeout=2m) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("afkd.stop: #{err.message}")
     }
     $ ./migrate --apply
     match afkd.start("web", wait=true) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("afkd.start: #{err.message}")
     }
     _ = afkd.run("warm_cache", wait=true)
@@ -2701,7 +2701,7 @@ config_watch :: service(fswatch) {
       }
     }
     match afkd.reload() {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("reload: #{err.message}")
     }
   }
@@ -2711,7 +2711,7 @@ upgrade :: service(manual) {
   on_run proc(run) {
     $ /usr/local/bin/install-afkd-release
     match afkd.quit() {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail("afkd.quit: #{err.message}")
     }
   }
@@ -2737,7 +2737,7 @@ release :: service(manual) {
     lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
     for host in [ orion, lab ] {
       match afkd.stop("lunchbox.develop", wait=true, daemon=host, timeout=30m) {
-        Ok(_) => { }
+        Ok() => { }
         Err(err) => fail("stop: #{err.message}")
       }
     }

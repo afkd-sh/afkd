@@ -34,7 +34,7 @@ nightly :: service(daily) {
 
   on_start proc() {
     match fs.make_dir("cache/tmp", parents=true) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail(err.message)
     }
   }
@@ -43,7 +43,7 @@ nightly :: service(daily) {
   }
   on_stop proc() {
     match fs.remove_dir("cache/tmp", recursive=true, force=true) {
-      Ok(_) => { }
+      Ok() => { }
       Err(err) => fail(err.message)
     }
   }
