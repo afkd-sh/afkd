@@ -14,10 +14,10 @@ repo_jail :: jail {
 heavy :: queue { capacity 2 }
 
 nightly :: service(daily) {
-  at       "02:30"
-  day      Mon, Tue, Wed, Thu, Fri
-  timezone "Europe/Oslo"
-  catch_up true
+  at         "02:30"
+  day        Mon, Tue, Wed, Thu, Fri
+  timezone   "Europe/Oslo"
+  run_missed true
 
   work_dir     REPO
   jail         repo_jail

@@ -4923,19 +4923,19 @@ A compiled-in kind claims nothing, so none of them takes `session=Per_Item` agen
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `every` | `duration`, or a jitter range | required | the gap between one run's end and the next run's start |
-| `catch_up` | `bool` | `false` | keep the countdown across a restart, and make up a run missed while afkd was down |
+| `run_missed` | `bool` | `false` | keep the countdown across a restart, and make up a run missed while afkd was down |
 
 - The first run starts one `every` after the service starts. Each run, whatever started it, starts the gap again from the moment it ends.
 - A jitter range, `every 4m~6m`, draws a fresh gap in the range for each wait (§1.7).
 - `every`, and the low end of a jitter range, must be above `0s`: a gap of `0s` would run the service back to back.
-- **`catch_up`.** Without it, a restart starts the countdown over. With it, the countdown carries across the restart, and a gap that ended while afkd was down runs once when it is back.
+- **`run_missed`.** Without it, a restart starts the countdown over. With it, the countdown carries across the restart, and a gap that ended while afkd was down runs once when it is back.
 
 ```afk
 import "svc:interval"
 
 heartbeat :: service(interval) {
-  every    30m
-  catch_up true
+  every      30m
+  run_missed true
 
   on_run proc(run) {
     $ curl -fsS https://afkd.sh/ -o /dev/null
@@ -4965,11 +4965,11 @@ inbox_sync :: service(interval) {
 | `at` | `list[str]` of `"HH:MM"` times | required | when each day the service runs |
 | `day` | `list[time.Weekday]`: `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat` and `Sun` | every day | the days it runs on |
 | `timezone` | `str`, an IANA zone name | the system's | the zone `at` and `day` are read in |
-| `catch_up` | `bool` | `false` | make up one time missed while afkd was down |
+| `run_missed` | `bool` | `false` | make up one time missed while afkd was down |
 
 - `at` times are 24-hour, `"02:30"`, `"17:05"`.
 - **`day`** holds `time.Weekday` members (§14.8), written bare, `day Mon, Fri`, as `time.Weekday.Fri`, or as a constant or a call at load that gives one or a list of them (§5.3). A bare `Mon` is the weekday even beside a queue or other definition named `mon`. So code compares the day it reads with the setting's own with `==`, as the second example does.
-- **`catch_up`.** Without it, a time that passes while afkd is down is skipped. With it, one missed time runs once when afkd is back, however many passed.
+- **`run_missed`.** Without it, a time that passes while afkd is down is skipped. With it, one missed time runs once when afkd is back, however many passed.
 - `timezone` names a zone such as `"Europe/Oslo"` or `"Asia/Tokyo"`, in any case: `"asia/tokyo"` is
   Tokyo too. A name afkd's zone database does not know is an error.
 
@@ -4977,10 +4977,10 @@ inbox_sync :: service(interval) {
 import "svc:daily"
 
 standup :: service(daily) {
-  at       "09:00", "13:30"
-  day      Mon, Tue, Wed, Thu, Fri
-  timezone "Asia/Tokyo"
-  catch_up true
+  at         "09:00", "13:30"
+  day        Mon, Tue, Wed, Thu, Fri
+  timezone   "Asia/Tokyo"
+  run_missed true
 
   on_run proc(run) {
     $ ./post-standup.sh --channel 朝会
@@ -5026,7 +5026,7 @@ timesheets :: service(hourly) {
 - `day has no value "mnday"`, for `day mnday`, a word that is no member, with the note `day takes Mon, Tue, Wed, Thu, Fri, Sat or Sun`. Hint: `write one of its words, such as day Mon`. A quoted day is `Tue is a bare word here`, hint `write Tue, without quotes`.
 - `expected time.Weekday, found int`, for `day [ Mon, LIMIT ]` with `LIMIT :: 3`, with the note `setting "day" takes a list[time.Weekday]`. Hint: `write one of Mon, Tue, Wed, Thu, Fri, Sat or Sun`. A lone value of another type is `expected list[time.Weekday], found Weekday`, for `day OURS` with `OURS :: Weekday.fri` of a config's own `Weekday`, which is another enum.
 - `time.Weekday has no member "mnday"`, for `day time.Weekday.mnday`. Hint: `its members are time.Weekday.Mon, time.Weekday.Tue, time.Weekday.Wed, time.Weekday.Thu, time.Weekday.Fri, time.Weekday.Sat and time.Weekday.Sun`.
-- `unknown name "yes"`, for `catch_up yes`. Hint: `did you mean "true"?`.
+- `unknown name "yes"`, for `run_missed yes`. Hint: `did you mean "true"?`.
 - `unknown timezone "Europe/Olso"`. Hint: `did you mean "Europe/Oslo"?`. A name with no zone near it, `"Mars/Olympus"`, has the hint `write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone`.
 
 ### 11.4 `hourly`
@@ -5037,7 +5037,7 @@ timesheets :: service(hourly) {
 | `between` | `list[str]` of two `"HH:MM"` times | all day | the window of hours it runs in: from the first time, up to but not including the second |
 | `day` | `list[time.Weekday]` | every day | as for `daily` |
 | `timezone` | `str`, an IANA zone name | the system's | as for `daily` |
-| `catch_up` | `bool` | `false` | as for `daily` |
+| `run_missed` | `bool` | `false` | as for `daily` |
 
 ```afk
 import "svc:hourly"
@@ -5060,7 +5060,7 @@ office_sync :: service(hourly) {
 
 - `` Invalid hourly setting `at`: `09:15` is not a `:MM` minute past the hour ``.
 - ``Invalid hourly setting `between`: `between` expects two `HH:MM` times (start and end)``, for a window of more or fewer times, and ``Invalid hourly setting `between`: `between` start must be before end``.
-- The errors of `day`, `timezone` and `catch_up` are §11.3's.
+- The errors of `day`, `timezone` and `run_missed` are §11.3's.
 
 ### 11.5 `monthly`
 
@@ -5069,7 +5069,7 @@ office_sync :: service(hourly) {
 | `day` | `list` of day tokens | required | the days of the month the service runs on |
 | `at` | `list[str]` of `"HH:MM"` times | required | when on each of those days |
 | `timezone` | `str`, an IANA zone name | the system's | as for `daily` |
-| `catch_up` | `bool` | `false` | as for `daily` |
+| `run_missed` | `bool` | `false` | as for `daily` |
 
 A day token is:
 

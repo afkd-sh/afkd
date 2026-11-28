@@ -47,6 +47,7 @@ mod e2e_plugins;
 mod e2e_queue;
 mod e2e_remote_validate;
 mod e2e_run;
+mod e2e_run_missed;
 mod e2e_runs;
 mod e2e_sandbox;
 mod e2e_sandbox_network;

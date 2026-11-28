@@ -718,14 +718,14 @@ fn a_jitter_range_prints_lo_tilde_hi() {
 
 brownout :: service(interval) {
   every 4m ~ 7m
-  catch_up true
+  run_missed true
 }
 ";
     let after = "import \"svc:interval\"
 
 brownout :: service(interval) {
-  every    4m~7m
-  catch_up true
+  every      4m~7m
+  run_missed true
 }
 ";
     assert_format_keeps_values(before, after);

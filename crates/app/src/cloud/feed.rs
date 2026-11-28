@@ -297,7 +297,7 @@ impl State {
 
     /// The trace frames that catch a link up on every run in flight of an instance the lines
     /// frame lists: the opening event of each step still open in it, the oldest first.
-    fn catch_up(&self) -> Vec<String> {
+    fn open_step_frames(&self) -> Vec<String> {
         let mut frames = Vec::new();
         for (service, entry) in &self.entries {
             if entry.run.is_none() || !self.is_listed(service, entry) {
@@ -520,7 +520,7 @@ impl Feed {
             return Vec::new();
         }
         let mut frames = vec![state.lines.clone()];
-        frames.extend(state.catch_up());
+        frames.extend(state.open_step_frames());
         frames.push(state.plugins.clone());
         frames.push(state.capacities.clone());
         frames
@@ -2268,7 +2268,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_ended_leaves_nothing_to_catch_up_and_one_waiting_inside_a_run_keeps_its_steps() {
+    fn a_run_that_ended_leaves_no_open_steps_and_one_waiting_inside_a_run_keeps_its_steps() {
         let (feed, reporter) = develop(noop());
         reporter.run_started("develop/builder.0");
         trace(
@@ -2362,7 +2362,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catch_up_folds_to_the_steps_the_whole_run_left_open_in_afkd_tops_tree() {
+    fn the_open_step_frames_fold_to_the_steps_the_whole_run_left_open_in_afkd_tops_tree() {
         let (feed, reporter) = develop(noop());
         reporter.run_started("develop/builder.0");
         let mut live = afkd_tui::TraceTree::default();

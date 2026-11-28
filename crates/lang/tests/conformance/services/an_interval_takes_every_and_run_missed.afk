@@ -1,6 +1,6 @@
 // case: check
 // spec: 11.2
-// §13.1's heartbeat, and an interval with a jittered gap that catches up.
+// §13.1's heartbeat, and an interval with a jittered gap that makes up a missed run.
 import "afkd"; import "svc:interval"
 
 heartbeat :: service(interval) {
@@ -12,8 +12,8 @@ heartbeat :: service(interval) {
 }
 
 poll :: service(interval) {
-  every    1m~3m
-  catch_up true
+  every      1m~3m
+  run_missed true
 
   on_run proc(run: afkd.Run) {
     $ echo "ポーリング ✓"

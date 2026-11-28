@@ -1067,31 +1067,31 @@ them: `at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line 
 carries the list onto the next, and only the empty list keeps brackets: `[ ]`. Runs never
 overlap.
 
-| Kind       | Key        | Type                                       | Default            |
-|------------|------------|--------------------------------------------|--------------------|
-| `interval` | `every`    | `duration` or a jitter range               | **required**       |
-| `interval` | `catch_up` | `bool`                                     | `false`            |
-| `hourly`   | `at`       | `list[str]` of `":MM"`                     | **required**       |
-| `hourly`   | `between`  | `list[str]` of two `"HH:MM"`, half-open    | all day            |
-| `hourly`   | `day`      | `list[time.Weekday]`: `Mon` … `Sun`        | every day          |
-| `hourly`   | `timezone` | `str`, an IANA zone                        | system local       |
-| `hourly`   | `catch_up` | `bool`                                     | `false`            |
-| `daily`    | `at`       | `list[str]` of `"HH:MM"`                   | **required**       |
-| `daily`    | `day`      | `list[time.Weekday]`: `Mon` … `Sun`        | every day          |
-| `daily`    | `timezone` | `str`, an IANA zone                        | system local       |
-| `daily`    | `catch_up` | `bool`                                     | `false`            |
-| `monthly`  | `day`      | `list` of day tokens                       | **required**       |
-| `monthly`  | `at`       | `list[str]` of `"HH:MM"`                   | **required**       |
-| `monthly`  | `timezone` | `str`, an IANA zone                        | system local       |
-| `monthly`  | `catch_up` | `bool`                                     | `false`            |
-| `fswatch`  | `paths`    | `list[str]`                                | **required**       |
-| `fswatch`  | `events`   | `list` of `Create`, `Modify`, `Delete`     | all three          |
-| `fswatch`  | `match`    | `list[str]` of globs                       | everything         |
-| `fswatch`  | `ignore`   | `list[str]` of globs                       | nothing            |
-| `fswatch`  | `debounce` | `duration`, no jitter                      | `500ms`            |
-| `webhook`  | `secret`   | `str`, embedded in the URL                 | **required**       |
-| `webhook`  | `listen`   | `str`, `host:port`                         | `"127.0.0.1:8787"` |
-| `manual`   | none       |                                            |                    |
+| Kind       | Key          | Type                                       | Default            |
+|------------|--------------|--------------------------------------------|--------------------|
+| `interval` | `every`      | `duration` or a jitter range               | **required**       |
+| `interval` | `run_missed` | `bool`                                     | `false`            |
+| `hourly`   | `at`         | `list[str]` of `":MM"`                     | **required**       |
+| `hourly`   | `between`    | `list[str]` of two `"HH:MM"`, half-open    | all day            |
+| `hourly`   | `day`        | `list[time.Weekday]`: `Mon` … `Sun`        | every day          |
+| `hourly`   | `timezone`   | `str`, an IANA zone                        | system local       |
+| `hourly`   | `run_missed` | `bool`                                     | `false`            |
+| `daily`    | `at`         | `list[str]` of `"HH:MM"`                   | **required**       |
+| `daily`    | `day`        | `list[time.Weekday]`: `Mon` … `Sun`        | every day          |
+| `daily`    | `timezone`   | `str`, an IANA zone                        | system local       |
+| `daily`    | `run_missed` | `bool`                                     | `false`            |
+| `monthly`  | `day`        | `list` of day tokens                       | **required**       |
+| `monthly`  | `at`         | `list[str]` of `"HH:MM"`                   | **required**       |
+| `monthly`  | `timezone`   | `str`, an IANA zone                        | system local       |
+| `monthly`  | `run_missed` | `bool`                                     | `false`            |
+| `fswatch`  | `paths`      | `list[str]`                                | **required**       |
+| `fswatch`  | `events`     | `list` of `Create`, `Modify`, `Delete`     | all three          |
+| `fswatch`  | `match`      | `list[str]` of globs                       | everything         |
+| `fswatch`  | `ignore`     | `list[str]` of globs                       | nothing            |
+| `fswatch`  | `debounce`   | `duration`, no jitter                      | `500ms`            |
+| `webhook`  | `secret`     | `str`, embedded in the URL                 | **required**       |
+| `webhook`  | `listen`     | `str`, `host:port`                         | `"127.0.0.1:8787"` |
+| `manual`   | none         |                                            |                    |
 
 **`interval`.** `every` is the **gap between runs**, not a rate: the next wait starts
 when a run ends, and the **first run is after one full period** — to act at startup, use
@@ -1105,7 +1105,7 @@ inverted or zero-width range is an error, and so is a range anywhere else. A tra
 into its cadence.
 
 **`daily`, `hourly`, `monthly`** are wall-clock scheduled and **edge-triggered**: a
-target that passed unrun is skipped, not replayed, unless `catch_up` is set. A `monthly`
+target that passed unrun is skipped, not replayed, unless `run_missed` is set. A `monthly`
 day token is an int `1`–`31`, `Last` (the month's real last day), or
 `<Ordinal>_<Weekday>`, the ordinal one of `First` `Second` `Third` `Fourth` `Fifth`
 `Last` and the weekday `Mon` … `Sun` or the class word `Weekday` (any of Mon–Fri): so
@@ -1115,7 +1115,7 @@ and runs only in the months that have it — use `Last` for "the last day of eve
 `Weekday` belongs to `monthly`'s `day` only; `daily`'s and `hourly`'s `day` wants
 `[ Mon, Tue, Wed, Thu, Fri ]`.
 
-**`catch_up`** (the four clock kinds): off unless written. On, afkd remembers when the
+**`run_missed`** (the four clock kinds): off unless written. On, afkd remembers when the
 service is next due, across restarts and the host's sleep: **one** missed run is made up
 at the next start or wake — at most one, whatever the gap — and an `interval` restart
 resumes the remainder of its period instead of starting over. Only afkd *not running* or
@@ -1164,8 +1164,8 @@ import "svc:webhook"
 HOOK_SECRET :: env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset")
 
 heartbeat :: service(interval) {
-  every    30m~40m
-  catch_up true
+  every      30m~40m
+  run_missed true
 
   on_run proc(run) {
     $ echo still alive
@@ -1184,10 +1184,10 @@ sweep :: service(hourly) {
 }
 
 reports :: service(daily) {
-  at       "09:00", "17:30"
-  day      Mon, Tue, Wed, Thu, Fri
-  timezone "Africa/Nairobi"
-  catch_up true
+  at         "09:00", "17:30"
+  day        Mon, Tue, Wed, Thu, Fri
+  timezone   "Africa/Nairobi"
+  run_missed true
 
   work_dir "/srv/reports"
 

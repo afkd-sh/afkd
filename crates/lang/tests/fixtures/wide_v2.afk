@@ -95,8 +95,8 @@ hook :: service(webhook) {
 }
 
 poll :: service(interval) {
-  every    2m~3m
-  catch_up true
+  every      2m~3m
+  run_missed true
 
   on_run proc(run: afkd.Run) {
     $ ./poll.sh

@@ -1795,7 +1795,7 @@ impl WebhookSource for FakeWebhookSource {
     }
 }
 
-/// A recording [`DueJournal`] (`catch_up`): the in-memory shape of the app's
+/// A recording [`DueJournal`] (`run_missed`): the in-memory shape of the app's
 /// file-backed journal, plus a verbatim call log.
 ///
 /// It stores the gap it was handed rather than an epoch — the adapter owns the epoch

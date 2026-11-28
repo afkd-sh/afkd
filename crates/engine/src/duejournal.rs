@@ -1,5 +1,5 @@
 //! The due-journal seam: the port a time trigger records when its service is next due
-//! through, so a schedule survives the daemon not running (`catch_up`): one missed
+//! through, so a schedule survives the daemon not running (`run_missed`): one missed
 //! occurrence is made up, and an `interval` restart stops resetting the countdown. It
 //! speaks in remaining wait, never an epoch, so the engine gains no third notion of time.
 

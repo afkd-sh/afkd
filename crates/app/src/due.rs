@@ -1,4 +1,4 @@
-//! The file-backed due journal for `catch_up`: persists each opted-in timed service's next
+//! The file-backed due journal for `run_missed`: persists each opted-in timed service's next
 //! due instant to `due.json`, so its schedule survives the daemon not running. The engine port
 //! speaks in remaining waits; this is the one place that converts to absolute instants and
 //! back, and a passed instant reads back as zero, the "a run fell due while afkd was down"
@@ -86,7 +86,7 @@ impl DueJournal for FileDueJournal {
     fn clear(&self, owner: &str) {
         let mut due = lock(&self.due);
         if due.remove(owner).is_none() {
-            // The common case, every stop of a `catch_up`-free service: write nothing.
+            // The common case, every stop of a `run_missed`-free service: write nothing.
             return;
         }
         let snapshot = due.clone();
@@ -203,7 +203,7 @@ mod tests {
         assert!(!on_disk.contains("retired.7"), "pruned on disk: {on_disk}");
         assert!(on_disk.contains("デプロイ"), "kept on disk: {on_disk}");
 
-        // `catch_up no` everywhere is the common config: the daemon must leave the file
+        // `run_missed false` everywhere is the common config: the daemon must leave the file
         // (and its absence) byte-identical. Asserted over both shapes — an existing file
         // whose owners are all known, and no file at all.
         let dir = tempfile::TempDir::new().expect("tempdir");

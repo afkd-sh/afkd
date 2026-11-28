@@ -2114,15 +2114,15 @@ The trigger kind is the argument of `service(...)`, and its settings sit flat in
 
 ### `interval`
 
-`every` is the gap between runs: a duration, or a jitter range `a~b` that picks a fresh gap each time. The first run comes one period after the service starts. `catch_up true`, which every clock kind takes, remembers when the next run is due across restarts and sleep, and makes up at most one missed run.
+`every` is the gap between runs: a duration, or a jitter range `a~b` that picks a fresh gap each time. The first run comes one period after the service starts. `run_missed true`, which every clock kind takes, remembers when the next run is due across restarts and sleep, and makes up at most one missed run.
 
 ```afk
 import "std:git"
 import "svc:interval"
 
 mirror :: service(interval) {
-  every    4m~6m
-  catch_up true
+  every      4m~6m
+  run_missed true
 
   work_dir "/srv/mirror"
 
@@ -2140,7 +2140,7 @@ Full rules: [`interval`](reference.md#112-interval).
 
 ### `daily`
 
-`at` lists wall-clock times, `day` limits them to days of the week, `time.Weekday`'s `Mon` to `Sun`, the enum `time.weekday` reads in code, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `catch_up` is set.
+`at` lists wall-clock times, `day` limits them to days of the week, `time.Weekday`'s `Mon` to `Sun`, the enum `time.weekday` reads in code, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `run_missed` is set.
 
 ```afk
 import "svc:daily"
@@ -2193,10 +2193,10 @@ Full rules: [`hourly`](reference.md#114-hourly).
 import "svc:monthly"
 
 invoices :: service(monthly) {
-  day      1, 15, Last_Weekday
-  at       "06:00"
-  timezone "UTC"
-  catch_up true
+  day        1, 15, Last_Weekday
+  at         "06:00"
+  timezone   "UTC"
+  run_missed true
 
   work_dir "/srv/billing"
 

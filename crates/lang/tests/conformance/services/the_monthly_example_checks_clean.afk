@@ -14,9 +14,9 @@ reconcile :: service(monthly) {
 }
 
 review :: service(monthly) {
-  day      First_Mon, Third_Fri, Second_Weekday
-  at       "09:00", "16:00"
-  catch_up true
+  day        First_Mon, Third_Fri, Second_Weekday
+  at         "09:00", "16:00"
+  run_missed true
 
   on_run proc(run: afkd.Run) {
     $ echo "月次 ✓"

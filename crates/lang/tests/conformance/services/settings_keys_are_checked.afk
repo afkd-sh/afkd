@@ -48,9 +48,9 @@ watcher :: service(fswatch) {
 }
 
 ticker :: service(interval) {
-  every     3m~2m // error: a jitter range runs from low to high // hint: write 2m~3m
-  catch_up  yes // error: unknown name "yes" // hint: did you mean "true"?
-  autostart { } // error: autostart takes a value, not a { … } block // hint: write autostart true
+  every      3m~2m // error: a jitter range runs from low to high // hint: write 2m~3m
+  run_missed yes // error: unknown name "yes" // hint: did you mean "true"?
+  autostart  { } // error: autostart takes a value, not a { … } block // hint: write autostart true
   on_run proc(run: afkd.Run) {
     $ make
   }

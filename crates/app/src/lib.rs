@@ -3614,7 +3614,7 @@ mod tests {
         // per-daemon state files resolve under the state directory and nowhere else, the run
         // corpus moving **with** them. Three of the leaves (`claims.json`,
         // `codex-sessions.json`, `due.json`) are only materialised by a real unit claim,
-        // codex conversation or `catch_up` timer, so this is where their placement is pinned.
+        // codex conversation or `run_missed` timer, so this is where their placement is pinned.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let cfg = load_src(&named_service_src("alpha", "manual", ""));
         let home_config = "/home/tester/.config/afkd";

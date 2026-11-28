@@ -501,7 +501,7 @@ Three consequences to plan for:
 
 - **A blocked run eats its own schedule.** `interval` re-anchors after the run, so its gap
   is measured from the late finish; `daily`, `hourly` and `monthly` are edge-triggered, so a
-  wait spanning the next civil instant **skips** it (`catch_up` does not help: it makes up
+  wait spanning the next civil instant **skips** it (`run_missed` does not help: it makes up
   an instant missed while afkd was down or the host asleep, not one a queue wait ate). Do
   not put a `daily` service on a busy lane.
 - **Setup and teardown are not protected.** A service's `on_start` and `on_stop` run the
@@ -1138,16 +1138,16 @@ The two waits differ in when the first one happens. A tracker's `every` is the g
 hand start, or when a pool starts a copy — and only then falls into its
 cadence. `interval`'s `every` is the gap **before** every run, the first included: an
 `interval` service waits out its period before it runs at all. The one exception is
-[`catch_up`](#catch-up).
+[`run_missed`](#run-missed).
 
 ### `interval`
 
 Runs when a fixed duration elapses.
 
-| Key        | Type                         | Default  | Notes |
-|------------|------------------------------|----------|-------|
-| `every`    | `duration` or a jitter range | required | the gap between runs |
-| `catch_up` | `bool`                       | `false`  | see [Catch-up](#catch-up) |
+| Key          | Type                         | Default  | Notes |
+|--------------|------------------------------|----------|-------|
+| `every`      | `duration` or a jitter range | required | the gap between runs |
+| `run_missed` | `bool`                       | `false`  | see [Run missed](#run-missed) |
 
 `every` is the **gap between** runs, not a rate: the next wait begins when a run finishes,
 so runs never overlap. The **first run is after one full period**, not at startup — running
@@ -1170,13 +1170,13 @@ heartbeat :: service(interval) {
 
 Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 
-| Key        | Type                                             | Default      |
-|------------|--------------------------------------------------|--------------|
-| `at`       | `list[str]` of `":MM"`                           | required     |
-| `between`  | `list[str]` of exactly two `"HH:MM"`, half-open  | all day      |
-| `day`      | `list[time.Weekday]`: `Mon` … `Sun`              | every day    |
-| `timezone` | `str`, an IANA zone name                         | system local |
-| `catch_up` | `bool`                                           | `false`      |
+| Key          | Type                                             | Default      |
+|--------------|--------------------------------------------------|--------------|
+| `at`         | `list[str]` of `":MM"`                           | required     |
+| `between`    | `list[str]` of exactly two `"HH:MM"`, half-open  | all day      |
+| `day`        | `list[time.Weekday]`: `Mon` … `Sun`              | every day    |
+| `timezone`   | `str`, an IANA zone name                         | system local |
+| `run_missed` | `bool`                                           | `false`      |
 
 <!-- validate: decl -->
 ```conf
@@ -1196,15 +1196,15 @@ sweep :: service(hourly) {
 
 Runs at wall-clock times, on chosen weekdays.
 
-| Key        | Type                                             | Default      |
-|------------|--------------------------------------------------|--------------|
-| `at`       | `list[str]` of `"HH:MM"`, 24-hour                | required     |
-| `day`      | `list[time.Weekday]`: `Mon` … `Sun`              | every day    |
-| `timezone` | `str`, an IANA zone name                         | system local |
-| `catch_up` | `bool`                                           | `false`      |
+| Key          | Type                                             | Default      |
+|--------------|--------------------------------------------------|--------------|
+| `at`         | `list[str]` of `"HH:MM"`, 24-hour                | required     |
+| `day`        | `list[time.Weekday]`: `Mon` … `Sun`              | every day    |
+| `timezone`   | `str`, an IANA zone name                         | system local |
+| `run_missed` | `bool`                                           | `false`      |
 
 `daily`, `hourly` and `monthly` are **edge-triggered**: a target that passed unrun is
-skipped, not replayed — unless `catch_up` is set. Each target runs once on its first real
+skipped, not replayed — unless `run_missed` is set. Each target runs once on its first real
 occurrence, so an instant a DST shift skips or repeats runs once, and a run asked for by
 hand leaves the civil target untouched.
 
@@ -1227,12 +1227,12 @@ reports :: service(daily) {
 
 Runs at wall-clock times on chosen days of the month.
 
-| Key        | Type                                  | Default      |
-|------------|---------------------------------------|--------------|
-| `day`      | `list` of day tokens                  | required     |
-| `at`       | `list[str]` of `"HH:MM"`              | required     |
-| `timezone` | `str`, an IANA zone name              | system local |
-| `catch_up` | `bool`                                | `false`      |
+| Key          | Type                                  | Default      |
+|--------------|---------------------------------------|--------------|
+| `day`        | `list` of day tokens                  | required     |
+| `at`         | `list[str]` of `"HH:MM"`              | required     |
+| `timezone`   | `str`, an IANA zone name              | system local |
+| `run_missed` | `bool`                                | `false`      |
 
 A day token is an int `1` to `31`, `Last` — the month's real last day — or
 `<Ordinal>_<Weekday>`: the ordinal one of `First`, `Second`, `Third`, `Fourth`, `Fifth` or
@@ -1391,36 +1391,36 @@ schedule after it depends on the kind: `interval` and a tracker's poll start a f
 from it, while `daily`, `hourly` and `monthly` keep their civil target. The footer offers
 `t run now` whenever the selected service is idle.
 
-### Catch-up
+### Run missed
 
-The four clock kinds — `interval`, `hourly`, `daily` and `monthly` — each take a `catch_up`
+The four clock kinds — `interval`, `hourly`, `daily` and `monthly` — each take a `run_missed`
 `bool` beside their schedule. It is off unless written, and off changes nothing and writes
 nothing to disk for that service.
 
 <!-- validate: decl -->
 ```conf
 housekeeping :: service(interval) {
-  every    24h
-  catch_up true
+  every      24h
+  run_missed true
 
   on_run proc(run) { }
 }
 nightly_report :: service(daily) {
-  at       "02:00"
-  catch_up true
+  at         "02:00"
+  run_missed true
 
   on_run proc(run) { }
 }
 sweep :: service(hourly) {
-  at       ":15"
-  catch_up true
+  at         ":15"
+  run_missed true
 
   on_run proc(run) { }
 }
 invoices :: service(monthly) {
-  day      1
-  at       "06:00"
-  catch_up true
+  day        1
+  at         "06:00"
+  run_missed true
 
   on_run proc(run) { }
 }

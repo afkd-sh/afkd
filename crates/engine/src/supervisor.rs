@@ -782,7 +782,7 @@ fn run_until_interrupt(
 /// [`Interrupt::Request`] changes nothing.
 ///
 /// The drain raises `forget_due_on_settle` on nobody, so a shutdown clears no due record:
-/// only afkd not running earns a `catch_up` make-up.
+/// only afkd not running earns a `run_missed` make-up.
 fn drain_or_force(
     rx: &mpsc::Receiver<Event>,
     services: &mut HashMap<String, Service>,
@@ -6013,7 +6013,7 @@ mod tests {
         }
     }
 
-    // --- `catch_up`: the stop edge forgets a parked service's due record ----
+    // --- `run_missed`: the stop edge forgets a parked service's due record --
 
     /// The two services every stop-edge test drives, and the gap their records hold — a
     /// `daily` service half a day from its next instant, plus a sibling that must be left
@@ -6030,7 +6030,7 @@ mod tests {
     }
 
     /// Dispatches one ack-less command against `services` **with a due journal attached** —
-    /// the `catch_up` counterpart of [`dispatch`], which attaches none.
+    /// the `run_missed` counterpart of [`dispatch`], which attaches none.
     fn dispatch_due(
         command: ServiceControl,
         services: &mut HashMap<String, Service>,
@@ -6088,7 +6088,7 @@ mod tests {
         services
     }
 
-    /// Which edges forget a service's due record (`catch_up`), one row per (setup, edge)
+    /// Which edges forget a service's due record (`run_missed`), one row per (setup, edge)
     /// → the owner's record; a sibling's record is always left alone. A service stopped
     /// by hand is *parked*: its next `Start` anchors a fresh period, no make-up run, and
     /// whoever sent the stop (the operator's `[x]`, an `afkd_stop` step, a `stop_on_error`
@@ -6224,7 +6224,7 @@ mod tests {
 
     #[test]
     fn a_graceful_daemon_wide_drain_leaves_every_due_record_in_place() {
-        // The rule that makes `catch_up` mean anything: only *afkd not running* earns a
+        // The rule that makes `run_missed` mean anything: only *afkd not running* earns a
         // make-up, so a shutdown must look nothing like a hand stop. `drain_or_force`
         // flips each token in place and dispatches no `ServiceControl` at all, so this
         // holds by construction — asserted here so the construction cannot quietly change.
@@ -6251,14 +6251,14 @@ mod tests {
         );
     }
 
-    // --- `catch_up`: a stop landing *mid-run* forgets it too --------------------------
+    // --- `run_missed`: a stop landing *mid-run* forgets it too ------------------------
 
     /// The period the mid-run owner's trigger re-anchors to after its run — distinct
     /// from the seeded [`DUE_GAP`], so *pre-run*, *post-run* and *absent* are three
     /// telling-apart values and no assertion below can pass vacuously.
     const DUE_PERIOD: Duration = Duration::from_hours(24);
 
-    /// The `catch_up` twin of [`gated_service`]: the same gate-blocked run, but on a real
+    /// The `run_missed` twin of [`gated_service`]: the same gate-blocked run, but on a real
     /// `every 24h` [`IntervalTrigger`] bound to `journal` under `name`. So the arm restores
     /// the recorded remaining and the drive loop re-anchors it *after* the run returns —
     /// the write that undoes a dispatch-time clear, reproduced at the real seam.
@@ -6280,7 +6280,7 @@ mod tests {
     /// on a gate, its own [`StopToken`] published), beside a plain [`DUE_SIBLING`] every
     /// clear must leave alone. The state a `Stop` has to land on for the re-anchor race to
     /// bite: the operator's `[x]` on a card that is busy, which is the common case for the
-    /// minutes-long agent runs `catch_up` is written for.
+    /// minutes-long agent runs `run_missed` is written for.
     struct MidRun {
         services: HashMap<String, Service>,
         /// Opened by [`MidRun::release`] to let the blocked run return.
@@ -6290,7 +6290,7 @@ mod tests {
     }
 
     impl MidRun {
-        /// The `catch_up` shape: the owner's trigger is bound to `journal`.
+        /// The `run_missed` shape: the owner's trigger is bound to `journal`.
         fn bound(
             journal: &Arc<RecordingDueJournal>,
             reporter: &Arc<dyn Reporter>,

@@ -115,14 +115,14 @@ fn claim_tracker(ctx: &ServiceCtx) -> Option<afkd_engine::claimjournal::ClaimTra
     })
 }
 
-/// The due-journal binding for a `catch_up` service, or `None`; copies keep their own records.
+/// The due-journal binding for a `run_missed` service, or `None`; copies keep their own records.
 fn due_tracker(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
     kind: &'static str,
 ) -> Result<Option<afkd_engine::duejournal::DueTracker>, ConfigError> {
     if !settings
-        .bool("catch_up")
+        .bool("run_missed")
         .map_err(|e| invalid_setting(kind, e))?
     {
         return Ok(None);

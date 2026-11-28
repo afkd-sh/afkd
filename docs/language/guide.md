@@ -206,8 +206,8 @@ To commit the notes every hour or so, use `interval`:
 <!-- validate: decl -->
 ```afk
 backup :: service(interval) {
-  every    50m~70m
-  catch_up true
+  every      50m~70m
+  run_missed true
 
   work_dir "/home/you/notes"
 
@@ -219,7 +219,7 @@ backup :: service(interval) {
 }
 ```
 
-`every` is the gap between one run's end and the next run's start, and `50m~70m` draws a fresh gap in that range each time. The first run starts one gap after the service starts, not at once. `catch_up true` keeps the countdown across a restart of afkd, and runs once on its return if a gap ended while it was down.
+`every` is the gap between one run's end and the next run's start, and `50m~70m` draws a fresh gap in that range each time. The first run starts one gap after the service starts, not at once. `run_missed true` keeps the countdown across a restart of afkd, and runs once on its return if a gap ended while it was down.
 
 The commit line shows a pattern you will use often: build the text in a local, then pass the local to the command.
 
@@ -244,7 +244,7 @@ digest :: service(daily) {
 }
 ```
 
-`at` takes 24-hour times, and several are written with commas between them, `at "08:30", "17:00"`. `day` limits the days, the members `Mon` to `Sun` of `time.Weekday`, which `time.weekday` reads in code, and `timezone` names the zone the times are read in, the system's own if you leave it out. A time that passes while afkd is down is skipped, unless the service sets `catch_up true`.
+`at` takes 24-hour times, and several are written with commas between them, `at "08:30", "17:00"`. `day` limits the days, the members `Mon` to `Sun` of `time.Weekday`, which `time.weekday` reads in code, and `timezone` names the zone the times are read in, the system's own if you leave it out. A time that passes while afkd is down is skipped, unless the service sets `run_missed true`.
 
 Full rules: [`daily`](reference.md#113-daily).
 
@@ -347,8 +347,8 @@ import "svc:webhook"
 NOTES :: "/home/you/notes"
 
 backup :: service(interval) {
-  every    50m~70m
-  catch_up true
+  every      50m~70m
+  run_missed true
 
   work_dir NOTES
 

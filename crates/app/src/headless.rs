@@ -1985,25 +1985,25 @@ fn trigger_label(service: &Service) -> String {
 /// they cannot name different keys. Empty is the bare-kind fallback.
 fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
     match kind {
-        INTERVAL_KIND => &[("every", false), ("catch_up", false)],
+        INTERVAL_KIND => &[("every", false), ("run_missed", false)],
         DAILY_KIND => &[
             ("at", true),
             ("day", true),
             ("timezone", false),
-            ("catch_up", false),
+            ("run_missed", false),
         ],
         HOURLY_KIND => &[
             ("at", true),
             ("between", true),
             ("day", true),
             ("timezone", false),
-            ("catch_up", false),
+            ("run_missed", false),
         ],
         MONTHLY_KIND => &[
             ("day", true),
             ("at", true),
             ("timezone", false),
-            ("catch_up", false),
+            ("run_missed", false),
         ],
         FSWATCH_KIND => &[
             ("paths", true),
@@ -2598,8 +2598,8 @@ mod tests {
         // The compact list cell and the expanded info-view detail (ADR-0034), one row per
         // schedule shape. Both echo the config verbatim — `every 1h`, never `3600s`; `:15`,
         // never `00:15` — and the label names the cadence only: no timezone, `day` or
-        // `catch_up` facet, and two or more `at`s compress to the count `trigger_fields`
-        // reads. The detail shows only the keys the config set, `catch_up` last on every
+        // `run_missed` facet, and two or more `at`s compress to the count `trigger_fields`
+        // reads. The detail shows only the keys the config set, `run_missed` last on every
         // time kind and echoed as written, `false` included.
         let rows: &[(&str, &str, &str, &str)] = &[
             ("interval", "every 30s", "Every 30s", "interval · every 30s"),
@@ -2613,9 +2613,9 @@ mod tests {
             ),
             (
                 "interval",
-                "every 24h; catch_up true",
+                "every 24h; run_missed true",
                 "Every 24h",
-                "interval · every 24h · catch_up true",
+                "interval · every 24h · run_missed true",
             ),
             (
                 "daily",
@@ -2637,23 +2637,23 @@ mod tests {
             ),
             (
                 "daily",
-                r#"at [ "02:00" ]; timezone "America/Vancouver"; catch_up true"#,
+                r#"at [ "02:00" ]; timezone "America/Vancouver"; run_missed true"#,
                 "Daily at 02:00",
-                "daily · at 02:00 · timezone America/Vancouver · catch_up true",
+                "daily · at 02:00 · timezone America/Vancouver · run_missed true",
             ),
             (
                 "daily",
-                r#"at [ "02:00" ]; catch_up false"#,
+                r#"at [ "02:00" ]; run_missed false"#,
                 "Daily at 02:00",
-                "daily · at 02:00 · catch_up false",
+                "daily · at 02:00 · run_missed false",
             ),
             (
                 "daily",
                 r#"at [ "02:00", "17:30" ]; day [ Mon, Tue, Wed, Thu, Fri ]
-                   timezone "Africa/Nairobi"; catch_up true"#,
+                   timezone "Africa/Nairobi"; run_missed true"#,
                 "Daily ×2",
                 "daily · at 02:00 17:30 · day Mon Tue Wed Thu Fri · timezone Africa/Nairobi \
-                 · catch_up true",
+                 · run_missed true",
             ),
             (
                 "hourly",
@@ -2669,9 +2669,9 @@ mod tests {
             ),
             (
                 "hourly",
-                r#"at [ ":15" ]; catch_up true"#,
+                r#"at [ ":15" ]; run_missed true"#,
                 "Hourly at :15",
-                "hourly · at :15 · catch_up true",
+                "hourly · at :15 · run_missed true",
             ),
             (
                 "hourly",
@@ -2687,9 +2687,9 @@ mod tests {
             ),
             (
                 "monthly",
-                r#"day [ 1 ]; at [ "06:00" ]; catch_up true"#,
+                r#"day [ 1 ]; at [ "06:00" ]; run_missed true"#,
                 "Monthly at 06:00",
-                "monthly · day 1 · at 06:00 · catch_up true",
+                "monthly · day 1 · at 06:00 · run_missed true",
             ),
             (
                 "monthly",

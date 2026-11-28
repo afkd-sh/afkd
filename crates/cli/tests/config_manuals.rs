@@ -3030,8 +3030,8 @@ name :: service(<kind>) { <settings and slots> }
 
 <!-- validate: decl each -->
 ```conf
-nightly :: service(interval) { every 24h; catch_up true; on_run proc(run: afkd.Run) { } }
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run proc(run: afkd.Run) { } }
+nightly :: service(interval) { every 24h; run_missed true; on_run proc(run: afkd.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; run_missed true; on_run proc(run: afkd.Run) { } }
 ```
 
 ```conf
@@ -3084,7 +3084,7 @@ fn a_conf_fence_with_no_directive_is_validated_as_written() {
     );
     check_unit("synthetic.md", &Unit::Fence(snippets[1].clone()))
         .unwrap_or_else(|failure| panic!("{failure}"));
-    // …and it splits into the alternatives it means: one `catch_up` service per time kind.
+    // …and it splits into the alternatives it means: one `run_missed` service per time kind.
     assert_eq!(each_alternatives(&snippets[1].body).map(|a| a.len()), Ok(2));
     // An empty fence is still a block, and still `Complete` — it is checked, not
     // skipped, and fails, so a fence that lost its contents cannot hide.
@@ -3416,7 +3416,7 @@ const UNFORMATTED_PAGE: &str = r#"# Out of style
 ```conf
 nightly :: service(interval) {
   every 24h // once a day — 毎晩
-  catch_up   true // a missed night is made up ✓
+  run_missed   true // a missed night is made up ✓
   on_run proc(run: afkd.Run) {
     $ echo "résumé"
   }
@@ -3427,7 +3427,7 @@ nightly :: service(interval) {
 ```conf
 TASK :: "Implement task/README.md — ünïcode and all"
 LIMIT ::   3
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run proc(run: afkd.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; run_missed true; on_run proc(run: afkd.Run) { } }
 ```
 
 ```conf

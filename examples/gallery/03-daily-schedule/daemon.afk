@@ -5,7 +5,7 @@
 // matters (a morning digest, an end-of-day report) rather than a raw interval.
 //
 // `day` defaults to every day and `timezone` to the system zone; both are shown
-// here for clarity. `catch_up` is off by default: with it on, a 09:00 instant the
+// here for clarity. `run_missed` is off by default: with it on, a 09:00 instant the
 // host slept through is made up **once** the next time afkd starts.
 //
 // `time.weekday` reads the day in code as a `time.Weekday`, the enum `day` lists,
@@ -23,10 +23,10 @@ reviewer :: agent(claude) {
 }
 
 standup_digest :: service(daily) {
-  at       "09:00"                 // one or more wall-clock times (24h)
-  day      Mon, Tue, Wed, Thu, Fri // default: every day
-  timezone "America/Chicago"       // default: system local
-  catch_up true                    // default: false - make up one missed 09:00
+  at         "09:00"                 // one or more wall-clock times (24h)
+  day        Mon, Tue, Wed, Thu, Fri // default: every day
+  timezone   "America/Chicago"       // default: system local
+  run_missed true                    // default: false - make up one missed 09:00
 
   work_dir "/path/to/repo"
 

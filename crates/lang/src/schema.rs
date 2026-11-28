@@ -1033,20 +1033,20 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
     let weekdays = || ValueType::list(ValueType::DeclaredEnum(Arc::new(EnumType::weekday())));
     let day = || Key::new("day", weekdays());
     let timezone = || Key::new("timezone", ValueType::string());
-    let catch_up = || Key::new("catch_up", ValueType::Bool).default(Value::Bool(false));
+    let run_missed = || Key::new("run_missed", ValueType::Bool).default(Value::Bool(false));
     let at = || Key::new("at", strings()).required();
     let keys = match kind {
         "interval" => vec![
             Key::new("every", ValueType::Duration).jitter().required(),
-            catch_up(),
+            run_missed(),
         ],
-        "daily" => vec![at(), day(), timezone(), catch_up()],
+        "daily" => vec![at(), day(), timezone(), run_missed()],
         "hourly" => vec![
             at(),
             Key::new("between", strings()),
             day(),
             timezone(),
-            catch_up(),
+            run_missed(),
         ],
         "monthly" => vec![
             Key::new(
@@ -1059,7 +1059,7 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
             .required(),
             at(),
             timezone(),
-            catch_up(),
+            run_missed(),
         ],
         "fswatch" => vec![
             Key::new("paths", ValueType::list(ValueType::Str(StrRule::Relative))).required(),

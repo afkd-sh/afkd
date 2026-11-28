@@ -119,7 +119,7 @@ fn run_from(runner: &(dyn StepsRunner + Sync), base: &RunContext, stop: &StopTok
 
 /// Writes a clock trigger's two observer builders, `with_report` and `with_due`, onto a type
 /// with a `report: ReportHandle` field and a `due: Option<DueTracker>` field. The attributes it
-/// is given are `with_due`'s doc, which says what that trigger's `catch_up` makes up.
+/// is given are `with_due`'s doc, which says what that trigger's `run_missed` makes up.
 macro_rules! observer_builders {
     ($(#[$due_doc:meta])*) => {
         /// Attaches the observer the drive loop reports its next-run countdown to.
@@ -142,7 +142,7 @@ macro_rules! observer_builders {
 ///
 /// The interval is the gap between runs, so runs never overlap. A forced `[t]` run is
 /// inserted and starts a fresh period, as a native elapse does. With a [`DueTracker`]
-/// bound (`catch_up`) the deadline survives a restart, and a period that fell due while
+/// bound (`run_missed`) the deadline survives a restart, and a period that fell due while
 /// afkd was down runs once, at once.
 #[derive(Debug)]
 pub struct IntervalTrigger {
@@ -153,7 +153,7 @@ pub struct IntervalTrigger {
     gate: RunGate,
     /// The observer the drive loop reports the next-run countdown to each beat.
     report: ReportHandle,
-    /// The durable next-due record (`catch_up`), when the service asked for it.
+    /// The durable next-due record (`run_missed`), when the service asked for it.
     due: Option<DueTracker>,
 }
 
@@ -174,7 +174,7 @@ impl IntervalTrigger {
     }
 
     observer_builders! {
-        /// Attaches the durable next-due record (`catch_up`), so the countdown survives a
+        /// Attaches the durable next-due record (`run_missed`), so the countdown survives a
         /// restart and one period missed while afkd was down is made up.
     }
 
@@ -237,7 +237,7 @@ impl Trigger for IntervalTrigger {
 /// the next civil instant, wait (capped), run once, recompute (ADR-0048).
 ///
 /// Edge-triggered with no catch-up: a target that passed unrun is skipped, unless a
-/// [`DueTracker`] is bound (`catch_up`), in which case one such instant is made up once.
+/// [`DueTracker`] is bound (`run_missed`), in which case one such instant is made up once.
 pub struct CalendarTrigger {
     schedule: Schedule,
     wall: Box<dyn WallClock + Send + Sync>,
@@ -246,7 +246,7 @@ pub struct CalendarTrigger {
     gate: RunGate,
     /// The observer the drive loop reports the uncapped next-run countdown to.
     report: ReportHandle,
-    /// The durable next-due record (`catch_up`), read at arm to answer "did we miss one
+    /// The durable next-due record (`run_missed`), read at arm to answer "did we miss one
     /// while afkd was down?".
     due: Option<DueTracker>,
 }
@@ -283,7 +283,7 @@ impl CalendarTrigger {
     }
 
     observer_builders! {
-        /// Attaches the durable next-due record (`catch_up`), so an instant that passed while
+        /// Attaches the durable next-due record (`run_missed`), so an instant that passed while
         /// afkd was down or the host was asleep is made up once.
     }
 
@@ -313,7 +313,7 @@ struct WallBeat {
     /// The real minute serial a reaching wait would land on, the ratchet's key; meaningful
     /// only when `next.reached`.
     pub run_instant: i64,
-    /// The real minute serial of now, which a `catch_up` make-up seeds the ratchet with.
+    /// The real minute serial of now, which a `run_missed` make-up seeds the ratchet with.
     pub now_serial: i64,
     /// The real minute serial of the uncapped target, meaningful on every beat, which lets
     /// the loop notice a target the host slept across. `None` on a degenerate schedule.
@@ -332,7 +332,7 @@ impl Trigger for CalendarTrigger {
     /// double-run. The countdown reported each beat is the uncapped remaining, not the
     /// capped gap.
     ///
-    /// `catch_up` is the one exception to "no catch-up", in two halves, both a single
+    /// `run_missed` is the one exception to "no catch-up", in two halves, both a single
     /// `ZERO`-wait make-up so a stop drains it like any other pending run:
     ///
     /// - the record answers "missed while afkd was down": a restored `ZERO` runs once before
@@ -346,6 +346,9 @@ impl Trigger for CalendarTrigger {
     ///
     /// A forced `[t]` run touches neither `last_run` nor the ratchet, so the day's real target
     /// still runs on its instant.
+    ///
+    /// Each beat writes the record before it reports the countdown, so a reported `next_ms`
+    /// means the due instant is already journaled, as in [`IntervalTrigger`].
     fn drive(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -356,7 +359,7 @@ impl Trigger for CalendarTrigger {
         // The monotonic last-run ratchet, loop-local so every re-arm starts fresh; it
         // guards against a backward civil-time jump re-selecting an already-run instant.
         let mut last_run: Option<i64> = None;
-        // `catch_up`: an instant fell due while afkd was down. Seed the ratchet with now,
+        // `run_missed`: an instant fell due while afkd was down. Seed the ratchet with now,
         // the make-up's own instant; seeding with the next target would suppress the next
         // real run. The `ZERO` wait goes through `wait_or_run_now` so a drain that began
         // before this first beat drains the make-up rather than starting a run.
@@ -384,8 +387,8 @@ impl Trigger for CalendarTrigger {
                 target,
                 until,
             } = self.beat();
-            // The true target, not the capped gap the wait uses.
-            self.report.next_run(until);
+            // The record is written before the countdown is reported, so a client that sees
+            // the service armed finds its due instant already journaled.
             if record_next {
                 // A degenerate schedule has no due instant, so the record is left as it is.
                 if let (Some(due), Some(until)) = (due, until) {
@@ -393,6 +396,8 @@ impl Trigger for CalendarTrigger {
                     record_next = false;
                 }
             }
+            // The true target, not the capped gap the wait uses.
+            self.report.next_run(until);
             // The wall clock is past the instant the previous beat waited for and no beat ran
             // it: the host slept across it while afkd stayed up. The ratchet does double duty:
             // a run that overran its own instant already put it in `last_run`, and a backward
@@ -1357,9 +1362,9 @@ mod tests {
         );
     }
 
-    // --- `catch_up`: the durable next-due record ----------------------------
+    // --- `run_missed`: the durable next-due record --------------------------
 
-    /// The period every `catch_up` interval test uses: `every 24h`, the case the
+    /// The period every `run_missed` interval test uses: `every 24h`, the case the
     /// restart-reset bug actually bites (a daemon restarted more often than the period
     /// never reaches its first run).
     const DAY: Duration = Duration::from_hours(24);
@@ -1466,7 +1471,7 @@ mod tests {
 
     #[test]
     fn no_record_waits_the_ordinary_first_period_and_records_it() {
-        // A first run, a renamed service, or `catch_up` newly switched on: anchor now,
+        // A first run, a renamed service, or `run_missed` newly switched on: anchor now,
         // wait the full period, plus the arm write that makes
         // the *next* start a restore rather than another fresh anchor.
         let journal = Arc::new(RecordingDueJournal::new());
@@ -1485,7 +1490,7 @@ mod tests {
         // shutdown that lands first drains it instead of starting a full run in the middle
         // of the graceful stop. Rows: the interval restore; the wall-clock arm make-up,
         // which is reachable (`arm_all` spawns the service thread and `drain_or_force`
-        // flips its token in place, so a SIGINT in between finds an overdue `catch_up
+        // flips its token in place, so a SIGINT in between finds an overdue `run_missed
         // daily` about to make a run up); and the slept-across make-up on the resume beat
         // (`Tick::Elapsed` ignores the token, so beat 1 still reaches beat 2).
         let daily = |reads: Vec<CivilTime>, journal: &Arc<RecordingDueJournal>| {
@@ -1618,9 +1623,10 @@ mod tests {
 
     #[test]
     fn an_unbound_loop_neither_reads_nor_writes_the_journal() {
-        // `catch_up` absent or off: both drive loops behave as with no journal and nothing is read
-        // or written for that service. The journal is *installed* (as it is on every headless run)
-        // but the trigger is unbound — the shape a `catch_up no` service really takes.
+        // `run_missed` absent or off: both drive loops behave as with no journal and nothing is
+        // read or written for that service. The journal is *installed* (as it is on every
+        // headless run) but the trigger is unbound — the shape a `run_missed false` service
+        // really takes.
         let journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
 
         let interval = IntervalTrigger::new(DurationSpec::Fixed(DAY), base());
@@ -1797,7 +1803,7 @@ mod tests {
     #[test]
     fn every_wall_clock_kind_makes_up_the_same_one_run_and_records_the_same_instant() {
         // `daily`/`hourly`/`monthly` are one `CalendarTrigger` over three schedules, so
-        // `catch_up` must behave identically for all three. Parity over the one 22:30
+        // `run_missed` must behave identically for all three. Parity over the one 22:30
         // fixture (read off the shared helper's own output) is what catches a schedule
         // kind that answers the make-up's instant differently.
         let observed: Vec<(&str, usize, Vec<String>, Option<Duration>)> = {
@@ -1849,7 +1855,7 @@ mod tests {
         );
     }
 
-    // --- `catch_up`: a target the host slept across ------------------------
+    // --- `run_missed`: a target the host slept across ----------------------
 
     /// The suspend/resume script every slept-across test below drives: the last beat
     /// before the host suspends (Mon 2026-06-22 23:00) and the first one after it wakes
@@ -1873,7 +1879,7 @@ mod tests {
 
     #[test]
     fn a_target_the_host_slept_across_is_made_up_on_the_resume_beat() {
-        // The case, exactly: `daily at "02:00" catch_up yes`, the laptop suspended
+        // The case, exactly: `daily at "02:00" run_missed true`, the laptop suspended
         // at 23:00 and resumed at 06:00, and afkd — daemon, supervisor and this drive loop
         // — alive throughout, so nothing ever re-arms and the durable record is never
         // re-read. The record is seeded in the **future** (3h, pointing at the coming
@@ -2302,20 +2308,20 @@ mod tests {
                 .into_iter()
                 .map(|(kind, trigger)| (kind.to_owned(), trigger)),
         );
-        // …and every timed kind again with an **already-overdue** `catch_up` record: the
+        // …and every timed kind again with an **already-overdue** `run_missed` record: the
         // make-up is a pending run like any other, so a stop that arrived first drains
         // it. A run started here would run in the middle of the shutdown that flipped
         // the token, and the graceful drain would then block on it.
         let journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
         let due = tracker(&journal);
         kinds.push((
-            "interval + overdue catch_up".into(),
+            "interval + overdue run_missed".into(),
             Box::new(IntervalTrigger::with_default_interval(base()).with_due(due.clone())),
         ));
         kinds.extend(
             wall_clock_triggers(&ReportHandle::noop(), Some(&due))
                 .into_iter()
-                .map(|(kind, trigger)| (format!("{kind} + overdue catch_up"), trigger)),
+                .map(|(kind, trigger)| (format!("{kind} + overdue run_missed"), trigger)),
         );
 
         for (kind, trigger) in kinds {

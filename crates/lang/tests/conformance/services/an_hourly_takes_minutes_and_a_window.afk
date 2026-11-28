@@ -5,11 +5,11 @@
 import "afkd"; import "svc:hourly"
 
 sync :: service(hourly) {
-  at       ":15", ":45"
-  between  "08:00", "18:00"
-  day      Mon, Fri
-  timezone "Europe/Oslo"
-  catch_up false
+  at         ":15", ":45"
+  between    "08:00", "18:00"
+  day        Mon, Fri
+  timezone   "Europe/Oslo"
+  run_missed true
 
   on_run proc(run: afkd.Run) {
     $ echo "同期 ✓"

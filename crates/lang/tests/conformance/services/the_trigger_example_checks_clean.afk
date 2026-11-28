@@ -17,10 +17,10 @@ nightly :: service(daily) {
 }
 
 twice :: service(daily) {
-  at       "09:00", "17:30"
-  day      Mon, Wed, Fri
-  timezone "Asia/Tokyo"
-  catch_up true
+  at         "09:00", "17:30"
+  day        Mon, Wed, Fri
+  timezone   "Asia/Tokyo"
+  run_missed true
 
   on_run proc(run: afkd.Run) {
     $ echo "日報 ✓"
