@@ -2017,6 +2017,13 @@ pub fn std_at_load() -> Vec<(Option<&'static str>, &'static str)> {
         .collect()
 }
 
+/// Every std function, each by its namespace, `None` for the prelude, and its name, in the
+/// order the reference lists them.
+#[must_use]
+pub fn std_functions() -> Vec<(Option<&'static str>, &'static str)> {
+    FUNCTIONS.iter().map(|f| (f.ns, f.name)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -3465,6 +3472,23 @@ mod tests {
             .map(|f| (f.ns, f.name))
             .collect();
         assert_eq!(optional, ABSENCE);
+    }
+
+    #[test]
+    fn std_functions_lists_every_entry_of_the_table() {
+        let all = std_functions();
+        assert_eq!(all.len(), FUNCTIONS.len());
+        for (i, f) in FUNCTIONS.iter().enumerate() {
+            assert_eq!(all[i], (f.ns, f.name), "entry {i} is out of place");
+        }
+        let distinct: std::collections::BTreeSet<_> = all.iter().collect();
+        assert_eq!(distinct.len(), all.len(), "a function is listed twice");
+        for pair in std_at_load() {
+            assert!(
+                all.contains(&pair),
+                "{pair:?} runs at load but is not listed"
+            );
+        }
     }
 
     #[test]
