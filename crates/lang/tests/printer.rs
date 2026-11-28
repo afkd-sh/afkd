@@ -3270,6 +3270,43 @@ fn fmt_prints_a_jailed_block_as_a_statement_and_as_a_value() {
     assert_format_keeps_values(before, after);
 }
 
+/// A `parallel` value prints as the statement does, its branches one per line, and a
+/// `return` of one stays, for the statement it would read back as gives no value.
+#[test]
+fn fmt_prints_a_parallel_value_and_keeps_the_return_of_one() {
+    let before = r#"fetch :: proc(sites: list[str]) -> list[str] {
+  web, api := parallel {   build("web")
+    {
+      $ cargo build
+      fs.read_file("日本.txt")
+    }
+  }
+  reports := parallel(max=4) for site in sites {  fetch(site)  }
+  _ = parallel { build("docs") }
+  if urgent { docs := parallel { build("docs") } }
+  return parallel for site in sites { fetch(site) }
+}
+"#;
+    // A block that holds a `parallel` value is never one line, as its own block may be.
+    let after = r#"fetch :: proc(sites: list[str]) -> list[str] {
+  web, api := parallel {
+    build("web")
+    {
+      $ cargo build
+      fs.read_file("日本.txt")
+    }
+  }
+  reports := parallel(max=4) for site in sites { fetch(site) }
+  _ = parallel { build("docs") }
+  if urgent {
+    docs := parallel { build("docs") }
+  }
+  return parallel for site in sites { fetch(site) }
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
 #[test]
 fn fmt_drops_a_trailing_return_and_keeps_an_early_one() {
     let before = r##"import "afkd"

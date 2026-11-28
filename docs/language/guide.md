@@ -1982,6 +1982,23 @@ $ echo every check passed
 - Each statement directly in the block is a branch, and the branches start at once. A bare `{ … }` is one branch of several statements, run in order.
 - The `parallel` statement ends when every branch has, so the `echo` runs after both.
 
+A branch can hand back what it found, so a result comes out of it without a file. Where its value is used, `parallel` gives one value per branch, in written order, each of its branch's own type:
+
+<!-- validate: steps -->
+```afk
+web, api := parallel {
+  ok(fs.read_file("web/VERSION")) ?? "0.0.0"
+  {
+    $ cargo build --workspace
+    ok(fs.read_file("target/report.txt")) ?? "レポートなし"
+  }
+}
+$ echo #{web} #{len(api)}
+```
+
+- A branch's value is its statement's expression, or the last line of its bare block, which the lines above it run before. A `$` line gives no value, so a branch that runs one ends on the value it gives.
+- Two or more branches are several values, so they stand on the right of `a, b := …`, `a, b = …` or `_ = …`, with one name per branch. A `parallel` that starts a line is a statement and gives nothing, as above.
+
 Full rules: [`parallel`](reference.md#411-parallel).
 
 ### 9.2 One branch per item: `parallel for`
@@ -1999,16 +2016,16 @@ CHECKS :: [
   Check{ name: "tests", cmd: "cargo test --workspace", timeout: 30m },
 ]
 
-count_failures :: proc(run: afkd.Run) -> int {
-  parallel for check in CHECKS {
+count_failures :: proc() -> int {
+  verdicts := parallel for check in CHECKS {
     match sh(check.cmd, timeout=check.timeout) {
-      Ok(_) => { }
-      Err(r) => $ touch #{run.scratch_dir}/#{check.name}.failed
+      Ok(_) => true
+      Err(_) => false
     }
   }
   mut failed := 0
-  for check in CHECKS {
-    if fs.is_file("#{run.scratch_dir}/#{check.name}.failed") {
+  for passed in verdicts {
+    if !passed {
       failed = failed + 1
     }
   }
@@ -2017,8 +2034,9 @@ count_failures :: proc(run: afkd.Run) -> int {
 ```
 
 - `parallel for` runs each item as a branch of its own.
-- A branch reads the locals around it as they were when it started, and never assigns one. A local it declares with `:=` is its own, as `r` is.
-- So a branch hands back what it found as a file in the run's directory, read after the `parallel`. Counting in an outer local instead, with `failed = failed + 1` inside the branch, is refused:
+- Where its value is used, it gives a list of what each body's last line gives, in the order of the items, whatever order the branches end in: `verdicts` is a `list[bool]`, the first item's verdict first.
+- A branch reads the locals around it as they were when it started, and never assigns one. A local it declares with `:=` is its own.
+- So a branch hands back what it found as its value, and the counting happens after the `parallel`. Counting in an outer local instead, with `failed = failed + 1` inside the branch, is refused:
 
 ```text
 daemon.afk:12:9: error: a parallel branch cannot assign failed, declared outside it

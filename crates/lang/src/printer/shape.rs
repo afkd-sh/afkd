@@ -248,15 +248,7 @@ fn stmt(stmt: &mut Stmt) {
         StmtKind::If(stmt) => if_stmt(stmt),
         StmtKind::Match(stmt) => match_stmt(stmt),
         StmtKind::For(stmt) => for_stmt(stmt),
-        StmtKind::Parallel { max, body } => {
-            if let Some(max) = max {
-                expr(max);
-            }
-            match body {
-                ParallelBody::Block(b) => block(b),
-                ParallelBody::For(stmt) => for_stmt(stmt),
-            }
-        }
+        StmtKind::Parallel { max, body } => parallel(max.as_mut(), body),
         StmtKind::With { scope, body } => {
             expr(scope);
             block(body);
@@ -271,6 +263,17 @@ fn stmt(stmt: &mut Stmt) {
         StmtKind::Block(b) => block(b),
         StmtKind::Decl(d) => decl(d),
         StmtKind::Break | StmtKind::Continue => {}
+    }
+}
+
+/// A `parallel`, a statement or a value.
+fn parallel(max: Option<&mut Expr>, body: &mut ParallelBody) {
+    if let Some(max) = max {
+        expr(max);
+    }
+    match body {
+        ParallelBody::Block(b) => block(b),
+        ParallelBody::For(stmt) => for_stmt(stmt),
     }
 }
 
@@ -406,6 +409,7 @@ fn expr(e: &mut Expr) {
             expr(&mut jailed.jail);
             block(&mut jailed.body);
         }
+        ExprKind::Parallel(value) => parallel(value.max.as_mut(), &mut value.body),
         ExprKind::Proc(value) => proc(value),
         ExprKind::Int(_)
         | ExprKind::Float(_)

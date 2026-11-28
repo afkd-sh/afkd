@@ -899,13 +899,7 @@ impl Stmt {
             StmtKind::If(stmt) => stmt.conds(),
             StmtKind::Match(stmt) => vec![&stmt.value],
             StmtKind::For(stmt) => stmt.head.iter.exprs(),
-            StmtKind::Parallel { max, body } => {
-                let head = match body {
-                    ParallelBody::For(stmt) => stmt.head.iter.exprs(),
-                    ParallelBody::Block(_) => Vec::new(),
-                };
-                max.iter().chain(head).collect()
-            }
+            StmtKind::Parallel { max, body } => parallel_head(max.as_ref(), body),
             StmtKind::With { scope, .. } => vec![scope],
             StmtKind::Jailed { jail, .. } => vec![jail],
             StmtKind::Shell(line) => line.exprs().collect(),
@@ -967,13 +961,7 @@ impl Stmt {
             StmtKind::If(stmt) => stmt.conds_mut(),
             StmtKind::Match(stmt) => vec![&mut stmt.value],
             StmtKind::For(stmt) => stmt.head.iter.exprs_mut(),
-            StmtKind::Parallel { max, body } => {
-                let head = match body {
-                    ParallelBody::For(stmt) => stmt.head.iter.exprs_mut(),
-                    ParallelBody::Block(_) => Vec::new(),
-                };
-                max.iter_mut().chain(head).collect()
-            }
+            StmtKind::Parallel { max, body } => parallel_head_mut(max.as_mut(), body),
             StmtKind::With { scope, .. } => vec![scope],
             StmtKind::Jailed { jail, .. } => vec![jail],
             StmtKind::Shell(line) => line.exprs_mut().collect(),
@@ -1332,6 +1320,38 @@ pub struct JailedExpr {
     pub body: Block,
 }
 
+/// `parallel { }` or `parallel for …` where a value stands; as a statement it is
+/// [`StmtKind::Parallel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParallelExpr {
+    /// `N` in `(max=N)`.
+    pub max: Option<Expr>,
+    /// The branches.
+    pub body: ParallelBody,
+}
+
+/// The expressions a `parallel` writes before its branches: `max`, then a `for`'s iterated
+/// value.
+fn parallel_head<'a>(max: Option<&'a Expr>, body: &'a ParallelBody) -> Vec<&'a Expr> {
+    let head = match body {
+        ParallelBody::For(stmt) => stmt.head.iter.exprs(),
+        ParallelBody::Block(_) => Vec::new(),
+    };
+    max.into_iter().chain(head).collect()
+}
+
+/// [`parallel_head`], to change.
+fn parallel_head_mut<'a>(
+    max: Option<&'a mut Expr>,
+    body: &'a mut ParallelBody,
+) -> Vec<&'a mut Expr> {
+    let head = match body {
+        ParallelBody::For(stmt) => stmt.head.iter.exprs_mut(),
+        ParallelBody::Block(_) => Vec::new(),
+    };
+    max.into_iter().chain(head).collect()
+}
+
 /// `for binds in iter { }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForStmt {
@@ -1440,6 +1460,7 @@ impl Expr {
             ExprKind::Match(stmt) => vec![&stmt.value],
             ExprKind::With(with) => vec![&with.scope],
             ExprKind::Jailed(jailed) => vec![&jailed.jail],
+            ExprKind::Parallel(parallel) => parallel_head(parallel.max.as_ref(), &parallel.body),
             // The body is a block of its own: [`Stmt::exprs`] does not reach it either.
             ExprKind::Proc(_)
             | ExprKind::Int(_)
@@ -1488,6 +1509,9 @@ impl Expr {
             ExprKind::Match(stmt) => vec![&mut stmt.value],
             ExprKind::With(with) => vec![&mut with.scope],
             ExprKind::Jailed(jailed) => vec![&mut jailed.jail],
+            ExprKind::Parallel(parallel) => {
+                parallel_head_mut(parallel.max.as_mut(), &mut parallel.body)
+            }
             ExprKind::Proc(_)
             | ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -1649,6 +1673,9 @@ pub enum ExprKind {
     With(Box<WithExpr>),
     /// `jailed NAME { }` where a value stands (reference §8.2): its block's value.
     Jailed(Box<JailedExpr>),
+    /// `parallel { }` or `parallel for …` where a value stands (reference §4.11): one value
+    /// per branch, or a list for a `for`.
+    Parallel(Box<ParallelExpr>),
     /// `proc(params) -> T { body }` written where a value stands (reference §6.4): a proc
     /// with no name, made when the code runs, which copies in the locals it reads. Boxed,
     /// so no expression grows.

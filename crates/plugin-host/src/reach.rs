@@ -171,13 +171,7 @@ fn stmt_refs(
         }
         ir::StmtKind::For(stmt) => for_refs(stmt, config, refs, seen_workflows),
         ir::StmtKind::Parallel { max, body } => {
-            if let Some(max) = max {
-                expr_refs(max, config, refs, seen_workflows);
-            }
-            match body {
-                ir::ParallelBody::Block(block) => block_refs(block, config, refs, seen_workflows),
-                ir::ParallelBody::For(stmt) => for_refs(stmt, config, refs, seen_workflows),
-            }
+            parallel_refs(max.as_ref(), body, config, refs, seen_workflows);
         }
         ir::StmtKind::With { scope, body } => {
             expr_refs(scope, config, refs, seen_workflows);
@@ -389,6 +383,26 @@ fn expr_refs(
             def_ref(jail, config, refs, seen_workflows);
             block_refs(body, config, refs, seen_workflows);
         }
+        ir::Expr::Parallel { max, body } => {
+            parallel_refs(max.as_deref(), body, config, refs, seen_workflows);
+        }
+    }
+}
+
+/// Walks a `parallel`'s `max`, then its branches or its loop, a statement or a value.
+fn parallel_refs(
+    max: Option<&ir::Expr>,
+    body: &ir::ParallelBody,
+    config: Within<'_>,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<String>,
+) {
+    if let Some(max) = max {
+        expr_refs(max, config, refs, seen_workflows);
+    }
+    match body {
+        ir::ParallelBody::Block(block) => block_refs(block, config, refs, seen_workflows),
+        ir::ParallelBody::For(stmt) => for_refs(stmt, config, refs, seen_workflows),
     }
 }
 

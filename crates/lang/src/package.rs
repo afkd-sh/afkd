@@ -1837,10 +1837,7 @@ impl AgentDecls<'_> {
             ast::StmtKind::If(stmt) => self.if_stmt(stmt),
             ast::StmtKind::Match(stmt) => self.match_stmt(stmt),
             ast::StmtKind::For(stmt) => self.for_stmt(stmt),
-            ast::StmtKind::Parallel { body, .. } => match body {
-                ast::ParallelBody::Block(block) => self.block(block),
-                ast::ParallelBody::For(stmt) => self.for_stmt(stmt),
-            },
+            ast::StmtKind::Parallel { body, .. } => self.parallel(body),
             ast::StmtKind::With { body, .. }
             | ast::StmtKind::Jailed { body, .. }
             | ast::StmtKind::Block(body) => self.block(body),
@@ -1862,6 +1859,7 @@ impl AgentDecls<'_> {
             ast::ExprKind::Match(stmt) => self.match_stmt(stmt),
             ast::ExprKind::With(with) => self.block(&mut with.body),
             ast::ExprKind::Jailed(jailed) => self.block(&mut jailed.body),
+            ast::ExprKind::Parallel(parallel) => self.parallel(&mut parallel.body),
             // A proc written inline: its parameters are in scope in its body.
             ast::ExprKind::Proc(proc) => {
                 let params = proc.params.iter().map(|param| param.name.name.clone());
@@ -1871,6 +1869,14 @@ impl AgentDecls<'_> {
         }
         for inner in expr.subexprs_mut() {
             self.expr(inner);
+        }
+    }
+
+    /// The branches of a `parallel`, a statement or a value.
+    fn parallel(&mut self, body: &mut ast::ParallelBody) {
+        match body {
+            ast::ParallelBody::Block(block) => self.block(block),
+            ast::ParallelBody::For(stmt) => self.for_stmt(stmt),
         }
     }
 

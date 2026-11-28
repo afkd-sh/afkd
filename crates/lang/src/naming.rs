@@ -340,15 +340,8 @@ fn stmt_names(names: &mut Names<'_>, stmt: &Stmt) {
         StmtKind::If(stmt) => if_names(names, stmt),
         StmtKind::Match(stmt) => match_names(names, stmt),
         StmtKind::For(stmt) => for_names(names, stmt),
-        StmtKind::Parallel {
-            body: ParallelBody::For(stmt),
-            ..
-        } => for_names(names, stmt),
-        StmtKind::Parallel {
-            body: ParallelBody::Block(block),
-            ..
-        }
-        | StmtKind::With { body: block, .. }
+        StmtKind::Parallel { body, .. } => parallel_names(names, body),
+        StmtKind::With { body: block, .. }
         | StmtKind::Jailed { body: block, .. }
         | StmtKind::Block(block) => block_names(names, block),
         StmtKind::Decl(decl) => decl_names(names, decl),
@@ -369,6 +362,7 @@ fn expr_names(names: &mut Names<'_>, expr: &Expr) {
         ExprKind::Match(stmt) => match_names(names, stmt),
         ExprKind::With(with) => block_names(names, &with.body),
         ExprKind::Jailed(jailed) => block_names(names, &jailed.body),
+        ExprKind::Parallel(parallel) => parallel_names(names, &parallel.body),
         ExprKind::Proc(proc) => {
             for param in &proc.params {
                 misnamed(names, &param.name, "parameter", Case::Lower);
@@ -379,6 +373,14 @@ fn expr_names(names: &mut Names<'_>, expr: &Expr) {
     }
     for inner in expr.subexprs() {
         expr_names(names, inner);
+    }
+}
+
+/// The names declared in the branches of a `parallel`, a statement or a value.
+fn parallel_names(names: &mut Names<'_>, body: &ParallelBody) {
+    match body {
+        ParallelBody::Block(block) => block_names(names, block),
+        ParallelBody::For(stmt) => for_names(names, stmt),
     }
 }
 

@@ -1,0 +1,33 @@
+// case: run
+// spec: 4.1, 4.3, 4.11
+// A `parallel` gives its branches' values in written order: a `$` value from a bare block and
+// a string of unicode and several lines, destructured; and a `parallel(max=2) for` gives a
+// list in the loop's order. A `parallel` that starts a line stays a statement.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    built, note := parallel {
+      {
+        r := $ printf '[built ünï]\n'
+        r
+      }
+      "first — 日本 ✓\nsecond line"
+    }
+    match built {
+      Ok(done) => $ printf '<%s>\n' #{done.stdout}
+      Err(e) => fail("the build failed: #{e.message}")
+    }
+    $ printf '<%s>\n' #{note}
+    words := parallel(max=2) for w in [ "ünï 日本", "two\nlines", "c" ] {
+      "<#{w}>"
+    }
+    for word in words {
+      $ printf '%s\n' #{word}
+    }
+    parallel(max=1) {
+      $ echo statement one
+      $ echo statement two
+    }
+  }
+}

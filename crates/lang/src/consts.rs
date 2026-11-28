@@ -748,6 +748,7 @@ fn code_word(kind: &ExprKind) -> &'static str {
         ExprKind::Match(_) => "a `match`",
         ExprKind::Proc(_) => "a proc written inline",
         ExprKind::Jailed(_) => "a jailed block",
+        ExprKind::Parallel(_) => "a `parallel`",
         _ => "a `with`",
     }
 }
@@ -1508,6 +1509,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Match(_)
             | ExprKind::With(_)
             | ExprKind::Jailed(_)
+            | ExprKind::Parallel(_)
             | ExprKind::Proc(_) => self.not_load_time(cx, span, code_word(&expr.kind)),
             // The checker reports a type where a value goes.
             ExprKind::Type(_) | ExprKind::Types(_) | ExprKind::Error => None,
@@ -1921,6 +1923,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Match(_)
             | ExprKind::With(_)
             | ExprKind::Jailed(_)
+            | ExprKind::Parallel(_)
             | ExprKind::Proc(_) => {
                 self.not_load_time(cx, expr.span, code_word(&expr.kind));
             }

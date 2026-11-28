@@ -688,7 +688,7 @@ impl Evaluator<'_, '_> {
             StmtKind::Block(block) => return self.block(frame, block, ctx),
             StmtKind::Shell(line) => self.dollar(frame, line, ctx)?,
             StmtKind::Parallel { max, body } => {
-                return self.parallel(frame, max.as_ref(), body, ctx)
+                self.parallel(frame, max.as_ref(), body, false, ctx)?;
             }
             StmtKind::With { scope, body } => return self.with_(frame, scope, body, ctx),
             StmtKind::Jailed { jail, body } => return self.jailed_(frame, jail, body, ctx),

@@ -114,15 +114,8 @@ fn stmt_procs(visitor: &mut impl ProcVisitor, stmt: &Stmt) {
             name, ty: Some(ty), ..
         } => visitor.ty(ty, Some(name)),
         StmtKind::For(stmt) => block_procs(visitor, &stmt.body),
-        StmtKind::Parallel {
-            body: ParallelBody::For(stmt),
-            ..
-        } => block_procs(visitor, &stmt.body),
-        StmtKind::Parallel {
-            body: ParallelBody::Block(block),
-            ..
-        }
-        | StmtKind::With { body: block, .. }
+        StmtKind::Parallel { body, .. } => parallel_procs(visitor, body),
+        StmtKind::With { body: block, .. }
         | StmtKind::Jailed { body: block, .. }
         | StmtKind::Block(block) => block_procs(visitor, block),
         StmtKind::Decl(decl) => decl_procs(visitor, decl),
@@ -138,6 +131,14 @@ fn stmt_procs(visitor: &mut impl ProcVisitor, stmt: &Stmt) {
     }
 }
 
+/// The procs in the branches of a `parallel`, a statement or a value.
+fn parallel_procs(visitor: &mut impl ProcVisitor, body: &ParallelBody) {
+    match body {
+        ParallelBody::Block(block) => block_procs(visitor, block),
+        ParallelBody::For(stmt) => block_procs(visitor, &stmt.body),
+    }
+}
+
 /// The procs in the blocks of each `if`, `match` or `with` value in `expr`, and the types
 /// written as a call's argument.
 fn expr_procs(visitor: &mut impl ProcVisitor, expr: &Expr) {
@@ -146,6 +147,7 @@ fn expr_procs(visitor: &mut impl ProcVisitor, expr: &Expr) {
         ExprKind::Match(stmt) => match_procs(visitor, stmt),
         ExprKind::With(with) => block_procs(visitor, &with.body),
         ExprKind::Jailed(jailed) => block_procs(visitor, &jailed.body),
+        ExprKind::Parallel(parallel) => parallel_procs(visitor, &parallel.body),
         // A proc written inline has no name for `visitor.proc`, but its types and its body
         // are read as a declared proc's are.
         ExprKind::Proc(proc) => {

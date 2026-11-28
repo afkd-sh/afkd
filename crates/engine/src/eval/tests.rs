@@ -3671,11 +3671,15 @@ impl Gate {
 /// A [`CommandRunner`] whose `$` lines wait on a [`Gate`] by their first word: `meet N`
 /// until N lines of its generation have arrived, `fail` until a `slow` has started
 /// and then exits 1, `slow` until its own run token is terminated and then ends by a
-/// signal. Anything else exits 0; a wait that runs out exits 124.
+/// signal, `trail` until another branch's node has closed on the trace it was given by
+/// [`GatedCommands::trailing`], with the gate free meanwhile. Anything else exits 0; a wait
+/// that runs out exits 124.
 struct GatedCommands {
     gate: Arc<Gate>,
     /// Each line run, and the run token it ran under.
     seen: Mutex<Vec<(String, String)>>,
+    /// The trace a `trail` polls for a branch that has closed.
+    trace: Option<Arc<RecordingTrace>>,
 }
 
 impl GatedCommands {
@@ -3683,6 +3687,45 @@ impl GatedCommands {
         Self {
             gate: Arc::clone(gate),
             seen: Mutex::default(),
+            trace: None,
+        }
+    }
+
+    /// These commands, a `trail` of them waiting on `trace`.
+    fn trailing(mut self, trace: &Arc<RecordingTrace>) -> Self {
+        self.trace = Some(Arc::clone(trace));
+        self
+    }
+
+    /// Waits, at most [`GATE_BOUND`], for a `branch` node to close on the trace: whether
+    /// one did. The branch that trails is still running, so one that closed is another's.
+    fn branch_closed(&self) -> bool {
+        let Some(trace) = &self.trace else {
+            return false;
+        };
+        let deadline = Instant::now() + GATE_BOUND;
+        loop {
+            let events = lock_events(trace);
+            let branches: Vec<u64> = events
+                .iter()
+                .filter_map(|ev| match ev {
+                    TraceEvent::Opened { node, .. } if node.label.starts_with("branch ") => {
+                        Some(node.id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let closed = events
+                .iter()
+                .any(|ev| matches!(ev, TraceEvent::Closed { id, .. } if branches.contains(id)));
+            drop(events);
+            if closed {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -3718,7 +3761,8 @@ impl CommandRunner for GatedCommands {
         state.in_flight += 1;
         state.peak = state.peak.max(state.in_flight);
         let mut words = cmd.split_whitespace();
-        let (mut state, status) = match words.next() {
+        // A word that is an interpolation arrives quoted, and is the word it quotes.
+        let (mut state, status) = match words.next().map(|word| word.trim_matches('\'')) {
             Some("meet") => {
                 let n: usize = words.next().and_then(|n| n.parse().ok()).unwrap_or(1);
                 let generation = state.generation;
@@ -3752,6 +3796,16 @@ impl CommandRunner for GatedCommands {
                     CommandStatus::code(124)
                 };
                 (state, status)
+            }
+            // Polls with the gate free, so the branches it waits on can run their lines.
+            Some("trail") => {
+                drop(state);
+                let status = if self.branch_closed() {
+                    CommandStatus::ok()
+                } else {
+                    CommandStatus::code(124)
+                };
+                (self.gate.lock(), status)
             }
             _ => (state, CommandStatus::ok()),
         };
@@ -3832,6 +3886,60 @@ fn parallel_branches_are_numbered_nodes_under_the_statement() {
         ]
     );
     assert_eq!(h.closed("parallel(max=1)").0, NodeStatus::Ok);
+}
+
+#[test]
+fn a_parallel_gives_each_branchs_value_in_written_order_whichever_ends_first() {
+    // The first branch trails until the second has closed, yet its value, a str, is the
+    // first name's, the second's, an int, the second's.
+    let h = Harness::new(
+        "a, b := parallel {\n  {\n    $ trail\n    \"日本 ✓\"\n  }\n  len(\"ünï\")\n}\n$ echo #{a} #{b}",
+        "",
+    );
+    let gate = Arc::default();
+    let commands = GatedCommands::new(&gate).trailing(&h.trace);
+    assert_eq!(
+        h.run_gated(&commands, &h.process, &h.ctx()),
+        Signal::Proceed
+    );
+    let ran: Vec<String> = commands.seen().into_iter().map(|(cmd, _)| cmd).collect();
+    assert_eq!(ran, ["trail", "echo '日本 ✓' '3'"]);
+    let closed = h.closed_ids();
+    let at = |label: &str| {
+        let (id, ..) = h.node(label);
+        closed.iter().position(|closed| *closed == id).unwrap()
+    };
+    assert!(at("branch 2") < at("branch 1"), "{closed:?}");
+    assert_eq!(h.closed("parallel").0, NodeStatus::Ok);
+}
+
+#[test]
+fn a_parallel_for_gives_its_list_in_loop_order_whichever_item_ends_first() {
+    // Under `max=2` the first item trails until the second has closed, and the third starts
+    // after: the list is still the items' values in the loop's order.
+    let h = Harness::new(
+        "words := parallel(max=2) for w in [ \"trail\", \"日本\", \"ü\" ] {\n  $ #{w}\n  w\n}\n$ echo #{len(words)} #{words[0]} #{words[1]} #{words[2]}",
+        "",
+    );
+    let gate = Arc::default();
+    let commands = GatedCommands::new(&gate).trailing(&h.trace);
+    assert_eq!(
+        h.run_gated(&commands, &h.process, &h.ctx()),
+        Signal::Proceed
+    );
+    let ran: Vec<String> = commands.seen().into_iter().map(|(cmd, _)| cmd).collect();
+    assert_eq!(
+        ran.last().map(String::as_str),
+        Some("echo '3' 'trail' '日本' 'ü'")
+    );
+    assert_eq!(ran.len(), 4, "{ran:?}");
+    let closed = h.closed_ids();
+    let at = |label: &str| {
+        let (id, ..) = h.node(label);
+        closed.iter().position(|closed| *closed == id).unwrap()
+    };
+    assert!(at("branch 2") < at("branch 1"), "{closed:?}");
+    assert_eq!(h.closed("parallel(max=2)").0, NodeStatus::Ok);
 }
 
 #[test]

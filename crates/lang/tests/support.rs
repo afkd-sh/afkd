@@ -453,18 +453,7 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::If(stmt) => dump_if(stmt, "if", depth, out),
         StmtKind::Match(stmt) => dump_match(stmt, depth, out),
         StmtKind::For(stmt) => dump_for(stmt, "", depth, out),
-        StmtKind::Parallel { max, body } => {
-            let max = max
-                .as_ref()
-                .map_or_default(|m| format!("(max={})", expr(m)));
-            match body {
-                ParallelBody::Block(block) => {
-                    line(out, depth, &format!("parallel{max}"));
-                    dump_stmts(block, depth + 1, out);
-                }
-                ParallelBody::For(stmt) => dump_for(stmt, &format!("parallel{max} "), depth, out),
-            }
-        }
+        StmtKind::Parallel { max, body } => dump_parallel(max.as_ref(), body, depth, out),
         StmtKind::With { scope, body } => {
             line(out, depth, &format!("with {}", expr(scope)));
             dump_stmts(body, depth + 1, out);
@@ -487,6 +476,18 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Expr(value) => line(out, depth, &expr(value)),
         StmtKind::Shell(command) => line(out, depth, &shell(command)),
         StmtKind::Decl(decl) => dump_decl(decl, depth, out),
+    }
+}
+
+/// A `parallel`, a statement or a value.
+fn dump_parallel(max: Option<&Expr>, body: &ParallelBody, depth: usize, out: &mut String) {
+    let max = max.map_or_default(|m| format!("(max={})", expr(m)));
+    match body {
+        ParallelBody::Block(block) => {
+            line(out, depth, &format!("parallel{max}"));
+            dump_stmts(block, depth + 1, out);
+        }
+        ParallelBody::For(stmt) => dump_for(stmt, &format!("parallel{max} "), depth, out),
     }
 }
 
@@ -722,6 +723,9 @@ fn expr(e: &Expr) -> String {
             line(out, 0, &format!("jailed {}", expr(&jailed.jail)));
             dump_stmts(&jailed.body, 1, out);
         }),
+        ExprKind::Parallel(parallel) => {
+            inline(|out| dump_parallel(parallel.max.as_ref(), &parallel.body, 0, out))
+        }
         ExprKind::Proc(proc) => {
             let params: Vec<String> = proc.params.iter().map(param).collect();
             let rets: Vec<String> = proc.rets.iter().map(ty).collect();
@@ -1089,15 +1093,7 @@ fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
         StmtKind::If(stmt) => hold_if(stmt, out),
         StmtKind::Match(stmt) => hold_match(stmt, out),
         StmtKind::For(stmt) => hold_for(stmt, out),
-        StmtKind::Parallel { max, body } => {
-            if let Some(max) = max {
-                hold_expr(max, out);
-            }
-            match body {
-                ParallelBody::Block(block) => hold_block(block, out),
-                ParallelBody::For(stmt) => hold_for(stmt, out),
-            }
-        }
+        StmtKind::Parallel { max, body } => hold_parallel(max.as_ref(), body, out),
         StmtKind::With { scope, body } => {
             hold_expr(scope, out);
             hold_block(body, out);
@@ -1109,6 +1105,16 @@ fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
         StmtKind::Block(block) => hold_block(block, out),
         StmtKind::Decl(decl) => hold_decl(decl, out),
         StmtKind::Break | StmtKind::Continue | StmtKind::Shell(_) => {}
+    }
+}
+
+fn hold_parallel<'a>(max: Option<&'a Expr>, body: &'a ParallelBody, out: &mut Vec<Holder<'a>>) {
+    if let Some(max) = max {
+        hold_expr(max, out);
+    }
+    match body {
+        ParallelBody::Block(block) => hold_block(block, out),
+        ParallelBody::For(stmt) => hold_for(stmt, out),
     }
 }
 
@@ -1190,6 +1196,9 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         ExprKind::Jailed(jailed) => {
             hold_expr(&jailed.jail, out);
             hold_block(&jailed.body, out);
+        }
+        ExprKind::Parallel(parallel) => {
+            hold_parallel(parallel.max.as_ref(), &parallel.body, out);
         }
         ExprKind::Proc(proc) => {
             for param in &proc.params {

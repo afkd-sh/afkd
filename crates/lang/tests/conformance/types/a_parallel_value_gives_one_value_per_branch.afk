@@ -1,0 +1,37 @@
+// case: fail
+// spec: 4.1, 4.3, 4.11
+// A `parallel` whose value is used gives one value per branch (§4.11): a branch that gives
+// nothing, such as a `$` line, is told so at that line, and several values stand only on the
+// right of a destructuring, with exactly as many names as branches.
+import "std:io"
+
+build :: proc(name: str) -> str {
+  "#{name} ✓"
+}
+
+fan :: proc(sites: list[str]) -> int {
+  web, api := parallel {
+    build("web")
+    $ cargo build // error: branch 2 of this parallel gives no value // hint: end the branch on the value it gives, or use the parallel as a statement
+  }
+  io.println("#{web} #{api}")
+  a, b := parallel { // error: parallel gives 3 values, where 2 names take them // hint: destructure them first, one name per value: a, b := parallel { … }
+    build("a")
+    build("b")
+    build("c")
+  }
+  io.println("#{a} #{b}")
+  x := parallel { // error: parallel gives 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := parallel { … }
+    build("日本")
+    build("ü")
+  }
+  io.println(x)
+  io.println(parallel { // error: parallel gives 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := parallel { … }
+    build("x")
+    build("y")
+  })
+  _ = parallel for site in sites {
+    $ ping -c 1 #{site} // error: the body of this parallel for gives no value // hint: end the branch on the value it gives, or use the parallel as a statement
+  }
+  len(sites)
+}

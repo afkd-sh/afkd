@@ -2945,15 +2945,7 @@ impl<'p> Resolver<'p, '_> {
             StmtKind::If(stmt) => self.walk_if(w, stmt),
             StmtKind::Match(stmt) => self.walk_match(w, stmt),
             StmtKind::For(stmt) => self.walk_for(w, stmt),
-            StmtKind::Parallel { max, body } => {
-                if let Some(max) = max {
-                    self.walk_expr(w, max, VALUE);
-                }
-                match body {
-                    ParallelBody::Block(block) => self.walk_block(w, block),
-                    ParallelBody::For(stmt) => self.walk_for(w, stmt),
-                }
-            }
+            StmtKind::Parallel { max, body } => self.walk_parallel(w, max.as_ref(), body),
             StmtKind::With { scope, body } => {
                 self.walk_expr(w, scope, VALUE);
                 self.walk_block(w, body);
@@ -3173,6 +3165,9 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_block(w, &with.body);
             }
             ExprKind::Jailed(jailed) => self.walk_jailed(w, &jailed.jail, &jailed.body),
+            ExprKind::Parallel(parallel) => {
+                self.walk_parallel(w, parallel.max.as_ref(), &parallel.body);
+            }
             ExprKind::Proc(proc) => self.walk_inline(w, proc),
             ExprKind::Field { .. } => self.walk_chain(w, expr),
             ExprKind::Index { base, index } => {
@@ -3220,6 +3215,17 @@ impl<'p> Resolver<'p, '_> {
                     }
                 }
             }
+        }
+    }
+
+    /// A `parallel` (§7.7), a statement or a value: `max`, then the branches or the loop.
+    fn walk_parallel(&mut self, w: &mut Walk<'p>, max: Option<&'p Expr>, body: &'p ParallelBody) {
+        if let Some(max) = max {
+            self.walk_expr(w, max, VALUE);
+        }
+        match body {
+            ParallelBody::Block(block) => self.walk_block(w, block),
+            ParallelBody::For(stmt) => self.walk_for(w, stmt),
         }
     }
 
@@ -4998,6 +5004,7 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
         | ExprKind::Match(_)
         | ExprKind::With(_)
         | ExprKind::Jailed(_)
+        | ExprKind::Parallel(_)
         | ExprKind::Proc(_)
         | ExprKind::Error => {}
     }

@@ -5,8 +5,8 @@
 use std::fmt::Write as _;
 
 use afkd_lang::ast::{
-    AssignOp, BinaryOp, Block, DeclValue, Expr, ExprKind, Item, SettingValue, Stmt, StmtKind,
-    StrPart, TypeKind,
+    AssignOp, BinaryOp, Block, DeclValue, Expr, ExprKind, Item, ParallelBody, SettingValue, Stmt,
+    StmtKind, StrPart, TypeKind,
 };
 use afkd_lang::{format, lex, parse, FormatError, SourceFile, Span};
 use proptest::prelude::*;
@@ -591,6 +591,53 @@ fn jailed_is_a_statement_and_a_value_naming_a_jail_bare_or_through_its_package()
     assert_body(
         "jailed work_jail {\n  $ make\n}\nreport := jailed ops.locked {\n  $ cargo test\n  \"日本 ✓\"\n}\nreturn jailed work_jail { report }",
         "jailed work_jail\n  $ make\nreport := <jailed ops.locked; $ cargo test; \"日本 ✓\">\nreturn <jailed work_jail; report>",
+    );
+}
+
+#[test]
+fn parallel_is_a_value_where_an_expression_stands_and_a_statement_at_a_line_start() {
+    // §4.11: `parallel` gives its branches' values where a value stands, on the right of a
+    // `:=` or a `=`; one that starts a line stays a statement.
+    let src = "p :: proc() {\n  web, api := parallel {\n    build(\"web\")\n    {\n      $ cargo build\n      fs.read_file(\"report.txt\")\n    }\n  }\n  reports := parallel(max=4) for site in sites { fetch(site) }\n  parallel {\n    $ make\n  }\n}\n";
+    let parsed = parse(src, support::agents());
+    assert_eq!(support::parse_diagnostics(src), "");
+    let [Item::Decl(decl)] = parsed.file.items.as_slice() else {
+        panic!("one proc: {:?}", parsed.file.items);
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc: {:?}", decl.value);
+    };
+    let [many, one, statement] = proc.body.stmts.as_slice() else {
+        panic!("three statements: {:?}", proc.body.stmts);
+    };
+    let StmtKind::LetMany { names, value } = &many.kind else {
+        panic!("a destructuring: {:?}", many.kind);
+    };
+    assert_eq!(names.len(), 2);
+    let ExprKind::Parallel(parallel) = &value.kind else {
+        panic!("a parallel value: {:?}", value.kind);
+    };
+    assert!(parallel.max.is_none());
+    assert!(matches!(&parallel.body, ParallelBody::Block(block) if block.stmts.len() == 2));
+    assert!(src[value.span.start..value.span.end].starts_with("parallel {"));
+    let StmtKind::Let { value, .. } = &one.kind else {
+        panic!("a local: {:?}", one.kind);
+    };
+    let ExprKind::Parallel(parallel) = &value.kind else {
+        panic!("a parallel value: {:?}", value.kind);
+    };
+    assert!(parallel.max.is_some());
+    assert!(matches!(&parallel.body, ParallelBody::For(_)));
+    assert!(matches!(
+        &statement.kind,
+        StmtKind::Parallel {
+            max: None,
+            body: ParallelBody::Block(_)
+        }
+    ));
+    assert_body(
+        "web, api := parallel {\n  build(\"web\")\n  {\n    $ cargo build\n    fs.read_file(\"r.txt\")\n  }\n}\nreports := parallel(max=4) for site in sites { fetch(site) }\nparallel {\n  $ make\n}",
+        "web, api := <parallel; build(\"web\"); {block}; $ cargo build; fs.read_file(\"r.txt\")>\nreports := <parallel(max=4) for site in sites; fetch(site)>\nparallel\n  $ make",
     );
 }
 

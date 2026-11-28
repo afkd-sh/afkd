@@ -1764,6 +1764,26 @@ daemon.afk:4:23: error: the if is used as a value, but this branch's last line g
   word := if urgent { io.println("日本") } else { "calm" }
                       ^^^^^^^^^^^^^^^^^^
   hint: end it on the value it gives, or on return, break, continue or fail(…)
+== check/parallel_branch_gives_nothing ==
+daemon.afk:4:5: error: branch 2 of this parallel gives no value
+    $ make
+    ^^^^^^
+  hint: end the branch on the value it gives, or use the parallel as a statement
+== check/parallel_for_body_gives_nothing ==
+daemon.afk:3:5: error: the body of this parallel for gives no value
+    $ ping #{site}
+    ^^^^^^^^^^^^^^
+  hint: end the branch on the value it gives, or use the parallel as a statement
+== check/parallel_values_and_names_differ ==
+daemon.afk:2:11: error: parallel gives 3 values, where 2 names take them
+  a, b := parallel {
+          ^^^^^^^^
+  hint: destructure them first, one name per value: a, b := parallel { … }
+== check/parallel_values_where_one_is_expected ==
+daemon.afk:2:8: error: parallel gives 2 values, where one value is expected
+  x := parallel {
+       ^^^^^^^^
+  hint: destructure them first, one name per value: a, b := parallel { … }
 == check/branch_assigns_outer ==
 daemon.afk:4:5: error: a parallel branch cannot assign total, declared outside it
     total = 1

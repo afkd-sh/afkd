@@ -297,15 +297,7 @@ impl Canon<'_> {
             StmtKind::If(stmt) => self.if_stmt(stmt),
             StmtKind::Match(stmt) => self.match_stmt(stmt),
             StmtKind::For(stmt) => self.for_stmt(stmt),
-            StmtKind::Parallel { max, body } => {
-                if let Some(max) = max {
-                    self.expr(max);
-                }
-                match body {
-                    ParallelBody::Block(block) => self.block(block),
-                    ParallelBody::For(stmt) => self.for_stmt(stmt),
-                }
-            }
+            StmtKind::Parallel { max, body } => self.parallel(max.as_mut(), body),
             StmtKind::With { scope, body } => {
                 self.expr(scope);
                 self.block(body);
@@ -346,6 +338,17 @@ impl Canon<'_> {
         let kept = self.kept(&stmt.arms, &stmt.end, |arm| &arm.trivia);
         for (arm, _) in stmt.arms.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
             self.stmt(&mut arm.body);
+        }
+    }
+
+    /// A `parallel`, a statement or a value: `max`, then the branches or the loop.
+    fn parallel(&self, max: Option<&mut Expr>, body: &mut ParallelBody) {
+        if let Some(max) = max {
+            self.expr(max);
+        }
+        match body {
+            ParallelBody::Block(block) => self.block(block),
+            ParallelBody::For(stmt) => self.for_stmt(stmt),
         }
     }
 
@@ -416,6 +419,9 @@ impl Canon<'_> {
             ExprKind::Jailed(jailed) => {
                 self.expr(&mut jailed.jail);
                 self.block(&mut jailed.body);
+            }
+            ExprKind::Parallel(parallel) => {
+                self.parallel(parallel.max.as_mut(), &mut parallel.body);
             }
             ExprKind::Proc(proc) => self.proc(proc),
             ExprKind::Int(_)
@@ -550,10 +556,7 @@ fn stmt_binds(stmt: &Stmt, name: &str) -> bool {
         StmtKind::If(stmt) => if_binds(stmt, name),
         StmtKind::Match(stmt) => match_binds(stmt, name),
         StmtKind::For(stmt) => for_binds(stmt, name),
-        StmtKind::Parallel { body, .. } => match body {
-            ParallelBody::Block(block) => block_binds(block, name),
-            ParallelBody::For(stmt) => for_binds(stmt, name),
-        },
+        StmtKind::Parallel { body, .. } => parallel_binds(body, name),
         StmtKind::With { body, .. } | StmtKind::Jailed { body, .. } | StmtKind::Block(body) => {
             block_binds(body, name)
         }
@@ -576,6 +579,7 @@ fn expr_binds(expr: &Expr, name: &str) -> bool {
         ExprKind::Match(stmt) => match_binds(stmt, name),
         ExprKind::With(with) => block_binds(&with.body, name),
         ExprKind::Jailed(jailed) => block_binds(&jailed.body, name),
+        ExprKind::Parallel(parallel) => parallel_binds(&parallel.body, name),
         ExprKind::Proc(proc) => proc_binds(proc, name),
         _ => false,
     };
@@ -583,6 +587,14 @@ fn expr_binds(expr: &Expr, name: &str) -> bool {
         .subexprs()
         .into_iter()
         .any(|inner| expr_binds(inner, name))
+}
+
+/// Whether the branches of a `parallel`, a statement or a value, bind `name`.
+fn parallel_binds(body: &ParallelBody, name: &str) -> bool {
+    match body {
+        ParallelBody::Block(block) => block_binds(block, name),
+        ParallelBody::For(stmt) => for_binds(stmt, name),
+    }
 }
 
 /// Whether a block of an `if` chain binds `name`; its conditions are its statement's or
@@ -725,11 +737,15 @@ fn fits_a_dollar_line(text: &str) -> bool {
 /// Whether `value`, returned by a `return` that ends a proc's body, reads back as the
 /// same value written alone as the statement: not a `$` command, which as a statement
 /// fails the run (§7.11), not one with a comment of its own, and not one whose first
-/// word starts another statement: a map's `{` a block, an `if`, `match` or `with` that
-/// is only its left side that statement, and a name `match` a match. A piped call's first
+/// word starts another statement: a map's `{` a block, an `if`, `match`, `with` or
+/// `parallel` that is only its left side that statement, and a name `match` a match. A
+/// `parallel` alone is not dropped either, for as a statement it gives no value. A piped
+/// call's first
 /// word is its piped value's.
 fn reads_back_alone(value: &Expr) -> bool {
-    if !value.trivia.is_empty() || matches!(value.kind, ExprKind::Shell(_)) {
+    // A `parallel` that starts a line is a statement that gives nothing (§4.11).
+    if !value.trivia.is_empty() || matches!(value.kind, ExprKind::Shell(_) | ExprKind::Parallel(_))
+    {
         return false;
     }
     if matches!(
@@ -750,7 +766,8 @@ fn reads_back_alone(value: &Expr) -> bool {
             | ExprKind::If(_)
             | ExprKind::Match(_)
             | ExprKind::With(_)
-            | ExprKind::Jailed(_) => {
+            | ExprKind::Jailed(_)
+            | ExprKind::Parallel(_) => {
                 return false;
             }
             ExprKind::Name(name) => return name != MATCH,

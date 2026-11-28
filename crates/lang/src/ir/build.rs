@@ -1480,6 +1480,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Match(_)
             | ExprKind::With(_)
             | ExprKind::Jailed(_)
+            | ExprKind::Parallel(_)
             | ExprKind::Proc(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)
@@ -2047,6 +2048,47 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A `parallel` where a value stands (§4.11): each branch of a block lowered as the
+    /// block's last statement is, a bare block's own last statement as its value, and a
+    /// `for`'s body as a value.
+    fn parallel_value(
+        &mut self,
+        cx: &mut Cx<'_>,
+        max: Option<&ast::Expr>,
+        body: &ast::ParallelBody,
+    ) -> Expr {
+        let max = max.map(|max| Box::new(self.expr(cx, max)));
+        let body = match body {
+            ast::ParallelBody::Block(block) => {
+                let mark = cx.locals.len();
+                let hoisted = self.hoist(cx, block);
+                let stmts = block
+                    .stmts
+                    .iter()
+                    .filter_map(|stmt| match &stmt.kind {
+                        ast::StmtKind::Block(inner) => Some(Stmt {
+                            kind: StmtKind::Block(self.block_as(cx, inner, Tail::Value)),
+                            line: self.line(cx.file, stmt.span),
+                        }),
+                        _ => self.tail(cx, stmt),
+                    })
+                    .collect();
+                cx.leave(mark);
+                for at in hoisted {
+                    self.hoisted.pop(cx.file, at);
+                }
+                ParallelBody::Block(Block { stmts })
+            }
+            ast::ParallelBody::For(stmt) => {
+                ParallelBody::For(self.for_stmt_as(cx, stmt, Tail::Value))
+            }
+        };
+        Expr::Parallel {
+            max,
+            body: Box::new(body),
+        }
+    }
+
     /// The jail `jailed` names, by identity: the definition its name lowers to. A name that
     /// lowers to anything else is a checker error.
     fn jail_ref(&mut self, cx: &mut Cx<'_>, jail: &ast::Expr) -> Option<DefRef> {
@@ -2135,6 +2177,12 @@ impl<'a> Builder<'a> {
     }
 
     fn for_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::ForStmt) -> For {
+        self.for_stmt_as(cx, stmt, Tail::None)
+    }
+
+    /// A `for`, the last statement of its body lowered as `tail` says: a `parallel for`
+    /// that gives a list lowers its body as a value.
+    fn for_stmt_as(&mut self, cx: &mut Cx<'_>, stmt: &ast::ForStmt, tail: Tail) -> For {
         // The iterated value is in the scope around the `for`.
         let iter = match &stmt.head.iter {
             ast::ForIter::Expr(iter) => Iter::Expr(self.expr(cx, iter)),
@@ -2151,7 +2199,7 @@ impl<'a> Builder<'a> {
             .collect();
         let mark = cx.locals.len();
         cx.locals.extend(binds.iter().flatten().cloned());
-        let body = self.block(cx, &stmt.body);
+        let body = self.block_as(cx, &stmt.body, tail);
         cx.leave(mark);
         For { binds, iter, body }
     }
@@ -2244,6 +2292,9 @@ impl<'a> Builder<'a> {
             ExprKind::Match(stmt) => self.match_value(cx, stmt),
             ExprKind::With(with) => self.with_value(cx, &with.scope, &with.body),
             ExprKind::Jailed(jailed) => self.jailed_value(cx, &jailed.jail, &jailed.body),
+            ExprKind::Parallel(parallel) => {
+                self.parallel_value(cx, parallel.max.as_ref(), &parallel.body)
+            }
             ExprKind::Proc(proc) => self.inline_proc(cx, proc),
             // A type outside the brackets of json.decode or a generic proc's call is a
             // checker error.

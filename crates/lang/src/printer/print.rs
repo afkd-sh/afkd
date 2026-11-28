@@ -872,18 +872,7 @@ impl<'s> Printer<'s> {
             StmtKind::If(stmt) => self.if_stmt(stmt),
             StmtKind::Match(stmt) => self.match_stmt(stmt),
             StmtKind::For(stmt) => self.for_stmt(stmt),
-            StmtKind::Parallel { max, body } => {
-                let mut docs = vec![Doc::text("parallel")];
-                if let Some(max) = max {
-                    docs.extend([Doc::text("(max="), self.expr(max), Doc::text(")")]);
-                }
-                docs.push(Doc::text(" "));
-                docs.push(match body {
-                    ParallelBody::Block(block) => self.block(block),
-                    ParallelBody::For(stmt) => self.for_stmt(stmt),
-                });
-                Doc::Concat(docs)
-            }
+            StmtKind::Parallel { max, body } => self.parallel(max.as_ref(), body),
             StmtKind::With { scope, body } => self.with(scope, body),
             StmtKind::Jailed { jail, body } => self.jailed(jail, body),
             StmtKind::Return(values) => {
@@ -901,6 +890,20 @@ impl<'s> Printer<'s> {
             StmtKind::Shell(line) => self.string(&line.command),
             StmtKind::Decl(decl) => self.decl(decl).doc,
         }
+    }
+
+    /// `parallel [(max=N)] { }` or `parallel [(max=N)] for …`, a statement or a value.
+    fn parallel(&mut self, max: Option<&Expr>, body: &ParallelBody) -> Doc {
+        let mut docs = vec![Doc::text("parallel")];
+        if let Some(max) = max {
+            docs.extend([Doc::text("(max="), self.expr(max), Doc::text(")")]);
+        }
+        docs.push(Doc::text(" "));
+        docs.push(match body {
+            ParallelBody::Block(block) => self.block(block),
+            ParallelBody::For(stmt) => self.for_stmt(stmt),
+        });
+        Doc::Concat(docs)
     }
 
     fn with(&mut self, scope: &Expr, body: &Block) -> Doc {
@@ -1088,8 +1091,8 @@ impl<'s> Printer<'s> {
     fn short_value(&self, expr: &Expr) -> bool {
         let here = match &expr.kind {
             ExprKind::If(stmt) => self.short_if(stmt),
-            // A match lays its arms out one per line.
-            ExprKind::Match(_) => false,
+            // A match lays its arms out one per line, and so does a parallel its branches.
+            ExprKind::Match(_) | ExprKind::Parallel(_) => false,
             ExprKind::With(with) => self.short_block(&with.body),
             ExprKind::Jailed(jailed) => self.short_block(&jailed.body),
             ExprKind::Proc(proc) => self.short_block(&proc.body),
@@ -1420,6 +1423,7 @@ impl<'s> Printer<'s> {
             ExprKind::Match(stmt) => self.match_stmt(stmt),
             ExprKind::With(with) => self.with(&with.scope, &with.body),
             ExprKind::Jailed(jailed) => self.jailed(&jailed.jail, &jailed.body),
+            ExprKind::Parallel(parallel) => self.parallel(parallel.max.as_ref(), &parallel.body),
             ExprKind::Proc(proc) => {
                 let params = proc.params.iter().map(|p| self.param(p)).collect();
                 let mut docs = vec![

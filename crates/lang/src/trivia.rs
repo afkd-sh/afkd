@@ -256,15 +256,7 @@ impl<'t> Tree<'t> {
             StmtKind::If(stmt) => self.if_stmt(stmt),
             StmtKind::Match(stmt) => self.match_stmt(stmt),
             StmtKind::For(stmt) => self.for_stmt(stmt),
-            StmtKind::Parallel { max, body } => {
-                if let Some(max) = max {
-                    self.expr(max);
-                }
-                match body {
-                    ParallelBody::Block(block) => self.block(block),
-                    ParallelBody::For(stmt) => self.for_stmt(stmt),
-                }
-            }
+            StmtKind::Parallel { max, body } => self.parallel(max.as_mut(), body),
             StmtKind::With { scope, body } => {
                 self.expr(scope);
                 self.block(body);
@@ -315,6 +307,17 @@ impl<'t> Tree<'t> {
             self.stmt(&mut arm.body);
         }
         self.end(stmt.span, &mut stmt.end);
+    }
+
+    /// A `parallel`, a statement or a value: `max`, then the branches or the loop.
+    fn parallel(&mut self, max: Option<&'t mut Expr>, body: &'t mut ParallelBody) {
+        if let Some(max) = max {
+            self.expr(max);
+        }
+        match body {
+            ParallelBody::Block(block) => self.block(block),
+            ParallelBody::For(stmt) => self.for_stmt(stmt),
+        }
     }
 
     fn for_stmt(&mut self, stmt: &'t mut ForStmt) {
@@ -372,6 +375,9 @@ impl<'t> Tree<'t> {
             ExprKind::Jailed(jailed) => {
                 self.expr(&mut jailed.jail);
                 self.block(&mut jailed.body);
+            }
+            ExprKind::Parallel(parallel) => {
+                self.parallel(parallel.max.as_mut(), &mut parallel.body);
             }
             ExprKind::Proc(proc) => self.proc(proc),
             ExprKind::Call { callee, args } => {

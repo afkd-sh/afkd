@@ -2027,6 +2027,26 @@ fn cases() -> Vec<Case> {
             "import \"std:io\"\n\ngo :: proc(urgent: bool) -> str {\n  word := if urgent { io.println(\"日本\") } else { \"calm\" }\n  return word\n}\n",
         ),
         main_case(
+            "check/parallel_branch_gives_nothing",
+            "branch 2 of this parallel gives no value",
+            "go :: proc() {\n  web, api := parallel {\n    \"日本\"\n    $ make\n  }\n  $ echo #{web} #{api}\n}\n",
+        ),
+        main_case(
+            "check/parallel_for_body_gives_nothing",
+            "the body of this parallel for gives no value",
+            "go :: proc(sites: list[str]) {\n  _ = parallel for site in sites {\n    $ ping #{site}\n  }\n}\n",
+        ),
+        main_case(
+            "check/parallel_values_and_names_differ",
+            "parallel gives 3 values, where 2 names take them",
+            "go :: proc() {\n  a, b := parallel {\n    \"日本\"\n    \"ü\"\n    \"x\"\n  }\n  $ echo #{a} #{b}\n}\n",
+        ),
+        main_case(
+            "check/parallel_values_where_one_is_expected",
+            "parallel gives 2 values, where one value is expected",
+            "go :: proc() {\n  x := parallel {\n    \"日本\"\n    \"ü\"\n  }\n  $ echo #{x}\n}\n",
+        ),
+        main_case(
             "check/branch_assigns_outer",
             "a parallel branch cannot assign",
             "go :: proc() {\n  mut total := 0\n  parallel {\n    total = 1\n    $ make\n  }\n}\n",
@@ -4126,7 +4146,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 518;
+const SITES: usize = 522;
 
 #[test]
 fn the_catalogue_covers_every_site() {

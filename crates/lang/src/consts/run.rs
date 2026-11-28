@@ -433,6 +433,7 @@ impl<'p> Scan<'_, 'p, '_> {
             ExprKind::Shell(_) => self.found("a `$` command", expr.span),
             ExprKind::With(_) => self.found("a `with`", expr.span),
             ExprKind::Jailed(_) => self.found("a jailed block", expr.span),
+            ExprKind::Parallel(_) => self.found("a `parallel`", expr.span),
             ExprKind::Proc(_) => self.found("a proc written inline", expr.span),
             ExprKind::If(stmt) => self.if_stmt(stmt),
             ExprKind::Match(stmt) => self.match_stmt(stmt),
@@ -547,6 +548,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Match(_)
             | ExprKind::With(_)
             | ExprKind::Jailed(_)
+            | ExprKind::Parallel(_)
             | ExprKind::Shell(_) => {}
             _ => {
                 for sub in expr.subexprs() {
@@ -2070,6 +2072,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Shell(_)
             | ExprKind::With(_)
             | ExprKind::Jailed(_)
+            | ExprKind::Parallel(_)
             | ExprKind::Proc(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)

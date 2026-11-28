@@ -1727,9 +1727,9 @@ block = '{' { statement } '}'
 ```
 
 - `{ … }` groups statements and opens a scope. A local declared in a block is visible from its declaration to the block's end, and nowhere else.
-- A bare block is a statement of its own, and gives nothing. Its main use is grouping several statements into one `parallel` branch (§4.11).
+- A bare block is a statement of its own, and gives nothing, unless it is a branch of a `parallel` whose value is used, which gives its last expression (§4.11). Its main use is grouping several statements into one `parallel` branch (§4.11).
 - A block may also hold `::` declarations, which are visible in the whole block (§5.6).
-- A block whose value is used gives the value of its last statement when that statement is an expression, and no value otherwise. Such a block is the body of a proc that declares one return type, `-> T`, which returns that value (§4.8), and a branch of an `if … else` (§4.5), an arm of a `match` written `=> { … }` (§4.14), the block of a `with` (§4.12) or the block of a `jailed` (§8.2) whose value is used: where a value stands, or as the last statement of a block whose value is used. The statements above the last run first, in the block's scope.
+- A block whose value is used gives the value of its last statement when that statement is an expression, and no value otherwise. Such a block is the body of a proc that declares one return type, `-> T`, which returns that value (§4.8), and a branch of an `if … else` (§4.5), an arm of a `match` written `=> { … }` (§4.14), the block of a `with` (§4.12), the block of a `jailed` (§8.2) or a bare block that is a branch of a `parallel` (§4.11) whose value is used: where a value stands, or as the last statement of a block whose value is used. The statements above the last run first, in the block's scope.
 - An `if … else`, a `match`, a `with` or a `jailed` as that last statement gives the value its blocks give. When none of its blocks gives a value, each ending on a statement or on `return`, `break`, `continue` or `fail(…)`, it is a statement, and the block gives nothing.
 - A bare `{ … }` where a value stands is a map literal (§2.3), never a block.
 
@@ -1801,7 +1801,7 @@ value  = expr | shell_value                                (§4.10)
 - `name: T` with no value is an error: a local needs a value. Only a plain name takes a type, so there is no typed destructuring.
 - Inside braces, `name :` on a line that reaches an `=` outside brackets is a typed local, so the braces are a block: `if done { said: str = ok(ask critic(task)) ?? "" }`.
 - A local's name is new in its proc or slot: not declared earlier in the same block or an enclosing one, and not a parameter, a loop variable or a local definition in scope. It may be a top-level name of the package, a name the file imports or a prelude function's name, which it shadows to the end of its block (§12.6).
-- `a, b := f()` takes a multi-value call apart, one new local per value, in order. There are exactly as many names as values. `_` drops its value and declares nothing, and a destructuring of only `_` is an error: write `_ = f()`. A call that returns a `result[T, E]` gives one value, which a `match` takes apart (§4.14), never a destructuring.
+- `a, b := f()` takes a multi-value call apart, one new local per value, in order. There are exactly as many names as values. `_` drops its value and declares nothing, and a destructuring of only `_` is an error: write `_ = f()`. A call that returns a `result[T, E]` gives one value, which a `match` takes apart (§4.14), never a destructuring. A `parallel { … }` of two or more branches takes apart the same way, one name per branch, each of its branch's own type (§4.11).
 
 <!-- validate: steps -->
 ```afk
@@ -2215,7 +2215,10 @@ parallel_stmt = 'parallel' [ '(' 'max' '=' expr ')' ] ( block | for_stmt )
 - The first branch to fail cancels the rest, and the statement fails, which fails the run. Running commands get SIGTERM, then SIGKILL after 10 seconds, and agents are stopped.
 - A branch reads the outer locals as they were when it started. It never assigns one, nor passes one `mut` to a call (§3.7); a local it declares with `:=` is its own.
 - `return`, `break` and `continue` never leave a branch.
-- `parallel` is a statement only, and gives no value.
+- A `parallel` where a value stands gives its branches' values, so a result comes out of a branch without a file. `parallel { … }` gives one value per branch, in written order, each of its branch's own type: a statement branch's expression, or a bare block's last expression (§4.1). `parallel for …` gives a `list[T]` of its body's last expression, in the loop's order, whatever order the iterations end in. `max`, failing, cancelling and the outer-locals rule are as for the statement.
+- Two or more branches are a multi-value: they stand only where a multi-value call stands (§4.3), on the right of `a, b := …`, `a, b = …` or `_ = …`, with exactly as many names as branches. One branch is an ordinary value, where an expression stands, and an empty `parallel { }` gives no value. `return parallel { a; b }` is not spread into several values, as `return g()` is not.
+- A branch of a `parallel` whose value is used gives a value: a `$` line gives none, so a branch that must run one ends on the value it gives, in a bare block.
+- A `parallel` that starts a line is a statement and gives nothing, even as the last line of a block whose value is used. Write `x := parallel …` or `return parallel …` to use its value; `afkd fmt` keeps that `return`.
 
 <!-- validate: steps -->
 ```afk
@@ -2235,12 +2238,34 @@ parallel(max=2) for site in sites {
 }
 ```
 
+A `parallel` gives its values where one stands. The first branch below is a statement branch's expression, the second a bare block whose last line gives the value; the `for` gives one string per site, in the order of `sites`:
+
+<!-- validate: steps -->
+```afk
+version, notes := parallel {
+  ok(fs.read_file("VERSION")) ?? "0.0.0"
+  {
+    $ make notes
+    ok(fs.read_file("NOTES.md")) ?? "リリースノートなし"
+  }
+}
+sites := [ "blog", "web-ui", "日本語サイト" ]
+pages := parallel(max=2) for site in sites {
+  ok(fs.read_file("#{site}/index.md")) ?? ""
+}
+$ echo #{version} #{len(notes)} #{len(pages)}
+```
+
 **Errors**
 
 - `` `parallel` takes only `max=N` ``. Hint: ``` `parallel(max=2) { ... }` runs at most two branches at once ```.
 - `max must be at least 1, not 0`. Hint: `give max 1 or more, or drop it to start every branch at once`. A `max` known only at run time fails the run with the same message, before any branch starts.
 - `a parallel branch cannot assign <name>, declared outside it`, with a note at the declaration, also for a `mut` argument that names the outer local. Hint: `declare a local in the branch with :=, or assign after the parallel`.
 - `return cannot leave a parallel branch`, `break cannot leave a parallel branch` and `continue cannot leave a parallel branch` (§4.7, §4.8).
+- `branch <n> of this parallel gives no value`, at the branch's last line, for a branch of a `parallel` whose value is used that ends on a `$` line or a call that returns nothing. Hint: `end the branch on the value it gives, or use the parallel as a statement`.
+- `the body of this parallel for gives no value`, at the body's last line, for a `parallel for` whose value is used. Hint: `end the branch on the value it gives, or use the parallel as a statement`.
+- `parallel gives <n> values, where <m> names take them`, at the `parallel` keyword, for a destructuring with another number of names than branches. Hint: `destructure them first, one name per value: a, b := parallel { … }`.
+- `parallel gives <n> values, where one value is expected`, at the `parallel` keyword, for a `parallel` of no branch or of two or more where one value stands, as in `x := parallel { … }`, an argument or a `return`. Same hint.
 
 ### 4.12 `with`
 

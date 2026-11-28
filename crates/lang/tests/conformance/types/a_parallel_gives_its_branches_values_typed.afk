@@ -1,0 +1,43 @@
+// case: check
+// spec: 4.1, 4.3, 4.11
+// A `parallel` gives each branch's own type, in written order, to a destructuring with `:=`,
+// `=` and `_ =`; one branch is a value where an expression stands, and a `parallel for` gives
+// a `list[T]` of its body's last line.
+import "afkd"; import "std:io"
+
+size :: proc(name: str) -> int {
+  len(name)
+}
+
+label :: proc(name: str) -> str {
+  "#{name} ✓"
+}
+
+pair :: proc(sites: list[str]) -> int {
+  n, text := parallel {
+    size("日本")
+    label("web")
+  }
+  io.println(text)
+  mut count := 0
+  mut note := "none"
+  count, note = parallel {
+    size("ünï")
+    {
+      io.println("running")
+      label("api")
+    }
+  }
+  _ = parallel {
+    size("x")
+    label("y")
+  }
+  one := parallel { label("one") }
+  lens: list[int] = parallel(max=2) for site in sites { size(site) }
+  names := parallel for site in sites {
+    first := label(site)
+    first
+  }
+  io.println("#{one} #{note} #{len(names)}")
+  n + count + len(lens)
+}

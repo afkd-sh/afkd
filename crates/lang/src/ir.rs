@@ -414,10 +414,7 @@ impl Stmt {
                 if let Some(max) = max {
                     max.strip_lines();
                 }
-                match body {
-                    ParallelBody::Block(block) => block.strip_lines(),
-                    ParallelBody::For(stmt) => stmt.strip_lines(),
-                }
+                body.strip_lines();
             }
             StmtKind::With { scope, body } => {
                 scope.strip_lines();
@@ -673,6 +670,16 @@ pub enum ParallelBody {
     For(For),
 }
 
+impl ParallelBody {
+    /// Forgets the lines of the statements it holds.
+    fn strip_lines(&mut self) {
+        match self {
+            Self::Block(block) => block.strip_lines(),
+            Self::For(stmt) => stmt.strip_lines(),
+        }
+    }
+}
+
 /// An expression, every name in it resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expr {
@@ -814,6 +821,16 @@ pub enum Expr {
         /// The statements run inside it.
         body: Block,
     },
+    /// `parallel { }` or `parallel for …` where a value stands (§4.11): one value per
+    /// branch, the last statement of each a [`StmtKind::Expr`] that gives it, or a list of
+    /// the body's, for a `for`. One branch's value is that value alone, any other count a
+    /// multi-value.
+    Parallel {
+        /// `N` in `(max=N)`.
+        max: Option<Box<Self>>,
+        /// The branches. Boxed, as a `for` holds an expression.
+        body: Box<ParallelBody>,
+    },
     /// A proc written inline (§6.4), made when it is evaluated: the hidden proc `proc`, by
     /// identity, `<holder>::proc@<line>`, which takes each of `copies` as a trailing named-only
     /// parameter. The value is that proc itself when nothing is copied, else the proc bound to
@@ -845,6 +862,12 @@ impl Expr {
                 body.strip_lines();
             }
             Self::Jailed { body, .. } => body.strip_lines(),
+            Self::Parallel { max, body } => {
+                if let Some(max) = max {
+                    max.strip_lines();
+                }
+                body.strip_lines();
+            }
             Self::Agent(made) => {
                 for arg in &mut made.args {
                     arg.value.strip_lines();

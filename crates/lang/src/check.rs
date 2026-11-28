@@ -3907,9 +3907,12 @@ impl<'a> Checker<'a> {
     }
 
     /// The types of the values `value` gives where several may stand: on the right of
-    /// a destructuring, `_ =` or `return`. Only a call gives several.
+    /// a destructuring, `_ =` or `return`. Only a call and a `parallel { }` give several.
     fn values(&mut self, sc: &mut Scope<'a>, value: &'a Expr) -> Vec<Type> {
         let inner = strip_parens(value);
+        if let ExprKind::Parallel(parallel) = &inner.kind {
+            return self.parallel_value(sc, parallel.max.as_ref(), &parallel.body, None);
+        }
         let ExprKind::Call { callee, args } = &inner.kind else {
             return vec![self.expr(sc, value, None, VALUE)];
         };
@@ -3939,7 +3942,10 @@ impl<'a> Checker<'a> {
         if types.len() == n {
             return types;
         }
-        if types == [Type::Never] {
+        let inner = strip_parens(value);
+        if matches!(inner.kind, ExprKind::Parallel(_)) {
+            self.parallel_count(sc, inner, types.len(), n);
+        } else if types == [Type::Never] {
             self.never_bound(sc, value);
         } else if let ([result @ Type::Result(..)], [ok, err, ..]) = (types.as_slice(), names) {
             // A result is one value, which a `match` reads (§5.4). An assignment's targets
@@ -4104,7 +4110,8 @@ impl<'a> Checker<'a> {
         sc.frames.pop();
     }
 
-    fn parallel(&mut self, sc: &mut Scope<'a>, max: Option<&'a Expr>, body: &'a ParallelBody) {
+    /// A `parallel`'s `(max=N)`: an int of 1 or more.
+    fn parallel_max(&mut self, sc: &mut Scope<'a>, max: Option<&'a Expr>) {
         if let Some(max) = max {
             self.expect(sc, max, &Type::Int, VALUE, Why::Plain);
             if let Some(n) = self.load_int(sc, max).filter(|n| *n < 1) {
@@ -4115,6 +4122,10 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+    }
+
+    fn parallel(&mut self, sc: &mut Scope<'a>, max: Option<&'a Expr>, body: &'a ParallelBody) {
+        self.parallel_max(sc, max);
         match body {
             ParallelBody::Block(block) => {
                 sc.frames.push(Vec::new());
@@ -4550,9 +4561,11 @@ impl<'a> Checker<'a> {
                 }
                 self.one_value(sc, expr, callee, &rets)
             }
-            ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Jailed(_) => {
-                self.code_value(sc, expr, None)
-            }
+            ExprKind::If(_)
+            | ExprKind::Match(_)
+            | ExprKind::With(_)
+            | ExprKind::Jailed(_)
+            | ExprKind::Parallel(_) => self.code_value(sc, expr, None),
             ExprKind::Proc(proc) => self.inline_proc(sc, expr, proc, expected),
             ExprKind::Type(_) | ExprKind::Types(_) => {
                 let hint = match &expr.kind {
@@ -4801,10 +4814,13 @@ impl<'a> Checker<'a> {
             );
             return Type::Unknown;
         }
-        // Each block of an `if`, `match` or `with` value is checked against `expected`,
-        // so a mismatch carries `why`'s note at the value that misses.
-        if let ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Jailed(_) =
-            expr.kind
+        // Each block of an `if`, `match`, `with` or `parallel` value is checked against
+        // `expected`, so a mismatch carries `why`'s note at the value that misses.
+        if let ExprKind::If(_)
+        | ExprKind::Match(_)
+        | ExprKind::With(_)
+        | ExprKind::Jailed(_)
+        | ExprKind::Parallel(_) = expr.kind
         {
             return self.code_value(sc, expr, Some((expected, &why)));
         }
@@ -9221,7 +9237,11 @@ impl<'a> Checker<'a> {
         if is_nil(value)
             || matches!(
                 value.kind,
-                ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Jailed(_)
+                ExprKind::If(_)
+                    | ExprKind::Match(_)
+                    | ExprKind::With(_)
+                    | ExprKind::Jailed(_)
+                    | ExprKind::Parallel(_)
             )
         {
             self.expect(sc, value, &Type::String, pos, why);
@@ -10736,14 +10756,22 @@ fn stmt_assignments<'s, B>(
         StmtKind::If(stmt) => if_assignments(stmt, visit),
         StmtKind::Match(stmt) => arm_assignments(stmt, visit),
         StmtKind::For(stmt) => block_assignments(&stmt.body, visit),
-        StmtKind::Parallel { body, .. } => match body {
-            ParallelBody::Block(block) => block_assignments(block, visit),
-            ParallelBody::For(stmt) => block_assignments(&stmt.body, visit),
-        },
+        StmtKind::Parallel { body, .. } => parallel_assignments(body, visit),
         StmtKind::With { body, .. } | StmtKind::Jailed { body, .. } | StmtKind::Block(body) => {
             block_assignments(body, visit)
         }
         _ => ControlFlow::Continue(()),
+    }
+}
+
+/// [`assignments`] in the branches of a `parallel`, a statement or a value.
+fn parallel_assignments<'s, B>(
+    body: &'s ParallelBody,
+    visit: &mut impl FnMut(&'s Stmt, Option<&'s Block>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    match body {
+        ParallelBody::Block(block) => block_assignments(block, visit),
+        ParallelBody::For(stmt) => block_assignments(&stmt.body, visit),
     }
 }
 
@@ -10757,6 +10785,7 @@ fn expr_assignments<'s, B>(
         ExprKind::Match(stmt) => arm_assignments(stmt, visit)?,
         ExprKind::With(with) => block_assignments(&with.body, visit)?,
         ExprKind::Jailed(jailed) => block_assignments(&jailed.body, visit)?,
+        ExprKind::Parallel(parallel) => parallel_assignments(&parallel.body, visit)?,
         _ => {}
     }
     for inner in expr.subexprs() {

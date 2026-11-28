@@ -10,10 +10,11 @@ use crate::ast::{
     self, agent_callee, AliasDecl, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue,
     DefKind, Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File,
     ForHead, ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, JailedExpr,
-    LetName, MapEntry, MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param,
-    Pattern, PatternKind, PatternPlace, PlaceKind, Proc, ProcType, QName, SchemaDecl, SchemaField,
-    Setting, SettingValue, ShellLine, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart,
-    StructDecl, Test, Trivia, Type, TypeKind, TypeParam, UnaryOp, WithExpr,
+    LetName, MapEntry, MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody,
+    ParallelExpr, Param, Pattern, PatternKind, PatternPlace, PlaceKind, Proc, ProcType, QName,
+    SchemaDecl, SchemaField, Setting, SettingValue, ShellLine, Slot, SlotParam, Stmt, StmtKind,
+    StrKind, StrLit, StrPart, StructDecl, Test, Trivia, Type, TypeKind, TypeParam, UnaryOp,
+    WithExpr,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -2903,7 +2904,10 @@ impl<'s> Parser<'s> {
                 StmtKind::Match(self.match_stmt()?)
             }
             TokenKind::Kw(Keyword::For) => StmtKind::For(self.for_stmt()?),
-            TokenKind::Kw(Keyword::Parallel) => self.parallel()?,
+            TokenKind::Kw(Keyword::Parallel) => {
+                let ParallelExpr { max, body } = self.parallel()?;
+                StmtKind::Parallel { max, body }
+            }
             TokenKind::Kw(Keyword::With) => {
                 let WithExpr { scope, body } = self.with()?;
                 StmtKind::With { scope, body }
@@ -3731,7 +3735,7 @@ impl<'s> Parser<'s> {
     }
 
     /// `parallel [(max=N)] { }` or `parallel [(max=N)] for …` (§7.7).
-    fn parallel(&mut self) -> PResult<StmtKind> {
+    fn parallel(&mut self) -> PResult<ParallelExpr> {
         self.bump();
         let max = match self.eat(&TokenKind::LParen) {
             Some(open) => match (self.peek_kind(), self.nth(1)) {
@@ -3758,7 +3762,7 @@ impl<'s> Parser<'s> {
         } else {
             ParallelBody::Block(self.block()?)
         };
-        Ok(StmtKind::Parallel { max, body })
+        Ok(ParallelExpr { max, body })
     }
 
     /// Reports the word at `span`, another language's keyword, with `hint` writing its
@@ -4471,6 +4475,15 @@ impl<'s> Parser<'s> {
                 let jailed = self.jailed()?;
                 return Ok(Expr::new(
                     ExprKind::Jailed(Box::new(jailed)),
+                    self.since(start),
+                ));
+            }
+            // A `parallel` where a value stands gives its branches' values (§4.11).
+            TokenKind::Kw(Keyword::Parallel) => {
+                let start = span.start;
+                let parallel = self.parallel()?;
+                return Ok(Expr::new(
+                    ExprKind::Parallel(Box::new(parallel)),
                     self.since(start),
                 ));
             }
@@ -5192,6 +5205,7 @@ fn starts_expr(kind: &TokenKind) -> bool {
                     | Keyword::If
                     | Keyword::With
                     | Keyword::Jailed
+                    | Keyword::Parallel
                     | Keyword::Proc
                     | Keyword::Ask
             )

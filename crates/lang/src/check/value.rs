@@ -4,14 +4,26 @@
 //! its path with `return`, `break`, `continue` or a statement that is a call typed `!`,
 //! `fail(…)` or a call of a proc that returns `!`, gives `!`, which fits beside any value.
 
-use super::{strip_parens, Checker, Declared, Scope, Site, Why, DEFAULT_HINT, VALUE};
-use crate::ast::{Block, Else, Expr, ExprKind, IfStmt, Stmt, StmtKind};
+use super::{bind_locals, strip_parens, Checker, Declared, Scope, Site, Why, DEFAULT_HINT, VALUE};
+use crate::ast::{Block, Else, Expr, ExprKind, IfStmt, ParallelBody, Stmt, StmtKind};
 use crate::diag::{Diagnostic, Span};
 use crate::suggest::snippet;
 use crate::types::{with_article as a, Type};
 
 /// The type a context expects of a value, and why.
 pub(super) type Expected<'w> = (&'w Type, &'w Why<'w>);
+
+/// The hint for a `parallel` that gives a number of values its place does not take.
+const DESTRUCTURE_HINT: &str = "destructure them first, one name per value: a, b := parallel { … }";
+
+/// The hint for a `parallel` branch, or a `for`'s body, that gives no value.
+const NOTHING_HINT: &str =
+    "end the branch on the value it gives, or use the parallel as a statement";
+
+/// The `parallel` keyword that starts `expr`.
+fn parallel_keyword(expr: &Expr) -> Span {
+    Span::new(expr.span.start, expr.span.start + "parallel".len())
+}
 
 /// What a block is walked for.
 #[derive(Clone, Copy)]
@@ -227,12 +239,150 @@ impl<'a> Checker<'a> {
             ExprKind::Jailed(jailed) => {
                 self.jailed_value(sc, &jailed.jail, &jailed.body, want, true)
             }
+            // One branch, or a `for`, is one value; several are for a destructuring.
+            ExprKind::Parallel(parallel) => {
+                let types =
+                    self.parallel_value(sc, parallel.max.as_ref(), &parallel.body, expected);
+                return match <[Type; 1]>::try_from(types) {
+                    Ok([ty]) => ty,
+                    Err(types) => {
+                        self.parallel_one(sc, expr, types.len());
+                        Type::Unknown
+                    }
+                };
+            }
             _ => return self.expr(sc, expr, None, VALUE),
         };
         match gives {
             Gives::Value(ty, _) => ty,
             Gives::Nothing => Type::Unknown,
         }
+    }
+
+    /// A `parallel` where a value stands (§4.11): the type each branch gives, in written
+    /// order, or one `list[T]` for a `parallel for`. `expected` is the type the context
+    /// expects of the one value, so it reaches a lone branch, or a `for`'s body as the
+    /// list's item; several branches are read without it. A branch that gives nothing is
+    /// reported, and gives an unknown type.
+    pub(super) fn parallel_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        max: Option<&'a Expr>,
+        body: &'a ParallelBody,
+        expected: Option<Expected<'_>>,
+    ) -> Vec<Type> {
+        self.parallel_max(sc, max);
+        match body {
+            ParallelBody::Block(block) => {
+                let single = block.stmts.len() == 1;
+                let expected = expected.filter(|_| single);
+                let mut types = Vec::new();
+                sc.frames.push(Vec::new());
+                for (i, stmt) in block.stmts.iter().enumerate() {
+                    let mut gives = Gives::Nothing;
+                    self.branch(sc, |this, sc| {
+                        gives = match &stmt.kind {
+                            StmtKind::Block(block) => {
+                                this.block_as(sc, block, Want::Value(expected))
+                            }
+                            _ => this.tail(sc, stmt, expected),
+                        };
+                    });
+                    types.push(match gives {
+                        Gives::Value(Type::Never, _) if single => Type::Never,
+                        Gives::Value(Type::Never, _) => Type::Unknown,
+                        // The branch is checked against what the context expects, so what
+                        // it gives fits it.
+                        Gives::Value(ty, _) => expected.map_or(ty, |(ty, _)| ty.clone()),
+                        Gives::Nothing => {
+                            let last = match &stmt.kind {
+                                StmtKind::Block(block) => Branch::Block(block),
+                                _ => Branch::Stmt(stmt),
+                            };
+                            self.push(
+                                sc.file,
+                                Diagnostic::error(
+                                    last.last_span(),
+                                    format!("branch {} of this parallel gives no value", i + 1),
+                                )
+                                .hint(NOTHING_HINT),
+                            );
+                            Type::Unknown
+                        }
+                    });
+                    sc.declared_before(stmt, &block.stmts[i + 1..]);
+                }
+                sc.frames.pop();
+                types
+            }
+            ParallelBody::For(stmt) => {
+                // The `for` is the branch: its body cannot break it.
+                Self::loop_kills(sc, &stmt.body);
+                let heads = self.for_types(sc, &stmt.head);
+                let item = match expected {
+                    Some((Type::List(item), why)) => Some((&**item, why)),
+                    _ => None,
+                };
+                let mut gives = Gives::Nothing;
+                self.branch(sc, |this, sc| {
+                    sc.frames.push(bind_locals(&stmt.head, heads, sc.branch));
+                    gives = this.block_as(sc, &stmt.body, Want::Value(item));
+                    sc.frames.pop();
+                });
+                let item = match gives {
+                    Gives::Value(Type::Never, _) => Type::Unknown,
+                    Gives::Value(ty, _) => ty,
+                    Gives::Nothing => {
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                Branch::Block(&stmt.body).last_span(),
+                                "the body of this parallel for gives no value",
+                            )
+                            .hint(NOTHING_HINT),
+                        );
+                        Type::Unknown
+                    }
+                };
+                vec![match expected {
+                    Some((ty @ Type::List(_), _)) if item != Type::Unknown => ty.clone(),
+                    _ => Type::List(Box::new(item)),
+                }]
+            }
+        }
+    }
+
+    /// Reports `parallel`, a value that is several, where `names` names take `values` of
+    /// them: at its keyword.
+    pub(super) fn parallel_count(
+        &mut self,
+        sc: &Scope<'a>,
+        expr: &Expr,
+        values: usize,
+        names: usize,
+    ) {
+        let s = if values == 1 { "" } else { "s" };
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                parallel_keyword(expr),
+                format!("parallel gives {values} value{s}, where {names} names take them"),
+            )
+            .hint(DESTRUCTURE_HINT),
+        );
+    }
+
+    /// Reports `parallel`, which gives `values` values, where one value is expected: at its
+    /// keyword.
+    fn parallel_one(&mut self, sc: &Scope<'a>, expr: &Expr, values: usize) {
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                parallel_keyword(expr),
+                format!("parallel gives {values} values, where one value is expected"),
+            )
+            .hint(DESTRUCTURE_HINT),
+        );
     }
 
     /// An `if` chain (§7.4): each condition checked, and each block walked, under what the

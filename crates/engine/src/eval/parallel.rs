@@ -30,19 +30,41 @@ enum Branch<'b> {
     },
 }
 
-/// A branch that ended: its index, how, and how long it ran.
-type Ended = (usize, Result<(), Fault>, Duration);
+/// A branch that ended: its index, how (the value it gave, [`Val::Unit`] when the
+/// `parallel`'s value is not used), and how long it ran.
+type Ended = (usize, Result<Val, Fault>, Duration);
 
 impl Evaluator<'_, '_> {
-    /// `parallel(max=N) { }` or `parallel(max=N) for … { }` as a `Parallel` node, the
-    /// statement failing with the first failing branch's fault.
-    pub(super) fn parallel(
+    /// `parallel(max=N) { }` or `parallel(max=N) for … { }` used as a value (§4.11): the
+    /// value of its one block branch, a [`Val::Values`] of each branch's value, in written
+    /// order, for any other number of branches, and a [`Val::List`] of the body's value of
+    /// each iteration, in the loop's order, for a `for`.
+    pub(super) fn parallel_value(
         &self,
         frame: &mut Frame,
         max: Option<&ir::Expr>,
         body: &ParallelBody,
         ctx: &RunContext,
-    ) -> Result<Ctl, Fault> {
+    ) -> Result<Val, Fault> {
+        let mut values = self.parallel(frame, max, body, true, ctx)?;
+        Ok(match body {
+            ParallelBody::For(_) => Val::List(values),
+            ParallelBody::Block(_) if values.len() == 1 => values.remove(0),
+            ParallelBody::Block(_) => Val::Values(values),
+        })
+    }
+
+    /// `parallel(max=N) { }` or `parallel(max=N) for … { }` as a `Parallel` node, failing
+    /// with the first failing branch's fault, else giving each branch's value in the order
+    /// of the branches: all [`Val::Unit`] when `value_used` is not set.
+    pub(super) fn parallel(
+        &self,
+        frame: &mut Frame,
+        max: Option<&ir::Expr>,
+        body: &ParallelBody,
+        value_used: bool,
+        ctx: &RunContext,
+    ) -> Result<Vec<Val>, Fault> {
         let max = match max {
             None => None,
             Some(max) => match self.eval(frame, max, ctx)? {
@@ -78,30 +100,28 @@ impl Evaluator<'_, '_> {
             .trace
             .opened(ctx.trace_node, NodeKind::Parallel, label, String::new());
         let started = self.seams.clock.now();
-        let fault = self.branches(frame, branches, max, &ctx.with_node(id));
+        let ended = self.branches(frame, branches, max, value_used, &ctx.with_node(id));
         let elapsed = self.seams.clock.now().saturating_duration_since(started);
-        let status = match fault {
-            Some(_) => NodeStatus::Failed,
-            None => NodeStatus::Ok,
+        let status = match ended {
+            Err(_) => NodeStatus::Failed,
+            Ok(_) => NodeStatus::Ok,
         };
         ctx.trace
             .closed(id, status, millis(elapsed), None, None, None, None);
-        match fault {
-            Some(fault) => Err(fault),
-            None => Ok(Ctl::Next),
-        }
+        ended
     }
 
     /// Runs `branches` in written order, at most `max` at once, each from a copy of
     /// `frame`: the first failure, which stops launching and cancels the branches still
-    /// running, or `None` when every branch ended ok.
+    /// running, or the value each branch gave, by its index, once every branch ended ok.
     fn branches(
         &self,
         frame: &Frame,
         branches: Vec<Branch<'_>>,
         max: Option<usize>,
+        value_used: bool,
         ctx: &RunContext,
-    ) -> Option<Fault> {
+    ) -> Result<Vec<Val>, Fault> {
         // Cancelled by the first failure, and by a service stop on the run's own
         // token; a drain only winds it down, so every branch still launches.
         let stop = ctx.stop.child();
@@ -114,6 +134,8 @@ impl Evaluator<'_, '_> {
             // Each branch still running: its token, and its node.
             let mut running: BTreeMap<usize, (RunToken, u64)> = BTreeMap::new();
             let mut fault: Option<Fault> = None;
+            // What each branch gave, by its index, whatever order the branches end in.
+            let mut slots: Vec<Option<Val>> = (0..total).map(|_| None).collect();
             loop {
                 while fault.is_none() && !stop.is_cancelled() && running.len() < max {
                     let Some((index, branch)) = pending.next() else {
@@ -140,7 +162,7 @@ impl Evaluator<'_, '_> {
                             let tx = branch_tx;
                             let started = self.seams.clock.now();
                             let ran = panic::catch_unwind(AssertUnwindSafe(|| {
-                                self.branch(&mut branch_frame, branch, &branch_ctx)
+                                self.branch(&mut branch_frame, branch, value_used, &branch_ctx)
                             }));
                             let elapsed = self.seams.clock.now().saturating_duration_since(started);
                             match ran {
@@ -176,50 +198,90 @@ impl Evaluator<'_, '_> {
                     continue;
                 };
                 let status = match &result {
-                    Ok(()) => NodeStatus::Ok,
+                    Ok(_) => NodeStatus::Ok,
                     Err(_) if fault.is_some() => NodeStatus::Killed,
                     Err(_) => NodeStatus::Failed,
                 };
                 ctx.trace
                     .closed(node, status, millis(elapsed), None, None, None, None);
-                if let (Err(first), None) = (result, &fault) {
-                    stop.stop();
-                    // One thread per ladder, so a branch that ignores SIGTERM does not
-                    // hold back the next one's.
-                    for (token, _) in running.values() {
-                        let token = token.clone();
-                        scope.spawn(move || {
-                            self.seams
-                                .process
-                                .terminate_group(token.as_str(), CANCEL_GRACE);
-                        });
+                match result {
+                    Ok(value) => slots[index] = Some(value),
+                    Err(first) if fault.is_none() => {
+                        stop.stop();
+                        // One thread per ladder, so a branch that ignores SIGTERM does not
+                        // hold back the next one's.
+                        for (token, _) in running.values() {
+                            let token = token.clone();
+                            scope.spawn(move || {
+                                self.seams
+                                    .process
+                                    .terminate_group(token.as_str(), CANCEL_GRACE);
+                            });
+                        }
+                        fault = Some(first);
                     }
-                    fault = Some(first);
+                    Err(_) => {}
                 }
             }
             // A service stop that kept branches from starting fails the statement
             // rather than passing it off as done.
             match fault {
-                None if launched < total => Some(frame.fault("stopped")),
-                fault => fault,
+                Some(fault) => Err(fault),
+                None if launched < total => Err(frame.fault("stopped")),
+                None => Ok(slots
+                    .into_iter()
+                    .map(|slot| slot.unwrap_or(Val::Unit))
+                    .collect()),
             }
         })
     }
 
-    /// Runs one branch in its own copy of the frame.
-    fn branch(&self, frame: &mut Frame, branch: Branch<'_>, ctx: &RunContext) -> Result<(), Fault> {
-        let ctl = match branch {
-            Branch::Stmt(stmt) => self.stmt(frame, stmt, ctx)?,
-            Branch::Item { stmt, key, value } => {
+    /// Runs one branch in its own copy of the frame, giving the value it gives when
+    /// `value_used` is set: a bare block's, or its statement's as the last of a block, or
+    /// the body's of a `for`'s iteration.
+    fn branch(
+        &self,
+        frame: &mut Frame,
+        branch: Branch<'_>,
+        value_used: bool,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let (ctl, value) = match (branch, value_used) {
+            (Branch::Stmt(stmt), false) => (self.stmt(frame, stmt, ctx)?, Val::Unit),
+            (Branch::Stmt(stmt), true) => {
+                frame.line = stmt.line;
+                let value = match &stmt.kind {
+                    ir::StmtKind::Block(block) => self.block_value(frame, block, ctx),
+                    _ => self.value_of(frame, std::slice::from_ref(stmt), ctx),
+                };
+                Self::unwound(value)?
+            }
+            (Branch::Item { stmt, key, value }, false) => {
                 bind_loop(frame, stmt, key, value);
-                self.stmts(frame, &stmt.body.stmts, ctx)?
+                (self.stmts(frame, &stmt.body.stmts, ctx)?, Val::Unit)
+            }
+            (Branch::Item { stmt, key, value }, true) => {
+                bind_loop(frame, stmt, key, value);
+                Self::unwound(self.value_of(frame, &stmt.body.stmts, ctx))?
             }
         };
         match ctl {
-            Ctl::Next => Ok(()),
+            Ctl::Next => Ok(value),
             Ctl::Break => Err(frame.fault("`break` cannot leave a parallel branch")),
             Ctl::Continue => Err(frame.fault("`continue` cannot leave a parallel branch")),
             Ctl::Return(_) => Err(frame.fault("`return` cannot leave a parallel branch")),
+        }
+    }
+
+    /// `value`, a branch's, as how its branch ended: a `return`, `break` or `continue` that
+    /// unwound out of it ends the branch as that, which a branch may not do.
+    fn unwound(value: Result<Val, Fault>) -> Result<(Ctl, Val), Fault> {
+        match value {
+            Ok(value) => Ok((Ctl::Next, value)),
+            Err(Fault {
+                unwinds: Some(ctl), ..
+            }) => Ok((*ctl, Val::Unit)),
+            Err(fault) => Err(fault),
         }
     }
 }

@@ -8,8 +8,9 @@ use std::path::Path;
 use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
 use afkd_lang::ir::{
-    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Origin, Param, Part, Pattern, Place, PluginConfig,
-    Program, Quote, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
+    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Origin, ParallelBody, Param, Part, Pattern, Place,
+    PluginConfig, Program, Quote, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt,
+    StmtKind,
 };
 use afkd_lang::{Entries, Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 
@@ -2154,6 +2155,93 @@ site :: service(manual) {
             args: vec![arg(Expr::Value(text("cargo fmt --check")))],
         })
     );
+}
+
+#[test]
+fn a_parallel_value_lowers_with_each_branch_ending_on_the_value_it_gives() {
+    let program = ir_of(
+        r##"import "afkd"; import "svc:manual"
+
+label :: proc(s: str) -> str {
+  "#{s} ✓"
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    web, api := parallel {
+      label("web")
+      {
+        $ make
+        label("日本")
+      }
+    }
+    names := parallel(max=2) for s in [ "a", "b" ] { label(s) }
+    parallel {
+      $ echo #{web}
+    }
+    $ echo #{api} #{len(names)}
+  }
+}
+"##,
+        &[],
+    );
+    let body = slot(service(&program, "site"), "on_run");
+    let StmtKind::LetMany { names, value } = &body[0].kind else {
+        panic!("a destructuring: {:?}", body[0].kind);
+    };
+    assert_eq!(names, &[Some("web".to_owned()), Some("api".to_owned())]);
+    let Expr::Parallel {
+        max: None,
+        body: branches,
+    } = value
+    else {
+        panic!("a parallel value: {value:?}");
+    };
+    let ParallelBody::Block(block) = &**branches else {
+        panic!("branches: {branches:?}");
+    };
+    let [first, second] = block.stmts.as_slice() else {
+        panic!("two branches: {:?}", block.stmts);
+    };
+    assert!(
+        matches!(first.kind, StmtKind::Expr(Expr::Call { .. })),
+        "{first:?}"
+    );
+    let StmtKind::Block(inner) = &second.kind else {
+        panic!("a bare block: {:?}", second.kind);
+    };
+    assert!(matches!(inner.stmts[0].kind, StmtKind::Shell(_)));
+    assert!(matches!(
+        inner.stmts[1].kind,
+        StmtKind::Expr(Expr::Call { .. })
+    ));
+    let StmtKind::Let { value, .. } = &body[1].kind else {
+        panic!("a local: {:?}", body[1].kind);
+    };
+    let Expr::Parallel {
+        max: Some(max),
+        body: branches,
+    } = value
+    else {
+        panic!("a parallel value: {value:?}");
+    };
+    assert_eq!(**max, Expr::Value(Value::Int(2)));
+    let ParallelBody::For(each) = &**branches else {
+        panic!("a loop: {branches:?}");
+    };
+    assert!(matches!(
+        each.body.stmts[0].kind,
+        StmtKind::Expr(Expr::Call { .. })
+    ));
+    // One that starts a line stays a statement, its branches lowered as statements.
+    let StmtKind::Parallel {
+        max: None,
+        body: ParallelBody::Block(block),
+    } = &body[2].kind
+    else {
+        panic!("a statement: {:?}", body[2].kind);
+    };
+    assert!(matches!(block.stmts[0].kind, StmtKind::Shell(_)));
 }
 
 #[test]
