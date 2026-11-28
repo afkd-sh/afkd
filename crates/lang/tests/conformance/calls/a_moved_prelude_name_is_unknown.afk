@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     xs := [ "web", "日本" ]
     m := { blog: 1 }
     a := contains(xs, "web") // error: unknown name "contains" // hint: did you mean "str.contains()" or "list.contains()"?

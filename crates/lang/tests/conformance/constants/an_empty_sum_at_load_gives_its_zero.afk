@@ -54,7 +54,7 @@ S :: sums()
 D :: math.sum(NO_COSTS)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{T} #{F} #{S} #{D}
     $ echo #{total()} #{added([ ])} #{sums()} #{math.sum(none())}
   }

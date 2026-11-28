@@ -47,7 +47,7 @@ titled :: proc(title: str = stage_count()) -> str { // error: expected str, foun
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     ROOT :: work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
     cols :: proc() -> int {
       80

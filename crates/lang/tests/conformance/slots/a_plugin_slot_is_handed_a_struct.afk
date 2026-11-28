@@ -24,7 +24,7 @@ triage :: service(tracker) {
     $ echo "#{workspace.base_url} #{issue.title} #{run.id}"
   }
 
-  on_done proc(run, workspace, issue, outcome) {
+  on_done proc(_run, workspace, issue, outcome) {
     if outcome.error != nil && list.contains(workspace.watch, issue.priority) {
       _ = tracker.create(workspace, "failed: #{issue.title}", priority=Urgent)
     }
@@ -36,7 +36,7 @@ backlog :: service(tracker) {
   only      [ Low ]
   workspace tracker.Workspace{ api_key: "lin_api_ops", base_url: "https://ops.tracker.example.com" }
 
-  on_run proc(run, workspace, issue) {
+  on_run proc(_run, workspace, _issue) {
     $ echo "#{workspace.api_key}"
   }
 }

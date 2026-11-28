@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 import "apps"
 
 release :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     apps.build("v1.4 — 日本")
     apps.notes()
   }

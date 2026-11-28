@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"; import "ai:claude"
 coder :: agent(claude) { model "opus" }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     notes := claude.session(coder, "notes — メモ ✓") // error: key is named-only // hint: pass it by name: key="notes — メモ ✓"
     _ = ask notes("go")
   }

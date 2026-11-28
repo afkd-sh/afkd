@@ -689,7 +689,7 @@ Target :: schema { pick: proc(mut xs: list[str]) -> str }
   hint: drop the mut: a slot is passed copies
 == parse/a_slot_parameter_takes_no_mut ==
 daemon.afk:5:15: error: a slot's parameter takes no mut
-  on_run proc(mut run: afkd.Run) { }
+  on_run proc(mut run: afkd.Run) { _ = run }
               ^^^
   hint: copy it into a local with mut copy := run, and change that
 == parse/jailed_takes_a_name ==
@@ -1001,7 +1001,7 @@ daemon.afk:2:7: error: fs is not imported in this file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/std_type_written_with_core ==
 daemon.afk:1:17: error: unknown type "core.Run"
-go :: proc(run: core.Run) { }
+go :: proc(run: core.Run) { _ = run }
                 ^^^^^^^^
   hint: write afkd.Run, and add import "afkd" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
@@ -1018,7 +1018,7 @@ reviewer :: claude.agent()
   hint: this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)
 == resolve/kind_neutral_agent_type ==
 daemon.afk:3:20: error: unknown type "afkd.Agent"
-consult :: proc(a: afkd.Agent) { }
+consult :: proc(a: afkd.Agent) { _ = a }
                    ^^^^^^^^^^
   hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Jail, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 == resolve/plugin_named_like_a_package ==
@@ -2868,7 +2868,7 @@ daemon.afk:6:9: error: local "Low" is not lower_snake
   hint: rename it to "low"
 == resolve/a_misspelled_member_in_the_last_arm ==
 daemon.afk:6:5: error: local "Hgh" is not lower_snake
-    Hgh => $ echo high
+    Hgh => $ echo #{Hgh}
     ^^^
   hint: rename it to "hgh"
 == check/a_match_case_with_two_arms ==
@@ -3478,6 +3478,16 @@ daemon.afk:3:3: warning: the result[afkd.Process_Result, afkd.Process_Error] tha
   git.fetch("origin", "日本/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match git.fetch(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
+== warn/unused_variable ==
+daemon.afk:2:3: warning: local `label` is never read
+  label := "日本 — 確認"
+  ^^^^^
+  hint: rename it _label if it is unread on purpose
+== warn/unused_parameter ==
+daemon.afk:1:14: warning: parameter `target` is never read
+ship :: proc(target: str, site: str) {
+             ^^^^^^
+  hint: rename it _target if it is unread on purpose
 == warn/sh_duplicates_std ==
 daemon.afk:2:10: warning: this sh command duplicates fs.make_dir
   _ = sh("mkdir -p /srv/キャッシュ")

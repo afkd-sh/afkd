@@ -17,7 +17,7 @@ wrap[T] :: proc(x: T) -> list[T] {
   [ x ]
 }
 
-keep[T] :: proc(x: T) -> bool {
+keep[T] :: proc(_x: T) -> bool {
   true
 }
 

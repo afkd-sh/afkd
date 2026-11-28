@@ -9,13 +9,13 @@ import "ai:claude"
 import "ai:codex"
 import "@test/scribe"
 
-main :: proc(args: list[str]) {
-  critic := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
-  plain := claude.agent(model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
-  checker := codex.agent[list[str]](effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
-  quick := codex.agent(effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
-  writer := scribe.agent[int](model=draft) // error: only a claude or codex agent declares its reply type // error: unknown name "draft" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "draft"
-  scribbler := scribe.agent(model=draft) // error: unknown name "draft" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "draft"
-  thinker := scribe.deep_agent[int](tier=Larg) // error: only a claude or codex agent declares its reply type // error: unknown name "Larg" // hint: did you mean Large?
-  deep := scribe.deep_agent(tier=Larg) // error: unknown name "Larg" // hint: did you mean Large?
+main :: proc() {
+  _critic := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
+  _plain := claude.agent(model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
+  _checker := codex.agent[list[str]](effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
+  _quick := codex.agent(effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
+  _writer := scribe.agent[int](model=draft) // error: only a claude or codex agent declares its reply type // error: unknown name "draft" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "draft"
+  _scribbler := scribe.agent(model=draft) // error: unknown name "draft" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "draft"
+  _thinker := scribe.deep_agent[int](tier=Larg) // error: only a claude or codex agent declares its reply type // error: unknown name "Larg" // hint: did you mean Large?
+  _deep := scribe.deep_agent(tier=Larg) // error: unknown name "Larg" // hint: did you mean Large?
 }

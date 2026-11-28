@@ -3,10 +3,10 @@
 // A proc type goes wherever a type goes (§5.1); only a field whose whole type it is is a
 // slot, with a slot's rules.
 
-ship :: proc(on_done: proc()) {
+ship :: proc(_on_done: proc()) {
 }
 
-notify :: proc(note: str, tries: int) {
+notify :: proc(_note: str, _tries: int) {
 }
 
 Hooks :: struct { done: proc() }
@@ -14,7 +14,7 @@ Hooks :: struct { done: proc() }
 Target :: schema {
   on_done: proc(note: str) = "./notify.sh", // error: a slot field has no default // hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note) { … }`
   on_fail: proc()?, // error: a slot field is never optional // hint: a slot that returns nothing may be left out of an instance already
-  on_done2 := notify, // error: a slot field has no default // hint: leave it out of an instance to do nothing, or write it there: `on_done2 proc(note, tries) { … }`
+  on_done2 := notify, // error: a slot field has no default // hint: leave it out of an instance to do nothing, or write it there: `on_done2 proc(_note, _tries) { … }`
   pick:    proc(xs) -> str, // error: parameter `xs` of a slot type needs a type // hint: write `xs: T`
   hooks:   list[proc()],
 }

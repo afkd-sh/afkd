@@ -6,14 +6,14 @@ import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
-consult :: proc(s: claude.Sesion) { } // error: unknown type "claude.Sesion" // hint: did you mean "claude.Session"?
+consult :: proc(_s: claude.Sesion) { } // error: unknown type "claude.Sesion" // hint: did you mean "claude.Session"?
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    a := claude.sesion(coder) // error: std package claude has no value "sesion" // hint: did you mean "claude.session"?
-    b := claude.session // error: claude.session is a function // hint: call it: claude.session(…)
-    c := claude.Session // error: claude.Session is a type, not a value // hint: write it where a type goes, as in p: claude.Session
-    d := claude // error: std package claude is not a value // hint: claude declares only agent kind claude, types, such as claude.Agent, and the proc claude.session
-    e := claude.history // error: std package claude has no value "history" // hint: claude declares only agent kind claude, types, such as claude.Agent, and the proc claude.session
+  on_run proc(_run: afkd.Run) {
+    _a := claude.sesion(coder) // error: std package claude has no value "sesion" // hint: did you mean "claude.session"?
+    _b := claude.session // error: claude.session is a function // hint: call it: claude.session(…)
+    _c := claude.Session // error: claude.Session is a type, not a value // hint: write it where a type goes, as in p: claude.Session
+    _d := claude // error: std package claude is not a value // hint: claude declares only agent kind claude, types, such as claude.Agent, and the proc claude.session
+    _e := claude.history // error: std package claude has no value "history" // hint: claude declares only agent kind claude, types, such as claude.Agent, and the proc claude.session
   }
 }

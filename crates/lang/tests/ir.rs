@@ -767,11 +767,11 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
     assert_eq!(code(develop, "on_claim"), (named(&["card"]), false));
     assert_eq!(
         code(develop, "on_done"),
-        (named(&["run", "card", "outcome"]), true)
+        (named(&["_run", "card", "outcome"]), true)
     );
-    assert_eq!(code(develop, "on_run"), (named(&["run", "card"]), true));
+    assert_eq!(code(develop, "on_run"), (named(&["run", "_card"]), true));
     let discuss = service(&program, "selfdev.discuss");
-    assert_eq!(slot_params(discuss, "on_run"), named(&["run", "card"]));
+    assert_eq!(slot_params(discuss, "on_run"), named(&["_run", "_card"]));
     // A post-run hook reads its outcome and passes its card, both slot parameters.
     let StmtKind::Match {
         value: Expr::Call { args, .. },

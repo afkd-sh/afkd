@@ -11,7 +11,9 @@
 //! - **Everything else declared is `lower_snake`:** procs, definitions (local ones
 //!   too), schema instances, parameters, locals, loop variables, struct and schema
 //!   fields and every import's `as` name. A package's name is its directory's, which
-//!   the loader checks with [`is_package_name`].
+//!   the loader checks with [`is_package_name`]. A name that binds a value, a parameter, a
+//!   local, a loop variable or an arm's binding, may start with one `_`, which says it is
+//!   unread on purpose, `_card`; see [`binding_misnaming`].
 //!
 //! A [`Case`] is the fixed point of its own converter: a name fits it exactly when
 //! [`Case::spell`] leaves it as it is, so the hint an error gives always passes the check.
@@ -217,7 +219,7 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
                 type_named(names, param, "type parameter");
             }
             for param in &proc.params {
-                misnamed(names, &param.name, "parameter", Case::Lower);
+                binding_misnamed(names, &param.name, "parameter");
             }
             block_names(names, &proc.body);
         }
@@ -337,7 +339,7 @@ fn body_names(names: &mut Names<'_>, body: &Body) {
         match &setting.value {
             SettingValue::Slot(slot) => {
                 for param in &slot.params {
-                    misnamed(names, &param.name, "parameter", Case::Lower);
+                    binding_misnamed(names, &param.name, "parameter");
                 }
                 block_names(names, &slot.body);
             }
@@ -350,7 +352,7 @@ fn body_names(names: &mut Names<'_>, body: &Body) {
 
 fn for_names(names: &mut Names<'_>, stmt: &ForStmt) {
     for bind in &stmt.head.binds {
-        misnamed(names, bind, "loop variable", Case::Lower);
+        binding_misnamed(names, bind, "loop variable");
     }
     block_names(names, &stmt.body);
 }
@@ -366,10 +368,10 @@ fn stmt_names(names: &mut Names<'_>, stmt: &Stmt) {
         expr_names(names, value);
     }
     match &stmt.kind {
-        StmtKind::Let { name, .. } => misnamed(names, name, "local", Case::Lower),
+        StmtKind::Let { name, .. } => binding_misnamed(names, name, "local"),
         StmtKind::LetMany { names: locals, .. } => {
             for bound in locals {
-                misnamed(names, &bound.name, "local", Case::Lower);
+                binding_misnamed(names, &bound.name, "local");
             }
         }
         StmtKind::If(stmt) => if_names(names, stmt),
@@ -400,7 +402,7 @@ fn expr_names(names: &mut Names<'_>, expr: &Expr) {
         ExprKind::Parallel(parallel) => parallel_names(names, &parallel.body),
         ExprKind::Proc(proc) => {
             for param in &proc.params {
-                misnamed(names, &param.name, "parameter", Case::Lower);
+                binding_misnamed(names, &param.name, "parameter");
             }
             block_names(names, &proc.body);
         }
@@ -422,7 +424,7 @@ fn parallel_names(names: &mut Names<'_>, body: &ParallelBody) {
 fn match_names(names: &mut Names<'_>, stmt: &MatchStmt) {
     for arm in &stmt.arms {
         for name in arm.pattern.bindings() {
-            misnamed(names, name, "local", Case::Lower);
+            binding_misnamed(names, name, "local");
         }
         stmt_names(names, &arm.body);
     }
@@ -441,6 +443,37 @@ fn if_names(names: &mut Names<'_>, stmt: &IfStmt) {
 /// converted to it for the hint. `_` and reserved words are the resolver's to report.
 fn misnamed(names: &mut Names<'_>, ident: &Ident, noun: &str, case: Case) {
     names.diags.extend(misnaming(ident, noun, case));
+}
+
+/// [`misnamed`] for a name that binds a value: a parameter, a local, a loop variable or an
+/// arm's binding. It may start with one `_`, which says it is unread on purpose (§1.5).
+fn binding_misnamed(names: &mut Names<'_>, ident: &Ident, noun: &str) {
+    names.diags.extend(binding_misnaming(ident, noun));
+}
+
+/// The error [`binding_misnamed`] gives for `ident`, if it gives one: the name is
+/// `lower_snake`, with one `_` before it or none, and the hint keeps the `_`, so `_Card` is
+/// to be `_card` and `__card` is to be `_card`. A bare `_` is the resolver's.
+pub(crate) fn binding_misnaming(ident: &Ident, noun: &str) -> Option<Diagnostic> {
+    let name = ident.name.as_str();
+    let Some(rest) = name.strip_prefix('_') else {
+        return misnaming(ident, noun, Case::Lower);
+    };
+    let starts_with_letter = rest.starts_with(|c: char| c.is_ascii_alphabetic());
+    if rest.is_empty() || is_reserved_word(name) || (starts_with_letter && Case::Lower.fits(rest)) {
+        return None;
+    }
+    let hint = match Case::Lower.fix(rest) {
+        Some(fixed) => format!("rename it to \"_{fixed}\""),
+        None => "start it with a letter after the `_`".to_owned(),
+    };
+    Some(
+        Diagnostic::error(
+            ident.span,
+            format!("{noun} \"{name}\" is not {}", Case::Lower.label()),
+        )
+        .hint(hint),
+    )
 }
 
 /// The error [`misnamed`] gives for `ident`, if it gives one. The resolver asks it for
@@ -465,8 +498,39 @@ pub(crate) fn misnaming(ident: &Ident, noun: &str, case: Case) -> Option<Diagnos
 
 #[cfg(test)]
 mod tests {
-    use super::{is_pascal_case, is_type_cased, Case};
+    use super::{binding_misnaming, is_pascal_case, is_type_cased, Case};
+    use crate::ast::Ident;
+    use crate::diag::Span;
     use proptest::prelude::*;
+
+    /// The message and hint of the error a parameter called `name` gets, if it gets one.
+    fn binding(name: &str) -> Option<(String, String)> {
+        let ident = Ident {
+            name: name.to_owned(),
+            span: Span::new(0, name.len()),
+        };
+        binding_misnaming(&ident, "parameter").map(|d| (d.message, d.labels[0].message.clone()))
+    }
+
+    #[test]
+    fn a_binding_may_start_with_one_underscore() {
+        for name in ["card", "_card", "_my_card", "_", "_v2", "http2"] {
+            assert_eq!(binding(name), None, "{name}");
+        }
+        for (name, fixed) in [
+            ("Card", "card"),
+            ("_Card", "_card"),
+            ("__card", "_card"),
+            ("_myCard", "_my_card"),
+            ("_card_", "_card"),
+        ] {
+            let (message, hint) = binding(name).unwrap_or_else(|| panic!("{name} is refused"));
+            assert_eq!(message, format!("parameter \"{name}\" is not lower_snake"));
+            assert_eq!(hint, format!("rename it to \"{fixed}\""));
+        }
+        let (_, hint) = binding("_1").expect("`_1` is refused");
+        assert_eq!(hint, "start it with a letter after the `_`");
+    }
 
     #[test]
     fn spell_converts_each_case() {

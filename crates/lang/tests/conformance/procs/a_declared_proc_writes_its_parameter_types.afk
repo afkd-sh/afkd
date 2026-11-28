@@ -5,7 +5,7 @@
 import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     step :: proc(dir) { // error: parameter `dir` needs a type or a default // note: only a slot written in place takes its parameters' types from its kind or its schema // hint: write `dir: T`, `dir := default` or `dir: T = default`
       $ echo #{dir}
     }
@@ -17,6 +17,6 @@ named :: service(manual) {
   on_run helper
 }
 
-helper :: proc(run) { // error: parameter `run` needs a type or a default // note: only a slot written in place takes its parameters' types from its kind or its schema // hint: write `run: T`, `run := default` or `run: T = default`
+helper :: proc(_run) { // error: parameter `_run` needs a type or a default // note: only a slot written in place takes its parameters' types from its kind or its schema // hint: write `_run: T`, `_run := default` or `_run: T = default`
   $ echo helper ✓
 }

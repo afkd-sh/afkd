@@ -16,7 +16,7 @@ go :: proc(names: list[str], ints: list[int], maybe: str?) {
   list.push(problems, "x") // error: xs of list.push is mut, so the call changes it // hint: write list.push(mut problems, …)
   _ = list.concat(mut problems, names) // error: a of list.concat is not mut // hint: drop the mut
   list.push(mut fixed, "x") // error: `fixed` is not mut // hint: declare it mut fixed := …
-  n := list.push(mut problems, "x") // error: list.push returns nothing, so it is a statement only // hint: call it on a line of its own
+  _n := list.push(mut problems, "x") // error: list.push returns nothing, so it is a statement only // hint: call it on a line of its own
   _ = list.concat([ ], [ ]) // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
   list.pushh(problems, "x") // error: std namespace list has no member "pushh" // hint: did you mean "push"?
 }

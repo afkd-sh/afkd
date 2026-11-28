@@ -38,42 +38,42 @@ mixed :: service(manual) {
 
 over_a_map :: service(manual) {
   instances each(M) // error: expected list[str], found map[str, int]
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 over_ints :: service(manual) {
   instances each([1, 2]) // error: expected list[str], found list[int]
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 none :: service(manual) {
   instances each([]) // error: each takes 1 to 10 copies, not 0
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 many :: service(manual) {
   instances each(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]) // error: each takes 1 to 10 copies, not 11
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 two_lists :: service(manual) {
   instances each(["a"], ["b"]) // error: each takes one list[str], a string per copy
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 on_a_count :: service(manual) {
   instances on({"*": each(3)}) // error: expected list[str], found int
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }

@@ -5,31 +5,31 @@ import "@test/kanban"
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: str) { } // error: parameter "run" of on_run is afkd.Run under service(daily), not str // hint: write on_run proc(run)
+  on_run proc(run: str) { _ = run } // error: parameter "run" of on_run is afkd.Run under service(daily), not str // hint: write on_run proc(run)
 }
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_claim proc(card: kanban.Pull_Request) { } // error: parameter "card" of on_claim is kanban.Card under service(kanban), not kanban.Pull_Request // hint: write on_claim proc(card)
-  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) { }
-  on_run proc(run: afkd.Run, card: kanban.Card) { }
+  on_claim proc(card: kanban.Pull_Request) { _ = card } // error: parameter "card" of on_claim is kanban.Card under service(kanban), not kanban.Pull_Request // hint: write on_claim proc(card)
+  on_done proc(_run: afkd.Run, _card: kanban.Card, _outcome: afkd.Outcome) { }
+  on_run proc(_run: afkd.Run, _card: kanban.Card) { }
 }
 
 watch :: service(fswatch) {
   paths [ "src" ]
-  on_run proc(run: afkd.Run, changes: list[int]) { } // error: parameter "changes" of on_run is list[str] under service(fswatch), not list[int] // hint: write on_run proc(run, changes)
+  on_run proc(run: afkd.Run, changes: list[int]) { _ = run; _ = changes } // error: parameter "changes" of on_run is list[str] under service(fswatch), not list[int] // hint: write on_run proc(run, changes)
 }
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run proc(run: afkd.Run, request: webhook.Request) { }
+  on_run proc(_run: afkd.Run, _request: webhook.Request) { }
 }
 
 typo :: service(manual) {
-  on_run proc(run: afkd.Rn) { } // error: unknown type "afkd.Rn" // hint: did you mean "afkd.Run"?
+  on_run proc(_run: afkd.Rn) { } // error: unknown type "afkd.Rn" // hint: did you mean "afkd.Run"?
   on_stop proc() { }
 }
 
 elsewhere :: service(manual) {
-  on_run proc(run: board.Card) { } // error: unknown type "board.Card" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo
+  on_run proc(_run: board.Card) { } // error: unknown type "board.Card" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo
 }

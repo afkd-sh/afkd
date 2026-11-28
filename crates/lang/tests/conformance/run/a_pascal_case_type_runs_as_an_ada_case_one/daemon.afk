@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"
 import "shared"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     StepNote :: struct { text: str }
     targets: shared.TargetList = [
       shared.DeployTarget{ host: "ブログ.example.com", port: 443 },

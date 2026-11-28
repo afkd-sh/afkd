@@ -2027,7 +2027,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             services,
             "",
             4,
-            "w :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    if P == [ ] {\n      $ echo hi\n    }\n  }\n}\n",
+            "w :: service(interval) {\n  every 1h\n  on_run proc(_run: afkd.Run) {\n    if P == [ ] {\n      $ echo hi\n    }\n  }\n}\n",
             "    if P == [ ] {",
             "P",
         ),
@@ -2044,7 +2044,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             4,
             "w :: service(fswatch) {\n  paths \"src\"\n  ignore P\n  work_dir \"/srv/w\"\n  \
-             on_run proc(run: afkd.Run, changes: list[str]) {\n    $ echo hi\n  }\n}\n",
+             on_run proc(_run: afkd.Run, _changes: list[str]) {\n    $ echo hi\n  }\n}\n",
             "  ignore P",
             "P",
         ),

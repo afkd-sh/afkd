@@ -24,11 +24,13 @@ HEAVY       :: queue // error: queue "HEAVY" is not lower_snake // hint: rename 
 nightlyDocs :: service(manual) { // error: service "nightlyDocs" is not lower_snake // hint: rename it to "nightly_docs"
   on_run proc(Run: afkd.Run) { // error: parameter "Run" is not lower_snake // hint: rename it to "run"
     DoThing("nightly")
+    $ echo #{Run.id}
   }
 }
 review :: service(acmeKanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(_: afkd.Run, card: acmeKanban.Card) { }
+  on_run proc(_: afkd.Run, _Card: acmeKanban.Card) { } // error: parameter "_Card" is not lower_snake // hint: rename it to "_card"
 }
 
-Branch :: struct { branchName: str } // error: field "branchName" is not lower_snake // hint: rename it to "branch_name"
+// A field is no binding: one `_` before its name is refused, though a parameter may start with it.
+Branch :: struct { branchName: str, _note: str } // error: field "branchName" is not lower_snake // hint: rename it to "branch_name" // error: field "_note" is not lower_snake // hint: rename it to "note"

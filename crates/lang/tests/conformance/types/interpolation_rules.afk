@@ -20,8 +20,8 @@ notify :: proc(repos: list[str], ports: map[str, int], attempt: int, ~reason: st
     日本語のメモ: #{repos} is not text.
     `
   )
-  label := "#{reason}"
-  count := "#{attempt}"
-  since := "#{(ok(r) ?? fail("no tests")).duration}"
+  _label := "#{reason}"
+  _count := "#{attempt}"
+  _since :="#{(ok(r) ?? fail("no tests")).duration}"
   fail(reason)
 }

@@ -10,7 +10,7 @@ Ran :: struct { sha: str, took: int }
 Build :: enum { Queued, Running(int), Failed(str, int), Done(Ran), Changes(list[str]) }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     builds: list[Build] = [
       Queued,
       Running(2),

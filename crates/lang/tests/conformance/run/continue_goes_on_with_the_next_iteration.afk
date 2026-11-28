@@ -9,7 +9,7 @@ import "afkd"; import "svc:manual"; import "std:env"
 heavy :: queue
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     for i in 0..<2 {
       for word in [ "日本", "skip", "✓" ] {
         if word == "skip" {

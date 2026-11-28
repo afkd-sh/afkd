@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "Zoë: 日本 🦀"
     r := ok(exec(["printf", "%s|%s\n", "line two", "from exec ✓"])) ?? fail("exec failed")
     fail("stopped after #{len(r.stdout)} bytes of exec's stdout ✗")

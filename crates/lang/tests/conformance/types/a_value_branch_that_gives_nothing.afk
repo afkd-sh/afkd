@@ -22,7 +22,7 @@ label :: proc(name: str, urgent: bool) -> str {
     // error-next: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
     $ echo #{name}
   } else {
-    seen := name // error: the if is used as a value, but this branch's last line gives nothing
+    _seen := name // error: the if is used as a value, but this branch's last line gives nothing
   }
   "#{a} #{b} #{c} #{d}"
 }

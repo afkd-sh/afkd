@@ -113,9 +113,9 @@ fn refused(outcome: LoadOutcome) -> ConfigError {
 }
 
 const MAIN: &str =
-    "import \"afkd\"; import \"svc:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
+    "import \"afkd\"; import \"svc:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
 const TOOLS: &str =
-    "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo beat\n  }\n}\n";
+    "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(_run: afkd.Run) {\n    $ echo beat\n  }\n}\n";
 
 #[test]
 fn a_clean_tree_lowers_and_lists_main_first() {
@@ -155,15 +155,15 @@ fn a_nested_package_lowers_under_its_last_segment() {
     let (dir, outcome) = load(&[
         (
             "daemon.afk",
-            "import \"shared\"; import \"afkd\"; import \"svc:manual\"\nimport \"clients/acme\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 監視\n  }\n}\n",
+            "import \"shared\"; import \"afkd\"; import \"svc:manual\"\nimport \"clients/acme\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 監視\n  }\n}\n",
         ),
         (
             "shared/queues.afk",
-            "import \"afkd\"; import \"svc:manual\"\nx :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo shared\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nx :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo shared\n  }\n}\n",
         ),
         (
             "clients/acme/請求.afk",
-            "import \"afkd\"; import \"svc:interval\"\ny :: service(interval) {\n  every 1h\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: afkd.Run) {\n    $ echo acme\n  }\n}\n",
+            "import \"afkd\"; import \"svc:interval\"\ny :: service(interval) {\n  every 1h\n  description \"Acme — 請求書の送付\"\n  on_run proc(_run: afkd.Run) {\n    $ echo acme\n  }\n}\n",
         ),
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
@@ -273,7 +273,7 @@ fn every_plugin_import_is_recorded_at_its_file_and_line_errors_or_not() {
     let (dir, outcome) = load(&[
         (
             "daemon.afk",
-            "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\nimport \"tools\"\n\n// 日本語のコメント\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo hi\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\nimport \"tools\"\n\n// 日本語のコメント\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo hi\n  }\n}\n",
         ),
         (
             "tools/tools.afk",
@@ -308,7 +308,7 @@ fn a_loaded_config_lists_each_imported_plugin_once_sorted() {
     let dir = support::config_dir(&[
         (
             "daemon.afk",
-            "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo hi\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo hi\n  }\n}\n",
         ),
         (
             "tools/tools.afk",
@@ -344,7 +344,7 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     // it still comes back with its file's source line and carets.
     let (dir, outcome) = load(&[(
         "daemon.afk",
-        "import \"afkd\"; import \"svc:manual\"\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
+        "import \"afkd\"; import \"svc:manual\"\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run proc(_run: afkd.Run) {\n    $ true\n  }\n}\n",
     )]);
     assert!(outcome.config.is_none());
     let [finding] = outcome.errors.as_slice() else {
@@ -365,8 +365,8 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
 /// `match` and `secret`. The lowered key it is stored under is never a word of the headline.
 #[test]
 fn a_lowering_error_names_a_renamed_key_as_written() {
-    const FSWATCH: &str = "import \"afkd\"; import \"svc:fswatch\"\n\nwatch :: service(fswatch) {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ true\n  }\n}\n";
-    const WEBHOOK: &str = "import \"afkd\"; import \"svc:webhook\"\n\ndeploy :: service(webhook) {\n  secret \"@{run:x}-0123456789abcdef0123456789abcdef\"\n  on_run proc(run: afkd.Run, request: webhook.Request) {\n    $ true\n  }\n}\n";
+    const FSWATCH: &str = "import \"afkd\"; import \"svc:fswatch\"\n\nwatch :: service(fswatch) {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(_run: afkd.Run, _changes: list[str]) {\n    $ true\n  }\n}\n";
+    const WEBHOOK: &str = "import \"afkd\"; import \"svc:webhook\"\n\ndeploy :: service(webhook) {\n  secret \"@{run:x}-0123456789abcdef0123456789abcdef\"\n  on_run proc(_run: afkd.Run, _request: webhook.Request) {\n    $ true\n  }\n}\n";
     for (text, written, lowered) in [(FSWATCH, "match", "glob"), (WEBHOOK, "secret", "id")] {
         let (_dir, outcome) = load(&[("daemon.afk", text)]);
         let (errors, warnings) = headlines(&outcome);
@@ -464,7 +464,7 @@ fn headlines(outcome: &LoadOutcome) -> (Vec<String>, Vec<String>) {
 
 /// A file with `main` and services: `tick` before `main`, a `pool` placed by machine name
 /// after it, and daemon calls in both kinds of code.
-const MIXED: &str = "import \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances on({\"*\": n(1)})\n  description \"工作 — one copy on every machine\"\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n";
+const MIXED: &str = "import \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances on({\"*\": n(1)})\n  description \"工作 — one copy on every machine\"\n  on_run proc(_run: afkd.Run) {\n    $ echo pool\n  }\n}\n";
 
 /// The service names a config lowered.
 fn service_names(outcome: &LoadOutcome) -> Vec<String> {
@@ -516,7 +516,7 @@ fn a_file_with_main_and_services_loads_as_a_daemon_config() {
 /// stays a valid daemon file (§3.7).
 #[test]
 fn a_scripts_service_errors_are_the_daemons() {
-    let text = "import \"afkd\"; import \"svc:interval\"\n\nmain :: proc(args: list[str]) {\n}\n\nodd :: service(nope) {\n}\n\nbeat :: service(interval) {\n  on_run proc(run: afkd.Run) {\n    $ echo 鼓動\n  }\n}\n";
+    let text = "import \"afkd\"; import \"svc:interval\"\n\nmain :: proc(args: list[str]) {\n}\n\nodd :: service(nope) {\n}\n\nbeat :: service(interval) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 鼓動\n  }\n}\n";
     let errors = |by_hand| {
         let (_, outcome) = load_entry_as(&[("m.afk", text)], "m.afk", by_hand);
         let mut errors = headlines(&outcome).0;
@@ -538,7 +538,7 @@ fn a_scripts_service_errors_are_the_daemons() {
 /// while a service's slot and a proc it defines get the daemon's.
 #[test]
 fn a_mixed_files_daemon_calls_take_names_as_strings() {
-    let text = "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc(args: list[str]) {\n  _ = afkd.run(\"tick\")\n  poke :: proc() {\n    _ = afkd.restart(\"tick\")\n  }\n  poke()\n}\n\nhalt :: proc() {\n  _ = afkd.stop(\"other\")\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"other\")\n    nudge :: proc() {\n      _ = afkd.start(\"other\")\n    }\n    nudge()\n  }\n}\n\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 他\n  }\n}\n";
+    let text = "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  _ = afkd.run(\"tick\")\n  poke :: proc() {\n    _ = afkd.restart(\"tick\")\n  }\n  poke()\n}\n\nhalt :: proc() {\n  _ = afkd.stop(\"other\")\n}\n\ntick :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    _ = afkd.stop(\"other\")\n    nudge :: proc() {\n      _ = afkd.start(\"other\")\n    }\n    nudge()\n  }\n}\n\nother :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 他\n  }\n}\n";
     let skipped = [
         "tick is a service and is skipped when the file runs as a script",
         "other is a service and is skipped when the file runs as a script",
@@ -603,13 +603,13 @@ fn a_mixed_script_still_declares_no_queue_or_daemon_block() {
 }
 
 /// A daemon config's own file: one manual service, no `main`.
-const DAEMON: &str = "import \"afkd\"; import \"svc:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
+const DAEMON: &str = "import \"afkd\"; import \"svc:manual\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
 
 /// An installed script: `main` and a service of its own.
-const A_FILE: &str = "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\na_svc :: service(manual) {\n  description \"一つ目 — the first installed file, its run a long line of 日本語\"\n  on_run proc(run: afkd.Run) {\n    $ echo a\n  }\n}\n";
+const A_FILE: &str = "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\na_svc :: service(manual) {\n  description \"一つ目 — the first installed file, its run a long line of 日本語\"\n  on_run proc(_run: afkd.Run) {\n    $ echo a\n  }\n}\n";
 
 /// Another installed script, its `main` further down and defining a proc it calls.
-const B_FILE: &str = "// 二つ目のスクリプト\n// installed beside a.afk\nimport \"afkd\"; import \"svc:manual\"\n\nb_svc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo b\n  }\n}\n\nmain :: proc(args: list[str]) {\n  poke :: proc() {\n    $ echo \"突く\"\n  }\n  poke()\n}\n";
+const B_FILE: &str = "// 二つ目のスクリプト\n// installed beside a.afk\nimport \"afkd\"; import \"svc:manual\"\n\nb_svc :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo b\n  }\n}\n\nmain :: proc(_args: list[str]) {\n  poke :: proc() {\n    $ echo \"突く\"\n  }\n  poke()\n}\n";
 
 /// The 1-based line of `text`'s first top-level `main ::`.
 fn main_line(text: &str) -> usize {
@@ -762,7 +762,7 @@ fn other_duplicates_in_package_main_are_still_declared_twice() {
     one_error(&[("a.afk", &a_limit), ("b.afk", &b_limit)], "b.afk", limit);
 
     let manual_main =
-        "main :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 主\n  }\n}\n";
+        "main :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 主\n  }\n}\n";
     let daemon_main = format!("{DAEMON}\n{manual_main}");
     one_error(
         &[("daemon.afk", &daemon_main), ("a.afk", A_FILE)],
@@ -802,7 +802,7 @@ fn a_tree_held_in_memory_loads_with_its_imports_resolved_among_its_own_files() {
             ),
             (
                 "jobs/jobs.afk",
-                "import \"afkd\"; import \"svc:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
+                "import \"afkd\"; import \"svc:manual\"\n\nnightly :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
             ),
         ],
         "daemon.afk",
@@ -984,8 +984,8 @@ type Ended<'a> = (&'a str, &'a str, Option<(&'a str, usize, &'a str)>);
 /// A test block in a package file, a test file that imports `std:str`, and a test file of
 /// package main, over [`MAIN`] and [`TOOLS`].
 const TESTED: [(&str, &str); 5] = [
-    ("daemon.afk", "import \"afkd\"; import \"svc:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"main holds\" {\n  _ = len(\"日本\")\n}\n"),
-    ("tools/tools.afk", "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo beat\n  }\n}\n\nshout :: proc(word: str) -> str {\n  return \"#{word}!\"\n}\n"),
+    ("daemon.afk", "import \"afkd\"; import \"svc:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"main holds\" {\n  _ = len(\"日本\")\n}\n"),
+    ("tools/tools.afk", "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(_run: afkd.Run) {\n    $ echo beat\n  }\n}\n\nshout :: proc(word: str) -> str {\n  return \"#{word}!\"\n}\n"),
     ("tools/tools_test.afk", "import \"std:str\"\n\ntest \"shouts\" {\n  if str.lower(shout(\"HEY 日本\")) != \"hey 日本!\" {\n    fail(\"the word is not shouted\")\n  }\n}\n\ntest \"fails\" {\n  fail(\"こう言った\\nsecond line\")\n}\n"),
     ("tools/more_test.afk", "test \"also\" {\n  _ = shout(\"x\")\n}\n"),
     ("daemon_test.afk", "test \"in main's test file\" {\n  _ = len(\"\")\n}\n"),

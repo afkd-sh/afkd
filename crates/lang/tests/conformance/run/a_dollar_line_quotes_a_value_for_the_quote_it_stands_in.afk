@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     msg := "it's $(touch pwned) `touch pwned` \"q\" \\ $HOME; touch pwned"
     x := "a b; touch pwned 'c' 日本"
     $ printf '[%s]\n' "tests failed: #{msg}"

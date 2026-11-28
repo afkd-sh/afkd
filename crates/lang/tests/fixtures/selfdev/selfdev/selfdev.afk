@@ -192,7 +192,7 @@ develop :: service(kanban) {
     }
   }
 
-  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done proc(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     match kanban.move_to(card, "Review", at=Top) {
       Ok() => { }
       Err(moved) => fail("kanban.move_to: #{moved.message}")
@@ -203,14 +203,14 @@ develop :: service(kanban) {
     }
   }
 
-  on_park proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_park proc(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     match kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.") {
       Ok() => { }
       Err(commented) => fail("kanban.comment: #{commented.message}")
     }
   }
 
-  on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_fail proc(_run: afkd.Run, card: kanban.Card, _outcome: afkd.Outcome) {
     match kanban.move_to(card, "Backlog", at=Bottom) {
       Ok() => { }
       Err(moved) => fail("kanban.move_to: #{moved.message}")
@@ -228,7 +228,7 @@ develop :: service(kanban) {
 
   env { GH_TOKEN: GH_TOKEN, PNPM_CONFIG_STORE_DIR: PNPM_STORE }
 
-  on_run proc(run: afkd.Run, card: kanban.Card) { task(run) }
+  on_run proc(run: afkd.Run, _card: kanban.Card) { task(run) }
 }
 
 DISCUSS_PROMPT :: ``
@@ -280,5 +280,5 @@ discuss :: service(kanban) {
 
   env { GH_TOKEN: GH_TOKEN }
 
-  on_run proc(run: afkd.Run, card: kanban.Card) { discuss_task() }
+  on_run proc(_run: afkd.Run, _card: kanban.Card) { discuss_task() }
 }

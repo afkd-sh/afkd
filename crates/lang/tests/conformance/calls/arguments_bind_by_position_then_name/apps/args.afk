@@ -1,7 +1,7 @@
 import "std:fs"; import "std:git"
 
 calls :: proc() {
-  mut done := false
+  mut done := false; _ = done
   sh("cargo test", timout=5m) // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…) // error: sh has no parameter "timout" // hint: did you mean "timeout"?
   deploy() // error: missing arguments target and version of deploy // note: deploy is declared here (apps/procs.afk:14)
   deploy("staging") // error: missing argument version of deploy // note: deploy is declared here (apps/procs.afk:14)
@@ -11,7 +11,7 @@ calls :: proc() {
   done = retry(cmd="cargo test") // error: cmd is positional // hint: pass it in its place
   sh("cargo test", 5m) // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…) // error: timeout is named-only // hint: pass it by name: timeout=5m
   sh(cwd="/tmp", "ls") // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…) // error: a positional argument cannot follow a named one // hint: pass positional arguments first
-  text := ok(fs.read_file("a.md", "b.md")) ?? "" // error: fs.read_file takes 1 positional argument // hint: remove the extra argument
+  _text := ok(fs.read_file("a.md", "b.md")) ?? "" // error: fs.read_file takes 1 positional argument // hint: remove the extra argument
   done = retry(5) // error: expected str, found int // note: parameter cmd of retry is declared here (apps/procs.afk:3) // hint: write "5"
   done = retry("cargo test", 5, pause=1s)
 }

@@ -30,7 +30,7 @@ id[U] :: proc(y: U) -> U {
   y
 }
 
-grow[T] :: proc(x: T, n: int) {
+grow[T] :: proc(_x: T, n: int) {
   if n == 0 {
     return
   }
@@ -39,8 +39,8 @@ grow[T] :: proc(x: T, n: int) {
 }
 
 report :: proc() {
-  wait := parse[duration]("1") // error: json.decode in parse reads JSON data, not a duration // note: here T of parse is duration // hint: give parse a type that is JSON data
-  rows: list[Bad_Row] = ok(again("[]")) ?? [ ] // error: json.decode in parse reads JSON data, and Bad_Row.when is a duration // note: here T of parse is list[Bad_Row], through again // hint: give again a type that is JSON data
+  _wait := parse[duration]("1") // error: json.decode in parse reads JSON data, not a duration // note: here T of parse is duration // hint: give parse a type that is JSON data
+  _rows: list[Bad_Row] = ok(again("[]")) ?? [ ] // error: json.decode in parse reads JSON data, and Bad_Row.when is a duration // note: here T of parse is list[Bad_Row], through again // hint: give again a type that is JSON data
   deep(1)
   grow(1, 3)
 }

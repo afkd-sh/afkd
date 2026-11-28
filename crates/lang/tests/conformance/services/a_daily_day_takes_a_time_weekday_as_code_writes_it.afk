@@ -16,7 +16,7 @@ rest_days :: proc() -> list[time.Weekday] {
 payroll :: service(daily) {
   at  "16:00"
   day PAYDAY
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     today := time.weekday(time.now())
     if today == PAYDAY && today != Sat &&!list.contains(WEEKEND, today) {
       $ ./run-payroll.sh --team 経理 --day #{today}
@@ -31,7 +31,7 @@ payroll :: service(daily) {
 backups :: service(daily) {
   at  "03:00"
   day rest_days()
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./backup.sh --full
   }
 }
@@ -39,7 +39,7 @@ backups :: service(daily) {
 standup :: service(daily) {
   at  "09:15"
   day [ time.Weekday.Thu, time.Weekday.Fri ]
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "standup — 朝会"
   }
 }
@@ -47,7 +47,7 @@ standup :: service(daily) {
 timesheets :: service(hourly) {
   at  ":00"
   day Mon, time.Weekday.Tue, time.Weekday.Wed, PAYDAY
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./sync-timesheets.sh
   }
 }
@@ -55,7 +55,7 @@ timesheets :: service(hourly) {
 watch :: service(hourly) {
   at  ":30"
   day WEEKEND
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./watch.sh --weekend
   }
 }

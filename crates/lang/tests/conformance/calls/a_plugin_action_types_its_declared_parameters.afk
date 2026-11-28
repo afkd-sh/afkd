@@ -11,7 +11,7 @@ WS :: tracker.Workspace{ api_key: "lin_api_0123456789" }
 
 nightly :: service(interval) {
   every 1h
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = tracker.create(WS, "x", priority=Critical) // error: unknown name "Critical" // hint: write one of Urgent, High, Normal or Low
     _ = tracker.create(WS, "x", priority="High") // error: expected tracker.Priority, found str // note: parameter priority of tracker.create takes a tracker.Priority // hint: write High
     labels := [ "urgent", "high" ]
@@ -22,7 +22,7 @@ nightly :: service(interval) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     _ = tracker.me(card) // error: expected tracker.Workspace, found kanban.Card // note: parameter workspace of tracker.me takes a tracker.Workspace
     _ = tracker.create(WS, card.title, priority=WS) // error: expected tracker.Priority, found tracker.Workspace // note: parameter priority of tracker.create takes a tracker.Priority
   }

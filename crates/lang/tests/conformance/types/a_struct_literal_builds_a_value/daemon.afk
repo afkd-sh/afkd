@@ -25,7 +25,7 @@ MIRROR    :: REPOS[1].path
 site :: service(daily) {
   at [ "09:00" ]
   work_dir AFKD_REPO.path
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut local := AFKD_REPO
     list.push(mut local.checks, "cargo doc")
     $ echo #{local.path} #{ORIGIN.url} #{MIRROR}

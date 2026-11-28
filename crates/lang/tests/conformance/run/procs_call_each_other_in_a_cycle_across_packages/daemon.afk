@@ -69,7 +69,7 @@ ping :: proc(n: int) -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{countdown(3)}
     $ echo #{is_even(10)} #{is_odd(7)}
     $ echo #{halve(16)}

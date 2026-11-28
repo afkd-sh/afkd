@@ -10,7 +10,7 @@ coder :: agent(claude) {
   session Per_Item
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   s := claude.session(coder)
   a := ask s("hi")
   io.println(ok(a) ?? "")

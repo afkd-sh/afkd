@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "std:path"
 
 archive :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := path.join() // error: missing argument parts of path.join
     b := path.join("logs — 日本") // error: expected list[str], found str // note: parameter parts of path.join takes a list[str] // hint: write [ "logs — 日本" ]
     c := path.base(42) // error: expected str, found int // note: parameter p of path.base takes a str // hint: write "42"

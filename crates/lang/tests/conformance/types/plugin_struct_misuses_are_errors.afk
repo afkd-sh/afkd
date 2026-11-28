@@ -13,12 +13,12 @@ TWICE :: tracker.Workspace{ api_key: "a", api_key: "b" } // error: field "api_ke
 
 nightly :: service(interval) {
   every 1h
-  on_run proc(run: afkd.Run) {
-    ws: tracker.Workspace = { api_key: "k" } // error: expected tracker.Workspace, found map[str, str] // note: ws is declared here // hint: build a tracker.Workspace with tracker.Workspace{ … }
+  on_run proc(_run: afkd.Run) {
+    ws: tracker.Workspace = { api_key: "k" }; _ = ws // error: expected tracker.Workspace, found map[str, str] // note: ws is declared here // hint: build a tracker.Workspace with tracker.Workspace{ … }
     real := tracker.Workspace{ api_key: "lin_api_日本", watch: [ Urgent, Later ] } // error: unknown name "Later"
     // error-next: cannot interpolate a tracker.Workspace // hint: interpolate one of its fields: #{real.<field>}
     $ echo "#{real}"
     _ = json.encode(real) // error: json.encode writes JSON data, not a tracker.Workspace
-    n := real.port // error: tracker.Workspace has no field "port" // hint: its fields are api_key, base_url, watch and team
+    _n := real.port // error: tracker.Workspace has no field "port" // hint: its fields are api_key, base_url, watch and team
   }
 }

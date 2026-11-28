@@ -270,10 +270,10 @@ fn the_webhook_lesson_fails_its_load_without_its_secret() {
 /// spelled once.
 fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     let on_run = match kind {
-        "fswatch" => "on_run proc(run: afkd.Run, changes: list[str])",
-        "linear" => "on_run proc(run: afkd.Run, issue: linear.Issue)",
-        "webhook" => "on_run proc(run: afkd.Run, request: webhook.Request)",
-        _ => "on_run proc(run: afkd.Run)",
+        "fswatch" => "on_run proc(_run: afkd.Run, changes: list[str])",
+        "linear" => "on_run proc(_run: afkd.Run, _issue: linear.Issue)",
+        "webhook" => "on_run proc(_run: afkd.Run, _request: webhook.Request)",
+        _ => "on_run proc(_run: afkd.Run)",
     };
     format!("{name} :: service({kind}) {{\n{settings}\n  {on_run} {{\n{body}  }}\n}}\n")
 }

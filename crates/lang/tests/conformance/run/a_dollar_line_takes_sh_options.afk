@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ mkdir -p "sub 日本" && printf 'from sub\n' > "sub 日本/note.txt"
     $(cwd="sub 日本") cat note.txt
     $(cwd="sub 日本") basename "$(pwd)"

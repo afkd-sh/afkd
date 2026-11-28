@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:io"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{io.read_line("名前 — branch to review: ") == nil}
     $ echo #{io.read_line() ?? "none"}
     $ echo goes on

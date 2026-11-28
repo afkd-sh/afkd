@@ -45,7 +45,7 @@ weights :: proc() -> map[tracker.Priority, tracker.Priority] {
 
 nightly :: service(interval) {
   every 1h
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     p: tracker.Priority = Urgent
     levels: list[tracker.Priority] = [ Low, Urgent ]
     alert := Alert{ level: High, history: [ Low, Normal ] }
@@ -64,7 +64,7 @@ cards :: service(kanban) {
   token        "t"
   pick_from    "Up for Grabs"
   discuss_with Anyone
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     _ = kanban.move_to(card, "Review — 査読", at=Top)
     _ = kanban.move_to(card, "Done", at=Bottom)
   }

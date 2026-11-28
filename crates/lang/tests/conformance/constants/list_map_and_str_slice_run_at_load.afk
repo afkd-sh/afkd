@@ -27,7 +27,7 @@ LACKS      :: map.has_key(AGES, "bob")
 PREFIX     :: str.slice("naïve — 素朴", 0, to=5)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{HAS_TARGET} #{list.contains(TARGETS, Production)}
     $ echo #{str.join(SORTED, ",")} / #{str.join(list.sort(WORDS), ",")}
     $ echo #{str.join(REVERSED, ",")} / #{str.join(list.reverse(WORDS), ",")}

@@ -22,14 +22,14 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     p := Pal{ x: 1, y: 2 } // error: Pal has no field "y" // note: Pal is Pt (daemon.afk:14) // hint: its fields are x
     b := Buddy{} // error: Buddy is missing field "x" // note: Buddy is Pt (daemon.afk:15) // hint: add x: … to the literal; struct fields have no defaults
-    q := Mood.Maybe // error: Mood has no member "Maybe" // note: Mood is Verdict (daemon.afk:11) // hint: its members are Mood.Yes, Mood.No and Mood.Failed
-    r := Feeling.Maybe // error: Feeling has no member "Maybe" // note: Feeling is Verdict (daemon.afk:12) // hint: its members are Feeling.Yes, Feeling.No and Feeling.Failed
-    s := shared.Mood.Hihg // error: shared.Mood has no member "Hihg" // note: shared.Mood is Level (shared/shared.afk:2) // hint: did you mean shared.Mood.High?
-    t := Mood.Failed // error: Mood.Failed takes 1 value // note: Mood is Verdict (daemon.afk:11) // hint: write Mood.Failed(…) with a value for each of Failed(int)
-    u := Mood.Yes(1) // error: Mood.Yes takes no values // note: Mood is Verdict (daemon.afk:11) // hint: write Mood.Yes
-    w := Mood.Failed(1, 2) // error: Mood.Failed takes 1 value, found 2 // note: Mood is Verdict (daemon.afk:11) // hint: write a value for each of Failed(int)
+    _q := Mood.Maybe // error: Mood has no member "Maybe" // note: Mood is Verdict (daemon.afk:11) // hint: its members are Mood.Yes, Mood.No and Mood.Failed
+    _r := Feeling.Maybe // error: Feeling has no member "Maybe" // note: Feeling is Verdict (daemon.afk:12) // hint: its members are Feeling.Yes, Feeling.No and Feeling.Failed
+    _s := shared.Mood.Hihg // error: shared.Mood has no member "Hihg" // note: shared.Mood is Level (shared/shared.afk:2) // hint: did you mean shared.Mood.High?
+    _t := Mood.Failed // error: Mood.Failed takes 1 value // note: Mood is Verdict (daemon.afk:11) // hint: write Mood.Failed(…) with a value for each of Failed(int)
+    _u := Mood.Yes(1) // error: Mood.Yes takes no values // note: Mood is Verdict (daemon.afk:11) // hint: write Mood.Yes
+    _w := Mood.Failed(1, 2) // error: Mood.Failed takes 1 value, found 2 // note: Mood is Verdict (daemon.afk:11) // hint: write a value for each of Failed(int)
     z := Pt{ y: 1 } // error: Pt is missing field "x" // hint: add x: … to the literal; struct fields have no defaults // error: Pt has no field "y" // hint: its fields are x
-    v := Verdict.Maybe // error: Verdict has no member "Maybe" // hint: its members are Verdict.Yes, Verdict.No and Verdict.Failed
+    _v := Verdict.Maybe // error: Verdict has no member "Maybe" // hint: its members are Verdict.Yes, Verdict.No and Verdict.Failed
     $ echo "#{p.x} #{b.x} #{z.x} #{run.id}"
   }
 }

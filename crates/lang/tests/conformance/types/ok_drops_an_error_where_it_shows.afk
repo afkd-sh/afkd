@@ -30,13 +30,13 @@ rows :: proc(t: str) -> list[Row] {
   found
 }
 
-shadow :: proc(r: result[int, str]) -> int {
+shadow :: proc(_r: result[int, str]) -> int {
   ok := 5
   ok + N
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{len(paths("*"))} #{count("42")} #{branch()} #{len(rows("[]"))} #{shadow(Ok(1))}
   }
 }

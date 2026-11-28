@@ -13,7 +13,7 @@ Scoped :: afkd.Scope // error: afkd.Scope cannot be named by a type alias // hin
 HTTPRequest :: list[str]
 List :: map[str, str] // error: "List" is read as the global type list and cannot be declared // hint: pick another name
 
-merge :: proc(p: kanban.Nope) { // error: plugin kanban has no handle type "Nope" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
+merge :: proc(_p: kanban.Nope) { // error: plugin kanban has no handle type "Nope" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
   $ echo merging
 }
 

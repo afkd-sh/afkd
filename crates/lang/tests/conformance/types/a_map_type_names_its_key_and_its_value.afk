@@ -26,7 +26,7 @@ served :: proc(names: list[str]) -> map[bool] { // error: a map's type names its
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     m: map[list[str]] = { } // error: a map's type names its key and its value // hint: write map[str, list[str]]
     rows: list[map[bool]] = [ { "日本": true } ] // error: a map's type names its key and its value // hint: write map[str, bool]
     raw := "{\"日本\": 3, \"Zoë 🦀\": 1}"

@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:fs"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     go("gone 日本.txt", "x")
     $ echo after
   }

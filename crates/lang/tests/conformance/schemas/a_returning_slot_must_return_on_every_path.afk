@@ -26,7 +26,7 @@ staging :: Target {
 
 production :: Target {
   host "example.com"
-  pick proc(xs: list[str]) {
+  pick proc(_xs: list[str]) {
     return 1 // error: expected str, found int // note: pick returns str (daemon.afk:29) // hint: write "1"
   }
 }

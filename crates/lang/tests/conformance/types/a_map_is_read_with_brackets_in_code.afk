@@ -29,12 +29,12 @@ roots :: proc(mut m: map[str, str], repo: str) {
   m["blog"] = "x"
   m["n"] = "#{m["n"] ?? ""}y"
   $ echo #{a ?? ""} #{c ?? ""} #{d ?? ""} #{m["blog"] ?? "—"}
-  f := m[1] // error: expected str, found int // hint: write "1"
+  _f := m[1] // error: expected str, found int // hint: write "1"
 }
 
 site :: service(manual) {
   work_dir SITES["blog"] ?? "/srv"
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     need(SITES["web-ui"] ?? "web")
   }
 }

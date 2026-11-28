@@ -24,7 +24,7 @@ build :: service(manual) {
   on_start proc() {
     $ echo "準備 ✓"
   }
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ cargo build
     jailed offline {
       $ cargo test --offline

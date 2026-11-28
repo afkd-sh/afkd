@@ -10,7 +10,7 @@ docs :: service(fswatch) {
   paths [ "docs/" ]
   match "**/*.md"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, changes: list[str]) {
     mut level := Level.Low
     match re.match("^ドキュメント", changes[0]) {
       Ok(found) => {

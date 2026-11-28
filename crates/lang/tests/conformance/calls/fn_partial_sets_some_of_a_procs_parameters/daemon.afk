@@ -36,7 +36,7 @@ PAGER :: fn.partial(notify, via="pager", loud=true)
 HOOKS :: [ Hook{ name: "pager", run: PAGER }, Hook{ name: "web", run: fn.partial(deploy.ship, target="web") } ]
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     card := Card{ id: "c-2", title: "日本 ✓" }
     f := fn.partial(comment, card=card)
     g: proc(text: str) -> str = fn.partial(notify, via="mail", loud=false)

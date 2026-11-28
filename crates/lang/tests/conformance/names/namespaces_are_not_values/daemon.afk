@@ -5,9 +5,9 @@ import "shared"
 import "@test/kanban"
 
 gate :: proc() {
-  a := shared // error: package shared is not a value // hint: name one of its members, as in shared.<name>
-  b := kanban // error: plugin kanban is not a value // hint: name one of its members, as in kanban.<name>
-  c := fs // error: std namespace fs is not a value // hint: name one of its members, as in fs.<name>
-  d := shared[1] // error: package shared is not a value // hint: name one of its members, as in shared.<name>
-  e := len // error: prelude function "len" is not a value // hint: call it: len(…)
+  _a := shared // error: package shared is not a value // hint: name one of its members, as in shared.<name>
+  _b := kanban // error: plugin kanban is not a value // hint: name one of its members, as in kanban.<name>
+  _c := fs // error: std namespace fs is not a value // hint: name one of its members, as in fs.<name>
+  _d := shared[1] // error: package shared is not a value // hint: name one of its members, as in shared.<name>
+  _e := len // error: prelude function "len" is not a value // hint: call it: len(…)
 }

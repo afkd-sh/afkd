@@ -12,13 +12,13 @@ heavy :: queue {
 
 web :: service(manual) {
   queue heavy
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 起動
   }
 }
 
 upkeep :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     afkd.reset_slots(heavy) // error: std namespace afkd has no member "reset_slots" // hint: write afkd.reset_capacity
   }
 }

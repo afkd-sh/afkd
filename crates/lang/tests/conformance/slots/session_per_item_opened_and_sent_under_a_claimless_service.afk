@@ -9,7 +9,7 @@ groomer :: agent(claude) {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     chat := claude.session(groomer)
     _ = ask chat("groom the board — 日本")
     _ = ask groomer("and once more, plainly")

@@ -28,7 +28,7 @@ count_down[T] :: proc(n: int, x: T) -> T {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     nums: list[int] = ok(parse("[1, 2, 3]")) ?? [ ]
     $ echo #{len(nums)} #{nums[2]}
     rows := ok(parse[list[Row]](

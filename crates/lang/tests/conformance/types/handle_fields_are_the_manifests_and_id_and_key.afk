@@ -7,7 +7,7 @@
 import "afkd"
 import "@test/kanban"
 
-limit :: proc(text: str) -> int {
+limit :: proc(_text: str) -> int {
   1
 }
 
@@ -20,22 +20,22 @@ develop :: service(kanban) {
     // error-next: kanban.Card has no field "number" // hint: its fields are id, key, title and url
     $ echo #{card.number}
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_merged proc(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {
+  on_merged proc(_run: afkd.Run, pr: kanban.Pull_Request, _outcome: afkd.Outcome) {
     next := pr.number + 1
     $ echo #{next} #{pr.key}
-    n := limit(pr.number) // error: expected str, found int // note: parameter text of limit is declared here (daemon.afk:10) // hint: interpolate it: "#{pr.number}"
+    _n := limit(pr.number) // error: expected str, found int // note: parameter _text of limit is declared here (daemon.afk:10) // hint: interpolate it: "#{pr.number}"
     bug := pr.labels.bug ?? "—" // error: a map key is read with brackets // hint: write pr.labels["bug"]
     area := pr.labels["área 🧭"] ?? pr.labels["bug"] ?? ""
     $ echo #{bug} #{area}
   }
-  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run proc(_run: afkd.Run, _pr: kanban.Pull_Request) {
     $ make
   }
 }

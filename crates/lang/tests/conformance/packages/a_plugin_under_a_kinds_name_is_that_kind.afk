@@ -8,7 +8,7 @@ import "@local/inbox" as hourly
 triage :: service(hourly) {
   dir "/srv/inbox"
 
-  on_run proc(run: afkd.Run, item: hourly.Item) {
+  on_run proc(_run: afkd.Run, item: hourly.Item) {
     $ echo #{item.id}
   }
 }

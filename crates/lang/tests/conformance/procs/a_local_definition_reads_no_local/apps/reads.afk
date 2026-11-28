@@ -1,12 +1,12 @@
 import "afkd"; import "std:env"; import "ai:claude"
 
 ship :: proc(model: str, paths: list[str]) {
-  tag := "v1 — ünï"
+  tag := "v1 — ünï"; _ = tag; _ = model
   writer :: agent(claude) {
     model model // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
   }
   LABEL :: "release #{tag}" // error: local "tag" cannot be read in a local definition // note: "LABEL" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
-  for p in paths {
+  for p in paths { _ = p
     work_jail :: jail {
       read_only p // error: loop variable "p" cannot be read in a local definition // note: "work_jail" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
     }

@@ -53,7 +53,7 @@ landed :: proc(outcome: afkd.Outcome) -> bool {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = built()
     called()
     _ = fetched()

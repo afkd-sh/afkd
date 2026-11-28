@@ -4,7 +4,7 @@ import "std:fs"
 import "std:io"
 import "std:path"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   site := path.abs("site — 日本")
   with fs.lock("#{site}.lock") {
     mut pages: list[str] = [ ]

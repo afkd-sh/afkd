@@ -6,12 +6,12 @@
 // undeclared assignment binds its name in its block, and a reserved word declared twice
 // is reported each time and then read.
 
-tally :: proc(path: str, items: list[str]) {
+tally :: proc(_path: str, items: list[str]) {
   count := 1
   Count := 2 // error: local "Count" is not lower_snake // hint: rename it to "count" // error: "Count" and "count" differ only in case // note: "count" is declared here (daemon.afk:10) // hint: names are case-sensitive but must not differ only in case; rename one
   COUNT := 3 // error: local "COUNT" is not lower_snake // hint: rename it to "count" // error: "COUNT" and "count" differ only in case // note: "count" is declared here (daemon.afk:10) // hint: names are case-sensitive but must not differ only in case; rename one
   {
-    cOUNT := 4 // error: local "cOUNT" is not lower_snake // hint: rename it to "c_ount"
+    cOUNT := 4; _ = cOUNT // error: local "cOUNT" is not lower_snake // hint: rename it to "c_ount"
     inner := count + 1
     _ = inner
   }

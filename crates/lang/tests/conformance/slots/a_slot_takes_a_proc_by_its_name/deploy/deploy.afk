@@ -20,6 +20,11 @@ claim :: proc(c: kanban.Card) {
 }
 
 /// Reports a run's outcome on its card.
-report :: proc(r: afkd.Run, c: kanban.Card, o: afkd.Outcome) {
+///
+/// Parameters:
+///   r  : The run.
+///   c  : The card.
+///   _o : How the run ended.
+report :: proc(r: afkd.Run, c: kanban.Card, _o: afkd.Outcome) {
   _ = kanban.comment(c, "#{r.id} done ✓")
 }

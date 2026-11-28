@@ -1,7 +1,7 @@
 import "afkd"; import "svc:daily"
 nightly :: service(daily) {
   att [ "03:00" ] // error: unknown setting "att" for service(daily) // hint: did you mean "at"?
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }

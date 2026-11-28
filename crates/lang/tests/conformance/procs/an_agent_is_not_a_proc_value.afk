@@ -6,12 +6,12 @@ import "afkd"; import "svc:manual"; import "ai:claude"
 
 reviewer :: agent(claude) { model "opus" }
 
-g :: proc(h: proc(x: str) -> result[str, claude.Error]) { }
+g :: proc(_h: proc(x: str) -> result[str, claude.Error]) { }
 
 review :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     xs := [ reviewer ]
     $ echo "#{len(xs)} — レビュー"
-    g(reviewer) // error: expected proc(x: str) -> result[str, claude.Error], found claude.Agent // note: parameter h of g is declared here
+    g(reviewer) // error: expected proc(x: str) -> result[str, claude.Error], found claude.Agent // note: parameter _h of g is declared here
   }
 }

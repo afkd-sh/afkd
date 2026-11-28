@@ -2,7 +2,7 @@
 // spec: 14.11, 18.2
 import "std:io"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   name := io.read_line("branch to review: ") ?? ""
   if name == "" { fail("no branch given") }
   $ git fetch origin #{name}

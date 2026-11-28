@@ -46,7 +46,7 @@ rank :: proc() -> map[time.Weekday, afkd.Priority] {
 
 site :: service(manual) {
   queue heavy(priority=High)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     day: time.Weekday = Fri
     level: afkd.Priority = Normal
     shift := Shift{ day: Mon, level: High, effort: Max }

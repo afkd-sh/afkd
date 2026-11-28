@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 Check :: struct { name: str, ok: bool, log: str }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     show(build("api — 日本", true))
     log := "written last ✓"
     name := "ü first"

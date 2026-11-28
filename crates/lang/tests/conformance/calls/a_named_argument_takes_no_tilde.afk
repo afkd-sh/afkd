@@ -11,8 +11,8 @@ import "ai:claude"
 import "@test/kanban"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    writer := claude.agent(
+  on_run proc(_run: afkd.Run) {
+    _writer := claude.agent(
       ~model="opus — 作家", // error: a named argument takes no ~ // hint: write model="opus — 作家"
       timeout=30s,
     )
@@ -31,7 +31,7 @@ develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     _ = kanban.move_to(card, "In Progress — 進行中 ✓", ~at=Top) // error: a named argument takes no ~ // hint: write at=Top
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }

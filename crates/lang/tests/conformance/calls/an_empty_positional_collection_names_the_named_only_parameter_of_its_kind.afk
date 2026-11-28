@@ -9,11 +9,11 @@ import "afkd"; import "svc:manual"; import "ai:claude"
 reviewer :: agent(claude) { model "sonnet" }
 
 ping :: proc(~at := 0) { }
-tag :: proc(name: str, ~labels: list[str]? = nil, ~env: map[str, str] = { "A": "1" }) { }
+tag :: proc(_name: str, ~labels: list[str]? = nil, ~env: map[str, str] = { "A": "1" }) { }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    listed := claude.agent([ ]) // error: skills is named-only // hint: pass it by name: skills=[ ]
+  on_run proc(_run: afkd.Run) {
+    _listed := claude.agent([ ]) // error: skills is named-only // hint: pass it by name: skills=[ ]
     ping([ ]) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a list
     ping({ }) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a map
     ping(([ ])) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a list

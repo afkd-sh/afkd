@@ -18,7 +18,7 @@ use serde_json::{json, Value as Json};
 use crate::agent::AgentDecl;
 use crate::check::{check as check_program, CheckOptions};
 use crate::consts::Zone;
-use crate::diag::{Diagnostic, Severity, SourceFile, Span};
+use crate::diag::{Diagnostic, Lint, Severity, SourceFile, Span};
 use crate::highlight::highlight;
 use crate::ir::{self, build};
 use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, Tests, Tree};
@@ -412,6 +412,12 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let block = Arc::new(SourceFile::new(path.as_str(), source));
     let mut found: Vec<Found> = diagnostics
         .iter()
+        // The frame's own `run` is no parameter of the block's, which may never read it.
+        .filter(|d| {
+            d.diagnostic.lint != Some(Lint::UnusedParameter)
+                || program.source(d.file).path() != path
+                || frame.holds(d.diagnostic.span)
+        })
         .map(|d| {
             // Only the block is the reader's: a diagnostic in a file the frame alone holds
             // points at the block's start.

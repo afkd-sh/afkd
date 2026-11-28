@@ -9,7 +9,7 @@ import "@test/chat"
 
 nightly :: service(interval) {
   every 1h
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     c := "-100"
     t := "klart — 完了 ✓"
     if chat.send(c, t) != nil { fail("not sent") } // error: result[chat.Message, chat.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(chat.send(c, t)) ?? …

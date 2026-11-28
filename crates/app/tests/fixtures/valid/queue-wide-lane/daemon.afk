@@ -22,7 +22,7 @@ builder :: service(fswatch) {
   work_dir "/home/user/Projects/acme"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, _changes: list[str]) {
     $ ./scripts/build.sh
   }
 }
@@ -32,7 +32,7 @@ reindexer :: service(interval) {
   work_dir "/home/user/Projects/acme"
   queue    heavy(priority=Low)
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./scripts/reindex.sh
   }
 }
@@ -41,7 +41,7 @@ hotfix :: service(manual) {
   work_dir "/home/user/Projects/acme"
   queue    heavy(priority=High)
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./scripts/ship-hotfix.sh
   }
 }

@@ -30,12 +30,12 @@ work_root :: proc() -> str {
 ///
 /// Returns the repo's dir and its cache's.
 repo_dirs :: proc() -> list[str] {
-  work_jail := repo_jail
+  _work_jail := repo_jail
   [ "/srv/app", "/srv/app/.cache" ]
 }
 
 name_of :: proc() -> str {
-  s := ship
+  _s := ship
   "/srv/ship"
 }
 
@@ -56,14 +56,14 @@ repo_jail :: jail {
 
 site :: service(manual) {
   work_dir work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "日本 ✓"
   }
 }
 
 ship :: service(manual) {
   work_dir describe() // error: service cycle: ship -> describe -> name_of -> ship // hint: a service cannot depend on itself
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "日本 ✓"
   }
 }

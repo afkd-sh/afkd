@@ -26,7 +26,7 @@ rebuild_docs :: service(fswatch) {
 
   // `changes` lists every path that passed the filters in the window that started
   // this run, relative to work_dir, sorted. A run started by hand gets an empty list.
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     for path in changes {
       $ echo changed: #{path}
     }

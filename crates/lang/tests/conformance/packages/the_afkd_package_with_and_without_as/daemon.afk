@@ -35,7 +35,7 @@ web :: service(manual) {
 }
 
 upkeep :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = afkd.start("web", wait=true)
     _ = afkd.stop("web", wait=true, timeout=1m)
     _ = afkd.restart("web", wait=true, timeout=1m)

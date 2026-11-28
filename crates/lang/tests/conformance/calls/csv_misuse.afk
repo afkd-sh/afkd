@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:csv"
 
 prices :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = csv.decode() // error: missing argument text of csv.decode
     a := csv.encode() // error: missing argument rows of csv.encode
     names := [ "vara", "öre" ]
@@ -16,7 +16,7 @@ prices :: service(manual) {
     _ = csv.decode_rows("a\n", sep=1) // error: expected str, found int // note: parameter sep of csv.decode_rows takes a str // hint: write "1"
     _ = csv.decod("日本 ✓") // error: std namespace csv has no member "decod" // hint: did you mean "decode"?
     _ = csv.parse("日本 ✓") // error: std namespace csv has no member "parse" // hint: its members are decode, decode_rows and encode
-    d := csv.decode // error: csv.decode is a function // hint: call it: csv.decode(…)
+    _d := csv.decode // error: csv.decode is a function // hint: call it: csv.decode(…)
     $ echo #{a} #{b} #{c} 日本
   }
 }

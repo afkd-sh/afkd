@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "std:csv"; import "std:fs"
 
 prices :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ printf '\357\273\277vara;öre;not\r\nkaffe — 日本;1250;"a; ""b"""\r\nte;87;\r\n' > priser.csv
     text := ok(fs.read_file("priser.csv")) ?? ""
     maps := ok(csv.decode(text, sep=";")) ?? fail("priser.csv is not CSV")

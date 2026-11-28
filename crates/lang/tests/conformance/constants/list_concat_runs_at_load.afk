@@ -11,7 +11,7 @@ LAST :: list.concat(BASE_TRUST, [ ])
 BOTH :: list.concat(TRUST, FIRST)
 
 echo :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{str.join(TRUST, ", ")}
     $ echo #{len(BASE_TRUST)} #{len(TRUST)} #{len(FIRST)} #{len(LAST)} #{len(BOTH)}
     $ echo #{str.join(FIRST, ", ")} — #{str.join(LAST, ", ")}

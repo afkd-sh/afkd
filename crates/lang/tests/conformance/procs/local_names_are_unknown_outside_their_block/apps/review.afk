@@ -13,13 +13,13 @@ review :: proc(diff: str) -> bool {
 }
 
 other :: proc() {
-  r := ask critic("hi — 日本") // error: unknown name "critic"
-  n := MAX_TRIES // error: unknown name "MAX_TRIES"
+  _r := ask critic("hi — 日本") // error: unknown name "critic"
+  _n := MAX_TRIES // error: unknown name "MAX_TRIES"
 }
 
 site :: service(interval) {
   every 30m
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     ask critic("from a slot") // error: unknown name "critic"
   }
 }

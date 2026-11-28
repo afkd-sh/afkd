@@ -38,7 +38,7 @@ nightly :: service(daily) {
       Err(err) => fail(err.message)
     }
   }
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./ship.sh production
   }
   on_stop proc() {

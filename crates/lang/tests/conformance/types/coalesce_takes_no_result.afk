@@ -13,7 +13,7 @@ lane_of :: proc(name: str) -> result[int, str] {
   Err("no lane named #{name} — 日本")
 }
 
-maybe_lane :: proc(name: str) -> result[int, str]? {
+maybe_lane :: proc(_name: str) -> result[int, str]? {
   nil
 }
 
@@ -24,7 +24,7 @@ lane :: queue {
 site :: service(manual) {
   queue lane
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     x := fs.glob("*") ?? [ ] // error: ?? takes a T?, found result[list[str], fs.Error] // hint: read the error with match: match fs.glob("*") { Ok(v) => …; Err(e) => … }, or drop it where it shows: ok(fs.glob("*")) ?? …
     n := lane_of("ops") ?? 0 // error: ?? takes a T?, found result[int, str] // hint: read the error with match: match lane_of("ops") { Ok(v) => …; Err(e) => … }, or drop it where it shows: ok(lane_of("ops")) ?? …
     reply := ask critic("日本 ✓") ?? "" // error: ?? takes a T?, found result[str, claude.Error] // hint: read the error with match: match ask critic("日本 ✓") { Ok(v) => …; Err(e) => … }, or drop it where it shows: ok(ask critic("日本 ✓")) ?? …

@@ -9,7 +9,7 @@ import "afkd"; import "svc:manual"
 import "@local/notes" as other
 
 digest :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = afkd.run("notes.triage", wait=true)
     $ echo #{other.GREETING}
   }

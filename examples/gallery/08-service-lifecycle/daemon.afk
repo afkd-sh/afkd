@@ -31,7 +31,7 @@ report_builder :: service(interval) {
     }
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./scripts/build-report.sh cache
   }
 

@@ -8,7 +8,7 @@ coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := claude.session(reviewer) // error: expected claude.Agent, found codex.Agent // note: parameter agent of claude.session takes a claude.Agent
     b := codex.session(coder, key="key") // error: expected codex.Agent, found claude.Agent // note: parameter agent of codex.session takes a codex.Agent
     c := claude.session("coder") // error: expected claude.Agent, found str // note: parameter agent of claude.session takes a claude.Agent

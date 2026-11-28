@@ -6,8 +6,8 @@
 import "std:fn"
 
 go :: proc(words: list[str], suffix: str) -> list[str] {
-  fn.map(words, proc(n: str) -> str {
-    tail := "…"
+  fn.map(words, proc(n: str) -> str { _ = suffix
+    tail := "…"; _ = tail
     add :: proc(x: str) -> str {
       "#{x}#{suffix}" // error: add is bound at load with ::, so it cannot read the parameter suffix // hint: make it a value made when the code runs: add := proc(…) { … }
     }

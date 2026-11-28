@@ -4,5 +4,5 @@
 import "std:fs"
 
 go :: proc() {
-  reader := fs.read // error: std namespace fs has no member "read" // hint: write fs.read_file
+  _reader := fs.read // error: std namespace fs has no member "read" // hint: write fs.read_file
 }

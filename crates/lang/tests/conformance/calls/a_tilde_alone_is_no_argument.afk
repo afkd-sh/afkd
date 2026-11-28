@@ -22,8 +22,8 @@ pick :: proc() -> duration {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    writer := claude.agent(~effort) // error: a named argument takes no ~ // hint: write effort=effort // error: unknown name "effort" // hint: write one of Low, Medium, High, Xhigh or Max
+  on_run proc(_run: afkd.Run) {
+    _writer := claude.agent(~effort) // error: a named argument takes no ~ // hint: write effort=effort // error: unknown name "effort" // hint: write one of Low, Medium, High, Xhigh or Max
     cfg := Config{ pause: 2m, tries: 3 }
     pause := 90s
     a := deploy("café — カフェ", ~pause) // error: a named argument takes no ~ // hint: write pause=pause
@@ -41,7 +41,7 @@ develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     _ = kanban.move_to(card, "In Progress — 進行中 ✓", ~at) // error: a named argument takes no ~ // hint: write at=at // error: unknown name "at" // hint: write one of Top or Bottom
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }

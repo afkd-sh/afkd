@@ -2,7 +2,7 @@
 // spec: 14.14, 18.2
 import "std:re"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   log := $ git log --format=%s origin/main..HEAD
   subjects := match log {
     Ok(out) => out.stdout

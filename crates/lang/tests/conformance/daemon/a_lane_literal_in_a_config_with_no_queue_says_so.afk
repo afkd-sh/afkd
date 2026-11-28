@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 probe :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = afkd.set_capacity("hevy", 1) // error: no queue is named "hevy" // note: this config declares no queue // hint: declare it, as in hevy :: queue { capacity 1 }
     _ = afkd.reset_capacity("ops.重い") // error: no queue is named "ops.重い" // note: this config declares no queue // hint: declare it, as in name :: queue { capacity 1 }
   }

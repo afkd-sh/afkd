@@ -15,7 +15,7 @@ import "core:webhook" as hook // error: unknown collection "core" // hint: write
 beat :: service(interval) {
   every 30m
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo alive — 生存確認 ✓
   }
 }
@@ -23,7 +23,7 @@ beat :: service(interval) {
 nightly :: service(clock) {
   at "02:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make nightly
   }
 }
@@ -40,13 +40,13 @@ report :: service(monthly) {
   day 28
   at  "06:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./report.sh
   }
 }
 
 deploy_by_hand :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -54,7 +54,7 @@ deploy_by_hand :: service(manual) {
 rebuild :: service(fswatch) {
   paths [ "src/" ]
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, changes: list[str]) {
     $ make #{changes[0]}
   }
 }
@@ -62,7 +62,7 @@ rebuild :: service(fswatch) {
 doorbell :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run proc(run: afkd.Run, request: hook.Request) {
+  on_run proc(_run: afkd.Run, request: hook.Request) {
     $ echo #{request.method} #{request.path}
   }
 }

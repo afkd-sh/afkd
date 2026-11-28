@@ -10,20 +10,20 @@ names :: proc() -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    mut s := "日本"
+  on_run proc(_run: afkd.Run) {
+    mut s := "日本"; _ = s
     // error-next: expected str, found result[afkd.Process_Result, afkd.Process_Error] // note: s is declared here (daemon.afk:14)
     s = $ ls
-    // error-next: $ ls gives one result[afkd.Process_Result, afkd.Process_Error], not 2 values // hint: give it one name and match that: r := $ ls, then match r { Ok(a) => …; Err(b) => … }
-    a, b := $ ls
+    // error-next: $ ls gives one result[afkd.Process_Result, afkd.Process_Error], not 2 values // hint: give it one name and match that: r := $ ls, then match r { Ok(_a) => …; Err(_b) => … }
+    _a, _b := $ ls
     repo := Repo{ path: "/srv/ünï" }
     // error-next: cannot interpolate a Repo // hint: interpolate one of its fields: #{repo.<field>}
-    r := $ ls #{repo}
+    _r := $ ls #{repo}
   }
 }
 
 lint :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     // error-next: a slot returns no value // hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
     return $ make lint
   }

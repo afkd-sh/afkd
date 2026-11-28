@@ -49,7 +49,7 @@ report :: proc() -> int {
   h := helper[int](1) // error: helper takes no type in brackets // hint: drop the brackets: helper(…)
   k := first[int, str]([ 1 ]) ?? 0 // error: first takes 1 type in its brackets, found 2 // hint: write one type for each of T, in order
   e := first[1]([ 1 ]) ?? 0 // error: the brackets after first hold its types // hint: write a type, as in first[str](…)
-  p := fn.partial(first, xs=[ "a" ]) // error: fn.partial takes a proc without type parameters, and first has T // hint: call first from a proc of your own and pass that
+  _p := fn.partial(first, xs=[ "a" ]) // error: fn.partial takes a proc without type parameters, and first has T // hint: call first from a proc of your own and pass that
   kept: proc(xs: list[str]) -> str? = first
   held := claude.agent(tools=[ kept ]) // error: a tool's proc takes no type parameters, and first has T // hint: declare a proc with its types written out that calls first
   _ = ask held("Pick one — 一つ.")

@@ -22,7 +22,7 @@ Q    :: Build.Queued == Build.Failed("x", 1)
 NOT  :: Build.Queued != Build.Failed("x", 1)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     for name in [ "ops", "web", "docs", "idle", "api — 日本" ] {
       report(name, state_of(name))
     }

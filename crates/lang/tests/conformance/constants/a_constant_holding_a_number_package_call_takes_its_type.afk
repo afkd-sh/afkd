@@ -11,7 +11,7 @@ SHOWN  :: int.to_str("x — 日本") // error: expected int, found str // note: 
 TEXT   :: float.to_str(0.5)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a: bool = PARSED // error: expected bool, found result[int, int.Error]
     b: bool = HALF // error: expected bool, found result[float, float.Error]
     c: int = TEXT // error: expected int, found str

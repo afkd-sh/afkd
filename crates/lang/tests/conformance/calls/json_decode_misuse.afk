@@ -19,7 +19,7 @@ helper :: proc() -> int {
 
 main :: proc(args: list[str]) {
   t := args[0]
-  n := 1
+  _n := 1
   _ = json.decode[n](t) // error: unknown type "n"
   _ = json.decode[args](t) // error: unknown type "args"
   _ = json.decode[LIMIT](t) // error: unknown type "LIMIT"
@@ -33,15 +33,15 @@ main :: proc(args: list[str]) {
   _ = json.decode[1](t) // error: the brackets after json.decode hold the type it reads // hint: write a type, as in json.decode[list[Row]](text)
   _ = json.decode["Zoë 🦀"](t) // error: the brackets after json.decode hold the type it reads
   _ = json.decode(t) // error: json.decode has no type to read the text as // hint: write it in brackets, json.decode[list[Row]](text), or give the local it goes to a type: rows: list[Row] = ok(json.decode(text)) ?? [ ]
-  rows := ok(json.decode(t)) ?? [ ] // error: json.decode has no type to read the text as
-  r: result[Row, json.Error] = json.decode(t) // error: json.decode has no type to read the text as
+  _rows := ok(json.decode(t)) ?? [ ] // error: json.decode has no type to read the text as
+  _r: result[Row, json.Error] = json.decode(t) // error: json.decode has no type to read the text as
   mut kept: list[str] = [ "日本 ✓" ]
-  kept = ok(json.decode(t)) ?? [ ] // error: json.decode has no type to read the text as
-  d: duration = ok(json.decode(t)) ?? 0s // error: json.decode reads JSON data, not a duration
+  kept = ok(json.decode(t)) ?? [ ]; _ = kept // error: json.decode has no type to read the text as
+  _d: duration = ok(json.decode(t)) ?? 0s // error: json.decode reads JSON data, not a duration
   _ = json.decode(t, Row) // error: json.decode has no type to read the text as // error: struct "Row" is a type, not a value // error: json.decode takes 1 positional argument
   _ = json.decod(t, "日本 ✓") // error: std namespace json has no member "decod" // hint: did you mean "decode"?
-  x: Row = json.decode[Row](t) // error: expected Row, found result[Row, json.Error] // note: local x is declared here (daemon.afk:43)
-  y := ok(json.decode[Row](t)) ?? fail("no row")
+  _x: Row = json.decode[Row](t) // error: expected Row, found result[Row, json.Error] // note: local _x is declared here (daemon.afk:43)
+  _y := ok(json.decode[Row](t)) ?? fail("no row")
   _ = json.decode[Rwo](t) // error: unknown type "Rwo" // hint: did you mean "Row"?
   _ = json.decode[Row??](t) // error: a type is optional once // hint: write `Row?`
   _ = len(list[int]?) // error: a type is not a value // hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's brackets take

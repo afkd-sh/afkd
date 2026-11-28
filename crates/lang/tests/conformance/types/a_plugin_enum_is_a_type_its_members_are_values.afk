@@ -24,7 +24,7 @@ loud :: proc(p: tracker.Priority) -> bool {
 
 triage :: service(tracker) {
   team "ENG — エンジニア"
-  on_run proc(run: afkd.Run, workspace: tracker.Workspace, issue: tracker.Issue) {
+  on_run proc(_run: afkd.Run, _workspace: tracker.Workspace, issue: tracker.Issue) {
     if issue.priority == Urgent && issue.priority != Low {
       $ echo "#{issue.title}: #{issue.priority} (#{rank(issue.priority)})"
     }

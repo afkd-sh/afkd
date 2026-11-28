@@ -5,18 +5,18 @@
 // service's do.
 import "afkd"; import "svc:manual"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   _ = afkd.run("hello", wait=true)
 }
 
 hello :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = afkd.stop("other", wait=true)
   }
 }
 
 other :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 日本
   }
 }

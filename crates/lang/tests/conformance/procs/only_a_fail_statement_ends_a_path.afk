@@ -3,13 +3,13 @@
 // §7.6: a `fail(…)` inside an expression ends no path, and narrows nothing but the
 // local it gives a value to.
 
-first :: proc(m: map[str, str]) -> int {
-  y: int = fail()
+first :: proc(_m: map[str, str]) -> int {
+  _y: int = fail()
 } // error: proc "first" can reach its end without returning int // hint: end the body on its value, or every path with return or fail(…)
 
 second :: proc(x: str?) -> int {
   y := x ?? fail()
-  n := len(y)
+  _n := len(y)
   len(x) // error: expected a list, map or str, found str? // hint: x may be nil: check it first with if x != nil { … }, or give a fallback: x ?? …
 }
 

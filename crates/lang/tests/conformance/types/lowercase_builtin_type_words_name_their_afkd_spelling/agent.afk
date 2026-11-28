@@ -1,2 +1,2 @@
 
-take_agent :: proc(x: agent) { } // error: unknown type "agent" // hint: an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent`
+take_agent :: proc(_x: agent) { } // error: unknown type "agent" // hint: an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent`

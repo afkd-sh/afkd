@@ -7,8 +7,8 @@ import "svc:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    lease := locker.lock("x") // error: an afkd.Scope is valid only directly after with // hint: enter it: with locker.lock("x") { … }
+  on_run proc(_run: afkd.Run) {
+    _lease := locker.lock("x") // error: an afkd.Scope is valid only directly after with // hint: enter it: with locker.lock("x") { … }
     locker.lock("y") // error: an afkd.Scope is valid only directly after with // hint: enter it: with locker.lock("y") { … }
     with (locker.lock("deploy — 配備")) {
       $ ./deploy.sh

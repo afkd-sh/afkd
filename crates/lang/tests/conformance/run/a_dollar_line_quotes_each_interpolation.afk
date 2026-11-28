@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     path := "x/a b;c'd"
     note := "line one\nline two 日本"
     empty := ""

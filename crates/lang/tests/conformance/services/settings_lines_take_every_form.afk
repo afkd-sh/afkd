@@ -27,7 +27,7 @@ docs :: service(fswatch) {
     SITE:      "#{HOSTS["blog"] ?? "localhost"} ✓",
   }
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, changes: list[str]) {
     for path in changes {
       $ echo #{path}
     }
@@ -39,7 +39,7 @@ blog :: service(fswatch) {
   ignore   [ ]
   work_dir SITES["blog"] ?? "/srv"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, _changes: list[str]) {
     $ make build
   }
 }

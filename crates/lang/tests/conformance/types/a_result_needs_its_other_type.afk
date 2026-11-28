@@ -13,12 +13,12 @@ lane_of :: proc(name: str) -> result[int, str] {
 }
 
 main :: proc() {
-  x := Ok(3) // error: unknown name "Ok" // hint: type the local: x: result[int, …] = Ok(3)
-  y := Err("不良 — bad") // error: unknown name "Err" // hint: type the local: y: result[…, str] = Err("不良 — bad")
+  _x := Ok(3) // error: unknown name "Ok" // hint: type the local: _x: result[int, …] = Ok(3)
+  _y := Err("不良 — bad") // error: unknown name "Err" // hint: type the local: _y: result[…, str] = Err("不良 — bad")
   _ = Ok(true) // error: unknown name "Ok" // hint: a result is built where one is expected: a return, a typed local or an argument
-  n: int = Ok(3) // error: unknown name "Ok" // note: an int is expected here // hint: a result is built where one is expected: a return, a typed local or an argument
-  z: result[int, str] = Ok() // error: Ok takes 1 value, found 0 // hint: write Ok(value)
-  w: result[int, str] = Err(1) // error: expected str, found int
+  _n: int = Ok(3) // error: unknown name "Ok" // note: an int is expected here // hint: a result is built where one is expected: a return, a typed local or an argument
+  _z: result[int, str] = Ok() // error: Ok takes 1 value, found 0 // hint: write Ok(value)
+  _w: result[int, str] = Err(1) // error: expected str, found int
   r := lane_of("ops")
   if r == lane_of("web") { } // error: result[int, str] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(r) ?? …
   if r != nil { } // error: result[int, str] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(r) ?? …

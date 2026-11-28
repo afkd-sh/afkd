@@ -148,6 +148,14 @@ pub const LINT_RULES: &[LintRule] = &[
         "Every name declared `mut` is changed in its scope.",
     ),
     load_rule(
+        Lint::UnusedVariable,
+        "Every local, loop variable and arm binding is read in its scope.",
+    ),
+    load_rule(
+        Lint::UnusedParameter,
+        "Every parameter of a proc, a slot and `main` is read in its body.",
+    ),
+    load_rule(
         Lint::ProcReadsNoLocals,
         "A proc written inline after `:=` reads a local or parameter of the code around it.",
     ),
@@ -612,15 +620,15 @@ mod tests {
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afk", 0, 1),
-            "✓ /h/daemon.afk: no findings — 25 rules over 1 file"
+            "✓ /h/daemon.afk: no findings — 27 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afk", 1, 3),
-            "✗ /h/daemon.afk: 1 finding — 25 rules over 3 files"
+            "✗ /h/daemon.afk: 1 finding — 27 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afk", 2, 2),
-            "✗ daemon.afk: 2 findings — 25 rules over 2 files"
+            "✗ daemon.afk: 2 findings — 27 rules over 2 files"
         );
     }
 

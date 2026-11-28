@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:map"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut m := { k: "a", keep: "z" }
     name := "web-ui"
     m["k"] = "b"

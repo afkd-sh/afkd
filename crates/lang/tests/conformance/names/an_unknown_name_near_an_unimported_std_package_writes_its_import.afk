@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"
 
 go :: service(manual) {
   autostart strr // error: unknown name "strr" // hint: did you mean "str"? add import "std:str"
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     x := strr // error: unknown name "strr" // hint: did you mean "str"? add import "std:str"
     y := fasle // error: unknown name "fasle" // hint: did you mean "false"?
     $ echo "#{x} #{y}"

@@ -9,7 +9,7 @@ cards :: service(kanban) {
     kanban.move_to(card, "In Progress — 進行中 ✓", at=Top) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
     $ echo "claimed #{card.key} in #{run.id} at #{run.scratch_dir}"
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) { }
+  on_run proc(_run: afkd.Run, _card: kanban.Card) { }
 }
 
 skipped :: service(kanban) {
@@ -17,13 +17,13 @@ skipped :: service(kanban) {
   on_claim proc(_: afkd.Run, card: kanban.Card) { // error: on_claim under service(kanban) takes no run: it runs before any run exists // hint: write on_claim proc(card)
     kanban.move_to(card, "Doing", at=Top) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) { }
+  on_run proc(_run: afkd.Run, _card: kanban.Card) { }
 }
 
 after :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_claim proc(card: kanban.Card, run: afkd.Run) { // error: on_claim under service(kanban) takes no run: it runs before any run exists // hint: write on_claim proc(card)
+  on_claim proc(card: kanban.Card, _run: afkd.Run) { // error: on_claim under service(kanban) takes no run: it runs before any run exists // hint: write on_claim proc(card)
     kanban.move_to(card, "Doing", at=Top) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) { }
+  on_run proc(_run: afkd.Run, _card: kanban.Card) { }
 }

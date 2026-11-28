@@ -36,32 +36,32 @@ mk :: proc(s: str?) -> Cfg {
 
 reads :: proc(mut m: map[str, str], ports: map[str, int], cfg: Cfg, ~line: str) {
   mut cm: map[str, str] = { }
-  a := m.blog // error: a map key is read with brackets // hint: write m["blog"]
-  p := ports.web ?? 8080 // error: a map key is read with brackets // hint: write ports["web"]
-  b := SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
-  c := SITES["web-ui"].dir // error: cannot read .dir of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := SITES["web-ui"], then if x != nil { … }
-  e := (SITES.blog).dir // error: a map key is read with brackets // hint: write (SITES["blog"])["dir"]
-  g := (SITES // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
+  _a := m.blog // error: a map key is read with brackets // hint: write m["blog"]
+  _p := ports.web ?? 8080 // error: a map key is read with brackets // hint: write ports["web"]
+  _b := SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
+  _c := SITES["web-ui"].dir // error: cannot read .dir of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := SITES["web-ui"], then if x != nil { … }
+  _e := (SITES.blog).dir // error: a map key is read with brackets // hint: write (SITES["blog"])["dir"]
+  _g := (SITES // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
     .blog
     .dir)
-  ui := (SITES // error: cannot read .dir of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := …, then if x != nil { … }
+  _ui := (SITES // error: cannot read .dir of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := …, then if x != nil { … }
     ["web-ui"]
     .dir)
   // error-next: a map key is read with brackets // hint: write SITES["blog"]["dir"]
   $ echo #{SITES.blog.dir}
-  h := cfg.ports.web // error: a map key is read with brackets // hint: write cfg.ports["web"]
+  _h := cfg.ports.web // error: a map key is read with brackets // hint: write cfg.ports["web"]
   LOCAL :: SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
   mm := { a: { b: "日本 ✓" } }
-  n1 := mm.a.b // error: a map key is read with brackets // hint: write mm["a"]["b"]
-  n2 := mm["a"].b // error: cannot read .b of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := mm["a"], then if x != nil { … }
-  q := ports[cm.name] ?? 0 // error: a map key is read with brackets // hint: write cm["name"]
-  v := env[cm.name] // error: std namespace env is not a value // hint: write env.get(cm.name) // error: a map key is read with brackets // hint: write cm["name"]
-  w := mk(m.a).name // error: a map key is read with brackets // hint: write m["a"]
+  _n1 := mm.a.b // error: a map key is read with brackets // hint: write mm["a"]["b"]
+  _n2 := mm["a"].b // error: cannot read .b of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := mm["a"], then if x != nil { … }
+  _q := ports[cm.name] ?? 0 // error: a map key is read with brackets // hint: write cm["name"]
+  _v := env[cm.name] // error: std namespace env is not a value // hint: write env.get(cm.name) // error: a map key is read with brackets // hint: write cm["name"]
+  _w := mk(m.a).name // error: a map key is read with brackets // hint: write m["a"]
   m.b = "v" // error: a map key is read with brackets // hint: write m["b"] = "v"
   m.n = line // error: a map key is read with brackets // hint: write m["n"] = line
-  mut grid := { row: [ 1, 2 ] }
+  mut grid := { row: [ 1, 2 ] }; _ = grid
   grid.row[1] = 5 // error: a map key is read with brackets // hint: write grid["row"][1] = 5
-  mut head := ""
+  mut head := ""; _ = head
   head, cm.k = split(line) // error: a map key is read with brackets // hint: write cm["k"]
 }
 
@@ -73,7 +73,7 @@ hook :: service(webhook) {
     SITE: "#{SITES["web-ui"].dir}", // error: cannot read .dir of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := SITES["web-ui"], then if x != nil { … }
     PORT: "#{WEB.ports.web}", // error: a map key is read with brackets // hint: write WEB.ports["web"]
   }
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, request: webhook.Request) {
     host := request.headers.host ?? "" // error: a map key is read with brackets // hint: write request.headers["host"]
     $ echo #{host}
   }

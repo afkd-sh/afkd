@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:str"
 
 tidy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := str.split("a,b") // error: missing argument sep of str.split
     b := str.join() // error: missing arguments xs and sep of str.join
     c := str.lines() // error: missing argument s of str.lines

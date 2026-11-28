@@ -71,7 +71,7 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
 const STEPS: &str = "// 再確認 — review, then report ✓\n\
                      reply := ask reviewer(`\n  差分を確認して: #{run.id}\n  `\n)\n\
                      $ echo \"résumé\" #{ok(reply) ?? \"\"}\n\
-                     match reply {\n  Ok(_) => { }\n  Err(e) => fail(\"échec : #{repyl.message}\")\n}\n";
+                     match reply {\n  Ok(_) => { }\n  Err(_) => fail(\"échec : #{repyl.message}\")\n}\n";
 
 #[test]
 fn a_steps_error_reads_against_the_block_not_the_frame() {
@@ -89,7 +89,7 @@ fn a_steps_error_reads_against_the_block_not_the_frame() {
     assert_eq!(
         error.diagnostic.render(&error.file),
         "daemon.afk:9:29: error: unknown name \"repyl\"\n  \
-         Err(e) => fail(\"échec : #{repyl.message}\")\n                            ^^^^^\n  \
+         Err(_) => fail(\"échec : #{repyl.message}\")\n                            ^^^^^\n  \
          hint: did you mean \"reply\" (daemon.afk:2)?\n"
     );
 }
@@ -282,7 +282,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
 
     // A complete block is a file a reader copies: it brings its own imports, and one
     // that lacks them is an error.
-    let complete = "nightly :: service(daily) {\n  at [ \"02:00\" ]\n\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n";
+    let complete = "nightly :: service(daily) {\n  at [ \"02:00\" ]\n\n  on_run proc(_run: afkd.Run) {\n    $ echo 夜\n  }\n}\n";
     let found = block(Shape::Complete, complete);
     let missing: Vec<&Found> = found
         .iter()
@@ -413,7 +413,7 @@ fn env_reads_the_doc_home_and_the_doc_secrets_and_leaves_any_other_name_unset() 
     // Unset, `HOME` falls back to a relative path, which `work_dir` refuses.
     let home = "import \"afkd\"\nimport \"std:env\"\nimport \"svc:manual\"\n\n\
                 HOME :: env.get(\"HOME\") ?? \".\"\n\n\
-                work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run proc(run: afkd.Run) { }\n}\n";
+                work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run proc(_run: afkd.Run) { }\n}\n";
     let found = block(Shape::Complete, home);
     assert!(found.is_empty(), "{}", rendered(&found));
     let other = home.replace("env.get(\"HOME\")", "env.get(\"AFKD_DOC_UNSET\")");
@@ -430,7 +430,7 @@ fn a_doc_secret_is_set_and_an_unset_one_fails_the_load_naming_it() {
         format!(
             "import \"afkd\"\nimport \"std:env\"\nimport \"svc:webhook\"\n\n\
              hook :: service(webhook) {{\n  secret env.get(\"{name}\") ?? fail(\"{name} is unset\")\n\n  \
-             on_run proc(run: afkd.Run, request: webhook.Request) {{ }}\n}}\n"
+             on_run proc(_run: afkd.Run, _request: webhook.Request) {{ }}\n}}\n"
         )
     };
     let daemon = |name: &str| {
@@ -554,7 +554,7 @@ fn a_check_answer_is_the_18_1_shape_with_byte_offsets() {
     assert_eq!(&STEPS[start..end], "repyl");
     assert_eq!(
         d["source"],
-        "  Err(e) => fail(\"échec : #{repyl.message}\")"
+        "  Err(_) => fail(\"échec : #{repyl.message}\")"
     );
 
     let tree = serde_json::json!({
@@ -577,7 +577,7 @@ fn an_empty_webhook_secret_is_the_checks_one_error() {
     // warning beside it.
     let source = "import \"afkd\"\nimport \"svc:webhook\"\n\n\
                   deploy :: service(webhook) {\n  secret \"\"\n\n  \
-                  on_run proc(run: afkd.Run, request: webhook.Request) { }\n}\n";
+                  on_run proc(_run: afkd.Run, _request: webhook.Request) { }\n}\n";
     let request = serde_json::json!({ "shape": "complete", "source": source }).to_string();
     let answer = check_answer(&request);
     let diagnostics = answer["diagnostics"]
@@ -792,6 +792,23 @@ fn a_steps_block_that_does_not_parse_is_a_syntax_error_and_a_blank_one_is_empty(
 }
 
 #[test]
+fn a_steps_block_is_not_blamed_for_the_frames_unread_run() {
+    // The frame's `on_run proc(run: afkd.Run)` is no parameter of the reader's.
+    let found = block(Shape::Steps, "$ echo ✓\n");
+    assert!(found.is_empty(), "{}", rendered(&found));
+}
+
+#[test]
+fn a_steps_block_with_an_unread_local_is_warned_in_the_block() {
+    let source = "title := \"日本\"\n$ echo ✓\n";
+    let found = block(Shape::Steps, source);
+    assert_eq!(found.len(), 1, "{}", rendered(&found));
+    let diagnostic = &found[0].diagnostic;
+    assert_eq!(diagnostic.message, "local `title` is never read");
+    assert_eq!(diagnostic.span, Span::new(0, "title".len()));
+}
+
+#[test]
 fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
     // The check's frame and the formatter's share one text: a block with no names to
     // bring sits right inside the `on_run` slot.
@@ -842,7 +859,7 @@ fn a_daemon_calls_literal_name_frames_its_service_or_lane() {
                  $ echo afkd.run(\"ghost\") → 本番\n";
     assert_eq!(
         frame_definitions(steps, support::agents()),
-        "develop :: service(manual) {\n  on_run proc(run: afkd.Run) { }\n}\nheavy :: queue\n"
+        "develop :: service(manual) {\n  on_run proc(_run) { }\n}\nheavy :: queue\n"
     );
     let found = block(Shape::Steps, steps);
     assert!(errors_of(&found).is_empty(), "{}", rendered(&found));

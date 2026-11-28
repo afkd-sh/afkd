@@ -8,16 +8,16 @@ import "@test/kanban"
 
 REPO :: "/srv"
 deploy :: proc(target: str) {
-  for repo in [ "blog" ] {
-    target := "x" // error: "target" is already declared // note: the parameter target is here (daemon.afk:10) // hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
-    step := 1
+  for repo in [ "blog" ] { _ = target; _ = repo
+    target := "x"; _ = target // error: "target" is already declared // note: the parameter target is here (daemon.afk:10) // hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
+    step := 1; _ = step
     {
-      step := 2 // error: "step" is already declared // note: the local step is here (daemon.afk:13) // hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
+      step := 2; _ = step // error: "step" is already declared // note: the local step is here (daemon.afk:13) // hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
     }
-    REPO := 2 // error: local "REPO" is not lower_snake // hint: rename it to "repo"
-    repo := 3 // error: "repo" is already declared // note: the loop variable repo is here (daemon.afk:11) // hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
-    shared := 4
-    kanban := 5
-    fresh := fresh // error: unknown name "fresh"
+    REPO := 2; _ = REPO // error: local "REPO" is not lower_snake // hint: rename it to "repo"
+    repo := 3; _ = repo // error: "repo" is already declared // note: the loop variable repo is here (daemon.afk:11) // hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
+    shared := 4; _ = shared
+    kanban := 5; _ = kanban
+    fresh := fresh; _ = fresh // error: unknown name "fresh"
   }
 }

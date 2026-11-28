@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:io"
 
 asker :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := io.read_line(42) // error: expected str, found int // note: parameter prompt of io.read_line takes a str // hint: write "42"
     s: str = io.read_line() // error: expected str, found str? // note: local s is declared here (daemon.afk:10) // hint: io.read_line() may be nil: give a fallback with io.read_line() ?? …, or copy it into a local and check that: x := io.read_line(), then if x != nil { … }
     b := io.readline() // error: std namespace io has no member "readline" // hint: did you mean "read_line"?

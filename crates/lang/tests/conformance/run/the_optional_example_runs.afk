@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:fs"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ mkdir -p web && touch web/index.html
     go("web/index.html", nil)
     go("web/index.html", "サイト ✓")

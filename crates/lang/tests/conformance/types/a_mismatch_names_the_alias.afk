@@ -30,7 +30,7 @@ run_each :: proc(steps: list[Step]) -> int {
   len(steps)
 }
 
-in_dirs :: proc(dirs: Dirs, each: proc(dir: Paths) -> Step?) -> int {
+in_dirs :: proc(dirs: Dirs, each: proc(dir: Paths) -> Step?) -> int { _ = each
   len(dirs)
 }
 
@@ -46,7 +46,7 @@ no_step :: proc() -> Step {
   nil // error: expected Step, found nil // note: no_step returns Step (daemon.afk:45) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afk:9) // hint: declare the return type Step? to return nil
 }
 
-counted :: proc(n: int, at: Paths = 4) -> int { // error: expected Paths, found int // note: parameter at is declared here (daemon.afk:49) // note: Paths is list[str] (daemon.afk:10)
+counted :: proc(n: int, at: Paths = 4) -> int { _ = at // error: expected Paths, found int // note: parameter at is declared here (daemon.afk:49) // note: Paths is list[str] (daemon.afk:10)
   n
 }
 
@@ -60,7 +60,7 @@ site :: service(manual) {
     dirs: Paths = nums // error: expected Paths, found list[int] // note: local dirs is declared here (daemon.afk:60) // note: Paths is list[str] (daemon.afk:10) // note: "nums" is a list[int], declared here (daemon.afk:59)
     n := in_dirs([ "a" ], strict) // error: expected proc(dir: Paths) -> Step?, found proc(cmd: str) -> bool // note: parameter each of in_dirs is declared here (daemon.afk:33) // note: Paths is list[str] (daemon.afk:10) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afk:9)
     m := counted("x") // error: expected int, found str // note: parameter n of counted is declared here (daemon.afk:49)
-    gone: Step = nil // error: expected Step, found nil // note: local gone is declared here (daemon.afk:63) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afk:9) // hint: make local gone a Step? to hold nil
+    gone: Step = nil; _ = gone // error: expected Step, found nil // note: local gone is declared here (daemon.afk:63) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afk:9) // hint: make local gone a Step? to hold nil
     counts := [ 2 ]
     k := count_dirs(counts) // error: expected Dirs, found list[int] // note: parameter dirs of count_dirs is declared here (daemon.afk:37) // note: Dirs is list[str] (daemon.afk:11) // note: "counts" is a list[int], declared here (daemon.afk:64)
     $ echo "#{one} #{each} #{check.name} #{len(dirs)} #{n} #{m} #{k} #{run.id}"

@@ -19,11 +19,11 @@ loud :: proc(p: tracker.Priority) -> bool {
 
 triage :: service(tracker) {
   team "ENG — エンジニア"
-  on_run proc(run: afkd.Run, workspace: tracker.Workspace, issue: tracker.Issue) {
+  on_run proc(_run: afkd.Run, _workspace: tracker.Workspace, issue: tracker.Issue) {
     _ = loud("Urgent") // error: expected tracker.Priority, found str // note: parameter p of loud is declared here // hint: write Urgent
-    picked := Urgent // error: unknown name "Urgent" // hint: did you mean tracker.Priority.Urgent?
-    built := tracker.Priority{ } // error: a tracker.Priority cannot be built from a literal // hint: an enum value is Name.Member, or Member where its type is known
-    as_value := tracker.Priority // error: tracker.Priority is an enum of plugin tracker, not a value // hint: use it as a type: tracker.Priority, or a member: tracker.Priority.Urgent
+    _picked := Urgent // error: unknown name "Urgent" // hint: did you mean tracker.Priority.Urgent?
+    _built := tracker.Priority{ } // error: a tracker.Priority cannot be built from a literal // hint: an enum value is Name.Member, or Member where its type is known
+    _as_value := tracker.Priority // error: tracker.Priority is an enum of plugin tracker, not a value // hint: use it as a type: tracker.Priority, or a member: tracker.Priority.Urgent
     if issue.priority == issue.state_type { // error: cannot compare tracker.Priority with tracker.State_Type // hint: compare values of one type
       $ echo "#{issue.title}"
     }

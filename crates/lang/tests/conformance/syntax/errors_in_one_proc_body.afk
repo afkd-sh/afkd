@@ -3,9 +3,9 @@ a :: proc() { }
 b :: proc() { }
 z :: proc() { }
 p :: proc() {
-  x := [ 1 2 ] // error: missing `,` between list items
+  _x := [ 1 2 ] // error: missing `,` between list items
   a() b() // error: missing `;` between two statements on one line
-  y := 1 < 2 < 3 // error: comparisons do not chain
+  _y := 1 < 2 < 3 // error: comparisons do not chain
   z()
 }
 q :: proc() { }

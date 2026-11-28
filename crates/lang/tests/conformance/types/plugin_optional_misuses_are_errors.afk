@@ -9,9 +9,9 @@ import "@test/tracker"
 
 nightly :: service(interval) {
   every 1h
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     issue := ok(tracker.lookup("1", "ENG-1")) ?? fail("no issue")
-    n: int = issue.estimate // error: expected int, found int?
+    _n: int = issue.estimate // error: expected int, found int?
     _ = tracker.relate(issue, parent="ENG-2") // error: expected tracker.Issue?, found str
     _ = tracker.relate(nil) // error: expected tracker.Issue, found nil
     _ = tracker.lookup("2", "ENG-2", due=1_767_268_800) // error: expected time.Time?, found int

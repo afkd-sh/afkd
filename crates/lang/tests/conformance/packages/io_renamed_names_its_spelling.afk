@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:io" as term
 
 asker :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     name := read_line() // error: unknown name "read_line" // hint: did you mean "term.read_line()"?
     again := io.read_line() // error: unknown name "io" // hint: this file imports "std:io" as term: write term.read_line
     eprintln() // error: unknown name "eprintln" // hint: did you mean "term.eprintln()"?

@@ -103,10 +103,10 @@ not_narrowed :: proc(ran: Ran, outcomes: list[afkd.Outcome]) {
   }
 }
 
-misspelled :: proc(e: afkd.Proces_Error) { } // error: unknown type "afkd.Proces_Error" // hint: did you mean "afkd.Process_Error"?
+misspelled :: proc(_e: afkd.Proces_Error) { } // error: unknown type "afkd.Proces_Error" // hint: did you mean "afkd.Process_Error"?
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     unchecked()
     checked()
     codex_fields()

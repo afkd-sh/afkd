@@ -889,11 +889,11 @@ intake :: service(inbox) {
   dir      "#{HOME}/inbox/queue"
   every    5s
 
-  on_run proc(run, item) {
+  on_run proc(_run, _item) {
     $ cp -r $AFKD_SCRATCH_DIR/task ./handled-$INBOX_ITEM
   }
 
-  on_done proc(run, item, outcome) {
+  on_done proc(run, item, _outcome) {
     match inbox.archive(item) {
       Ok() => { }
       Err(archived) => fail("inbox.archive: #{archived.message}")
@@ -1088,7 +1088,7 @@ nightly :: service(interval) {
   work_dir "#{HOME}/repo"
   every    1h
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask reviewer("review the デプロイ notes") {
       Ok(review) => $ echo #{review.words} words: #{review.value}
       Err(e) => fail("the review did not finish: #{e.message}")
@@ -1389,7 +1389,7 @@ nightly :: service(interval) {
   work_dir "#{HOME}/repo"
   every    24h
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match telegram.send("-100", "nightly build — ビルド started") {
       Ok(msg) => {
         $ make nightly
@@ -1430,7 +1430,7 @@ deploys :: service(telegram) {
     }
   }
 
-  on_run proc(run, message) {
+  on_run proc(_run, message) {
     match telegram.reply(message, "deploying for #{message.sender_name} …") {
       Ok(sent) => {
         $ make deploy
@@ -1544,7 +1544,7 @@ TEAM :: "ENG"
 triage :: service(interval) {
   every 1h
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match tracker.issues(TEAM, "Todo") {
       Ok(issues) => {
         for issue in issues {
@@ -1705,7 +1705,7 @@ TEAM :: "ENG"
 order :: service(interval) {
   every 1h
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match tracker.issues(TEAM, "Todo") {
       Ok(issues) => {
         if len(issues) < 2 { return }
@@ -1827,7 +1827,7 @@ import "@local/desk"
 watch :: service(interval) {
   every 1h
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match desk.open("checkout returns 502 — 決済", priority=High) {
       Ok(ticket) => {
         if ticket.priority != Urgent {
@@ -1921,7 +1921,7 @@ import "@local/helpdesk"
 oncall :: service(interval) {
   every 1h
 
-  on_run proc(run) {
+  on_run proc(_run) {
     account := helpdesk.Account{ token: env.get("DESK_TOKEN") ?? fail("DESK_TOKEN is unset") }
     match helpdesk.open(account, "checkout returns 502 — 決済") {
       Ok(ticket) => {

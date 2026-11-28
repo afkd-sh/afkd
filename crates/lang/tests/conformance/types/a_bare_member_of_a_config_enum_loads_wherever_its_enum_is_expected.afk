@@ -52,8 +52,8 @@ targets_of :: proc() -> map[Target, Target] {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    t: Target = Staging
+  on_run proc(_run: afkd.Run) {
+    _t: Target = Staging
     b: Build = Failed("red", 101)
     d := Deploy{ target: Production, builds: [ Queued, Running(1), b ] }
     next := pick(Production)

@@ -23,12 +23,12 @@ lane_of :: proc(name: str) -> Result[int, str] { // error: unknown type "Result"
   Err("no lane named #{name} — 日本")
 }
 
-first :: proc(names: List) -> str { // error: unknown type "List" // hint: write list // error: expected `[` and the item type, as in `list[str]`
+first :: proc(_names: List) -> str { // error: unknown type "List" // hint: write list // error: expected `[` and the item type, as in `list[str]`
   ""
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     raw := "[\"夜間\", \"Zoë 🦀\"]"
     all := ok(json.decode[List[str]](raw)) ?? [ ] // error: unknown type "List" // hint: write list
     every: Paths = all

@@ -4,7 +4,7 @@
 // the `?`, as their plain types do; only `nil` compares with them.
 
 go :: proc(f: proc()?, g: proc()?, a: result[int, str]?, ~b: result[int, str]?) {
-  same := f == g // error: proc()? values cannot be compared // hint: a proc value is code, not data, so it never compares; a proc(…)? compares only with nil
-  equal := a == b // error: result[int, str]? values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(a) ?? …
-  unset := f == nil && a == nil
+  _same := f == g // error: proc()? values cannot be compared // hint: a proc value is code, not data, so it never compares; a proc(…)? compares only with nil
+  _equal := a == b // error: result[int, str]? values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(a) ?? …
+  _unset := f == nil && a == nil
 }

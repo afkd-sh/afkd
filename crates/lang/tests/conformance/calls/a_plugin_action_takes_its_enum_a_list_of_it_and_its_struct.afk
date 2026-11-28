@@ -17,7 +17,7 @@ workspace :: proc(key: str) -> tracker.Workspace {
 
 nightly :: service(interval) {
   every 1h
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     issue := ok(tracker.create(WS, "Fix the login — ログイン", priority=High)) ?? fail("not created")
     _ = tracker.create(workspace("lin_api_other"), "second\nline")
     match tracker.filter(WS, [ Urgent, High ]) {

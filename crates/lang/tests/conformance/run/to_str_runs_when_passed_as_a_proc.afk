@@ -22,7 +22,7 @@ apply_float :: proc(xs: list[float], f: proc(x: float) -> str) -> list[str] {
 }
 
 rows :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     ns := [ 0, -7, 1_000, 9_223_372_036_854_775_807, -9_223_372_036_854_775_807 - 1 ]
     xs := [ 0.5, -0.0025, 1_000_000_000_000_000_000_000.0, 2.0, 9_223_372_036_854_775_808.0 ]
     shown := apply(ns, int.to_str)

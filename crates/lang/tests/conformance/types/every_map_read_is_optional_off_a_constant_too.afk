@@ -67,7 +67,7 @@ reads :: proc(name: str) {
 
 site :: service(manual) {
   work_dir SITES["web-ui"] // error: expected str, found str? // note: setting "work_dir" takes a str
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{SITES["blog"] ?? ""}
   }
 }

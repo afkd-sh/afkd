@@ -14,7 +14,7 @@ post :: proc(to: str, body: str) -> result[chat.Message, chat.Error] {
 
 nightly :: service(interval) {
   every 1h
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match chat.send("-100", "klart — 完了 ✓") {
       Ok(msg) => {
         $ make nightly
@@ -39,7 +39,7 @@ nightly :: service(interval) {
 
 inbox :: service(chat) {
   chat "-100"
-  on_run proc(run: afkd.Run, message: chat.Message) {
+  on_run proc(_run: afkd.Run, message: chat.Message) {
     sent := ok(chat.send(message.chat, "seen: #{message.body}")) ?? fail("no reply sent")
     both: list[chat.Message] = [message, sent]
     for m in both {

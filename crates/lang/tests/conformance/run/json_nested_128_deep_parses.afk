@@ -13,7 +13,7 @@ innermost :: proc(nest: Nest) -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut deep := "{\"value\":\"日本 ✓\"}"
     for _ in 1..<128 {
       deep = "{\"inner\":#{deep}}"

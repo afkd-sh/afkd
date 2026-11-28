@@ -26,7 +26,7 @@ apply :: proc(s: str, step: proc(s: str) -> str) -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     named: str = "日本" |> label(3, sep=" — ")
     plain: str = "ü" |> label(1)
     loud: str = "ok ✓" |> shout

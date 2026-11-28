@@ -10,7 +10,7 @@ import "jobs"
 // The plugin keeps the name `daily`, so the service is the plugin's kind.
 nightly :: service(daily) {
   dir "/srv/受信箱"
-  on_run proc(run: afkd.Run, item: daily.Item) {
+  on_run proc(_run: afkd.Run, _item: daily.Item) {
     $ make nightly
   }
 }

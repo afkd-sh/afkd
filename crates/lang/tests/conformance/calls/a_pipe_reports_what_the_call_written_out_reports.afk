@@ -8,7 +8,7 @@
 import "afkd"; import "svc:manual"; import "std:list"; import "std:str"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     names := [ "日本", "ü ✓" ]
     a := 42 |> str.split(",") // error: expected str, found int // note: parameter s of str.split takes a str // hint: write "42"
     b := str.split(42, ",") // error: expected str, found int // note: parameter s of str.split takes a str // hint: write "42"

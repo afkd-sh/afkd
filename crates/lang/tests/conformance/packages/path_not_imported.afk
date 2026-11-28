@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"
 
 archive :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     p := path.join([ "logs", "rapport — 日本.md" ]) // error: path is not imported in this file // hint: add import "std:path" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     j := join(["logs", "✓"]) // error: unknown name "join" // hint: did you mean "path.join()" or "str.join()"?
     h := home() // error: unknown name "home" // hint: did you mean "path.home()"?

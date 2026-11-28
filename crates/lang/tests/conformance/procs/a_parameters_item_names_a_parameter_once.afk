@@ -55,7 +55,7 @@ tick :: proc() { }
 ///   no colon here // error: an item of the Parameters block of misplaced is a name, a colon and its text // hint: write ///   name : <what it is>, or indent a wrapped line deeper than two spaces
 ///   y : The other thing,
 ///       which goes on.
-misplaced :: proc(x: int, y: int) { }
+misplaced :: proc(x: int, y: int) { _ = x; _ = y }
 
 /// Drops one value, and takes another.
 ///
@@ -67,7 +67,7 @@ drops :: proc(_: int, n: int) { // error: "_" discards a value and declares noth
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     /// Lints.
     ///
     /// Parameters:

@@ -16,7 +16,7 @@ result :: schema { // error: "result" is a global type and cannot be declared //
 List :: struct { names: list[str] } // error: "List" is read as the global type list and cannot be declared // hint: pick another name
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     result :: struct { ok: bool } // error: "result" is a global type and cannot be declared // hint: pick another name
     lanes: list[str] = [ "日本", "Zoë" ]
     $ echo "#{len(lanes)}"

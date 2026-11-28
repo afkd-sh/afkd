@@ -20,7 +20,7 @@ check :: proc(n: int) -> bool {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo any #{fn.any([ 1, 2, 4 ], check)}
     $ echo all #{fn.all([ 2, 1, 4 ], check)}
     $ echo find #{fn.find([ 1, 3, 4 ], check) ?? 0} — 日本 ✓

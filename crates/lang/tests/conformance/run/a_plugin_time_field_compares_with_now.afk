@@ -8,7 +8,7 @@ import "afkd"; import "std:time"; import "svc:manual"
 import "@test/tracker"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     start := time.now()
     soon := ok(tracker.lookup("3", "tracker:ENG-3", due=start)) ?? fail("no issue")
     later := ok(tracker.lookup("4", "tracker:ENG-4", due=time.add(start, 48h))) ?? fail("no issue")

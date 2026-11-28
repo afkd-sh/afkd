@@ -27,7 +27,7 @@ lane_of :: proc(n: int) -> result[Ok, str] {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     t: Target = Staging
     copies := Staging{ replicas: 2 }
     targets: list[Target] = [ Staging, Production ]

@@ -8,7 +8,7 @@
 import "afkd"; import "svc:manual"; import "std:time"
 
 clock :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     t := time.now(1) // error: time.now takes 0 positional arguments // hint: remove the extra argument
     a := time.since(5) // error: expected time.Time, found int // note: parameter t of time.since takes a time.Time
     b := time.to_unix("日本 — ✓") // error: expected time.Time, found str // note: parameter t of time.to_unix takes a time.Time

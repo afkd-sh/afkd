@@ -12,28 +12,28 @@ builder :: service(fswatch) {
   paths "src"
   queue heavy(priority=High, weight=99)
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, _changes: list[str]) {
     $ ./build.sh
   }
 }
 
 tidy :: service(manual) {
   queue light
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "整頓 ✓"
   }
 }
 
 lint :: service(manual) {
   queue heavy(priority=Low)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./lint.sh
   }
 }
 
 // Checks the docs on the heavy lane, a little at a time.
 docs :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     check_docs()
   }
 }

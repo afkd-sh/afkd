@@ -38,7 +38,7 @@ KEPT :: keep_labels(LABELS)
 PAIRS :: count_pairs(4)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo load: #{str.join(KEPT, ",")} #{PAIRS}
     $ echo run: #{str.join(keep_labels(LABELS), ",")} #{count_pairs(4)}
   }

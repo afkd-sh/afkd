@@ -12,8 +12,8 @@ go :: proc() {
     $ make
   }
   total := jailed work_jail {
-    mut n := 0
-    n = 2 // error: the jailed block is used as a value, but its last line gives nothing // hint: end it on the value it gives
+    mut _n := 0
+    _n = 2 // error: the jailed block is used as a value, but its last line gives nothing // hint: end it on the value it gives
   }
   $ echo "#{report} #{total}"
 }

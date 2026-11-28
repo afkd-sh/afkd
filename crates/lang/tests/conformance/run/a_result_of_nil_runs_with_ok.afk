@@ -28,7 +28,7 @@ LOADED_OK     :: result.is_ok(tidy("/tmp"))
 LOADED_ERR    :: result.is_err(tidy(""))
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     io.println(said(tidy("/srv/日本")))
     io.println(said(tidy("")))
     io.println(said(Ok()))

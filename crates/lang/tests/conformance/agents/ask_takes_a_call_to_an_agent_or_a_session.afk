@@ -36,7 +36,7 @@ tail :: proc(x: str) -> Verdict {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     p := "plan — 計画"
     a := ask format_plan(p) // error: ask takes a call to an agent or a session // hint: drop the ask: format_plan(p)
     b := ask fs.read_file(p) // error: ask takes a call to an agent or a session // hint: drop the ask: fs.read_file(p)

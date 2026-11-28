@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"
 
 flags :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     dry := ok(bool.from_str("true")) ?? false // error: bool is not imported in this file // hint: add import "std:bool" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     loud: bool = bool.parse_str("日本 — on ✓") ?? false
     again := ok(bool.from_str(" false\n")) ?? true

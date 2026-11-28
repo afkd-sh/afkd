@@ -73,10 +73,10 @@ calls :: proc(items: list[str]) {
 }
 
 types :: proc(json: str) -> json.Error? { // warning: json here is the std package, and a parameter of this proc shadows it // note: the parameter json is here (daemon.afk:75)
-  nil
+  _ = json; nil
 }
 
-plugin_type :: proc(card: kanban.Pull_Request?) { // warning: kanban here is the imported plugin, and a local of this proc shadows it // note: the local kanban is here (daemon.afk:80)
+plugin_type :: proc(_card: kanban.Pull_Request?) { // warning: kanban here is the imported plugin, and a local of this proc shadows it // note: the local kanban is here (daemon.afk:80)
   kanban := "看板"
   $ echo #{kanban}
 }
@@ -97,7 +97,7 @@ parse :: proc(s: str) -> int {
 }
 
 nightly :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     base := path.base("/srv/ノート/today.md") // warning: path here is the std package, and a loop variable of this slot shadows it // note: the loop variable path is here (daemon.afk:102) // hint: rename the loop variable, so path means one thing in this slot
     for path in [ "夜間 — 日本.md" ] {
       $ echo #{base} #{path}

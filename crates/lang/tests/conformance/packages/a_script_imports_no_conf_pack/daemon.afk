@@ -3,5 +3,5 @@
 // Importing a conf pack loads a package of config files, which a script does not.
 import "@local/pack" // error: a script is a single file: it cannot import the conf pack "@local/pack"
 
-main :: proc(args: list[str]) {
+main :: proc() {
 }

@@ -13,7 +13,7 @@ triage :: service(tracker) {
   team      "ENG"
   assignee  "ana — アナ"
   workspace ENG
-  on_run proc(run, workspace, issue) {
+  on_run proc(_run, _workspace, issue) {
     $ echo "#{issue.title}"
   }
 }
@@ -22,11 +22,11 @@ backlog :: service(tracker) {
   team      "OPS"
   assignee  nil
   workspace ANY
-  on_run proc(run, workspace, issue) { }
+  on_run proc(_run, _workspace, _issue) { }
 }
 
 inbox :: service(tracker) {
   team      "SUP"
   workspace tracker.Workspace{ api_key: "lin_api_sup" }
-  on_run proc(run, workspace, issue) { }
+  on_run proc(_run, _workspace, _issue) { }
 }

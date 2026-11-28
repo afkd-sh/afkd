@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     orion := afkd.connect("orion")
     if afkd.is_stopping(daemon=orion) { // error: afkd.is_stopping has no parameter "daemon" // hint: afkd.is_stopping takes no arguments
       return

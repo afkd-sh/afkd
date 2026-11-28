@@ -32,7 +32,7 @@ passes :: proc() {
   names := [ "a" ]
   bound := fn.partial(push, x="b")
   _ = bound
-  held := fn.partial(push, xs=names) // error: fn.partial cannot set mut xs // hint: a mut parameter is the caller's variable: pass it mut where the value is called
+  _held := fn.partial(push, xs=names) // error: fn.partial cannot set mut xs // hint: a mut parameter is the caller's variable: pass it mut where the value is called
 }
 
 main :: proc(mut args: list[str]) { // error: a script's main takes () or (args: list[str]) // hint: write main :: proc(args: list[str])

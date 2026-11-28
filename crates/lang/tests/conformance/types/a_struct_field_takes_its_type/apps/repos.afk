@@ -11,7 +11,7 @@ build :: proc(repo: Repo) {
 
 site :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     build({ path: "/srv", branch: "main" }) // error: expected Repo, found map[str, str] // note: parameter repo of build is declared here (apps/repos.afk:8) // hint: build a Repo with Repo{ … }
     build({ }) // error: expected Repo, found map // note: parameter repo of build is declared here (apps/repos.afk:8) // hint: build a Repo with Repo{ … }
   }

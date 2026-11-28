@@ -12,7 +12,7 @@ tally :: proc(parsed: result[int, str]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     result := Verdict{ is_ok: true, target: "ノート — 日本" }
     if result.is_ok {
       $ echo #{result.target}

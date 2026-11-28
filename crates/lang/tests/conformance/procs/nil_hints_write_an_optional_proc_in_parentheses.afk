@@ -3,7 +3,7 @@
 // `?` binds to the nearest type (§5.1), so a hint making a proc type that returns
 // something optional writes it in parentheses: `proc() -> bool?` returns a `bool?`.
 run_all :: proc(on_fail: proc(name: str) -> bool = nil, on_done: proc(name: str) -> bool? = nil) { // error: expected proc(name: str) -> bool, found nil // note: parameter on_fail is declared here (daemon.afk:5) // hint: make parameter on_fail a (proc(name: str) -> bool)? to hold nil // error: expected proc(name: str) -> bool?, found nil // note: parameter on_done is declared here (daemon.afk:5) // hint: make parameter on_done a (proc(name: str) -> bool?)? to hold nil
-  x: proc(dir: str) -> bool = nil // error: expected proc(dir: str) -> bool, found nil // note: local x is declared here (daemon.afk:6) // hint: make local x a (proc(dir: str) -> bool)? to hold nil
+  x: proc(dir: str) -> bool = nil; _ = x; _ = on_fail; _ = on_done // error: expected proc(dir: str) -> bool, found nil // note: local x is declared here (daemon.afk:6) // hint: make local x a (proc(dir: str) -> bool)? to hold nil
 }
 
 mk :: proc() -> proc(dir: str) -> bool {

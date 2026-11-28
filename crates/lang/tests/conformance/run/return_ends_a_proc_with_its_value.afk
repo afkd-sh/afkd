@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{first_big([ 3, 12, 40 ])} #{first_big([ 1 ])}
     maybe(false)
     maybe(true)

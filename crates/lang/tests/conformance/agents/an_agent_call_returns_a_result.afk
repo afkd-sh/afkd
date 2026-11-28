@@ -25,7 +25,7 @@ double :: proc(x: int) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     r: result[list[Bad_File], claude.Error] = ask finder("find every invalid file — 日本 ✓")
     match r {
       Ok(files) => {

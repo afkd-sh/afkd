@@ -20,7 +20,7 @@ deep :: agent(scribe.deep) { tier Large; tools run_check } // error: agent(scrib
 plain :: agent(scribe) { model "m-2" }
 
 review :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = ask plain("Review the diff — 日本.", tools=[ run_check ]) // error: plain takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
     local := scribe.deep_agent(tools=[ ]) // error: scribe.deep_agent takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
     _ = ask local("Go.")

@@ -12,7 +12,7 @@ notify :: proc(text: str, ~via: str, ~loud := false) -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     say := fn.partial(notify, text="日本 ✓")
     _ = say(loud=true) // error: missing argument via of say
     _ = notify("日本 ✓", loud=true) // error: missing argument via of notify

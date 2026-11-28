@@ -5,8 +5,8 @@ X :: . 5 // error: expected an expression, found `.`
 Y :: 0..<3 // error: unexpected `..<` // hint: `..<` makes a range only in a `for` head: `for i in 0..<n`
 Z :: 1m~2m // error: unexpected `~` // hint: `~` makes a jitter range only as a setting's value, `every 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
 // Not "missing `;`": the `|` is what is wrong, and `||` is what was meant.
-gate :: proc(a: bool, b: bool) {
-  ready := a | b // error: unexpected `|` // hint: `||` is logical or
+gate :: proc(a: bool, _b: bool) {
+  _ready := a | b // error: unexpected `|` // hint: `||` is logical or
 }
 f :: proc(ok: bool) {
   n := ok ? 1 : 2 // error: unexpected `?` // hint: `??` gives a fallback for nil; `T?` is an optional type

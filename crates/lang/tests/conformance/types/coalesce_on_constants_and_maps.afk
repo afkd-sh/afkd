@@ -18,10 +18,10 @@ hook :: proc(n: int, m: map[str, str]) {
   c := m["web-ui"] ?? "y"
   d := (m["api"]) ?? "z"
   e := env.get("HOOK_API") ?? env.get("HOOK_ALT") ?? "none"
-  f := n ?? 3 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
-  g := m["blog"] ?? 3 // error: expected str, found int // hint: write "3"
+  _f := n ?? 3 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+  _g := m["blog"] ?? 3 // error: expected str, found int // hint: write "3"
   h := m["blog"] ?? m["api"] ?? "日本 none"
-  i := m["blog"] ?? nil // error: expected str, found nil // hint: only a str? holds nil; a str never does
-  j := (PORTS)["api"] ?? 1
+  _i := m["blog"] ?? nil // error: expected str, found nil // hint: only a str? holds nil; a str never does
+  _j := (PORTS)["api"] ?? 1
   $ echo #{a} #{b} #{c} #{d} #{e} #{h} #{LOOSE}
 }

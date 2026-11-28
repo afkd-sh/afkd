@@ -10,7 +10,7 @@ v :: service(fswatch) {
   paths    "docs", // error: the list after `paths` ends in `,`, but no item follows
   debounce 500ms
   match    "**/*.md", // error: the list after `match` ends in `,`, but no item follows
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, _changes: list[str]) {
     $ make docs
   }
 }
@@ -20,5 +20,5 @@ u :: service(fswatch) {
   paths "docs", // error: the list after `paths` ends in `,`, but no item follows
   env { FOO: "ß 日本" }
   events Create, Modify
-  on_run proc(run: afkd.Run, changes: list[str]) { }
+  on_run proc(_run: afkd.Run, _changes: list[str]) { }
 }

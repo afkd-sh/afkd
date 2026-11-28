@@ -13,7 +13,7 @@ deploy :: proc(t: Target) {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut counts: map[Target, int] = { Production: 2 }
     counts[Staging] = 1
     for t in map.keys(counts) {

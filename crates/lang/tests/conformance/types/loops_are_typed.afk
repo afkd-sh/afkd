@@ -4,7 +4,7 @@ import "afkd"
 
 ROOTS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
 
-deploy :: proc(n: int, site: afkd.Service) {
+deploy :: proc(n: int, _site: afkd.Service) {
   for i in 0..<"3" { // error: expected int, found str // hint: write 3 without quotes
     $ echo #{i}
   }
@@ -15,7 +15,7 @@ deploy :: proc(n: int, site: afkd.Service) {
   for x in n { // error: cannot iterate an int // hint: a for iterates a list, a map or a range such as 0..<n
     $ echo #{x}
   }
-  for i, j in 0..<n { // error: a range binds one name // hint: bind one name: for i in …
+  for i, _j in 0..<n { // error: a range binds one name // hint: bind one name: for i in …
     $ echo #{i}
   }
 }

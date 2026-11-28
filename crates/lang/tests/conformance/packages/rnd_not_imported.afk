@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 draw :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := rnd.int(0, 10) // error: rnd is not imported in this file // hint: add import "std:rnd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     b := uuid_v4() // error: unknown name "uuid_v4" // hint: did you mean "rnd.uuid_v4()"?
     $ echo #{a} #{b}

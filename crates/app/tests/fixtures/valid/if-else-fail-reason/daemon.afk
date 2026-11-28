@@ -13,7 +13,7 @@ publish_or_fail :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match sh("test -f build/report.json") {
       Ok(_) => $ ./scripts/publish.sh build/report.json
       Err(_) => fail("no report to publish")

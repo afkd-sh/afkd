@@ -8,7 +8,7 @@ bump :: proc(mut n: int) {
 
 fanout :: proc(xs: list[str], mut total: int) {
   mut count := 0
-  mut m := { done: 0 }
+  mut m := { done: 0 }; _ = m
   parallel {
     count = 1 // error: a parallel branch cannot assign count, declared outside it // note: count is declared here (daemon.afk:10) // hint: declare a local in the branch with :=, or assign after the parallel
     m["done"] = 2 // error: a parallel branch cannot assign m, declared outside it // note: m is declared here (daemon.afk:11) // hint: declare a local in the branch with :=, or assign after the parallel

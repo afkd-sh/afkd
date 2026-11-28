@@ -43,7 +43,7 @@ scratch_note :: proc() -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{first_big([ 3, 12, 40 ])} #{first_big([ 1 ])}
     $ echo #{sign(-3)}, #{sign(0)}, #{sign(12)}
     $ echo ops on #{lane("ops")}, ウェブ on #{lane("ウェブ")}

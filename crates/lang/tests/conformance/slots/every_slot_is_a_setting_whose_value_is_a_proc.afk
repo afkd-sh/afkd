@@ -45,7 +45,7 @@ cards :: service(kanban) {
     _ = kanban.comment(card, "parked")
   }
 
-  on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) { }
+  on_fail proc(_run: afkd.Run, _card: kanban.Card, _outcome: afkd.Outcome) { }
 }
 
 Target :: schema {

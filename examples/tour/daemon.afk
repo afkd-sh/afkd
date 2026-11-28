@@ -99,7 +99,7 @@ acme :: service(interval) {
 
   // An issue tracker (a card on a board becomes a run) is a plugin: install it,
   // import it, and name its kind in the header in place of `interval`.
-  on_run proc(run) {
+  on_run proc(_run) {
     ship_task()
   }
 }
@@ -122,7 +122,7 @@ nightly_docs :: service(interval) {
     }
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask agents.codexer("Scan the docs/ folder for anything stale and list the fixes.") {
       Ok(_) => { }
       Err(e) => fail("codexer: #{e.message}")
@@ -149,7 +149,7 @@ standup_prep :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask agents.reviewer(
       "Summarize what changed since the last run and flag anything urgent.",
     ) {
@@ -170,7 +170,7 @@ poll_inbox :: service(hourly) {
 
   work_dir REPO
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./scripts/check-inbox.sh
   }
 }
@@ -190,7 +190,7 @@ rebuild_docs :: service(fswatch) {
   work_dir REPO
 
   // `changes` is the list of paths that started this run.
-  on_run proc(run, changes) {
+  on_run proc(_run, _changes) {
     $(timeout=30m) make docs
   }
 }

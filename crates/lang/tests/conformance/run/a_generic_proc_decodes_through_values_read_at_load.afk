@@ -54,7 +54,7 @@ night :: Source {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     words := ok(WORDS[0].read("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
     $ echo #{WORDS[0].name}: #{len(words)} #{words[1]}
     nums := ok(COUNTS[0].read("[3, 4, 5]")) ?? [ ]

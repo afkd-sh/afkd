@@ -17,7 +17,7 @@ grown :: proc(xs: list[str], x: str) -> list[str] {
   copy
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   mut names := names_of("[\"日本\", \"✓\"]")
   list.push(mut names, "ünï")
   more := grown(names, "end")

@@ -7,9 +7,9 @@ X :: [
 Y :: {
   a: 1 // error: missing trailing `,` in a multi-line map // hint: a map spanning lines ends every item with `,`
 }
-f :: proc(n: int) { }
+f :: proc(_n: int) { }
 p :: proc(
-  a: int // error: missing trailing `,` in a multi-line parameter list // hint: a parameter list spanning lines ends every item with `,`
+  _a: int // error: missing trailing `,` in a multi-line parameter list // hint: a parameter list spanning lines ends every item with `,`
 ) {
   f(
     1 // error: missing trailing `,` in a multi-line argument list // hint: an argument list spanning lines ends every item with `,`

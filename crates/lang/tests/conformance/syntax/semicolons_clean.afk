@@ -8,7 +8,7 @@ go :: proc() { }
 stop :: proc() { }
 
 x :: service(manual) {
-  on_run proc(run: afkd.Run) { go(); stop() }
+  on_run proc(_run: afkd.Run) { go(); stop() }
 }
 
 A :: 1; B :: 2

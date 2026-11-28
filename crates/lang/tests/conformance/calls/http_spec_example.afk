@@ -11,7 +11,7 @@ Ticket :: struct { id: int, title: str }
 
 Ticket_Page :: struct { items: list[Ticket] }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   token := env.get("ACME_TOKEN") ?? fail("ACME_TOKEN is unset")
   auth := { authorization: "Bearer #{token}", accept: "application/json" }
   mut tickets: list[Ticket] = [ ]

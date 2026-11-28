@@ -6,8 +6,8 @@ import "afkd"; import "svc:manual"
 import "apps"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    x := str // error: std namespace str is not a value // hint: name one of its members, as in str.<name> // error: str is not imported in this file // hint: add import "std:str"
+  on_run proc(_run: afkd.Run) {
+    _x := str // error: std namespace str is not a value // hint: name one of its members, as in str.<name> // error: str is not imported in this file // hint: add import "std:str"
     $ echo "#{apps.shout([ "夜間", "Zoë 🦀" ])}"
   }
 }

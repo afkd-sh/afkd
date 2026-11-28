@@ -11,7 +11,7 @@ heavy :: queue { capacity 2 }
 builder :: service(manual) {
   queue    heavy
   priority High // error: priority is an argument of the queue, not a service setting // hint: write queue heavy(priority=High)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./build.sh
   }
 }
@@ -19,14 +19,14 @@ builder :: service(manual) {
 weighed :: service(manual) {
   queue    heavy(weight=2)
   priority High // error: priority is an argument of the queue, not a service setting // hint: write queue heavy(weight=2, priority=High)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./build.sh "重い"
   }
 }
 
 loner :: service(manual) {
   priority Low // error: priority is an argument of the queue, not a service setting // hint: write queue <lane>(priority=Low)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./tidy.sh
   }
 }
@@ -34,7 +34,7 @@ loner :: service(manual) {
 ranked :: service(manual) {
   queue    heavy
   priority 3 // error: priority is an argument of the queue, not a service setting // hint: write queue heavy(priority=…)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./rank.sh
   }
 }

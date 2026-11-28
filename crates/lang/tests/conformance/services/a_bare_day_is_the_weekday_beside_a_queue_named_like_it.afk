@@ -10,7 +10,7 @@ mon :: queue { capacity 1 }
 standup :: service(daily) {
   at  "09:15"
   day Mon
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     if time.weekday(time.now()) == Mon {
       $ echo "週の始まり — standup"
     }

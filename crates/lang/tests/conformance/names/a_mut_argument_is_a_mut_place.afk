@@ -45,7 +45,7 @@ arm :: proc(r: result[int, str]) {
 
 places :: proc(runs: list[Card]) {
   for i in 0..<3 {
-    bump(mut i) // error: `i` is not mut // hint: copy it into a local with mut copy := i, and pass that
+    bump(mut i); _ = i // error: `i` is not mut // hint: copy it into a local with mut copy := i, and pass that
   }
   bump(mut LIMIT) // error: `LIMIT` is not mut // hint: copy it into a local with mut copy := LIMIT, and pass that
   push(mut made(), "x") // error: `made()` is not mut // hint: copy it into a local with mut copy := made(), and pass that

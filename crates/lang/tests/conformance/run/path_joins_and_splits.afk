@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "std:path"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{path.join([ "/srv/", "/site" ])} #{path.join([ "a", "/", "b/" ])} [#{path.join([])}]
     $ echo #{path.base("/a/b/")} #{path.dir("/a/b/")} #{path.dir("b")} #{path.dir("/")}
     $ echo #{path.ext("a.tar.gz")} [#{path.ext("a")}] [#{path.ext(".bashrc")}]

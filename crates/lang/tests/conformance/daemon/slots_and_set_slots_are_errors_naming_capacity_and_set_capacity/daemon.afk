@@ -7,7 +7,7 @@ heavy :: queue { slots 2 } // error: unknown setting "slots" for queue // hint: 
 
 nightly :: service(manual) {
   queue heavy
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = afkd.set_slots(heavy, 1)        // 夜間: one at a time while the build runs // error: std namespace afkd has no member "set_slots" // hint: write afkd.set_capacity
     $ ./build.sh --target "x86_64 ✓"
     widen()

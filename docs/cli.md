@@ -406,6 +406,8 @@ config.
 | `too-many-lines` | A proc body is at most 100 lines, blank and comment lines not counted. |
 | `shadowed-name` | No proc or slot reads a name that one of its own locals or parameters shadows. |
 | `unused-mut` | Every name declared `mut` is changed in its scope. |
+| `unused-variable` | Every local, loop variable and arm binding is read in its scope. |
+| `unused-parameter` | Every parameter of a proc, a slot and `main` is read in its body. |
 | `proc-reads-no-locals` | A proc written inline after `:=` reads a local or parameter of the code around it. |
 | `proc-description` | A described proc has an item for each parameter and a Returns paragraph when it returns a value, in order. |
 | `scratch-dir-bound` | No jail lists the run's scratch dir, which every jail binds. |
@@ -424,6 +426,13 @@ A line is counted in characters, not bytes, and without its line ending, so a li
 of 100 `å` passes and a CRLF file counts as an LF one. Code, strings, prose blocks
 and comments count alike.
 
+`unused-variable` and `unused-parameter` are warnings that `afkd validate` prints too:
+each names the unread name and hints `rename it _x if it is unread on purpose`, and a
+name that starts with `_` is never reported. A `~` named-only parameter is exempt, since
+its name is part of its proc's type, and a `mut` parameter the proc writes or passes on
+with `mut` counts as read. A script's `main` that never reads `args` is hinted to drop
+it: `main :: proc()`.
+
 `too-many-lines` counts the lines between the braces of a declared proc or a slot
 written in place that hold code: a blank line and a line of nothing but a comment are not
 counted, and a string counts as the one line it opens on, however many it runs over. A
@@ -439,10 +448,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 25 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 27 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 25
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 27
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not
@@ -1831,7 +1840,7 @@ pacer :: service(interval) {
   every     5m
   instances on({ "*": n(1) })
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ uptime >> pacer.log
   }
 }
@@ -1849,7 +1858,7 @@ build :: service(manual) {
   instances on({ "alpha-*": n(1) })
   autostart false
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ make release
   }
 }

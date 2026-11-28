@@ -1,0 +1,11 @@
+// case: fail
+// spec: 18.2, 16.4
+// A script's `main` that never reads its `args` warns with the hint that drops it, which §18.2
+// accepts: `main :: proc()`. Any other proc's unread parameter is renamed with a leading `_`.
+main :: proc(args: list[str]) { // warning: parameter `args` is never read // hint: drop it: write main :: proc()
+  greet("日本", true)
+}
+
+greet :: proc(name: str, loud: bool) { // warning: parameter `loud` is never read // hint: rename it _loud if it is unread on purpose
+  $ echo hello #{name}
+}

@@ -1,0 +1,39 @@
+// case: check
+// spec: 16.4, 1.5, 4.3, 4.14, 10.3
+// A name that starts with one `_` is unread on purpose: a local, a parameter, a loop variable,
+// a name an arm binds and a slot's parameter load with no warning and no naming error. A
+// bare `_` still discards a value, in a slot's head too.
+import "afkd"; import "svc:manual"
+
+lookup :: proc(word: str) -> result[str, str] {
+  Ok(word)
+}
+
+split :: proc(line: str) -> (str, str) {
+  return line, line
+}
+
+skipped :: proc(_card: str, _title: str) {
+  a, _b := split("日本")
+  _count: int = 3
+  for _i in [ "✓", "日本" ] {
+    $ echo tick
+  }
+  match lookup(a) {
+    Ok(_v) => { }
+    Err(_) => { }
+  }
+  _ = a
+}
+
+site :: service(manual) {
+  on_run proc(_run) {
+    $ echo ✓
+  }
+}
+
+other :: service(manual) {
+  on_run proc(_) {
+    $ echo ✓
+  }
+}

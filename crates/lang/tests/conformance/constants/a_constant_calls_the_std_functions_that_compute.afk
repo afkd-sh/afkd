@@ -77,7 +77,7 @@ SUMMARY  :: worked_out()
 GREETING :: greet()
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     why := match WRONG {
       Ok(x) => "#{x}"
       Err(e) => e.message

@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:re" as regex
 
 scanner :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     f, _ := find_all("\\d+", "1 2") // error: unknown name "find_all" // hint: did you mean "regex.find_all()"?
     m := re.match("^fix", "fix: 日本") ?? false // error: unknown name "re" // hint: this file imports "std:re" as regex: write regex.match
     $ echo #{len(f)} #{m}

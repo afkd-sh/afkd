@@ -28,7 +28,7 @@ coded :: Target {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     for t in [ bare, coded ] {
       $ echo #{t.stage} #{t.order[0]} #{t.order[1]} #{t.by["web"] ?? Canary} #{t.by["docs — 日本"] ?? Stable}
     }

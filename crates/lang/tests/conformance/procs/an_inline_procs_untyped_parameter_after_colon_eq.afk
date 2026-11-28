@@ -11,7 +11,7 @@ run_with :: proc(f: proc(c: Card) -> str, card: Card) -> str {
 
 go :: proc(names: list[str]) -> bool {
   keep := proc(n) -> bool { len(n) > 3 } // error: cannot tell the type of n // hint: write it, proc(n: str) -> bool { … }
-  both := proc(name, other: int) -> int { other } // error: cannot tell the type of name // hint: write it, proc(name: str) -> bool { … }
+  both := proc(_name, other: int) -> int { other } // error: cannot tell the type of _name // hint: write it, proc(_name: str) -> bool { … }
   _ = both
   _ = run_with(proc(c) { c.title }, Card{ title: "日本" })
   keep(names[0])

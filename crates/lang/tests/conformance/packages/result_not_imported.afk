@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     parsed: result[int, int.Error] = int.from_str("42")
     if result.is_err(parsed) { // error: result is not imported in this file
       $ echo not a number

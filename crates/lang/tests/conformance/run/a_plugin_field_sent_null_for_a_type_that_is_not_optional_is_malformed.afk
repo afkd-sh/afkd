@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 import "@test/tracker"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match tracker.lookup("7", "tracker:ENG-7", title=nil) {
       Ok(issue) => $ echo made #{issue.key}
       Err(e) => $ echo #{e.message}

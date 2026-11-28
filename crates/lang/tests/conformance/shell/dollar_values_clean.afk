@@ -11,14 +11,14 @@ ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
     Err(e) => fail("git status: #{e.message}")
   }
 
-  mut branch := $ git rev-parse --verify HEAD
-  branch = $ git rev-parse --abbrev-ref HEAD
+  mut _branch := $ git rev-parse --verify HEAD
+  _branch = $ git rev-parse --abbrev-ref HEAD
   _ = $ docker stop #{name}           // run it, ignore a failure
   return $ cargo test --workspace     // in a proc returning its result
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match ship("web 日本") {
       Ok(r) => $ echo #{r.stdout}
       Err(e) => $ echo #{e.code} #{e.stdout}

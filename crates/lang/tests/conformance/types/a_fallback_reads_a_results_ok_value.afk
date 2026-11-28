@@ -15,7 +15,7 @@ lane_of :: proc(name: str) -> result[int, str] {
   Err("no lane named #{name} — 日本")
 }
 
-hint_of :: proc(name: str) -> result[str?, str] {
+hint_of :: proc(_name: str) -> result[str?, str] {
   Ok(nil)
 }
 

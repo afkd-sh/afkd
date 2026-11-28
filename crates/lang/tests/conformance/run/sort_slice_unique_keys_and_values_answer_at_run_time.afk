@@ -12,7 +12,7 @@ import "afkd"; import "svc:manual"; import "std:list"; import "std:map"; import 
 import "std:str"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     words := list.sort([ "Émile", "apple", "Zebra", "日本", "", "apple" ])
     $ echo #{len(words)} #{join(words)}
     ns := list.sort([ 3, 9_223_372_036_854_775_807, -1, 0, -42 ])

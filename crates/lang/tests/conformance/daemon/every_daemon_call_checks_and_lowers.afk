@@ -12,13 +12,13 @@ heavy :: queue {
 
 web :: service(manual) {
   queue heavy
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 起動
   }
 }
 
 upkeep :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     started := afkd.start("web", wait=true)
     _ = afkd.stop(self)
     _ = afkd.restart("web", wait=true, timeout=5m)

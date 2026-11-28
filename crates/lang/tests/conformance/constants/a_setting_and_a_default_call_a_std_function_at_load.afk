@@ -24,7 +24,7 @@ under :: proc(dir := path.abs("x")) -> str { // error: path.abs() cannot run at 
 
 site :: service(manual) {
   work_dir time.format(time.now(), "%Y") // error: time.now() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call time.now in a slot
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     WIDE :: str.upper("x")
     $ echo #{WIDE} #{under()}
   }

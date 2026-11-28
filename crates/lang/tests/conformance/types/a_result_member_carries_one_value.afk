@@ -20,12 +20,12 @@ main :: proc() {
   v: result[int, str] = Ok(value=3) // error: the values a member carries have no names // hint: drop the names: Ok(3)
   u: result[int, str] = Ok // error: result[int, str].Ok takes 1 value // hint: write Ok(…) with a value for each of Ok(int)
   n: int = Ok(3) // error: unknown name "Ok" // note: an int is expected here // hint: a result is built where one is expected: a return, a typed local or an argument
-  x := Ok(3) // error: unknown name "Ok" // hint: type the local: x: result[int, …] = Ok(3)
-  y := Err("不良 — bad") // error: unknown name "Err" // hint: type the local: y: result[…, str] = Err("不良 — bad")
+  _x := Ok(3) // error: unknown name "Ok" // hint: type the local: _x: result[int, …] = Ok(3)
+  _y := Err("不良 — bad") // error: unknown name "Err" // hint: type the local: _y: result[…, str] = Err("不良 — bad")
   m: result[int, str] = Err(1) // error: expected str, found int
   match lane_of("web") {
     Ok => io.println("ok") // error: Ok carries 1 value // hint: write Ok(_)
-    Err(a, b) => io.println("err") // error: Err carries 1 value, found 2 // hint: write Err(_)
+    Err(_a, _b) => io.println("err") // error: Err carries 1 value, found 2 // hint: write Err(_)
   }
   _ = [ z, w, v, u, m ]
   _ = n

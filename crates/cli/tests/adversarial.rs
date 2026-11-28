@@ -269,8 +269,14 @@ fn adversary(case: cases::Case) -> Result<Adversary, String> {
 
 /// The `on_run` of a manual service around `body`'s lines, which start on line 5.
 fn on_run(body: &str) -> String {
+    // The slot's `run` is written `_run` when the body never reads it.
+    let run = if body.contains("run.id") {
+        "run"
+    } else {
+        "_run"
+    };
     format!(
-        "import \"afkd\"; import \"svc:manual\"\n\nsite :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n"
+        "import \"afkd\"; import \"svc:manual\"\n\nsite :: service(manual) {{\n  on_run proc({run}: afkd.Run) {{\n{body}  }}\n}}\n"
     )
 }
 
@@ -543,7 +549,7 @@ fn expansion() -> Vec<Adversary> {
             let _ = writeln!(
                 text,
                 "w{i} :: service(fswatch) {{\n  paths \"src\"\n  ignore S0\n  work_dir \"/srv/w\"\n  \
-                 on_run proc(run: afkd.Run, changes: list[str]) {{\n    $ echo hi\n  }}\n}}"
+                 on_run proc(_run: afkd.Run, _changes: list[str]) {{\n    $ echo hi\n  }}\n}}"
             );
         }
         let spent: usize = (1..16).map(|j| 2 * ((1 << j) + 1)).sum();
@@ -561,7 +567,7 @@ fn expansion() -> Vec<Adversary> {
             let _ = writeln!(
                 text,
                 "w{i} :: service(interval) {{\n  every 1h\n  jail work_jail\n  work_dir \"/srv/w\"\n  \
-                 on_run proc(run: afkd.Run) {{\n    $ echo hi\n  }}\n}}"
+                 on_run proc(_run: afkd.Run) {{\n    $ echo hi\n  }}\n}}"
             );
         }
         let unbound = "work_dir \"/srv/w\" is not under a path the jail binds";
@@ -1004,7 +1010,7 @@ fn size() -> Vec<Adversary> {
                     let _ = writeln!(
                         out,
                         "w{i} :: service(interval) {{\n  every 1h\n  \
-                         on_run proc(run: afkd.Run) {{\n    $ echo hi\n  }}\n}}"
+                         on_run proc(_run: afkd.Run) {{\n    $ echo hi\n  }}\n}}"
                     );
                     out
                 })

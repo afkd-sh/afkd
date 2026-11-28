@@ -11,12 +11,12 @@ triage :: service(tracker) {
   team      "ENG"
   assignee  ana // error: unknown name "ana" // hint: a string is quoted: "ana"
   workspace WS
-  on_run proc(run, workspace, issue) { }
+  on_run proc(_run, _workspace, _issue) { }
 }
 
 backlog :: service(tracker) {
   team      "OPS"
   assignee  3 // error: expected str, found int // note: setting "assignee" takes a str? // hint: write "3"
   workspace WS
-  on_run proc(run, workspace, issue) { }
+  on_run proc(_run, _workspace, _issue) { }
 }

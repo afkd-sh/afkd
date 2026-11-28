@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     done := 7
     total := 9
     $ echo #{-7 / 2} #{7 / -2} #{-7 / -2} #{done * 100 / total} #{7.0 / 2.0}

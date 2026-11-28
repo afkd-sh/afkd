@@ -26,7 +26,7 @@ writer :: agent(claude) {
 }
 
 go :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     nothing := NOTHING
     listed := LISTED
     $ echo #{nothing} #{listed[0]} #{FIRST} #{site.name}

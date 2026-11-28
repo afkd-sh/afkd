@@ -9,7 +9,7 @@
 import "afkd"; import "svc:manual"; import "std:time"
 
 stamp :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     t := time.now()
     a := time.format(t) // error: missing argument layout of time.format
     b := ok(time.parse("2026-11-02")) ?? t // error: missing argument layout of time.parse

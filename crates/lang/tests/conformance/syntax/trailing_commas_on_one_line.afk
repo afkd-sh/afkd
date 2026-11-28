@@ -2,5 +2,5 @@
 // spec: 1.7
 X :: [ 1, 2, ] // error: trailing `,` in a one-line list // hint: drop it; only a list spanning lines ends in `,`
 Y :: { a: 1, } // error: trailing `,` in a one-line map // hint: drop it; only a map spanning lines ends in `,`
-f :: proc(a: int, b: int) { }
+f :: proc(_a: int, _b: int) { }
 p :: proc() { f(1, 2,) } // error: trailing `,` in a one-line argument list // hint: drop it; only an argument list spanning lines ends in `,`

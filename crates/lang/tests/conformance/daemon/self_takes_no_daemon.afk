@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"
 
 upkeep :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     orion := afkd.connect("orion:8788")
     _ = afkd.start(self, daemon=orion) // error: self is a service of this daemon, so it takes no daemon // hint: name the service as a string, as in "upkeep"
     _ = afkd.stop(self, daemon=orion, timeout=2h) // error: self is a service of this daemon, so it takes no daemon // hint: name the service as a string, as in "upkeep"

@@ -59,14 +59,14 @@ lanes :: queue { capacity fleet() } // error: capacity must be 0 to 32, not 99
 
 loose :: service(manual) {
   work_dir relative() // error: work_dir takes an absolute path, not "src/日本"
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "日本 ✓"
   }
 }
 
 typed :: service(manual) {
   work_dir port() // error: expected str, found int
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "日本 ✓"
   }
 }
@@ -74,7 +74,7 @@ typed :: service(manual) {
 outside :: service(manual) {
   work_dir elsewhere("/opt") // warning: work_dir "/opt/../outside — 日本" is not under a path the jail binds
   jail     bound
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "日本 ✓"
   }
 }
@@ -91,14 +91,14 @@ pick :: proc(from: str) -> str {
 
 packaged :: service(manual) {
   work_dir pick(env) // error: std namespace env is not a value // hint: name one of its members, as in env.<name>
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "日本 ✓"
   }
 }
 
 named :: service(manual) {
   work_dir pick(bound) // error: expected str, found afkd.Jail
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "日本 ✓"
   }
 }

@@ -72,11 +72,11 @@ cards :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     $ echo claimed #{card.key}
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, _card: kanban.Card) {
     note(run)
     consult()
   }
-  on_done proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done proc(_: afkd.Run, _card: kanban.Card, outcome: afkd.Outcome) {
     report(outcome)
     $ echo "done in #{outcome.duration}"
   }

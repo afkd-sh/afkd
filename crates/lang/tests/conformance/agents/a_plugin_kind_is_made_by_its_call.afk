@@ -16,7 +16,7 @@ draft :: proc(a: scribe.Agent, b: scribe.Deep_Agent) -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     quick := scribe.deep_agent(tier=Small)
     $ echo "#{draft(writer, thinker)} #{ok(ask quick("go")) ?? ""}"
   }

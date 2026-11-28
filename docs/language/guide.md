@@ -41,7 +41,7 @@ afkd reads its config from one entry file, `~/.config/afkd/daemon.afk`. If afkd 
 import "svc:manual"
 
 hello :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo hello from afkd
   }
 }
@@ -51,7 +51,7 @@ Line by line:
 
 - `import "svc:manual"` brings in the `manual` trigger kind. Nothing outside the keywords is available without an import, and each file imports what it uses.
 - `hello :: service(manual) { … }` declares a service named `hello`. The word in the parentheses is its trigger kind. A `manual` service runs only when you ask it to.
-- `on_run proc(run) { … }` is a slot: the code that runs once per run. A slot is a setting whose value is a proc, and it names every parameter its kind passes, here the run itself. The kind gives each its type, here an `afkd.Run`, so the slot need not write it.
+- `on_run proc(_run) { … }` is a slot: the code that runs once per run. A slot is a setting whose value is a proc, and it names every parameter its kind passes, here the run itself. The kind gives each its type, here an `afkd.Run`, so the slot need not write it. A name starting with `_` says the code never reads it: a name that is bound and never read is a warning, and the hint is to rename it so, `_run`.
 - `$ echo hello from afkd` is a shell line. The rest of the line goes to the shell, and a failing command fails the run.
 
 Full rules: [declaring a service](reference.md#101-declaring-a-service), [slots](reference.md#103-slots), [std imports](reference.md#125-std-imports).
@@ -147,7 +147,7 @@ hello :: service(manual) {
     $ echo hello is armed
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo hello from afkd
   }
 }
@@ -263,7 +263,7 @@ render :: service(fswatch) {
 
   work_dir "/home/you/notes"
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     for path in changes {
       $ pandoc #{path} -o site/#{path}.html
     }
@@ -288,7 +288,7 @@ publish :: service(webhook) {
 
   work_dir "/home/you/notes"
 
-  on_run proc(run, request) {
+  on_run proc(_run, request) {
     if request.method != "POST" {
       return
     }
@@ -322,7 +322,7 @@ To tidy the repository only when you decide to, use `manual`. It takes no settin
 tidy :: service(manual) {
   work_dir "/home/you/notes"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ git gc --quiet
   }
 }
@@ -380,7 +380,7 @@ render :: service(fswatch) {
 
   work_dir NOTES
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     for path in changes {
       $ pandoc #{path} -o site/#{path}.html
     }
@@ -392,7 +392,7 @@ publish :: service(webhook) {
 
   work_dir NOTES
 
-  on_run proc(run, request) {
+  on_run proc(_run, request) {
     if request.method != "POST" {
       return
     }
@@ -403,7 +403,7 @@ publish :: service(webhook) {
 tidy :: service(manual) {
   work_dir NOTES
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ git gc --quiet
   }
 }
@@ -792,7 +792,7 @@ note :: proc(text: str) {
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     if !run_tests("/home/you/src/app") {
       note("the tests fail — テストが失敗")
       fail("the tests fail")
@@ -847,7 +847,7 @@ nightly :: service(daily) {
 
   work_dir "/home/you/src/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     if !retry("cargo test --workspace") {
       fail("the tests failed three times")
     }
@@ -923,7 +923,7 @@ count_failures :: proc(cmds: list[str]) -> (int, str) {
   for cmd in cmds {
     match sh(cmd, timeout=30m) {
       Ok(_) => { }
-      Err(r) => {
+      Err(_) => {
         failed = failed + 1
         if first == "" {
           first = cmd
@@ -939,7 +939,7 @@ nightly :: service(daily) {
 
   work_dir "/home/you/src/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     failed, first := count_failures(COMMANDS)
     if failed > 0 {
       fail("#{failed} of #{len(COMMANDS)} checks fail, the first: #{first}")
@@ -968,7 +968,7 @@ lane_of :: proc(name: str) -> result[int, str] {
 }
 
 route :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     match lane_of("web") {
       Ok(lane) => $ echo routing to lane #{lane}
       Err(e) => fail("routing: #{e}")
@@ -1119,7 +1119,7 @@ fixer :: agent(claude) {
 repair :: service(manual) {
   work_dir REPO
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask fixer("Make cargo test and cargo clippy pass. Run each check with run_check.") {
       Ok(_) => { }
       Err(e) => fail("fixer: #{e.message}")
@@ -1184,7 +1184,7 @@ none[T] :: proc() -> T? {
 }
 
 report :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     names := [ "夜間", "Zoë" ]
     rows := [ Row{ name: "日本 ✓", seats: 3 } ]
     name := first(names) ?? "-"
@@ -1328,7 +1328,7 @@ nightly :: service(daily) {
 
   work_dir "/home/you/src/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     if !run_check(TESTS) && !run_check(with_more_time(TESTS, 15m)) {
       fail("#{TESTS.name} fails, with #{TESTS.timeout} and with 15m more")
     }
@@ -1411,7 +1411,7 @@ count_failures :: proc() -> int {
   for check in CHECKS {
     match sh(check.cmd, timeout=check.timeout) {
       Ok(_) => { }
-      Err(r) => failed = failed + 1
+      Err(_) => failed = failed + 1
     }
   }
   failed
@@ -1613,7 +1613,7 @@ verify :: service(manual) {
   work_dir REPO
   jail     build_jail
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ cargo clippy --workspace -- -D warnings
     $ cargo test --workspace
   }
@@ -1636,7 +1636,7 @@ jailed build_jail {
   r := $(timeout=30m) cargo test --workspace
   match r {
     Ok(_) => { }
-    Err(failed) => $ touch #{run.scratch_dir}/tests.failed
+    Err(_) => $ touch #{run.scratch_dir}/tests.failed
   }
 }
 if fs.is_file("#{run.scratch_dir}/tests.failed") {
@@ -2269,7 +2269,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ git pull --ff-only
     build()
     status := $ git status --porcelain
@@ -2321,7 +2321,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 25 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 27 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -2662,7 +2662,7 @@ heavy :: queue { capacity 2 }
 nightly :: service(daily) {
   at "03:00"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./fetch.sh
     with queue(heavy) {
       $ ./build.sh
@@ -2898,7 +2898,7 @@ develop :: service(trello) {
 
   work_dir "/home/you/src/app"
 
-  on_run proc(run, card) {
+  on_run proc(_run, _card) {
     $ cat $AFKD_SCRATCH_DIR/task/README.md
   }
 }
@@ -2932,11 +2932,11 @@ develop :: service(trello) {
     }
   }
 
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     $ ./build-card.sh #{card.key}
   }
 
-  on_done proc(run, card, outcome) {
+  on_done proc(_run, card, _outcome) {
     _ = trello.move_to(card, "Review", at=Top)
   }
 
@@ -3139,12 +3139,12 @@ develop :: service(trello) {
     build_and_review(run, card)
   }
 
-  on_done proc(run, card, outcome) {
+  on_done proc(_run, card, outcome) {
     _ = trello.move_to(card, "Review", at=Top)
     _ = trello.comment(card, "Built and reviewed in #{outcome.duration} — レビュー待ち")
   }
 
-  on_park proc(run, card, outcome) {
+  on_park proc(_run, card, _outcome) {
     _ = trello.add_label(card, "waiting on a reply")
   }
 
@@ -3291,7 +3291,7 @@ develop :: service(trello) {
     $ ./build-card.sh #{card.key} #{run.scratch_dir}
   }
 
-  on_fail proc(run, card, outcome) {
+  on_fail proc(_run, card, outcome) {
     notify(self, card, outcome)
   }
 }
@@ -3381,7 +3381,7 @@ reviewer :: agent(claude) {
 CHANNELS :: { "ops": "#ops", "web-ui": "#web — ウェブ" }
 publish :: service(manual) {
   work_dir "/home/you/src/app"
-  on_run proc(run) {
+  on_run proc(_run) {
     status := sh("git status --porcelain")
     match status { Ok(s) => { if s.stdout != "" { fail("the tree is dirty") } }; Err(e) => fail(e.message) }
     match ask reviewer("Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.") {
@@ -3410,7 +3410,7 @@ CHANNELS :: { ops: "#ops", "web-ui": "#web — ウェブ" }
 publish :: service(manual) {
   work_dir "/home/you/src/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     status := $ git status --porcelain
     match status {
       Ok(s) => {
@@ -3769,12 +3769,12 @@ pull :: proc() {
 }
 
 update :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     pull()
   }
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   pull()
 }
 ```

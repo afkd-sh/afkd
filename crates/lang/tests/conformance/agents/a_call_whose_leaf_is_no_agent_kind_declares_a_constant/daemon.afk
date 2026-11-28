@@ -19,6 +19,6 @@ site :: service(manual) {
     RUN :: run.agent() // error: parameter "run" cannot be read in a local definition // note: "RUN" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
     n := 1
     N :: n.agent() // error: local "n" cannot be read in a local definition // note: "N" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-    $ echo #{K} #{N}
+    $ echo #{K} #{N} #{n} #{run.id}
   }
 }

@@ -426,7 +426,7 @@ fix_flaky :: service(interval) {
 
   work_dir REPO
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ git fetch origin main
     jailed repo_only {
       match ask fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.") {
@@ -457,7 +457,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run proc(run, changes) {
+  on_run proc(_run, _changes) {
     $ ./build.sh
   }
 }
@@ -468,7 +468,7 @@ reindexer :: service(interval) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./reindex.sh
   }
 }
@@ -562,7 +562,7 @@ reindexer :: service(interval) {
   work_dir "/srv/search"
   queue    heavy(priority=Low)
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./reindex.sh
   }
 }
@@ -571,7 +571,7 @@ hotfix :: service(manual) {
   work_dir "/srv/app"
   queue    heavy(priority=High)
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./ship-hotfix.sh
   }
 }
@@ -742,7 +742,7 @@ nightly :: service(daily) {
 
   on_start proc() { fs.make_dir("cache/tmp", parents=true) }
 
-  on_run proc(run) { ship(Production) }
+  on_run proc(_run) { ship(Production) }
 
   on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
@@ -820,7 +820,7 @@ vite :: service(interval) {
     time.sleep(2s)
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
       Ok(_) => { }
       Err(_) => fail("vite stopped answering")
@@ -932,7 +932,7 @@ pacer :: service(interval) {
   every     5m
   instances on({ "*": n(1) })
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ uptime >> pacer.log
   }
 }
@@ -951,7 +951,7 @@ build :: service(manual) {
   instances on({ "alpha-*": n(1) })
   autostart false
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ make release
   }
 }
@@ -1086,7 +1086,7 @@ deploy :: service(interval) {
   work_dir "/path/to/repo"
   env      { DEPLOY_ENV: "staging" }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./deploy.sh --check
     with env.vars({ DEPLOY_ENV: "production" }) {
       $ ./deploy.sh
@@ -1160,7 +1160,7 @@ running an `every 24h` service by hand postpones its next run by a whole new day
 heartbeat :: service(interval) {
   every 30m~40m
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo still alive
   }
 }
@@ -1186,7 +1186,7 @@ sweep :: service(hourly) {
   day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Lisbon"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./sweep.sh
   }
 }
@@ -1217,7 +1217,7 @@ reports :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./digest.sh
   }
 }
@@ -1261,7 +1261,7 @@ reconcile :: service(monthly) {
   at       "18:00"
   timezone "Asia/Kolkata"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./reconcile.sh
   }
 }
@@ -1307,7 +1307,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1359,7 +1359,7 @@ deploy :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run proc(run, request) {
+  on_run proc(_run, request) {
     if request.method != "POST" {
       return
     }
@@ -1379,7 +1379,7 @@ ask".
 release :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./release.sh
   }
 }
@@ -1403,26 +1403,26 @@ housekeeping :: service(interval) {
   every      24h
   run_missed true
 
-  on_run proc(run) { }
+  on_run proc(_run) { }
 }
 nightly_report :: service(daily) {
   at         "02:00"
   run_missed true
 
-  on_run proc(run) { }
+  on_run proc(_run) { }
 }
 sweep :: service(hourly) {
   at         ":15"
   run_missed true
 
-  on_run proc(run) { }
+  on_run proc(_run) { }
 }
 invoices :: service(monthly) {
   day        1
   at         "06:00"
   run_missed true
 
-  on_run proc(run) { }
+  on_run proc(_run) { }
 }
 ```
 
@@ -1497,7 +1497,7 @@ coder :: agent(claude) {
   session Per_Item
 }
 
-task :: proc(run: afkd.Run, card: trello.Card) {
+task :: proc(_run: afkd.Run, card: trello.Card) {
   match ask coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
     Ok(_) => { }
     Err(e) => fail("coder: #{e.message}")
@@ -1528,7 +1528,7 @@ develop :: service(trello) {
 
   on_run proc(run, card) { task(run, card) }
 
-  on_done proc(run, card, outcome) {
+  on_done proc(_run, card, outcome) {
     match trello.move_to(card, "Review", at=Top) {
       Ok() => { }
       Err(moved) => fail("trello.move_to: #{moved.message}")
@@ -1536,7 +1536,7 @@ develop :: service(trello) {
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
-  on_fail proc(run, card, outcome) {
+  on_fail proc(_run, card, outcome) {
     _ = trello.move_to(card, "Backlog", at=Bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")

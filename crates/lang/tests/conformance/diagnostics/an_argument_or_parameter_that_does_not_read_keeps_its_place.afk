@@ -22,13 +22,13 @@ fails :: proc() -> int {
 }
 
 last :: proc(a: int, b: ) -> int { a + b } // error: expected a type, found `)`
-first :: proc(a: , b: int) -> int { b } // error: expected a type, found `,`
-nested :: proc(a: [int], b: int) -> int { b } // error: expected a type, found `[`
-default :: proc(a := 1 + , b: int) -> int { b } // error: expected an expression, found `,`
+first :: proc(_a: , b: int) -> int { b } // error: expected a type, found `,`
+nested :: proc(_a: [int], b: int) -> int { b } // error: expected a type, found `[`
+default :: proc(_a := 1 + , b: int) -> int { b } // error: expected an expression, found `,`
 unnamed :: proc(1, b: int) -> int { b } // error: expected a parameter name, found `1`
 
 site :: service(manual) {
-  on_run proc(run: 1) { // error: expected a type, found `1`
+  on_run proc(_run: 1) { // error: expected a type, found `1`
     $ echo hi
   }
 }

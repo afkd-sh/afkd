@@ -40,8 +40,8 @@ Target :: schema {
 TRIES :: 4
 
 deploy :: proc(t: Target) -> int {
-  first: str = t.tags[0]
-  wait: duration = t.pause + 1s
+  _first: str = t.tags[0]
+  _wait: duration = t.pause + 1s
   if t.stage == Stable && t.home != nil {
     return t.retries + t.tries
   }

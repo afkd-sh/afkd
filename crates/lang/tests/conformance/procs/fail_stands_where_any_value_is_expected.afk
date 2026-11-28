@@ -5,9 +5,9 @@
 import "std:list"
 import "std:map"
 
-greet :: proc(name: str) { }
-names :: proc(xs: list[str]) { }
-count :: proc(m: map[str, str]) -> int {
+greet :: proc(_name: str) { }
+names :: proc(_xs: list[str]) { }
+count :: proc(_m: map[str, str]) -> int {
   fail("no count — 日本 ✓")
 }
 

@@ -43,7 +43,7 @@ fn lint_tree_lints_an_in_memory_tree() {
     let daemon = format!(
         "import \"afkd\"; import \"svc:manual\"\nimport \"jobs\"\n\n{long}\n\n\
          DeployTarget :: struct {{\n  path: str,\n}}\n\nnotes :: service(manual) {{\n  \
-         on_run proc(run: afkd.Run) {{\n    // fmt: on\n    sh(\"echo 媒体 ✓\")\n    \
+         on_run proc(_run: afkd.Run) {{\n    // fmt: on\n    sh(\"echo 媒体 ✓\")\n    \
          target := DeployTarget{{ path: \"/srv/リポ\" }}\n    jobs.ship(target.path)\n  }}\n}}\n"
     );
     let jobs = "import \"std:fs\" as fs\n\nship :: proc(path: str) {\n  \
@@ -135,7 +135,7 @@ fn lint_tree_takes_skipped_service_from_the_by_hand_pass() {
     let found = lint(&[(
         "daemon.afk",
         "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\n\
-         tick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
+         tick :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
     )]);
     assert_eq!(
         placed(&found),

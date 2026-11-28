@@ -25,7 +25,7 @@ build :: service(manual) {
   work_dir "/home/user/Projects/webshop"
   jail     repo_jail
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ cargo build
     jailed probe {
       $ cargo test -p afkd-lang -- "大きな入力"

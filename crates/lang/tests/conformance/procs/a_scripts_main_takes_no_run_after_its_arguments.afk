@@ -4,5 +4,5 @@
 // $AFKD_SCRATCH_DIR.
 import "afkd"
 
-main :: proc(args: list[str], run: afkd.Run) { // error: a script's main takes no run // note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line // hint: write main :: proc(args: list[str])
+main :: proc(args: list[str], run: afkd.Run) { _ = args; _ = run // error: a script's main takes no run // note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line // hint: write main :: proc(args: list[str])
 }

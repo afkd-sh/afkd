@@ -5,7 +5,7 @@ import "afkd"; import "svc:manual"
 
 deploy :: service(manual) {
   every 1m // error: unknown setting "every" for service(manual) // hint: its settings are on_run, on_start, on_stop, work_dir
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./deploy.sh
   }
 }

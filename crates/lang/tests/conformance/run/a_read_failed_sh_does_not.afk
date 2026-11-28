@@ -4,7 +4,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match sh("exit 101") {
       Ok(_) => $ echo yes
       Err(_) => $ echo no

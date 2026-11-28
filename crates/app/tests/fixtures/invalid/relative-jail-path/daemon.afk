@@ -18,7 +18,7 @@ acme :: service(interval) {
   work_dir "/home/user/Projects/acme"
   jail     repo_only
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ cargo build
   }
 }

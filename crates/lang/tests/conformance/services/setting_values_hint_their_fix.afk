@@ -11,13 +11,13 @@ PORT :: "8080 — 日本"
 q2 :: queue { capacity PORT } // error: expected int, found str // note: "PORT" is a str, declared here
 
 ticker :: service(interval) { // error: missing required setting "every" for service(interval) // hint: add every 5m
-  on_run proc(run: afkd.Run) { }
+  on_run proc(_run: afkd.Run) { }
 }
 
 ranked :: service(manual) {
   queue     heavy
   keep_runs 3 // error: keep_runs takes a bare word // hint: write one of Always or On_Fail
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "順位"
   }
 }
@@ -33,7 +33,7 @@ worded :: service(manual) {
 stray :: service(manual) {
   queue   lane9 // error: unknown name "lane9" // hint: declare it: lane9 :: queue { … }
   jail    work_jail // error: unknown name "work_jail" // hint: declare it: work_jail :: jail { … }
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 'it'"'"'s — ok'
   }
 }

@@ -13,7 +13,7 @@ fact :: proc(n: int) -> int {
 FACTORIAL :: fact(5)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{FACTORIAL}
   }
 }

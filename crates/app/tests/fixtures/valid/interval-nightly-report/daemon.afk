@@ -20,7 +20,7 @@ nightly_report :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     ask reporter("Summarize what changed since the last run and write a status report.")
   }
 }

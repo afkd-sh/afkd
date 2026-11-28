@@ -14,7 +14,7 @@ bug_titles_by_age :: proc(cards: list[Card]) -> list[str] {
   fn.map(fn.sort_by(fn.filter(cards, is_bug), age), title)
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   cards := [
     Card{ title: "crash on start — 起動", labels: [ "bug" ], age: 9 },
     Card{ title: "dark mode", labels: [ "feature" ], age: 3 },

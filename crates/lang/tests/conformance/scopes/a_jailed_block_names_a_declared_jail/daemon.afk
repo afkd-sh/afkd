@@ -10,7 +10,7 @@ work_jail :: jail { network [ ] }
 lane :: queue
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "開始"
     jailed ops.locked {
       $ ./deploy.sh "本番 🚀"

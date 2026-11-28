@@ -14,13 +14,13 @@ again :: proc(run: core.Run, failed: core.Process_Error) -> str { // error: unkn
   "#{run.id}: #{failed.message}"
 }
 
-keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[str, fs.Error]
+keep :: proc(_r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[str, fs.Error]
 
-consult :: proc(a: core.Agent) { } // error: unknown type "core.Agent" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo
+consult :: proc(_a: core.Agent) { } // error: unknown type "core.Agent" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo
 
-hook :: proc(request: afkd.Webhook_Request) { } // error: unknown type "afkd.Webhook_Request" // hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Jail, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
+hook :: proc(_request: afkd.Webhook_Request) { } // error: unknown type "afkd.Webhook_Request" // hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Jail, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 
-enter :: proc(p: afkd.Scope) { } // error: afkd is not imported in this file // hint: add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: afkd.Scope cannot be a parameter or return type
+enter :: proc(_p: afkd.Scope) { } // error: afkd is not imported in this file // hint: add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: afkd.Scope cannot be a parameter or return type
 
 halt :: proc(s: core.Service) { // error: unknown type "core.Service" // hint: write afkd.Service, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   daemon.stop(s) // error: unknown name "daemon" // hint: did you mean "afkd.stop()"?

@@ -8,18 +8,18 @@ X :: [
 Y :: {
   a: 1,
 }
-f :: proc(n: int) { }
+f :: proc(_n: int) { }
 p :: proc(
-  a: int,
+  _a: int,
 ) {
   f(
     1,
   )
 }
 q :: proc() {
-  e: list[int] = [
+  _e: list[int] = [
   ]
-  m: map[str, int] = {
+  _m: map[str, int] = {
   }
-  z: list[int] = [ ]
+  _z: list[int] = [ ]
 }

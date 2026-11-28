@@ -5,18 +5,18 @@ import "afkd"; import "svc:fswatch"
 // §2.6's comma rules, as for a proc's parameters.
 x :: service(fswatch) {
   paths "日本"
-  on_run proc(run: afkd.Run changes: list[str]) { } // error: missing `,` between parameters // hint: separate parameters with `,`
+  on_run proc(_run: afkd.Run _changes: list[str]) { } // error: missing `,` between parameters // hint: separate parameters with `,`
 }
 
 y :: service(fswatch) {
   paths "日本"
-  on_run proc(run: afkd.Run, changes: list[str], ) { } // error: trailing `,` in a one-line parameter list // hint: drop it; only a parameter list spanning lines ends in `,`
+  on_run proc(_run: afkd.Run, _changes: list[str], ) { } // error: trailing `,` in a one-line parameter list // hint: drop it; only a parameter list spanning lines ends in `,`
 }
 
 z :: service(fswatch) {
   paths "docs"
   on_run proc(
-    run: afkd.Run,
-    changes: list[str] // error: missing trailing `,` in a multi-line parameter list // hint: a parameter list spanning lines ends every item with `,`
+    _run: afkd.Run,
+    _changes: list[str] // error: missing trailing `,` in a multi-line parameter list // hint: a parameter list spanning lines ends every item with `,`
   ) { }
 }

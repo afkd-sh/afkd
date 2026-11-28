@@ -7,7 +7,7 @@ import "afkd"; import "svc:monthly"
 zero :: service(monthly) {
   day 0 // error: day must be 1 to 31 or Last, First_Mon
   at  "18:00"
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "零"
   }
 }
@@ -15,7 +15,7 @@ zero :: service(monthly) {
 funday :: service(monthly) {
   day First_Funday // error: day has no value "First_Funday" // hint: write one of its words, such as day Last
   at  "18:00"
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "楽日"
   }
 }

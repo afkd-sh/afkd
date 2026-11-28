@@ -9,7 +9,7 @@ import "@test/meter"
 
 nightly :: service(interval) {
   every 1h
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     links: list[str] = ok(meter.links("T-1")) ?? [ ]
     for link in links {
       $ echo #{link}

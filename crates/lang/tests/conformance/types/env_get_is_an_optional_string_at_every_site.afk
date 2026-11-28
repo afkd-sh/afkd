@@ -16,6 +16,6 @@ reads :: proc(repo: str, label: str = env.get("LABEL") ?? "ラベル") {
     $ curl -fsS #{h}
   }
   n := env.get(3) // error: expected str, found int // note: parameter name of env.get takes a str // hint: write "3"
-  m := env.get("A") ?? 1 // error: expected str, found int // hint: write "1"
+  _m := env.get("A") ?? 1 // error: expected str, found int // hint: write "1"
   $ echo #{x} #{y} #{n ?? ""} #{OK} #{label}
 }

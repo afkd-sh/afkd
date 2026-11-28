@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "std:git"
 
 ship :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = git.rev_parse() // error: missing argument rev of git.rev_parse
     _ = git.changed_files() // error: missing argument from of git.changed_files
     _ = git.checkout() // error: missing argument rev of git.checkout

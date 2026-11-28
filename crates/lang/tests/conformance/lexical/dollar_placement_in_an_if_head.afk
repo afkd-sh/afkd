@@ -5,7 +5,7 @@ import "afkd"; import "svc:manual"
 // A `$` inside a condition takes the rest of the line, `{` too, so the `}` that closed
 // the `if` closes the slot, and the last one opens nothing.
 s :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
     if $ test -f x {
     }

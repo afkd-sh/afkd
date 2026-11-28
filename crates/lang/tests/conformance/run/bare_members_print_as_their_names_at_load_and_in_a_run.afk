@@ -50,7 +50,7 @@ CHECKED :: check(3)
 LEVELS  :: both_levels()
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     level: Level = High
     now := state_of(2)
     $ echo #{level} #{LEVELS[0]} #{LEVELS[1]} #{now == AT_LOAD} #{level == LEVELS[1]} #{level != Low}

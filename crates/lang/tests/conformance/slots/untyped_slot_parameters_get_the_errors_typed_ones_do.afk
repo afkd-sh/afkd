@@ -9,8 +9,8 @@ import "@test/kanban"
 typed :: service(fswatch) {
   paths [ "src" ]
   on_run proc(run: afkd.Run, changes: list[str]) {
-    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
-    more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats or two durations
+    _cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
+    _more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats or two durations
     shout(run) // error: expected str, found afkd.Run // note: parameter text of shout is declared here (daemon.afk:55)
   }
 }
@@ -18,29 +18,29 @@ typed :: service(fswatch) {
 untyped :: service(fswatch) {
   paths [ "src" ]
   on_run proc(run, changes) {
-    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
-    more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats or two durations
+    _cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
+    _more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats or two durations
     shout(run) // error: expected str, found afkd.Run // note: parameter text of shout is declared here (daemon.afk:55)
   }
 }
 
 typed_cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     $ echo #{card.titel} // error: kanban.Card has no field "titel" // hint: did you mean "title"?
   }
-  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
+  on_done proc(_run: afkd.Run, _card: kanban.Card, outcome: afkd.Outcome) {
+    _why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
   }
 }
 
 untyped_cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     $ echo #{card.titel} // error: kanban.Card has no field "titel" // hint: did you mean "title"?
   }
-  on_done proc(run, card, outcome) {
-    why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
+  on_done proc(_run, _card, outcome) {
+    _why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
   }
 }
 

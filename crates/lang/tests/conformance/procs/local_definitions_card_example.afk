@@ -5,7 +5,7 @@ import "afkd"
 import "svc:interval"
 import "ai:claude"
 
-review :: proc(run: afkd.Run, diff: str) -> bool {
+review :: proc(_run: afkd.Run, diff: str) -> bool {
   critic :: agent(claude) { model "opus"; effort High }
   MAX_TRIES :: 3
 

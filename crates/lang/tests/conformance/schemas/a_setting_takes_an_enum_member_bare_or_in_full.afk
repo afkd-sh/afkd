@@ -36,7 +36,7 @@ careful :: agent(claude) {
 
 nightly :: service(manual) {
   keep_runs On_Fail
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "#{ok(ask reviewer("review")) ?? ""} #{ok(ask careful("review")) ?? ""}"
   }
 }
@@ -44,28 +44,28 @@ nightly :: service(manual) {
 watcher :: service(fswatch) {
   paths  "src"
   events Create, Modify
-  on_run proc(run: afkd.Run, changes: list[str]) { }
+  on_run proc(_run: afkd.Run, _changes: list[str]) { }
 }
 
 triage :: service(tracker) {
   team         "ENG"
   min_priority Urgent
   only         Urgent, High
-  on_run proc(run, workspace, issue) { }
+  on_run proc(_run, _workspace, _issue) { }
 }
 
 full :: service(tracker) {
   team         "OPS"
   min_priority tracker.Priority.Urgent
   only         [ tracker.Priority.Urgent, High ]
-  on_run proc(run, workspace, issue) { }
+  on_run proc(_run, _workspace, _issue) { }
 }
 
 held :: service(tracker) {
   team         "QA"
   min_priority URGENT
   only         URGENT
-  on_run proc(run, workspace, issue) { }
+  on_run proc(_run, _workspace, _issue) { }
 }
 
 staging :: Target {

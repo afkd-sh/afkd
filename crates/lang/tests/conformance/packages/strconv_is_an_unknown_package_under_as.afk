@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"
 import "std:strconv" as conv // error: unknown std package "std:strconv" // hint: write import "std:float"
 
 tally :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     f := conv.parse_float("0.5 — 日本") ?? 0.0 // error: unknown name "conv" // hint: write float.from_str(…)
     $ echo "#{f}"
   }

@@ -81,7 +81,7 @@ by_lane :: proc(n: int) -> map[str, result[int, str]] {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     kept: result[int, str] = Ok(3)
     lane := Lane{ port: Err("closed"), retries: [ Ok(1), Err("x"), half(4) ] }
     total := value_of(Ok(5)) + value_of(Err("no"), backup=Ok(7)) + value_of(PORT)

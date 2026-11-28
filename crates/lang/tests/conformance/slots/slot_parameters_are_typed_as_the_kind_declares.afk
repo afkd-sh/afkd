@@ -14,7 +14,7 @@ watch :: service(fswatch) {
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, request: webhook.Request) {
     sig := request.headers["X-Hub ✓"] ?? ""
     if request.method == "POST" && sig != "" {
       $ deploy #{request.path} #{request.body}
@@ -33,9 +33,9 @@ cards :: service(kanban) {
       // error-next: cannot interpolate a kanban.Card // hint: interpolate one of its fields: #{card.<field>}
       $ echo #{card}
     }
-    n := outcome + 1 // error: cannot apply + to afkd.Outcome and int // hint: + takes two ints, two floats or two durations
-    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
-    why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
+    _n := outcome + 1 // error: cannot apply + to afkd.Outcome and int // hint: + takes two ints, two floats or two durations
+    _cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
+    _why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) { }
+  on_run proc(_run: afkd.Run, _card: kanban.Card) { }
 }

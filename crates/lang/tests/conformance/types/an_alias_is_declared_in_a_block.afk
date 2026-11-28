@@ -22,7 +22,7 @@ count :: proc(items: list[int], keep: proc(n: int) -> bool) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     Lanes :: map[str, list[str]]
     lanes: Lanes = { "日本": [ "a" ], "Zoë": [ ] }
     $ echo "#{count([ 1, -2, 3 ], positive)} #{len(lanes)}"

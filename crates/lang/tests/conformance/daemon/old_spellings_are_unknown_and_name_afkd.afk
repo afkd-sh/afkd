@@ -12,13 +12,13 @@ heavy :: queue {
 
 web :: service(manual) {
   queue heavy
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 起動
   }
 }
 
 upkeep :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     svc.start(web) // error: unknown name "svc" // hint: did you mean "afkd.start()"?
     svc.stop(web) // error: unknown name "svc" // hint: did you mean "afkd.stop()"?
     svc.restart(web) // error: unknown name "svc" // hint: did you mean "afkd.restart()"?

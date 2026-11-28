@@ -74,7 +74,7 @@ LOADED_NIL     :: maybe(nothing(true))
 LOADED_VALUE   :: maybe(nothing(false))
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     for root in [ "/empty", "/srv/動画", "" ] {
       count, items := scan(root)
       io.println("#{root}: #{count} [#{str.join(items, ", ")}]")

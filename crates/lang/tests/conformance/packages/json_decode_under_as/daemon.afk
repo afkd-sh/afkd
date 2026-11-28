@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"; import "std:json" as j
 import "shared"
 
 stars :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     page := ok(sh("printf '[]'")) ?? fail("no page")
     match j.decode[list[shared.Repo]](page.stdout) {
       Ok(repos) => {

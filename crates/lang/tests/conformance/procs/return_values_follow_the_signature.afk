@@ -19,7 +19,7 @@ label :: proc(urgent: bool) -> str {
 }
 
 nightly :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     return 1 // error: a slot returns no value // hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
   }
 }

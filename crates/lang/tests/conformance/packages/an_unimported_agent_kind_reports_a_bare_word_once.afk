@@ -6,9 +6,9 @@
 // brackets.
 import "std:io"
 
-main :: proc(args: list[str]) {
-  critic := claude.agent(model=opus) // error: agent kind claude is not imported in this file // hint: add import "ai:claude" at the top of the file // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
-  other := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
-  quick := codex.agent(effort=Hihg) // error: agent kind codex is not imported in this file // hint: add import "ai:codex" at the top of the file // error: unknown name "Hihg" // hint: did you mean High?
-  checker := codex.agent[list[str]](effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
+main :: proc() {
+  _critic :=claude.agent(model=opus) // error: agent kind claude is not imported in this file // hint: add import "ai:claude" at the top of the file // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
+  _other := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
+  _quick := codex.agent(effort=Hihg) // error: agent kind codex is not imported in this file // hint: add import "ai:codex" at the top of the file // error: unknown name "Hihg" // hint: did you mean High?
+  _checker := codex.agent[list[str]](effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
 }

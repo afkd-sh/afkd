@@ -6,20 +6,20 @@
 // member's own name, which a misspelling is not.
 import "afkd"; import "svc:daily"; import "@test/kanban"; import "ai:claude"
 
-gate :: proc(level: str) { }
+gate :: proc(_level: str) { }
 
 nightly :: service(daily) {
   at  [ "02:00" ]
   day [ Mon, Tue, Wed ]
   env { MODE: hihg } // error: unknown name "hihg" // hint: a string is quoted: "hihg"
-  on_run proc(run: afkd.Run) { }
+  on_run proc(_run: afkd.Run) { }
   on_stop proc() {
-    builder := claude.agent(
+    _builder := claude.agent(
       effort=Hihg, // error: unknown name "Hihg" // hint: did you mean High?
     )
     gate(hihg) // error: unknown name "hihg"
-    level := hihg // error: unknown name "hihg"
-    items := [ hihg ] // error: unknown name "hihg"
+    _level := hihg // error: unknown name "hihg"
+    _items := [ hihg ] // error: unknown name "hihg"
   }
 }
 

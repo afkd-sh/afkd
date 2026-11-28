@@ -2,7 +2,7 @@
 // spec: 4.3, 4.4
 split :: proc(s: str) -> (str, str) { return s, s }
 f :: proc() {
-  m := { k: "x" }
+  m := { k: "x" }; _ = m
   m.k, b := split("日本 x") // error: `:=` declares a plain name // hint: assign into a field or index with `=`
   a, c += split("a") // error: expected `:=` or `=` after the names, found `+=` // hint: declare the names with `:=`, or assign them with `=`
   _, _ = split("a") // error: a destructuring of only _ keeps nothing // hint: drop every value with `_ = …`

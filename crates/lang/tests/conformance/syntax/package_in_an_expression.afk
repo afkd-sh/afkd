@@ -8,5 +8,5 @@ s :: service(manual) {
     package main // error: found `package`
     A: "1",
   }
-  on_run proc(run: afkd.Run) { }
+  on_run proc(_run: afkd.Run) { }
 }

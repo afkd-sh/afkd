@@ -40,7 +40,7 @@ apply[T] :: proc(f: proc(x: T) -> T, x: T) -> T {
 }
 
 rows :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     names := [ "夜間", "Zoë 🦀" ]
     nothing: list[str] = [ ]
     seats := [ Row{ name: "日本 ✓", seats: 3 } ]

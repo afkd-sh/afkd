@@ -1,6 +1,6 @@
 import "afkd"
 
-release :: proc(model: str, paths: list[str]) {
+release :: proc(model: str, paths: list[str]) { _ = model
   label :: proc() -> str {
     "v1 — ünï ✓"
   }
@@ -25,8 +25,8 @@ release :: proc(model: str, paths: list[str]) {
     }
   }
   tag := "tag"
-  wrap :: proc(depth: int) -> str {
-    note := "note"
+  wrap :: proc(depth: int) -> str { _ = depth
+    note := "note"; _ = note
     inner :: proc() -> str {
       "#{note}#{tag}#{model}" // error: inner is bound at load with ::, so it cannot read the local note // hint: make it a value made when the code runs: inner := proc(…) { … } // error: inner is bound at load with ::, so it cannot read the local tag // hint: make it a value made when the code runs: inner := proc(…) { … } // error: inner is bound at load with ::, so it cannot read the parameter model // hint: make it a value made when the code runs: inner := proc(…) { … }
     }

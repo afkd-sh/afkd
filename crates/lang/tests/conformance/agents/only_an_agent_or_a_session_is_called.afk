@@ -8,7 +8,7 @@ coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     maybe: claude.Session? = nil
     _ = maybe("plan") // error: cannot call maybe, a claude.Session?, which may be nil // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
     notes := "notes"

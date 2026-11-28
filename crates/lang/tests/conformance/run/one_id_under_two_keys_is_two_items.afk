@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"; import "std:list"
 import "@test/items"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     first := ok(items.card("c-7", "items:c-7", title="Fix the login page")) ?? fail("no card")
     other := ok(items.card("c-7", "items:c-8", title="Fix the login page")) ?? fail("no card")
     $ echo ids #{first.id} and #{other.id} keys #{first.key} and #{other.key}

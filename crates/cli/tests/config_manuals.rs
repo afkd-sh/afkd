@@ -2147,6 +2147,37 @@ fn no_repo_afk_file_or_fence_has_code_that_never_runs() {
 }
 
 #[test]
+fn no_repo_afk_file_or_fence_leaves_a_name_unread() {
+    // No fence, example, gallery lesson or fixture binds a local or a parameter its code
+    // never reads (reference §16.4): what a reader copies lints clean. A name kept on purpose
+    // starts with `_`, as in `on_run proc(_run)`, so the scan is not vacuous: a fence that
+    // keeps one unread is found.
+    fn unread(diagnostic: &afkd_lang::Diagnostic) -> bool {
+        matches!(
+            diagnostic.lint,
+            Some(afkd_lang::Lint::UnusedVariable | afkd_lang::Lint::UnusedParameter)
+        )
+    }
+    let left = found_in_repo(unread);
+    assert!(
+        left.is_empty(),
+        "{} name(s) are bound and never read: read them, or rename each _name:\n\n{}",
+        left.len(),
+        left.join("\n")
+    );
+    let plugins = in_process_plugins();
+    let one = fence::Input::Block {
+        shape: Shape::Complete,
+        source: "ship :: proc(tag: str) {\n  $ echo 日本\n}\n".to_owned(),
+    };
+    assert_eq!(
+        found_in_process("probe", &one, &plugins, unread).len(),
+        1,
+        "an unread parameter is found"
+    );
+}
+
+#[test]
 fn no_repo_afk_file_or_fence_writes_a_slot_without_proc() {
     // No fence, example, gallery lesson or fixture writes a slot as `key(params) { … }`:
     // a slot is a setting whose value is a proc (reference §10.3), so what a reader copies

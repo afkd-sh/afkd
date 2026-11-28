@@ -7,87 +7,87 @@ bare :: service(manual) // error: missing required setting "on_run" for service(
 
 none :: service(manual) {
   instances n(0) // error: n takes 1 to 10 copies, not 0
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 many :: service(manual) {
   instances n(11) // error: n takes 1 to 10 copies, not 11
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 quoted :: service(manual) {
   instances "n(2)" // error: instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...})
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 empty :: service(manual) {
   description "" // error: description is empty // hint: describe the service, or drop the setting
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 wordy :: service(manual) {
   description "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé" // error: description is 201 characters long, over the 200 allowed
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 tabbed :: service(manual) {
   description "builds\tand ships" // error: description holds the control character \t // hint: remove it: a description is one line of text
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 fine :: service(manual) {
   description "ビルドして出荷する: builds and ships 🚀"
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 iconic :: service(manual) {
   icon "🚀" // error: unknown setting "icon" for service(manual) // hint: its settings are on_run, on_start, on_stop, work_dir
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 plain_main :: service(plain) { // error: plugin plain marks no main service kind // hint: name one of its kinds: service(plain.check)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 qualified :: service(kanban.card) { // error: kanban.card is the main kind of plugin kanban // hint: write service(kanban)
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }
 
 worker :: service(kanban.fast) { // error: kanban.fast is an agent kind, not a service kind // hint: declare an agent of it: agent(kanban.fast)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 typo :: service(kanban.prr) { // error: unknown service kind "kanban.prr" // hint: did you mean "kanban.pr"?
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
 
 prs :: service(kanban.pr) {
   repo "afkd"
-  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run proc(_run: afkd.Run, _pr: kanban.Pull_Request) {
     $ make
   }
 }

@@ -275,7 +275,7 @@ test "passes" {
 
 #[test]
 fn a_site_reached_twice_writes_what_it_wrote_the_first_time() {
-    let src = "test \"twice\" {\n  for i in 0..<3 {\n    inspect(i)\n  }\n}\n\ntest \"same\" {\n  for i in 0..<3 {\n    inspect(\"x\")\n  }\n}\n\ntest \"wanted\" {\n  for i in 0..<2 {\n    inspect(i, want=\"0\")\n  }\n}\n";
+    let src = "test \"twice\" {\n  for i in 0..<3 {\n    inspect(i)\n  }\n}\n\ntest \"same\" {\n  for _i in 0..<3 {\n    inspect(\"x\")\n  }\n}\n\ntest \"wanted\" {\n  for i in 0..<2 {\n    inspect(i, want=\"0\")\n  }\n}\n";
     let (report, ran, snapshots) = one(src, Tests::Update(&[]));
     assert_eq!(report, "");
     assert_eq!(

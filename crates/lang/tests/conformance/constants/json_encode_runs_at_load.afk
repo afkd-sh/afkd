@@ -36,7 +36,7 @@ written :: proc(r: Row, indent: bool) -> str {
 CALLED :: written(KIA, true)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     Seat :: struct { row: int, mark: str? }
     SEAT_TEXT :: json.encode(Seat{ row: 2, mark: nil })
 

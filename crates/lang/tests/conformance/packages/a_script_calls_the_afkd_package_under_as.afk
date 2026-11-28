@@ -6,7 +6,7 @@
 import "afkd" as rt
 import "std:io"
 
-halt :: proc(s: rt.Service, lane: str, q: rt.Queue, ~r: rt.Run, ~o: rt.Outcome, ~j: rt.Jail, ~pr: rt.Process_Result, ~pe: rt.Process_Error, ~e: rt.Error) {
+halt :: proc(s: rt.Service, lane: str, _q: rt.Queue, ~r: rt.Run, ~o: rt.Outcome, ~j: rt.Jail, ~pr: rt.Process_Result, ~pe: rt.Process_Error, ~e: rt.Error) {
   _ = rt.start(s.name, wait=true)
   _ = rt.stop("lunchbox.develop", wait=true)
   _ = rt.restart("develop.#{r.id}", wait=true)
@@ -25,7 +25,7 @@ show :: proc(err: rt.Daemon_Error) {
   io.println("デーモン: #{err.message} (#{err.service})")
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   match rt.reload() {
     Ok() => { }
     Err(err) => show(err)

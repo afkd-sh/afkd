@@ -4,7 +4,7 @@
 import "afkd"; import "svc:manual"; import "std:json"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut deep := "1"
     for _ in 0..<129 {
       deep = "[#{deep}]"

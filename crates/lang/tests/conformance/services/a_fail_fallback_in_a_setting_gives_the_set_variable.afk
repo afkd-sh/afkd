@@ -21,7 +21,7 @@ deploy :: service(webhook) {
   secret env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset")
   queue  lanes
 
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, _request: webhook.Request) {
     $ ./deploy.sh
   }
 }
@@ -30,7 +30,7 @@ publish :: service(manual) {
   jail work_jail
   env  { GH_TOKEN: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset") }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ gh release create
   }
 }

@@ -21,7 +21,7 @@ develop :: service(kanban) {
     kanban.add_member(card) // warning: the result[nil, kanban.Error] that kanban.add_member returns is never used // hint: match it, as in match kanban.add_member(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.add_member(…)
     kanban.add_member(card, "me") // warning: the result[nil, kanban.Error] that kanban.add_member returns is never used // hint: match it, as in match kanban.add_member(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.add_member(…)
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }
@@ -35,6 +35,6 @@ nightly :: service(interval) {
   }
 }
 
-card_of :: proc(run: afkd.Run) -> kanban.Card {
+card_of :: proc(_run: afkd.Run) -> kanban.Card {
   kanban.me // error: plugin kanban has no value "me": plugins expose no values // hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
 }

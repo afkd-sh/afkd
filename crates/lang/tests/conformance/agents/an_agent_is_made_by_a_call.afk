@@ -31,7 +31,7 @@ maybe :: agent(claude) -> Report? { effort Xhigh }
 deep :: agent(codex) -> map[str, list[Bad_File?]] { model "gpt-5.1-codex"; effort Minimal }
 counter :: agent(codex) -> int { timeout 90s }
 
-count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = High) -> int {
+count :: proc(a: claude.Agent[list[Bad_File]], _effort: claude.Effort = High) -> int {
   len(ok(ask a("find every invalid file in the dir — 日本 ✓")) ?? [])
 }
 
@@ -40,7 +40,7 @@ audit :: proc(card: str) -> claude.Session[list[Bad_File]] {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     critic := claude.agent[Level](effort=Low, model="haiku")
     level: Level = ok(ask critic("how bad is it?")) ?? Low
     said: str = ok(ask plain("hi ✓")) ?? ""

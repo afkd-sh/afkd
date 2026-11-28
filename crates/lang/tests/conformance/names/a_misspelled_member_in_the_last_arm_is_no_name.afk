@@ -11,7 +11,7 @@ lane_of :: proc(name: str) -> result[str, str] {
 typo :: proc(level: Level) {
   match level {
     Low => $ echo low
-    Hgh => $ echo high // error: local "Hgh" is not lower_snake // hint: rename it to "hgh"
+    Hgh => $ echo high #{Hgh} // error: local "Hgh" is not lower_snake // hint: rename it to "hgh"
   }
 }
 

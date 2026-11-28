@@ -29,7 +29,7 @@
 //! guard** —
 //!
 //! ```text
-//! on_run proc(run: afkd.Run) {
+//! on_run proc(_run: afkd.Run) {
 //!   match sh("test ! -f done.marker") {
 //!     Ok(_) => {
 //!       …work…
@@ -417,7 +417,7 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
 /// for the tests whose subject is the plugins tree rather than a config's use of it, and the
 /// placeholder entry a client or probe home needs only so it loads.
 pub(crate) const NEUTRAL: &str =
-    "import \"afkd\"; import \"svc:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
+    "import \"afkd\"; import \"svc:manual\"\n\nnoop :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ true\n  }\n}\n";
 
 /// A **client** home: [`NEUTRAL`] as its `daemon.afk`, which names nothing a remote reply
 /// could be confused with. A client reads no file of its own, so a gated daemon's password is
@@ -2227,7 +2227,7 @@ worker :: service(interval) {{
   work_dir "{home}"
   jail     locked
 
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       Ok(_) => {{
         $ touch done.marker

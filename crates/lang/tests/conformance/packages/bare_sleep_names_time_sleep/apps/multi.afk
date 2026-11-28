@@ -4,7 +4,7 @@ settle :: proc(base: duration) {
   sleep( // error: unknown name "sleep" // hint: write time.sleep(…)
     base + 5s,
   )
-  pause := sleep // error: unknown name "sleep" // hint: write time.sleep(d)
+  _pause := sleep // error: unknown name "sleep" // hint: write time.sleep(d)
 }
 
 nap :: proc() {

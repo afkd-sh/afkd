@@ -15,6 +15,6 @@ typo :: proc() -> claude.Effort {
   claude.Effort.Hgih // error: claude.Effort has no member "Hgih" // hint: did you mean claude.Effort.High?
 }
 
-deep :: proc(effort: scribe.Effort) -> int { // error: plugin scribe has no handle type "Effort" // hint: its worker kinds' types are scribe.Deep_Agent, scribe.Agent or scribe.Reply
+deep :: proc(_effort: scribe.Effort) -> int { // error: plugin scribe has no handle type "Effort" // hint: its worker kinds' types are scribe.Deep_Agent, scribe.Agent or scribe.Reply
   1
 }

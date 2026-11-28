@@ -43,7 +43,7 @@ shrunk :: proc(xs: list[str]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut labels := [ "a" ]
     push(mut labels, "日本 ✓")
     $ echo #{len(labels)} #{labels[1]}

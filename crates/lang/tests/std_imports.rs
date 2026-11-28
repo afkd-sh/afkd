@@ -72,7 +72,7 @@ import "svc:webhook" as hook
 deploy :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run proc(run: afkd.Run, request: hook.Request) {
+  on_run proc(_run: afkd.Run, request: hook.Request) {
     $ echo #{request.path}
   }
 }
@@ -94,7 +94,7 @@ import "svc:monthly" as mo
 beat :: service(every) {
   every 30m
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo alive — 生存確認 ✓
   }
 }
@@ -102,7 +102,7 @@ beat :: service(every) {
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make nightly
   }
 }
@@ -119,13 +119,13 @@ report :: service(mo) {
   day 28
   at  "09:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make report
   }
 }
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -174,7 +174,7 @@ nightly :: service(daily) {
 }
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -212,7 +212,7 @@ import "svc:webhook" as hook
 beat :: service(every) {
   every 30m
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo alive — 生存確認 ✓
   }
 }
@@ -220,7 +220,7 @@ beat :: service(every) {
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make nightly
   }
 }
@@ -237,13 +237,13 @@ report :: service(monthly) {
   day 28
   at  "09:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make report
   }
 }
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -251,7 +251,7 @@ deploy :: service(manual) {
 rebuild :: service(fswatch) {
   paths [ "src/", "docs/日本語/" ]
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, changes: list[str]) {
     $ make #{changes[0]}
   }
 }
@@ -259,7 +259,7 @@ rebuild :: service(fswatch) {
 doorbell :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run proc(run: afkd.Run, request: hook.Request) {
+  on_run proc(_run: afkd.Run, request: hook.Request) {
     $ echo #{request.method} #{request.headers["x-kanban-event"] ?? "—"}
   }
 }
@@ -295,8 +295,8 @@ fn one_service(import: &str, kind: &str, name: &str) -> String {
         _ => "",
     };
     let params = match kind {
-        "fswatch" => ", changes: list[str]".to_owned(),
-        "webhook" => format!(", request: {name}.Request"),
+        "fswatch" => ", _changes: list[str]".to_owned(),
+        "webhook" => format!(", _request: {name}.Request"),
         _ => String::new(),
     };
     format!(
@@ -525,7 +525,7 @@ weekend :: proc(day: {ns}.Weekday) -> bool {{
 }}
 
 stopwatch :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     start := {ns}.now()
     took := {ns}.since(start)
     unix := {ns}.to_unix(start)
@@ -654,7 +654,7 @@ fn tally(imports: &str, int: &str, float: &str) -> String {
         r##"import "afkd"; import "svc:manual"{imports}
 
 tally :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     n := {int}.from_str(" 42\n")
     f := {float}.from_str("日本 — 0.5 ✓")
     t := {float}.to_str(float(ok(n) ?? 0))
@@ -755,7 +755,7 @@ fn flags(imports: &str, ns: &str) -> String {
         r##"import "afkd"; import "svc:manual"{imports}
 
 flags :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     dry: result[bool, {ns}.Error] = {ns}.from_str(" false\n")
     loud: bool? = {ns}.parse_str("日本 — On ✓")
     t := {ns}.to_str(ok(dry) ?? false)
@@ -777,7 +777,7 @@ Row :: struct {{ id: str }}
 Page :: struct {{ items: list[Row], total: int }}
 
 catalog :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     ran := sh("printf '%s' '{{\"items\":[{{\"id\":\"6ac7…\"}}],\"total\":690}}'")
     page := ok(ran) ?? fail("no page")
     found := {ns}.decode[Page](page.stdout)
@@ -818,7 +818,7 @@ fn asker(imports: &str, ns: &str) -> String {
         r##"import "afkd"; import "svc:manual"{imports}
 
 asker :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     name := {ns}.read_line("名前 — branch to review: ")
     rest := {ns}.read_line()
     {ns}.print("got: ")
@@ -858,8 +858,8 @@ fn deployer(imports: &str, ns: &str) -> String {
         r#"import "afkd"; import "svc:manual"{imports}
 
 deployer :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
-    platform := {ns}.platform()
+  on_run proc(_run: afkd.Run) {{
+    platform :={ns}.platform()
     host := {ns}.hostname()
     rsync := {ns}.which("rsync")
     if rsync == nil {{ fail("rsync is missing on #{{host}} — 日本 ✓") }}
@@ -899,7 +899,7 @@ fn fingerprinter(imports: &str, text_ns: &str, fs_ns: &str) -> String {
         r#"import "afkd"; import "svc:manual"{imports}
 
 fingerprint :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     ran := $ git diff origin/master
     diff := ok(ran) ?? fail("git diff failed")
     key := {text_ns}.sha256(diff.stdout)
@@ -946,7 +946,7 @@ fn subjects(imports: &str, ns: &str) -> String {
         r#"import "afkd"; import "svc:manual"{imports}
 
 subjects :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     ran := $ git log --format=%s
     log := ok(ran) ?? fail("git log failed")
     breaking := {ns}.match("(?m)^\\w+!:", log.stdout)
@@ -988,8 +988,8 @@ fn ledger(imports: &str, ns: &str) -> String {
         r#"import "afkd"; import "svc:manual"{imports}
 
 ledger :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
-    oere := [ 1250, 87, 3, 4999 ]
+  on_run proc(_run: afkd.Run) {{
+    oere :=[ 1250, 87, 3, 4999 ]
     costs := [ 0.42, 1.5, 0.08 ]
     total := {ns}.sum(oere)
     kronor := {ns}.round(float(total) / 100.0, places=2)
@@ -1054,8 +1054,8 @@ fn price_list(imports: &str, ns: &str) -> String {
         r#"import "afkd"; import "svc:manual"{imports}
 
 prices :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
-    maps := {ns}.decode("vara;öre\nkaffe — 日本;1250\n", sep=";")
+  on_run proc(_run: afkd.Run) {{
+    maps :={ns}.decode("vara;öre\nkaffe — 日本;1250\n", sep=";")
     rows := {ns}.decode_rows("\"a, b\",✓\n")
     report := {ns}.encode(ok(rows) ?? [ ], sep="\t")
     $ echo #{{len(ok(maps) ?? [ ])}} #{{report}}
@@ -1094,8 +1094,8 @@ fn api_caller(imports: &str, ns: &str) -> String {
         r#"import "afkd"; import "svc:manual"{imports}
 
 pinger :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
-    resp := {ns}.http_get("https://api.example.com/v1/日本", headers={{ accept: "✓" }})
+  on_run proc(_run: afkd.Run) {{
+    resp :={ns}.http_get("https://api.example.com/v1/日本", headers={{ accept: "✓" }})
     sent := {ns}.http_post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
     gone := {ns}.http_request("delete", "https://api.example.com/v1/1", body="")
     match resp {{
@@ -1147,7 +1147,7 @@ fn archiver(imports: &str, ns: &str) -> String {
         r#"import "afkd"; import "svc:manual"{imports}
 
 archive :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     report := {ns}.join([ "reports", "日本", "rapport — ü.md" ])
     name := {ns}.base(report)
     parent := {ns}.dir(report)
@@ -1197,7 +1197,7 @@ fn tidier(imports: &str, ns: &str) -> String {
         r#"import "afkd"; import "svc:manual"{imports}
 
 tidy :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     rows := {ns}.lines((ok(sh("git branch --list")) ?? fail("no branches")).stdout)
     first := {ns}.trim(rows[0])
     words := {ns}.split(first, "-")
@@ -1244,8 +1244,8 @@ fn sampler(imports: &str, ns: &str) -> String {
         r#"import "afkd"; import "svc:manual"{imports}
 
 sample :: service(manual) {{
-  on_run proc(run: afkd.Run) {{
-    id := {ns}.uuid_v4()
+  on_run proc(_run: afkd.Run) {{
+    id :={ns}.uuid_v4()
     wait := {ns}.int(5, 30)
     roll := {ns}.float()
     $ echo #{{id}} #{{wait}} #{{roll < 0.1}} — 日本 ✓

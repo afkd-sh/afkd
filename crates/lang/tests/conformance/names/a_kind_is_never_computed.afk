@@ -14,7 +14,7 @@ writer :: KIND.agent( // error: constant "writer" is not UPPER_SNAKE // hint: re
 )
 
 tidy :: service(TRIGGER) { // error: unknown service kind "TRIGGER" // hint: compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "整頓"
   }
 }

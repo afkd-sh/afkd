@@ -9,7 +9,7 @@ Level :: enum { Low, High }
 Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
 catalog :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     row := Row{
       id: "6ac7",
       title: "Kia Ceed — 日本 ✓",

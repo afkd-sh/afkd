@@ -10,7 +10,7 @@ Level :: enum { Low, High }
 Row :: struct { name: str, level: Level, seats: int, note: str?, tags: map[str, int] }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     page := ok(sh("printf '%s\\n' '[{\"name\":\"Kia — 日本 ✓\",\"level\":\"High\",\"seats\":5,\"tags\":{\"日本\":1,\"a.b\":2}},{\"name\":\"VW \\\"ID.3\\\"\",\"level\":\"Low\",\"seats\":4,\"note\":null,\"tags\":{}}]'")) ?? fail("no page")
     match json.decode[list[Row]](page.stdout) {
       Ok(rows) => {

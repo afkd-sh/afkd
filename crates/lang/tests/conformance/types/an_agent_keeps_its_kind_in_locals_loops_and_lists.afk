@@ -21,6 +21,6 @@ site :: service(manual) {
     _ = ask q("review")
     // error-next: codex.Agent has no field "cost" // hint: its fields are turns and duration
     $ echo "#{q.turns} #{q.cost}"
-    team := [builder, reviewer] // error: list items share one type: expected claude.Agent, found codex.Agent // hint: every item has the first item's type, claude.Agent
+    _team := [builder, reviewer] // error: list items share one type: expected claude.Agent, found codex.Agent // hint: every item has the first item's type, claude.Agent
   }
 }

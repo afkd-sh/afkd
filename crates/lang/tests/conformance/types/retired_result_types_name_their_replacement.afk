@@ -3,10 +3,10 @@
 import "afkd"; import "std:fs"
 import "@test/kanban"
 
-keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[str, fs.Error]
-ran :: proc(p: afkd.Process_Result) { }
-typo :: proc(e: fs.Eror) { } // error: unknown type "fs.Eror" // hint: did you mean "fs.Error"?
-odd :: proc(w: kanban.Widget, e: kanban.Error?) { } // error: plugin kanban has no handle type "Widget" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
+keep :: proc(_r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[str, fs.Error]
+ran :: proc(_p: afkd.Process_Result) { }
+typo :: proc(_e: fs.Eror) { } // error: unknown type "fs.Eror" // hint: did you mean "fs.Error"?
+odd :: proc(_w: kanban.Widget, _e: kanban.Error?) { } // error: plugin kanban has no handle type "Widget" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
 
 // An error a config holds of its own is still optional, and still no result.
 same :: proc(a: fs.Error?, b: fs.Error?, moved: kanban.Error?) -> bool {
@@ -18,7 +18,7 @@ same :: proc(a: fs.Error?, b: fs.Error?, moved: kanban.Error?) -> bool {
 
 develop :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     if fs.make_dir("cache ünï").ok { // error: result[nil, fs.Error] has no field "ok" // hint: read the error with match: match fs.make_dir("cache ünï") { Ok() => { }; Err(e) => … }
       $ echo made
     }

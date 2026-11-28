@@ -86,6 +86,10 @@ pub enum Lint {
     ShadowedName,
     /// A local, a parameter or an arm's binding declared `mut` that nothing changes.
     UnusedMut,
+    /// A local, a loop variable or an arm's binding that nothing reads.
+    UnusedVariable,
+    /// A proc's, a slot's or `main`'s parameter that the body never reads.
+    UnusedParameter,
     /// A `name := proc(…) { … }` that reads nothing of the code around it, which `::` declares
     /// the same.
     ProcReadsNoLocals,
@@ -118,7 +122,7 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::DigitGrouping,
@@ -131,6 +135,8 @@ impl Lint {
         Self::TooManyLines,
         Self::ShadowedName,
         Self::UnusedMut,
+        Self::UnusedVariable,
+        Self::UnusedParameter,
         Self::ProcReadsNoLocals,
         Self::ProcDescription,
         Self::ScratchDirBound,
@@ -162,6 +168,8 @@ impl Lint {
             Self::TooManyLines => "too-many-lines",
             Self::ShadowedName => "shadowed-name",
             Self::UnusedMut => "unused-mut",
+            Self::UnusedVariable => "unused-variable",
+            Self::UnusedParameter => "unused-parameter",
             Self::ProcReadsNoLocals => "proc-reads-no-locals",
             Self::ProcDescription => "proc-description",
             Self::ScratchDirBound => "scratch-dir-bound",

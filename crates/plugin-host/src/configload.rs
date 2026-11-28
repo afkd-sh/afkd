@@ -589,11 +589,11 @@ mod tests {
         let files = tree(&[
             (
                 "daemon.afk",
-                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\nimport \"@acme/kanban\"\nimport \"jobs\"\n\n// 監視 — the configuration\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
+                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\nimport \"@acme/kanban\"\nimport \"jobs\"\n\n// 監視 — the configuration\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
             ),
             (
                 "jobs/jobs.afk",
-                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
+                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\n\nnightly :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ true\n  }\n}\n",
             ),
         ]);
         assert_eq!(missing_plugins(&files, &plugins, agents()), ["@acme/jobs"]);
@@ -683,10 +683,10 @@ develop :: service(kanban) {
   review_lst   "Ready — 準備"
   discuss_with nobody
   settle       10s~20s
-  on_claim proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_claim proc(_run: afkd.Run, card: kanban.Card, _outcome: afkd.Outcome) {
     $ echo "claimed #{card.title}"
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }
@@ -700,7 +700,7 @@ import "@acme/absent"
 
 stray :: service(kanban.pr) {
   repo "acme/web"
-  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run proc(_run: afkd.Run, _pr: kanban.Pull_Request) {
     $ make
   }
 }
@@ -731,8 +731,8 @@ board/cards.afk:8:16: error: settle takes no jitter range
                ^^^^^^^
   hint: write one duration
 board/cards.afk:9:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
-  on_claim proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-                ^^^^^^^^^^^^^
+  on_claim proc(_run: afkd.Run, card: kanban.Card, _outcome: afkd.Outcome) {
+                ^^^^^^^^^^^^^^
   hint: write on_claim proc(card)
 board/elsewhere.afk:3:8: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
@@ -742,9 +742,9 @@ board/elsewhere.afk:5:18: error: unknown service kind "kanban.pr"
 stray :: service(kanban.pr) {
                  ^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
-board/elsewhere.afk:7:34: error: unknown type "kanban.Pull_Request"
-  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
-                                 ^^^^^^^^^^^^^^^^^^^
+board/elsewhere.afk:7:36: error: unknown type "kanban.Pull_Request"
+  on_run proc(_run: afkd.Run, _pr: kanban.Pull_Request) {
+                                   ^^^^^^^^^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
 plugins/@examples/web_ui.afk:1:6: error: expected int, found str
 port "8080"

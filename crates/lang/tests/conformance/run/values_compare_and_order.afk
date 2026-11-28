@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 Repo :: struct { path: str, checks: list[str] }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{"Z" < "a"} #{"é" > "z"} #{"release/1.9" < "release/2.0"} #{"日本" >= "日"}
     $ echo #{[ 1, 2 ] == [ 1, 2 ]} #{[ 1, 2 ] != [ 2, 1 ]} #{{ a: 1, b: 2 } == { b: 2, a: 1 }}
     $ echo #{-0.0 == 0.0} #{90m == 1h30m} #{7d == 168h} #{1s500ms > 1s}

@@ -16,7 +16,7 @@ WIDTH   :: len("日本 ✓") + len(SITES) + len([ [ 1 ], [ 2, 3 ] ])
 ALL     :: HAS && NAMED && LISTED && STAGED && WIDTH == 9
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     if ALL {
       $ echo #{WIDTH}
     }

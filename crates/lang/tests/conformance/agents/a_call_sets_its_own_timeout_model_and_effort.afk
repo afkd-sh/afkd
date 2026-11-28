@@ -26,7 +26,7 @@ review :: proc(a: claude.Agent, diff: str, model: str, ~effort: claude.Effort, ~
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := ask critic("Review this diff — 日本 ✓", model="opus", effort=High, timeout=2h)
     b := ask critic("again", model="claude-opus-5 — preview")
     c := ask critic("and again", effort=THOROUGH)

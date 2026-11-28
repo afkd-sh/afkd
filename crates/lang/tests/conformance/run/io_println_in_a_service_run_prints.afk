@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:io"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     io.print("名前: ")
     $ echo between
     io.println("日本 ✓ $HOME `id` 'q' * ; ls")

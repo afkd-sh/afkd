@@ -6,10 +6,10 @@ import "afkd"; import "svc:manual"
 // after the first of a `return`, and an assignment inside a `#{…}`: each is the one
 // error, at the `$`.
 s :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    x := 1
+  on_run proc(_run: afkd.Run) {
+    _x := 1
     // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` // error-next: missing argument cmd of sh
-    r := sh($ ls 日本)
+    _r := sh($ ls 日本)
     // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
     x = x + $ ls
     // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`

@@ -16,7 +16,7 @@ acme :: service(daily) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     nightly_depoly()
   }
 }

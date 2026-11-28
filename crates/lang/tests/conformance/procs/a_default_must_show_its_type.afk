@@ -8,11 +8,11 @@ Stage :: enum { Canary, Stable }
 
 deploy :: proc( // warning: takes 6 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
   host: str,
-  notify := nil, // error: nil has no type of its own // hint: write `notify: T = default`
-  hook := ( nil ), // error: nil has no type of its own // hint: write `hook: T = default`
-  tags := [ ], // error: cannot infer the item type of an empty list // hint: write `tags: T = default`
-  labels := { }, // error: cannot infer the value type of an empty map // hint: write `labels: T = default`
-  stage := Canary, // error: unknown name "Canary" // hint: did you mean Stage.Canary?
+  _notify := nil, // error: nil has no type of its own // hint: write `_notify: T = default`
+  _hook := ( nil ), // error: nil has no type of its own // hint: write `_hook: T = default`
+  _tags := [ ], // error: cannot infer the item type of an empty list // hint: write `_tags: T = default`
+  _labels := { }, // error: cannot infer the value type of an empty map // hint: write `_labels: T = default`
+  _stage := Canary, // error: unknown name "Canary" // hint: did you mean Stage.Canary?
 ) {
   $ echo #{host}
 }

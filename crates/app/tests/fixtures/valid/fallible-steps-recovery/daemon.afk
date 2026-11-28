@@ -18,7 +18,7 @@ nightly_job :: service(interval) {
     fs.make_dir("cache", parents=true)
   }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./scripts/build-report.sh cache
     match sh("test -f cache/report.json") {
       Ok(_) => $ ./scripts/publish.sh cache/report.json

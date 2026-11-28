@@ -15,7 +15,7 @@ Fleet :: struct { daemon: afkd.Daemon, lane: str }
 
 web :: service(manual) {
   queue heavy
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 起動
   }
 }
@@ -25,7 +25,7 @@ drain :: proc(d: afkd.Daemon?, name: str) -> result[nil, afkd.Daemon_Error] {
 }
 
 upkeep :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     orion := afkd.connect("orion")
     vega := afkd.connect("[2001:db8::1]:9000", password=env.get("ORION_PW"))
     fleet := Fleet{ daemon: afkd.connect("build-box.lan:8788"), lane: "ops.重い" }

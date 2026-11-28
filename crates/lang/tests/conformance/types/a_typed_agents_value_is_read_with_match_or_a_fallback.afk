@@ -22,7 +22,7 @@ first_path :: proc() -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match ask finder("find all invalid files in the dir — 日本") {
       Ok(found) => {
         for bad in found {

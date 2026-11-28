@@ -15,7 +15,7 @@ Page :: struct { items: list[Row], total: int? }
 researcher :: agent(claude)
 
 catalog :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     key := env.get("CATALOG_KEY") ?? fail("CATALOG_KEY is unset")
     auth := "Authorization: Bearer #{key}"
     url := "#{BASE}?missing=true&limit=50"

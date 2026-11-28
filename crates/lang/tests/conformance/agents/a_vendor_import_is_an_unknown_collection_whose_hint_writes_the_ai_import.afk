@@ -18,7 +18,7 @@ count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     notes := claude.session(finder, key="files")
     review: result[str, cx.Error] = ask reviewer("review #{count(finder)} files")
     $ echo "#{len(ok(ask notes("again")) ?? [])} #{ok(review) ?? ""}"

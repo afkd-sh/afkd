@@ -21,7 +21,7 @@ periodic_cleanup :: service(interval) {
   every    1h
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./scripts/cleanup.sh
   }
 }
@@ -32,7 +32,7 @@ check_on_change :: service(fswatch) {
   debounce 1s
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, _changes: list[str]) {
     lint_and_test()
   }
 }
@@ -41,7 +41,7 @@ nightly_full :: service(daily) {
   at       "02:00"
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     lint_and_test()
   }
 }

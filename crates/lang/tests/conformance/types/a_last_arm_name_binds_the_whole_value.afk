@@ -20,11 +20,11 @@ hand_on :: proc(name: str) -> result[nil, str] {
 
 after :: proc(level: Level) {
   match level {
-    mut other => other = Low
+    mut _other => _other = Low
     Low => $ echo calm // error: this arm never runs: _ above takes every case // hint: move _ last, or drop this arm
   }
   match level {
-    mut other => other = Low
+    mut _other => _other = Low
     _ => $ echo rest // error: this arm never runs: _ above takes every case // hint: move _ last, or drop this arm
   }
   match level {

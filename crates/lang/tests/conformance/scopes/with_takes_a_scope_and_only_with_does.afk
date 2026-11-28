@@ -12,7 +12,7 @@ scoped :: proc() {
     $ true
   }
   git.worktree("origin/master") // error: an afkd.Scope is valid only directly after with // hint: enter it: with git.worktree("origin/master") { … }
-  wt := git.worktree("origin/master") // error: an afkd.Scope is valid only directly after with // hint: enter it: with git.worktree("origin/master") { … }
+  _wt := git.worktree("origin/master") // error: an afkd.Scope is valid only directly after with // hint: enter it: with git.worktree("origin/master") { … }
   jailed work_jail {
     with (env.vars({ DEPLOY_ENV: "staging" })) {
       $ ./deploy.sh

@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:int"
 
 tally :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     n := strconv.parse_int(" 42\n") ?? 0 // error: unknown name "strconv" // hint: write int.from_str(…)
     m := ok(int.from_str("四二")) ?? -1
     f := strconv.parse_float("0.5") ?? 0.0 // error: unknown name "strconv" // hint: write float.from_str(…)

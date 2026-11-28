@@ -13,7 +13,7 @@ join :: proc(mut s: str, part: str) {
 }
 
 go :: proc(words: list[str], limit: int) -> list[str] {
-  mut prefix := "ü"
+  mut prefix := "ü"; _ = limit
   mut repo := Repo{ path: "/srv/リポ", branch: "main" }
   mut seen := { first: "ä" }
   fn.filter(words, proc(n: str) -> bool {

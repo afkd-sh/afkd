@@ -24,7 +24,7 @@ site :: service(manual) {
   work_dir path.join([ env.get("AFKD_ROOT") ?? fail("AFKD_ROOT is unset"), "site" ]) // error: failed at load: AFKD_ROOT is unset // hint: the fail(…) after ?? runs when
   queue    lane
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     LOCAL :: env.get("AFKD_LOCAL") ?? fail("AFKD_LOCAL is unset") // error: failed at load: AFKD_LOCAL is unset // hint: the fail(…) after ?? runs when
     $ echo "#{LOCAL}" "#{READER}" "#{BARE}" "#{NAMED}" #{LANES} #{DIRS[1]}
   }

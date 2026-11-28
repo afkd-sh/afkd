@@ -37,7 +37,7 @@ count :: proc(xs: list[str]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     rows: list[str] = empty()
     r: result[int, Fault] = parse("1")
     message := match r {

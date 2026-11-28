@@ -29,9 +29,9 @@ main :: proc(args: list[str]) {
     json.encode(tree),
   ]
   text := json.encode(row)
-  n := len(text)
-  pretty := json.encode(tree, indent=true)
+  _n := len(text)
+  _pretty := json.encode(tree, indent=true)
   flag := len(args) > 1
-  either := json.encode(texts, indent=flag)
-  all: list[str] = texts
+  _either := json.encode(texts, indent=flag)
+  _all: list[str] = texts
 }

@@ -23,7 +23,7 @@ reviewer :: agent(codex) {
 }
 
 develop :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match ask builder("implement task/README.md — 日本 ✓") {
       Ok(_) => { }
       Err(e) => fail("builder: #{e.message}")

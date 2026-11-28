@@ -2,7 +2,7 @@
 // spec: 10.3
 import "afkd"; import "svc:daily"
 
-task :: proc(run: afkd.Run) { }
+task :: proc(_run: afkd.Run) { }
 
 // A list missing its `)` ends at the `{`, and the block is still read.
 x :: service(daily) {

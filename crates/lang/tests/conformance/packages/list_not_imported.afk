@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut names := [ "a" ]
     list.push(mut names, "日本") // error: list is not imported in this file
     push(names, "b") // error: unknown name "push" // hint: did you mean "list.push()"?

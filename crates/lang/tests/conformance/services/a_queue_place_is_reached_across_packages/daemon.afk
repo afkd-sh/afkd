@@ -7,13 +7,13 @@ import "ops"
 
 deploy :: service(manual) {
   queue ops.heavy(priority=High, weight=3)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./deploy.sh "本番 🚀"
   }
 }
 
 docs :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./prepare.sh
     with queue(ops.heavy, weight=2) {
       $ ./docs.sh

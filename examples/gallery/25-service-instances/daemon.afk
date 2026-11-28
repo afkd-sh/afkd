@@ -36,7 +36,7 @@
 //     work_dir  "/path/to/repo"
 //     instances n(4)                    // -> card_worker.0, then .1, .2, .3 on demand
 //
-//     on_run proc(run, item) {
+//     on_run proc(_run, _item) {
 //       $ ./scripts/handle-item.sh --worker $AFKD_INSTANCE
 //     }
 //   }
@@ -59,7 +59,7 @@ single_worker :: service(interval) {
   work_dir  "/path/to/repo"
   instances n(1) // the default, written out: no suffix, a plain single service
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./scripts/process-shard.sh
   }
 }
@@ -71,7 +71,7 @@ pacer :: service(interval) {
   work_dir  "/path/to/repo"
   instances on({ "*": n(1) })
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./scripts/keep-pace.sh
   }
 }
@@ -83,7 +83,7 @@ build :: service(interval) {
   work_dir  "/path/to/repo"
   instances on({ "alpha-*": n(1) })
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./scripts/build.sh
   }
 }

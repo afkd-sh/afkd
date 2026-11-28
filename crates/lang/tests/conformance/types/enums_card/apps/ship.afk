@@ -78,7 +78,7 @@ develop :: service(kanban) {
     }
   }
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }

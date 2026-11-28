@@ -60,7 +60,7 @@ scribe_agent :: agent(scribe) { model "scribe-2" }
 fast :: agent(kanban.fast) { tier Large }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     critic :: agent(claude) { model "opus" }
     judge :: agent(claude) -> Bad_File? { model "opus"; effort High }
     writer := claude.agent(model="haiku")

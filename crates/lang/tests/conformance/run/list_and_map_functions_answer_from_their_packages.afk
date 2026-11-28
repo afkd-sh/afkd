@@ -13,7 +13,7 @@ import "std:str"
 Target :: enum { Staging, Production }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     targets := [ Target.Production ]
     $ echo #{list.contains(targets, Staging)} #{list.contains(targets, Production)}
     $ echo #{str.join(list.sort([ "web", "日本", "api" ]), ",")}

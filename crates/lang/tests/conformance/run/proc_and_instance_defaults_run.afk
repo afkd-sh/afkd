@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 
 lint :: proc(dir: str) -> bool { dir != "" }
 
-strict :: proc(dir: str) -> bool { false }
+strict :: proc(_dir: str) -> bool { false }
 
 check :: proc(dir: str, step: proc(dir: str) -> bool = lint) -> bool { step(dir) }
 
@@ -24,7 +24,7 @@ host :: proc(t: Target = staging) -> str { t.host }
 host2 :: proc(t := staging) -> str { t.host }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{check("日本")} #{check("日本", strict)} #{check2("")}
     $ echo #{host()} #{host2()} #{host(prod)}
   }

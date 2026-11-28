@@ -7,7 +7,7 @@ import "svc:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     with locker.lock("deploy — 配備", wat=1m) { // error: locker.lock has no parameter "wat" // hint: did you mean "wait"?
       $ ./deploy.sh
     }

@@ -39,7 +39,7 @@ wrong_type :: proc(name: int) -> Check {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "#{from_result(Run_Result{ name: "x", code: 0 }).ok}"
   }
 }

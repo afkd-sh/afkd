@@ -26,7 +26,7 @@ report :: proc(drained := afkd.is_stopping()) { // error: afkd.is_stopping() can
 
 site :: service(manual) {
   work_dir "/srv/#{afkd.is_stopping()}" // error: afkd.is_stopping() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     report()
     $ echo #{STOPPING} #{READ}
   }

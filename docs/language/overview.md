@@ -38,7 +38,7 @@ A program is a service: a name, the kind of trigger that runs it, and an `on_run
 import "svc:manual"
 
 hello :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo "hello, world"
   }
 }
@@ -58,7 +58,7 @@ import "svc:interval"
 heartbeat :: service(interval) {
   every 30m
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo "still alive at $(date +%H:%M)"
   }
 }
@@ -76,7 +76,7 @@ nightly :: service(daily) {
   at       "02:30"
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     r := $(timeout=30m) cargo test
     match r {
       Ok(_) => return
@@ -119,7 +119,7 @@ nightly :: service(daily) {
   work_dir shared.REPO
   queue    shared.heavy
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ cargo test --release
   }
 }
@@ -154,7 +154,7 @@ TAG   :: "build #{BUILD}" // `#` opens interpolation and nothing else
 nightly :: service(daily) {
   at "02:30"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo #{TAG}   # the shell's comment, not afkd's
   }
 }
@@ -182,7 +182,7 @@ TEMPLATE :: "write ##{CITY} to get #{CITY}"
 SCRATCH  :: "ls -la $AFKD_SCRATCH_DIR"
 
 hello :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     $ printf %s #{GREETING}
     $ echo #{QUOTED} #{PROGRESS} #{TEMPLATE}
     _ = sh(SCRATCH)
@@ -217,7 +217,7 @@ REVIEW :: ``
 coder :: agent(claude) { timeout 1h }
 
 develop :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask coder(TASK) {
       Ok(_) => { }
       Err(e) => fail("coder: #{e.message}")
@@ -247,7 +247,7 @@ BUDGET    :: 90m
 poller :: service(interval) {
   every 1m~3m
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./poll --max #{MAX_LINES} --offset #{OFFSET} --grace #{GRACE} --budget #{BUDGET}
   }
 }
@@ -268,7 +268,7 @@ DRY_RUN :: false
 ship :: service(manual) {
   autostart false
 
-  on_run proc(run) {
+  on_run proc(_run) {
     if VERBOSE && !DRY_RUN {
       $ echo "shipping for real"
     }
@@ -290,7 +290,7 @@ CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 
 ci :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     for check in CHECKS {
       match sh(check, timeout=10m) {
         Ok(_) => { }
@@ -318,7 +318,7 @@ TRIES  :: 3
 deploy :: service(manual) {
   work_dir REPO
 
-  on_run proc(run) {
+  on_run proc(_run) {
     mut attempt := 1
     mut target := TARGET
     for _ in 0..<TRIES {
@@ -358,7 +358,7 @@ retry :: proc(cmd: str, tries := RETRIES, ~pause := 5s) -> bool {
 }
 
 tests :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     passed := retry("cargo test", pause=30s)
     if !passed {
       fail("cargo test failed #{RETRIES} times")
@@ -384,7 +384,7 @@ note :: proc(mut steps: list[str]) {
 }
 
 tidy :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     a := [ "fmt", "clippy" ]
     mut b := a
     list.push(mut b, "test")
@@ -438,7 +438,7 @@ announce :: proc(
 }
 
 release :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     announce("v1.4", 2, 90s, passed=true, tags=[ "release", "web" ], owners=OWNERS)
   }
 }
@@ -470,7 +470,7 @@ judge :: proc(passed: bool) -> Verdict {
 }
 
 release :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     ship(Staging)
     passed := match sh("cargo test") {
       Ok(_) => true
@@ -522,7 +522,7 @@ nightly_repo :: proc(path: str) -> Repo {
 nightly :: service(daily) {
   at "02:30"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     mut release := APP
     release.branch = "release"
     verify(release)
@@ -567,7 +567,7 @@ deploy :: proc(t: Target) {
 }
 
 ship :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     for t in [ staging, production ] {
       deploy(t)
     }
@@ -602,7 +602,7 @@ check :: proc(port: int) -> Problem? {
 }
 
 probe :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     ports := PORTS
     name := "metrics"
     port := ports[name] ?? 9100
@@ -630,7 +630,7 @@ triage :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Inbox"
 
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     note(card)
   }
 }
@@ -727,7 +727,7 @@ import "svc:manual"
 TARGET :: "staging"
 
 deploy :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     if TARGET == "production" && fs.is_file("/srv/app/FREEZE") {
       fail("production is frozen")
     } else if TARGET == "staging" {
@@ -757,7 +757,7 @@ SITES  :: { blog: "/srv/blog", shop: "/srv/shop" }
 nightly :: service(daily) {
   at "02:30"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     for check in CHECKS {
       $ cargo #{check}
     }
@@ -797,7 +797,7 @@ import "svc:manual"
 MIRRORS :: [ "https://a.example", "https://b.example", "https://c.example" ]
 
 fetch :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     mut got := false
     for mirror in MIRRORS {
       match exec([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]) {
@@ -829,7 +829,7 @@ import "svc:manual"
 REPOS :: [ "api", "", "# web — retired", "日本語-docs" ]
 
 pull :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     for repo in REPOS {
       if repo == "" || str.starts_with(repo, "#") {
         continue
@@ -862,7 +862,7 @@ rotate :: proc(path: str) {
 rotate_logs :: service(daily) {
   at "04:00"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     if fs.is_file("/srv/app/MAINTENANCE") {
       return
     }
@@ -903,7 +903,7 @@ owner :: proc(level: Level) -> str {
 }
 
 alert :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     notify(High, "blog")
     $ echo told #{owner(High)}
   }
@@ -928,7 +928,7 @@ notify :: proc(channel: str, text: str, urgent := false) {
 }
 
 backup :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     notify("ops", "backup started")
     match sh("./backup") {
       Ok(_) => { }
@@ -955,7 +955,7 @@ notify :: proc(channel: str, text: str, urgent := false, ~via: str, ~retries := 
 }
 
 release :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     notify("ops", "release started", via="slack")
     match sh("./smoke-test", timeout=10m) {
       Ok(_) => { }
@@ -1000,7 +1000,7 @@ verdict :: proc(failed: int) -> Decision {
 }
 
 release :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     failed := count_failures(CHECKS)
     if verdict(failed) == Hold {
       fail("#{failed} of #{len(CHECKS)} checks failed")
@@ -1027,7 +1027,7 @@ owner_of :: proc(owners: map[str, str], site: str) -> str {
 }
 
 page :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     for site in [ "blog", "docs" ] {
       if !map.has_key(OWNERS, site) {
         $ echo #{site} has no owner, paging ops
@@ -1058,7 +1058,7 @@ port_of :: proc(site: str) -> result[int, str] {
 }
 
 serve :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     match port_of("blog") {
       Ok(port) => $ ./serve --port #{port}
       Err(e) => fail(e)
@@ -1120,7 +1120,7 @@ page :: proc(name: str) {
 }
 
 release :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     run_all("/srv/app", page)
     $ ./ship
   }
@@ -1163,7 +1163,7 @@ make_all :: proc(step: Step, dirs: Paths) {
 }
 
 build :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     make_all(retry, [ "/srv/blog", "/srv/ドキュメント" ])
   }
 }
@@ -1195,7 +1195,7 @@ pull :: proc(path: str) {
 }
 
 update :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     for path in REPOS {
       pull(path)
     }
@@ -1228,7 +1228,7 @@ check :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
 }
 
 publish :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     $ cargo build --release
 
     match git.fetch("origin", "main") {
@@ -1272,7 +1272,7 @@ import "svc:manual"
 NOTES :: "/srv/app/RELEASE_NOTES.md"
 
 publish :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     match fs.read_file(NOTES) {
       Ok(notes) => {
         if len(notes) == 0 {
@@ -1304,7 +1304,7 @@ REPO :: "/srv/app"
 build_site :: service(manual) {
   work_dir REPO
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ git pull --ff-only
     $ git log --oneline -5 | tee $AFKD_SCRATCH_DIR/recent.txt
     $ cd web && \
@@ -1330,7 +1330,7 @@ NOTES   :: "/srv/Release Notes/日本語.md"
 MESSAGE :: "ship it; then rest"
 
 publish :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     $ cp #{NOTES} #{NOTES}.bak
     $ cp #{NOTES} $AFKD_SCRATCH_DIR/
     $ wc -l $AFKD_SCRATCH_DIR/*.md
@@ -1356,7 +1356,7 @@ CHECKS :: [ "cargo fmt --check", "cargo clippy -- -D warnings", "cargo test --wo
 ci :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     for check in CHECKS {
       match sh(check, timeout=20m) {
         Ok(_) => { }
@@ -1384,7 +1384,7 @@ import "svc:manual"
 tidy_check :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     status := $(timeout=30s) git status --porcelain
     r := match status {
       Ok(p) => p
@@ -1433,7 +1433,7 @@ reviewer :: agent(codex) {
 develop :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask builder("Implement the task in TODO.md and run the tests.") {
       Ok(_) => { }
       Err(e) => fail("builder: #{e.message}")
@@ -1476,7 +1476,7 @@ coder :: agent(claude) { timeout 2h }
 develop :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     for attempt in 1..<4 {
       match sh("cargo test", timeout=20m) {
         Ok(_) => break
@@ -1612,7 +1612,7 @@ develop :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     match ask worker("Work on the card \"#{card.title}\". Pick up where you left off.") {
       Ok(_) => { }
       Err(e) => fail("worker: #{e.message}")
@@ -1621,7 +1621,7 @@ develop :: service(kanban) {
 }
 
 chat :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     said := ok(ask pairing("What did we decide about the cache last time?")) ?? ""
     $ echo #{said}
   }
@@ -1644,7 +1644,7 @@ review :: proc(chat: claude.Session) {
 }
 
 change :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     chat := claude.session(pairing)
     match ask chat("Read task/README.md and plan the change.") {
       Ok(_) => { }
@@ -1744,7 +1744,7 @@ nightly :: service(daily) {
   work_dir REPO
   jail     repo_jail
 
-  on_run proc(run) {
+  on_run proc(_run) {
     r := $(timeout=30m) cargo test --offline
     match r {
       Ok(_) => { }
@@ -1776,7 +1776,7 @@ offline :: jail {
 build :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ git pull --ff-only
     jailed offline {
       $ cargo build --offline
@@ -1806,7 +1806,7 @@ reviewer :: agent(claude) { timeout 30m }
 review_master :: service(manual) {
   work_dir REPO
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match git.fetch("origin", "master") {
       Ok(_) => { }
       Err(fetched) => fail("git fetch: #{fetched.message}")
@@ -1839,7 +1839,7 @@ deploy :: service(manual) {
   work_dir "/srv/app"
   env      { LOG_LEVEL: "info", REGION: "eu-central" }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     for target in [ "staging", "production" ] {
       with env.vars({ DEPLOY_ENV: target, LOG_LEVEL: "debug" }) {
         $ ./deploy.sh
@@ -1877,7 +1877,7 @@ repo_jail :: jail {
 release_check :: service(manual) {
   work_dir REPO
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match git.fetch("origin", "release") {
       Ok(_) => { }
       Err(fetched) => fail("git fetch: #{fetched.message}")
@@ -1953,7 +1953,7 @@ SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 backup :: service(daily) {
   at "03:00"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     parallel(max=2) for name, path in SITES {
       r := exec(
         [ "rsync", "-a", "--delete", "#{path}/", "backup.internal:/backups/#{name}/" ],
@@ -1982,7 +1982,7 @@ HOSTS :: [ "web-1", "web-2", "web-3", "web-4" ]
 rollout :: service(manual) {
   work_dir "/srv/deploy"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     parallel {
       $ ./smoke web
       $ ./smoke api
@@ -2032,7 +2032,7 @@ preview :: service(interval) {
     }
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./build-preview --out #{CACHE}
   }
 
@@ -2100,7 +2100,7 @@ docs_watch :: service(fswatch) {
 
   work_dir "/srv/app"
 
-  on_run proc(run, changes) {
+  on_run proc(run, _changes) {
     $ ./build-docs --out #{run.scratch_dir}/site
   }
 }
@@ -2126,7 +2126,7 @@ mirror :: service(interval) {
 
   work_dir "/srv/mirror"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match git.fetch("origin", "master") {
       Ok(_) => { }
       Err(fetched) => fail("git fetch: #{fetched.message}")
@@ -2175,7 +2175,7 @@ sweep :: service(hourly) {
 
   work_dir "/srv/uploads"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./sweep-tmp --older-than 1h
   }
 }
@@ -2269,7 +2269,7 @@ rebuild :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run proc(run, request) {
+  on_run proc(_run, _request) {
     $ cargo build --release
   }
 }
@@ -2402,7 +2402,7 @@ develop :: service(kanban) {
     }
   }
 
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     $ ./work-on #{card.key}
   }
 
@@ -2414,11 +2414,11 @@ develop :: service(kanban) {
     _ = kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
   }
 
-  on_park proc(run, card, outcome) {
+  on_park proc(_run, card, _outcome) {
     _ = kanban.add_label(card, "waiting on you")
   }
 
-  on_fail proc(run, card, outcome) {
+  on_fail proc(_run, card, outcome) {
     _ = kanban.move_to(card, "Backlog", at=Bottom)
     if outcome.error != nil {
       _ = kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error.message}")
@@ -2494,7 +2494,7 @@ build_api :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run, changes) {
+  on_run proc(_run, _changes) {
     $ cargo build --release -p api
   }
 }
@@ -2505,7 +2505,7 @@ build_web :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run, changes) {
+  on_run proc(_run, _changes) {
     $ pnpm --dir web build
   }
 }
@@ -2516,7 +2516,7 @@ lint :: service(interval) {
   work_dir "/srv/app"
   queue    light
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ cargo clippy --workspace -- -D warnings
   }
 }
@@ -2538,7 +2538,7 @@ release :: service(manual) {
   work_dir "/srv/app"
   queue    deploys(priority=High)
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./deploy production
   }
 }
@@ -2549,7 +2549,7 @@ nightly :: service(daily) {
   work_dir "/srv/app"
   queue    deploys(priority=Low)
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./deploy staging --rebuild-all
   }
 }
@@ -2578,7 +2578,7 @@ web :: service(manual) {
     $(detached=true) ./serve --port 8080
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ curl -fsS http://127.0.0.1:8080/health
   }
 
@@ -2590,7 +2590,7 @@ web :: service(manual) {
 warm_cache :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./warm-cache
   }
 }
@@ -2598,7 +2598,7 @@ warm_cache :: service(manual) {
 maintenance :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match afkd.stop("web", wait=true, timeout=2m) {
       Ok() => { }
       Err(err) => fail("afkd.stop: #{err.message}")
@@ -2617,7 +2617,7 @@ watchdog :: service(interval) {
 
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     if fs.is_file("RETIRED") {
       _ = afkd.stop(self)
       return
@@ -2649,7 +2649,7 @@ builds :: service(interval) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ cargo build --release
   }
 }
@@ -2658,7 +2658,7 @@ business_hours :: service(daily) {
   at  "08:00"
   day Mon, Tue, Wed, Thu, Fri
 
-  on_run proc(run) {
+  on_run proc(_run) {
     _ = afkd.set_capacity("heavy", 1)
   }
 }
@@ -2667,7 +2667,7 @@ after_hours :: service(daily) {
   at  "18:00"
   day Mon, Tue, Wed, Thu, Fri
 
-  on_run proc(run) {
+  on_run proc(_run) {
     _ = afkd.set_capacity("heavy", 4)
   }
 }
@@ -2692,7 +2692,7 @@ config_watch :: service(fswatch) {
   match    "**/*.afk"
   debounce 2s
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     check := $(timeout=1m) afkd validate
     match check {
       Ok(_) => { }
@@ -2708,7 +2708,7 @@ config_watch :: service(fswatch) {
 }
 
 upgrade :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     $ /usr/local/bin/install-afkd-release
     match afkd.quit() {
       Ok() => { }
@@ -2732,7 +2732,7 @@ import "std:env"
 import "svc:manual"
 
 release :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
     lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
     for host in [ orion, lab ] {

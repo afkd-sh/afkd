@@ -28,7 +28,7 @@ cage :: jail {
 before :: service(manual) {
   work_dir "/opt/app" // warning: work_dir "/opt/app" is not under a path the jail binds // note: jail "cage" is declared here (daemon.afk:24) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   jail     cage
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo hi
   }
 }
@@ -41,7 +41,7 @@ over :: proc() -> int {
 after :: service(manual) {
   work_dir "/opt/app"
   jail     cage
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo hi
   }
 }

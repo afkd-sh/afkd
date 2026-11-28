@@ -626,6 +626,29 @@ struct MutName {
     changed: bool,
 }
 
+/// A name bound to a value that the walk reached, which the `unused-variable` and
+/// `unused-parameter` warnings read once the walk is done.
+struct BoundName {
+    /// The name where it is bound.
+    span: Span,
+    name: String,
+    role: Role,
+    /// What the warning's hint says to do with it.
+    hint: Unread,
+    /// Whether anything read it.
+    read: bool,
+}
+
+/// What an unread name's hint says (§16.4). A name that starts with `_` is unread on purpose,
+/// so it is never recorded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    /// Rename it with a leading `_`.
+    Rename,
+    /// Drop it: the parameter of `main`, which `main :: proc()` leaves out (§18.2).
+    DropMain,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Param,
@@ -838,6 +861,9 @@ pub(crate) struct Resolver<'p, 'o> {
     unit: Option<Unit<'p>>,
     /// Each name declared `mut` that the walk reached, by file and the start of its name.
     muts: BTreeMap<(FileId, usize), MutName>,
+    /// Each name bound to a value that the walk reached and that may warn if nothing reads
+    /// it, by file and the start of its name.
+    bound: BTreeMap<(FileId, usize), BoundName>,
     /// The type each type argument spells, by file and the brackets' contents' span.
     type_args: HashMap<(FileId, Span), ast::Type>,
     /// The type parameters of the proc being walked (§8.7), which a type's name may name;
@@ -915,6 +941,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             copies: HashMap::new(),
             unit: None,
             muts: BTreeMap::new(),
+            bound: BTreeMap::new(),
             type_args: HashMap::new(),
             type_params: Vec::new(),
             hidden_type_params: Vec::new(),
@@ -2084,8 +2111,18 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_type(w.file, ty, TypeUse::Signature);
                 }
                 w.frames.push(Vec::new());
+                // Package main's top-level `main` can drop its parameter (§18.2); any other
+                // proc renames it. A `~` parameter's name is part of the proc's type (§2.7),
+                // which neither can change, so it is never warned of.
+                let main = unit && w.pkg == MAIN && is_main(decl);
                 for param in &proc.params {
-                    self.declare_at(w, &param.name, Role::Param, param.mutable, param.span);
+                    let unread = match (param.named_only, main) {
+                        (Some(_), _) => None,
+                        (None, true) => Some(Unread::DropMain),
+                        (None, false) => Some(Unread::Rename),
+                    };
+                    let (mutable, site) = (param.mutable, param.span);
+                    self.declare_at(w, &param.name, Role::Param, mutable, site, unread);
                 }
                 self.walk_block(w, &proc.body);
                 w.frames.pop();
@@ -2671,7 +2708,8 @@ impl<'p> Resolver<'p, '_> {
                     let at = std::mem::replace(&mut w.at, slot_at);
                     w.frames.push(Vec::new());
                     for param in slot.params.iter().filter(|p| p.name.name != "_") {
-                        self.declare_at(w, &param.name, Role::SlotParam, None, param.span);
+                        let unread = Some(Unread::Rename);
+                        self.declare_at(w, &param.name, Role::SlotParam, None, param.span, unread);
                     }
                     self.walk_block(w, &slot.body);
                     w.frames.pop();
@@ -2998,7 +3036,7 @@ impl<'p> Resolver<'p, '_> {
                 self.bound_words.insert((w.file, arm.pattern.span));
                 // naming.rs sees only what the parser bound, so the word's case is
                 // judged here: a misspelled member is no local's name.
-                if let Some(diag) = naming::misnaming(word, "local", naming::Case::Lower) {
+                if let Some(diag) = naming::binding_misnaming(word, "local") {
                     self.push(w.file, diag);
                 }
                 names.push(word);
@@ -3322,7 +3360,10 @@ impl<'p> Resolver<'p, '_> {
         }
         w.frames.push(Vec::new());
         for param in &proc.params {
-            self.declare_at(w, &param.name, Role::Param, param.mutable, param.span);
+            // A `~` parameter's name is part of the proc's type (§2.7): it is not warned of.
+            let unread = param.named_only.is_none().then_some(Unread::Rename);
+            let (mutable, site) = (param.mutable, param.span);
+            self.declare_at(w, &param.name, Role::Param, mutable, site, unread);
         }
         self.walk_block(w, &proc.body);
         w.frames.pop();
@@ -3337,9 +3378,13 @@ impl<'p> Resolver<'p, '_> {
     /// each proc written inline whose body the walk is in and which it is of the code around
     /// copies it, and so reads something of the code around it.
     fn read_local(&mut self, w: &Walk<'p>, name: &str) {
-        let (Some(at), Some(&Local { name, .. })) = (w.frames.position(name), w.local(name)) else {
+        let (Some(at), Some(&Local { name, span, .. })) = (w.frames.position(name), w.local(name))
+        else {
             return;
         };
+        if let Some(bound) = self.bound.get_mut(&(w.file, span.start)) {
+            bound.read = true;
+        }
         for open in self.inline.iter_mut().filter(|open| at < open.boundary) {
             open.reads_around = true;
             if !open.copies.contains(&name) {
@@ -4098,6 +4143,13 @@ impl<'p> Resolver<'p, '_> {
         if let Some(diag) = diag {
             self.push(w.file, diag);
         }
+        // A call's `mut` argument is read by the callee, and a `mut` parameter is the
+        // caller's variable, so a change to it is seen there (§6.2): both are uses.
+        if by == ChangeBy::MutArg || (local.role == Role::Param && local.mutable) {
+            if let Some(bound) = self.bound.get_mut(&(w.file, local.span.start)) {
+                bound.read = true;
+            }
+        }
         if local.mutable {
             if let Some(mutable) = self.muts.get_mut(&(w.file, local.span.start)) {
                 mutable.changed = true;
@@ -4157,13 +4209,15 @@ impl<'p> Resolver<'p, '_> {
     /// package and an imported name it may take, shadowing it in its scope (§3.5); the unit
     /// being walked records it, for the `shadowed-name` warning. `_` binds nothing: it is
     /// legal only as a loop variable. `mutable` is the `mut` the name was written with: a
-    /// name that has one is recorded, to be warned of unless something changes it.
+    /// name that has one is recorded, to be warned of unless something changes it. A name
+    /// that does not start with `_` is recorded too, to be warned of unless something reads it.
     fn declare(&mut self, w: &mut Walk<'p>, ident: &'p Ident, role: Role, mutable: Option<Span>) {
-        self.declare_at(w, ident, role, mutable, ident.span);
+        self.declare_at(w, ident, role, mutable, ident.span, Some(Unread::Rename));
     }
 
     /// [`declare`](Self::declare) a name whose hint to declare it `mut` writes `site`, a
-    /// parameter's whole written span.
+    /// parameter's whole written span, and whose warning for being unread has the hint
+    /// `unread`: none for a name that is part of its proc's type (§2.7).
     fn declare_at(
         &mut self,
         w: &mut Walk<'p>,
@@ -4171,6 +4225,7 @@ impl<'p> Resolver<'p, '_> {
         role: Role,
         mutable: Option<Span>,
         site: Span,
+        unread: Option<Unread>,
     ) {
         let (file, name) = (w.file, ident.name.as_str());
         if name == "_" {
@@ -4256,6 +4311,17 @@ impl<'p> Resolver<'p, '_> {
                     span: Span::new(mutable.start, ident.span.end),
                     name: name.to_owned(),
                     changed: false,
+                });
+        }
+        if let Some(hint) = unread.filter(|_| !name.starts_with('_')) {
+            self.bound
+                .entry((file, ident.span.start))
+                .or_insert_with(|| BoundName {
+                    span: ident.span,
+                    name: name.to_owned(),
+                    role,
+                    hint,
+                    read: false,
                 });
         }
         w.frames.bind(local);
@@ -4502,6 +4568,25 @@ impl<'p> Resolver<'p, '_> {
                 .hint("drop the mut");
                 self.push(file, warning);
             }
+        }
+        for ((file, _), bound) in std::mem::take(&mut self.bound) {
+            if bound.read {
+                continue;
+            }
+            let name = &bound.name;
+            let noun = bound.role.noun();
+            let lint = match bound.role {
+                Role::Param | Role::SlotParam => Lint::UnusedParameter,
+                Role::Local | Role::Arm | Role::Loop => Lint::UnusedVariable,
+            };
+            let hint = match bound.hint {
+                Unread::Rename => format!("rename it _{name} if it is unread on purpose"),
+                Unread::DropMain => "drop it: write main :: proc()".to_owned(),
+            };
+            let warning =
+                Diagnostic::warning(lint, bound.span, format!("{noun} `{name}` is never read"))
+                    .hint(hint);
+            self.push(file, warning);
         }
         // Each value moves out of the memo, so a load never holds two copies of it.
         let mut memo = std::mem::take(&mut self.memo);

@@ -1,7 +1,7 @@
 import "afkd"; import "svc:manual"
 
 develop :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "b.develop ✓"
   }
 }

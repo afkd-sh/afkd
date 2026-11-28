@@ -62,13 +62,13 @@ back :: proc() -> _ { // error: `_` stands only for a result's value in a parame
 }
 
 local :: proc() {
-  kept: _ = 1 // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
+  _kept: _ = 1 // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
 }
 
 Holder :: struct { held: _ } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
 
-listed :: proc(items: list[_]) { } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
+listed :: proc(_items: list[_]) { } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
 
-failing :: proc(res: result[str, _]) { } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
+failing :: proc(_res: result[str, _]) { } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
 
-typed :: proc(f: proc(res: result[_, fs.Error])) { } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
+typed :: proc(_f: proc(res: result[_, fs.Error])) { } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]

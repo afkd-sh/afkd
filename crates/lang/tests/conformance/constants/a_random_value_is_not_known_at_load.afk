@@ -28,7 +28,7 @@ pause :: proc(seconds := rnd.int(0, 3)) { // error: rnd.int() cannot run at load
 
 site :: service(manual) {
   work_dir "/srv/#{rnd.uuid_v4()}" // error: rnd.uuid_v4() cannot run at load: its value is only known at run time // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.uuid_v4 in a slot
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     pause()
     $ echo #{N} #{F} #{ID} #{FACE} #{rnd.int(0, 10)}
   }

@@ -10,14 +10,14 @@ wide   :: queue { capacity 3 }
 
 short_hook :: service(webhook) {
   secret "deploy-hook" // warning: webhook secret is shorter than 32 characters // note: the secret is the only credential the trigger has
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, _request: webhook.Request) {
     $ make
   }
 }
 
 long_hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, _request: webhook.Request) {
     $ make
   }
 }
@@ -25,7 +25,7 @@ long_hook :: service(webhook) {
 pool :: service(interval) {
   every     5m
   instances n(3) // warning: a pool of up to 3 copies behind service(interval) adds runs, not capacity // note: a pool grows with claimed work, and service(interval) claims nothing
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
@@ -34,7 +34,7 @@ narrow :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     single
   instances on({"*": n(2)}) // warning: a pool of up to 2 copies on a lane of capacity 1 never grows // note: queue "single" (daemon.afk:8) admits one run at a time // hint: give the lane more capacity, or write instances n(1)
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }
@@ -43,7 +43,7 @@ held :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     paused
   instances n(3)
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }
@@ -52,7 +52,7 @@ roomy :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     wide
   instances n(3)
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ make
   }
 }
@@ -60,7 +60,7 @@ roomy :: service(kanban) {
 month_end :: service(monthly) {
   day [ 1, 28, 29, 31, Fifth_Mon, Fifth_Weekday, Last, Last_Fri ] // warning: day 29 never runs in a month shorter than 29 days // note: such a month is skipped, not shifted to its last day // hint: use Last or a Last_<Weekday> token for the end of every month // warning: day 31 never runs in a month shorter than 31 days // note: such a month is skipped, not shifted to its last day // hint: use Last or a Last_<Weekday> token for the end of every month // warning: Fifth_Mon never runs in a month with only four Mondays // note: such a month is skipped, not shifted to its last day // hint: use Last or a Last_<Weekday> token for the end of every month
   at  [ "18:00" ]
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
@@ -77,7 +77,7 @@ cage :: jail {
 outside :: service(manual) {
   work_dir "/srv/elsewhere" // warning: work_dir "/srv/elsewhere" is not under a path the jail binds // note: jail "cage" is declared here (daemon.afk:73) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   jail     cage
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
@@ -85,7 +85,7 @@ outside :: service(manual) {
 inside :: service(manual) {
   work_dir "#{HOME}/src/app"
   jail     cage
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }

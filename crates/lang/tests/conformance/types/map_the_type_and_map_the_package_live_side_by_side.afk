@@ -17,7 +17,7 @@ without :: proc(counts: map[str, int], key: str) -> map[str, int] {
   copy
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   mut counts := counts_of("{\"日本\": 1, \"✓\": 2}")
   map.delete(mut counts, "✓")
   fewer := without(counts, "日本")

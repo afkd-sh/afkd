@@ -3,7 +3,7 @@
 import "std:fs"
 import "std:str"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   diff := $ git diff origin/master
   text := match diff {
     Ok(out) => out.stdout

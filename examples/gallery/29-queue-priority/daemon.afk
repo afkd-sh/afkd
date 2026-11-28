@@ -56,7 +56,7 @@ reindexer :: service(interval) {
   work_dir "/path/to/repo"
   queue    heavy(priority=Low)
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $(timeout=45m) ./reindex.sh
   }
 }
@@ -69,7 +69,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy(weight=3)
 
-  on_run proc(run, changes) {
+  on_run proc(_run, _changes) {
     $(timeout=10m) ./build.sh
   }
 }
@@ -81,7 +81,7 @@ docs :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run proc(run, changes) {
+  on_run proc(_run, _changes) {
     $(timeout=10m) ./build-docs.sh
   }
 }
@@ -93,7 +93,7 @@ hotfix :: service(manual) {
   work_dir "/path/to/repo"
   queue    heavy(priority=High)
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $(timeout=10m) ./ship-hotfix.sh
   }
 }

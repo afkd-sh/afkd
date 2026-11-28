@@ -26,7 +26,7 @@ develop :: service(kanban) {
 
     _ = ask coder("summarise the repo")              // a call to the agent is unchanged
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     $ echo "#{card.key}"
   }
 }

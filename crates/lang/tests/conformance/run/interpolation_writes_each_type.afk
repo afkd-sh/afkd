@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"; import "std:io"; import "std:time"
 Target :: enum { Staging, Production }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     t: Target = Production
     $ echo #{0.1 + 0.2} #{3.0} #{1_250.50} #{-1.5} #{1.0 / 3.0} #{true} #{t}
     io.println("##{x} stays, and so does $HOME — 日本")

@@ -41,7 +41,7 @@ describe :: proc(t: Target, n: Note) -> str {
 publish :: service(manual) {
   queue   heavy
   jail    work_jail
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match ask writer(describe(staging, Note{ title: "日本 ✓", tries: 2 })) {
       Ok(_) => { }
       Err(e) => fail(e.message)
@@ -51,7 +51,7 @@ publish :: service(manual) {
 
 tidy :: service(manual) {
   queue light
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "整頓"
   }
 }

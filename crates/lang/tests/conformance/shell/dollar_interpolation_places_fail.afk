@@ -11,7 +11,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     x := "日本 'q' $(touch pwned)"
     // error-next: a `$` line cannot tell how to quote #{x} inside `$(…)` // hint: set a shell variable to it first and read that inside, as in `$ v=#{x}; echo "$(basename "$v")"`
     $ echo $(echo #{x})

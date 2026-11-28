@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "std:math"
 
 ledger :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     oere := [ 1250, 87, 3 ]
     maybe: int? = nil
     a := math.floor(3) // error: expected float, found int // note: parameter x of math.floor takes a float // hint: write 3.0
@@ -25,7 +25,7 @@ ledger :: service(manual) {
     l := math.rond(2.5) // error: std namespace math has no member "rond" // hint: did you mean "round"?
     m := math.summ(oere) // error: std namespace math has no member "summ" // hint: did you mean "sum"?
     o := math.average(oere) // error: std namespace math has no member "average" // hint: its members are round, floor, ceil, abs, pow, min, max and sum
-    f := math.abs // error: math.abs is a function // hint: call it: math.abs(…)
+    _f := math.abs // error: math.abs is a function // hint: call it: math.abs(…)
     $ echo #{a} #{b} #{c} #{d} #{e} #{g} #{w} #{h} #{i} #{s} #{j} #{k} #{l} #{m} #{o} 日本
   }
 }

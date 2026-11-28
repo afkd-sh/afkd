@@ -9,8 +9,8 @@ die :: proc(msg: str) -> ! {
   fail("died: #{msg}")
 }
 
-greet :: proc(name: str) { }
-names :: proc(xs: list[str]) { }
+greet :: proc(_name: str) { }
+names :: proc(_xs: list[str]) { }
 
 count :: proc(m: map[str, int], key: str) -> int {
   if key == "" {

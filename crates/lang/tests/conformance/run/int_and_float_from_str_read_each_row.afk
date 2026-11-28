@@ -21,7 +21,7 @@ show_float :: proc(text: str) -> str {
 }
 
 rows :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     texts := [
       " 42\n", "1_000", "-2.5e-3", ".5", "9223372036854775808", "1e309", "４２",
       "_1", "1_", "1__0", "-9223372036854775808", "42abc", "4 2", "",

@@ -13,7 +13,7 @@ by_return :: proc(x: int) -> Missng? { // error: unknown type "Missng"
   return nil
 }
 
-by_tail :: proc(x: int) -> Missng? { // error: unknown type "Missng"
+by_tail :: proc(_x: int) -> Missng? { // error: unknown type "Missng"
   nil
 }
 
@@ -38,7 +38,7 @@ by_match :: proc(x: int) -> Missng? { // error: unknown type "Missng"
   }
 }
 
-by_with :: proc(x: int) -> Missng? { // error: unknown type "Missng"
+by_with :: proc(_x: int) -> Missng? { // error: unknown type "Missng"
   with fs.temp_dir() {
     nil
   }

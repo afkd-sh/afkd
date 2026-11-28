@@ -36,7 +36,7 @@ dev_server :: service(interval) {
     time.sleep(2s)
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     if fs.is_file(".server.pid") {
       $ curl -fsS http://localhost:8080/health
     }

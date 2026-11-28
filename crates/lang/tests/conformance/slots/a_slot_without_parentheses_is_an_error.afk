@@ -18,7 +18,7 @@ cards :: service(kanban) {
   on_done { // error: slot "on_done" needs proc and its parameters // hint: write on_done proc(run, card, outcome) { … }
     kanban.comment(card, "landed in #{outcome.duration} ✓") // warning: the result[nil, kanban.Error] that kanban.comment returns is never used // hint: match it, as in match kanban.comment(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) { }
+  on_run proc(_run: afkd.Run, _card: kanban.Card) { }
 }
 
 plain :: service(manual) {
@@ -26,6 +26,6 @@ plain :: service(manual) {
     $ ./warm-cache.sh
   }
   on_stop proc ; // error: expected `(`, found `;` // hint: write its parameters after proc, as in on_stop proc(…) { … }
-  env proc(run) { } // error: "env" is not a code slot: only a slot takes a proc // hint: drop the proc and its parameters: env …
-  on_run proc(run: afkd.Run) { }
+  env proc(_run) { } // error: "env" is not a code slot: only a slot takes a proc // hint: drop the proc and its parameters: env …
+  on_run proc(_run: afkd.Run) { }
 }

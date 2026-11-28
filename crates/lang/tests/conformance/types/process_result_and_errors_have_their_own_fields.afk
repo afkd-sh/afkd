@@ -3,7 +3,7 @@
 import "afkd"; import "std:fs"; import "std:git"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match sh("cargo test") {
       Ok(r) => {
         $ echo "#{r.stdout} #{r.stderr} #{r.duration}"

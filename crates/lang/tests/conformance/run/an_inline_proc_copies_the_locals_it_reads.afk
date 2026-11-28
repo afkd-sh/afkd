@@ -36,7 +36,7 @@ kept :: proc(words: list[str], min: int) -> list[str] {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     words := ["ärger", "ümlaut", "日本", "ärmel", "ok"]
     mut prefix := "är"
     written := fn.filter(words, proc(n: str) -> bool { str.starts_with(n, prefix) })

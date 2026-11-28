@@ -9,7 +9,7 @@ Kept :: struct {
   last: nil, // error: `nil` is a type only as a result's value type // hint: a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]
 }
 
-none :: proc(x: nil) { } // error: `nil` is a type only as a result's value type // hint: result[nil, fs.Error]
+none :: proc(_x: nil) { } // error: `nil` is a type only as a result's value type // hint: result[nil, fs.Error]
 many :: proc() -> list[nil] { [ ] } // error: `nil` is a type only as a result's value type
 failed :: proc() -> result[str, nil] { Ok("日本") } // error: `nil` is a type only as a result's value type
 
@@ -30,7 +30,7 @@ site :: service(manual) {
       }
       Err(e) => fail(e)
     }
-    t := Ok() // error: unknown name "Ok" // hint: type the local: t: result[nil, …] = Ok()
-    u := Ok(nil) // error: unknown name "Ok" // hint: type the local: u: result[nil, …] = Ok()
+    _t := Ok() // error: unknown name "Ok" // hint: type the local: _t: result[nil, …] = Ok()
+    _u := Ok(nil) // error: unknown name "Ok" // hint: type the local: _u: result[nil, …] = Ok()
   }
 }

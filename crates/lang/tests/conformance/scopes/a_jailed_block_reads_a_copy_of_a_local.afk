@@ -20,7 +20,7 @@ builder :: service(interval) {
   keep_runs Always
   work_dir  WORK
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     dir := WORK
     report := jailed build_jail {
       $ printf '%s' 'レポート — ✓ ünï' > "#{dir}/report.txt"

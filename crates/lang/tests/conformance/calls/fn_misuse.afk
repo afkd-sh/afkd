@@ -15,7 +15,7 @@ title :: proc(c: Card) -> str { c.title }
 age :: proc(c: Card) -> int { c.age }
 is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
 odd :: proc(n: int) -> bool { n > 1 }
-noted :: proc(c: Card, ~via: str) -> bool { len(via) > 0 }
+noted :: proc(_c: Card, ~via: str) -> bool { len(via) > 0 }
 paired :: proc(c: Card, other: Card) -> bool { c.age > other.age }
 loosely :: proc(c: Card, depth := 1) -> bool { c.age > depth }
 shout :: proc(c: Card) {
@@ -29,11 +29,11 @@ add :: proc(a: int, b: int) -> int { a + b }
 coder :: agent(claude)
 
 misuse :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     cards: list[Card] = [ ]
     _ = fn.filter(cards, title) // error: expected proc(x: Card) -> bool, found proc(c: Card) -> str // note: parameter keep of fn.filter takes a proc(x: Card) -> bool
     _ = fn.any(cards, odd) // error: expected proc(x: Card) -> bool, found proc(n: int) -> bool // note: parameter test of fn.any takes a proc(x: Card) -> bool
-    _ = fn.all(cards, noted) // error: expected proc(x: Card) -> bool, found proc(c: Card, ~via: str) -> bool
+    _ = fn.all(cards, noted) // error: expected proc(x: Card) -> bool, found proc(_c: Card, ~via: str) -> bool
     _ = fn.find(cards, paired) // error: expected proc(x: Card) -> bool, found proc(c: Card, other: Card) -> bool
     _ = fn.filter(cards, loosely) // error: expected proc(x: Card) -> bool, found proc(c: Card, depth: int = _) -> bool
     _ = fn.map(cards, shout) // error: expected proc(x: Card) -> U, found proc(c: Card) // note: parameter f of fn.map takes a proc(x: Card) -> U, where U is the type of the one value it returns // hint: return one value from it, as in name :: proc(x: Card) -> str { … }

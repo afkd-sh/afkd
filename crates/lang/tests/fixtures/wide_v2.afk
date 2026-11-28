@@ -63,7 +63,7 @@ nightly :: service(monthly) {
   description  "Nightly rebuild · 夜間ビルド — ünïcödé"
   env          { OUT: "/srv/runs/nightly/出力", STAMP: "run-#{NIGHTLY_LABEL}", LANG: "ja_JP.UTF-8" }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make all
   }
 }
@@ -78,7 +78,7 @@ watch :: service(fswatch) {
   queue     light
   instances n(3)
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, _changes: list[str]) {
     $ cargo check
   }
 }
@@ -89,7 +89,7 @@ hook :: service(webhook) {
 
   instances on({ "*": n(3) })
 
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, _request: webhook.Request) {
     $ ./deploy.sh
   }
 }
@@ -98,13 +98,13 @@ poll :: service(interval) {
   every      2m~3m
   run_missed true
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./poll.sh
   }
 }
 
 by_hand :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ ./release.sh
   }
 }

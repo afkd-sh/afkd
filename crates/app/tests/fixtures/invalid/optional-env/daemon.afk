@@ -15,7 +15,7 @@ acme :: service(webhook) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, _request: webhook.Request) {
     $ echo hi
   }
 }

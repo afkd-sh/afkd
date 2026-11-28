@@ -19,7 +19,7 @@ tally :: proc() -> codex.Session -> int? { // error: a reply type is written in 
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     first := files(finder)
     again := tally()
     n := ok(ask again("count"))

@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 s :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     // error-next: unterminated `$(` // hint: close the options with `)` on the `$`'s line, as in `$(timeout=1h) make`; a command that starts with a subshell is written `$ (…)`, with a blank
     $(cd web && make
     $ echo next

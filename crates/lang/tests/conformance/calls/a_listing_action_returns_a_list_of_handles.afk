@@ -17,7 +17,7 @@ todo :: proc(state: str) -> result[list[linear.Issue], linear.Error] {
 
 triage :: service(interval) {
   every 1h
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match linear.issues(WS, "Todo — 未着手") {
       Ok(issues) => {
         for issue in issues {

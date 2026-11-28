@@ -2,7 +2,7 @@
 // spec: 14.12, 18.2
 import "std:os"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   if os.which("rsync") == nil {
     fail("rsync is not installed on #{os.hostname()}")
   }

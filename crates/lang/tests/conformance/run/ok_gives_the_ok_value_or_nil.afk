@@ -13,7 +13,7 @@ lane_of :: proc(name: str) -> result[int, str] {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{ok(lane_of("ops")) ?? 0} #{ok(lane_of("ウェブ")) ?? -1}
     sure := ok(lane_of("ops")) ?? fail("no ops lane")
     $ echo ops is #{sure}

@@ -86,7 +86,7 @@ PORT    :: parse_port("443")
 SUMMARY :: worked_out()
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{DIRS[0]} #{DIRS[1]}
     for label in LABELS {
       $ echo #{label}

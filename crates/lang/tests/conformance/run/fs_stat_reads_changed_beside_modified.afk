@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "std:fs"; import "std:time"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     name := "notes — 日本.md"
     _ = fs.write_file(name, "# 計画 ✓\n")
     $ touch -m -d "7 days ago" #{name}

@@ -155,7 +155,7 @@ fn a_tree_without_package_lines_loads() {
     let dir = tree(&[
         (
             "daemon.afk",
-            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"afkd\"; import \"svc:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
+            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"afkd\"; import \"svc:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
         ),
         ("extra.afk", "REPO :: \"/srv/afkd\"\n"),
         (
@@ -166,7 +166,7 @@ fn a_tree_without_package_lines_loads() {
         ("shared/drafts/wip.afk", BROKEN),
         (
             "clients/acme/請求.afk",
-            "import \"shared\"; import \"afkd\"; import \"svc:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
+            "import \"shared\"; import \"afkd\"; import \"svc:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run proc(_run: afkd.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
         ),
     ]);
     let program = load_tree(&dir, &[]);

@@ -18,7 +18,7 @@ worded :: Target {
 }
 
 slotted :: Target {
-  host proc(x: int) { return }
+  host proc(_x: int) { return }
 }
 
 blocked :: Target {
@@ -36,7 +36,7 @@ jittered :: Target {
 }
 
 read :: Target {
-  host proc(x: int) {
+  host proc(_x: int) {
     if nope { // error: unknown name "nope"
       return
     }
@@ -50,7 +50,7 @@ left_out :: Target {
 Hook :: schema { run: proc(x: int) -> in t } // error: expected a type, found `in`
 
 hooked :: Hook {
-  run proc(x: int) { return }
+  run proc(_x: int) { return }
 }
 
 unhooked :: Hook {

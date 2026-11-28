@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     name := "my box"
     r := exec([ "printf", "<%s>\n", "stop", name ])
     _ = exec([ "printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", "" ])

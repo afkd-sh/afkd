@@ -8,6 +8,6 @@ import "std:io"
 X :: Normal // error: unknown name "Normal"
 
 show :: proc() {
-  x := Normal // error: unknown name "Normal"
+  _x := Normal // error: unknown name "Normal"
   io.println(Low) // error: unknown name "Low"
 }

@@ -10,7 +10,7 @@ import "afkd"; import "svc:manual"; import "std:map"
 Target :: enum { Staging, Production }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut counts: map[Target, int] = { Staging: 1 }
     names: map[str, int] = { "日本": 1 }
     t := Target.Production

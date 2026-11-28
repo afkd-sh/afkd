@@ -535,7 +535,7 @@ nightly_review :: service(daily) {
 
   work_dir "/srv/repo"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     found := ok(ask reviewer(`
       Review everything that landed today.
       Flag anything that looks unsafe; answer "clean" if nothing does.
@@ -671,7 +671,7 @@ fix_flaky :: service(interval) {
   work_dir REPO
   jail     repo_only
 
-  on_run proc(run) {
+  on_run proc(_run) {
     for _ in 0..<3 {
       _ = ask fixer("Make `cargo test` pass. Keep changes minimal.")
       match sh("cargo test", timeout=20m) {
@@ -785,7 +785,7 @@ builder :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run, changes) {
+  on_run proc(_run, _changes) {
     $ ./build.sh
   }
 }
@@ -796,7 +796,7 @@ reindexer :: service(interval) {
   work_dir "/srv/search"
   queue    heavy(priority=Low)
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./reindex.sh
   }
 }
@@ -805,7 +805,7 @@ hotfix :: service(manual) {
   work_dir "/srv/app"
   queue    heavy(priority=High)
 
-  on_run proc(run) {
+  on_run proc(_run) {
     // Hold the lane down for the swap.
     match afkd.set_capacity("heavy", 1) {
       Ok() => { }
@@ -821,7 +821,7 @@ docs :: service(daily) {
 
   queue light
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ make -C /srv/app docs
   }
 }
@@ -940,7 +940,7 @@ pacer :: service(interval) {
   every     5m
   instances on({ "*": n(1) })
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ uptime >> pacer.log
   }
 }
@@ -958,7 +958,7 @@ build :: service(manual) {
   instances on({ "alpha-*": n(1) })
   autostart false
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ make release
   }
 }
@@ -1167,7 +1167,7 @@ heartbeat :: service(interval) {
   every      30m~40m
   run_missed true
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo still alive
   }
 }
@@ -1178,7 +1178,7 @@ sweep :: service(hourly) {
   day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Lisbon"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./sweep.sh
   }
 }
@@ -1191,7 +1191,7 @@ reports :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./digest.sh
   }
 }
@@ -1201,7 +1201,7 @@ reconcile :: service(monthly) {
   at       "18:00"
   timezone "UTC"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./reconcile.sh
   }
 }
@@ -1215,7 +1215,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/srv/repo"
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1228,7 +1228,7 @@ doorbell :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run proc(run, request) {
+  on_run proc(_run, request) {
     if request.method == "POST" {
       $ ./rebuild.sh
     }
@@ -1238,7 +1238,7 @@ doorbell :: service(webhook) {
 deploy :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./deploy.sh
   }
 }
@@ -1294,7 +1294,7 @@ coder :: agent(claude) {
   session Per_Item
 }
 
-task :: proc(run: afkd.Run, card: trello.Card) {
+task :: proc(_run: afkd.Run, card: trello.Card) {
   match ask coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
     Ok(_) => { }
     Err(e) => fail("coder: #{e.message}")
@@ -1325,7 +1325,7 @@ develop :: service(trello) {
 
   on_run proc(run, card) { task(run, card) }
 
-  on_done proc(run, card, outcome) {
+  on_done proc(_run, card, outcome) {
     match trello.move_to(card, "Review", at=Top) {
       Ok() => { }
       Err(moved) => fail("trello.move_to: #{moved.message}")
@@ -1333,7 +1333,7 @@ develop :: service(trello) {
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
-  on_fail proc(run, card, outcome) {
+  on_fail proc(_run, card, outcome) {
     _ = trello.move_to(card, "Backlog", at=Bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")
@@ -1549,7 +1549,7 @@ import "svc:interval"
 hello :: service(interval) {
   every 1h
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo hello
   }
 }
@@ -1568,7 +1568,7 @@ backup :: service(daily) {
   work_dir "/srv/data"
   env      { BACKUP_DEST: "/srv/backups" }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match fs.make_dir("/srv/backups/daily", parents=true) {
       Ok() => { }
       Err(made) => fail("cannot make the backup dir: #{made.message}")
@@ -1597,7 +1597,7 @@ vite :: service(interval) {
     time.sleep(2s)
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
       Ok(_) => { }
       Err(_) => fail("vite stopped answering")

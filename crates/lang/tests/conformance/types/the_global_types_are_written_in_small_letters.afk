@@ -63,7 +63,7 @@ count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     repo := Repo{ path: "/srv/日本", checks: [ "lint" ], owners: { "Zoë": 1 }, lanes: nil, spare: nil }
     names: list[str] = owners_of(repo)
     lane: result[int, str] = lane_of(names[0])

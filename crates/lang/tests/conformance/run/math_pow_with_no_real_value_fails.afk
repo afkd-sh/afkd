@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:math"
 
 ledger :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{math.pow(-8.0, 3.0)} — 日本 ✓
     root := math.pow(-8.0, 0.5)
     $ echo never #{root}

@@ -8,7 +8,7 @@ import "svc:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     with locker.lock(3) { // error: expected str, found int // note: parameter name of locker.lock takes a str // hint: write "3"
       $ ./deploy.sh
     }
@@ -21,7 +21,7 @@ deploy :: service(manual) {
     with locker.lock("deploy", mode="Exclusive") { // error: expected enum { Shared, Exclusive }, found str // note: parameter mode of locker.lock takes an enum { Shared, Exclusive } // hint: write Exclusive
       $ ./deploy.sh
     }
-    stage := "deploy — 配備"
+    stage := "deploy — 配備"; _ = stage
     with locker.lock(stgae) { // error: unknown name "stgae" // note: only an enum parameter of a plugin action or withable takes a bare word // hint: did you mean "stage" (daemon.afk:24)?
       $ ./deploy.sh
     }

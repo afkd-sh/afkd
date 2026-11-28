@@ -7,15 +7,15 @@ import "std:git"
 
 landed :: proc(branch: str) -> bool {
   if !git.is_merged("HEAD", into="origin/master") { fail("the push did not land") } // error: a condition is a bool, found result[bool, git.Error] // hint: read it with match, or drop the error where it shows: ok(git.is_merged("HEAD", into="origin/master")) ?? …
-  x: bool = git.is_merged(branch, into="master") // error: expected bool, found result[bool, git.Error] // note: local x is declared here (daemon.afk:10)
-  takes(git.is_merged(branch, into="master")) // error: expected bool, found result[bool, git.Error] // note: parameter merged of takes is declared here (daemon.afk:21)
+  _x: bool = git.is_merged(branch, into="master") // error: expected bool, found result[bool, git.Error] // note: local _x is declared here (daemon.afk:10)
+  takes(git.is_merged(branch, into="master")) // error: expected bool, found result[bool, git.Error] // note: parameter _merged of takes is declared here (daemon.afk:21)
   // error-next: cannot interpolate a result[bool, git.Error] // hint: match it first, then interpolate the value
   $ echo #{git.is_merged("feat/ünï — 日本", into="master")}
   git.is_merged(branch, into="main") // warning: the result[bool, git.Error] that git.is_merged returns is never used // hint: match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)
-  y := ok(git.is_merged(branch, into="master")) ?? false
+  _y := ok(git.is_merged(branch, into="master")) ?? false
   if git.is_merged(branch, into="master") == nil { return false } // error: result[bool, git.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(git.is_merged(branch, into="master")) ?? …
-  merged, err := git.is_merged(branch, into="master") // error: git.is_merged(branch, into="master") gives one result[bool, git.Error], not 2 values // hint: match it: match git.is_merged(branch, into="master") { Ok(merged) => …; Err(err) => … }
+  _merged, _err := git.is_merged(branch, into="master") // error: git.is_merged(branch, into="master") gives one result[bool, git.Error], not 2 values // hint: match it: match git.is_merged(branch, into="master") { Ok(_merged) => …; Err(_err) => … }
   git.is_merged(branch, into="master") // error: expected bool, found result[bool, git.Error] // note: landed returns bool (daemon.afk:8)
 }
 
-takes :: proc(merged: bool) { }
+takes :: proc(_merged: bool) { }

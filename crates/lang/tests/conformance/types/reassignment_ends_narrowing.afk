@@ -11,7 +11,7 @@ maybe :: proc() -> str? {
 }
 
 again :: proc(mut x: str?, mut n: int?, mut box: Box?) {
-  mut other: Box? = nil
+  mut other: Box? = nil; _ = other
   if x != nil {
     $ echo #{x}
     x = maybe()

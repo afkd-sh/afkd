@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:fs"; import "std:str"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{str.sha256("")}
     $ echo #{str.sha256("abc")}
     $ echo #{str.sha256("日本 ✓")}

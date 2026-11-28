@@ -14,7 +14,7 @@ shout :: proc(str: str) {
 }
 
 tidy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     str := text.trim("  rapport — 日本 ✓ ")
     label := Label { str, width: len(str) }
     shout(label.str)

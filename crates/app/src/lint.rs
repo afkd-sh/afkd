@@ -224,7 +224,7 @@ mod tests {
         let long = format!("// 長い行 {}", "w".repeat(95));
         let service = |name: &str, cmd: &str| {
             format!(
-                "{name} :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    sh(\"{cmd}\")\n  }}\n}}\n\n{long}\n"
+                "{name} :: service(manual) {{\n  on_run proc(_run: afkd.Run) {{\n    sh(\"{cmd}\")\n  }}\n}}\n\n{long}\n"
             )
         };
         let (home, root) = write_tree(&[
@@ -281,7 +281,7 @@ mod tests {
         let (home, root) = write_tree(&[
             (
                 "daemon.afk",
-                "import \"afkd\"; import \"svc:manual\"\nimport \"shared\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"counts\" {\n  len(\"日本\")\n  fail(\"this test would fail\")\n}\n".to_owned(),
+                "import \"afkd\"; import \"svc:manual\"\nimport \"shared\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"counts\" {\n  len(\"日本\")\n  fail(\"this test would fail\")\n}\n".to_owned(),
             ),
             (
                 "shared/commits.afk",
@@ -338,7 +338,7 @@ mod tests {
         // so the unused value in `tick` is reported once too.
         let (_home, root) = write_tree(&[(
             "daemon.afk",
-            "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    sh(\"true\")\n  }\n}\n\npool :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\ntick :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    sh(\"true\")\n  }\n}\n\npool :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
         )]);
         let found = lint(&root);
         assert_eq!(
@@ -516,7 +516,7 @@ docs :: service(fswatch) {
 // — prose with a dash and 漢字, as a real comment has.
 s :: service(interval) {
   every 1m
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = ask agents.critic("x")
     _ = ask agents.reviewer("y")
   }
@@ -593,7 +593,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                 format!(
                     "import \"afkd\"; import \"svc:manual\"\nimport \"jobs\"\n\n{wide}\n\n\
                      DeployTarget :: struct {{\n  path: str,\n}}\n\nmain :: proc() {{\n  \
-                     $ echo 日本\n}}\n\nnotes :: service(manual) {{\n  on_run proc(run: afkd.Run) \
+                     $ echo 日本\n}}\n\nnotes :: service(manual) {{\n  on_run proc(_run: afkd.Run) \
                      {{\n    // fmt: on\n    limit := 20000\n    $ echo 上限 #{{limit}}\n    \
                      sh(\"echo 媒体 ✓\")\n    jobs.ship(\"/srv/リポ\")\n  }}\n}}\n"
                 ),

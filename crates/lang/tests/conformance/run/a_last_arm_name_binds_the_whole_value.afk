@@ -54,7 +54,7 @@ show :: proc(r: result[int, str]) -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{show(relay("ops"))}
     $ echo #{show(relay("ウェブ"))}
     $ echo #{last_member(keep(Low))} #{last_member(keep(High))}

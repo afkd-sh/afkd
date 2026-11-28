@@ -15,7 +15,7 @@ periodic_cleanup :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./scripts/cleanup.sh
   }
 }

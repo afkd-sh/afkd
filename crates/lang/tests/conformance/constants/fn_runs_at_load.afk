@@ -43,7 +43,7 @@ SIZES :: fn.map([ "a", "日本" ], size)
 PIPE :: fn.compose(build, ship)
 
 load :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{str.join(BUGS, ", ")}
     $ echo #{str.join(BY_AGE, ", ")}
     found := FOUND

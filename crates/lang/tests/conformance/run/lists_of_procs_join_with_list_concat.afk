@@ -27,7 +27,7 @@ ALL      :: list.concat(FNS, [ shout ])
 ALL_JOBS :: list.concat(JOBS, [ Check{ name: "c — 日本", step: shout } ])
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut fs := list.concat([ retry ], [ shout ])
     list.push(mut fs, fn.partial(notify, via="pager"))
     for f in fs {

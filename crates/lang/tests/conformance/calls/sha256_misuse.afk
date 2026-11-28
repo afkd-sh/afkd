@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "std:fs"; import "std:str"
 
 fingerprint :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := str.sha256() // error: missing argument text of str.sha256
     _ = fs.sha256() // error: missing argument path of fs.sha256
     b := str.sha256(42) // error: expected str, found int // note: parameter text of str.sha256 takes a str // hint: write "42"
@@ -16,7 +16,7 @@ fingerprint :: service(manual) {
     if fs.sha256("a") == nil { return } // error: result[str, fs.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(fs.sha256("a")) ?? …
     e := str.sha265("a") // error: std namespace str has no member "sha265" // hint: did you mean "sha256"?
     g := fs.sha265("a") // error: std namespace fs has no member "sha265" // hint: did you mean "sha256"?
-    f := str.sha256 // error: str.sha256 is a function // hint: call it: str.sha256(…)
+    _f := str.sha256 // error: str.sha256 is a function // hint: call it: str.sha256(…)
     h := sha256("a") // error: unknown name "sha256" // hint: did you mean "str.sha256()"?
     $ echo #{a} #{b} #{c} #{d} #{e} #{g} #{h} 日本
   }

@@ -19,7 +19,7 @@ heavy :: queue {
 develop :: service(manual) {
   instances n(3) // warning: a pool of up to 3 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
   queue heavy
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 起動
   }
 }
@@ -30,7 +30,7 @@ halt :: proc(s: afkd.Service, q: afkd.Queue) {
 }
 
 upkeep :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = afkd.start(develop, wait=true) // error: afkd.start takes the service's name as a string // hint: write afkd.start("develop", wait=true)
     _ = afkd.stop(lunchbox.develop, wait=true, timeout=2h) // error: afkd.stop takes the service's name as a string // hint: write afkd.stop("lunchbox.develop", wait=true, timeout=2h)
     _ = afkd.restart(develop.1, wait=true) // error: afkd.restart takes the service's name as a string // hint: write "develop.1"

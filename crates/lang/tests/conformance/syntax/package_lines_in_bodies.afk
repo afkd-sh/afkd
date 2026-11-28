@@ -4,14 +4,14 @@ import "afkd"; import "svc:manual"
 
 // A statement line: the statement after it still parses.
 p :: proc() {
-  package main // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `x := 1` (daemon.afk:8)
-  x := 1
+  package main // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `x := 1; _ = x` (daemon.afk:8)
+  x := 1; _ = x
 }
 
 // A definition body's setting line.
 s :: service(manual) {
   package main // error: a file's package is its directory; delete this line
-  on_run proc(run: afkd.Run) { }
+  on_run proc(_run: afkd.Run) { }
 }
 
 // The first line of a nested body: the entry after it makes the braces a body. No
@@ -26,9 +26,9 @@ box :: jail { // error: jail "box" sets none of network, read_only and read_writ
 
 // …and of a nested code block, `;`-joined lines and all.
 t :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     package main; x := 1 // error: a file's package is its directory; delete this line
-    y := x
+    _y := x
   }
 }
 

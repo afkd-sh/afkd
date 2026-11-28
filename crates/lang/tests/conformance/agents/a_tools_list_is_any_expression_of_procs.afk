@@ -27,11 +27,11 @@ build :: proc(worktree_dir: str) -> Build_Run {
 /// Lints the project in a worktree.
 ///
 /// Parameters:
-///   target       : What to lint.
-///   worktree_dir : The worktree to lint in.
+///   target        : What to lint.
+///   _worktree_dir : The worktree to lint in.
 ///
 /// Returns how the lint ended.
-lint :: proc(target: str, worktree_dir: str) -> Build_Run {
+lint :: proc(target: str, _worktree_dir: str) -> Build_Run {
   Build_Run{ target, ok: true }
 }
 

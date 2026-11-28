@@ -9,8 +9,8 @@ import "@test/kanban"; import "deploy"
 /// Builds the release and runs the tests.
 ///
 /// Parameters:
-///   run : The run.
-build :: proc(run: afkd.Run) {
+///   _run : The run.
+build :: proc(_run: afkd.Run) {
   $ cargo build --release
   $ cargo test --offline
 }
@@ -44,7 +44,7 @@ rebuild :: service(fswatch) {
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_claim deploy.claim
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, _card: kanban.Card) {
     $ echo "#{run.id} 日本語 ✓"
   }
   on_done deploy.report

@@ -8,7 +8,7 @@
 import "afkd"; import "svc:manual"; import "std:re"; import "std:rnd"
 
 draw :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut inside := true
     mut seen: map[str, bool] = { }
     for _ in 0..<2000 {

@@ -17,7 +17,7 @@ first[T] :: proc(xs: list[T]) -> T? {
   nil
 }
 
-note[T] :: proc(run: T) {
+note[T] :: proc(_run: T) {
   io.println("noted — 日本")
 }
 

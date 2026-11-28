@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "std:time"
 
 stamp :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     n := 1_793_379_907
     t := time.from_unix(n)
     layout := "%Y-%m-%d %H:%M:%S %:z %u %j %a %b — 日本 ✓"
@@ -15,24 +15,24 @@ stamp :: service(manual) {
     text_check := "test \"$(LC_ALL=C date -d \"@$N\" \"+$LAYOUT\")\" = \"$SHOWN\""
     match sh(text_check, env={ N: "#{n}", LAYOUT: layout, SHOWN: shown }) {
       Ok(_) => { }
-      Err(same) => fail("#{shown} is not what date writes")
+      Err(_) => fail("#{shown} is not what date writes")
     }
     weekday_check := "test \"$(LC_ALL=C date -d \"@$N\" +%a)\" = \"$DAY\""
     match sh(weekday_check, env={ N: "#{n}", DAY: "#{time.weekday(t)}" }) {
       Ok(_) => { }
-      Err(day) => fail("weekday #{time.weekday(t)} is not date's")
+      Err(_) => fail("weekday #{time.weekday(t)} is not date's")
     }
     today := time.to_unix(time.today())
     midnight_check := "test \"$(date -d \"$(date +%F)\" +%s)\" = \"$TODAY\""
     match sh(midnight_check, env={ TODAY: "#{today}" }) {
       Ok(_) => { }
-      Err(midnight) => fail("today #{today} is not date's midnight")
+      Err(_) => fail("today #{today} is not date's midnight")
     }
     local := ok(time.parse("2026-10-30 18:05", "%Y-%m-%d %H:%M")) ?? fail("a local parse failed")
     local_check := "test \"$(date -d '2026-10-30 18:05' +%s)\" = \"$LOCAL\""
     match sh(local_check, env={ LOCAL: "#{time.to_unix(local)}" }) {
       Ok(_) => { }
-      Err(back) => fail("a local parse is not date's")
+      Err(_) => fail("a local parse is not date's")
     }
 
     match time.parse(" 2026-10-30 18:05 +01:00\n", "%Y-%m-%d %H:%M %:z") {

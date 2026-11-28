@@ -18,7 +18,7 @@ staging :: Target {
   on_done proc(code: int) { // error: too many parameters: on_done takes none // hint: write on_done proc()
     $ echo #{code}
   }
-  pick proc(xs: map[str, str]) { // error: parameter "xs" of pick is list[str], not map[str, str] // hint: write pick proc(xs)
+  pick proc(_xs: map[str, str]) { // error: parameter "_xs" of pick is list[str], not map[str, str] // hint: write pick proc(xs)
     return "x"
   }
 }

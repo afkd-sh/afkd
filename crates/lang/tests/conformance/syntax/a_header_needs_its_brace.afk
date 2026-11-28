@@ -4,7 +4,7 @@
 // second one after a comma is not a header; a proc's parameters stand in parentheses.
 import "std:fs"; import "std:env"
 
-a :: proc(ok: bool) {
+a :: proc(_ok: bool) {
   if ok return // error: expected `{`, found `return`
 }
 

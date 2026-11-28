@@ -41,7 +41,7 @@ docs_audit :: service(interval) {
   work_dir "#{ROOT}/docs" // the same ROOT, interpolated with a suffix
   jail     repo_only
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask reviewer("Scan the docs for anything stale and list the fixes.") {
       Ok(_) => { }
       Err(e) => fail("reviewer: #{e.message}")

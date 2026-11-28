@@ -945,6 +945,12 @@ fn one_run_config(name: &str, cadence: &str) -> String {
         .replace(&format!("every    {cadence}"), "every    200ms")
         .replace(&format!("every {cadence}"), "every 200ms")
         .replace(
+            "  on_run proc(_run) {\n",
+            "  on_run proc(_run) {\n    \
+             if fs.is_file(\"#{env.get(\"HOME\") ?? \"/root\"}/ran.marker\") { return }\n    \
+             $ touch \"$HOME/ran.marker\"\n",
+        )
+        .replace(
             "  on_run proc(run) {\n",
             "  on_run proc(run) {\n    \
              if fs.is_file(\"#{env.get(\"HOME\") ?? \"/root\"}/ran.marker\") { return }\n    \
@@ -1252,13 +1258,16 @@ fn the_documented_handle_parameters_take_the_listed_issues() {
 /// of `rewrites` applied after, each asserted to have landed.
 fn one_run_rewritten_config(name: &str, home: &Path, rewrites: &[(&str, &str)]) -> String {
     let sentinel = home.join("ran.marker");
-    let mut config = example(name).replace("every 1h", "every 200ms").replace(
-        "  on_run proc(run) {\n",
-        &format!(
-            "  on_run proc(run) {{\n    if fs.is_file(\"{sentinel}\") {{ return }}\n    $ touch '{sentinel}'\n",
+    let guard = |head: &str| {
+        format!(
+            "  on_run proc({head}) {{\n    if fs.is_file(\"{sentinel}\") {{ return }}\n    $ touch '{sentinel}'\n",
             sentinel = sentinel.display()
-        ),
-    );
+        )
+    };
+    let mut config = example(name)
+        .replace("every 1h", "every 200ms")
+        .replace("  on_run proc(_run) {\n", &guard("_run"))
+        .replace("  on_run proc(run) {\n", &guard("run"));
     config.insert_str(0, "import \"std:fs\"\n");
     for (from, to) in rewrites {
         config = config.replace(from, to);

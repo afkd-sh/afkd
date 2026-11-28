@@ -7,9 +7,9 @@ import "afkd"; import "svc:manual"; import "ai:claude"
 critic :: agent(claude) { model "opus" }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     r := critic <- "Review it — 査読" // error: unexpected `<-` // hint: an agent is asked with its prompt: ask critic("Review it — 査読")
-    chat := claude.session(critic)
+    _chat := claude.session(critic)
     chat <- "x" // error: unexpected `<-` // hint: an agent is asked with its prompt: ask chat("x")
     // error-next: unexpected `<-` // hint: an agent is asked with its prompt: ask critic(…)
     long := critic <- ``

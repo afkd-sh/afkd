@@ -8,7 +8,7 @@ import "core:schedule" // error: unknown collection "core" // hint: delete this 
 notes :: service(fswatch) {
   paths [ "/srv/ノート" ]
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, changes: list[str]) {
     $ echo #{len(changes)}
   }
 }

@@ -29,7 +29,7 @@ nightly_report :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./build-report.sh
   }
 }
@@ -104,7 +104,7 @@ their own: the steps they run take their place in the tree.
 A **proc** is a named, typed piece of code, called like a function —
 `lint_and_test()` — so several services can share one procedure. A service's own
 `on_start`, `on_run` and `on_stop` slots are procs too, written in place as the
-setting's value, `on_run proc(run) { … }`, or named, `on_run build`, and run
+setting's value, `on_run proc(_run) { … }`, or named, `on_run build`, and run
 once when it starts, once per run, and once when it stops.
 
 Steps nest, and a run is therefore a tree rather than a list. That is exactly what
@@ -252,7 +252,7 @@ weekly_bump :: service(daily) {
   at       "06:00"
   day      Mon
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match git.fetch("origin", "main") {
       Ok(_) => { }
       Err(r) => fail(r.message)

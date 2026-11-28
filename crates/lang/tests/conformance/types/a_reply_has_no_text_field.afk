@@ -17,7 +17,7 @@ keep :: proc(files: list[Bad_File]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     r := ask finder("find them")
     s := ask reviewer("review it")
     w := ok(ask writer("draft it")) ?? fail("no draft")

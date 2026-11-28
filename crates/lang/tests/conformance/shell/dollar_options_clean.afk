@@ -15,14 +15,14 @@ limit :: proc() -> duration {
 
 ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
   $(timeout=LONG, cwd=DIR) cargo build --release
-  mut r := $(timeout=limit(), env={ NAME: name, LANG: "ja_JP.UTF-8" }) cargo test #{name}
-  r = $(capture=false) git status --porcelain
+  mut _r := $(timeout=limit(), env={ NAME: name, LANG: "ja_JP.UTF-8" }) cargo test #{name}
+  _r = $(capture=false) git status --porcelain
   _ = $(detached=true) ./serve --port 5173
   return $(cwd="docs 日本", capture=true) make html
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     wait := 10s
     level: Level = Low
     r := ok(ship("web — 本番")) ?? fail("no ship")

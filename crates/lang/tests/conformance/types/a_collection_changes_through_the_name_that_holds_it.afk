@@ -13,7 +13,7 @@ items :: proc() -> list[str] {
 }
 
 mutate :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     make()["k"] = "v" // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
     items()[0] = "z" // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
     items() = [ "c" ] // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`

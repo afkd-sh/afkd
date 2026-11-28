@@ -44,7 +44,7 @@ greet :: proc(name := host_name(), ~tries := len(STAGES)) -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     LABELS :: labelled([ "/srv/日本 ✓", "/srv/app" ])
     HAS    :: map.has_key(SITES, "web-ui")
     // A note, signed by this machine unless told otherwise.

@@ -25,7 +25,7 @@ shout :: proc(name: str) {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     "done — 完了" // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
   }
 }

@@ -7,7 +7,7 @@ import "afkd"
 chime :: service(hourly) { // error: service kind hourly is not imported in this file // hint: add import "svc:hourly" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   at ":15"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 鐘
   }
 }
@@ -15,7 +15,7 @@ chime :: service(hourly) { // error: service kind hourly is not imported in this
 again :: service(hourly) {
   at ":45"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 鐘
   }
 }

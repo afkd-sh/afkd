@@ -35,7 +35,7 @@ worked :: proc(r: result[int, str]) -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     lookup := Lookup{ name: "web", lane: Err("not yet — 未定") }
     lanes: list[result[int, str]] = [ lane_of("ops"), lane_of("ウェブ"), Ok(2), lookup.lane ]
     for r in lanes {

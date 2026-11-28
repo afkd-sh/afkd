@@ -22,7 +22,7 @@ groomer :: agent(claude) {
   session Per_Item // error: session=Per_Item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afk:29), and service(daily) claims nothing // hint: drop session=Per_Item, or use the agent only under a claiming trigger
 }
 
-consult :: proc(run: afkd.Run) {
+consult :: proc(_run: afkd.Run) {
   _ = ask groomer("groom the card — 整理して ✓")
 }
 

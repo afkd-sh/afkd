@@ -5,6 +5,6 @@
 test :: proc() { // error: "test" is a reserved word and cannot be a name // hint: pick another name
 }
 
-route :: proc(lane: int) {
+route :: proc(_lane: int) {
   test := "検査" // error: "test" is a reserved word and cannot be a name // hint: pick another name
 }

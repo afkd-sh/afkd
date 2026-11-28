@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:csv" as table
 
 prices :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     rows, _ := decode("vara;öre\n") // error: unknown name "decode" // hint: did you mean "table.decode()"?
     text := csv.encode([ [ "日本", "✓" ] ]) // error: unknown name "csv" // hint: this file imports "std:csv" as table: write table.encode
     $ echo #{len(rows)} #{text}

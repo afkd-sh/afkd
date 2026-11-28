@@ -10,10 +10,10 @@ describe :: proc(path: str) -> str {
     Ok(stat) => {
       big: bool = stat.size > 1024
       when: time.Time = stat.modified
-      changed: time.Time = stat.changed
+      _changed: time.Time = stat.changed
       kind: bool = stat.is_file || stat.is_dir || stat.is_link
-      mode := stat.mode // error: fs.Stat has no field "mode" // hint: its fields are size, modified, changed, is_file, is_dir and is_link
-      size: str = stat.size // error: expected str, found int // note: local size is declared here (daemon.afk:16) // hint: interpolate it: "#{stat.size}"
+      _mode := stat.mode // error: fs.Stat has no field "mode" // hint: its fields are size, modified, changed, is_file, is_dir and is_link
+      _size: str = stat.size // error: expected str, found int // note: local _size is declared here (daemon.afk:16) // hint: interpolate it: "#{stat.size}"
       "#{stat} #{big} #{when} #{kind} 日本" // error: cannot interpolate an fs.Stat // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
     }
     Err(err) => "#{err.path} — #{err.message}"

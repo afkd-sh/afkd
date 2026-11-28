@@ -19,7 +19,7 @@ blog :: Repo {
 builder :: agent(claude) { model "opus-#{len(SITES)}" } // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     N      :: len([ 1, 2 ])
     LISTED :: list.contains([ "blog", "日本" ], "日本")
     HAS    :: map.has_key(SITES, "web-ui")

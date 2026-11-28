@@ -4285,7 +4285,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
 fn mixed(home: &Path) -> String {
     let at = |name: &str| home.join(name).display().to_string();
     format!(
-        "#!/usr/bin/env afkd\nimport \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {{\n  on_start proc() {{\n    $ touch {tick_started}\n  }}\n\n  on_run proc(run: afkd.Run) {{\n    $ touch {tick_ran}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  $ echo main 日本 #{{args[0]}}\n  $ touch {main_ran}\n}}\n\npool :: service(manual) {{\n  instances n(1)\n  description \"工作 — one copy\"\n\n  on_start proc() {{\n    $ touch {pool_started}\n  }}\n\n  on_run proc(run: afkd.Run) {{\n    $ touch {pool_ran}\n  }}\n}}\n",
+        "#!/usr/bin/env afkd\nimport \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {{\n  on_start proc() {{\n    $ touch {tick_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {tick_ran}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  $ echo main 日本 #{{args[0]}}\n  $ touch {main_ran}\n}}\n\npool :: service(manual) {{\n  instances n(1)\n  description \"工作 — one copy\"\n\n  on_start proc() {{\n    $ touch {pool_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {pool_ran}\n  }}\n}}\n",
         tick_started = at("tick-started"),
         tick_ran = at("tick-ran"),
         main_ran = at("main-ran"),

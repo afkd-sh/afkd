@@ -8,7 +8,7 @@ nightly_backup :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     // A backup may take longer than the 10m a `$` line stops at unless it says otherwise.
     $(timeout=1h) ./scripts/backup.sh
   }

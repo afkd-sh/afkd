@@ -21,7 +21,7 @@ forget_twice :: proc(mut owners: map[str, str], who: str) {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut dirs := { shop: "ada", blog: "grace", "日本": "花子" }
     map.delete(mut dirs, "shop")
     map.delete(mut dirs, "nobody")

@@ -37,7 +37,7 @@ staging :: Target {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     words := [ "夜間", "Zoë 🦀" ]
     io.println("#{CHECKS[0].name}: #{CHECKS[0].pick(words) ?? "-"}")
     io.println("#{COUNTS[0].name}: #{COUNTS[0].pick([ 3, 4 ]) ?? 0}")

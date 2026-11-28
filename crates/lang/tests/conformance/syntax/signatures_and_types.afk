@@ -1,9 +1,9 @@
 // case: fail
 // spec: 6.2, 2.4
-p :: proc(a, b: int) { } // error: parameter `a` needs a type or a default // hint: write `a: T`, `a := default` or `a: T = default`
+p :: proc(a, b: int) { _ = a; _ = b } // error: parameter `a` needs a type or a default // hint: write `a: T`, `a := default` or `a: T = default`
 // A set of strings is not a type: the hint is the enum to declare, named after the
 // parameter, field or proc, each string a member spelled in Ada_Case. One that
 // interpolates or spells no name is left out.
 q :: proc() -> "a" | "#{b}" { } // error: a type is not a set of strings // hint: declare an enum and name it here: `Q :: enum { A }`
-ship :: proc(deployTarget: "staging" | "Production — 本番" | "qa-1" | "STAGING") { } // error: parameter "deployTarget" is not lower_snake // error: a type is not a set of strings // hint: `Deploy_Target :: enum { Staging, Production, Qa_1 }`
+ship :: proc(deployTarget: "staging" | "Production — 本番" | "qa-1" | "STAGING") { _ = deployTarget } // error: parameter "deployTarget" is not lower_snake // error: a type is not a set of strings // hint: `Deploy_Target :: enum { Staging, Production, Qa_1 }`
 X :: struct { tags: list["日本" | "—"] } // error: a type is not a set of strings // hint: `Tags :: enum { … }`

@@ -71,10 +71,10 @@ develop :: service(kanban) {
   every        1m~3m
   max_attempts 3
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     $ echo working on #{card.title} #{card.id}
   }
-  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done proc(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     $ echo "#{card.title} landed in #{outcome.duration} ✓"
   }
 }

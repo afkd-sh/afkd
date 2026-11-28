@@ -12,7 +12,7 @@ route :: proc(name: str, x: int) -> int {
   seen := 0
   match lane_of(name) {
     Ok(x) => x // error: "x" is already declared // note: the parameter x is here (daemon.afk:11) // hint: a local cannot reuse the name of a local, parameter or local definition around it
-    Err(_) => 0
+    Err(_) => seen + x
   }
 }
 
@@ -20,7 +20,7 @@ again :: proc(name: str) -> int {
   seen := 0
   match lane_of(name) { // warning: lane_of here is a top-level name of this package, and a local of this proc shadows it // note: the local lane_of is here (daemon.afk:23) // hint: rename the local, so lane_of means one thing in this proc
     Ok(seen) => seen // error: "seen" is already declared
-    Err(lane_of) => 0
+    Err(lane_of) => len(lane_of) + seen
   }
 }
 

@@ -8,7 +8,7 @@
 import "afkd"; import "svc:manual"; import "std:re"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     log := "feat(lang): PROJ-41 std:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n"
     a := ok(re.match("(?m)^fix\\(", log)) ?? false
     b := ok(re.match("^fix\\(", log)) ?? true

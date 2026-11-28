@@ -1000,7 +1000,7 @@ discuss :: service(interval) {{
   every    1s
   work_dir "{root}"
 
-  on_run proc(run: afkd.Run) {{
+  on_run proc(_run: afkd.Run) {{
     _ = ask bot("x")
   }}
 }}

@@ -12,7 +12,7 @@ label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
 }
 
 tidy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{"日本" |> label(3, sep=" — ")} / #{label("日本", 3, sep=" — ")}
     $ echo #{"ü" |> label(1)} / #{label("ü", 1)}
     $ echo #{" ✓ x " |> str.trim} / #{str.trim(" ✓ x ")}

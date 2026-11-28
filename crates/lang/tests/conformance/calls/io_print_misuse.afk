@@ -6,10 +6,10 @@
 import "afkd"; import "svc:manual"; import "std:io"
 
 asker :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     io.print() // error: missing argument text of io.print
     io.println(42) // error: expected str, found int // note: parameter text of io.println takes a str
-    x := io.println("a") // error: io.println returns nothing, so it is a statement only
+    _x := io.println("a") // error: io.println returns nothing, so it is a statement only
     io.printline("日本 ✓") // error: std namespace io has no member "printline" // hint: did you mean "println"?
     io.eprintln("a", "b") // error: io.eprintln takes 1 positional argument // hint: remove the extra argument
   }

@@ -52,7 +52,7 @@ BROKEN_WHY :: why(BROKEN)
 FINE_WHY   :: why(TEXT)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     rows: list[Row] = ok(json.decode(TEXT)) ?? [ ]
 
     io.println("load rows: #{len(ROWS)} #{ROWS[0].name} #{ROWS[0].level} #{ROWS[0].seats ?? -1} #{ROWS[1].name} #{ROWS[1].level} #{ROWS[1].seats ?? -1}")

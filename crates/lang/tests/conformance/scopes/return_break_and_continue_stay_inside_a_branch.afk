@@ -3,7 +3,7 @@
 
 
 early :: proc(xs: list[str]) {
-  for x in xs {
+  for _x in xs {
     parallel {
       break // error: break cannot leave a parallel branch // hint: a branch ends at the end of its block; skip the rest with if
       return // error: return cannot leave a parallel branch // hint: return after the parallel
@@ -17,7 +17,7 @@ early :: proc(xs: list[str]) {
     }
     break // error: break cannot leave a parallel branch // hint: a branch ends at the end of its block; skip the rest with if
   }
-  parallel for x in xs {
+  parallel for _x in xs {
     continue // error: continue cannot leave a parallel branch // hint: a branch ends at the end of its block; skip the rest with if
   }
   break // error: break outside a for // hint: remove it: break ends the innermost for

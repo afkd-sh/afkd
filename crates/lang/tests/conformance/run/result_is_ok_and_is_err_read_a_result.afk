@@ -11,7 +11,7 @@ import "std:int"
 import "std:result"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     good: result[int, str] = Ok(7)
     bad: result[int, str] = Err("日本 ✗")
     $ echo #{result.is_ok(good)} #{result.is_err(good)}

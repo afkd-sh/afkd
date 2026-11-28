@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:list"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := [ 1, 2 ]
     mut b := a
     list.push(mut b, 3)

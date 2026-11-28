@@ -26,7 +26,7 @@ matrix_build :: service(interval) {
   work_dir "/home/user/Projects/acme"
   env      { CARGO_TERM_COLOR: "always", RUSTFLAGS: "-D warnings" }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     with env.vars({ PROFILE: "release" }) {
       with git.worktree("origin/main") {
         jailed build_box {

@@ -14,15 +14,15 @@ Repo :: struct {
   stage: Stage,
 }
 
-promote :: proc(stage: Stage) { }
+promote :: proc(_stage: Stage) { }
 
 tidy :: proc(card: kanban.Card) {
   _ = kanban.move_to(card, "Review — 日本", at=Botom) // error: unknown name "Botom" // hint: did you mean Bottom?
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    builder := claude.agent(
+  on_run proc(_run: afkd.Run) {
+    _builder :=claude.agent(
       effort=Hih, // error: unknown name "Hih" // hint: did you mean High?
     )
     promote(Canry) // error: unknown name "Canry" // hint: did you mean Stage.Canary?

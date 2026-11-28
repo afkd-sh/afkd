@@ -17,7 +17,7 @@ none[T] :: proc() -> T? {
 }
 
 report :: proc() {
-  rows: list[str] = wrap(1) // error: expected list[str], found list[int] // note: local rows is declared here
-  n: int = none() // error: expected int, found int?
-  seats := Seats{ names: wrap(3), note: nil } // error: expected list[str], found list[int]
+  _rows: list[str] = wrap(1) // error: expected list[str], found list[int] // note: local _rows is declared here
+  _n: int = none() // error: expected int, found int?
+  _seats := Seats{ names: wrap(3), note: nil } // error: expected list[str], found list[int]
 }

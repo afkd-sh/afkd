@@ -14,15 +14,15 @@ strict :: proc(cmd: str, tries: int) -> bool {
 }
 
 unpaced :: proc(cmd: str, tries := 3, ~pause: duration) -> bool {
-  tries > 0 && pause > 0s
+  tries > 0 && cmd != "" && pause > 0s
 }
 
 extra :: proc(cmd: str, tries := 3, ~pause := 5s, ~jitter := 1s) -> bool {
-  tries > 0 && pause > jitter
+  tries > 0 && cmd != "" && pause > jitter
 }
 
 worded :: proc(cmd: str, tries := 3, ~pause := "5s") -> bool {
-  tries > 0 && pause != ""
+  tries > 0 && cmd != "" && pause != ""
 }
 
 once :: proc(step: proc(c: str, t: int = _) -> bool) -> bool {

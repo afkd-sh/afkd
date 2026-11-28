@@ -91,8 +91,8 @@ fn main(rest: &str) -> String {
 /// `on_run` runs `body` (indented for the slot).
 fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     let on_run = match kind {
-        "webhook" => "on_run proc(run: afkd.Run, request: webhook.Request)",
-        _ => "on_run proc(run: afkd.Run)",
+        "webhook" => "on_run proc(_run: afkd.Run, _request: webhook.Request)",
+        _ => "on_run proc(_run: afkd.Run)",
     };
     format!("{name} :: service({kind}) {{\n{settings}  {on_run} {{\n{body}  }}\n}}\n")
 }
@@ -221,6 +221,24 @@ fn cases() -> Vec<Case> {
                 manual("    mut tries := 0\n    $ echo \"försök #{tries} — 日本 ✓\"\n")
             ))),
             headline: "daemon.afk:5:5: warning: unused-mut: `tries` is mut but never changed",
+        },
+        Case {
+            rule: "unused-variable",
+            // A local that nothing reads, among wide text.
+            tree: entry(main(&manual(
+                "    note := \"メモ — 日本 ✓\"\n    $ echo \"完了 — done\"\n",
+            ))),
+            headline: "daemon.afk:5:5: warning: unused-variable: local `note` is never read",
+        },
+        Case {
+            rule: "unused-parameter",
+            // A proc's first parameter that its body never reads; the second it reads.
+            tree: entry(main(&format!(
+                "ship :: proc(target: str, site: str) {{\n  $ echo \"#{{site}} — 日本\"\n}}\n\n{}",
+                manual("    ship(\"/srv/リポ\", \"本番\")\n")
+            ))),
+            headline: "daemon.afk:3:14: warning: unused-parameter: parameter `target` is never \
+                       read",
         },
         Case {
             rule: "proc-reads-no-locals",
@@ -509,7 +527,7 @@ fn a_config_validate_refuses_gets_its_card_and_no_rule_runs() {
     let dir = dir_with_config(&format!(
         "import \"afkd\"; import \"svc:interval\"\n\n{long}\n\
          broken :: service(interval) {{\n  every     1h\n  autostart mabye\n\n  \
-         on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
+         on_run proc(_run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
     ));
 
     let linted = run_subcommand(dir.path(), "lint");
@@ -535,7 +553,7 @@ fn a_package_file_is_linted_too() {
     let long = format!("// {}", "å".repeat(120));
     let package = format!(
         "{long}\nnoop :: service(manual) {{\n  \
-         on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
+         on_run proc(_run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
     );
     let dir = dir_with_tree("", &[("lun", &package)]);
 

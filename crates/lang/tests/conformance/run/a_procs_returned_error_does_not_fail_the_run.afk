@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:fs"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     make("logs/今日 ✓") // warning: never used
     $ echo next
     match make("logs/今日 ✓") {

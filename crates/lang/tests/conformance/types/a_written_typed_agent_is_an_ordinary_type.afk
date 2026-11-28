@@ -76,7 +76,7 @@ text :: proc(a: claude.Agent[str]) -> str {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a: claude.Agent[list[Bad_File]] = finder
     b: codex.Agent[int] = count
     s: claude.Session[list[Bad_File]] = claude.session(a)

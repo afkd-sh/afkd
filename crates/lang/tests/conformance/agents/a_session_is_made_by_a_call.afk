@@ -16,7 +16,7 @@ notes :: proc(card: str) -> claude.Session[list[Bad_File]] {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     fresh: claude.Session[list[Bad_File]] = claude.session(finder)
     kept := notes("card — カード ✓")
     review: codex.Session = codex.session(reviewer, key="review")

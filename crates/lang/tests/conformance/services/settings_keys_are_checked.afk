@@ -25,7 +25,7 @@ nightly :: service(daily) {
   queue    lnae // error: unknown name "lnae" // hint: did you mean "lane" (daemon.afk:15)?
   work_dir "." // error: work_dir takes an absolute path, not "." // hint: start it with /; a relative path, "." included, is an error here
   description "the nightly build ✓ 日本"
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
@@ -33,7 +33,7 @@ nightly :: service(daily) {
 hourly_job :: service(hourly) { // error: missing required setting "at" for service(hourly) // hint: add at "…"
   between [ "08:00", "18:00" ]
   days    [ Mon ] // error: unknown setting "days" for service(hourly) // hint: did you mean "day"?
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
@@ -42,7 +42,7 @@ watcher :: service(fswatch) {
   paths    [ "~/src", "src", "/srv/afkd/docs" ] // error: a path in paths cannot start with ~ // hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
   debounce 1s~2s // error: debounce takes no jitter range // hint: write one duration
   events   [ Create, Modfy ] // error: events has no value "Modfy" // hint: did you mean "Modify"? // note: events takes Create, Modify or Delete
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(_run: afkd.Run, _changes: list[str]) {
     $ make
   }
 }
@@ -51,7 +51,7 @@ ticker :: service(interval) {
   every      3m~2m // error: a jitter range runs from low to high // hint: write 2m~3m
   run_missed yes // error: unknown name "yes" // hint: did you mean "true"?
   autostart  { } // error: autostart takes a value, not a { … } block // hint: write autostart true
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }
@@ -73,7 +73,7 @@ envs :: service(manual) {
     CACHE_DIR:  "/srv/afkd/cache",
     CARD:       "カード",
   }
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make
   }
 }

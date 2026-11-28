@@ -63,14 +63,14 @@ site :: service(manual) {
   work_dir app_dir()
   jail     repo_jail
   queue    stages
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "日本 ✓"
   }
 }
 
 poll :: service(interval) {
   every poll_gap(5m)
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     cage :: jail {
       read_only tool_dirs("#{HOME}/.config")
     }

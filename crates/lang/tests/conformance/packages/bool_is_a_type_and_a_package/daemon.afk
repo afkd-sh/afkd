@@ -14,7 +14,7 @@ Switches :: struct {
   named: map[str, bool],
 }
 
-read :: proc(dry: str, loud: str) -> result[bool, bool.Error] {
+read :: proc(dry: str, _loud: str) -> result[bool, bool.Error] {
   bool.from_str(dry)
 }
 

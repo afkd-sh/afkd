@@ -14,7 +14,7 @@ strict :: proc(text: str) -> str {
 }
 
 rows :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     texts := [
       "true", "false", " false\n", "\ttrue \n",
       "True", "TRUE", "1", "0", "yes", "",

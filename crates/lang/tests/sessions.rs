@@ -140,7 +140,7 @@ main :: proc(args: list[str]) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     _ = ask coder("groom «#{card.title}» 日本")
   }
 }
@@ -168,13 +168,13 @@ consult :: proc(what: str) {
   _ = ask coder("remember «#{what}» ✓")
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   consult("kiwi")
 }
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     consult("日本")
   }
 }

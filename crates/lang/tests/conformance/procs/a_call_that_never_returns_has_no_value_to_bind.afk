@@ -9,9 +9,9 @@ die :: proc(msg: str) -> ! {
 }
 
 go :: proc(on_err: proc(why: str) -> !) {
-  x := die("x — 日本 ✓") // error: die never returns, so it has no value to bind // hint: call it on a line of its own: die("x — 日本 ✓")
-  a, b := die("pair") // error: die never returns, so it has no value to bind // hint: call it on a line of its own: die("pair")
+  _x := die("x — 日本 ✓") // error: die never returns, so it has no value to bind // hint: call it on a line of its own: die("x — 日本 ✓")
+  _a, _b := die("pair") // error: die never returns, so it has no value to bind // hint: call it on a line of its own: die("pair")
   _ = (die("dropped")) // error: die never returns, so it has no value to bind // hint: call it on a line of its own: die("dropped")
-  v := on_err("through a value") // error: on_err never returns, so it has no value to bind // hint: call it on a line of its own: on_err("through a value")
-  n := -die("negated") // error: this never gives a value, so there is none to bind // hint: end the path on a line of its own, as in fail(…)
+  _v := on_err("through a value") // error: on_err never returns, so it has no value to bind // hint: call it on a line of its own: on_err("through a value")
+  _n := -die("negated") // error: this never gives a value, so there is none to bind // hint: end the path on a line of its own, as in fail(…)
 }

@@ -20,10 +20,10 @@ cards :: service(kanban) {
   on_done proc(run: afkd.Run) { // error: on_done under service(kanban) is missing parameters "card" and "outcome" // hint: write on_done proc(run, card, outcome)
     $ echo done #{run.id}
   }
-  on_park proc(run, card: kanban.Card) { // error: on_park under service(kanban) is missing parameter "outcome" // hint: write on_park proc(run, card, outcome)
+  on_park proc(run, card: kanban.Card) { _ = run // error: on_park under service(kanban) is missing parameter "outcome" // hint: write on_park proc(run, card, outcome)
     $ echo parked #{card.title}
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     $ echo #{card.title}
   }
 }

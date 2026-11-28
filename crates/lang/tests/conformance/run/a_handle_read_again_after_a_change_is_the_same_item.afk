@@ -10,7 +10,7 @@ import "@test/items"
 Pinned :: struct { card: items.Card, note: str }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     claimed := ok(items.card("c-7", "items:c-7", title="Fix the login page")) ?? fail("no card")
     again := ok(items.card("c-7", "items:c-7", title="Fixed — 看板 ✓")) ?? fail("no card")
     $ echo titles #{claimed.title} and #{again.title}

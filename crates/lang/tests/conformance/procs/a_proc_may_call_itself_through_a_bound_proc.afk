@@ -5,7 +5,7 @@
 import "std:io"
 import "std:fn"
 
-count :: proc(n: int, label: str) {
+count :: proc(n: int, _label: str) {
   next := fn.partial(count, n=n + 1)
   next("again — 日本")
 }

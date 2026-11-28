@@ -7,7 +7,7 @@ CHAINED  :: env.get("A") ?? env.B ?? "x" // error: std namespace env has no memb
 
 work :: service(manual) {
   work_dir env.HOME // error: std namespace env has no member "HOME" // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     h := env.HOME // error: std namespace env has no member "HOME" // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
     LOCAL :: env.HOME // error: std namespace env has no member "HOME" // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
     $ echo #{h} #{LOCAL} #{HOME_DIR} #{CARGO} #{FALLBACK} #{CHAINED}

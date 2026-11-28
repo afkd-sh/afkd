@@ -9,10 +9,10 @@ Build :: enum { Queued, Running(int), Failed(str, int) }
 
 Other :: enum { Idle, Failed(str) }
 
-ship :: proc(b: Build) {
+ship :: proc(_b: Build) {
 }
 
-pick :: proc(lane := Running(1)) { // error: unknown name "Running" // hint: did you mean Build.Running(…)?
+pick :: proc(_lane := Running(1)) { // error: unknown name "Running" // hint: did you mean Build.Running(…)?
 }
 
 go :: proc() {
@@ -24,7 +24,7 @@ go :: proc() {
   ship(Failed(why="red", code=101)) // error: the values a member carries have no names // hint: drop the names: Failed("red", 101)
   ship(Running("two")) // error: expected int, found str
   ship(Stopped(1)) // error: unknown name "Stopped"
-  lane := Running(2) // error: unknown name "Running" // hint: did you mean Build.Running(…)?
-  why := Failed("red") // error: unknown name "Failed" // hint: did you mean Build.Failed(…, …) or Other.Failed(…)?
+  _lane := Running(2) // error: unknown name "Running" // hint: did you mean Build.Running(…)?
+  _why := Failed("red") // error: unknown name "Failed" // hint: did you mean Build.Failed(…, …) or Other.Failed(…)?
   io.println(Running(2)) // error: unknown name "Running" // note: a str is expected here // hint: did you mean Build.Running(…)?
 }

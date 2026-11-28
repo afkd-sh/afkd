@@ -12,13 +12,13 @@ heavy :: queue {
 
 web :: service(manual) {
   queue heavy
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 起動
   }
 }
 
 upkeep :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = afkd.stop("web")
     _ = afkd.stop("web", wait=nil) // error: expected bool, found nil // note: parameter wait of afkd.stop takes a bool // hint: only a bool? holds nil; a bool never does
     _ = afkd.stop(self, wait=nil) // error: expected bool, found nil // note: parameter wait of afkd.stop takes a bool // hint: only a bool? holds nil; a bool never does

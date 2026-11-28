@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:rnd"
 
 draw :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := rnd.int(1) // error: missing argument to of rnd.int
     b := rnd.int() // error: missing arguments from and to of rnd.int
     c := rnd.int("日本", 2) // error: expected int, found str

@@ -6,23 +6,23 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 develop :: service(manual) {
   instances n(2) // warning: a pool of up to 2 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ notify "#{self.name} as #{develop.1.name}"
-    code := (ok(sh("cargo test")) ?? fail("no tests")).exit // error: afkd.Process_Result has no field "exit" // hint: its fields are stdout, stderr and duration
+    _code := (ok(sh("cargo test")) ?? fail("no tests")).exit // error: afkd.Process_Result has no field "exit" // hint: its fields are stdout, stderr and duration
     reply := ask reviewer("review the diff")
-    cost := reviewer.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
-    turns := reviewer.turns + 1
-    spent := reply.turns // error: result[str, codex.Error] has no field "turns" // hint: read turns off the agent, which sums its sends this run: <agent>.turns
-    dir := fs.scrtch_dir // error: std namespace fs has no member "scrtch_dir" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, sha256, symlink, temp_dir and lock
-    read := fs.read_file // error: fs.read_file is a function // hint: call it: fs.read_file(…)
-    copy := develop.1
-    other := self.names // error: afkd.Service has no field "names" // hint: did you mean "name"?
+    _cost := reviewer.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
+    _turns := reviewer.turns + 1
+    _spent := reply.turns // error: result[str, codex.Error] has no field "turns" // hint: read turns off the agent, which sums its sends this run: <agent>.turns
+    _dir := fs.scrtch_dir // error: std namespace fs has no member "scrtch_dir" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, sha256, symlink, temp_dir and lock
+    _read := fs.read_file // error: fs.read_file is a function // hint: call it: fs.read_file(…)
+    _copy := develop.1
+    _other := self.names // error: afkd.Service has no field "names" // hint: did you mean "name"?
   }
 }
 
 consult :: proc(a: codex.Agent, prompt: str, m: map[str, str]) -> str {
   r := ask a(prompt)
-  s := a.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
-  x := m.1 // error: .1 selects a service's instance copy // note: this is a map[str, str] // hint: drop .1
+  _s := a.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
+  _x := m.1 // error: .1 selects a service's instance copy // note: this is a map[str, str] // hint: drop .1
   ok(r) ?? ""
 }

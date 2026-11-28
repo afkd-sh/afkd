@@ -11,7 +11,7 @@ develop :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs — 待办 ✓"
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     $ echo "#{card.key}"
   }
 }
@@ -19,7 +19,7 @@ develop :: service(kanban) {
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make nightly
   }
 }

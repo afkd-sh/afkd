@@ -1,7 +1,7 @@
 // case: fail
 // spec: 2.6
 import "afkd"; import "std:fs"
-bad :: proc(r: fs.Error?) -> afkd.Scope? { // error: afkd.Scope cannot be a parameter or return type // hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+bad :: proc(_r: fs.Error?) -> afkd.Scope? { // error: afkd.Scope cannot be a parameter or return type // hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
   nil
 }
 

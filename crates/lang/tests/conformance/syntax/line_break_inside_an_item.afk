@@ -3,7 +3,7 @@
 // A backtick string's lines, and the line break its closing fence ends on, are the
 // string's own; so is a nested list's.
 p :: proc() {
-  r := sh(`
+  _r := sh(`
     cargo build --release
     `
   )

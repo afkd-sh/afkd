@@ -23,7 +23,7 @@ note_twice :: proc(mut xs: list[str], x: str) {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut labels := [ "a" ]
     list.push(mut labels, "日本")
     list.push(mut labels, "ünï")

@@ -95,7 +95,7 @@ const DAEMON: &str = r#"import "afkd"; import "svc:manual"
 import "shared"
 
 hello :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo 日本
   }
 }
@@ -320,7 +320,7 @@ fn a_test_is_checked_as_a_procs_body_is() {
 
 #[test]
 fn a_test_using_a_generic_proc_builds_no_instance_and_a_trees_ir_is_the_same() {
-    let daemon = "import \"afkd\"; import \"svc:manual\"\n\nfirst[T] :: proc(xs: list[T]) -> T {\n  return xs[0]\n}\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"first\" {\n  _ = first[int]([ 1, 2 ])\n}\n";
+    let daemon = "import \"afkd\"; import \"svc:manual\"\n\nfirst[T] :: proc(xs: list[T]) -> T {\n  return xs[0]\n}\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"first\" {\n  _ = first[int]([ 1, 2 ])\n}\n";
     let dir = config_dir(&[
         ("daemon.afk", daemon),
         (

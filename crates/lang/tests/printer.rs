@@ -2707,7 +2707,7 @@ retry :: proc(cmd: str, tries: int = TRIES, ~pause: duration = 5s, ~tags: list[s
 }
 
 nightly :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     if retry("cargo test", 5, pause=1s) { return }
     ok := retry("cargo build")
     if !ok { fail("cargo build failed") }
@@ -2782,8 +2782,8 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   r = sh("cargo test --doc -- 名前")
   r = sh("(cd web && make)")
   _ = sh("make lint")
-  mut m := { k: r }
-  m["k"] = sh("make check")
+  mut _m := { k: r }
+  _m["k"] = sh("make check")
   health := sh("curl -fsS http://localhost:8080/health")
   match health {
     Ok(_) => { }
@@ -2799,8 +2799,8 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   r = $ cargo test --doc -- 名前
   r = $ (cd web && make)
   _ = $ make lint
-  mut m := { k: r }
-  m["k"] = $ make check
+  mut _m := { k: r }
+  _m["k"] = $ make check
   health := $ curl -fsS http://localhost:8080/health
   match health {
     Ok(_) => { }
@@ -2859,10 +2859,10 @@ fn exec_stays_a_call() {
     let canonical = r##"import "afkd"
 
 ship :: proc(dir: str) -> result[afkd.Process_Result, afkd.Process_Error] {
-  mut r := exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
+  mut _r := exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
   _ = exec([ "make", "lint — 日本" ])
-  r = exec([ "a b", "$HOME", ";ls" ], timeout=1h)
-  r = sh("cargo test", timeout=30m)
+  _r = exec([ "a b", "$HOME", ";ls" ], timeout=1h)
+  _r = sh("cargo test", timeout=30m)
   _ = sh("make", capture=false)
   exec([ "make" ])
 }
@@ -3645,7 +3645,7 @@ Tools :: schema {
     // its line still does not fit.
     let before = r#"import "afkd"
 
-run_with :: proc(label: str, runner: proc(cmd: str, cwd: str, ~env: map[str, str], ~timeout: duration) -> result[afkd.Process_Result, afkd.Process_Error]) {
+run_with :: proc(label: str, _runner: proc(cmd: str, cwd: str, ~env: map[str, str], ~timeout: duration) -> result[afkd.Process_Result, afkd.Process_Error]) {
   $ echo #{label}
 }
 "#;
@@ -3653,7 +3653,7 @@ run_with :: proc(label: str, runner: proc(cmd: str, cwd: str, ~env: map[str, str
 
 run_with :: proc(
   label: str,
-  runner: proc(
+  _runner: proc(
     cmd: str,
     cwd: str,
     ~env: map[str, str],

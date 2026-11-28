@@ -11,7 +11,7 @@ sync :: service(hourly) {
   timezone   "Europe/Oslo"
   run_missed true
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "同期 ✓"
   }
 }

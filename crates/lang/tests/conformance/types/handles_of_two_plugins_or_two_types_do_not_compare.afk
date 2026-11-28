@@ -8,7 +8,7 @@ import "@test/kanban"
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     mine := ok(items.card(card.id, card.key, title="Fix the login page")) ?? fail("no card")
     issue := ok(items.issue(card.id, card.key, title="Fix the login page")) ?? fail("no issue")
     $ echo "#{mine == card}" // error: cannot compare items.Card with kanban.Card

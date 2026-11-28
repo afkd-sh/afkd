@@ -11,10 +11,10 @@ import "std:time"
 
 F :: int.to_str // error: a constant must be known at load: int.to_str is not
 
-go :: proc(text: str) {
-  parse := int.from_str // error: int.from_str is a function // hint: call it: int.from_str(…)
-  now := time.now // error: time.now is a function // hint: call it: time.now(…)
-  f: proc(s: str) -> str = int.to_str // error: expected proc(s: str) -> str, found proc(n: int) -> str
-  g: proc(n: int) -> str = float.to_str // error: expected proc(n: int) -> str, found proc(x: float) -> str
-  h: proc(n: int) -> str = bool.to_str // error: expected proc(n: int) -> str, found proc(b: bool) -> str
+go :: proc(_text: str) {
+  _parse := int.from_str // error: int.from_str is a function // hint: call it: int.from_str(…)
+  _now := time.now // error: time.now is a function // hint: call it: time.now(…)
+  _f: proc(s: str) -> str = int.to_str // error: expected proc(s: str) -> str, found proc(n: int) -> str
+  _g: proc(n: int) -> str = float.to_str // error: expected proc(n: int) -> str, found proc(x: float) -> str
+  _h: proc(n: int) -> str = bool.to_str // error: expected proc(n: int) -> str, found proc(b: bool) -> str
 }

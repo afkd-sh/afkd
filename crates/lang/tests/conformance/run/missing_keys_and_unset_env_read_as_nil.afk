@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:env"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     m := { "web-ui": "ウェブ", blog: "" }
     key := "日本"
     a := m["shop"]

@@ -30,7 +30,7 @@ wait :: proc(tries: int, ~pause := 5s) -> (int, duration) {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut n := 1
     mut label := "日本"
     mut left := 10s

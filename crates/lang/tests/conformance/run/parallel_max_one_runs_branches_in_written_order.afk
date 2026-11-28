@@ -4,7 +4,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     parallel(max=1) for n in [ 3, 1, 2 ] {
       $ echo #{n}
     }

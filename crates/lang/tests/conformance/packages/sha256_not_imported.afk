@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"
 
 fingerprint :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     k := str.sha256("日本 ✓") // error: str is not imported in this file // hint: add import "std:str" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     _ = fs.sha256("dist/site.tar") // error: fs is not imported in this file // hint: add import "std:fs" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     t := sha256("diff") // error: unknown name "sha256" // hint: did you mean "str.sha256()"?

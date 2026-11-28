@@ -1,4 +1,4 @@
 go :: proc(n: int) {
   // error-next: unterminated string // hint: a "..." string ends on its own line
-  y := n + "日本
+  _y := n +"日本
 }

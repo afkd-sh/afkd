@@ -10,7 +10,7 @@ import "afkd"; import "svc:manual"
 URL :: "https://afkd.sh/docs // not a comment /* nor this */ 日本"
 
 announce :: service(manual) {
-  on_run proc(run: afkd.Run) { /* a trailing block comment */
+  on_run proc(_run: afkd.Run) { /* a trailing block comment */
     // `#` starts no comment: on a `$` line it is the shell's, and `//` there is
     // the shell's text too.
     $ echo "#{URL}" # the shell's own comment // still the shell's

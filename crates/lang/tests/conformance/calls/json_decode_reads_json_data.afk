@@ -13,34 +13,34 @@ Tree :: struct { name: str, kids: list[Tree] }
 
 main :: proc(args: list[str]) {
   t := args[0]
-  text: result[str, json.Error] = json.decode[str](t)
-  n: result[int, json.Error] = json.decode[int](t)
-  x: result[float, json.Error] = json.decode[float](t)
-  flag: result[bool, json.Error] = json.decode[bool](t)
-  lv: result[Level, json.Error] = json.decode[Level](t)
-  all: result[list[Row], json.Error] = json.decode[list[Row]](t)
-  some: result[list[Row?], json.Error] = json.decode[list[Row?]](t)
-  one: result[Row?, json.Error] = json.decode[Row?](t)
-  by_key: result[map[str, list[Row]], json.Error] = json.decode[map[str, list[Row]]](t)
-  per_key: result[map[str, int], json.Error] = json.decode[map[str, int]](t)
+  _text: result[str, json.Error] = json.decode[str](t)
+  _n: result[int, json.Error] = json.decode[int](t)
+  _x: result[float, json.Error] = json.decode[float](t)
+  _flag: result[bool, json.Error] = json.decode[bool](t)
+  _lv: result[Level, json.Error] = json.decode[Level](t)
+  _all: result[list[Row], json.Error] = json.decode[list[Row]](t)
+  _some: result[list[Row?], json.Error] = json.decode[list[Row?]](t)
+  _one: result[Row?, json.Error] = json.decode[Row?](t)
+  _by_key: result[map[str, list[Row]], json.Error] = json.decode[map[str, list[Row]]](t)
+  _per_key: result[map[str, int], json.Error] = json.decode[map[str, int]](t)
   match json.decode[Row](t) {
     Ok(row) => {
-      name := row.name
-      seats := row.seats ?? 0
+      _name := row.name
+      _seats := row.seats ?? 0
     }
     Err(e) => fail("#{e.path}: #{e.message}")
   }
   tree := ok(json.decode[(Tree)](t)) ?? fail("no tree")
-  kids := len(tree.kids)
+  _kids := len(tree.kids)
   rows: list[str] = ok(json.decode(t)) ?? [ ]
-  first: str = rows[0]
+  _first: str = rows[0]
   row: Row? = ok(json.decode(t))
   if row != nil {
-    seats: int = row.seats ?? 0
+    _seats: int = row.seats ?? 0
   }
-  count: int = ok((json.decode(t))) ?? 0
+  _count: int = ok((json.decode(t))) ?? 0
   cached: list[Row]? = nil
   left: list[Row] = ok(json.decode(t)) ?? cached ?? [ ]
   right: list[Row] = ok(json.decode(t)) ?? (cached ?? [ ])
-  names: list[str] = [ left[0].name, right[0].name, "夜間", "Zoë 🦀" ]
+  _names: list[str] = [ left[0].name, right[0].name, "夜間", "Zoë 🦀" ]
 }

@@ -34,7 +34,7 @@ first_lane :: proc(names: list[str]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     for name in [ "ops", "ウェブ" ] {
       match lane_of(name) {
         Ok(lane) => $ echo lane #{lane}

@@ -3,7 +3,7 @@ import "afkd" as rt; import "svc:manual"
 light :: queue { capacity 1 }
 
 develop :: service(manual) {
-  on_run proc(run: rt.Run) {
+  on_run proc(_run: rt.Run) {
     $ echo 弁当
   }
 }

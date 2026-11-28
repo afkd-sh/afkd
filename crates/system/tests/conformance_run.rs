@@ -571,7 +571,7 @@ fn site(body: &str, rest: &str) -> String {
     });
     format!(
         "// case: run\nimport \"afkd\"; import \"svc:manual\"\n\nsite :: service(manual) {{\n  \
-         on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n{rest}"
+         on_run proc(_run: afkd.Run) {{\n{body}  }}\n}}\n{rest}"
     )
 }
 
@@ -625,7 +625,7 @@ $ echo #{sent.key}"#,
 fn a_run_case_that_cannot_run_is_reported() {
     let failures = |text: &str| outcome_of(text).expect_err("it does not run");
     assert_eq!(
-        failures(&site("x := 1 + 0.5 // error: cannot apply +", "")),
+        failures(&site("_x := 1 + 0.5 // error: cannot apply +", "")),
         [
             "tests/conformance/t/x.afk:6: a run case expects no error, so make it a fail case: \
           error: cannot apply +"
@@ -640,7 +640,7 @@ fn a_run_case_that_cannot_run_is_reported() {
     assert_eq!(
         failures(&site(
             "$ true",
-            "\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n"
+            "\nother :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ true\n  }\n}\n"
         )),
         [
             "tests/conformance/t/x.afk:10: a run case declares one service(manual), and this is \
@@ -650,7 +650,7 @@ fn a_run_case_that_cannot_run_is_reported() {
     assert_eq!(
         failures(
             "// case: run\nimport \"afkd\"; import \"svc:interval\"\n\nsite :: \
-                  service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ true\n  \
+                  service(interval) {\n  every 1h\n  on_run proc(_run: afkd.Run) {\n    $ true\n  \
                   }\n}\n"
         ),
         ["tests/conformance/t/x.afk:4: a run case's service is a service(manual)"]

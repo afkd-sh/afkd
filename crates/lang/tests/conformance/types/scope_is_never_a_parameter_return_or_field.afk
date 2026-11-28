@@ -2,16 +2,16 @@
 // spec: 2.8
 import "afkd"; import "std:fs"; import "ai:claude"
 
-keep :: proc(r: fs.Error?) { }
-proc_out :: proc(p: afkd.Process_Result) { }
+keep :: proc(_r: fs.Error?) { }
+proc_out :: proc(_p: afkd.Process_Result) { }
 reply_out :: proc() -> result[str, claude.Error] {
   fail("never")
 }
-scoped :: proc(s: afkd.Scope) { } // error: afkd.Scope cannot be a parameter or return type // hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
-replies :: proc(l: list[result[str, claude.Error]]) { }
-fine :: proc(s: afkd.Service, q: afkd.Queue, x: afkd.Jail, ~a: claude.Agent, ~run: afkd.Run) { }
-typo :: proc(s: afkd.Servce) { } // error: unknown type "afkd.Servce" // hint: did you mean "afkd.Service"?
-widget :: proc(w: afkd.Widget) { } // error: unknown type "afkd.Widget" // hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Jail, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
+scoped :: proc(_s: afkd.Scope) { } // error: afkd.Scope cannot be a parameter or return type // hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+replies :: proc(_l: list[result[str, claude.Error]]) { }
+fine :: proc(_s: afkd.Service, _q: afkd.Queue, _x: afkd.Jail, ~a: claude.Agent, ~run: afkd.Run) { }
+typo :: proc(_s: afkd.Servce) { } // error: unknown type "afkd.Servce" // hint: did you mean "afkd.Service"?
+widget :: proc(_w: afkd.Widget) { } // error: unknown type "afkd.Widget" // hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Jail, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 scopes :: proc() -> list[afkd.Scope]? { // error: afkd.Scope cannot be a parameter or return type // hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
   nil
 }

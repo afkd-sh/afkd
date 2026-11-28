@@ -117,7 +117,7 @@ undescribed :: proc(a: int, b: int) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     /// Lints the site.
     ///
     /// Parameters:

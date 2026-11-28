@@ -14,7 +14,7 @@ heavy :: queue {
 }
 
 probe :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := ok(afkd.get_capacity(work_jail)) ?? 0 // error: expected str, found afkd.Jail // note: parameter q of afkd.get_capacity takes a str
     b := ok(afkd.get_capacity("重い")) ?? 0 // error: no queue is named "重い" // hint: name a queue of this config, as in "heavy"
     c := afkd.get_capcity(heavy) ?? 0 // error: std namespace afkd has no member "get_capcity" // hint: did you mean "get_capacity"?

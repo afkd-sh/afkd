@@ -9,7 +9,7 @@ standup :: service(daily) {
   at  "09:00"
   day mnday // error: day has no value "mnday" // hint: write one of its words, such as day Mon // note: day takes Mon, Tue, Wed, Thu, Fri, Sat or Sun
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo standup
   }
 }
@@ -18,7 +18,7 @@ review :: service(daily) {
   at  "17:00"
   day "Tue" // error: Tue is a bare word here // hint: write Tue, without quotes
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo review
   }
 }

@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"; import "std:json" as j
 import "shared"
 
 stars :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     repo := shared.Repo { url: "https://git.example.com/日本.git", stars: 690, labels: [ "rust", "✓" ] }
     body := j.encode(repo)
     $ echo #{body}

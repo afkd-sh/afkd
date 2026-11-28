@@ -5,10 +5,10 @@
 import "afkd"; import "svc:manual"
 
 go :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    ok := true
-    id := "a"
-    msg := "b"
+  on_run proc(_run: afkd.Run) {
+    ok := true; _ = ok
+    id := "a"; _ = id
+    msg := "b"; _ = msg
     if ko { // error: unknown name "ko" // hint: did you mean "ok" (daemon.afk:9)?
       // error-next: unknown name "di" // hint: did you mean "id" (daemon.afk:10)?
       $ echo "#{di}"

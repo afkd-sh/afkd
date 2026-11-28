@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match sh("printf '%s\\n' 'ünï 日本 ✓'") {
       Ok(_) => $ echo worked
       Err(e) => fail(e.message)

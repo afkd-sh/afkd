@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 Page :: struct { ids: list[str], total: int }
 
 catalog :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     page := ok(sh("printf '%s' '{\"ids\":[\"6ac7…\",\"日本 ✓\"],\"total\":690}'")) ?? fail("no page")
     found := ok(json.decode[Page](page.stdout)) ?? fail("no page") // error: json is not imported in this file // hint: add import "std:json" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     text := json.encode([ "6ac7…", "日本 ✓" ])

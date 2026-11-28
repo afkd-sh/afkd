@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     x := "日本 'q' \"r\" $(touch pwned)"
     $ notify "tests failed: #{x} ✓"
     $ echo '日本 #{x}'

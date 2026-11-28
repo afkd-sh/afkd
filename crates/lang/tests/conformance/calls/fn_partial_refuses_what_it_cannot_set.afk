@@ -9,18 +9,18 @@ import "std:fn"
 comment :: proc(card: str, text: str) -> str { "#{card}: #{text}" }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     check: proc(card: str, text: str) -> str = comment
     card := "c-1 — 日本"
-    a := fn.partial(3) // error: fn.partial's first argument is a proc, and 3 is an int // hint: name a proc declared with ::, as in fn.partial(comment, card=card)
-    b := fn.partial(check, card=card) // error: fn.partial's first argument is a proc, and check is a proc(card: str, text: str) -> str value // hint: name a proc declared with ::, as in fn.partial(comment, card=card): a proc value's type keeps no positional parameter names
-    c := fn.partial(comment, crad="x") // error: comment has no parameter "crad" // hint: did you mean "card"?
-    d := fn.partial(comment, card=card, card="y") // error: fn.partial sets card twice // note: the first is here // hint: drop one of them
-    e := fn.partial(comment, card) // error: fn.partial sets each parameter by name // hint: write card=card
-    f := fn.partial(comment, "ünï", "y", "z") // error: fn.partial sets each parameter by name // hint: write card="ünï" // error: fn.partial sets each parameter by name // hint: write text="y" // error: fn.partial sets each parameter by name // hint: its parameters are card and text
-    g := fn.partial(comment, ~card=card) // error: a named argument takes no ~ // hint: write card=card
-    h := fn.partial(comment, text=5) // error: expected str, found int // note: parameter text of comment
-    j := fn.partial() // error: missing argument p of fn.partial
-    k := fn.partial(p=comment) // error: p is positional // hint: pass it in its place
+    _a := fn.partial(3) // error: fn.partial's first argument is a proc, and 3 is an int // hint: name a proc declared with ::, as in fn.partial(comment, card=card)
+    _b := fn.partial(check, card=card) // error: fn.partial's first argument is a proc, and check is a proc(card: str, text: str) -> str value // hint: name a proc declared with ::, as in fn.partial(comment, card=card): a proc value's type keeps no positional parameter names
+    _c := fn.partial(comment, crad="x") // error: comment has no parameter "crad" // hint: did you mean "card"?
+    _d := fn.partial(comment, card=card, card="y") // error: fn.partial sets card twice // note: the first is here // hint: drop one of them
+    _e := fn.partial(comment, card) // error: fn.partial sets each parameter by name // hint: write card=card
+    _f := fn.partial(comment, "ünï", "y", "z") // error: fn.partial sets each parameter by name // hint: write card="ünï" // error: fn.partial sets each parameter by name // hint: write text="y" // error: fn.partial sets each parameter by name // hint: its parameters are card and text
+    _g := fn.partial(comment, ~card=card) // error: a named argument takes no ~ // hint: write card=card
+    _h := fn.partial(comment, text=5) // error: expected str, found int // note: parameter text of comment
+    _j := fn.partial() // error: missing argument p of fn.partial
+    _k := fn.partial(p=comment) // error: p is positional // hint: pass it in its place
   }
 }

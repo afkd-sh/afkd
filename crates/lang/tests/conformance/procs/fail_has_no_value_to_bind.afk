@@ -8,16 +8,16 @@ import "std:map"
 import "std:time"
 
 go :: proc(mut m: map[str, str], reason: str) {
-  x := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
-  x2 := (fail("日本 — no value ✓")) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("日本 — no value ✓")
-  a, b := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
-  mut a2 := ""
-  mut b2 := ""
-  a2, b2 = fail(reason) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail(reason)
+  _x := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
+  _x2 := (fail("日本 — no value ✓")) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("日本 — no value ✓")
+  _a, _b := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
+  mut _a2 := ""
+  mut _b2 := ""
+  _a2, _b2 = fail(reason) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail(reason)
   _ = fail("r") // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("r")
-  n := -fail("negated — ✓") // error: this never gives a value, so there is none to bind // hint: end the path on a line of its own, as in fail(…)
-  d := map.delete(mut m, "k") // error: map.delete returns nothing, so it is a statement only // hint: call it on a line of its own
-  t := time.sleep(1s) // error: time.sleep returns nothing, so it is a statement only // hint: call it on a line of its own
+  _n := -fail("negated — ✓") // error: this never gives a value, so there is none to bind // hint: end the path on a line of its own, as in fail(…)
+  _d := map.delete(mut m, "k") // error: map.delete returns nothing, so it is a statement only // hint: call it on a line of its own
+  _t := time.sleep(1s) // error: time.sleep returns nothing, so it is a statement only // hint: call it on a line of its own
 }
 
 split :: proc(s: str) -> (str, str) {

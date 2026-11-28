@@ -16,7 +16,7 @@ nightly :: service(daily) {
   at          [ "09:00" ]
   description "#{self.name} — nightly" // error: self is valid only in a service's own slots // hint: name the service instead
   env         { NAME: self.name } // error: self is valid only in a service's own slots // hint: name the service instead
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     report(self)
     afkd.stop(self) // warning: the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…)
   }

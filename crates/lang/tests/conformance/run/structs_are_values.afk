@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:list"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut local := AFKD_REPO
     local.branch = "日本/next"
     rename(local)

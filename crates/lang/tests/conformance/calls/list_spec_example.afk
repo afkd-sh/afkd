@@ -9,7 +9,7 @@ label :: proc(mut card: Card, text: str) {
   list.push(mut card.labels, text)
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   mut problems: list[str] = [ ]
   list.push(mut problems, "subject ends in a full stop")
   list.push(mut problems, "本文 ✓")

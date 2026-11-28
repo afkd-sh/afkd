@@ -6,14 +6,14 @@ import "afkd"; import "svc:interval"
 
 spaced :: service(interval) {
   every 1m ~ 3m
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "間隔 ✓"
   }
 }
 
 worded :: service(interval) {
   every 2m to 3m // error: a jitter range is written lo~hi, not lo to hi // hint: write 2m~3m
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "間隔 ✓"
   }
 }

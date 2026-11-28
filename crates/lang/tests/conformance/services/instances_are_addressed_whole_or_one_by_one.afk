@@ -13,13 +13,13 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
   instances n(3)
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
     $ echo "開発 $AFKD_INSTANCE"
   }
 }
 
 upkeep :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = afkd.stop("develop", wait=true)
     _ = afkd.start("develop.1", wait=true)
     for i in 0..<3 {

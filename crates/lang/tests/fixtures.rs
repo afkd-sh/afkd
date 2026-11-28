@@ -190,7 +190,7 @@ fn the_complete_example_parses_clean() {
         .iter()
         .map(|p| p.name.name.as_str())
         .collect();
-    assert_eq!(params, ["run", "card", "outcome"]);
+    assert_eq!(params, ["_run", "card", "outcome"]);
     let SettingValue::Expr(env) = setting("env") else {
         panic!("env is a map literal")
     };
@@ -325,7 +325,7 @@ fn the_complete_example_reads_as_written() {
         {block}
       Err(moved) =>
         fail("kanban.move_to: #{moved.message}")
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_done(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     match kanban.move_to(card, "Review", at=Top)
       Ok() =>
         {block}
@@ -336,13 +336,13 @@ fn the_complete_example_reads_as_written() {
         {block}
       Err(commented) =>
         fail("kanban.comment: #{commented.message}")
-  on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_park(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     match kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
       Ok() =>
         {block}
       Err(commented) =>
         fail("kanban.comment: #{commented.message}")
-  on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_fail(_run: afkd.Run, card: kanban.Card, _outcome: afkd.Outcome)
     match kanban.move_to(card, "Backlog", at=Bottom)
       Ok() =>
         {block}
@@ -356,7 +356,7 @@ fn the_complete_example_reads_as_written() {
 "#
     );
     assert!(
-        develop.ends_with("  on_run(run: afkd.Run, card: kanban.Card)\n    task(run)\n"),
+        develop.ends_with("  on_run(run: afkd.Run, _card: kanban.Card)\n    task(run)\n"),
         "{develop}"
     );
 }

@@ -11,7 +11,7 @@ rev :: agent(codex) { model "gpt-5.1-codex" }
 writer :: agent(scribe) { model "scribe-2" }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     // error-next: codex.Agent has no field "cost" // hint: its fields are turns and duration
     $ echo "#{rev.cost}"
     pair := codex.session(rev, key="pair — ペア")

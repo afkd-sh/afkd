@@ -6,9 +6,9 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    x := "日本 ✓"
-    xs := [ "a", "ü" ]
+  on_run proc(_run: afkd.Run) {
+    x := "日本 ✓"; _ = x
+    xs := [ "a", "ü" ]; _ = xs
     a := 1 |> 2 // error: right side of |> is not a call // hint: write a name or a call after `|>`: `x |> f` or `x |> f(a)`
     b := x |> len + 1 // error: right side of |> is not a call // hint: write a name or a call after `|>`
     c := x |> xs[0] // error: right side of |> is not a call // hint: write a name or a call after `|>`

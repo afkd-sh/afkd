@@ -22,7 +22,7 @@ fresh_of :: proc() -> map[Target, int] {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut counts: map[Target, int] = {
       Staging: 1,
       "Production": 2,

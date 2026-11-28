@@ -31,7 +31,7 @@ again :: proc(mut x: str?, mut n: int?, mut outcome: afkd.Outcome) {
   }
   $ echo #{n + 1}
   $ echo #{n}
-  for i in 0..<3 {
+  for _i in 0..<3 {
     // error-next: cannot interpolate an int? // hint: n may be nil: #{n ?? "…"}, or check it first: if n != nil { … }
     $ echo #{n}
     reset(mut n)

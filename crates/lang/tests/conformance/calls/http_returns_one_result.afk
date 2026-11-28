@@ -6,8 +6,8 @@
 import "std:net"
 
 status :: proc(url: str) -> int {
-  resp: net.Http_Response = net.http_get(url) // error: expected net.Http_Response, found result[net.Http_Response, net.Http_Error] // note: local resp is declared here (daemon.afk:9)
-  sent, err := net.http_post(url, "{\"ok\": \"日本 ✓\"}") // error: net.http_post(url, "{\"ok\": \"日本 ✓\"}") gives one result[net.Http_Response, net.Http_Error], not 2 values // hint: match it: match net.http_post(url, "{\"ok\": \"日本 ✓\"}") { Ok(sent) => …; Err(err) => … }
+  _resp: net.Http_Response = net.http_get(url) // error: expected net.Http_Response, found result[net.Http_Response, net.Http_Error] // note: local _resp is declared here (daemon.afk:9)
+  _sent, _err := net.http_post(url, "{\"ok\": \"日本 ✓\"}") // error: net.http_post(url, "{\"ok\": \"日本 ✓\"}") gives one result[net.Http_Response, net.Http_Error], not 2 values // hint: match it: match net.http_post(url, "{\"ok\": \"日本 ✓\"}") { Ok(_sent) => …; Err(_err) => … }
   more := ok(net.http_request("PATCH", url)) ?? fail("no answer")
   if net.http_get(url) == nil { return 0 } // error: result[net.Http_Response, net.Http_Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(net.http_get(url)) ?? …
   more.status

@@ -4,7 +4,7 @@ import "std:env"
 import "std:int"
 import "std:time"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   now := time.now()
   day := time.weekday(now)
   if day == Sat || day == Sun {

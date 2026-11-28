@@ -15,7 +15,7 @@ copy :: proc(path: str) {
 
 inbox :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, request: webhook.Request) {
     path := paths.join([ "/srv/uploads — 日本", paths.base(request.path) ])
     upload := Upload { path, size: len(request.body) }
     copy(upload.path)

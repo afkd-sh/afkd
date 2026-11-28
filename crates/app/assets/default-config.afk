@@ -60,7 +60,7 @@ welcome :: service(interval) {
   }
 
   // `on_run` runs once per run: here, the hourly heartbeat.
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo 'afkd heartbeat: still running (default welcome service).'
   }
 }
@@ -160,7 +160,7 @@ welcome :: service(interval) {
 // SERVICES - a service binds a trigger + up to three code slots: `on_start` (once
 // at start), `on_run` (each run) and `on_stop` (once at stop). Every slot is a setting
 // whose value is a proc and names every parameter its trigger kind passes, such as
-// `on_run proc(run)` for the run itself; the kind gives each its type. The trigger kind is
+// `on_run proc(_run)`, `_` for an unread name; the kind gives each its type. The trigger kind is
 // named in the header and its settings sit flat in the block. One service per trigger kind
 // follows, as a complete reference.
 // ===========================================================================
@@ -180,7 +180,7 @@ welcome :: service(interval) {
 //     }
 //   }
 //
-//   on_run proc(run) {
+//   on_run proc(_run) {
 //     ship_task("docs/TODO.md")
 //   }
 //
@@ -199,7 +199,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run proc(run) {
+//   on_run proc(_run) {
 //     ask reviewer("Summarize what changed since the last run and flag anything urgent.")
 //   }
 // }
@@ -212,7 +212,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run proc(run) {
+//   on_run proc(_run) {
 //     $ ./scripts/check-inbox.sh
 //   }
 // }
@@ -225,7 +225,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run proc(run) {
+//   on_run proc(_run) {
 //     $ ./scripts/reconcile.sh
 //   }
 // }
@@ -243,7 +243,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run proc(run, changes) {
+//   on_run proc(_run, _changes) {
 //     $ make docs
 //   }
 // }
@@ -258,7 +258,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run proc(run, request) {
+//   on_run proc(_run, _request) {
 //     $ ./scripts/deploy.sh
 //   }
 // }
@@ -269,7 +269,7 @@ welcome :: service(interval) {
 // deploy :: service(manual) {
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run proc(run) {
+//   on_run proc(_run) {
 //     $ ./scripts/deploy.sh
 //   }
 // }

@@ -9,7 +9,7 @@ count :: proc(text: str, sep: str) -> int {
 }
 
 prices :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{count("a;b\n日本;✓\n", ";")} rows — 日本 ✓
     $ echo #{count("a;b\n", ";;")}
     $ echo never

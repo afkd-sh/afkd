@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:math"
 
 ledger :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     oere: list[int] = [ 1250, 87, 3, 4999 ]
     costs: list[float] = [ 0.42, 1.5, 0.08 ]
     r: float = math.round(2.675, places=2)

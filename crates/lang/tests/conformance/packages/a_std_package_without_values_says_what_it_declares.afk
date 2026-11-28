@@ -11,10 +11,10 @@ import "svc:webhook" as hook
 nightly :: service(daily) {
   at [ "02:00" ]
 
-  on_run proc(run: afkd.Run) {
-    request := hook.Request // error: hook.Request is a type, not a value // hint: write it where a type goes, as in p: hook.Request
-    watcher := fswatch // error: std package fswatch is not a value // hint: fswatch declares only service kind fswatch
-    secret := hook.secret_for("日本語の\nキー") // error: std package hook has no value "secret_for" // hint: hook declares only service kind hook and type hook.Request
-    hour := daily.at // error: std package daily has no value "at" // hint: daily declares only service kind daily
+  on_run proc(_run: afkd.Run) {
+    _request := hook.Request // error: hook.Request is a type, not a value // hint: write it where a type goes, as in p: hook.Request
+    _watcher := fswatch // error: std package fswatch is not a value // hint: fswatch declares only service kind fswatch
+    _secret := hook.secret_for("日本語の\nキー") // error: std package hook has no value "secret_for" // hint: hook declares only service kind hook and type hook.Request
+    _hour := daily.at // error: std package daily has no value "at" // hint: daily declares only service kind daily
   }
 }

@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"
 
 tidy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := str.split("a,b", ",") // error: str is not imported in this file // hint: add import "std:str" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     b := split("a,b", ",") // error: unknown name "split" // hint: did you mean "str.split()"?
     c := trim("  ü ") // error: unknown name "trim" // hint: did you mean "str.trim()"?

@@ -53,7 +53,7 @@ remotes :: proc() -> list[shared.Remote] {
 
 site :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     built := nightly(primary(PROD_FLEET), dry=true)
     $ echo "#{built.path} #{built.branch} #{len(remotes())}"
   }

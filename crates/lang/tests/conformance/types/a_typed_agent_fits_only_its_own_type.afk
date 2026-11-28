@@ -23,7 +23,7 @@ worked :: proc(r: result[str, claude.Error]) -> bool {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := consult(plain)
     b := consult(finder) // error: expected claude.Agent, found claude.Agent[list[Bad_File]]
     c := read(claude.session(finder)) // error: expected claude.Session, found claude.Session[list[Bad_File]]

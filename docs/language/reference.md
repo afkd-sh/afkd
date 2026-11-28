@@ -136,7 +136,7 @@ import "svc:daily"
 nightly :: service(daily) {
   at "02:30"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ make nightly
   }
 }
@@ -156,7 +156,7 @@ TAG   :: "build #{BUILD} — ビルド" // `#` opens interpolation and nothing e
 nightly :: service(daily) {
   at "02:30"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ echo #{TAG} # the shell's comment // still the shell's text
   }
 }
@@ -213,7 +213,7 @@ docs :: service(fswatch) {
         "README.md",
         "日本語/メモ.md"
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     if len(changes) > 20 { fail("too many changes at once: #{len(changes)}") }
     for check in CHECKS {
       match sh(check, timeout=20m) {
@@ -279,6 +279,7 @@ Every declared name is written in the case its kind takes:
 
 - A name is split into words at each `_` and wherever its case changes: `myRepo` is `my` `Repo`, `HTTPRequest` is `HTTP` `Request`, and `SHA256SUM` and `v2` are one word each.
 - `lower_snake` writes every word in lower case, `UPPER_SNAKE` every word in upper case, and `Ada_Case` capitalises each word. The words are joined by one `_`, so a leading, trailing or doubled `_` is out of case.
+- One leading `_` is allowed on a name that binds a value: a local, a parameter, a loop variable and a name a `match` arm binds, as `_run`, `_changes` and `_x`. It marks the name unread on purpose (§4.3, §6.2), and the rest of the name is cased as before. A field, a proc, a schema slot's type and a type parameter take none.
 - A name out of case is an error whose hint writes it in case: `myRepo` to `my_repo`, `sites` to `SITES`, a struct `repo_info` to `Repo_Info`, an enum member `in_review` to `In_Review`.
 - A type's or an enum member's name starts with a capital and holds a small letter, or is `Ada_Case` without one, as `T` and `T2` are. It only has to tell a type from a constant, whose `name :: value` is otherwise written the same, so `Repo`, `Http_Request`, `HttpRequest`, `Http_request`, `HTTP_request` and `HTTPRequest` all load as written, with no warning, mean the same as any other name of their kind, and are written as declared wherever a config uses them. A name in capitals only, `HTTP_REQUEST` or `HTTPREQUEST`, is a constant's case and is an error whose hint names the rule: `a type's name starts with a capital and holds a small letter: rename it to "Http_Request"`. So is a name that starts with a small letter, `deployTarget` or `in_review`. `Ada_Case` stays the language's own style, how the docs and std write their types, and the spelling the hint offers. A plugin's enum members and words stay `Ada_Case`.
 - An enum's members are checked as a type's name is, wherever the enum is declared: a member named `result`, `list` or `map` is out of case like any other lower-case member, and a member named `Ok` or `Err` is `Ada_Case` and subject to §2.4's rule for them. A member that differs only in case from an earlier one is left to the duplicate check (§2.4), and a reserved word or `_` is not a member name at all (§1.6).
@@ -407,7 +408,7 @@ import "svc:interval"
 poll :: service(interval) {
   every 4m30s~7m
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./sync-inbox.sh
   }
 }
@@ -712,7 +713,7 @@ release :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Ready — 出荷待ち"
 
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     target := pick(list.contains(card.labels, "urgent"))
     ship(target)
     shipped := [ Target.Staging, Production ]
@@ -1145,7 +1146,7 @@ triage :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Inbox — 受信箱"
 
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     if list.contains(card.labels, "bug") {
       note(card, "Triaged as a bug: #{card.title}")
     }
@@ -1795,7 +1796,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that ask re
     ask reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match ask reviewer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 25 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 27 rules over 1 file
 ```
 
 **Errors**
@@ -1837,6 +1838,7 @@ $ echo #{verdict} #{attempts} #{ok(reply) ?? "no answer"} #{len(plan)} #{len(rea
 - `"<name>" is already declared in this block`, with a note at the first. Hint: ``use `=` to reassign`` when the first is `mut`, and otherwise ``declare the first mut, mut <name> := …, and assign it with `=` ``.
 - `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before a `::` declaration, a loop variable, a struct or schema field or `_`, or before an assignment or an expression. Hint: ``drop the mut: what :: declares never changes`` before a `::` declaration, ``drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>`` for a loop variable, ``drop the mut: a field changes through the mut name that holds its struct`` for a field, ``drop the mut: _ binds nothing`` before `_`, and ``write mut before a name := declares: mut <name> := …`` before an assignment or an expression.
 - Warning: `` `<name>` is mut but never changed ``, for a name declared `mut` that nothing changes (§18.3's `unused-mut`). Hint: `drop the mut`.
+- Warning: `` local `<name>` is never read ``, for a local, a typed local, each name of a destructuring and a name a `match` arm binds that nothing reads, and `` loop variable `<name>` is never read `` for a `for`'s (§16.4's `unused-variable`). An assignment is no read. Hint: `rename it _<name> if it is unread on purpose`. A name that starts with `_` is never reported.
 - `"<name>" is already declared`, for a name a local, parameter, loop variable or local definition around it already holds, with a note saying which. Hint: `a local cannot reuse the name of a local, parameter or local definition around it; pick another name`.
 - `<n> names, but <call> gives <m> values`. Hint: `give one name per value; _ drops one`.
 - `<call> gives one <type>, not <n> values`, for a destructuring of a call that returns a result, as in `fs.read_file(p) gives one result[str, fs.Error], not 2 values`, at the call; `a, b = …` too. Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`, with the destructuring's own names, `_` kept as `_`. An assignment's targets are declared already, so for `text, err = …` the arms bind `v` and `e` and assign them: `Ok(v) => text = v; Err(e) => err = e`.
@@ -2189,7 +2191,7 @@ ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
 }
 
 deploy :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     path := "builds/café menu; v2"
     $ rm -f #{path} $AFKD_SCRATCH_DIR/*.ok
     $ cd web && \
@@ -2321,7 +2323,7 @@ repo_jail :: jail {
 }
 
 deploy :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     with git.worktree("origin/master") {
       $ cargo build --release
       jailed repo_jail {
@@ -2777,7 +2779,7 @@ docs :: service(fswatch) {
   description "Rebuilds #{SITES["web-ui"] ?? "the site"} when the docs change — ドキュメント"
   env         { GH_TOKEN: TOKEN, LOG_LEVEL: "info" }
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     $ ./build-docs.sh #{len(changes)}
   }
 }
@@ -2810,7 +2812,7 @@ docs :: service(fswatch) {
   queue     heavy(priority=High)
   keep_runs Always
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     $ ./build-docs.sh #{len(changes)} #{staging.stage}
   }
 }
@@ -2984,7 +2986,7 @@ production :: Target {
 TARGETS :: [ staging, production ]
 
 deploy :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     for t in TARGETS {
       host := t.pick([ t.host ])
       match exec([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], timeout=30m) {
@@ -3164,6 +3166,7 @@ die :: proc(msg: str) -> ! {
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = Staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body, and holds a copy of its argument. It is immutable unless it is declared `mut`, which makes it the caller's variable, as the next item says. A proc changes a copy of what it is given in a local of its own, `mut t := tries`, and changes that.
 - **`mut` parameters.** `mut xs: list[str]` is the variable its caller passes with `mut`, `push(mut problems, "x")` (§3.7): an assignment to it, or to one of its fields or items at any depth, is made to that variable, and the caller sees it once the call returns (§2.12). It is positional and has no default, so `mut` stands first and takes no `~`: `mut ~xs: list[str]` and `mut xs: list[str] = [ ]` are errors. The proc's type marks it (§2.7), `fn.partial` cannot set it (§6.6), and neither a slot's parameter (§10.3), a tool's proc (§7.6) nor a script's `main` (§18.2) has one. A `mut` parameter that nothing changes is the `unused-mut` warning (§16.4), though passing it on with `mut` is a change.
+- **Unread.** A parameter its proc never reads is the `unused-parameter` warning (§16.4): write it `_name` when it is unread on purpose, as `_run`. A `~` parameter is exempt, its name being part of the proc's type (§2.7), and a `mut` parameter the proc changes or passes on with `mut` is read.
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
 - **`afkd fmt`** writes `name := default` where the default's own type is exactly the parameter's, and keeps `name: T = default` where the type says more than the value.
 
@@ -3220,6 +3223,7 @@ nightly :: proc() {
 - `a mut parameter is positional`, for `mut ~xs: list[str]`. Hint: `drop the ~`.
 - `a mut parameter takes no default`, for `mut xs: list[str] = [ ]` and `mut xs := [ ]`. Hint: `drop the default: mut xs: list[str]`, and for the second `write its type in place of the default: mut xs: T`.
 - `parameter "<name>" is not lower_snake` (§1.5), and `"<word>" is a reserved word and cannot be a name` (§1.6).
+- Warning: `` parameter `<name>` is never read ``, at the name, for a parameter of a proc, a local proc, an inline proc or a slot that its body never reads (§16.4's `unused-parameter`). Hint: `rename it _<name> if it is unread on purpose`. A name that starts with `_` is never reported, and neither is a `~` parameter.
 - The errors of passing arguments are §3.7's.
 
 ### 6.3 Calling a proc
@@ -3969,7 +3973,7 @@ develop :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     match ask coder("Plan #{card.title}") {
       Ok(_) => { }
       Err(e) => fail(e.message)
@@ -4049,7 +4053,7 @@ fixer :: agent(claude) {
 }
 
 fix_ci :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask fixer("Make every check in the Makefile pass, and say what you changed.") {
       Ok(changes) => io.println(changes)
       Err(e) => fail("no fix: #{e.message}")
@@ -4097,7 +4101,7 @@ groom :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     _ = ask creator(
       "Groom «#{card.title}», and comment what is missing.",
       tools=[ fn.partial(comment, card=card) ],
@@ -4132,10 +4136,10 @@ build :: proc(worktree_dir: str) -> Build_Run {
 ///
 /// Parameters:
 ///   target       : What to lint.
-///   worktree_dir : The worktree to lint in.
+///   _worktree_dir : The worktree to lint in.
 ///
 /// Returns how the lint went.
-lint :: proc(target: str, worktree_dir: str) -> Build_Run {
+lint :: proc(target: str, _worktree_dir: str) -> Build_Run {
   Build_Run{ target, ok: true }
 }
 
@@ -4153,7 +4157,7 @@ implement :: proc(chat: claude.Session, p: str, project: Project) {
 }
 
 fix :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     implement(claude.session(coder), "Fix the failing build.", WEB)
   }
 }
@@ -4324,7 +4328,7 @@ ship :: service(manual) {
   work_dir "/srv/app"
   jail     repo_jail
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ cargo build --release
     jailed no_network {
       $ cargo test --offline
@@ -4422,7 +4426,7 @@ builder :: service(fswatch) {
   paths "src"
   queue heavy(priority=High)
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     $ ./build.sh #{len(changes)}
   }
 }
@@ -4431,7 +4435,7 @@ indexer :: service(interval) {
   every 15m
   queue heavy(priority=Low)
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./reindex.sh --lang ja
   }
 }
@@ -4489,7 +4493,7 @@ heavy :: queue { capacity 2 }
 nightly :: service(daily) {
   at "03:00"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./fetch.sh
     with queue(heavy) {
       $ ./build.sh --target "x86_64 — 夜間"
@@ -4536,7 +4540,7 @@ implementer :: agent(claude) {
 implement :: service(manual) {
   queue agents
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask implementer("Make the change, and build it with the tool — 完了したら教えて") {
       Ok(_) => $ ./report.sh "完了 ✓"
       Err(e) => fail("no change: #{e.message}")
@@ -4605,7 +4609,7 @@ nightly :: service(daily) {
     }
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ cargo test --workspace
   }
 
@@ -4672,7 +4676,7 @@ A slot is a setting whose value is a proc: `proc`, a parameter list and a block,
 The rules:
 
 - **A proc always.** Every slot is a setting whose value is a proc. One written in place is `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
-- **Every parameter, its type left to the kind.** A slot names every parameter its kind passes, in the kind's order. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A parameter's type may be left out, and is then the one the kind passes there: `on_run proc(run, changes)` is checked exactly as `run: afkd.Run, changes: list[str]` written out would be, and its body gets the same errors. A type that is written must be the kind's, and a head may mix the two. A missing or extra parameter, or a written type other than the kind's, is an error whose hint writes the head, each parameter's name without its type. Only a slot written in place takes its types from its place: a declared proc writes every parameter's type (§6.2).
+- **Every parameter, its type left to the kind.** A slot names every parameter its kind passes, in the kind's order. The names are free and `_` skips one, so a slot still names every parameter, and one it does not read is written `_name`, as `on_run proc(_run)`: the `unused-parameter` warning (§16.4) asks for it. A parameter's type may be left out, and is then the one the kind passes there: `on_run proc(run, changes)` is checked exactly as `run: afkd.Run, changes: list[str]` written out would be, and its body gets the same errors. A type that is written must be the kind's, and a head may mix the two. A missing or extra parameter, or a written type other than the kind's, is an error whose hint writes the head, each parameter's name without its type. Only a slot written in place takes its types from its place: a declared proc writes every parameter's type (§6.2).
 - **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must fit the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's jail, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A `~` parameter is part of a proc's type, so a proc with one, even with a default, is no slot's code, and neither is a proc with a `mut` parameter, which the type marks (§2.7).
 - **No `mut` parameter.** The daemon passes a slot copies, and no caller holds a variable for the slot to change, so a slot's parameter takes no `mut`, written in place or in a schema's slot type (§5.4). To change what it is passed, copy it into a local, `mut copy := card`, and change that.
 - **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, an `afkd.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. `run.machine` is the machine's name in the organization it joined on app.afkd.sh, or its hostname while it has joined none. `run.service` is the service as `afkd trace` takes it before the slash, its run directory's segment: `lunchbox.develop.1` for a copy, `develop/builder.0` in a joined configuration. `run.instance` is the copy's string, a `str`, as `$AFKD_INSTANCE` holds it: the copy's string under `each(LIST)`, its index under `n(N)`, and `"0"` for a service that is not copied. So `afkd trace <service>/<id>`, written from the two, finds the run. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
@@ -4699,8 +4703,8 @@ import "svc:manual"
 /// Builds the release and runs the tests.
 ///
 /// Parameters:
-///   run : The run being built.
-build :: proc(run: afkd.Run) {
+///   _run : The run being built.
+build :: proc(_run: afkd.Run) {
   $ cargo build --release
   $ cargo test --offline
 }
@@ -4767,7 +4771,7 @@ preview :: service(interval) {
     time.sleep(2s)
   }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
       Ok(_) => { }
       Err(_) => fail("the preview server stopped answering — 応答なし")
@@ -4819,7 +4823,7 @@ pacer :: service(interval) {
   every     5m
   instances on({ "*": n(1) })
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ uptime >> pacer.log
   }
 }
@@ -4835,7 +4839,7 @@ build :: service(manual) {
   instances on({ "alpha-*": n(1) })
   autostart false
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ make release
   }
 }
@@ -4906,11 +4910,11 @@ develop :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run proc(run, card) {
+  on_run proc(_run, card) {
     $ ./work-on.sh #{card.key}
   }
 
-  on_fail proc(run, card, outcome) {
+  on_fail proc(_run, card, outcome) {
     report(self, card, outcome)
     _ = afkd.stop(self)
   }
@@ -4990,7 +4994,7 @@ heartbeat :: service(interval) {
   every      30m
   run_missed true
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ curl -fsS https://afkd.sh/ -o /dev/null
   }
 }
@@ -4998,7 +5002,7 @@ heartbeat :: service(interval) {
 inbox_sync :: service(interval) {
   every 4m~6m
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./sync-inbox.sh --folder 受信箱
   }
 }
@@ -5035,7 +5039,7 @@ standup :: service(daily) {
   timezone   "Asia/Tokyo"
   run_missed true
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./post-standup.sh --channel 朝会
   }
 }
@@ -5054,7 +5058,7 @@ payroll :: service(daily) {
   at  "16:00"
   day PAYDAY
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./run-payroll.sh --team 経理
   }
 }
@@ -5064,7 +5068,7 @@ timesheets :: service(hourly) {
   between "09:00", "16:00"
   day     Mon, Tue, Wed, Thu, Fri
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./sync-timesheets.sh
     if time.weekday(time.now()) == PAYDAY {
       $ ./remind-timesheets.sh --due-today
@@ -5101,7 +5105,7 @@ office_sync :: service(hourly) {
   day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Oslo"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./sync-calendar.sh --office Østfold
   }
 }
@@ -5140,7 +5144,7 @@ reconcile :: service(monthly) {
   at       "18:00"
   timezone "UTC"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./reconcile.sh --ledger 経理
   }
 }
@@ -5185,7 +5189,7 @@ notes :: service(fswatch) {
 
   work_dir "/srv/site"
 
-  on_run proc(run, changes) {
+  on_run proc(_run, changes) {
     if len(changes) == 0 { return }
     for path in changes {
       $ ./render.sh #{path}
@@ -5231,7 +5235,7 @@ deploy :: service(webhook) {
   secret env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset")
   listen "127.0.0.1:8787"
 
-  on_run proc(run, request) {
+  on_run proc(_run, request) {
     event := request.headers["x-github-event"] ?? "none"
     if request.method != "POST" || event != "push" { return }
     $ ./deploy.sh --event #{event} --payload #{request.body}
@@ -5257,7 +5261,7 @@ import "svc:manual"
 release :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./release.sh --notes "リリースノート — release notes"
   }
 }
@@ -5323,14 +5327,14 @@ develop :: service(kanban) {
     $ ./work-on.sh #{card.key} #{card.title} #{run.scratch_dir}
   }
 
-  on_done proc(run, card, outcome) {
+  on_done proc(_run, card, outcome) {
     match kanban.comment(card, "Landed in #{outcome.duration} — 完了") {
       Ok() => { }
       Err(err) => fail("kanban.comment: #{err.message}")
     }
   }
 
-  on_park proc(run, card, outcome) {
+  on_park proc(_run, card, _outcome) {
     _ = kanban.add_label(card, "waiting on a reply")
   }
 
@@ -5410,7 +5414,7 @@ nightly :: service(daily) {
   queue    shared.heavy
   env      { REGION: acme_client.REGION }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ cargo test --workspace
   }
 }
@@ -5439,7 +5443,7 @@ REGION :: "東京 — Tokyo"
 deploy :: service(manual) {
   queue shared.heavy
 
-  on_run proc(run) {
+  on_run proc(_run) {
     $ ./deploy.sh --region #{REGION}
   }
 }
@@ -5753,7 +5757,7 @@ LOUD    :: [ helpdesk.Priority.Urgent, helpdesk.Priority.High ]
 watch :: service(interval) {
   every 15m
 
-  on_run proc(run) {
+  on_run proc(_run) {
     mut eu := ACCOUNT
     eu.base_url = "https://eu.desk.example.com"
     match helpdesk.open(eu, "disk full on build-03 — ディスク") {
@@ -5924,7 +5928,7 @@ import "@local/tracker"
 order :: service(interval) {
   every 1h
 
-  on_run proc(run) {
+  on_run proc(_run) {
     issues := ok(tracker.issues("ENG", "Todo — 未着手")) ?? fail("tracker.issues failed")
     if len(issues) < 2 { return }
     lead := issues[0]
@@ -6215,7 +6219,7 @@ import "std:fs"
 import "std:io"
 import "std:path"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   site := path.abs("site — 日本")
   with fs.lock("#{site}.lock") {
     mut pages: list[str] = [ ]
@@ -6315,7 +6319,7 @@ import "svc:manual"
 release_notes :: service(manual) {
   work_dir "/srv/afkd"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match git.fetch("origin", "release/2.0") {
       Ok(_) => { }
       Err(fetched) => fail("git fetch: #{fetched.message}")
@@ -6342,7 +6346,7 @@ import "svc:manual"
 changelog :: service(manual) {
   work_dir "/srv/afkd"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     if !fs.is_dir("vendor/plugins") {
       match git.clone("https://example.com/afkd-plugins.git", "vendor/plugins") {
         Ok() => { }
@@ -6406,7 +6410,7 @@ import "svc:manual"
 bump_plugins :: service(manual) {
   work_dir "/srv/afkd"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     plugins := "/srv/afkd-plugins — 日本"
     with git.worktree("origin/master") {
       version := ok(git.rev_parse("HEAD")) ?? fail("no HEAD")
@@ -6472,7 +6476,7 @@ sync :: service(interval) {
 
   work_dir "#{HOME}/sites"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     token := TOKEN ?? fail("GH_TOKEN is unset")
     hook := env.get("HOOK_BLOG") ?? ""
     with env.vars({ GH_TOKEN: token, LANG: "ja_JP.UTF-8" }) {
@@ -6686,7 +6690,7 @@ import "std:env"
 import "std:int"
 import "std:time"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   now := time.now()
   day := time.weekday(now)
   if day == Sat || day == Sun {
@@ -6929,7 +6933,7 @@ Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str,
 researcher :: agent(claude)
 
 catalog :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     page_ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
     page := match page_ran {
       Ok(p) => p
@@ -6963,7 +6967,7 @@ Level :: enum { Low, High }
 Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
 catalog :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     row := Row{
       id: "6ac7",
       title: "Kia Ceed — 日本 ✓",
@@ -7018,7 +7022,7 @@ catalog :: service(manual) {
 ```afk
 import "std:io"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   name := io.read_line("branch to review: ") ?? ""
   if name == "" { fail("no branch given") }
   $ git fetch origin #{name}
@@ -7077,7 +7081,7 @@ main :: proc(args: list[str]) {
 ```afk
 import "std:os"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   if os.which("rsync") == nil {
     fail("rsync is not installed on #{os.hostname()}")
   }
@@ -7115,7 +7119,7 @@ main :: proc(args: list[str]) {
 import "std:fs"
 import "std:str"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   diff := $ git diff origin/master
   text := match diff {
     Ok(out) => out.stdout
@@ -7165,7 +7169,7 @@ main :: proc(args: list[str]) {
 ```afk
 import "std:re"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   log := $ git log --format=%s origin/main..HEAD
   subjects := match log {
     Ok(out) => out.stdout
@@ -7226,7 +7230,7 @@ main :: proc(args: list[str]) {
 ```afk
 import "std:math"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   oere := [ 1250, 87, 3, 4999 ]
   total := math.sum(oere)
   kronor := math.round(float(total) / 100.0, places=2)
@@ -7279,7 +7283,7 @@ import "std:int"
 import "std:io"
 import "std:list"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   text := ok(fs.read_file("priser — 日本.csv")) ?? fail("cannot read priser — 日本.csv")
   mut prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=";") {
@@ -7363,7 +7367,7 @@ Ticket :: struct { id: int, title: str }
 
 Ticket_Page :: struct { items: list[Ticket] }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   token := env.get("ACME_TOKEN") ?? fail("ACME_TOKEN is unset")
   auth := { authorization: "Bearer #{token}", accept: "application/json" }
   mut tickets: list[Ticket] = [ ]
@@ -7431,7 +7435,7 @@ main :: proc(args: list[str]) {
 ```afk
 import "std:path"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   report := path.join([ path.home() ?? "/tmp", "reports", "rapport — 日本.md" ])
   if path.ext(report) != ".md" { fail("#{path.base(report)} is not markdown") }
   $ mkdir -p #{path.dir(report)}
@@ -7486,7 +7490,7 @@ main :: proc(args: list[str]) {
 ```afk
 import "std:str"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   branches := ok(sh("git branch --list --no-color")) ?? fail("cannot list the branches")
   for line in str.lines(branches.stdout) {
     branch := str.trim(str.replace(line, "*", ""))
@@ -7534,7 +7538,7 @@ main :: proc(args: list[str]) {
 ```afk
 import "std:rnd"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   id := rnd.uuid_v4()
   wait := rnd.int(5, 30)
   if rnd.float() < 0.1 {
@@ -7594,7 +7598,7 @@ bug_titles_by_age :: proc(cards: list[Card]) -> list[str] {
   fn.map(fn.sort_by(fn.filter(cards, is_bug), age), title)
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   cards := [
     Card{ title: "crash on start — 起動", labels: [ "bug" ], age: 9 },
     Card{ title: "dark mode", labels: [ "feature" ], age: 3 },
@@ -7720,7 +7724,7 @@ label :: proc(mut card: Card, text: str) {
   list.push(mut card.labels, text)
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   mut problems: list[str] = [ ]
   list.push(mut problems, "subject ends in a full stop")
   list.push(mut problems, "本文 ✓")
@@ -7793,7 +7797,7 @@ drop :: proc(mut dirs: map[str, str], name: str) {
   map.delete(mut dirs, name)
 }
 
-main :: proc(args: list[str]) {
+main :: proc() {
   mut dirs := { shop: "/srv/shop", blog: "/srv/blog — ブログ", docs: "/srv/docs" }
   drop(mut dirs, "shop")
   map.delete(mut dirs, "nobody")
@@ -7985,6 +7989,8 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `too-many-lines` | `` `<name>` is <n> lines long, and a proc reads best at 100 or fewer ``, at a proc's name or a slot's key, when its body holds more than 100 lines of code between its braces: a blank line and a line of nothing but a comment are not counted, a string counts as the line it opens on, and a proc declared inside another counts toward it and is held on its own, with the hint `split it into procs that each do one step` | §6.1, §10.3 |
 | `shadowed-name` | `<name> here is <what>, and a <role> of this <proc or slot> shadows it`, at each read of a name that means a top-level name of the package, an import or a prelude function, `<what>` being `a top-level name of this package`, `the imported package`, `the imported plugin`, `the std package` or `the prelude function`, where the same top-level proc or slot, its local procs included, declares a local, a loop variable or a parameter of that name: before it, after its block, inside a local proc, or as a written type's package. The note is `the <role> <name> is here (daemon.afk:5)` and the hint `rename the <role>, so <name> means one thing in this <proc or slot>` | §12.6 |
 | `unused-mut` | `` `<name>` is mut but never changed ``, at the `mut` and the name of a local, a parameter or a name a `match` arm binds that nothing changes, with the hint `drop the mut` | §4.3, §4.14, §6.2 |
+| `unused-variable` | `` local `<name>` is never read ``, and `` loop variable `<name>` is never read `` for a `for`'s, at the name of a local, a typed local, each name of a destructuring, a loop variable and a name a `match` arm binds that nothing reads, with the hint `rename it _<name> if it is unread on purpose`. A name that starts with `_` is never reported | §4.3, §4.14, §5.1 |
+| `unused-parameter` | `` parameter `<name>` is never read ``, at the name of a parameter of a proc, a local proc, an inline proc, a slot or `main` that its body never reads, with the hint `rename it _<name> if it is unread on purpose`, or `drop it: write main :: proc()` for the `args` of a script's `main`. A name that starts with `_` and a `~` parameter are never reported, and a `mut` parameter the proc changes or passes on with `mut` is read | §6.2, §10.3, §18.2 |
 | `proc-reads-no-locals` | `<name> reads nothing of the code around it, so name it with ::`, at the local's name of a `name := proc(…) { … }` that is not `mut`, has no written type and whose proc has every parameter's type written and reads no local or parameter of the code around it, no `self` and no type parameter of its proc, with the hint `name :: <the proc as written>`, or `name :: <its header> { … }` when it spans lines. One passed as an argument, returned or put in a field is not reported | §6.4 |
 | `proc-description` | `the description of <proc> has no item for <parameter>`, `<proc> returns <type>, and its description has no Returns paragraph`, `the Returns paragraph of <proc> is not its description's last`, `the Returns paragraph of <proc> has no blank /// line before it` and `Parameters: of <proc> has no blank /// line before it`, at the name of a top-level or local `::` proc that has a description, with a hint that writes the missing item or paragraph. A proc with no description, a type parameter and a proc that returns nothing or `!` are not held to the part that does not apply | §1.2 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
@@ -8073,7 +8079,7 @@ deploy :: service(manual) {
   work_dir "/srv/app"
   env      { DEPLOY_ENV: "staging", REGION: "大阪" }
 
-  on_run proc(run) {
+  on_run proc(_run) {
     with git.worktree("origin/master") {
       with env.vars({ REGION: "東京" }) {
         $ ./deploy.sh --env "$DEPLOY_ENV" --region "$REGION" --notes "$AFKD_SCRATCH_DIR/notes.md"
@@ -8112,7 +8118,7 @@ import "svc:interval"
 watcher :: service(interval) {
   every 1m
 
-  on_run proc(run) {
+  on_run proc(_run) {
     for _ in 0..<10 {
       if afkd.is_stopping() {
         return
@@ -8221,7 +8227,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 
 ### 18.2 `main`
 
-- `main` takes its arguments, `main :: proc(args: list[str])`, or nothing, `main :: proc()`. The parameter name is free.
+- `main` takes its arguments, `main :: proc(args: list[str])`, or nothing, `main :: proc()`. The parameter name is free. A `main` that never reads `args` is the `unused-parameter` warning (§16.4), hinted `drop it: write main :: proc()`, since a `main` that takes nothing is what a script that reads no word is.
 - `main` takes no run. The run's scratch directory is `$AFKD_SCRATCH_DIR` in every command and agent (§18.3).
 - `args` holds every word after the file's path on the command line, verbatim: flags, `-v` among them, `@` words and empty words included. Only `-v` and `--log-format` may come before the path (§18.3).
 - A script whose `main` takes nothing refuses words after its path, so a mistyped call is not silently ignored. It exits 1 before its first statement with `afkd: <file> takes no arguments, given <n>`.

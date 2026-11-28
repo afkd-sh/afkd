@@ -10,7 +10,7 @@ import "svc:webhook" as hook
 nightly :: service(daily) {
   at [ "02:00" ]
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ make nightly
   }
 }
@@ -18,7 +18,7 @@ nightly :: service(daily) {
 deploy :: service(hook) {
   secret "short" // warning: webhook secret is shorter than 32 characters // note: the secret is the only credential the trigger has
 
-  on_run proc(run: afkd.Run, request: hook.Request) {
+  on_run proc(_run: afkd.Run, request: hook.Request) {
     $ echo #{request.method} #{request.headers["x-kanban-event"] ?? "—"}
   }
 }
@@ -26,7 +26,7 @@ deploy :: service(hook) {
 stale :: service(webhook) { // error: unknown service kind "webhook" // hint: this file imports "svc:webhook" as hook: write service(hook)
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ true
   }
 }

@@ -19,7 +19,7 @@ develop :: service(kanban) {
   pick_from     "Up for Grabs"
   poll_interval 1m~3m // error: unknown setting "poll_interval" for service(kanban) // hint: did you mean "every"?
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     $ echo working on #{card.title}
   }
 }
@@ -31,7 +31,7 @@ discuss :: service(kanban) {
   pick_from     "Diskussion — 議論"
   poll_interval 2m // error: unknown setting "poll_interval" for service(kanban) // hint: did you mean "every"?
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(_run: afkd.Run, card: kanban.Card) {
     $ echo talking about #{card.title}
   }
 }
@@ -39,7 +39,7 @@ discuss :: service(kanban) {
 beat :: service(interval) {
   poll_interval 5m // error: unknown setting "poll_interval" for service(interval) // hint: did you mean "every"?
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "ハートビート ✓"
   }
 }

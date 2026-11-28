@@ -35,7 +35,7 @@ same[U] :: proc(x: U) -> U {
   x
 }
 
-only[T] :: proc(f: proc(x: T) -> T) -> int {
+only[T] :: proc(_f: proc(x: T) -> T) -> int {
   0
 }
 
@@ -43,13 +43,13 @@ apply[T] :: proc(f: proc(x: T) -> T, x: T) -> T {
   f(x)
 }
 
-handle[T] :: proc(run: afkd.Run) {
+handle[T] :: proc(_run: afkd.Run) {
   io.println("handled — 日本")
 }
 
 PICKED :: first // error: cannot tell which type T of first is // hint: put first where a proc type is written, such as a struct field of one
 
-pick_one :: proc(xs: list[str], by := first) -> str { // error: cannot tell which type T of first is // hint: give the parameter a proc type with every type parameter in it
+pick_one :: proc(_xs: list[str], _by := first) -> str { // error: cannot tell which type T of first is // hint: give the parameter a proc type with every type parameter in it
   "-"
 }
 
@@ -61,7 +61,7 @@ site :: service(manual) {
   on_run handle // error: cannot tell which type T of handle is // hint: T is in none of handle's parameters or returns, so on_run cannot give it: drop it from the brackets
 }
 
-handle_both[A, B] :: proc(run: afkd.Run) {
+handle_both[A, B] :: proc(_run: afkd.Run) {
   io.println("both — 日本")
 }
 
@@ -69,7 +69,7 @@ pair_site :: service(manual) {
   on_run handle_both // error: cannot tell which types A and B of handle_both are // hint: A and B are in none of handle_both's parameters or returns, so on_run cannot give them: drop them from the brackets
 }
 
-each_one[T] :: proc(xs: list[T]) {
+each_one[T] :: proc(_xs: list[T]) {
   io.println("each — Zoë")
 }
 
@@ -86,8 +86,8 @@ staging :: Target {
 report :: proc() {
   rows := none() ?? [ ] // error: cannot tell which type T of none is // hint: write it in brackets, none[str](…), or give the local the value goes to through ?? a type
   rows2 := empty() // error: cannot tell which type T of empty is // hint: write it in brackets, empty[str](…), or give the local the value goes to through ?? a type
-  f := first // error: cannot tell which type T of first is // hint: pass first where a proc type is expected, as in fn.map(names, first), or give the local a proc type
-  c := convert() // error: cannot tell which types A and B of convert are // hint: write them in brackets, convert[str, str](…)
+  _f := first // error: cannot tell which type T of first is // hint: pass first where a proc type is expected, as in fn.map(names, first), or give the local a proc type
+  _c := convert() // error: cannot tell which types A and B of convert are // hint: write them in brackets, convert[str, str](…)
   e := first([ ]) ?? 0 // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
   z := first(nope) ?? 0 // error: unknown name "nope"
   o := only(same) // error: cannot tell which type T of only is // hint: write it in brackets, only[str](…)

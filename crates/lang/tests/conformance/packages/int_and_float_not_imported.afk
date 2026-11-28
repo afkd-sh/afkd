@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"
 
 tally :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     n := ok(int.from_str(" 42\n")) ?? 0 // error: int is not imported in this file // hint: add import "std:int" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     f := ok(float.from_str("日本 — 0.5 ✓")) ?? 0.0 // error: float is not imported in this file // hint: add import "std:float" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     whole := int(f)

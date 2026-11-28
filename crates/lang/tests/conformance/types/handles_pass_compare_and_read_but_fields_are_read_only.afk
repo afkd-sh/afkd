@@ -17,13 +17,13 @@ cards :: service(kanban) {
     if same(card, card) {
       touch(card)
     }
-    mut c := card
+    mut c := card; _ = c
     c.id = "x" // error: fields of kanban.Card are read-only // hint: copy the field into a local with mut name := …
-    mut r := ok(sh("make")) ?? fail("make failed")
+    mut r := ok(sh("make")) ?? fail("make failed"); _ = r
     r.stdout = "" // error: fields of afkd.Process_Result are read-only // hint: copy the field into a local with mut name := …
-    mut current := run
+    mut current := run; _ = current
     current.id = "r-2" // error: fields of afkd.Run are read-only // hint: copy the field into a local with mut name := …
-    mut m := { title: "t" }
+    mut m := { title: "t" }; _ = m
     m["title"] = "new"
   }
 }

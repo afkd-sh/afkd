@@ -11,7 +11,7 @@ DEFAULT_RUN :: afkd.Run // error: afkd.Run is a type, not a value // hint: write
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {
     afkd.wait(1) // error: std namespace afkd has no member "wait"
-    all := afkd // error: std namespace afkd is not a value // hint: name one of its members, as in afkd.<name>
+    _all := afkd // error: std namespace afkd is not a value // hint: name one of its members, as in afkd.<name>
     $ echo "夜の点検 #{run.id}"
   }
 }

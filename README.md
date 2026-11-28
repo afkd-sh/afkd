@@ -53,7 +53,7 @@ morning_review :: service(daily) {
   work_dir "/path/to/repo"
   at       "06:00"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     match ask reviewer("Review yesterday's commits and list anything risky.") {
       Ok(_) => { }
       Err(e) => fail(e.message)

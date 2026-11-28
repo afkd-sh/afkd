@@ -19,7 +19,7 @@ wide :: jail {
 }
 
 pinger :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     url := "http://127.0.0.1:9/ping/日本"
     mut seen: list[str] = [ ]
     shut := jailed offline {

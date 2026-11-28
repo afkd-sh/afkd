@@ -9,12 +9,12 @@ E :: "#{}" // error: empty interpolation // hint: put the value to insert betwee
 F :: "#{A B}" // error: unexpected `B` in interpolation // hint: an interpolation holds one expression
 one :: proc() -> int { 1 }
 q :: proc() {
-  m := { b: 1 }
+  m := { b: 1 }; _ = m
   one() = 1 // error: cannot assign to this expression // hint: assign to a local, or into its fields, keys and indexes: `s.field = v`, `m["k"] = v`, `xs[i] = v`
   m.b := 1 // error: `:=` declares a plain name // hint: assign into a field or index with `=`
 }
 box :: jail { read_only [ "/srv" ]; network } // error: setting `network` has no value // hint: write `network value` or `network { ... }`
 r :: proc() {
   xs := [ 1 ]
-  for a, b, c in xs { } // error: a `for` binds one or two names // hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
+  for _a, _b, _c in xs { } // error: a `for` binds one or two names // hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
 }

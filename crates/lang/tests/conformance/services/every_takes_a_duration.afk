@@ -7,7 +7,7 @@ import "svc:interval"
 heartbeat :: service(interval) {
   every 5 // error: expected duration, found int // note: setting "every" takes a duration // hint: a duration has a unit: write 5s or 5m
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo tick
   }
 }

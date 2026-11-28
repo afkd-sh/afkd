@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 age :: proc(n: int) -> int { n }
 
 order :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := fn.map([ 3, 1 ], age) // error: fn is not imported in this file // hint: add import "std:fn" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     b := sort_by([ 3, 1 ], age) // error: unknown name "sort_by" // hint: did you mean "fn.sort_by()"?
     $ echo #{len(a)} #{len(b)} — 日本

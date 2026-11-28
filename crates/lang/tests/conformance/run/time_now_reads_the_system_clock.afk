@@ -7,18 +7,18 @@
 import "afkd"; import "svc:manual"; import "std:time"
 
 clock :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     start := time.now()
     unix := time.to_unix(start)
     near_check := "d=$(( $(date +%s) - $UNIX )); [ \"$d\" -ge 0 ] && [ \"$d\" -le 2 ]"
     match sh(near_check, env={ UNIX: "#{unix}" }) {
       Ok(_) => { }
-      Err(near) => fail("time.to_unix is not the system clock: #{unix}")
+      Err(_) => fail("time.to_unix is not the system clock: #{unix}")
     }
     rfc_check := "test \"$(date -d \"@$UNIX\" +%Y-%m-%dT%H:%M:%S%:z)\" = \"$START\""
     match sh(rfc_check, env={ UNIX: "#{unix}", START: "#{start}" }) {
       Ok(_) => { }
-      Err(same) => fail("#{start} is not RFC 3339 in the local zone")
+      Err(_) => fail("#{start} is not RFC 3339 in the local zone")
     }
     later := time.now()
     $ echo #{start <= later} #{later >= start} #{time.since(start) < 1s} #{time.since(later) >= 0s}

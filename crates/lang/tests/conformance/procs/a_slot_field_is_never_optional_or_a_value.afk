@@ -46,5 +46,5 @@ Hooks :: schema {
 }
 
 read :: proc() {
-  f := staging.on_done // error: "on_done" is a slot of Target, called rather than read // hint: call it: staging.on_done(…)
+  _f := staging.on_done // error: "on_done" is a slot of Target, called rather than read // hint: call it: staging.on_done(…)
 }

@@ -25,7 +25,7 @@ count[T] :: proc(tree: Tree[T]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     one := ok(json.decode[Box[int]]("{\"value\": 7, \"seen\": [1, 2]}")) ?? Box{ value: 0, seen: [ ] }
     $ echo #{one.value} #{len(one.seen)}
     pairs := ok(json.decode[list[Pair[str, int]]]("[{\"first\": \"夜間\", \"second\": 2}]")) ?? [ ]

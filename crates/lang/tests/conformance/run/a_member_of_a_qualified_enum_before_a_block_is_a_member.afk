@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"
 import "std:time"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     day := time.Weekday.Mon
     if day == time.Weekday.Mon {
       $ echo "月曜 ✓ #{day}"

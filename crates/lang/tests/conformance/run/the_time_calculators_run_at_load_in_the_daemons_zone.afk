@@ -33,7 +33,7 @@ describe :: proc(seconds: int) -> str {
 WEEK :: describe(604_800)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo stamp #{STAMP} #{time.format(time.from_unix(0), "%H:%M %Z — 日本 ✓")}
     $ echo day #{DAY} #{time.weekday(time.from_unix(-1))}
     $ echo back #{BACK} #{time.add(time.from_unix(0), -500ms)}

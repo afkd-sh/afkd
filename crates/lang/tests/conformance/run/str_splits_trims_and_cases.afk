@@ -12,7 +12,7 @@
 import "afkd"; import "svc:manual"; import "std:str"
 
 tidy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     out := (ok(sh("printf 'ünï — 日本\\r\\n  b ✓\\t\\n\\nc\\n' >&2")) ?? fail("no output")).stderr
     $ echo #{len(str.lines(out))} #{str.join(str.lines(out), "|")}
     $ echo #{str.join(str.split("a,b,,c", ","), "|")} #{len(str.split("", ","))} #{str.join(str.split("日本ü", ""), "|")} #{len(str.split("", ""))}

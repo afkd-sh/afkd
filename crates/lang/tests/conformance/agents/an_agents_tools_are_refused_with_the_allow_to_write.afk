@@ -54,7 +54,7 @@ deep_allow :: agent(scribe.deep) { allow "Read", "Bash(make *)" } // error: agen
 deep_deny :: agent(scribe.deep) { deny "Bash(rm *)" } // error: agent(scribe.deep) takes no rules in deny // hint: write the tool's name alone: "Bash"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     writer := claude.agent(tools=[ "Edit" ]) // error: an agent's own tools go in allow // hint: write allow=[ "Edit" ]
     reader := claude.agent(permission_mode=Bypass_Permissions, allow=[ "Read(docs/**)" ]) // error: under Bypass_Permissions the rule "Read(docs/**)" refuses nothing // hint: drop permission_mode=Bypass_Permissions, write "Read" alone, or put what is refused in deny
     _ = ask writer("write it")

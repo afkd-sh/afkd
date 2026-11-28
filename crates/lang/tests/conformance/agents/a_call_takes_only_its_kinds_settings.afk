@@ -15,7 +15,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 writer :: agent(scribe) { model "scribe-2" }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     _ = ask critic("p", modle="opus") // error: critic has no parameter "modle" // hint: did you mean "model"?
     _ = ask critic("p", allow=[ "Bash" ]) // error: critic has no parameter "allow" // hint: its parameters are prompt, timeout, model, effort and tools
     chat := claude.session(critic)

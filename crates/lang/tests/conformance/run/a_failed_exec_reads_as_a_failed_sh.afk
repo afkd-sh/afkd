@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     a := sh("afkd-conformance-no-such-command")
     b := exec([ "afkd-conformance-no-such-command" ])
     sh("afkd-conformance-no-such-command") // warning: never used

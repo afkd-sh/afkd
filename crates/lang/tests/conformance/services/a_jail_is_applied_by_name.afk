@@ -8,13 +8,13 @@ lane :: queue
 
 misplaced :: service(manual) {
   jail lane // error: expected afkd.Jail, found afkd.Queue
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "日本"
   }
 }
 
 scoped :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo start
     jailed lane { // error: expected afkd.Jail, found afkd.Queue // note: jailed takes a declared jail
       $ make

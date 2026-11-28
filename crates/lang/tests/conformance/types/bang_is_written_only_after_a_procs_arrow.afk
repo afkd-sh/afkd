@@ -15,9 +15,9 @@ Hook :: schema {
   run:  proc() -> !, // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
 }
 
-takes :: proc(x: !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+takes :: proc(_x: !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
 
-items :: proc(xs: list[!]) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+items :: proc(_xs: list[!]) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
 
 result :: proc() -> result[!, str] { // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
   fail("no result — 日本 ✓")
@@ -35,13 +35,13 @@ maybe :: proc() -> !? { // error: `!` is never optional // hint: drop the ?
   fail("maybe")
 }
 
-handler :: proc(on_err: proc(why: str) -> !?) { } // error: `!` is never optional // hint: drop the ?, or write (proc(…) -> !)? for a proc value that may be nil
+handler :: proc(_on_err: proc(why: str) -> !?) { } // error: `!` is never optional // hint: drop the ?, or write (proc(…) -> !)? for a proc value that may be nil
 
-consult :: proc(a: claude.Agent -> !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+consult :: proc(_a: claude.Agent -> !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    x: ! = fail() // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+  on_run proc(_run: afkd.Run) {
+    _x: ! = fail() // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
     never := 1
     $ echo #{never}
   }

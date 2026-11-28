@@ -7,16 +7,16 @@ likes :: proc() {
   B :: A
   CALLED :: len("x")
   helper :: proc() {
-    s := self // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
+    _s := self // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
     helper()
   }
   Repo :: struct { path: str, tries: int }
   Stage :: enum { Draft, Live }
   R :: Repo{ path: "/srv/日本", tries: 2 }
-  p: str = R.path
-  st: Stage = Live
-  q: Stage = Stage.Live
-  wrong: int = R.path // error: expected int, found str // note: local wrong is declared here (apps/likes.afk:19)
+  _p: str = R.path
+  _st: Stage = Live
+  _q: Stage = Stage.Live
+  _wrong: int = R.path // error: expected int, found str // note: local _wrong is declared here (apps/likes.afk:19)
   ZERO :: 0
   parallel(max=ZERO) { // error: max must be at least 1, not 0 // hint: give max 1 or more, or drop it to start every branch at once
     $ echo a
@@ -25,7 +25,7 @@ likes :: proc() {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     groomer :: agent(claude) {
       session Per_Item // error: session=Per_Item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (apps/likes.afk:26), and service(daily) claims nothing // hint: drop session=Per_Item, or use the agent only under a claiming trigger
     }

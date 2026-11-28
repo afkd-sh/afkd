@@ -13,7 +13,7 @@ work_jail :: jail {
 heavy :: queue
 
 ship :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo "出荷 ✓"
     with env.vars(1) { // error: expected map[str, str], found int // note: parameter vars of env.vars takes a map[str, str]
       $ ./deploy.sh
@@ -30,7 +30,7 @@ ship :: service(manual) {
     with queue(work_jail) { // error: expected afkd.Queue, found afkd.Jail // note: parameter q of queue takes an afkd.Queue
       $ make
     }
-    lane := queue(heavy) // error: an afkd.Scope is valid only directly after with // hint: enter it: with queue(heavy) { … }
+    _lane := queue(heavy) // error: an afkd.Scope is valid only directly after with // hint: enter it: with queue(heavy) { … }
     with git.worktree("origin/master") {
       with env.vars({ DEPLOY_ENV: "日本" }) {
         jailed work_jail {

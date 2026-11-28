@@ -590,7 +590,7 @@ s :: service(manual) {
   on_run proc(run: afkd.Run) {
     // error-next: invalid identifier `名前` // hint: ASCII letters
     $ echo \"日本 🦀 #{名前}\"
-    x := run & run @ run // error: unexpected `&` // hint: `&&` // error: unexpected character `@`
+    _x := run & run @ run // error: unexpected `&` // hint: `&&` // error: unexpected character `@`
   }
 }
 
@@ -842,7 +842,7 @@ fn a_run_case_takes_warnings_but_no_error_and_no_env_line() {
     let site = |body: &str| {
         format!(
             "import \"afkd\"; import \"svc:manual\"\n\nsite :: service(manual) {{\n  \
-             on_run proc(run: afkd.Run) {{\n    {body}\n  }}\n}}\n"
+             on_run proc(_run: afkd.Run) {{\n    {body}\n  }}\n}}\n"
         )
     };
     // No marker, and a claimed warning: both read clean.
@@ -865,7 +865,7 @@ fn a_run_case_takes_warnings_but_no_error_and_no_env_line() {
     // An error marker is no run case's, even where it is hit.
     let failures = failures_of(&format!(
         "// case: run\n{}",
-        site("x := 1 + 0.5 // error: cannot apply +")
+        site("_x := 1 + 0.5 // error: cannot apply +")
     ));
     assert_eq!(
         failures[0],

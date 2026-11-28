@@ -9,12 +9,12 @@ import "afkd"; import "svc:manual"; import "ai:claude"
 
 reviewer :: agent(claude) { model "sonnet" }
 
-notify :: proc(message: str, ~via := "slack", ~retries := 2) { }
+notify :: proc(_message: str, ~via := "slack", ~retries := 2) { }
 ping :: proc(~at := 0) { }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    fast := claude.agent("opus") // error: model is named-only // hint: pass it by name: model="opus"
+  on_run proc(_run: afkd.Run) {
+    _fast := claude.agent("opus") // error: model is named-only // hint: pass it by name: model="opus"
     _ = ask reviewer("x", "opus") // error: model is named-only // hint: pass it by name: model="opus"
     _ = ask reviewer("x", 5m) // error: timeout is named-only // hint: pass it by name: timeout=5m
     _ = ask reviewer("x", High) // error: effort is named-only // hint: pass it by name: effort=High

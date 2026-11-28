@@ -26,7 +26,7 @@ fix_flaky :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run) {
+  on_run proc(_run) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {
         match ask fixer("Make `cargo test` pass. Keep changes minimal.") {

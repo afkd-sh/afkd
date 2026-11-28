@@ -34,7 +34,7 @@ fallback :: proc(d: str = SITES["shop 日本"] ?? "/srv") { // error: constant m
 
 site :: service(manual) {
   work_dir SITES["shop"] ?? "/srv" // error: constant map SITES has no key "shop" // hint: its keys are blog, web-ui
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     need(SITES["web-ui"] ?? "/srv")
   }
 }

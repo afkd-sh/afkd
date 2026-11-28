@@ -28,7 +28,7 @@ every_std_name :: proc(os: str, rnd: int) -> str {
 }
 
 nightly :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{daemon_of("日本", { home: "/home/ünï" }, 3)}
     $ echo #{every_std_name("ünï", 2)}
     git.sync()

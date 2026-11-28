@@ -8,7 +8,7 @@ GOOD :: result.is_ok(int.from_str("443"))
 BAD :: result.is_err(int.from_str("x"))
 
 echo :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ echo #{GOOD} #{BAD}
   }
 }

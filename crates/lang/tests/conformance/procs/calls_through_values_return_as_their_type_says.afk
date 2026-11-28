@@ -3,8 +3,8 @@
 // A value whose type returns nothing is a statement only, and one that returns
 // several values is destructured (§6.6, §8.2).
 go :: proc(log: proc(line: str), pair: proc() -> (str, int)) {
-  x := log("one") // error: log returns nothing, so it is a statement only // hint: call it on a line of its own
-  y := pair() // error: pair returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := pair(…)
+  _x := log("one") // error: log returns nothing, so it is a statement only // hint: call it on a line of its own
+  _y := pair() // error: pair returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := pair(…)
   name, n := pair()
   log("#{name} #{n}")
   pair() // warning: the 2 values that pair returns are never used // hint: use them: a, b := pair(…), or drop them with _ = pair(…)

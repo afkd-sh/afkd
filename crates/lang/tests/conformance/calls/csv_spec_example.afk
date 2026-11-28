@@ -6,7 +6,7 @@ import "std:int"
 import "std:io"
 import "std:list"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   text := ok(fs.read_file("priser — 日本.csv")) ?? fail("cannot read priser — 日本.csv")
   mut prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=";") {

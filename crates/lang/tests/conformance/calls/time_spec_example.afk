@@ -10,7 +10,7 @@ NEXT_ROW_PROMPT :: "Research the next row of the catalogue, or answer done when 
 researcher :: agent(claude)
 
 catalogue :: service(manual) {
-  on_run proc(run) {
+  on_run proc(_run) {
     start := time.now()
     for _ in 0..<50 {
       if afkd.is_stopping() || time.since(start) > 30m { break }

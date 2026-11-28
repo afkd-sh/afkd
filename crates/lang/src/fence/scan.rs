@@ -300,7 +300,7 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
                         (
                             name,
                             format!(
-                                "{name} :: service(manual) {{\n  on_run proc(run: afkd.Run) {{ }}\n}}\n"
+                                "{name} :: service(manual) {{\n  on_run proc(_run) {{ }}\n}}\n"
                             ),
                         )
                     }

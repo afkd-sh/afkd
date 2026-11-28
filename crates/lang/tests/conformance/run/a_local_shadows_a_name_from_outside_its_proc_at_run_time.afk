@@ -11,7 +11,7 @@ note :: proc(line: str) {
 }
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     for path in [ "logs/日本.md", "a b/ü.txt" ] {
       $ echo #{path}
     }

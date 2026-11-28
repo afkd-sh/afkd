@@ -17,7 +17,7 @@ deploy :: service(webhook) {
   secret env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset") // error: failed at load: DEPLOY_HOOK_SECRET is unset // hint: the fail(…) after ?? runs when
   queue  lanes
 
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, _request: webhook.Request) {
     $ ./deploy.sh
   }
 }
@@ -27,7 +27,7 @@ publish :: service(manual) {
   description fail("日本 ✓") // error: fail("日本 ✓") cannot be evaluated at load
   env         { GH_TOKEN: env.get("GH_TOKEN") ?? fail() } // error: failed at load: failed // hint: the fail(…) after ?? runs when
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     $ gh release create
   }
 }

@@ -27,7 +27,7 @@ develop :: service(kanban) {
     // error-next: result[nil, kanban.Error] has no field "message" // hint: read the error with match: match r { Ok() => { }; Err(e) => … }
     $ echo #{r == nil} #{r.message}
   }
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, _card: kanban.Card) {
     kanban.move_to(run, "x") // error: expected kanban.Card, found afkd.Run // note: parameter card of kanban.move_to takes a kanban.Card // note: "run" is an afkd.Run, declared here (daemon.afk:30) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
     $ make
   }
@@ -35,10 +35,10 @@ develop :: service(kanban) {
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_merged proc(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {
+  on_merged proc(_run: afkd.Run, pr: kanban.Pull_Request, _outcome: afkd.Outcome) {
     kanban.move_to(pr, "Review — 査読") // error: expected kanban.Card, found kanban.Pull_Request // note: parameter card of kanban.move_to takes a kanban.Card // note: "pr" is a kanban.Pull_Request, declared here (daemon.afk:38) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
   }
-  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run proc(_run: afkd.Run, _pr: kanban.Pull_Request) {
     $ make
   }
 }

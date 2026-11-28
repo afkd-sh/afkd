@@ -1,0 +1,82 @@
+// case: check
+// spec: 16.4, 4.3, 4.6, 4.14, 6.2, 10.3, 18.2
+// Every name the unused-name warnings cover is quiet once something reads it, whether as a
+// value, in an interpolation, in a `$` line, in the body of a proc written inline, which
+// copies it, or in a `jailed` block. A name changed only through a `mut` parameter or passed
+// on with `mut` is used too, and so is a `~` parameter, whose name is part of its proc's type.
+import "afkd"; import "svc:manual"; import "std:list"
+
+lookup :: proc(word: str) -> result[str, str] {
+  Ok(word)
+}
+
+split :: proc(line: str) -> (str, str) {
+  return line, line
+}
+
+Note :: struct { lines: list[str] }
+
+cage :: jail { network [ ] }
+
+main :: proc(args: list[str]) {
+  $ echo #{len(args)}
+}
+
+reads :: proc(card: str) -> str {
+  title := card
+  count: int = len(title)
+  head, tail := split(title)
+  mut n := 0
+  n = count
+  mut note := Note{ lines: [ "日本" ] }
+  note.lines = [ head ]
+  for item in [ tail, "✓" ] {
+    $ echo #{item} #{n} #{len(note.lines)}
+  }
+  shout := proc(times: int) {
+    $ echo #{card} #{times}
+  }
+  shout(2)
+  here :: proc(place: str) {
+    $ echo #{place}
+  }
+  here(title)
+  jailed cage {
+    $ echo #{count}
+  }
+  match lookup(card) {
+    Ok(found) => {
+      $ echo #{found}
+    }
+    other => {
+      _ = other
+    }
+  }
+  card
+}
+
+// `out` is the caller's variable, so each change to it is seen there, and nothing needs to
+// read it.
+writes :: proc(mut out: Note) {
+  out = Note{ lines: [ ] }
+  out.lines = [ "x" ]
+  list.push(mut out.lines, "y")
+}
+
+// A local that is only passed on with `mut` is read by the callee.
+passes :: proc() {
+  mut lines: list[str] = [ ]
+  list.push(mut lines, "日本")
+}
+
+// A `~` parameter's name is part of its proc's type and what callers write as `name=value`,
+// so renaming or dropping it would break them: it is never warned of.
+styled :: proc(~color := "red") {
+  $ echo styled
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{run.id}
+  }
+}

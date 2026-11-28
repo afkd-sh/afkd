@@ -22,13 +22,13 @@ deploy :: service(webhook) {
   secret DEPLOY_TOKEN
   queue  lane
 
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(_run: afkd.Run, _request: webhook.Request) {
     $ echo "#{EMPTY}" #{DIRS[0]} "#{GREETING}"
   }
 }
 
 check :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     TOKEN :: env.get("DEPLOY_TOKEN") ?? fail("DEPLOY_TOKEN is unset")
     $ echo "#{TOKEN}"
   }

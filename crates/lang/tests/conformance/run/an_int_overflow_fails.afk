@@ -4,7 +4,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     big := 9_223_372_036_854_775_807
     $ echo #{big + 1}
   }

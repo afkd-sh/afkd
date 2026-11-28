@@ -21,7 +21,7 @@ same :: proc(r: result[int, str]) -> bool {
   r == Ok(1) // error: result[int, str] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(r) ?? …
 }
 
-other :: proc(p: result[int, str] = Ok(2)) { // error: a default is a load-time value
+other :: proc(_p: result[int, str] = Ok(2)) { // error: a default is a load-time value
 }
 
 keyed :: proc() -> int {

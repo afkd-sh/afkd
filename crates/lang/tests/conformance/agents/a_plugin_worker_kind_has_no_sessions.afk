@@ -8,10 +8,10 @@ writer :: agent(scribe) { model "scribe-2" }
 quick :: agent(kanban.fast)
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    a := scribe.session(writer) // error: plugin scribe has no sessions // note: its worker kinds deep and scribe declare no session support // hint: call the agent itself: <agent>(prompt), which its session setting governs
-    b := kanban.session(quick, key="card ✓") // error: plugin kanban has no sessions // note: its worker kind fast declares no session support // hint: call the agent itself: <agent>(prompt), which its session setting governs
-    c := claude.session(writer) // error: expected claude.Agent, found scribe.Agent // note: parameter agent of claude.session takes a claude.Agent
+  on_run proc(_run: afkd.Run) {
+    _a := scribe.session(writer) // error: plugin scribe has no sessions // note: its worker kinds deep and scribe declare no session support // hint: call the agent itself: <agent>(prompt), which its session setting governs
+    _b := kanban.session(quick, key="card ✓") // error: plugin kanban has no sessions // note: its worker kind fast declares no session support // hint: call the agent itself: <agent>(prompt), which its session setting governs
+    _c := claude.session(writer) // error: expected claude.Agent, found scribe.Agent // note: parameter agent of claude.session takes a claude.Agent
     plain.session() // error: plugin plain has no action "session" // hint: plugin @test/plain declares no actions
   }
 }

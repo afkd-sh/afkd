@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     match sh("printf '%s\\n' 'first line' \"日本語 ✓ it's\"; echo 'warn: ünïcode' >&2; exit 3") {
       Ok(_) => $ echo worked
       Err(r) => {

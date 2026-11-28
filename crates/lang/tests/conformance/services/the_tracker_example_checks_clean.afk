@@ -29,13 +29,13 @@ develop :: service(kanban) {
     }
   }
   on_run proc(run: afkd.Run, card: kanban.Card) { task(run, card) }
-  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done proc(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     match kanban.comment(card, "landed in #{outcome.duration} ✓") {
       Ok() => { }
       Err(err) => fail("kanban.comment: #{err.message}")
     }
   }
-  on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_fail proc(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     if outcome.error != nil {
       match kanban.comment(card, "失敗: #{outcome.error.message}") {
         Ok() => { }
@@ -45,6 +45,6 @@ develop :: service(kanban) {
   }
 }
 
-task :: proc(run: afkd.Run, card: kanban.Card) {
+task :: proc(_run: afkd.Run, card: kanban.Card) {
   $ echo working on #{card.title} #{card.id} #{card.key}
 }

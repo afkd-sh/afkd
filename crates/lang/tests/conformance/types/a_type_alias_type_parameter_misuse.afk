@@ -35,19 +35,19 @@ Lower[item] :: Box[item] // error: type parameter "item" is not cased as a type 
 
 Bot_Of[T] :: claude.Agent[T] // error: a reply is JSON data, not a T // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 
-bare :: proc(s: Slot) -> int { // error: Slot takes 1 type: write Slot[…]
+bare :: proc(_s: Slot) -> int { // error: Slot takes 1 type: write Slot[…]
   0
 }
 
-two :: proc(s: Slot[int, str]) -> int { // error: Slot takes 1 type: write Slot[…]
+two :: proc(_s: Slot[int, str]) -> int { // error: Slot takes 1 type: write Slot[…]
   0
 }
 
-filled :: proc(i: Ints[str]) -> int { // error: Ints takes no types: it is Box[int] // hint: drop the brackets: Ints
+filled :: proc(_i: Ints[str]) -> int { // error: Ints takes no types: it is Box[int] // hint: drop the brackets: Ints
   0
 }
 
-employ :: proc(j: Job2[int]) -> int { // error: Job2 takes no types: it is Job // hint: drop the brackets: Job2
+employ :: proc(_j: Job2[int]) -> int { // error: Job2 takes no types: it is Job // hint: drop the brackets: Job2
   0
 }
 
@@ -55,9 +55,9 @@ make :: proc() -> int {
   local :: proc() {
     Inner[T] :: list[T] // error: a type alias with type parameters is declared at the top level // hint: move Inner to the top level of the file
   }
-  many := Int_Pair[int, str]{ first: 1, second: "x" } // error: Int_Pair takes 1 type in its brackets, found 2 // hint: write one type for each of B, in order
-  dup := Dup{ first: 1, second: "x" } // error: expected int, found str // note: field second of Pair[T, T] is declared here (daemon.afk:14)
-  slot: Slot[int] = "s" // error: expected Slot[int], found str // note: local slot is declared here (daemon.afk:60) // note: Slot[T] is Box[T] (daemon.afk:18)
-  part := Slot[int]{ value: 1 } // error: Slot is missing field "seen" // note: Slot[T] is Box[T] (daemon.afk:18) // hint: add seen: … to the literal; struct fields have no defaults
+  _many := Int_Pair[int, str]{ first: 1, second: "x" } // error: Int_Pair takes 1 type in its brackets, found 2 // hint: write one type for each of B, in order
+  _dup := Dup{ first: 1, second: "x" } // error: expected int, found str // note: field second of Pair[T, T] is declared here (daemon.afk:14)
+  _slot: Slot[int] = "s" // error: expected Slot[int], found str // note: local _slot is declared here (daemon.afk:60) // note: Slot[T] is Box[T] (daemon.afk:18)
+  _part := Slot[int]{ value: 1 } // error: Slot is missing field "seen" // note: Slot[T] is Box[T] (daemon.afk:18) // hint: add seen: … to the literal; struct fields have no defaults
   0
 }

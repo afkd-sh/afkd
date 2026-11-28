@@ -648,7 +648,7 @@ prompted :: proc(tag: str) -> str {
 }
 
 notes :: service(manual) {
-  on_run proc(run: afkd.Run) { // warning: `on_run` is 101 lines long, and a proc reads best at 100 or fewer // hint: split it into procs that each do one step
+  on_run proc(_run: afkd.Run) { // warning: `on_run` is 101 lines long, and a proc reads best at 100 or fewer // hint: split it into procs that each do one step
     exactly()
     over()
     spaced()

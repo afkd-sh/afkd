@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:list"; import "std:map"
 
 site :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(_run: afkd.Run) {
     mut m := { keep: 1, "日本": 2 }
     map.delete(mut m, "keep")
     $ echo #{map.has_key(m, "keep")} #{map.has_key(m, "日本")} #{!map.has_key(m, "keep")} #{map.has_key(SITES, "web-ui")} #{map.has_key({ a: 1 }, "b")}
