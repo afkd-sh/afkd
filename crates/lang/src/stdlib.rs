@@ -419,6 +419,11 @@ impl StdFn {
         }
     }
 
+    /// Whether it gives the value a result holds, as the prelude's `ok(r)` does.
+    pub(crate) fn reads_ok_value(&self) -> bool {
+        matches!(self.ret, Some(StdTy::OkValue))
+    }
+
     /// Whether it takes a type in brackets before its arguments (§3.7) and returns a value
     /// of it: `json.decode[T](text)` (§14.10).
     pub(crate) fn takes_a_type(&self) -> bool {

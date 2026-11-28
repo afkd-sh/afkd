@@ -3525,6 +3525,10 @@ impl<'a> Checker<'a> {
                     (Cases::Result(value, _), Some(true)) if **value == Type::Nil => {
                         format!("{case}()")
                     }
+                    // A result of any value is matched `Ok(_)`; its value is never read.
+                    (Cases::Result(value, _), Some(true)) if **value == Type::Discard => {
+                        format!("{case}(_)")
+                    }
                     (Cases::Result(..), Some(true)) => format!("{case}(v)"),
                     (Cases::Result(..), _) => format!("{case}(e)"),
                     (Cases::Enum(e), _) => self.member_pattern(e, member),
@@ -3964,6 +3968,8 @@ impl<'a> Checker<'a> {
                 Type::Result(value, _) if **value == Type::Nil => {
                     format!("{}() => …", parser::OK_MEMBER)
                 }
+                // A `result[_, E]`'s value is never read, so no name takes it.
+                Type::Result(value, _) if **value == Type::Discard => "Ok(_) => …".to_owned(),
                 _ => format!("Ok({ok}) => {ok_body}"),
             };
             let arms = format!("{ok_arm}; Err({err}) => {err_body}");
@@ -4348,6 +4354,10 @@ impl<'a> Checker<'a> {
             Type::List(_) | Type::Map(..) => format!("test its length: len({shown}) > 0"),
             Type::Result(value, _) if **value == Type::Nil => {
                 format!("match it: match {shown} {{ Ok() => …; Err(e) => … }}")
+            }
+            // A `result[_, E]`'s value is never read, so `ok(…)` has nothing to give.
+            Type::Result(value, _) if **value == Type::Discard => {
+                format!("match it: match {shown} {{ Ok(_) => …; Err(e) => … }}")
             }
             Type::Result(..) => {
                 format!("read it with match, or drop the error where it shows: ok({shown}) ?? …")
@@ -5975,6 +5985,9 @@ impl<'a> Checker<'a> {
             (_, Type::Proc(_)) => {
                 "a proc value is code, not data, so it never compares; a proc(…)? compares only with nil".to_owned()
             }
+            (_, Type::Result(value, _)) if **value == Type::Discard => {
+                format!("read a result with match: match {x} {{ Ok(_) => …; Err(e) => … }}")
+            }
             (_, Type::Result(..)) => format!(
                 "read a result with match, or drop the error where it shows: ok({x}) ?? …"
             ),
@@ -6121,6 +6134,13 @@ impl<'a> Checker<'a> {
         let base = match l {
             // A result is no `T?` (§3.5). What follows is typed as its `Ok` type, so the
             // same mistake is not reported again; a `result[T, E]?` is a `T?` and stays.
+            Type::Result(ref value, _) if **value == Type::Discard => {
+                // A `result[_, E]`'s value is never read, by `??` or any other way.
+                let r = snippet(self.text(sc.file, lhs.span));
+                let hint = format!("write Ok(_): match {r} {{ Ok(_) => …; Err(e) => … }}");
+                self.never_read(sc.file, lhs.span, &l, hint);
+                Type::Unknown
+            }
             Type::Result(ref value, _) => {
                 let r = snippet(self.text(sc.file, lhs.span));
                 self.push(
@@ -6444,8 +6464,11 @@ impl<'a> Checker<'a> {
         // A result that gives nothing has nothing to read on `Ok`.
         let on_ok = match ty {
             Type::Result(value, _) if **value == Type::Nil => "Ok() => { }",
+            // A `result[_, E]`'s value is never read, so `Ok(_)` is all it matches.
+            Type::Result(value, _) if **value == Type::Discard => "Ok(_) => …",
             _ => "Ok(v) => …",
         };
+        let discard = matches!(ty, Type::Result(value, _) if **value == Type::Discard);
         let arms = format!("match {r} {{ {on_ok}; Err(e) => … }}");
         let agent_call = matches!(
             ty,
@@ -6465,6 +6488,8 @@ impl<'a> Checker<'a> {
                 "the Err carries the failure: match {r} {{ Ok(p) => …; Err(e) => … e.{} … }}",
                 if f == "code" { "code" } else { "message" }
             ),
+            // Its value is never read, by `match` or by `ok(…)`: only its error is.
+            "value" if discard => format!("read the error with match: {arms}"),
             "value" => format!(
                 "read the value with match: {arms}, or drop the error where it shows: ok({r}) ?? …"
             ),
@@ -7363,6 +7388,19 @@ impl<'a> Checker<'a> {
             // `sort`, `slice` and the rest give the type of the collection they are passed.
             if let Some(ty) = bound.collection.as_ref().and_then(|c| f.ret_from(c)) {
                 rets = vec![ty];
+            }
+            // `ok(r)` of a `result[_, E]` reads a value that is never read.
+            if let (true, Some(collection), Some(arg)) = (
+                f.reads_ok_value(),
+                bound.collection.as_ref(),
+                bound.args.iter().flatten().next(),
+            ) {
+                if matches!(collection, Type::Result(value, _) if **value == Type::Discard) {
+                    let r = snippet(self.text(sc.file, arg.value.span));
+                    let hint = format!("write Ok(_): match {r} {{ Ok(_) => …; Err(e) => … }}");
+                    self.never_read(sc.file, arg.value.span, collection, hint);
+                    rets = vec![Type::Unknown];
+                }
             }
             // An `fn` function's procs fit the shapes its list fills in (§14.21).
             if f.higher() {
@@ -10564,6 +10602,8 @@ fn unused_hint(ty: &Type, form: &str) -> String {
         // A result that gives nothing has nothing to read on `Ok`.
         let on_ok = if **value == Type::Nil {
             "Ok() => { }"
+        } else if **value == Type::Discard {
+            "Ok(_) => …"
         } else {
             "Ok(v) => …"
         };

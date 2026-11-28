@@ -1,0 +1,74 @@
+// case: fail
+// spec: 1.4, 2.13
+import "std:fs"
+
+wants_text :: proc(res: result[str, fs.Error]) -> bool {
+  match res {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+named :: proc(res: result[_, fs.Error]) -> str {
+  match res {
+    Ok(x) => "値 #{x}" // error: the value of result[_, fs.Error] is never read // hint: write Ok(_)
+    Err(_) => "失敗"
+  }
+}
+
+literal :: proc(res: result[_, fs.Error]) -> str {
+  match res {
+    Ok("x") => "値" // error: the value of result[_, fs.Error] is never read // hint: write Ok(_)
+    Err(_) => "失敗"
+  }
+}
+
+fallback :: proc(res: result[_, fs.Error]) -> str {
+  res ?? "なし" // error: the value of result[_, fs.Error] is never read // hint: write Ok(_): match res { Ok(_) => …; Err(e) => … }
+}
+
+dropped :: proc(res: result[_, fs.Error]) -> str {
+  ok(res) ?? "なし" // error: the value of result[_, fs.Error] is never read // hint: write Ok(_): match res { Ok(_) => …; Err(e) => … }
+}
+
+field :: proc(res: result[_, fs.Error]) -> str {
+  res.error // error: result[_, fs.Error] has no field "error" // hint: read the error with match: match res { Ok(_) => …; Err(e) => … }
+}
+
+value :: proc(res: result[_, fs.Error]) -> str {
+  res.value // error: result[_, fs.Error] has no field "value" // hint: read the error with match: match res { Ok(_) => …; Err(e) => … }
+}
+
+tested :: proc(res: result[_, fs.Error]) -> str {
+  if res { // error: a condition is a bool, found result[_, fs.Error] // hint: match it: match res { Ok(_) => …; Err(e) => … }
+    "値"
+  } else {
+    "なし"
+  }
+}
+
+left_out :: proc(res: result[_, fs.Error]) -> str {
+  match res { // error: match does not cover Ok // hint: add an arm for it: Ok(_) => …, or _ => … for the rest
+    Err(_) => "失敗"
+  }
+}
+
+passed :: proc(res: result[_, fs.Error]) -> bool {
+  wants_text(res) // error: expected result[str, fs.Error], found result[_, fs.Error]
+}
+
+back :: proc() -> _ { // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
+  1
+}
+
+local :: proc() {
+  kept: _ = 1 // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
+}
+
+Holder :: struct { held: _ } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
+
+listed :: proc(items: list[_]) { } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
+
+failing :: proc(res: result[str, _]) { } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
+
+typed :: proc(f: proc(res: result[_, fs.Error])) { } // error: `_` stands only for a result's value in a parameter's type // hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]

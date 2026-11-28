@@ -488,7 +488,8 @@ fn ty(t: &mut Type) {
         | TypeKind::String
         | TypeKind::Duration
         | TypeKind::Never
-        | TypeKind::Nil => {}
+        | TypeKind::Nil
+        | TypeKind::Discard => {}
     }
 }
 

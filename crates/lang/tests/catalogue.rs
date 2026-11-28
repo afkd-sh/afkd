@@ -636,6 +636,11 @@ fn cases() -> Vec<Case> {
             "Kept :: struct {\n  last: nil,\n  name: str,\n}\n\nX :: Kept{ last: nil, name: \"日本 ✓\" }\n",
         ),
         main_case(
+            "parser/discard_written_as_a_type",
+            "`_` stands only for a result's value in a parameter's type",
+            "Kept :: struct {\n  last: _,\n  name: str,\n}\n\nX :: Kept{ last: 1, name: \"日本 ✓\" }\n",
+        ),
+        main_case(
             "parser/bang_made_optional",
             "`!` is never optional",
             "die :: proc(msg: str) -> !? {\n  fail(\"died: #{msg} — 日本 ✓\")\n}\n",
@@ -2361,6 +2366,11 @@ fn cases() -> Vec<Case> {
             "check/in_is_not_an_operator",
             "in is not an operator",
             "OWNERS :: { blog: \"ada\", \"web-ui\": \"グレース\" }\ngo :: proc(name: str) {\n  found := name in OWNERS\n}\n",
+        ),
+        main_case(
+            "check/the_value_of_a_result_of_discard_is_read",
+            "the value of result[_, fs.Error] is never read",
+            "import \"std:fs\"\n\ncheck :: proc(res: result[_, fs.Error]) -> str {\n  match res {\n    Ok(text) => \"値 #{text}\"\n    Err(_) => \"失敗 ✓\"\n  }\n}\n",
         ),
         main_case(
             "check/coalesce_on_a_result",
@@ -4141,7 +4151,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 522;
+const SITES: usize = 524;
 
 #[test]
 fn the_catalogue_covers_every_site() {

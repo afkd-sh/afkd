@@ -10,6 +10,7 @@ use super::shown::ShownName;
 use super::{enum_type, no_member_of, Cases, Checker, DeclKey, Scope, Target, Why, VALUE};
 use crate::ast::{self, Arg, DeclValue, Expr, ExprKind, Member, PatternKind, PlaceKind};
 use crate::diag::{Diagnostic, Span};
+use crate::package::FileId;
 use crate::parser::{result_member, NAMELESS_VALUES};
 use crate::resolve::{flatten, member_key, member_span};
 use crate::suggest::snippet;
@@ -284,6 +285,15 @@ impl<'a> Checker<'a> {
         self.push(sc.file, Diagnostic::error(span, message).hint(hint));
     }
 
+    /// Reports at `span`, in `file`, that the value of the result `shown`, a `result[_, E]`
+    /// a parameter takes whatever its value, is read, with `hint` for what to write.
+    pub(super) fn never_read(&mut self, file: FileId, span: Span, shown: &Type, hint: String) {
+        self.push(
+            file,
+            Diagnostic::error(span, format!("the value of {shown} is never read")).hint(hint),
+        );
+    }
+
     /// The types the places of `pattern`, an arm of a match whose cases are `cases`, bind,
     /// one for each place written; `Unknown` where the member or its types are not known.
     /// A result's `Ok` and `Err` each carry one value, its `T` or its `E`, except the `Ok` of
@@ -306,6 +316,19 @@ impl<'a> Checker<'a> {
         let mut gives_nothing = false;
         let (values, pattern_shown) = match cases {
             Cases::Result(value, error) => match result_member(member) {
+                // A result's value type `_` is never read: `Ok(_)` alone matches it.
+                Some(true) if **value == Type::Discard => {
+                    let names_it = matches!(
+                        places.as_deref(),
+                        Some([place]) if matches!(place.kind, PlaceKind::Bind(_) | PlaceKind::Literal(_))
+                    );
+                    if names_it {
+                        let shown = Type::Result(value.clone(), error.clone());
+                        self.never_read(sc.file, pattern.span, &shown, "write Ok(_)".to_owned());
+                        return (unknown(), true);
+                    }
+                    (Rc::from([Type::Discard]), format!("{member}(_)"))
+                }
                 Some(true) if **value == Type::Nil => {
                     gives_nothing = true;
                     (Rc::from([]), format!("{member}()"))

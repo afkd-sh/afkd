@@ -1,0 +1,43 @@
+// case: run
+// spec: 1.4, 2.13
+// A proc that only looks at a result's error writes `_` for its value: `res: result[_, fs.Error]`
+// takes `fs.write_file(…)`, a `result[nil, fs.Error]`, and `fs.read_file(…)`, a `result[str,
+// fs.Error]`, alike. The body matches it with `Ok(_)` and `Err(e)` and passes it on to another
+// `result[_, fs.Error]` parameter. The paths and the text hold non-ASCII.
+import "afkd"; import "std:fs"; import "svc:manual"
+
+/// Whether `res` failed.
+///
+/// Parameters:
+///   res : The result to look at, of any value.
+///
+/// Returns `true` for an error.
+failed :: proc(res: result[_, fs.Error]) -> bool {
+  match res {
+    Ok(_) => false
+    Err(_) => true
+  }
+}
+
+/// A line that says how the call named `label` ended.
+///
+/// Parameters:
+///   label : What the call was.
+///   res   : Its result, of any value.
+///
+/// Returns the line.
+check :: proc(label: str, res: result[_, fs.Error]) -> str {
+  match res {
+    Ok(_) => "#{label}: ✓ #{failed(res)}"
+    Err(e) => "#{label}: ✗ #{failed(res)} #{e.path != ""}"
+  }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    file := "#{run.scratch_dir}/メモ — ünï.txt"
+    $ echo "#{check("書き込み", fs.write_file(file, "こんにちは ✓"))}"
+    $ echo "#{check("読み込み", fs.read_file(file))}"
+    $ echo "#{check("見つからない", fs.read_file("#{run.scratch_dir}/無い — ñ.txt"))}"
+  }
+}

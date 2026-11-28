@@ -217,6 +217,7 @@ impl<'a> Checker<'a> {
             | TypeKind::Duration
             | TypeKind::Never
             | TypeKind::Nil
+            | TypeKind::Discard
             | TypeKind::Error => None,
         }
     }

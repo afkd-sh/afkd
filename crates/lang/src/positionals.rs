@@ -89,6 +89,7 @@ fn type_procs(found: &mut Vec<Diagnostic>, ty: &Type, name: Option<&Ident>) {
         | TypeKind::Named(_)
         | TypeKind::Never
         | TypeKind::Nil
+        | TypeKind::Discard
         | TypeKind::Error => {}
     }
 }

@@ -244,7 +244,7 @@ digit      = '0' … '9'
 - Identifiers are case-sensitive: a name is used exactly as it was declared.
 - Two names in one scope that differ only in case, such as `REPO` and `repo`, are an error, reported at one of them with a note at the other.
 - A bare word is always a name, never a string. Every name is looked up at load, and an unknown one is an error.
-- `_` alone is the discard. It stands as a `for` binding (§4.6), as a slot's parameter, as a name in a destructuring `:=` or `=` (§4.3, §4.4), and as the target of `_ = expr`. It is never read and never declared.
+- `_` alone is the discard. It stands as a `for` binding (§4.6), as a slot's parameter, as a name in a destructuring `:=` or `=` (§4.3, §4.4), and as the target of `_ = expr`. It is never read and never declared. In a type it stands only for the value of a result in a parameter's type, `res: result[_, fs.Error]` (§2.13).
 
 <!-- validate: steps -->
 ```afk
@@ -1233,7 +1233,7 @@ The `$` line prints `2 3 1`.
 ### 2.13 Results
 
 ```text
-result_type = 'result' '[' ( type | 'nil' ) ',' type ']'
+result_type = 'result' '[' ( type | 'nil' | '_' ) ',' type ']'
 result      = ( 'Ok' | 'Err' ) '(' expr ')'
 ```
 
@@ -1243,6 +1243,7 @@ A `result[T, E]` holds either a `T`, built by `Ok(value)`, or an `E`, built by `
 - `Ok(…)` and `Err(…)` are written bare where a result is expected, and take their other type from where they stand: a typed local, a `return`, an argument by position or by name, a parameter's or a field's default, a field, a list item or a map's value whose type is known, a match arm's pattern. There they are that result's members before any name of their spelling, a struct `Ok` included. A constant, a default and a setting hold a result through a proc they call at load, `PORT :: parse_port("443")`, since `Ok(…)` is no load-time value. With nothing to say the type, `x := Ok(3)` is an unknown name whose hint types the local.
 - Each carries one value, positional and without a name, but the `Ok` of a `result[nil, E]`, which carries none. `Ok` written alone, where a result is expected, is an error, as a member that carries values is without them.
 - A result that has no value to give, as a call that acts and gives nothing back (§2.9), is a `result[nil, E]`: `nil` is its value type, and it carries no value. It is built with `Ok()` and read with `Ok()`, where `Ok(nil)`, `Ok(_)` and a bare `Ok` are errors. `Ok()` on a result of any other value is an error too. `nil` is a type only there: a parameter, a field, a list item or a result's `E` of type `nil` is an error.
+- A proc that only looks at a result's error writes `_` for its value: `res: result[_, fs.Error]` takes any `result[X, fs.Error]`, `result[nil, fs.Error]` from `fs.write_file(…)` and `result[str, fs.Error]` from `fs.read_file(…)` alike, so `nil` never has to stand as a type argument. In the body such a result is read only by its error: `Ok(_)` and `Err(e)` match it, and it may be passed on to another `result[_, fs.Error]` parameter. Naming the value, `Ok(x)`, a literal in `Ok(…)`, `res ?? …` and `ok(res)` are errors, and passing it where a `result[str, fs.Error]` is wanted is an ordinary mismatch. `_` is a type only as a result's value at the top of a proc parameter's own type, a `result[_, E]?` included: a return, a local, a field, an alias, `list[_]`, `result[T, _]`, a proc type's parameter and a type in brackets are errors.
 - A result is read with `match` (§4.14), which runs the arm of the case it holds, or with `ok(r) ??` (§3.5), which gives the `Ok` value or the fallback on `Err` and drops the error where it shows. `result.is_ok` and `result.is_err` (§14.26) give whether it holds an `Ok` or an `Err`, as a `bool`.
 - A result has no fields, never compares, not even with `nil`, does not interpolate, is not a condition, and is never the left side of `??`: `ok(r)` is its `Ok` value or `nil`, a `T?`.
 - `ok(r: result[T, E]) -> T?` is a prelude function (§1.6, §14.2): the `Ok` value of `r`, or `nil` on `Err`. Of a `result[str?, E]` it is a `str?`, as `ok(git.current_branch())` is.
@@ -1271,6 +1272,19 @@ route :: proc(name: str) {
   pending := Lookup{ name, lane: Err("not looked up yet") }
   io.println("#{fallback} #{pending.name}")
 }
+
+check_file_result :: proc(path: str, res: result[_, fs.Error]) {
+  match res {
+    Ok(_) => io.println("✓ #{path}")
+    Err(e) => io.println("✗ #{path}: #{e.message}")
+  }
+}
+
+check_files :: proc(dir: str) {
+  path := "#{dir}/メモ.txt"
+  check_file_result(path, fs.write_file(path, "こんにちは"))
+  check_file_result(path, fs.read_file(path))
+}
 ```
 
 **Errors**
@@ -1281,8 +1295,10 @@ route :: proc(name: str) {
 - `the values a member carries have no names`, for `Ok(value=3)`. Hint: `drop the names: Ok(3)`.
 - `result[int, str].Ok takes 1 value`, for `Ok` or `Err` alone where a result is expected. Hint: `write Ok(…) with a value for each of Ok(int)`, the type the member carries. For a result of `nil` it is `result[nil, str].Ok is written Ok()`, hint `a result that gives nothing carries no value: write Ok()`.
 - `` `nil` is a type only as a result's value type ``, for `nil` written as a type anywhere else, as in `last: nil` or `result[str, nil]`. Hint: `a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]`.
+- `` `_` stands only for a result's value in a parameter's type ``, for `_` written as a type anywhere else, as in a return, `last: _` or `list[_]`. Hint: ``write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]``.
+- `the value of result[_, fs.Error] is never read`, for `Ok(x)` or `Ok("x")` that names the value of a `result[_, E]`, with the hint `write Ok(_)`, and for `res ?? …` and `ok(res)`, with the hint `write Ok(_): match res { Ok(_) => …; Err(e) => … }`, the result as written.
 - `Low is not a pattern of a result[int, str]`, for a member's name that is neither `Ok` nor `Err` as a pattern of a result, and for any name before a `(` that is not. A name alone, as `Okk`, that is no member of any enum the file sees is this error above the last arm. In the last arm it binds the whole value (§4.14), and a name that binds must be lower_snake, so `Okk` there is `local "Okk" is not lower_snake` and a misspelled member is still an error. Hint: `its patterns are Ok(…), Err(…) and _`.
-- `<type> has no field "value"`, as in `result[int, str] has no field "value"`. Hint: `read the value with match: match r { Ok(v) => …; Err(e) => … }, or drop the error where it shows: ok(r) ?? …`, with the result as written. Any other field: `read the error with match: match r { Ok(v) => …; Err(e) => … }`, but `cost`, `turns` and `duration` on an agent call's result: `read cost off the agent, which sums its sends this run: <agent>.cost` (§7.4).
+- `<type> has no field "value"`, as in `result[int, str] has no field "value"`. Hint: `read the value with match: match r { Ok(v) => …; Err(e) => … }, or drop the error where it shows: ok(r) ?? …`, with the result as written. Any other field: `read the error with match: match r { Ok(v) => …; Err(e) => … }`, but on a `result[_, E]` the arm is `Ok(_) => …` and the `ok(r) ??` alternative is left out, as `Ok() => …` stands for a `result[nil, E]`, and `cost`, `turns` and `duration` on an agent call's result: `read cost off the agent, which sums its sends this run: <agent>.cost` (§7.4).
 
 - `<type> values cannot be compared`, for `==`, `!=` and a comparison with `nil`. Hint: `read a result with match, or drop the error where it shows: ok(r) ?? …`, with the value as written.
 - `cannot interpolate <type>`, as in `cannot interpolate a result[int, str]`. Hint: `match it first, then interpolate the value`.

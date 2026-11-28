@@ -402,6 +402,11 @@ daemon.afk:2:9: error: `nil` is a type only as a result's value type
   last: nil,
         ^^^
   hint: a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]
+== parser/discard_written_as_a_type ==
+daemon.afk:2:9: error: `_` stands only for a result's value in a parameter's type
+  last: _,
+        ^
+  hint: write the type itself; a parameter that reads only a result's error takes any value as res: result[_, E]
 == parser/bang_made_optional ==
 daemon.afk:1:27: error: `!` is never optional
 die :: proc(msg: str) -> !? {
@@ -2100,6 +2105,11 @@ daemon.afk:3:12: error: in is not an operator; test membership with a call
   found := name in OWNERS
            ^^^^^^^^^^^^^^
   hint: write map.has_key(OWNERS, name), and add import "std:map" at the top of the file
+== check/the_value_of_a_result_of_discard_is_read ==
+daemon.afk:5:5: error: the value of result[_, fs.Error] is never read
+    Ok(text) => "値 #{text}"
+    ^^^^^^^^
+  hint: write Ok(_)
 == check/coalesce_on_a_result ==
 daemon.afk:4:12: error: ?? takes a T?, found result[list[str], fs.Error]
   names := fs.glob("記録/*.md") ?? [ ]

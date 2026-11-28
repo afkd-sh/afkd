@@ -130,6 +130,10 @@ pub enum Type {
     /// `nil`: the value of a result that gives nothing, `result[nil, fs.Error]` (§5.4), whose
     /// one value is `nil`. Written only as a result's value type.
     Nil,
+    /// `_`: the value type of a result a proc's parameter takes whatever its value, `res:
+    /// result[_, fs.Error]` (§5.4). Every type fits it, and it fits only itself, so the
+    /// value is never read. Written only as a result's value type in a parameter's type.
+    Discard,
     /// Already reported, or not typeable here; fits everything.
     Unknown,
 }
@@ -182,6 +186,7 @@ impl Type {
             })),
             TypeKind::Never => Self::Never,
             TypeKind::Nil => Self::Nil,
+            TypeKind::Discard => Self::Discard,
             TypeKind::Error => Self::Unknown,
         }
     }
@@ -293,7 +298,8 @@ impl Type {
     #[must_use]
     pub fn fits(&self, expected: &Self) -> bool {
         match (self, expected) {
-            (Self::Unknown | Self::Never, _) | (_, Self::Unknown) => true,
+            // `_` takes every type; as the actual type it fits only itself, below.
+            (Self::Unknown | Self::Never, _) | (_, Self::Unknown | Self::Discard) => true,
             (Self::List(actual), Self::List(expected))
             | (Self::Optional(actual), Self::Optional(expected)) => actual.fits(expected),
             (Self::Map(key, value), Self::Map(want_key, want_value)) => {
@@ -1171,6 +1177,7 @@ impl fmt::Display for Type {
             Self::Var(var) => f.write_str(&var.name),
             Self::Never => f.write_str("!"),
             Self::Nil => f.write_str("nil"),
+            Self::Discard => f.write_str("_"),
             // Never shown: a mismatch with it is never reported.
             Self::Unknown => f.write_str("unknown"),
         }
@@ -2006,6 +2013,20 @@ mod tests {
         assert_eq!(with_article(&read), "a result[str, fs.Error]");
         assert!(!read.comparable() && !list(read.clone()).comparable());
         assert!(!read.interpolates() && !read.ordered());
+    }
+
+    #[test]
+    fn a_result_of_discard_takes_any_value_and_fits_only_itself() {
+        let result = |value: Type, error: Type| Type::Result(Box::new(value), Box::new(error));
+        let fs_error = Type::Error(ErrorOf::Std("fs"));
+        let any = result(Type::Discard, fs_error.clone());
+        assert!(result(Type::Nil, fs_error.clone()).fits(&any));
+        assert!(result(Type::String, fs_error.clone()).fits(&any));
+        assert!(any.fits(&any));
+        assert!(!any.fits(&result(Type::String, fs_error.clone())));
+        assert!(!result(Type::String, Type::String).fits(&any));
+        assert!(!any.fits(&result(Type::Discard, Type::String)));
+        assert_eq!(any.to_string(), "result[_, fs.Error]");
     }
 
     #[test]

@@ -657,6 +657,9 @@ pub enum TypeKind {
     /// `nil`: the value type of a result that gives nothing, as in `result[nil, fs.Error]`
     /// (reference §2.13), and written nowhere else.
     Nil,
+    /// `_`: stands only for a result's value in a parameter's type, as in
+    /// `res: result[_, fs.Error]` (reference §2.13), and is written nowhere else.
+    Discard,
     /// Stands in for a type that could not be read; the error is already reported.
     Error,
 }

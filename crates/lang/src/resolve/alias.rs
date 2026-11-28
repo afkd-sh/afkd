@@ -520,6 +520,7 @@ pub(crate) fn named_in<'t>(ty: &'t ast::Type, names: &mut Vec<&'t QName>) {
         | TypeKind::Duration
         | TypeKind::Never
         | TypeKind::Nil
+        | TypeKind::Discard
         | TypeKind::Error => {}
     }
 }

@@ -1235,6 +1235,7 @@ impl<'s> Printer<'s> {
             }
             TypeKind::Never => "!".into(),
             TypeKind::Nil => "nil".into(),
+            TypeKind::Discard => "_".into(),
             TypeKind::Error => self.slice(ty.span).to_owned(),
         }
     }

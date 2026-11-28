@@ -314,6 +314,11 @@ const NEVER_ELSEWHERE: &str = "`!` is written only after the `->` of a proc or a
 /// The error for `nil` written as a type anywhere but as a result's value type (§5.4).
 const NIL_ELSEWHERE: &str = "`nil` is a type only as a result's value type";
 
+/// The error for `_` written as a type anywhere but as a result's value type at the top of a
+/// proc parameter's type (§5.4).
+pub(crate) const DISCARD_ELSEWHERE: &str =
+    "`_` stands only for a result's value in a parameter's type";
+
 /// The error for a name given to a value an enum's member carries, in its declaration
 /// or where it is built (§5.2).
 pub(crate) const NAMELESS_VALUES: &str = "the values a member carries have no names";
@@ -656,6 +661,10 @@ struct Parser<'s> {
     in_head: bool,
     /// Parsing one `#{…}`, whose end reads as its `}`.
     in_interp: bool,
+    /// Where the type of a proc parameter starts, while it is about to be read: a result's
+    /// value type may be `_` there (§5.4). [`Parser::ty_inner`] takes it, and a nested type
+    /// starts elsewhere, so none inherits it.
+    discard_at: Option<usize>,
     /// The agent kinds the load knows, whose types a hint names.
     agents: &'static [AgentDecl],
 }
@@ -687,6 +696,7 @@ impl<'s> Parser<'s> {
             map_depth: 0,
             in_head: false,
             in_interp,
+            discard_at: None,
             agents,
         }
     }
@@ -1794,7 +1804,10 @@ impl<'s> Parser<'s> {
     /// written inline, whose types may be read off the type it fits.
     fn param_tail(&mut self, name: &Ident, of: ParamsOf) -> PResult<(Option<Type>, Option<Expr>)> {
         Ok(if self.eat(&TokenKind::Colon).is_some() {
-            let ty = self.ty(Some(&name.name))?;
+            self.discard_at = Some(self.peek().span.start);
+            let ty = self.ty(Some(&name.name));
+            self.discard_at = None;
+            let ty = ty?;
             let default = match self.eat(&TokenKind::Eq) {
                 Some(_) => Some(self.expr()?),
                 None => None,
@@ -2256,6 +2269,7 @@ impl<'s> Parser<'s> {
 
     fn ty_inner(&mut self, owner: Option<&str>) -> PResult<Type> {
         let start = self.peek().span.start;
+        let discard_ok = self.discard_at.take() == Some(start);
         let kind = match self.peek_kind() {
             TokenKind::Str(_) => {
                 let mut strings = vec![self.str_lit()];
@@ -2305,6 +2319,17 @@ impl<'s> Parser<'s> {
                 self.expect(&TokenKind::RParen, "`)`")?;
                 inner.kind
             }
+            // `_` anywhere but as a result's value type in a parameter's type, which the
+            // `result` arm reads.
+            TokenKind::Ident(word) if word == "_" => {
+                let span = self.bump();
+                self.diags
+                    .push(Diagnostic::error(span, DISCARD_ELSEWHERE).hint(
+                        "write the type itself; a parameter that reads only a result's error \
+                         takes any value as res: result[_, E]",
+                    ));
+                TypeKind::Error
+            }
             TokenKind::Ident(word) => {
                 let mut word = word.clone();
                 let span = self.bump();
@@ -2339,6 +2364,11 @@ impl<'s> Parser<'s> {
                             TokenKind::Kw(Keyword::Nil) => Type {
                                 span: self.bump(),
                                 kind: TypeKind::Nil,
+                            },
+                            // `_` stands there in a parameter's own type alone.
+                            TokenKind::Ident(word) if discard_ok && word == "_" => Type {
+                                span: self.bump(),
+                                kind: TypeKind::Discard,
                             },
                             _ => self.ty(owner)?,
                         });

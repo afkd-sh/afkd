@@ -632,6 +632,7 @@ fn ty(ty: &Type) -> String {
         }
         TypeKind::Never => "!".into(),
         TypeKind::Nil => "nil".into(),
+        TypeKind::Discard => "_".into(),
         TypeKind::Error => "<error>".into(),
     }
 }
