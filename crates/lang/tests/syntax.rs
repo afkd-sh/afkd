@@ -1819,6 +1819,88 @@ fn a_bare_member_before_a_heads_block_opens_it_and_a_literal_there_stays_one() {
 }
 
 #[test]
+fn a_settings_body_in_code_is_one_error_whose_hint_writes_the_literal() {
+    // `src` gives exactly one error, at `at`, whose hint is ``write `hint` ``.
+    #[track_caller]
+    fn assert_body_error(src: &str, at: &str, hint: &str) {
+        let found = support::parse_diagnostics(src);
+        let head = format!(
+            "kanban/kanban.afk:{at}: error: a settings body is written at the top level only\n"
+        );
+        assert!(found.starts_with(&head), "for {src:?}: {found}");
+        assert_eq!(found.matches("error:").count(), 1, "for {src:?}: {found}");
+        assert_eq!(found.matches("hint:").count(), 1, "for {src:?}: {found}");
+        assert!(
+            found.ends_with(&format!("  hint: write `{hint}`\n")),
+            "for {src:?}: {found}"
+        );
+    }
+    let in_proc = |stmt: &str| format!("p :: proc() {{\n  {stmt}\n}}\n");
+    for (stmt, at, hint) in [
+        ("x := Team{ key \"DEV\" }", "2:8", "Team{ key: \"DEV\" }"),
+        (
+            "x := Team{ key \"基盤\"; tier 3 }",
+            "2:8",
+            "Team{ key: \"基盤\", … }",
+        ),
+        (
+            "x := Team{\n    key \"DEV\"\n    tier 3\n  }",
+            "2:8",
+            "Team{ key: \"DEV\", … }",
+        ),
+        (
+            "x := shared.Team{ key \"DEV\" }",
+            "2:8",
+            "shared.Team{ key: \"DEV\" }",
+        ),
+        (
+            "x := Team{ inner { depth 1 }; key \"DEV\" }",
+            "2:8",
+            "Team{ … }",
+        ),
+        ("x := Team{ labels \"a\", \"b\" }", "2:8", "Team{ … }"),
+        ("x := Team{ xs [0] }", "2:8", "Team{ xs: [0] }"),
+        ("x := Team{ n -1 }", "2:8", "Team{ n: -1 }"),
+        ("x := Team{ f (1) }", "2:8", "Team{ f: (1) }"),
+        (
+            "x := Outer{ team: Team{\n    key \"DEV\"\n    tier 3\n  } }",
+            "2:21",
+            "Team{ key: \"DEV\", … }",
+        ),
+    ] {
+        assert_body_error(&in_proc(stmt), at, hint);
+    }
+    assert_body_error(
+        "X :: [ Team{ key \"DEV\" } ]\n",
+        "1:8",
+        "Team{ key: \"DEV\" }",
+    );
+    // The neighbours keep the errors they gave before.
+    for (stmt, shown, hint) in [
+        ("x := Repo{ cfg.path }", "cfg.path", "path: cfg.path"),
+        ("x := Repo{ xs[0] }", "xs[0]", "name: xs[0]"),
+        ("x := Repo{ pick() }", "pick()", "name: pick()"),
+    ] {
+        let carets = "^".repeat(shown.len());
+        assert_eq!(
+            support::parse_diagnostics(&in_proc(stmt)),
+            format!(
+                "kanban/kanban.afk:2:14: error: a field alone takes a plain name\n  {stmt}\n             {carets}\n  hint: write {hint}\n"
+            ),
+            "for {stmt:?}"
+        );
+    }
+    assert_expr("Repo{ path, branch: MASTER }", "Repo{path, branch: MASTER}");
+    assert_expr("Repo{ path }", "Repo{path}");
+    for src in [
+        "DEV_TEAM :: Team { key \"DEV\"; tier 3 }\n",
+        "DEV_TEAM :: Team{ key \"DEV\" }\n",
+    ] {
+        assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
+    }
+}
+
+#[test]
 fn a_bare_member_is_a_pattern_and_the_dotted_form_is_no_expression() {
     // A bare name or a name with places is a member's pattern, `_` is any; the dotted forms
     // of a member are gone, so `.High` is the plain error of a token that starts no

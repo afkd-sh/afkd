@@ -21,7 +21,7 @@ use crate::diag::{Diagnostic, Severity, Span};
 use crate::dollar::{self, Quote};
 use crate::lexer::{gap_lines, lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::{is_type_cased, Case};
-use crate::suggest::{shortened, snippet};
+use crate::suggest::{shortened, snippet, struct_literal_hint, BODY_AT_TOP_LEVEL};
 use crate::trivia;
 
 /// How deep brackets, blocks, bodies, operator chains and interpolations may nest, and a
@@ -4176,6 +4176,15 @@ impl<'s> Parser<'s> {
         let mut folds = 0;
         let result = loop {
             let literal = self.at(&TokenKind::LBrace) && self.at_struct_lit(&expr);
+            if literal && self.settings_body_follows() {
+                match self.body_in_code(&expr) {
+                    Ok(error) => {
+                        expr = error;
+                        continue;
+                    }
+                    Err(bail) => break Err(bail),
+                }
+            }
             if !literal
                 && !matches!(
                     self.peek_kind(),
@@ -4278,6 +4287,42 @@ impl<'s> Parser<'s> {
         };
         self.depth -= folds;
         result
+    }
+
+    /// Whether the `{` here, which opens a struct literal, holds a settings body instead:
+    /// its first name is followed, on its line, by a value, `key "DEV"`. `[`, `(` and `-`
+    /// count only when set apart from the name, so `Repo{ xs[0] }` and `Repo{ cfg.path }`
+    /// stay fields written alone. `proc` is no value, as in a setting's own body.
+    fn settings_body_follows(&self) -> bool {
+        let i = self.inside_brace(self.index(0));
+        let (Some(name), Some(next)) = (self.tokens.get(i), self.tokens.get(i + 1)) else {
+            return false;
+        };
+        if !matches!(name.kind, TokenKind::Ident(_)) {
+            return false;
+        }
+        match next.kind {
+            TokenKind::LBracket | TokenKind::LParen | TokenKind::Minus => {
+                next.span.start > name.span.end
+            }
+            _ => starts_value(&next.kind),
+        }
+    }
+
+    /// A settings body written after a struct's name `name` outside the top level: read
+    /// as a body, reported with the literal that writes it, and given as an `Error`.
+    fn body_in_code(&mut self, name: &Expr) -> PResult<Expr> {
+        let src = self.src;
+        let written = &src[name.span.start..name.span.end];
+        let map_depth = std::mem::take(&mut self.map_depth);
+        let body = self.body();
+        self.map_depth = map_depth;
+        let body = body?;
+        self.diags.push(
+            Diagnostic::error(Span::new(name.span.start, body.span.end), BODY_AT_TOP_LEVEL)
+                .hint(struct_literal_hint(written, &body, src)),
+        );
+        Ok(Expr::new(ExprKind::Error, self.since(name.span.start)))
     }
 
     /// Whether the `[` here, at `open`, after `expr` holds a struct's types before its

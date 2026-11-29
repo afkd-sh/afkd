@@ -1,0 +1,36 @@
+// case: fail
+// spec: 2.5, 5.3
+// A struct's settings body is written at the top level only: in a proc, a slot or any
+// other expression it is the error, whose hint writes the literal.
+import "afkd"; import "svc:manual"
+
+Team :: struct {
+  key:  str,
+  tier: int = 2,
+}
+
+keep :: proc(team: Team) -> str {
+  team.key
+}
+
+local_constant :: proc() {
+  DEV_TEAM :: Team { // error: a settings body is written at the top level only // hint: write `Team{ key: "DEV", … }`
+    key "DEV"
+    tier 3
+  }
+}
+
+walrus :: proc() -> Team {
+  team := Team{ key "基盤"; tier 3 } // error: a settings body is written at the top level only // hint: write `Team{ key: "基盤", … }`
+  team
+}
+
+argument :: proc() -> str {
+  keep(Team{ key "DEV" }) // error: a settings body is written at the top level only // hint: write `Team{ key: "DEV" }`
+}
+
+nightly :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    _ = keep(Team{ key "DEV"; tier 3 }) // error: a settings body is written at the top level only // hint: write `Team{ key: "DEV", … }`
+  }
+}

@@ -9,6 +9,8 @@
 //! Beside it sit the habits other languages leave: `null` and `None`, `True` and `yes`,
 //! each with the hint naming its v2 form, and the short quote of source a hint echoes.
 
+use crate::ast;
+
 /// The largest edit distance still treated as a plausible typo.
 const MAX_DISTANCE: usize = 2;
 
@@ -82,6 +84,33 @@ pub(crate) fn snippet(text: &str) -> String {
         "…".to_owned()
     } else {
         shortened(text)
+    }
+}
+
+/// The error for a settings body after a struct's name anywhere but a top-level
+/// constant's own value.
+pub(crate) const BODY_AT_TOP_LEVEL: &str = "a settings body is written at the top level only";
+
+/// The hint for a settings `body` written after the struct `written`, outside the top
+/// level: the struct literal `written{ key: value }`, with the first setting as a field
+/// when it is a single value, and `, …` when more settings follow. `Name{ … }` when there
+/// is no setting or the first is no single value: a jitter, a nested body, a block, a
+/// slot or a bare comma list. `src` is the file's whole text.
+pub(crate) fn struct_literal_hint(written: &str, body: &ast::Body, src: &str) -> String {
+    let single = body.settings.first().and_then(|setting| {
+        let ast::SettingValue::Expr(value) = &setting.value else {
+            return None;
+        };
+        let text = &src[value.span.start..value.span.end];
+        if matches!(value.kind, ast::ExprKind::List(_)) && !text.starts_with('[') {
+            return None;
+        }
+        Some(format!("{}: {}", setting.key.name, snippet(text)))
+    });
+    match single {
+        Some(field) if body.settings.len() > 1 => format!("write `{written}{{ {field}, … }}`"),
+        Some(field) => format!("write `{written}{{ {field} }}`"),
+        None => format!("write `{written}{{ … }}`"),
     }
 }
 

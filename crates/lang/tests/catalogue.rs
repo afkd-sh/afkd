@@ -868,6 +868,16 @@ fn cases() -> Vec<Case> {
             "go :: proc() -> str {\n  same[T] :: proc(x: T) -> T {\n    x\n  }\n  same(\"日本\")\n}\n",
         ),
         main_case(
+            "parse/a_settings_body_in_code",
+            "a settings body is written at the top level only",
+            "Team :: struct { key: str, tier: int = 1 }\n\npick :: proc() -> Team {\n  Team{ key \"基盤\"; tier 3 }\n}\n",
+        ),
+        main_case(
+            "resolve/a_struct_body_in_a_proc",
+            "a settings body is written at the top level only",
+            "Team :: struct { key: str, tier: int = 1 }\n\ngo :: proc() {\n  DEV_TEAM :: Team {\n    key \"基盤\"\n    tier 3\n  }\n}\n",
+        ),
+        main_case(
             "parse/mut_on_a_constant",
             "`mut` marks only a local",
             "mut LIMIT :: 3\n",
@@ -4181,7 +4191,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 527;
+const SITES: usize = 529;
 
 #[test]
 fn the_catalogue_covers_every_site() {

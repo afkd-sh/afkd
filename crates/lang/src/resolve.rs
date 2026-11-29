@@ -33,7 +33,9 @@ use crate::positionals;
 use crate::proc_lines;
 use crate::schema::{listed_scratch, PluginSchema, Schemas, StructSchema, TRIGGER_KINDS};
 use crate::stdlib;
-use crate::suggest::{habit_hint, nearest, shortened, snippet};
+use crate::suggest::{
+    habit_hint, nearest, shortened, snippet, struct_literal_hint, BODY_AT_TOP_LEVEL,
+};
 use crate::types::{type_vars, EnumType, Type, TypeVar};
 
 pub(crate) use alias::named_in;
@@ -2924,6 +2926,23 @@ impl<'p> Resolver<'p, '_> {
                 )),
             );
             return;
+        }
+        if let DeclValue::Instance(instance) = &decl.value {
+            if self.struct_body(file, instance) != BodyHeader::Instance {
+                if let [ty, ..] = instance.schema.segments.as_slice() {
+                    self.record_use(file, &ty.name, ty.span);
+                }
+                let hint = struct_literal_hint(
+                    self.text(file, instance.schema.span),
+                    &instance.body,
+                    self.program.source(file).text(),
+                );
+                self.push(
+                    file,
+                    Diagnostic::error(instance.schema.span, BODY_AT_TOP_LEVEL).hint(hint),
+                );
+                return;
+            }
         }
         let top = match &decl.value {
             DeclValue::Schema(_) => Some("a schema"),

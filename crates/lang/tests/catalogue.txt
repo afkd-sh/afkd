@@ -642,6 +642,16 @@ daemon.afk:2:3: error: a proc with type parameters is declared at the top level
   same[T] :: proc(x: T) -> T {
   ^^^^
   hint: move same to the top level of the file
+== parse/a_settings_body_in_code ==
+daemon.afk:4:3: error: a settings body is written at the top level only
+  Team{ key "基盤"; tier 3 }
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write `Team{ key: "基盤", … }`
+== resolve/a_struct_body_in_a_proc ==
+daemon.afk:4:15: error: a settings body is written at the top level only
+  DEV_TEAM :: Team {
+              ^^^^
+  hint: write `Team{ key: "基盤", … }`
 == parse/mut_on_a_constant ==
 daemon.afk:1:1: error: `mut` marks only a local, an arm's binding or a parameter
 mut LIMIT :: 3
