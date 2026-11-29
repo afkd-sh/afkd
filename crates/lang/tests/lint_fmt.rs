@@ -438,6 +438,290 @@ fn push_loop_flags_a_list_map_or_filter_loop_and_nothing_else() {
     assert_eq!(hint(&found[0]), "l.map(labels, proc(label) { … })");
 }
 
+/// The enum the `rebuilt-arm` cases match on.
+const BUILD: &str = "Build :: enum { Queued, Running(int), Failed(str, int) }\n\n";
+
+/// The proc the result cases of the `rebuilt-arm` test match on.
+const TAG: &str = "release_tag :: proc(body: str) -> result[str, str] {\n  \
+                   if body == \"\" {\n    Err(\"夜間 ✓\")\n  } else {\n    Ok(body)\n  }\n}\n\n";
+
+/// A proc matching `release_tag(body)` with `arms`, and the `main` that calls it.
+fn tagged(ret: &str, arms: &str) -> String {
+    format!(
+        "{TAG}check :: proc(body: str) -> {ret} {{\n  match release_tag(body) {{\n{arms}  }}\n}}\n\n\
+         main :: proc() {{\n  _ = check(\"日本\")\n}}\n"
+    )
+}
+
+/// A proc matching a `Build` with a middle arm and `last`, and the `main` that calls it.
+/// `params` are its parameters after `b`, `setup` the lines before the `match` and `queued`
+/// what the `Queued` arm runs.
+fn settle(params: &str, setup: &str, queued: &str, last: &str) -> String {
+    let (decl, arg) = if params.is_empty() {
+        ("b: Build", "Running(2)")
+    } else {
+        ("b: Build, e: int", "Running(2), 3")
+    };
+    format!(
+        "{BUILD}settle :: proc({decl}) -> Build {{\n{setup}  match b {{\n    \
+         Queued => Running({queued})\n    Running(n) => Running(n + 1)\n{last}  }}\n}}\n\n\
+         main :: proc() {{\n  _ = settle({arg})\n}}\n"
+    )
+}
+
+/// `settle` with the match inside a `for` over `e`.
+fn settle_in_loop(last: &str) -> String {
+    format!(
+        "{BUILD}settle :: proc(b: Build) -> Build {{\n  mut out := b\n  for e in [ 1, 2 ] {{\n    \
+         out = match b {{\n      Queued => Running(e)\n      Running(n) => Running(n + 1)\n\
+         {last}    }}\n  }}\n  out\n}}\n\n\
+         main :: proc() {{\n  _ = settle(Running(2))\n}}\n"
+    )
+}
+
+/// One case of the `rebuilt-arm` test: its source, the flagged arm as written with the name
+/// its message gives, and the source with that arm written as the hint says.
+type RebuiltCase = (
+    &'static str,
+    String,
+    Option<(&'static str, &'static str)>,
+    Option<String>,
+);
+
+#[test]
+fn rebuilt_arm_flags_an_arm_that_gives_back_its_value_and_nothing_else() {
+    let ok_arm = "    Ok(tag) => Ok(\"#{tag} — 日本\")\n";
+    let failed = "    Failed(why, code) => Failed(why, code)\n";
+    let cases: Vec<RebuiltCase> = vec![
+        (
+            "err_first",
+            tagged("result[str, str]", &format!("    Err(e) => Err(e)\n{ok_arm}")),
+            Some(("Err(e) => Err(e)", "e")),
+            Some(tagged("result[str, str]", &format!("{ok_arm}    e => e\n"))),
+        ),
+        (
+            "err_last",
+            tagged("result[str, str]", &format!("{ok_arm}    Err(e) => Err(e)\n")),
+            Some(("Err(e) => Err(e)", "e")),
+            Some(tagged("result[str, str]", &format!("{ok_arm}    e => e\n"))),
+        ),
+        (
+            "one_value_keeps_its_name",
+            tagged("result[str, str]", &format!("    Err(why) => Err(why)\n{ok_arm}")),
+            Some(("Err(why) => Err(why)", "why")),
+            Some(tagged("result[str, str]", &format!("{ok_arm}    why => why\n"))),
+        ),
+        (
+            "ok_is_rebuilt_too",
+            tagged(
+                "result[str, str]",
+                "    Ok(tag) => Ok(tag)\n    Err(e) => Err(\"#{e} ✓\")\n",
+            ),
+            Some(("Ok(tag) => Ok(tag)", "tag")),
+            Some(tagged(
+                "result[str, str]",
+                "    Err(e) => Err(\"#{e} ✓\")\n    tag => tag\n",
+            )),
+        ),
+        (
+            "a_block_of_the_value_and_parentheses",
+            tagged(
+                "result[str, str]",
+                &format!("    Err(e) => {{ (Err(e)) }}\n{ok_arm}"),
+            ),
+            Some(("Err(e) => { (Err(e)) }", "e")),
+            Some(tagged("result[str, str]", &format!("{ok_arm}    e => e\n"))),
+        ),
+        (
+            "two_values_in_order",
+            settle("", "", "1", failed),
+            Some(("Failed(why, code) => Failed(why, code)", "e")),
+            Some(settle("", "", "1", "    e => e\n")),
+        ),
+        (
+            "e_is_a_local",
+            settle("", "  e := 7\n", "e", failed),
+            Some(("Failed(why, code) => Failed(why, code)", "e2")),
+            Some(settle("", "  e := 7\n", "e", "    e2 => e2\n")),
+        ),
+        (
+            "e_is_a_parameter",
+            settle("e", "", "e", failed),
+            Some(("Failed(why, code) => Failed(why, code)", "e2")),
+            Some(settle("e", "", "e", "    e2 => e2\n")),
+        ),
+        (
+            "e_is_a_loop_variable",
+            settle_in_loop(failed),
+            Some(("Failed(why, code) => Failed(why, code)", "e2")),
+            Some(settle_in_loop("      e2 => e2\n")),
+        ),
+        (
+            "e_is_a_local_definition",
+            settle("", "  e :: proc() -> int { 7 }\n", "e()", failed),
+            Some(("Failed(why, code) => Failed(why, code)", "e2")),
+            Some(settle("", "  e :: proc() -> int { 7 }\n", "e()", "    e2 => e2\n")),
+        ),
+        (
+            "e_and_e2_are_taken",
+            settle("e", "  e2 := 7\n", "e + e2", failed),
+            Some(("Failed(why, code) => Failed(why, code)", "e3")),
+            Some(settle("e", "  e2 := 7\n", "e + e2", "    e3 => e3\n")),
+        ),
+        (
+            "two_flagged_arms_flag_the_last",
+            format!(
+                "{BUILD}settle :: proc(b: Build) -> Build {{\n  match b {{\n    Queued => Running(1)\n    \
+                 Running(n) => Running(n)\n{failed}  }}\n}}\n\n\
+                 main :: proc() {{\n  _ = settle(Running(2))\n}}\n"
+            ),
+            Some(("Failed(why, code) => Failed(why, code)", "e")),
+            Some(format!(
+                "{BUILD}settle :: proc(b: Build) -> Build {{\n  match b {{\n    Queued => Running(1)\n    \
+                 Running(n) => Running(n)\n    e => e\n  }}\n}}\n\n\
+                 main :: proc() {{\n  _ = settle(Running(2))\n}}\n"
+            )),
+        ),
+        (
+            "another_result_type",
+            tagged("result[nil, str]", "    Err(e) => Err(e)\n    Ok(_) => Ok()\n"),
+            None,
+            None,
+        ),
+        (
+            "names_swapped",
+            "Pair :: enum { Empty, Both(str, str) }\n\n\
+             swap :: proc(p: Pair) -> Pair {\n  match p {\n    Empty => Both(\"夜間\", \"✓\")\n    \
+             Both(a, b) => Both(b, a)\n  }\n}\n\n\
+             main :: proc() {\n  _ = swap(Both(\"日本\", \"Zoë\"))\n}\n"
+                .to_owned(),
+            None,
+            None,
+        ),
+        (
+            "a_place_that_is_skipped",
+            settle("", "", "1", "    Failed(why, _) => Failed(why, 0)\n"),
+            None,
+            None,
+        ),
+        (
+            "a_guarded_arm",
+            tagged(
+                "result[str, str]",
+                "    Err(e) if e == \"\" => Err(e)\n    Err(e) => Err(\"#{e} ✓\")\n    \
+                 Ok(tag) => Ok(\"#{tag} ✓\")\n",
+            ),
+            None,
+            None,
+        ),
+        (
+            "another_member",
+            tagged("result[str, str]", "    Err(e) => Ok(e)\n    Ok(v) => Err(v)\n"),
+            None,
+            None,
+        ),
+        (
+            "a_statement_before_the_value",
+            tagged(
+                "result[str, str]",
+                &format!("    Err(e) => {{\n      _ = len(e)\n      Err(e)\n    }}\n{ok_arm}"),
+            ),
+            None,
+            None,
+        ),
+        (
+            "a_mut_place",
+            tagged("result[str, str]", &format!("    Err(mut e) => Err(e)\n{ok_arm}")),
+            None,
+            None,
+        ),
+        (
+            "a_match_with_a_catch_all",
+            tagged(
+                "result[str, str]",
+                "    Err(e) => Err(e)\n    _ => Ok(\"夜間 ✓\")\n",
+            ),
+            None,
+            None,
+        ),
+        (
+            "a_match_with_a_last_name",
+            tagged("result[str, str]", "    Err(e) => Err(e)\n    rest => rest\n"),
+            None,
+            None,
+        ),
+        (
+            "a_guarded_catch_all",
+            tagged(
+                "result[str, str]",
+                "    Err(e) => Err(e)\n    other if len(body) > 3 => other\n    _ => Ok(\"✓\")\n",
+            ),
+            None,
+            None,
+        ),
+        (
+            "a_match_used_as_a_statement",
+            format!(
+                "{TAG}check :: proc(body: str) {{\n  match release_tag(body) {{\n    \
+                 Err(e) => $ echo #{{e}}\n    Ok(tag) => $ echo #{{tag}}\n  }}\n}}\n\n\
+                 main :: proc() {{\n  check(\"日本\")\n}}\n"
+            ),
+            // A statement `match` gives no value, and an arm of one cannot build a result.
+            None,
+            None,
+        ),
+    ];
+    let hint = |f: &Found| {
+        f.diagnostic
+            .labels
+            .iter()
+            .find(|label| label.kind == LabelKind::Hint)
+            .expect("a rebuilt-arm finding has a hint")
+            .message
+            .clone()
+    };
+    for (name, src, flagged, rewritten) in &cases {
+        let found = lint(&[("daemon.afk", src)]);
+        if let Some((arm, written)) = flagged {
+            let line = src
+                .lines()
+                .position(|line| line.trim() == *arm)
+                .expect("the flagged arm is in the source");
+            assert_eq!(
+                placed(&found),
+                [("rebuilt-arm", "daemon.afk", line + 1)],
+                "{name}: {found:#?}\n{src}"
+            );
+            assert_eq!(
+                found[0].diagnostic.message,
+                format!("this arm gives back the value it took; write {written} => {written}"),
+                "{name}"
+            );
+            assert_eq!(
+                hint(&found[0]),
+                format!("write {written} => {written} as the last arm"),
+                "{name}"
+            );
+        } else {
+            // The `mut` place of its case is never changed, which is its own finding.
+            let rest: Vec<_> = placed(&found)
+                .into_iter()
+                .filter(|(rule, ..)| *rule != "unused-mut")
+                .collect();
+            assert_eq!(rest, [], "{name}: {found:#?}\n{src}");
+        }
+        // The hand rewrite loads, and warns of nothing more: the picked name is free.
+        if let Some(rewritten) = rewritten {
+            let found = lint(&[("daemon.afk", rewritten)]);
+            assert_eq!(
+                placed(&found),
+                [],
+                "{name} rewritten: {found:#?}\n{rewritten}"
+            );
+        }
+    }
+}
+
 #[test]
 fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
     // Each proc runs one command whose hint writes code: an `exec` list with its options for a

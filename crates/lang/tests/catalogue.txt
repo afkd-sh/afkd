@@ -3462,6 +3462,11 @@ daemon.afk:5:3: warning: build kept with list.filter
   for label in labels {
   ^^^^^^^^^^^^^^^^^^^
   hint: list.filter(labels, proc(label) { … })
+== warn/rebuilt_arm ==
+daemon.afk:11:5: warning: this arm gives back the value it took; write e => e
+    Err(e) => Err(e)
+    ^^^^^^^^^^^^^^^^
+  hint: write e => e as the last arm
 == warn/sh_interpolation ==
 daemon.afk:2:28: warning: sh pastes #{branch} into the command unquoted
   _ = sh("git checkout '日本 #{branch}' — 確認", timeout=1h)

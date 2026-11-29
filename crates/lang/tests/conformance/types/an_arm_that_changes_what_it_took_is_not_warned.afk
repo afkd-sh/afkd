@@ -1,0 +1,78 @@
+// case: check
+// spec: 4.14, 16.4
+// An arm warns of `rebuilt-arm` only when it gives back exactly what it took and the match
+// gives the type the matched value has. These shapes change something, so none is warned: a
+// value of another result type, names swapped, a `_` or a guard or a block with a statement
+// in the arm, another member, and a `match` that already has a catch-all. A `match` that is
+// a statement gives no value, and an arm of one cannot build a result or a member at all.
+Pair :: enum { Empty, Both(str, str) }
+Build :: enum { Queued, Running(int), Failed(str, int) }
+
+release_tag :: proc(body: str) -> result[str, str] {
+  if body == "" {
+    Err("empty 夜間")
+  } else {
+    Ok(body)
+  }
+}
+
+another_type :: proc(body: str) -> result[nil, str] {
+  match release_tag(body) {
+    Err(e) => Err(e)
+    Ok(_) => Ok()
+  }
+}
+
+swapped :: proc(p: Pair) -> Pair {
+  match p {
+    Empty => Both("夜間", "✓")
+    Both(a, b) => Both(b, a)
+  }
+}
+
+skipped_place :: proc(b: Build) -> Build {
+  match b {
+    Queued => Running(1)
+    Running(n) => Running(n + 1)
+    Failed(why, _) => Failed(why, 0)
+  }
+}
+
+guarded :: proc(body: str) -> result[str, str] {
+  match release_tag(body) {
+    Err(e) if e == "" => Err(e)
+    Err(e) => Err("#{e} ✓")
+    Ok(tag) => Ok("#{tag} — 日本")
+  }
+}
+
+another_member :: proc(body: str) -> result[str, str] {
+  match release_tag(body) {
+    Err(e) => Ok(e)
+    Ok(v) => Err(v)
+  }
+}
+
+a_statement_first :: proc(body: str) -> result[str, str] {
+  match release_tag(body) {
+    Err(e) => {
+      _ = len(e)
+      Err(e)
+    }
+    Ok(tag) => Ok("#{tag} ✓")
+  }
+}
+
+with_a_catch_all :: proc(body: str) -> result[str, str] {
+  match release_tag(body) {
+    Err(e) => Err(e)
+    _ => Ok("夜間 ✓")
+  }
+}
+
+with_a_last_name :: proc(body: str) -> result[str, str] {
+  match release_tag(body) {
+    Err(e) => Err(e)
+    rest => rest
+  }
+}

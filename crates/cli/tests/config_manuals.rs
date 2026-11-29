@@ -2392,6 +2392,35 @@ fn no_repo_afk_file_or_fence_builds_a_list_by_push() {
     );
 }
 
+#[test]
+fn no_repo_afk_file_or_fence_rebuilds_an_arm() {
+    // No fence, example, gallery lesson or fixture has a `match` arm that takes a member apart
+    // only to build the same value again (reference §16.4): what a reader copies passes
+    // `afkd lint`. A fence with `Err(e) => Err(e)`, checked the same way, is found once, so the
+    // scan is not vacuous. The conformance cases are not walked: one of them writes the long
+    // form on purpose, to hold the warning.
+    fn rebuilds(diagnostic: &afkd_lang::Diagnostic) -> bool {
+        diagnostic.lint == Some(afkd_lang::Lint::RebuiltArm)
+    }
+    let probe = fence::Input::Block {
+        shape: Shape::Complete,
+        source: "show :: proc(r: result[str, str]) -> result[str, str] {\n  match r {\n    \
+                 Err(e) => Err(e)\n    Ok(tag) => Ok(\"#{tag} ✓ — 日本\")\n  }\n}\n"
+            .to_owned(),
+    };
+    let found = found_in_process("probe.afk", &probe, &in_process_plugins(), rebuilds);
+    assert_eq!(found.len(), 1, "a rebuilt arm is found: {found:?}");
+
+    let rebuilt = found_in_repo(rebuilds);
+    assert!(
+        rebuilt.is_empty(),
+        "{} arm(s) take a value apart only to build it again: write each as the hint's last \
+         `name => name` arm:\n\n{}",
+        rebuilt.len(),
+        rebuilt.join("\n")
+    );
+}
+
 /// The fewest `.afk` files [`repo_afk_files`] finds: the conformance cases alone are more.
 const MIN_REPO_AFK_FILES: usize = 1000;
 

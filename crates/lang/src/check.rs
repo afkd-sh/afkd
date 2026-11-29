@@ -74,6 +74,7 @@ mod higher;
 mod instance;
 mod members;
 mod push_loop;
+mod rebuilt_arm;
 mod reply;
 mod settings;
 mod sh_interp;
@@ -3397,6 +3398,8 @@ impl<'a> Checker<'a> {
             sc.narrowed.truncate(mark);
         }
         let gives = self.give(sc, &joined, want, expr);
+        // Every arm's frame is popped, so the name the rule picks is judged where the match stands.
+        self.rebuilt_arm(sc, stmt, &ty, &cases, &gives);
         let missing: Vec<String> = cases
             .all()
             .into_iter()

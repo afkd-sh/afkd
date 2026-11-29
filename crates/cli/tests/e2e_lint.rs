@@ -183,6 +183,22 @@ fn cases() -> Vec<Case> {
             headline: "daemon.afk:9:5: warning: push-loop: build names with list.map",
         },
         Case {
+            rule: "rebuilt-arm",
+            tree: entry(main(&format!(
+                "BASE :: \"https://リリース.example/日本\"\n\n\
+                 release_tag :: proc(body: str) -> result[str, str] {{\n  if body == \"\" {{\n    \
+                 Err(\"夜間 ✓\")\n  }} else {{\n    Ok(body)\n  }}\n}}\n\n\
+                 tag_url :: proc(body: str) -> result[str, str] {{\n  match release_tag(body) {{\n    \
+                 Err(e) => Err(e)\n    Ok(tag) => Ok(\"#{{BASE}}/#{{tag}} — 日本\")\n  }}\n}}\n\n{}",
+                manual(
+                    "    match tag_url(\"v1.4\") {\n      Ok(url) => $ echo \"#{url} — 日本\"\n      \
+                     Err(why) => $ echo \"#{why} ✓\"\n    }\n"
+                )
+            ))),
+            headline: "daemon.afk:15:5: warning: rebuilt-arm: this arm gives back the value it \
+                       took; write e => e",
+        },
+        Case {
             rule: "sh-interpolation",
             tree: entry(main(&manual(
                 "    branch := \"feature/日本-ü\"\n    _ = sh(\"git checkout #{branch} — 確認\")\n",
@@ -877,10 +893,11 @@ fn the_newest_claude_models_lint_clean() {
 fn every_example_lints_clean() {
     // Each gallery lesson, the tour and the seeded default config, linted by its entry file
     // under the docs' check environment, has no `proc-description`, no `push-loop`, no
-    // `split-duplicates-lines`, no `unused-declaration` and no `unused-import` finding: a
-    // described proc in an example has an item for each parameter and a `Returns` paragraph when
-    // it returns a value, no example builds a list with `list.push` where `list.map` or
-    // `list.filter` gives it, no example cuts a text at a line end with `str.split`, and every
+    // `rebuilt-arm`, no `split-duplicates-lines`, no `unused-declaration` and no `unused-import`
+    // finding: a described proc in an example has an item for each parameter and a `Returns`
+    // paragraph when it returns a value, no example builds a list with `list.push` where
+    // `list.map` or `list.filter` gives it, no `match` arm in one takes a value apart only to
+    // build it again, no example cuts a text at a line end with `str.split`, and every
     // declaration and import an example makes is named by it. The tour's `agents/agents.afk`
     // keeps one finding of another rule, a skill no plugin of this test installs, so the
     // assertion holds to these rules alone.
@@ -912,6 +929,7 @@ fn every_example_lints_clean() {
                 [
                     "proc-description",
                     "push-loop",
+                    "rebuilt-arm",
                     "split-duplicates-lines",
                     "unused-declaration",
                     "unused-import",
@@ -927,8 +945,9 @@ fn every_example_lints_clean() {
     assert!(
         failures.is_empty(),
         "a shipped example's description is not complete, it builds a list by push where \
-         list.map or list.filter gives it, it splits a text at a line end instead of calling \
-         str.lines, or it declares or imports what nothing names:\n{}",
+         list.map or list.filter gives it, it rebuilds a match arm where a last name => name \
+         arm gives it back, it splits a text at a line end instead of calling str.lines, or it \
+         declares or imports what nothing names:\n{}",
         failures.join("\n")
     );
 }

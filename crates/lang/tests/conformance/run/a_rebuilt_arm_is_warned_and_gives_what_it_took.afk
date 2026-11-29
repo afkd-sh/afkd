@@ -1,0 +1,89 @@
+// case: run
+// spec: 4.14, 16.4
+// An arm that takes a member apart only to build the same value again gives back what it
+// took, and is warned: a last `e => e` does the same. It runs as written. Its twin,
+// `a_rebuilt_arm_written_as_a_last_name_gives_the_same`, writes each as the warning says and
+// prints the same lines. Where a name is taken the warning picks the next, `e2`.
+import "afkd"; import "svc:manual"
+
+Build :: enum { Queued, Running(int), Failed(str, int) }
+
+release_tag :: proc(body: str) -> result[str, str] {
+  if body == "" {
+    Err("empty 夜間")
+  } else {
+    Ok(body)
+  }
+}
+
+first_arm :: proc(body: str) -> result[str, str] {
+  match release_tag(body) {
+    Err(e) => Err(e) // warning: gives back the value it took // hint: as the last arm
+    Ok(tag) => Ok("#{tag} ✓")
+  }
+}
+
+last_arm :: proc(body: str) -> result[str, str] {
+  match release_tag(body) {
+    Ok(tag) => Ok("#{tag} ✓")
+    Err(e) => Err(e) // warning: gives back the value it took // hint: as the last arm
+  }
+}
+
+settle :: proc(b: Build) -> Build {
+  match b {
+    Queued => Running(1)
+    Running(n) => Running(n + 1)
+    // warning-next: write e => e // hint: write e => e as the last arm
+    Failed(why, code) => Failed(why, code)
+  }
+}
+
+taken_e :: proc(b: Build) -> Build {
+  e := 7
+  match b {
+    Queued => Running(e)
+    Running(n) => Running(n + e)
+    // warning-next: write e2 => e2 // hint: write e2 => e2 as the last arm
+    Failed(why, code) => Failed(why, code)
+  }
+}
+
+two_flagged :: proc(b: Build) -> Build {
+  match b {
+    Queued => Running(0)
+    Running(n) => Running(n)
+    // warning-next: write e => e // hint: write e => e as the last arm
+    Failed(why, code) => Failed(why, code)
+  }
+}
+
+show_result :: proc(r: result[str, str]) -> str {
+  match r {
+    Ok(v) => "ok #{v}"
+    Err(why) => "err #{why}"
+  }
+}
+
+show_build :: proc(b: Build) -> str {
+  match b {
+    Queued => "queued"
+    Running(n) => "running #{n}"
+    Failed(why, code) => "failed #{why} #{code}"
+  }
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    for body in [ "1.2 日本", "" ] {
+      $ echo first #{show_result(first_arm(body))}
+      $ echo last #{show_result(last_arm(body))}
+    }
+    builds: list[Build] = [ Queued, Running(2), Failed("ビルド ✗", 3) ]
+    for b in builds {
+      $ echo settle #{show_build(settle(b))}
+      $ echo taken #{show_build(taken_e(b))}
+      $ echo two #{show_build(two_flagged(b))}
+    }
+  }
+}

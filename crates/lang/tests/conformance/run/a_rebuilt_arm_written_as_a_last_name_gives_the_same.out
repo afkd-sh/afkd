@@ -1,0 +1,13 @@
+first ok 1.2 日本 ✓
+last ok 1.2 日本 ✓
+first err empty 夜間
+last err empty 夜間
+settle running 1
+taken running 7
+two running 0
+settle running 3
+taken running 9
+two running 2
+settle failed ビルド ✗ 3
+taken failed ビルド ✗ 3
+two failed ビルド ✗ 3
