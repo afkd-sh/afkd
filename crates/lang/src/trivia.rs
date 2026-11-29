@@ -12,8 +12,8 @@
 
 use crate::ast::{
     join_doc, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
-    ForStmt, IfStmt, Item, MatchStmt, ParallelBody, PatternKind, Proc, Setting, SettingValue, Stmt,
-    StmtKind, Trivia,
+    ForStmt, IfStmt, Item, MatchStmt, ParallelBody, Pattern, PatternKind, Proc, Setting,
+    SettingValue, Stmt, StmtKind, Trivia,
 };
 use crate::diag::Span;
 use crate::doc::proc_description;
@@ -276,6 +276,10 @@ impl<'t> Tree<'t> {
     }
 
     fn if_stmt(&mut self, stmt: &'t mut IfStmt) {
+        // The head pattern is written before the value it tests.
+        if let Some(pattern) = &mut stmt.pattern {
+            self.places(pattern);
+        }
         self.expr(&mut stmt.cond);
         self.block(&mut stmt.then);
         match &mut stmt.else_ {
@@ -285,19 +289,24 @@ impl<'t> Tree<'t> {
         }
     }
 
+    /// The places of a member `pattern`, each with the comments before it.
+    fn places(&mut self, pattern: &'t mut Pattern) {
+        if let PatternKind::Member {
+            places: Some(places),
+            ..
+        } = &mut pattern.kind
+        {
+            for place in places {
+                self.node(place.span, &mut place.trivia);
+            }
+        }
+    }
+
     fn match_stmt(&mut self, stmt: &'t mut MatchStmt) {
         self.expr(&mut stmt.value);
         for arm in &mut stmt.arms {
             self.node(arm.span, &mut arm.trivia);
-            if let PatternKind::Member {
-                places: Some(places),
-                ..
-            } = &mut arm.pattern.kind
-            {
-                for place in places {
-                    self.node(place.span, &mut place.trivia);
-                }
-            }
+            self.places(&mut arm.pattern);
             if let Some(guard) = &mut arm.guard {
                 self.expr(guard);
             }

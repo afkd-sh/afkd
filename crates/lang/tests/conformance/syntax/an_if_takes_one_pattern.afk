@@ -1,0 +1,83 @@
+// case: check
+// spec: 4.5, 4.14
+// An `if` may test one pattern, `if <pattern> := <value> { }`: the block runs when the
+// pattern takes the value, and binds the pattern's names there alone. It takes the patterns
+// a `match` arm takes: a result's `Ok(v)`, `Err(e)` and `Ok()`, an enum member with or
+// without its places, `_` for a place, a literal place, `mut` on a place. It chains with
+// `else` and `else if` either way round with a plain `if`, and is a value with an `else`.
+import "std:io"
+
+Step :: enum { Passed, Failed(str, int) }
+
+read :: proc(name: str) -> result[str, str] {
+  if name == "" {
+    return Err("no name — 日本")
+  }
+  Ok("notes of #{name}")
+}
+
+touch :: proc(_name: str) -> result[nil, str] {
+  Ok()
+}
+
+report :: proc(name: str, step: Step) {
+  if Err(e) := read(name) {
+    io.println(e)
+  }
+  if Ok(text) := read(name) {
+    io.println(text)
+  } else {
+    io.println("nothing")
+  }
+  if Ok() := touch(name) {
+    io.println("touched")
+  }
+  if Err(_) := touch(name) {
+    io.println("untouched")
+  }
+  if Passed := step {
+    io.println("passed")
+  }
+  if Failed(why, _) := step {
+    io.println(why)
+  }
+  if Failed("red", code) := step {
+    io.println("red #{code}")
+  } else if Failed(_, 2) := step {
+    io.println("failed twice")
+  } else {
+    io.println("fine")
+  }
+  if Ok(mut text) := read(name) {
+    text = "#{text}!"
+    io.println(text)
+  }
+}
+
+chains :: proc(name: str, step: Step) {
+  if name == "" {
+    io.println("empty")
+  } else if Err(e) := read(name) {
+    io.println(e)
+  } else if Failed(why, _) := step {
+    io.println(why)
+  } else {
+    io.println("none")
+  }
+  if Err(e) := read(name) {
+    io.println(e)
+  } else if name == "ops" {
+    io.println("ops")
+  } else if Passed := step {
+    io.println("passed")
+  }
+}
+
+values :: proc(name: str, step: Step) -> int {
+  n := if Ok(text) := read(name) { len(text) } else { 0 }
+  code := if Failed(_, c) := step { c } else if name == "" { -1 } else { n }
+  if Failed(_, c) := step {
+    return c
+  }
+  if Passed := step { n } else { code }
+}

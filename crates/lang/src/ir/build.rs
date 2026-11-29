@@ -2006,7 +2006,13 @@ impl<'a> Builder<'a> {
                     .map(|target| self.secret_places.contains(&(cx.file, target.span)))
                     .collect(),
             },
-            ast::StmtKind::If(stmt) => StmtKind::If(self.if_stmt(cx, stmt, Tail::None)),
+            ast::StmtKind::If(stmt) => match &stmt.pattern {
+                Some(pattern) => {
+                    let (value, arms) = self.pattern_if(cx, stmt, pattern, Tail::None);
+                    StmtKind::Match { value, arms }
+                }
+                None => StmtKind::If(self.if_stmt(cx, stmt, Tail::None)),
+            },
             ast::StmtKind::Match(stmt) => StmtKind::Match {
                 value: self.expr(cx, &stmt.value),
                 arms: stmt
@@ -2058,9 +2064,7 @@ impl<'a> Builder<'a> {
     /// its own blocks. Any other statement gives none, so it lowers as itself.
     fn tail(&mut self, cx: &mut Cx<'_>, stmt: &ast::Stmt) -> Option<Stmt> {
         let value = match &stmt.kind {
-            ast::StmtKind::If(stmt) if stmt.ends_in_else() => {
-                Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value)))
-            }
+            ast::StmtKind::If(stmt) if stmt.ends_in_else() => self.if_value(cx, stmt),
             ast::StmtKind::Match(stmt) => self.match_value(cx, stmt),
             ast::StmtKind::With { scope, body } => self.with_value(cx, scope, body),
             ast::StmtKind::Jailed { jail, body } => self.jailed_value(cx, jail, body),
@@ -2072,15 +2076,90 @@ impl<'a> Builder<'a> {
         })
     }
 
+    /// A plain `if` chain. An `else if` that tests a pattern lowers to a block holding that
+    /// statement.
     fn if_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::IfStmt, tail: Tail) -> If {
         If {
             cond: self.expr(cx, &stmt.cond),
             then: self.block_as(cx, &stmt.then, tail),
             else_: stmt.else_.as_ref().map(|else_| match else_ {
-                ast::Else::If(stmt) => Else::If(Box::new(self.if_stmt(cx, stmt, tail))),
+                ast::Else::If(next) if next.pattern.is_some() => Else::Block(Block {
+                    stmts: vec![self.chained(cx, next, tail)],
+                }),
+                ast::Else::If(next) => Else::If(Box::new(self.if_stmt(cx, next, tail))),
                 ast::Else::Block(block) => Else::Block(self.block_as(cx, block, tail)),
             }),
         }
+    }
+
+    /// An `if` chain where a value stands: the `If`, or the `Match` of a pattern `if`.
+    fn if_value(&mut self, cx: &mut Cx<'_>, stmt: &ast::IfStmt) -> Expr {
+        match &stmt.pattern {
+            Some(pattern) => {
+                let (value, arms) = self.pattern_if(cx, stmt, pattern, Tail::Value);
+                Expr::Match {
+                    value: Box::new(value),
+                    arms,
+                }
+            }
+            None => Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value))),
+        }
+    }
+
+    /// The `if` `stmt`, the rest of a chain, as the one statement of a block: a statement
+    /// when `tail` is `None`, else the value of the chain.
+    fn chained(&mut self, cx: &mut Cx<'_>, stmt: &ast::IfStmt, tail: Tail) -> Stmt {
+        let kind = match (&stmt.pattern, tail) {
+            (Some(pattern), Tail::None) => {
+                let (value, arms) = self.pattern_if(cx, stmt, pattern, tail);
+                StmtKind::Match { value, arms }
+            }
+            (None, Tail::None) => StmtKind::If(self.if_stmt(cx, stmt, tail)),
+            (_, Tail::Value | Tail::Return) => StmtKind::Expr(self.if_value(cx, stmt)),
+        };
+        Stmt {
+            kind,
+            line: self.line(cx.file, stmt.span),
+        }
+    }
+
+    /// A pattern `if` (§4.5) as a `Match` of two arms: its pattern, which runs `then` with
+    /// the names it binds in scope, and `_`, which runs the rest of the chain: its `else`,
+    /// its `else if`, or nothing. Returns the value matched and the arms.
+    fn pattern_if(
+        &mut self,
+        cx: &mut Cx<'_>,
+        stmt: &ast::IfStmt,
+        pattern: &ast::Pattern,
+        tail: Tail,
+    ) -> (Expr, Vec<MatchArm>) {
+        let value = self.expr(cx, &stmt.cond);
+        let head = self.pattern(cx, pattern);
+        let mark = cx.locals.len();
+        cx.locals
+            .extend(stmt.bindings().into_iter().map(|name| name.name.clone()));
+        let then = self.block_as(cx, &stmt.then, tail);
+        cx.leave(mark);
+        let rest = match &stmt.else_ {
+            None => Block { stmts: Vec::new() },
+            Some(ast::Else::Block(block)) => self.block_as(cx, block, tail),
+            Some(ast::Else::If(next)) => Block {
+                stmts: vec![self.chained(cx, next, tail)],
+            },
+        };
+        let arms = vec![
+            MatchArm {
+                pattern: head,
+                guard: None,
+                body: then,
+            },
+            MatchArm {
+                pattern: Pattern::Any,
+                guard: None,
+                body: rest,
+            },
+        ];
+        (value, arms)
     }
 
     /// A `match` where a value stands (§7.12).
@@ -2174,16 +2253,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A match arm, its body built with the names its pattern binds in scope, its last
-    /// statement as `tail` says.
-    fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm, tail: Tail) -> MatchArm {
-        let pattern = match &arm.pattern.kind {
+    /// A pattern as the engine takes it: a match arm's, or an `if` head's.
+    fn pattern(&mut self, cx: &mut Cx<'_>, pattern: &ast::Pattern) -> Pattern {
+        match &pattern.kind {
             // The last arm's bare word that names no member binds the whole value.
             ast::PatternKind::Member { name, places: None }
-                if self
-                    .resolved
-                    .bound_words
-                    .contains(&(cx.file, arm.pattern.span)) =>
+                if self.resolved.bound_words.contains(&(cx.file, pattern.span)) =>
             {
                 Pattern::Bind(name.name.clone())
             }
@@ -2216,7 +2291,13 @@ impl<'a> Builder<'a> {
             },
             // A broken arm is reported, so the program never lowers.
             ast::PatternKind::Any | ast::PatternKind::Error => Pattern::Any,
-        };
+        }
+    }
+
+    /// A match arm, its body built with the names its pattern binds in scope, its last
+    /// statement as `tail` says.
+    fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm, tail: Tail) -> MatchArm {
+        let pattern = self.pattern(cx, &arm.pattern);
         let mark = cx.locals.len();
         cx.locals.extend(
             arm.pattern
@@ -2354,7 +2435,7 @@ impl<'a> Builder<'a> {
                 },
             },
             ExprKind::Shell(line) => Expr::Shell(self.shell_line(cx, line)),
-            ExprKind::If(stmt) => Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value))),
+            ExprKind::If(stmt) => self.if_value(cx, stmt),
             ExprKind::Match(stmt) => self.match_value(cx, stmt),
             ExprKind::With(with) => self.with_value(cx, &with.scope, &with.body),
             ExprKind::Jailed(jailed) => self.jailed_value(cx, &jailed.jail, &jailed.body),

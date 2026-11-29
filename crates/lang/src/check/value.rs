@@ -8,7 +8,9 @@
 //! typed local, a parameter or a return type gives each block its type.
 
 use super::{bind_locals, strip_parens, Checker, Declared, Scope, Site, Why, DEFAULT_HINT, VALUE};
-use crate::ast::{Block, Else, Expr, ExprKind, IfStmt, ParallelBody, Stmt, StmtKind};
+use crate::ast::{
+    self, Block, Else, Expr, ExprKind, Ident, IfStmt, ParallelBody, PatternKind, Stmt, StmtKind,
+};
 use crate::diag::{Diagnostic, Span};
 use crate::suggest::snippet;
 use crate::types::{with_article as a, Type};
@@ -22,6 +24,14 @@ const DESTRUCTURE_HINT: &str = "destructure them first, one name per value: a, b
 /// The hint for a `parallel` branch, or a `for`'s body, that gives no value.
 const NOTHING_HINT: &str =
     "end the branch on the value it gives, or use the parallel as a statement";
+
+/// The name a head pattern `mut e` binds the whole value to.
+fn bound_whole(pattern: &ast::Pattern) -> Option<&Ident> {
+    match &pattern.kind {
+        PatternKind::Bind(place) => place.name(),
+        _ => None,
+    }
+}
 
 /// The `parallel` keyword that starts `expr`.
 fn parallel_keyword(expr: &Expr) -> Span {
@@ -425,13 +435,17 @@ impl<'a> Checker<'a> {
         let mark = sc.narrowed.len();
         let mut next = Some(first);
         while let Some(stmt) = next {
-            self.condition(sc, &stmt.cond);
-            let (then, otherwise) = Self::nil_facts(sc, &stmt.cond);
-            let before = sc.narrowed.len();
-            sc.narrowed.extend(then);
-            self.branch_value(sc, &mut joined, Branch::Block(&stmt.then), want);
-            sc.narrowed.truncate(before);
-            sc.narrowed.extend(otherwise);
+            if let Some(pattern) = &stmt.pattern {
+                self.pattern_head(sc, &mut joined, stmt, pattern, want);
+            } else {
+                self.condition(sc, &stmt.cond);
+                let (then, otherwise) = Self::nil_facts(sc, &stmt.cond);
+                let before = sc.narrowed.len();
+                sc.narrowed.extend(then);
+                self.branch_value(sc, &mut joined, Branch::Block(&stmt.then), want);
+                sc.narrowed.truncate(before);
+                sc.narrowed.extend(otherwise);
+            }
             next = match &stmt.else_ {
                 Some(Else::If(stmt)) => Some(stmt),
                 Some(Else::Block(block)) => {
@@ -458,14 +472,45 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// One link of an `if` chain whose head is `pattern := value` (§4.5): the value typed
+    /// and judged as a `match`'s is, the pattern against its cases, and `stmt`'s block
+    /// walked, as a branch of `joined`, with the names the pattern binds in a frame of its
+    /// own. It covers nothing, so no case is required, and it says nothing of nil.
+    fn pattern_head(
+        &mut self,
+        sc: &mut Scope<'a>,
+        joined: &mut Joined,
+        stmt: &'a IfStmt,
+        pattern: &'a ast::Pattern,
+        want: Want<'_>,
+    ) {
+        let ty = self.expr(sc, &stmt.cond, None, VALUE);
+        let cases = self.match_cases(sc, &stmt.cond, &ty);
+        let places = self
+            .judge_pattern(sc, &cases, &ty, pattern)
+            .map_or_default(|judged| judged.places);
+        sc.frames.push(Vec::new());
+        Self::declare_places(sc, pattern, &places);
+        // A head `mut e` is reported by the parser; its name still reads as the value.
+        if let Some(name) = bound_whole(pattern) {
+            Self::declare(sc, name, ty, Declared::Matched);
+        }
+        self.branch_value(sc, joined, Branch::Block(&stmt.then), want);
+        sc.frames.pop();
+    }
+
     /// Reports `stmt`, an `if` with no `else`, used as a value.
     fn needs_else(&mut self, sc: &Scope<'a>, stmt: &IfStmt) {
-        let cond = snippet(self.text(sc.file, stmt.cond.span));
+        let head = snippet(self.text(sc.file, stmt.cond.span));
+        let head = match &stmt.pattern {
+            Some(pattern) => format!("{} := {head}", snippet(self.text(sc.file, pattern.span))),
+            None => head,
+        };
         let at = Span::new(stmt.span.start, stmt.span.start + "if".len());
         self.push(
             sc.file,
             Diagnostic::error(at, "an if used as a value needs an else").hint(format!(
-                "add an else that gives a value: if {cond} {{ … }} else {{ … }}"
+                "add an else that gives a value: if {head} {{ … }} else {{ … }}"
             )),
         );
     }

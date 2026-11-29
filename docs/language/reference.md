@@ -1912,10 +1912,16 @@ $ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
 ### 4.5 `if`
 
 ```text
-if_stmt = 'if' expr block [ 'else' ( if_stmt | block ) ]
+if_stmt = 'if' ( expr | pattern ':=' expr ) block [ 'else' ( if_stmt | block ) ]
 ```
 
 - The condition is a `bool` (§3.4). Braces are required, and parentheses around the condition are not.
+- An `if` may test one pattern instead, `if <pattern> := <value> { … }`, where the pattern is one a `match` arm takes on that value (§4.14), `_` and `mut` names aside: `Ok(v)`, `Err(e)` and `Ok()` on a `result[T, E]` (§2.13), and a member, with or without its places, on an enum (§2.4). The block runs when the pattern takes the value, and when it does not, the `else` runs, if there is one. Its places may be literals, as in `if Failed("red", code) := step`. It takes no `if` guard of its own: write the test in the block, or as an `else if`.
+- The value is read in the scope around the `if`, so it sees none of the pattern's names. The pattern's names are locals of the block alone, under the rules of a `match` arm's names (§4.14): immutable unless marked `mut`, `_` binds nothing, and a name a local, parameter or local definition around the `if` holds is `"x" is already declared`. They are not visible in the `else`, nor after the `if`.
+- A bare word in a pattern `if` is always a member, never a name that binds the value whole. One that names no member of the value's type is the error a `match` arm above the last gives.
+- `_` and `mut e` take every case, so an `if` testing either always runs, and is an error: write the block alone, or bind the value with `mut e := <value>`.
+- `else` and `else if` follow as they do on any `if`, and an `else if` may test a pattern too, whatever the `if` before it tests. The value must be a `result[T, E]` or an enum value, as for a `match`, and a pattern head says nothing of nil (§2.6).
+- A pattern `if` covers nothing, so no case is required: the cases it does not take go to its `else`, or to nothing. Where a value stands, with an `else`, it is a value as any `if … else` is, every branch of one type.
 - `else` and `else if` follow the closing `}` on the same line.
 - A check against `nil` narrows a `T?` local or parameter where the check holds (§2.6).
 - When every branch of an `if … else` ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, code after it never runs, which is a warning.
@@ -1969,9 +1975,44 @@ settle :: proc(verdict: Verdict, hint: str?) {
 }
 ```
 
+A pattern `if` on a result, and one on an enum:
+
+<!-- validate: decl -->
+```afk
+Step :: enum { Passed, Failed(str, int) }
+
+read_notes :: proc(path: str) -> result[str, str] {
+  if path == "" {
+    return Err("no path — 日本")
+  }
+  Ok("notes of #{path}")
+}
+
+notes :: proc(path: str) -> int {
+  if Err(e) := read_notes(path) {
+    io.println("no notes: #{e}")
+  }
+  n := if Ok(text) := read_notes(path) { len(text) } else { 0 }
+  n
+}
+
+describe :: proc(step: Step) {
+  if Failed(why, _) := step {
+    io.println(why)
+  } else if Passed := step {
+    io.println("passed")
+  } else {
+    io.println("unknown")
+  }
+}
+```
+
 **Errors**
 
 - `` expected `{`, found `<token>` ``, for a condition with no braced block after it.
+- `_ takes every case, so this if always runs`, at the pattern `_`. Hint: `drop the if and keep its block`. For `mut e` it is `mut e takes every case, so this if always runs`, hint `drop the if and bind it: mut e := <value>`.
+- The errors of a `match` arm's pattern (§4.14) for a pattern that cannot take the value: `Step has no member "Ok"` for `Ok(v)` on an enum, `Passed is not a pattern of a result[str, str]`, `Failed carries 2 values, found 1`, and `cannot match a str` or `cannot match a Level?, which may be nil` for a value that is not a result or an enum.
+- `unknown name "e"`, for a name the pattern binds read in the `else` or after the `if`.
 - `` `else` must follow `}` on the same line ``. Hint: ``write `} else {` ``, or ``write `} else if … {` ``.
 - `` `else` without `if` ``. Hint: ``` `else` follows an `if` block's `}` on the same line ```.
 - Warning: `code after if/else never runs`, with the note `each branch of this if/else returns, breaks, continues or fails`.
@@ -2456,6 +2497,7 @@ literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 - An arm whose `=>` ends its line takes its one statement from the next line, whatever it is: an `if`, a call, a literal, a `{ … }` block or a `$` line. The arm after it starts at the next pattern. The statement has to start on the very next line: a blank line or a comment line between is an error, as is a `}` or the end of the file there. A comment that ends the `=>`'s own line is allowed, `Ok(c) => // the first card`; a `/* … */` that spans lines counts as the line break, and the lines inside it count for nothing, so `Ok(c) => /* a⏎ b */ v` and `Ok(c) => /* a⏎ b */⏎ v` both take `v` from the next line, and `afkd fmt` prints the second. `afkd fmt` keeps the value on the next line, one step past the pattern, and does not join it to the `=>`.
 - A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { Ok(v) => v; Err(_) => 0 }`. With no type from the context, arms that give one type `X` and `nil`, or `X` and `X?`, in any order and any number, give an `X?`; arms of two other types are `expected <first>, found <later>`, and a typed local, a parameter or a return type gives each arm its type. An arm that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value and fits beside the others, so `Err(e) => fail(…)` stands next to `Ok(v) => v`.
 - `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.` or an `<op>=` follows it, and where a value stands and a value follows it, but not a `(` that touches it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
+- To read a single case, with no arm for the rest, an `if` takes one pattern and binds its names: `if Err(e) := r { … }` (§4.5).
 - `afkd fmt` puts each arm on a line of its own, and keeps the comments between arms.
 
 <!-- validate: decl -->

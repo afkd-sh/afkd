@@ -1,0 +1,92 @@
+// case: run
+// spec: 4.5
+// An `if` that tests a pattern runs its block, with the pattern's names bound, when the
+// pattern takes the value, and goes on to its `else` or `else if` when it does not: on a
+// result's `Err(e)` and `Ok(v)`, and on an enum member with places. An `if` with an `else`
+// is a value, as the last line of a proc or the right of a `:=`. The same procs run at load,
+// through the constants, and in the run, and give the same.
+import "afkd"; import "svc:manual"
+
+Step :: enum { Passed, Failed(str, int) }
+
+fetch :: proc(name: str) -> result[str, str] {
+  if name == "" {
+    return Err("no name — 日本")
+  }
+  Ok("notes of #{name}")
+}
+
+lane_of :: proc(name: str) -> result[int, str] {
+  if name == "ops" {
+    return Ok(3)
+  }
+  Err("no lane named #{name} — 日本")
+}
+
+err_of :: proc(name: str) -> str {
+  mut out := "none"
+  if Err(e) := fetch(name) {
+    out = "err: #{e}"
+  }
+  out
+}
+
+ok_or :: proc(name: str) -> str {
+  if Ok(v) := fetch(name) {
+    "ok: #{v}"
+  } else {
+    "else ran"
+  }
+}
+
+detail :: proc(step: Step) -> str {
+  mut out := "skipped"
+  if Failed(why, code) := step {
+    out = "#{why} #{code}"
+  }
+  out
+}
+
+grade :: proc(name: str, step: Step) -> str {
+  if Err(e) := fetch(name) {
+    "error: #{e}"
+  } else if Failed(why, _) := step {
+    "failed: #{why}"
+  } else if name == "ops" {
+    "ops"
+  } else {
+    "fine"
+  }
+}
+
+lane :: proc(name: str) -> int {
+  n := if Ok(v) := lane_of(name) { v } else { 0 }
+  n + 1
+}
+
+LOADED_ERR :: err_of("")
+LOADED_OK :: ok_or("ops")
+LOADED_DETAIL :: detail(Failed("赤", 2))
+LOADED_GRADE :: grade("", Passed)
+LOADED_LANE :: lane("ops")
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo #{err_of("")}
+    $ echo #{err_of("ops")}
+    $ echo #{ok_or("ops")}
+    $ echo #{ok_or("")}
+    $ echo #{detail(Passed)}
+    $ echo #{detail(Failed("赤", 2))}
+    $ echo #{grade("", Passed)}
+    $ echo #{grade("ops", Failed("赤", 2))}
+    $ echo #{grade("ops", Passed)}
+    $ echo #{grade("web", Passed)}
+    $ echo #{lane("ops")} #{lane("web")}
+    $ echo #{LOADED_ERR}
+    $ echo #{LOADED_OK}
+    $ echo #{LOADED_DETAIL}
+    $ echo #{LOADED_GRADE}
+    $ echo #{LOADED_LANE}
+  }
+}

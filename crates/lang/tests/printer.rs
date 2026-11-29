@@ -2687,6 +2687,84 @@ go :: proc(b: Build) {
     assert_format_keeps_values(before, after);
 }
 
+#[test]
+fn an_if_keeps_its_pattern_and_its_places_comments() {
+    // A pattern `if` stays `if <pattern> := <value>`, on a result, on a member with and
+    // without places, with a literal place and with `mut`, in a chain either way round with
+    // a plain `if`, and as a value; a place list with a comment in it breaks one place per
+    // line, each comment kept by its place, and the block follows the `)` and the value.
+    let canonical = "Build :: enum { Queued, Failed(str, int) }
+
+go :: proc(b: Build, n: str) -> str {
+  if Err(e) := read(n) {
+    io.println(e)
+  } else if Failed(why, _) := b {
+    io.println(why)
+  } else if n == \"日本\" {
+    io.println(\"ü\")
+  } else {
+    io.println(\"none\")
+  }
+  if n == \"\" {
+    io.println(\"empty\")
+  } else if Ok(mut text) := read(n) {
+    text = \"#{text}!\"
+  }
+  if Queued := b {
+    io.println(\"queued\")
+  }
+  if Failed(\"赤\", code) := b {
+    io.println(\"#{code}\")
+  }
+  if Failed(
+    why, // the reason, 理由
+    /* the code */ _,
+  ) := b {
+    io.println(why)
+  }
+  if Ok() := touch(n) { io.println(\"touched\") }
+  label := if Ok(t) := read(n) { t } else { \"none — なし\" }
+  label
+}
+";
+    assert_format_keeps_values(canonical, canonical);
+    let messy = "Build :: enum { Queued, Failed(str, int) }
+
+go :: proc(b: Build, n: str) -> str {
+  if  Err( e ) :=read(n)   {
+    io.println(e)
+  }   else   if Failed( why,_ ):=b {
+    io.println(why)
+  } else if n==\"日本\" {
+    io.println(\"ü\")
+  } else {
+    io.println(\"none\")
+  }
+  if n==\"\" {
+    io.println(\"empty\")
+  } else if Ok( mut text ):=read(n) {
+    text=\"#{text}!\"
+  }
+  if Queued:=b {
+    io.println(\"queued\")
+  }
+  if Failed(\"赤\",code):=b {
+    io.println(\"#{code}\")
+  }
+  if Failed(
+    why , // the reason, 理由
+    /* the code */ _,
+  ):=b {
+    io.println(why)
+  }
+  if Ok( ) :=touch(n) { io.println(\"touched\") }
+  label := if Ok(t):=read(n) { t } else { \"none — なし\" }
+  label
+}
+";
+    assert_format_keeps_values(messy, canonical);
+}
+
 // --- The two spellings -----------------------------------------------------------------
 
 #[test]

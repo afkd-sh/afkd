@@ -9,9 +9,9 @@ use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::consts::ProcRef;
 use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
 use afkd_lang::ir::{
-    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Origin, ParallelBody, Param, Part, Pattern, Place,
-    PluginConfig, Program, Quote, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt,
-    StmtKind,
+    Arg, Callee, Code, DefRef, Else, Expr, Iter, Kind, Origin, ParallelBody, Param, Part, Pattern,
+    Place, PluginConfig, Program, Quote, Setting, SettingValue, Settings, ShellLine, ShellPart,
+    Stmt, StmtKind,
 };
 use afkd_lang::{Entries, Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 
@@ -158,6 +158,129 @@ pick :: proc(found: result[list[str], str], build: Build) -> int {
         Pattern::Ok(Place::Literal(Value::List(vec![])))
     );
     assert_eq!(arms[1].pattern, Pattern::Ok(Place::Bind("w".into())));
+}
+
+/// A pattern `if` lowers to the `Match` the engine already runs: its pattern runs `then`, and
+/// a trailing `_` arm runs the rest of the chain, which is empty with no `else`. Where a value
+/// stands it is an `Expr::Match`, and one `else if` in a plain chain is a block holding the
+/// statement.
+#[test]
+fn a_pattern_if_lowers_to_a_match_with_a_trailing_any_arm() {
+    let program = ir_of(
+        r##"
+Step :: enum { Passed, Failed(str, int) }
+
+say :: proc(_text: str) {
+}
+
+as_statement :: proc(r: result[int, str]) {
+  if Err(e) := r {
+    say(e)
+  }
+}
+
+as_value :: proc(r: result[int, str]) -> int {
+  n := if Ok(v) := r { v } else { 0 }
+  n
+}
+
+mixed :: proc(r: result[int, str], step: Step, flag: bool) {
+  if flag {
+    say("flag")
+  } else if Failed(_, code) := step {
+    say("#{code}")
+  } else if Ok(v) := r {
+    say("#{v}")
+  } else {
+    say("日本")
+  }
+}
+"##,
+        &[],
+    );
+    let body = |name: &str| {
+        let found = program
+            .procs
+            .iter()
+            .find(|p| p.origin.identity.ends_with(name));
+        &found.expect("the proc is built").code.body
+    };
+    // As a statement: one arm for the pattern, with its name bound, and an empty `_` arm.
+    let StmtKind::Match { value, arms } = &body("as_statement").stmts[0].kind else {
+        panic!("a match: {:?}", body("as_statement").stmts[0]);
+    };
+    assert_eq!(*value, Expr::Local("r".into()));
+    assert_eq!(arms.len(), 2);
+    assert_eq!(arms[0].pattern, Pattern::Err(Place::Bind("e".into())));
+    assert_eq!(arms[0].guard, None);
+    assert_eq!(arms[0].body.stmts.len(), 1);
+    assert_eq!(arms[1].pattern, Pattern::Any);
+    assert_eq!(arms[1].guard, None);
+    assert!(arms[1].body.stmts.is_empty(), "{:?}", arms[1].body);
+    // As a value: an `Expr::Match`, the `else` in the `_` arm.
+    let StmtKind::Let { value, .. } = &body("as_value").stmts[0].kind else {
+        panic!("a let: {:?}", body("as_value").stmts[0]);
+    };
+    let Expr::Match { value, arms } = value else {
+        panic!("a match value: {value:?}");
+    };
+    assert_eq!(**value, Expr::Local("r".into()));
+    assert_eq!(arms[0].pattern, Pattern::Ok(Place::Bind("v".into())));
+    assert_eq!(
+        arms[0]
+            .body
+            .stmts
+            .iter()
+            .map(|s| &s.kind)
+            .collect::<Vec<_>>(),
+        [&StmtKind::Expr(Expr::Local("v".into()))]
+    );
+    assert_eq!(arms[1].pattern, Pattern::Any);
+    assert_eq!(
+        arms[1]
+            .body
+            .stmts
+            .iter()
+            .map(|s| &s.kind)
+            .collect::<Vec<_>>(),
+        [&StmtKind::Expr(Expr::Value(Value::Int(0)))]
+    );
+    // A plain `if` whose `else if` tests a pattern holds the statement in an `else` block,
+    // and a pattern chain goes on in the `_` arm.
+    let StmtKind::If(plain) = &body("mixed").stmts[0].kind else {
+        panic!("an if: {:?}", body("mixed").stmts[0]);
+    };
+    assert_eq!(plain.cond, Expr::Local("flag".into()));
+    let Some(Else::Block(block)) = &plain.else_ else {
+        panic!("an else block: {:?}", plain.else_);
+    };
+    let [Stmt {
+        kind: StmtKind::Match { value, arms },
+        ..
+    }] = block.stmts.as_slice()
+    else {
+        panic!("one match: {block:?}");
+    };
+    assert_eq!(*value, Expr::Local("step".into()));
+    assert_eq!(
+        arms[0].pattern,
+        Pattern::Member {
+            name: "Failed".into(),
+            places: vec![Place::Skip, Place::Bind("code".into())],
+        }
+    );
+    assert_eq!(arms[1].pattern, Pattern::Any);
+    let [Stmt {
+        kind: StmtKind::Match { value, arms },
+        ..
+    }] = arms[1].body.stmts.as_slice()
+    else {
+        panic!("the chain goes on in the `_` arm: {:?}", arms[1].body);
+    };
+    assert_eq!(*value, Expr::Local("r".into()));
+    assert_eq!(arms[0].pattern, Pattern::Ok(Place::Bind("v".into())));
+    assert_eq!(arms[1].pattern, Pattern::Any);
+    assert_eq!(arms[1].body.stmts.len(), 1, "the last else");
 }
 
 /// A guard lowers to its condition, with the names its pattern binds in scope as locals; an

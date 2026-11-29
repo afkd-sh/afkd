@@ -424,6 +424,9 @@ fn match_names(names: &mut Names<'_>, stmt: &MatchStmt) {
 }
 
 fn if_names(names: &mut Names<'_>, stmt: &IfStmt) {
+    for name in stmt.bindings() {
+        binding_misnamed(names, name, "local");
+    }
     block_names(names, &stmt.then);
     match &stmt.else_ {
         Some(Else::If(next)) => if_names(names, next),

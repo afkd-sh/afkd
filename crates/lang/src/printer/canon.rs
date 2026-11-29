@@ -600,12 +600,12 @@ fn parallel_binds(body: &ParallelBody, name: &str) -> bool {
     }
 }
 
-/// Whether a block of an `if` chain binds `name`; its conditions are its statement's or
-/// value's expressions.
+/// Whether a block of an `if` chain binds `name`, or a head pattern does; its conditions
+/// are its statement's or value's expressions.
 fn if_binds(stmt: &IfStmt, name: &str) -> bool {
     let mut at = stmt;
     loop {
-        if block_binds(&at.then, name) {
+        if at.bindings().iter().any(|bound| bound.name == name) || block_binds(&at.then, name) {
             return true;
         }
         match &at.else_ {

@@ -1882,7 +1882,12 @@ impl AgentDecls<'_> {
     fn if_stmt(&mut self, stmt: &mut ast::IfStmt) {
         let mut at = stmt;
         loop {
+            // A pattern head's names are in scope in its block alone.
+            let outer = self.locals.len();
+            let names: Vec<String> = at.bindings().into_iter().map(|b| b.name.clone()).collect();
+            self.locals.extend(names);
             self.block(&mut at.then);
+            self.locals.drain(outer..);
             match &mut at.else_ {
                 Some(ast::Else::If(next)) => at = next,
                 Some(ast::Else::Block(block)) => break self.block(block),

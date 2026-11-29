@@ -797,6 +797,16 @@ fn cases() -> Vec<Case> {
             "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | Ok(v) => return v\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
+            "parser/an_if_that_tests_every_case",
+            "_ takes every case, so this if always runs",
+            "go :: proc(r: result[int, str]) {\n  if _ := r {\n    return\n  }\n}\n",
+        ),
+        main_case(
+            "parser/an_if_that_binds_every_case",
+            "mut e takes every case, so this if always runs",
+            "keep :: proc(_r: result[int, str]) {\n}\n\ngo :: proc(r: result[int, str]) {\n  if mut e := r {\n    e = r\n    keep(e)\n  }\n}\n",
+        ),
+        main_case(
             "parser/arm_arrow_before_a_blank_line",
             "found a blank line",
             "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) =>\n\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
@@ -4174,7 +4184,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 526;
+const SITES: usize = 528;
 
 #[test]
 fn the_catalogue_covers_every_site() {

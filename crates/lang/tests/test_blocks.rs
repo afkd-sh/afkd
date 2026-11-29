@@ -389,3 +389,94 @@ fn names_select_the_tests_whose_name_holds_one_of_them() {
     let (_, ran) = typecheck_tests(dir.path(), Tests::Run(&["no such test".to_owned()]));
     assert_eq!(ran, Vec::<String>::new());
 }
+
+#[test]
+fn a_pattern_if_runs_in_a_test_and_in_a_constant_at_load() {
+    // A constant whose proc tests a pattern, on `Err`, `Ok` and an enum member, is computed at
+    // load, and a test block runs pattern `if`s on locals: each binds its names in
+    // its block and takes the `else` when its pattern does not take the value.
+    let src = r#"import "afkd"; import "svc:manual"
+
+Step :: enum { Passed, Failed(str, int) }
+
+parse :: proc(text: str) -> result[int, str] {
+  if text == "" {
+    return Err("empty — 日本")
+  }
+  Ok(7)
+}
+
+describe :: proc(text: str) -> str {
+  if Err(e) := parse(text) {
+    return "err: #{e}"
+  }
+  if Ok(n) := parse(text) { "ok #{n}" } else { "no" }
+}
+
+code_of :: proc(step: Step) -> int {
+  if Failed(_, code) := step {
+    return code
+  }
+  0
+}
+
+DESCRIBED :: describe("")
+CODE :: code_of(Failed("赤", 4))
+NONE :: code_of(Passed)
+
+hello :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo #{DESCRIBED} #{CODE} #{NONE}
+  }
+}
+
+test "a constant reads its err and its member" {
+  if DESCRIBED != "err: empty — 日本" || CODE != 4 || NONE != 0 {
+    fail("got #{DESCRIBED} #{CODE} #{NONE}")
+  }
+}
+
+test "an ok takes its block and an err its else" {
+  if Ok(n) := parse("x") {
+    if n != 7 {
+      fail("n is #{n}")
+    }
+  } else {
+    fail("an Ok skipped its block")
+  }
+  if Ok(_) := parse("") {
+    fail("an Err took an Ok pattern")
+  } else if Err(e) := parse("") {
+    if e != "empty — 日本" {
+      fail("e is #{e}")
+    }
+  } else {
+    fail("an Err skipped its pattern")
+  }
+}
+
+test "a member with places binds each" {
+  failed: Step = Failed("赤", 4)
+  passed: Step = Passed
+  if Failed(why, code) := failed {
+    if why != "赤" || code != 4 {
+      fail("got #{why} #{code}")
+    }
+  }
+  if Failed(_, _) := passed {
+    fail("Passed took Failed")
+  }
+}
+"#;
+    let dir = config_dir(&[("daemon.afk", src)]);
+    let (report, ran) = typecheck_tests(dir.path(), Tests::Run(&[]));
+    assert_eq!(report, "");
+    assert_eq!(
+        ran,
+        [
+            "main a constant reads its err and its member: ok",
+            "main an ok takes its block and an err its else: ok",
+            "main a member with places binds each: ok",
+        ]
+    );
+}

@@ -3245,8 +3245,12 @@ impl<'a> Checker<'a> {
             StmtKind::If(first) => {
                 self.if_value(sc, first, Want::Nothing, false);
                 // `if x == nil { return }`, or `{ break }` or `{ continue }` in a loop: the
-                // rest of the block runs only when the condition was false.
-                if first.else_.is_none() && self.block_ends(sc.file, &first.then, true).is_some() {
+                // rest of the block runs only when the condition was false. A pattern head
+                // says nothing of nil.
+                if first.pattern.is_none()
+                    && first.else_.is_none()
+                    && self.block_ends(sc.file, &first.then, true).is_some()
+                {
                     let (_, otherwise) = Self::nil_facts(sc, &first.cond);
                     sc.narrowed.extend(otherwise);
                 }
@@ -3347,13 +3351,13 @@ impl<'a> Checker<'a> {
             } else if whole.is_some() {
                 // A guarded arm covers nothing: the guard may refuse the value.
                 any = arm.guard.is_none().then_some(pattern.span);
-            } else if let Some(case) = self.pattern_case(sc, &cases, &ty, pattern) {
-                let refused;
-                (places, refused) = self.place_types(sc, &cases, pattern);
-                // An arm with a literal place covers nothing: it takes the case only for
-                // the values it names. One whose places were refused is the one error, and
-                // takes its case.
-                let literal = self.literal_places(sc, pattern, &places) && !refused;
+            } else if let Some(judged) = self.judge_pattern(sc, &cases, &ty, pattern) {
+                let Judged {
+                    case,
+                    places: types,
+                    literal,
+                } = judged;
+                places = types;
                 match taken.iter().find(|(seen, _)| *seen == case) {
                     Some((_, first)) => {
                         let note = format!("the first is here {}", self.at(sc.file, *first));
@@ -3380,18 +3384,7 @@ impl<'a> Checker<'a> {
                 };
                 Self::declare(sc, name, held, Declared::Matched);
             }
-            if let PatternKind::Member {
-                places: Some(written),
-                ..
-            } = &pattern.kind
-            {
-                for (i, place) in written.iter().enumerate() {
-                    if let Some(name) = place.name() {
-                        let ty = places.get(i).cloned().unwrap_or(Type::Unknown);
-                        Self::declare(sc, name, ty, Declared::Matched);
-                    }
-                }
-            }
+            Self::declare_places(sc, pattern, &places);
             if let Some(guard) = &arm.guard {
                 self.condition(sc, guard);
             }
@@ -3471,6 +3464,47 @@ impl<'a> Checker<'a> {
                         .hint("match takes a result[T, E] or an enum value"),
                 );
                 Cases::Open
+            }
+        }
+    }
+
+    /// Judges `pattern`, one a `match` arm or an `if` head takes of a value of type `ty`
+    /// whose cases are `cases`: the case it takes, as [`pattern_case`](Self::pattern_case)
+    /// names it, the types its places bind, and whether it has a literal place, which
+    /// covers nothing, as the values it names are the only ones it takes. `None` for a
+    /// pattern that takes no case, which is reported when it should be. A pattern whose
+    /// places were refused is the one error, and takes its case.
+    fn judge_pattern(
+        &mut self,
+        sc: &mut Scope<'a>,
+        cases: &Cases,
+        ty: &Type,
+        pattern: &'a ast::Pattern,
+    ) -> Option<Judged> {
+        let case = self.pattern_case(sc, cases, ty, pattern)?;
+        let (places, refused) = self.place_types(sc, cases, pattern);
+        let literal = self.literal_places(sc, pattern, &places) && !refused;
+        Some(Judged {
+            case,
+            places,
+            literal,
+        })
+    }
+
+    /// Declares the names the places of `pattern` bind, `places` their types in order, as
+    /// matched values.
+    fn declare_places(sc: &mut Scope<'a>, pattern: &'a ast::Pattern, places: &[Type]) {
+        let PatternKind::Member {
+            places: Some(written),
+            ..
+        } = &pattern.kind
+        else {
+            return;
+        };
+        for (i, place) in written.iter().enumerate() {
+            if let Some(name) = place.name() {
+                let ty = places.get(i).cloned().unwrap_or(Type::Unknown);
+                Self::declare(sc, name, ty, Declared::Matched);
             }
         }
     }
@@ -10427,6 +10461,16 @@ fn unused_hint(ty: &Type, form: &str) -> String {
     } else {
         format!("use it, as in a condition or an assignment, or drop it with _ = {form}")
     }
+}
+
+/// What [`Checker::judge_pattern`] found of a pattern that takes a case.
+struct Judged {
+    /// The case it takes, as a message names it.
+    case: String,
+    /// The types its places bind, in order.
+    places: Vec<Type>,
+    /// Whether it has a literal place, so it takes the case only for the values it names.
+    literal: bool,
 }
 
 /// The cases a `match` takes (§7.12).

@@ -475,7 +475,11 @@ fn dump_parallel(max: Option<&Expr>, body: &ParallelBody, depth: usize, out: &mu
 }
 
 fn dump_if(stmt: &IfStmt, word: &str, depth: usize, out: &mut String) {
-    line(out, depth, &format!("{word} {}", expr(&stmt.cond)));
+    let head = stmt
+        .pattern
+        .as_ref()
+        .map_or_else(String::new, |head| format!("{} := ", pattern(head)));
+    line(out, depth, &format!("{word} {head}{}", expr(&stmt.cond)));
     dump_stmts(&stmt.then, depth + 1, out);
     match &stmt.else_ {
         Some(Else::If(next)) => dump_if(next, "else if", depth, out),

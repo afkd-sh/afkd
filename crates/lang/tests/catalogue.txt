@@ -542,6 +542,16 @@ daemon.afk:7:5: error: unexpected `|` before a match arm
     | Ok(v) => return v
     ^
   hint: write the arm without it: Ok(v) => return v
+== parser/an_if_that_tests_every_case ==
+daemon.afk:2:6: error: _ takes every case, so this if always runs
+  if _ := r {
+     ^
+  hint: drop the if and keep its block
+== parser/an_if_that_binds_every_case ==
+daemon.afk:5:6: error: mut e takes every case, so this if always runs
+  if mut e := r {
+     ^^^^^
+  hint: drop the if and bind it: mut e := <value>
 == parser/arm_arrow_before_a_blank_line ==
 daemon.afk:7:11: error: expected the arm's statement after `=>`, found a blank line
     Ok(v) =>

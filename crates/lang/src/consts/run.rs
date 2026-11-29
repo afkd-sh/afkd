@@ -367,6 +367,8 @@ impl<'p> Scan<'_, 'p, '_> {
 
     fn if_stmt(&mut self, stmt: &'p IfStmt) {
         self.expr(&stmt.cond);
+        self.locals
+            .extend(stmt.bindings().into_iter().map(|name| name.name.as_str()));
         self.block(&stmt.then);
         match &stmt.else_ {
             Some(Else::If(next)) => self.if_stmt(next),
@@ -1705,8 +1707,29 @@ impl<'p> Resolver<'p, '_> {
         stmt: &'p IfStmt,
         tail: bool,
     ) -> Flow<Option<Value>> {
-        let Value::Bool(holds) = self.run_expr(frame, &stmt.cond)? else {
-            return Err(Stop::Stuck);
+        let holds = if let Some(pattern) = &stmt.pattern {
+            // A pattern head: the block runs, in a scope holding what the pattern binds,
+            // when it takes the value (§4.5).
+            let value = self.run_expr(frame, &stmt.cond)?;
+            match self.takes(frame, pattern, &value)? {
+                Some(bound) => {
+                    frame.scopes.push(HashMap::new());
+                    let out = (|| {
+                        for (name, value) in bound {
+                            self.bind(frame, name, value, None)?;
+                        }
+                        self.run_stmts(frame, &stmt.then.stmts, tail)
+                    })();
+                    frame.scopes.pop();
+                    return out;
+                }
+                None => false,
+            }
+        } else {
+            let Value::Bool(holds) = self.run_expr(frame, &stmt.cond)? else {
+                return Err(Stop::Stuck);
+            };
+            holds
         };
         if holds {
             return self.run_block(frame, &stmt.then, tail);

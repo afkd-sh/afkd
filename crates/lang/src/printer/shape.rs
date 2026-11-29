@@ -3,8 +3,8 @@
 
 use crate::ast::{
     Arg, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
-    Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, PatternKind, PlaceKind, Proc, QName,
-    SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart, Trivia, Type, TypeKind,
+    Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, Pattern, PatternKind, PlaceKind, Proc,
+    QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 
@@ -267,12 +267,44 @@ fn parallel(max: Option<&mut Expr>, body: &mut ParallelBody) {
 
 fn if_stmt(stmt: &mut IfStmt) {
     clear(&mut stmt.span);
+    if let Some(head) = &mut stmt.pattern {
+        pattern(head);
+    }
     expr(&mut stmt.cond);
     block(&mut stmt.then);
     match &mut stmt.else_ {
         Some(Else::If(next)) => if_stmt(next),
         Some(Else::Block(b)) => block(b),
         None => {}
+    }
+}
+
+/// A match arm's or an `if` head's pattern, its spans and trivia cleared.
+fn pattern(pattern: &mut Pattern) {
+    clear(&mut pattern.span);
+    match &mut pattern.kind {
+        PatternKind::Member { name, places } => {
+            ident(name);
+            for place in places.iter_mut().flatten() {
+                clear(&mut place.span);
+                clear_opt(&mut place.mutable);
+                place.trivia = Trivia::NONE;
+                match &mut place.kind {
+                    PlaceKind::Bind(name) => ident(name),
+                    PlaceKind::Skip => {}
+                    PlaceKind::Literal(value) => expr(value),
+                }
+            }
+        }
+        PatternKind::Bind(place) => {
+            clear(&mut place.span);
+            clear_opt(&mut place.mutable);
+            place.trivia = Trivia::NONE;
+            if let PlaceKind::Bind(name) = &mut place.kind {
+                ident(name);
+            }
+        }
+        PatternKind::Any | PatternKind::Error => {}
     }
 }
 
@@ -283,31 +315,7 @@ fn match_stmt(stmt: &mut MatchStmt) {
     for arm in &mut stmt.arms {
         clear(&mut arm.span);
         arm.trivia = Trivia::NONE;
-        clear(&mut arm.pattern.span);
-        match &mut arm.pattern.kind {
-            PatternKind::Member { name, places } => {
-                ident(name);
-                for place in places.iter_mut().flatten() {
-                    clear(&mut place.span);
-                    clear_opt(&mut place.mutable);
-                    place.trivia = Trivia::NONE;
-                    match &mut place.kind {
-                        PlaceKind::Bind(name) => ident(name),
-                        PlaceKind::Skip => {}
-                        PlaceKind::Literal(value) => expr(value),
-                    }
-                }
-            }
-            PatternKind::Bind(place) => {
-                clear(&mut place.span);
-                clear_opt(&mut place.mutable);
-                place.trivia = Trivia::NONE;
-                if let PlaceKind::Bind(name) = &mut place.kind {
-                    ident(name);
-                }
-            }
-            PatternKind::Any | PatternKind::Error => {}
-        }
+        pattern(&mut arm.pattern);
         if let Some(guard) = &mut arm.guard {
             expr(guard);
         }

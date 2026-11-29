@@ -15,8 +15,8 @@ use super::verbatim::{self, own_line, Markers, Reading};
 use crate::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumMember, Expr, ExprKind,
     FieldDecl, File, ForHead, ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, MatchArm,
-    MatchStmt, Member, ParallelBody, Param, PatternKind, PlaceKind, QName, Setting, SettingValue,
-    SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
+    MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind, PlaceKind, QName, Setting,
+    SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 use crate::lexer::{gap_lines, lex};
@@ -912,12 +912,15 @@ impl<'s> Printer<'s> {
     }
 
     fn if_stmt(&mut self, stmt: &IfStmt) -> Doc {
-        let mut docs = vec![
-            Doc::text("if "),
+        let mut docs = vec![Doc::text("if ")];
+        if let Some(pattern) = &stmt.pattern {
+            docs.extend([self.pattern(pattern), Doc::text(" := ")]);
+        }
+        docs.extend([
             self.expr(&stmt.cond),
             Doc::text(" "),
             self.block(&stmt.then),
-        ];
+        ]);
         match &stmt.else_ {
             Some(Else::If(next)) => docs.extend([Doc::text(" else "), self.if_stmt(next)]),
             Some(Else::Block(block)) => docs.extend([Doc::text(" else "), self.block(block)]),
@@ -951,9 +954,9 @@ impl<'s> Printer<'s> {
         ])
     }
 
-    /// `pattern => statement`.
-    fn arm(&mut self, arm: &MatchArm) -> Doc {
-        let pattern = match &arm.pattern.kind {
+    /// A pattern, a match arm's or an `if` head's.
+    fn pattern(&mut self, pattern: &Pattern) -> Doc {
+        match &pattern.kind {
             PatternKind::Member { name, places: None } => Doc::text(&name.name),
             PatternKind::Member {
                 name,
@@ -985,8 +988,13 @@ impl<'s> Printer<'s> {
                 bound_name(place.name())
             )),
             // A file that does not parse is never printed.
-            PatternKind::Error => Doc::text(self.slice(arm.pattern.span)),
-        };
+            PatternKind::Error => Doc::text(self.slice(pattern.span)),
+        }
+    }
+
+    /// `pattern => statement`.
+    fn arm(&mut self, arm: &MatchArm) -> Doc {
+        let pattern = self.pattern(&arm.pattern);
         // A value the author broke onto the line after the `=>` stays there, one step
         // past the pattern, and is not joined to the `=>` (reference §4.14). The parser
         // refuses a comment line between, so the comments leading the value are the

@@ -1,0 +1,87 @@
+// case: fail
+// spec: 4.5, 4.14
+// An `if` that tests a pattern is held to what a `match` arm's pattern is: `_` and `mut e`
+// take every case, so the `if` is no test; a pattern of another type's cases, a wrong count of
+// places and a value that is no result or enum are the errors a `match` gives. Its names are
+// the block's alone, under the rules of an arm's, and it is a value as any `if` is.
+Step :: enum { Passed, Failed(str, int) }
+
+say :: proc(_text: str) {
+}
+
+keep :: proc(_r: result[str, str]) {
+}
+
+every_case :: proc(r: result[str, str]) {
+  if _ := r { // error: _ takes every case, so this if always runs // hint: drop the if and keep its block
+    say("always")
+  }
+  if mut e := r { // error: mut e takes every case, so this if always runs // hint: drop the if and bind it: mut e := <value>
+    e = r
+    keep(e)
+  }
+}
+
+wrong_patterns :: proc(r: result[str, str], step: Step) {
+  if Ok(v) := step { // error: Step has no member "Ok" // hint: its members are Passed and Failed
+    say(v)
+  }
+  if Passed := r { // error: Passed is not a pattern of a result[str, str] // hint: its patterns are Ok(…), Err(…) and _
+    say("passed — 日本")
+  }
+}
+
+scope :: proc(r: result[str, str]) {
+  if Err(e) := r {
+    say(e)
+  } else {
+    say(e) // error: unknown name "e"
+  }
+  say(e) // error: unknown name "e"
+}
+
+shadow :: proc(r: result[str, str], x: str) {
+  if Ok(x) := r { // error: "x" is already declared // note: the parameter x is here (daemon.afk:43) // hint: a local cannot reuse the name of a local, parameter or local definition around it
+    say(x)
+  }
+  say(x)
+}
+
+immutable :: proc(r: result[str, str]) {
+  if Ok(v) := r {
+    say(v)
+    v = "changed" // error: `v` is not mut // hint: write mut before it where the arm binds it: mut v
+  }
+}
+
+places :: proc(step: Step) {
+  if Failed(why) := step { // error: Failed carries 2 values, found 1 // hint: write Failed(_, _)
+    say(why)
+  }
+}
+
+branches :: proc(r: result[int, str]) -> int {
+  n := if Ok(v) := r { v } else { "none" } // error: expected int, found str // note: the first branch gives int (daemon.afk:64)
+  n
+}
+
+no_else :: proc(r: result[int, str]) -> int {
+  n := if Ok(v) := r { v } // error: an if used as a value needs an else // hint: add an else that gives a value: if Ok(v) := r { … } else { … }
+  n
+}
+
+not_a_result :: proc(text: str) {
+  if Ok(v) := text { // error: cannot match a str // hint: match takes a result[T, E] or an enum value
+    say(v)
+  }
+}
+
+covers_nothing :: proc(r: result[int, str], step: Step) -> int {
+  if Err(_) := r {
+    return 0
+  }
+  if Failed(_, code) := step {
+    return code
+  }
+  1
+}

@@ -249,6 +249,9 @@ impl<'p> Resolver<'p, '_> {
         let mut next = Some(stmt);
         while let Some(stmt) = next {
             self.name_expr(file, &stmt.cond);
+            if let Some(pattern) = &stmt.pattern {
+                self.name_pattern(file, pattern);
+            }
             self.name_block(file, &stmt.then);
             next = match &stmt.else_ {
                 Some(Else::If(stmt)) => Some(stmt),
@@ -261,20 +264,25 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// The names a pattern's literal places write, as a match arm's or an `if` head's.
+    fn name_pattern(&mut self, file: FileId, pattern: &ast::Pattern) {
+        if let ast::PatternKind::Member {
+            places: Some(places),
+            ..
+        } = &pattern.kind
+        {
+            for place in places {
+                if let PlaceKind::Literal(value) = &place.kind {
+                    self.name_expr(file, value);
+                }
+            }
+        }
+    }
+
     fn name_match(&mut self, file: FileId, stmt: &MatchStmt) {
         self.name_expr(file, &stmt.value);
         for arm in &stmt.arms {
-            if let ast::PatternKind::Member {
-                places: Some(places),
-                ..
-            } = &arm.pattern.kind
-            {
-                for place in places {
-                    if let PlaceKind::Literal(value) = &place.kind {
-                        self.name_expr(file, value);
-                    }
-                }
-            }
+            self.name_pattern(file, &arm.pattern);
             if let Some(guard) = &arm.guard {
                 self.name_expr(file, guard);
             }

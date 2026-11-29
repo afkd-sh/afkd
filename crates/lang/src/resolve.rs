@@ -3125,12 +3125,20 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// An `if`, a statement or a value: each condition, then its block.
+    /// An `if`, a statement or a value: each condition, then its block. A pattern head's
+    /// value is walked in the enclosing scope and its names are the block's alone.
     fn walk_if(&mut self, w: &mut Walk<'p>, stmt: &'p IfStmt) {
         let mut next = Some(stmt);
         while let Some(stmt) = next {
             self.walk_expr(w, &stmt.cond, VALUE);
-            self.walk_block(w, &stmt.then);
+            if let Some(pattern) = &stmt.pattern {
+                w.frames.push(Vec::new());
+                self.declare_pattern(w, pattern, None);
+                self.walk_block(w, &stmt.then);
+                w.frames.pop();
+            } else {
+                self.walk_block(w, &stmt.then);
+            }
             next = match &stmt.else_ {
                 Some(Else::If(stmt)) => Some(stmt),
                 Some(Else::Block(block)) => {
@@ -3148,65 +3156,76 @@ impl<'p> Resolver<'p, '_> {
         self.walk_expr(w, &stmt.value, VALUE);
         for (index, arm) in stmt.arms.iter().enumerate() {
             w.frames.push(Vec::new());
-            let mut names = arm.pattern.bindings();
-            let mut mutables: Vec<Option<Span>> = arm
-                .pattern
-                .bound_places()
-                .iter()
-                .map(|place| place.mutable)
-                .collect();
-            if let Some(word) = self.whole_word(w.file, stmt, index) {
+            let whole = self.whole_word(w.file, stmt, index);
+            if whole.is_some() {
                 self.bound_words.insert((w.file, arm.pattern.span));
-                // naming.rs sees only what the parser bound, so the word's case is
-                // judged here: a misspelled member is no local's name.
-                if let Some(diag) = naming::binding_misnaming(word, "local") {
-                    self.push(w.file, diag);
-                }
-                names.push(word);
-                mutables.push(None);
             }
-            if let ast::PatternKind::Bind(place) = &arm.pattern.kind {
-                let word = place
-                    .name()
-                    .filter(|name| self.member_word(w.file, &name.name));
-                if let (Some(word), Some(mutable)) = (word, place.mutable) {
-                    self.push(
-                        w.file,
-                        Diagnostic::error(
-                            Span::new(mutable.start, word.span.end),
-                            format!("\"{}\" is a member, so it cannot be bound", word.name),
-                        )
-                        .hint(format!(
-                            "write {} alone to match the member, or bind another name",
-                            word.name
-                        )),
-                    );
-                    // Left undeclared, so its `mut` is not also warned of.
-                    names.clear();
-                    mutables.clear();
-                }
-            }
-            for (i, name) in names.iter().enumerate() {
-                if let Some(first) = names[..i].iter().find(|n| n.name == name.name) {
-                    let at = self.at(w.file, first.span);
-                    self.push(
-                        w.file,
-                        Diagnostic::error(
-                            name.span,
-                            format!("\"{}\" is already declared", name.name),
-                        )
-                        .note(format!("the first is here {at}"))
-                        .hint("rename one"),
-                    );
-                    continue;
-                }
-                self.declare(w, name, Role::Arm, mutables[i]);
-            }
+            self.declare_pattern(w, &arm.pattern, whole);
             if let Some(guard) = &arm.guard {
                 self.walk_expr(w, guard, VALUE);
             }
             self.walk_stmt(w, &arm.body);
             w.frames.pop();
+        }
+    }
+
+    /// Declares the names `pattern` binds, as arm names in the frame on top: its own, and
+    /// `whole`, the bare word of a last match arm that binds the whole value. Two places
+    /// of one pattern binding one name, and a `mut` on a member's word, are reported.
+    fn declare_pattern(
+        &mut self,
+        w: &mut Walk<'p>,
+        pattern: &'p ast::Pattern,
+        whole: Option<&'p Ident>,
+    ) {
+        let mut names = pattern.bindings();
+        let mut mutables: Vec<Option<Span>> = pattern
+            .bound_places()
+            .iter()
+            .map(|place| place.mutable)
+            .collect();
+        if let Some(word) = whole {
+            // naming.rs sees only what the parser bound, so the word's case is
+            // judged here: a misspelled member is no local's name.
+            if let Some(diag) = naming::binding_misnaming(word, "local") {
+                self.push(w.file, diag);
+            }
+            names.push(word);
+            mutables.push(None);
+        }
+        if let ast::PatternKind::Bind(place) = &pattern.kind {
+            let word = place
+                .name()
+                .filter(|name| self.member_word(w.file, &name.name));
+            if let (Some(word), Some(mutable)) = (word, place.mutable) {
+                self.push(
+                    w.file,
+                    Diagnostic::error(
+                        Span::new(mutable.start, word.span.end),
+                        format!("\"{}\" is a member, so it cannot be bound", word.name),
+                    )
+                    .hint(format!(
+                        "write {} alone to match the member, or bind another name",
+                        word.name
+                    )),
+                );
+                // Left undeclared, so its `mut` is not also warned of.
+                names.clear();
+                mutables.clear();
+            }
+        }
+        for (i, name) in names.iter().enumerate() {
+            if let Some(first) = names[..i].iter().find(|n| n.name == name.name) {
+                let at = self.at(w.file, first.span);
+                self.push(
+                    w.file,
+                    Diagnostic::error(name.span, format!("\"{}\" is already declared", name.name))
+                        .note(format!("the first is here {at}"))
+                        .hint("rename one"),
+                );
+                continue;
+            }
+            self.declare(w, name, Role::Arm, mutables[i]);
         }
     }
 

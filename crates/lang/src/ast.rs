@@ -1070,8 +1070,11 @@ impl fmt::Display for AssignOp {
 /// ([`ExprKind::If`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IfStmt {
-    /// The condition.
+    /// The condition; when `pattern` is set, the value the pattern tests.
     pub cond: Expr,
+    /// The head pattern of `if pattern := value { }` (reference §4.5): the block runs when it
+    /// takes the value, and binds its names there alone. `None` for a plain condition.
+    pub pattern: Option<Pattern>,
     /// The block run when it holds.
     pub then: Block,
     /// The `else if` or `else` after it.
@@ -1081,6 +1084,14 @@ pub struct IfStmt {
 }
 
 impl IfStmt {
+    /// The names the head pattern binds in `then`, or nothing for a plain condition.
+    #[must_use]
+    pub fn bindings(&self) -> Vec<&Ident> {
+        self.pattern
+            .as_ref()
+            .map_or_else(Vec::new, Pattern::bindings)
+    }
+
     /// Hands `visit` each statement in its blocks and every one nested in them.
     fn each<'a>(&'a self, visit: &mut impl FnMut(&'a Stmt)) {
         self.then.each(visit);

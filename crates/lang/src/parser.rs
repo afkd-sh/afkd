@@ -3302,9 +3302,42 @@ impl<'s> Parser<'s> {
         Ok(target)
     }
 
-    /// `if cond { } [else if … | else { }]`.
+    /// Whether the `if` head here is `pattern :=`, the form that tests one pattern (§4.5):
+    /// an optional `mut`, a name, an optional balanced `( … )` of places, then `:=`. A
+    /// plain condition never starts so, as `:=` does not follow an expression there.
+    fn at_pattern_head(&self) -> bool {
+        let mut i = self.index(0);
+        if self.tokens[i].kind == TokenKind::Kw(Keyword::Mut) {
+            i += 1;
+        }
+        if !matches!(
+            self.tokens.get(i).map(|t| &t.kind),
+            Some(TokenKind::Ident(_))
+        ) {
+            return false;
+        }
+        i += 1;
+        if self.tokens.get(i).map(|t| &t.kind) == Some(&TokenKind::LParen) {
+            match self.closers[i] {
+                usize::MAX => return false,
+                close => i = close + 1,
+            }
+        }
+        self.tokens.get(i).map(|t| &t.kind) == Some(&TokenKind::ColonEq)
+    }
+
+    /// `if cond { } [else if … | else { }]`, or `if pattern := value { } …`, whose block
+    /// runs when the pattern takes the value and binds its names (§4.5).
     fn if_stmt(&mut self) -> PResult<IfStmt> {
         let start = self.bump().start;
+        let pattern = if self.at_pattern_head() {
+            let pattern = self.pattern()?;
+            self.expect(&TokenKind::ColonEq, "`:=` after the pattern")?;
+            self.every_case_if(&pattern);
+            Some(pattern)
+        } else {
+            None
+        };
         let cond = self.with_head(true, Self::expr)?;
         let then = self.block()?;
         let follows = self.at_else();
@@ -3325,10 +3358,32 @@ impl<'s> Parser<'s> {
         };
         Ok(IfStmt {
             cond,
+            pattern,
             then,
             else_,
             span: self.since(start),
         })
+    }
+
+    /// Reports a head `pattern` that takes every case, `_` or `mut name`: the `if` would
+    /// always run, so it is no test (§4.5). Parsing goes on with it.
+    fn every_case_if(&mut self, pattern: &Pattern) {
+        let diag = match &pattern.kind {
+            PatternKind::Any => {
+                Diagnostic::error(pattern.span, "_ takes every case, so this if always runs")
+                    .hint("drop the if and keep its block")
+            }
+            PatternKind::Bind(place) => {
+                let name = place.name().map_or("_", |name| name.name.as_str());
+                Diagnostic::error(
+                    pattern.span,
+                    format!("mut {name} takes every case, so this if always runs"),
+                )
+                .hint(format!("drop the if and bind it: mut {name} := <value>"))
+            }
+            PatternKind::Member { .. } | PatternKind::Error => return,
+        };
+        self.diags.push(diag);
     }
 
     /// `with scope { }`.
