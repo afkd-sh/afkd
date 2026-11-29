@@ -1696,7 +1696,9 @@ Daemon          runs develop  2 machines live, ops  1 machine live
 ```
 
 `Configurations` is what the server says the machine is in, `none: it runs nothing until it is put
-in one` when it is in none. `Daemon` is what this machine's daemon runs and how its link stands:
+in one` when it is in none. Both rows give each configuration by its URL, the last part of its
+address on app.afkd.sh, as `develop`, and not by the name it is shown under there. `Daemon` is what
+this machine's daemon runs and how its link stands:
 `not running`; `connecting to` the server; `linked to` the server with `no configuration sent yet`;
 `runs develop  2 machines live, ops  1 machine live`, naming each configuration it runs with the
 count of its live machines, this one among them; `in no configuration: it runs nothing`; `acme is
@@ -1748,11 +1750,15 @@ installed companion, told that configuration's settings, and the daemon log name
 under the configuration, `companion develop/@acme/webui: started (pid=…)`.
 
 **Names under the configuration.** A joined daemon names what a configuration declares under
-the configuration's name: its service `builder` is `develop/builder` in `afkd status`, `afkd
-top`, `afkd runs`, `status.json` and the daemon log, and `afkd start`, `afkd stop` and `afkd
-queue` take it so, as `afkd queue develop/heavy`. Its code still writes the names it declares:
-`afkd.start("builder")` or `with queue(heavy)` in a run of `develop` reaches `develop/builder`
-and `develop/heavy`, never another configuration's. Its runs are kept under its own root,
+the configuration's URL, the last part of its address on app.afkd.sh: its service `builder` is
+`develop/builder` in `afkd status`, `afkd top`, `afkd runs`, `status.json` and the daemon log, and
+`afkd start`, `afkd stop` and `afkd queue` take it so, as `afkd queue develop/heavy`. The
+configuration `develop` has the same name and URL; a configuration named `Nightly renders` has the
+URL `nightly-renders`, so its service `builder` is `nightly-renders/builder`, never `Nightly
+renders/builder`. Renaming it on app.afkd.sh keeps the URL, so its services, queues, runs and run
+directories (`runs/<url>/…`) keep their names on the machine. Its code still writes the names it
+declares: `afkd.start("builder")` or `with queue(heavy)` in a run of `develop` reaches
+`develop/builder` and `develop/heavy`, never another configuration's. Its runs are kept under its own root,
 `runs/develop/<service>/<run>/` in the state directory, and a service with no `work_dir` works
 in `runs/develop/.work`. `runs_dir` and the `daemon` block's `listen` and `password` are the
 machine's own: a configuration that sets one does not run, and says why. A daemon on its own
@@ -2046,7 +2052,7 @@ It runs nothing until the server sends it a configuration, or keeps running the 
 before the link dropped. `afkd cloud` itself exits `1` there, since it could not ask the server
 either. A joined daemon's `status.json` carries the same state in a `cloud` block: `server`, `link`
 (`connecting`, `connected`, `waiting` or `refused`), the `configurations` it runs, a list of their
-names, `[]` until it is sent one, `assigned`, whether it has taken an assignment since it started,
+URLs, `[]` until it is sent one, `assigned`, whether it has taken an assignment since it started,
 the server's or none once refused or reloaded first, the `reason` it waits for, `since_ms`, when the
 link came to that state, the `fault` that says why the configuration it was last sent does not run,
 what it is `installing`: the `configuration` and its `plugins`, `unpaid`, `true` while the
