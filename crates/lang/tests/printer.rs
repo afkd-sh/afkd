@@ -378,6 +378,7 @@ site :: service(manual) {
 "#;
     let after = r#"import "afkd"
 import "svc:manual"
+
 import "deploy"
 
 ship :: service(manual) {
@@ -522,9 +523,10 @@ fn a_files_description_stays_at_the_top_with_one_blank_line_after_it() {
     let description = "Daily jobs, 日本 ✓.\nA second line of text here.";
     let block = "/// Daily jobs, 日本 ✓.\n/// A second line of text here.\n";
 
-    // Two blank lines after the block, and imports out of order.
+    // Two blank lines after the block, and imports in two sections with no blank line
+    // between them.
     let before = format!("{block}\n\nimport \"std:fs\"\nimport \"apps\"\n\nA :: 1\n");
-    let after = format!("{block}\nimport \"std:fs\"\nimport \"apps\"\n\nA :: 1\n");
+    let after = format!("{block}\nimport \"std:fs\"\n\nimport \"apps\"\n\nA :: 1\n");
     assert_format_keeps_description(&before, &after, description);
 
     // A `//` header comment after the blank line stays below it.
@@ -753,7 +755,7 @@ fn a_test_block_prints_like_a_proc_and_keeps_its_comments_and_its_name() {
 }
 
 #[test]
-fn imports_sort_packages_then_plugins_then_one_blank() {
+fn imports_lay_out_plugins_before_packages_keeping_header_alias_and_trailing_comment() {
     let before = r#"// release.afk - ships a tagged build.
 
 import "@acme/kanban" as kanban
@@ -765,11 +767,12 @@ RELEASE :: "v1.2.0"
 "#;
     let after = r#"// release.afk - ships a tagged build.
 
+import "@acme/chat"
+import "@acme/kanban" as kanban
+
 import "lib" // vendored
 // shared helpers: git and the toolchain
 import "shared" as common
-import "@acme/chat"
-import "@acme/kanban" as kanban
 
 RELEASE :: "v1.2.0"
 "#;
@@ -777,7 +780,7 @@ RELEASE :: "v1.2.0"
 }
 
 #[test]
-fn std_imports_sort_first_then_packages_then_plugins() {
+fn std_imports_sort_first_then_plugins_then_packages_a_blank_line_apart() {
     // A std import keeps its `as`; `afkd` sorts before `std:fs` and that before
     // `svc:webhook`, as their paths do, and two imports on one line split onto their own.
     let before = r#"import "@acme/kanban"; import "shared"
@@ -790,11 +793,143 @@ RELEASE :: "v1.2.0"
     let after = r#"import "afkd"
 import "std:fs" as std_fs
 import "svc:webhook" as hook
-import "lib/日本" // vendored
-import "shared"
+
 import "@acme/kanban"
 
+import "lib/日本" // vendored
+import "shared"
+
 RELEASE :: "v1.2.0"
+"#;
+    assert_format(before, after);
+}
+
+const SECTIONS_AFTER: &str = r#"import "afkd"
+import "ai:claude"
+import "std:env"
+import "std:git"
+
+import "@afkd/linear"
+
+import "shop_fsm"
+"#;
+
+#[test]
+fn imports_come_out_in_sections_from_any_order_and_any_blank_lines() {
+    let lines = [
+        r#"import "shop_fsm""#,
+        r#"import "std:git""#,
+        r#"import "@afkd/linear""#,
+        r#"import "afkd""#,
+        r#"import "ai:claude""#,
+        r#"import "std:env""#,
+    ];
+    let mut orders: Vec<Vec<&str>> = vec![lines.to_vec()];
+    let mut reversed = lines.to_vec();
+    reversed.reverse();
+    orders.push(reversed);
+    for by in 1..lines.len() {
+        let mut rotated = lines.to_vec();
+        rotated.rotate_left(by);
+        orders.push(rotated);
+    }
+    // `afkd` last.
+    let mut last = lines.to_vec();
+    let at = last.iter().position(|line| *line == r#"import "afkd""#);
+    let runtime = last.remove(at.expect("the runtime import is there"));
+    last.push(runtime);
+    orders.push(last);
+
+    for order in orders {
+        for gap in ["\n", "\n\n", "\n\n\n\n"] {
+            let before = format!("{}{gap}DONE :: 1\n", order.join(gap));
+            let after = format!("{SECTIONS_AFTER}\nDONE :: 1\n");
+            assert_format(&before, &after);
+        }
+    }
+}
+
+#[test]
+fn std_imports_alone_are_one_run_with_afkd_first_and_no_blank_line() {
+    let before = r#"import "svc:webhook"
+
+import "std:fs" as std_fs
+
+import "ai:claude"
+
+import "afkd"
+DONE :: 1
+"#;
+    let after = r#"import "afkd"
+import "ai:claude"
+import "std:fs" as std_fs
+import "svc:webhook"
+
+DONE :: 1
+"#;
+    assert_format(before, after);
+}
+
+#[test]
+fn an_empty_section_adds_no_blank_line() {
+    assert_format(
+        "import \"shared\"\nimport \"std:env\"\nDONE :: 1\n",
+        "import \"std:env\"\n\nimport \"shared\"\n\nDONE :: 1\n",
+    );
+    assert_format(
+        "import \"shared\"\nimport \"@acme/chat\"\nDONE :: 1\n",
+        "import \"@acme/chat\"\n\nimport \"shared\"\n\nDONE :: 1\n",
+    );
+    assert_format(
+        "import \"@acme/chat\"\nimport \"std:env\"\nDONE :: 1\n",
+        "import \"std:env\"\n\nimport \"@acme/chat\"\n\nDONE :: 1\n",
+    );
+}
+
+#[test]
+fn a_header_stays_on_top_and_a_comment_moves_with_its_import_below_the_sections_blank_line() {
+    // The comment above `shared` follows the header's blank line, so it is the import's
+    // own: it moves with `shared`, which sorts after `std:git`, and the sections' blank
+    // line sits above it, below the header's.
+    let before = r#"// release.afk — 日本の出荷
+// ships a tagged build
+
+// 共有のヘルパー
+import "shared" // 共有
+import "std:git"
+DONE :: 1
+"#;
+    let after = r#"// release.afk — 日本の出荷
+// ships a tagged build
+
+import "std:git"
+
+// 共有のヘルパー
+import "shared" // 共有
+
+DONE :: 1
+"#;
+    assert_format(before, after);
+}
+
+#[test]
+fn blank_lines_inside_a_section_go_even_around_an_imports_comments() {
+    let before = r#"import "std:fs"
+// 一つ目
+
+// 二つ目
+
+import "std:git" // 最後
+import "std:env"
+DONE :: 1
+"#;
+    let after = r#"import "std:env"
+import "std:fs"
+// 一つ目
+// 二つ目
+import "std:git" // 最後
+
+DONE :: 1
 "#;
     assert_format(before, after);
 }
@@ -4688,7 +4823,7 @@ fn a_hand_aligned_list_between_markers_is_kept_and_its_neighbours_formatted() {
          // fmt: off\n{kept}// fmt: on\nLIMIT ::    3\nNAME::\"日本\"\n"
     );
     let after = format!(
-        "import \"std:text\"\nimport \"@acme/chat\"\n\nA :: 1 // first\n\
+        "import \"std:text\"\n\nimport \"@acme/chat\"\n\nA :: 1 // first\n\
          // fmt: off\n{kept}// fmt: on\nLIMIT :: 3\nNAME  :: \"日本\"\n"
     );
     assert_format(&before, &after);

@@ -7,8 +7,10 @@ import "ai:claude"
 import "std:env"
 import "std:fs"
 import "std:git"
-import "shared"
+
 import "@test/kanban"
+
+import "shared"
 
 HOME       :: env.get("HOME") ?? "/root"
 PROMPTS    :: "docs/agents"

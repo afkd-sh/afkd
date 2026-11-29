@@ -880,6 +880,7 @@ executable, and the operator's config is an ordinary service that imports it:
 <!-- example: trigger-config -->
 ```conf
 import "std:env"
+
 import "@local/inbox"
 
 HOME :: env.get("HOME") ?? "/root"
@@ -1078,6 +1079,7 @@ the reply's `value` and the `words` your manifest declares:
 ```conf
 import "std:env"
 import "svc:interval"
+
 import "@local/echoer"
 
 reviewer :: agent(echoer) { model "fast" }
@@ -1248,6 +1250,7 @@ its slots, `on_run` included — here a nightly digest with no item to act on:
 ```conf
 import "std:env"
 import "svc:interval"
+
 import "@local/inbox"
 
 QUEUE :: "#{env.get("HOME") ?? "/root"}/inbox/queue"
@@ -1381,6 +1384,7 @@ The config sends the message before the build and edits it once the build is don
 ```conf
 import "std:env"
 import "svc:interval"
+
 import "@local/telegram"
 
 HOME :: env.get("HOME") ?? "/root"
@@ -1414,6 +1418,7 @@ a deploy chat, marks it seen, answers it, deploys and edits its answer:
 
 ```conf
 import "std:env"
+
 import "@afkd/telegram"
 
 BOT_TOKEN :: env.get("TELEGRAM_BOT_TOKEN") ?? fail("TELEGRAM_BOT_TOKEN is unset")
@@ -1537,6 +1542,7 @@ The config reads the list once an hour and hands each issue it holds to `comment
 <!-- example: listing-config -->
 ```conf
 import "svc:interval"
+
 import "@local/tracker"
 
 TEAM :: "ENG"
@@ -1698,6 +1704,7 @@ The config:
 ```conf
 import "std:list"
 import "svc:interval"
+
 import "@local/tracker"
 
 TEAM :: "ENG"
@@ -1822,6 +1829,7 @@ ticket's `priority` as one, so it compares with `Urgent`:
 <!-- example: enum-config -->
 ```conf
 import "svc:interval"
+
 import "@local/desk"
 
 watch :: service(interval) {
@@ -1916,6 +1924,7 @@ on-call engineer when the ticket came back urgent:
 ```conf
 import "std:env"
 import "svc:interval"
+
 import "@local/helpdesk"
 
 oncall :: service(interval) {
@@ -2032,6 +2041,7 @@ The config passes its slot's run:
 <!-- example: run-config -->
 ```conf
 import "svc:interval"
+
 import "@local/audit"
 
 deploy :: service(interval) {

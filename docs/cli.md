@@ -1652,6 +1652,36 @@ Which grammar a file is read in follows from its **path**: a plugin's config fil
 `plugins/@scope/name.afk` is a settings file, and every other file is a package file.
 Stdin is always read as a package file.
 
+A file's imports are laid out in sections, whatever order and blank lines they were
+written in: the std packages, `afkd`, `std:`, `ai:` and `svc:`, with `import "afkd"` first
+and the rest by path, then the plugins, `@scope/name`, by path, then the config's own
+packages by path. One blank line stands between two sections and none inside one, and a
+section with no imports leaves no blank line of its own. The file's header comments stay
+at the top, and any other comment above an import moves with it. Written like this:
+
+```text
+import "shop_fsm"
+import "std:git"
+
+import "@afkd/linear"
+import "afkd"
+import "ai:claude"
+import "std:env"
+```
+
+it is formatted as:
+
+```text
+import "afkd"
+import "ai:claude"
+import "std:env"
+import "std:git"
+
+import "@afkd/linear"
+
+import "shop_fsm"
+```
+
 A file is written only when its text changes, in place, so its permissions and any
 symlink to it survive. Each changed file's path is printed on stdout, one per line — the
 same path `--check` prints for a file it would change. Every file is tried, even after
@@ -1697,7 +1727,7 @@ RETRIES :: 3
 The markers go between whole statements, settings, declarations, list items or map
 entries. A `// fmt: off` with no `// fmt: on` after it keeps the rest of its block, list or
 map, or of the file at the top level. Anywhere else, such as among a call's arguments or
-among the imports, which are always sorted, a marker is a plain comment, and so is a
+among the imports, which `afkd fmt` always lays out itself, a marker is a plain comment, and so is a
 `// fmt: on` with no `// fmt: off` before it in its block. `afkd lint` reports each of
 those under `fmt-marker`.
 

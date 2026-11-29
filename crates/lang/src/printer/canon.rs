@@ -1,4 +1,5 @@
-//! What `afkd fmt` settles in the tree before it prints: the import order, and the
+//! What `afkd fmt` settles in the tree before it prints: the import order, in sections
+//! (std with `afkd` first, plugins, the config's own packages), and the
 //! spellings the reference leaves to it (§6.2, §1.7, §4.10, §5.3, §4.8). A default drops a type
 //! its value already gives, an identifier map key loses its quotes, an `sh("…")` assigned
 //! whole becomes the `$` value that runs the same command, where no local or parameter of
@@ -15,25 +16,38 @@ use super::shape;
 use super::verbatim::{self, Markers};
 use crate::ast::{
     AssignOp, BinaryOp, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter,
-    ForStmt, Ident, IfStmt, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, Proc, QName,
-    SettingValue, ShellLine, Slot, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type,
+    ForStmt, Ident, IfStmt, Import, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, Proc,
+    QName, SettingValue, ShellLine, Slot, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type,
     TypeKind, UnaryOp,
 };
+use crate::collection;
 use crate::diag::Span;
 use crate::lexer::{is_identifier, reads_back_as_a_dollar_line, Keyword};
 use crate::parser::{type_like, MATCH};
 
-/// Sorts the imports, std packages first, then packages and plugins, each by path, and
-/// settles every spelling in a package file outside the lines `markers` keep. Returns where
-/// each `return` it dropped was written.
-pub(super) fn apply(file: &mut File, markers: &Markers) -> Vec<Span> {
-    let rank = |kind: ImportKind| match kind {
+/// The section an import of `kind` is laid out in: the std packages, then the plugins, then
+/// the config's own packages.
+pub(super) fn import_section(kind: ImportKind) -> u8 {
+    match kind {
         ImportKind::Std => 0,
-        ImportKind::Package => 1,
-        ImportKind::Plugin => 2,
-    };
-    file.imports
-        .sort_by(|a, b| (rank(a.kind), &a.path).cmp(&(rank(b.kind), &b.path)));
+        ImportKind::Plugin => 1,
+        ImportKind::Package => 2,
+    }
+}
+
+/// Sorts the imports into their sections, std packages, plugins, then the config's own
+/// packages, each by path with `import "afkd"` first among the std ones, and settles every
+/// spelling in a package file outside the lines `markers` keep. Returns where each
+/// `return` it dropped was written.
+pub(super) fn apply(file: &mut File, markers: &Markers) -> Vec<Span> {
+    fn key(import: &Import) -> (u8, bool, &str) {
+        (
+            import_section(import.kind),
+            import.path != collection::RUNTIME,
+            &import.path,
+        )
+    }
+    file.imports.sort_by(|a, b| key(a).cmp(&key(b)));
     let consts: HashMap<String, Expr> = file
         .items
         .iter()

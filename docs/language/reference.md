@@ -690,6 +690,7 @@ report :: proc(name: str) {
 
 ```afk
 import "std:list"
+
 import "@acme/kanban"
 
 Target :: enum { Staging, Production }
@@ -1142,6 +1143,7 @@ A handle is an item a plugin hands over, such as a tracker's card. Its type is d
 
 ```afk
 import "std:list"
+
 import "@acme/kanban"
 
 triage :: service(kanban) {
@@ -3566,6 +3568,7 @@ An agent is a named, pre-tuned AI worker with a deadline. Code asks it with a pr
 ```afk
 import "ai:claude"
 import "ai:codex"
+
 import "@local/echoer"
 
 builder :: agent(claude) {
@@ -3903,6 +3906,7 @@ The `session` setting says which conversation a call to the agent continues:
 
 ```afk
 import "ai:claude"
+
 import "@acme/kanban"
 
 coder :: agent(claude) {
@@ -4019,6 +4023,7 @@ fix_ci :: service(manual) {
 ```afk
 import "ai:claude"
 import "std:fn"
+
 import "@acme/kanban"
 
 /// Posts a comment on the card.
@@ -4847,6 +4852,7 @@ for i in 0..<3 {
 
 ```afk
 import "afkd"
+
 import "@acme/kanban"
 
 develop :: service(kanban) {
@@ -5351,6 +5357,7 @@ A tree of three packages, each file a fence of its own:
 ```afk
 // daemon.afk: package main
 import "svc:daily"
+
 import "clients/acme" as acme_client
 import "shared"
 
@@ -5383,6 +5390,7 @@ heavy :: queue { capacity 2 }
 ```afk
 // clients/acme/deploy.afk: package acme, which imports shared too
 import "svc:manual"
+
 import "shared"
 
 REGION :: "東京 — Tokyo"
@@ -5437,6 +5445,7 @@ An import names a package directory, an installed plugin or a std package:
 - **A path is plain.** It is a string with no `#{…}`, it is not empty, and it is relative: no leading `/`, no `..`, no empty or `.` segment, and no trailing `/`. It does not start with `plugins`. A directory that does not exist, or holds no `.afk` file, is an error whose note lists the importable directories directly under the root.
 - **`@` is a plugin, `:` is std.** A path that starts with `@` is always a plugin, and a package's never does. A path that is `afkd` or holds a `:` is always a std import, so a directory named `afkd` directly under the root is never read as a package, and a config root that holds one with a `.afk` file is a load error, while a nested `lib/afkd`, which binds `afkd`, can be imported. `core`, which names no package but whose import the loader reads as `afkd`'s, is a std import too (§12.5).
 - **Imports come first.** Every import stands before the file's first declaration and its `daemon` block.
+- **`afkd fmt` lays the imports out in sections.** First the std imports, `afkd`, `std:`, `ai:` and `svc:`, with `import "afkd"` first among them, then the plugins, `@scope/name`, then the config's own packages, each section by path. It puts one blank line between two sections and none inside one, whatever the source has, and a section with no imports leaves no blank line. The leading comments of the first import written, up to their last blank line, are the file's header and stay at the top; any other comment moves with its import, with the section's blank line above it.
 - **Per file.** Each file lists its own imports. An import in one file makes nothing visible in its siblings.
 - **Importing loads.** Importing a package loads it, its services included, even when the file uses none of its names.
 - **`as` renames any import**, package, plugin or std, whether or not anything clashes: `import "clients/acme" as acme_client` gives `acme_client.deploy`. In that file the import binds only its `as` name, never its default, the path's last segment. The rename is per file, so a sibling that imports the same package without `as` reaches it under its default, and the package's identity stays its directory's name (§12.7). The `as` name is `lower_snake` and not a reserved word. An `as` equal to the default renames nothing, which is a warning.
@@ -5702,6 +5711,7 @@ The plugin guide's `@local/helpdesk` declares the enum `Priority`, the struct `A
 import "std:env"
 import "std:list"
 import "svc:interval"
+
 import "@local/helpdesk"
 
 ACCOUNT :: helpdesk.Account{ token: env.get("DESK_TOKEN") ?? fail("DESK_TOKEN is unset") }
@@ -5794,6 +5804,7 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 ```afk
 import "std:env"
 import "svc:interval"
+
 import "@local/inbox"
 
 QUEUE :: "#{env.get("HOME") ?? "/root"}/inbox/queue"
@@ -5818,6 +5829,7 @@ The plugin guide's `@local/telegram` returns the message `send` sent, which `edi
 
 ```afk
 import "svc:interval"
+
 import "@local/telegram"
 
 nightly :: service(interval) {
@@ -5876,6 +5888,7 @@ The plugin guide's `@local/tracker` lists issues and orders them, passing a list
 ```afk
 import "std:list"
 import "svc:interval"
+
 import "@local/tracker"
 
 order :: service(interval) {

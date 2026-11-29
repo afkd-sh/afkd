@@ -5,6 +5,7 @@
 
 import "afkd"
 import "svc:manual"
+
 import "tools"
 
 hello :: service(manual) {

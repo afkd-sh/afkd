@@ -111,6 +111,7 @@ A config is a tree of `.afk` files. The entry file is `daemon.afk`; its director
 ```afk
 // daemon.afk
 import "svc:daily"
+
 import "shared"
 
 nightly :: service(daily) {
@@ -1579,6 +1580,7 @@ Full rules: [results and spend](reference.md#74-results-and-spend).
 ```afk
 import "ai:claude"
 import "svc:manual"
+
 import "@acme/kanban"
 
 worker :: agent(claude) {
@@ -2294,6 +2296,7 @@ A tracker's trigger kinds come from a plugin, not from the binary: the plugin po
 
 ```afk
 import "std:env"
+
 import "@acme/kanban"
 
 triage :: service(kanban) {
@@ -2320,6 +2323,7 @@ The plugin checks the tracker when the service starts and then once per `every`,
 import "afkd"
 import "ai:claude"
 import "std:fs"
+
 import "@acme/kanban"
 
 coder :: agent(claude) {

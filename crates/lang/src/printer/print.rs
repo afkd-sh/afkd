@@ -10,6 +10,7 @@ use std::mem;
 
 use unicode_width::UnicodeWidthStr;
 
+use super::canon;
 use super::doc::{render, Doc, Fence, Shift, INDENT};
 use super::verbatim::{self, own_line, Markers, Reading};
 use crate::ast::{
@@ -457,9 +458,11 @@ impl<'s> Printer<'s> {
         self.comments.get(at).is_some_and(|c| c.start < span.end)
     }
 
-    /// The file's header comments, and its imports, in order. The leading comments of
-    /// the import written first, up to their last blank line, are the file's header and
-    /// stay at the top; any others travel with their import.
+    /// The file's header comments, and its imports, in order, in sections: one blank line
+    /// where the section changes and none inside one, so a blank line between an import's
+    /// comments, or before its code, goes too. The leading comments of the import written
+    /// first, up to their last blank line, are the file's header and stay at the top; any
+    /// others travel with their import, the section's blank line above them.
     fn imports(&mut self, imports: &[Import]) -> (String, String) {
         let Some(first) = imports.iter().min_by_key(|import| import.span.start) else {
             return (String::new(), String::new());
@@ -475,10 +478,34 @@ impl<'s> Printer<'s> {
         };
         let header = Self::lines(Vec::new(), &comments[..split], 0);
 
-        let entries = imports
+        // Each import's own comments, with no blank line between them.
+        let leading: Vec<Vec<Comment>> = imports
             .iter()
             .map(|import| {
-                let mut entry = self.entry(0, import.span, &import.trivia, 0, |p| {
+                let own = if std::ptr::eq(import, first) {
+                    &comments[split..]
+                } else {
+                    import.trivia.leading()
+                };
+                own.iter()
+                    .map(|c| Comment {
+                        blank_lines: 0,
+                        ..c.clone()
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let entries = imports
+            .iter()
+            .enumerate()
+            .map(|(i, import)| {
+                let section = canon::import_section(import.kind);
+                let blank = match i.checked_sub(1) {
+                    Some(prev) if canon::import_section(imports[prev].kind) != section => 1,
+                    _ => 0,
+                };
+                let mut entry = self.entry(0, import.span, &import.trivia, blank, |p| {
                     let mut text = format!("import {}", p.slice(import.path_span));
                     if let Some(alias) = &import.alias {
                         text.push_str(" as ");
@@ -486,9 +513,8 @@ impl<'s> Printer<'s> {
                     }
                     Code::new(Doc::text(text))
                 });
-                if std::ptr::eq(import, first) {
-                    entry.leading = &comments[split..];
-                }
+                entry.leading = &leading[i];
+                entry.gap = 0;
                 entry
             })
             .collect();

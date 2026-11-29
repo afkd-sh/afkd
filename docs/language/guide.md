@@ -2802,6 +2802,7 @@ import "std:fs"
 import "std:git"
 import "svc:daily"
 import "svc:manual"
+
 import "shared"
 
 fixer :: agent(claude) {
@@ -3122,6 +3123,7 @@ critic :: agent(claude) {
 import "afkd"
 import "std:env"
 import "std:fs"
+
 import "@afkd/trello"
 
 BOARD :: "https://trello.com/b/BOARDID/app"
@@ -3352,7 +3354,7 @@ Full rules: [slots](reference.md#103-slots), [`self` and service values](referen
 
 Top-level names can come in any order, but a reader finds them faster in this one:
 
-1. the imports, which `afkd fmt` sorts;
+1. the imports, which `afkd fmt` lays out in three sections: std with `afkd` first, then plugins, then the config's own packages;
 2. the constants, each `struct` or `enum` right above the first constant that uses it;
 3. the definitions: jails, queues and agents;
 4. the procs;
@@ -3474,7 +3476,7 @@ publish :: service(manual) {
 }
 ```
 
-- It sorts the imports, puts a blank line between declarations of different kinds, and sets each slot apart.
+- It lays the imports out in sections, std with `afkd` first, then plugins, then the config's own packages, with a blank line between sections. It puts a blank line between declarations of different kinds, and sets each slot apart.
 - It puts each of the `;`-separated settings on a line of its own, and aligns the values of consecutive settings.
 - It drops a setting's list brackets, and writes a map key that is a name, `ops`, without quotes. `"web-ui"` is not a name, so it keeps them.
 - It writes `sh("…")` with one plain string after `:=` as the `$` line that runs the same command. A bare `sh("…")` statement stays, since a `$` line would fail the run where `sh` does not.

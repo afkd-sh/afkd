@@ -214,6 +214,7 @@ fn validate_and_the_daemon_skip_a_broken_test_file_and_a_test_that_shells_out() 
 /// one and a failing one, a missing `want` and a stale one.
 const SNAP_MAIN: &str = r#"import "afkd"
 import "svc:manual"
+
 import "shared"
 
 hello :: service(manual) {

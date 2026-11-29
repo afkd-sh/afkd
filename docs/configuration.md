@@ -1502,6 +1502,7 @@ parked, waiting for a human's reply.
 ```conf
 import "afkd"
 import "ai:claude"
+
 import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"

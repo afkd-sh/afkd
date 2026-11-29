@@ -1,8 +1,10 @@
 import "afkd"
 import "std:list"
 import "std:map"
-import "shared"
+
 import "@test/kanban"
+
+import "shared"
 
 // Where a build ships.
 Target :: enum { Staging, Production }

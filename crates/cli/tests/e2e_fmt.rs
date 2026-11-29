@@ -308,6 +308,27 @@ fn stdin_keeps_a_files_description_at_the_top_with_one_blank_line_after_it() {
 }
 
 #[test]
+fn stdin_lays_the_imports_out_in_sections() {
+    // Written by hand: the std packages with `afkd` first, the plugins, then the config's
+    // own packages, a blank line between sections and none inside one.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let before = "import \"shop_fsm\"\nimport \"std:git\"\n\nimport \"@afkd/linear\"\nimport \"afkd\"\nimport \"ai:claude\"\nimport \"std:env\"\n\nA :: 1\n";
+    let after = "import \"afkd\"\nimport \"ai:claude\"\nimport \"std:env\"\nimport \"std:git\"\n\nimport \"@afkd/linear\"\n\nimport \"shop_fsm\"\n\nA :: 1\n";
+
+    let (code, out, err) = afkd_stdin(root, &["-"], before);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), after, ""));
+
+    let (code, out, err) = afkd_stdin(root, &["--check", "-"], before);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(1), "<stdin>\n", "")
+    );
+    let (code, out, err) = afkd_stdin(root, &["--check", "-"], after);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+}
+
+#[test]
 fn stdin_keeps_a_short_pipe_chain_on_one_line_and_breaks_a_long_one() {
     // Written by hand, so the printer is not the judge of its own output: one space each side
     // of `|>`, a short chain joined onto one line, and a long one broken before each `|>`, a

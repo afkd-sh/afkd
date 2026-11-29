@@ -104,8 +104,8 @@ fn the_complete_example_parses_clean() {
             ("std:env", ImportKind::Std, false),
             ("std:fs", ImportKind::Std, false),
             ("std:git", ImportKind::Std, false),
-            ("shared", ImportKind::Package, false),
             ("@test/kanban", ImportKind::Plugin, false),
+            ("shared", ImportKind::Package, false),
         ]
     );
     assert_eq!(
@@ -464,7 +464,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r#"selfdev/selfdev.afk:175:1: error: missing required setting "board" for service(kanban)
+        r#"selfdev/selfdev.afk:177:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"
