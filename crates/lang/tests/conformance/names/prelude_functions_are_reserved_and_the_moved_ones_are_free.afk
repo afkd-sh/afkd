@@ -6,6 +6,8 @@
 // they are names like any: a proc, a parameter, a local.
 len :: 1 // error: "len" is a reserved word and cannot be a name // hint: pick another name
 contains :: proc(has_key: int) { _ = has_key }
+keys :: proc(m: map[str, int]) -> int { len(m) }
+sort :: proc(xs: list[int]) -> int { len(xs) }
 check :: proc(len: list[str], sort: int) {
   fail := "鍵 ✓"; _ = sort
   keys := [ fail ]; _ = keys
