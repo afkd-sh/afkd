@@ -1,7 +1,7 @@
 // case: check
 // spec: 10.3, 5.3
 // Every slot is a setting whose value is a proc: a service's on_start, on_stop and
-// on_run, a plugin kind's hooks and a schema instance's slot, each written
+// on_run, a plugin kind's hooks and a struct constant's proc field, each written
 // `key proc(params) { … }`, with its parameter list on one line or over several.
 import "afkd"; import "svc:manual"
 import "@test/kanban"
@@ -48,12 +48,12 @@ cards :: service(kanban) {
   on_fail proc(_run: afkd.Run, _card: kanban.Card, _outcome: afkd.Outcome) { }
 }
 
-Target :: schema {
+Target :: struct {
   host: str,
   pick: proc(xs: list[str]) -> str,
 }
 
-staging :: Target {
+STAGING :: Target {
   host "例え.example.com"
   pick proc(xs: list[str]) {
     return xs[0]

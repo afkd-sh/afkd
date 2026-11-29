@@ -5,11 +5,11 @@
 // proc they call at load, a result never compares, so `r == Ok(1)` is no comparison, and a result
 // keys no map, so `{ Ok(1): 1 }` is refused by its key's type and by the parser, which reads a key
 // as a name or a literal.
-Listener :: schema {
+Listener :: struct {
   port: result[int, str] = Ok(80), // error: a constant must be known at load: a call is not
 }
 
-web :: Listener { port Ok(8080) } // error: a constant must be known at load: a call is not
+WEB :: Listener { port Ok(8080) } // error: a constant must be known at load: a call is not
 
 X :: Ok(1) // error: a constant must be known at load: a call is not
 

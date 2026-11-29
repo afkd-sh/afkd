@@ -1,18 +1,13 @@
 // case: fail
 // spec: 2.7, 6.1
 // `!` is a return type only: it stands alone after the `->` of a proc or a proc type, and
-// anywhere else a type is written it is one error, a slot's type and a reply type's
-// included. It is never optional, and neither `!` nor `never` is a reserved word.
+// anywhere else a type is written it is one error, a reply type's included. It is never
+// optional, and neither `!` nor `never` is a reserved word.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
 Job :: struct {
   name: str,
   done: !, // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
-}
-
-Hook :: schema {
-  host: str,
-  run:  proc() -> !, // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
 }
 
 takes :: proc(_x: !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }

@@ -1,7 +1,7 @@
 // case: run
 // spec: 10.3, 5.5
 // A slot written as a proc's name runs that proc as its code, and the proc's return
-// ends the slot. An instance's slot written as a proc's name calls that proc.
+// ends the slot. A struct constant's proc field written as a proc's name calls that proc.
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
@@ -14,7 +14,7 @@ site :: service(manual) {
 ///   _r : The run.
 build :: proc(_r: afkd.Run) {
   $ echo "building — ビルド"
-  host := staging.pick([ "a.example", "b.example" ])
+  host := STAGING.pick([ "a.example", "b.example" ])
   $ echo #{host}
   if host != "" {
     return
@@ -22,12 +22,12 @@ build :: proc(_r: afkd.Run) {
   $ echo never
 }
 
-Target :: schema {
+Target :: struct {
   host: str,
   pick: proc(xs: list[str]) -> str,
 }
 
-staging :: Target {
+STAGING :: Target {
   host "staging.example.com"
   pick first
 }

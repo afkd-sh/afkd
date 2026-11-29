@@ -507,8 +507,8 @@ sweep :: proc() {
 /// A constant is described too.
 LIMIT :: 3
 
-Target :: schema {
-  /// A schema field is described too.
+Target :: struct {
+  /// A struct field is described too.
   retries := 3,
 }
 ";
@@ -528,7 +528,7 @@ sweep :: proc() /// "A proc is described by its lines."
   Mark :: enum { On, Off } /// "A local mark."
   $ true
 LIMIT :: 3 /// "A constant is described too."
-Target :: schema { retries: <none> = 3 /// "A schema field is described too." }
+Target :: struct { retries: <none> = 3 /// "A struct field is described too." }
 "#
     );
 }
@@ -935,9 +935,9 @@ run :: proc(host: str) -> int { 1 }
 }
 
 #[test]
-fn a_schema_and_its_fields_and_slots_take_descriptions() {
-    let schema = "\
-Target :: schema {
+fn a_struct_and_its_fields_and_proc_fields_take_descriptions() {
+    let decl = "\
+Target :: struct {
   /// The host.
   /// 日本 ✓ kept as text, ｗｉｄｅ as it is.
   host: str,
@@ -951,10 +951,10 @@ Target :: schema {
   /// 日本 ✓
   pick: proc(hosts: list[str]) -> str,
 }";
-    assert_described_top_and_local("", schema, "Target");
+    assert_described_top_and_local("", decl, "Target");
     let fields = |src: &str| -> Vec<(String, Option<String>)> {
-        let DeclValue::Schema(decl) = declaration(src, "Target").value else {
-            panic!("a schema in {src:?}");
+        let DeclValue::Struct(decl) = declaration(src, "Target").value else {
+            panic!("a struct in {src:?}");
         };
         decl.fields
             .into_iter()
@@ -972,23 +972,23 @@ Target :: schema {
         ("pick", Some("日本 ✓")),
     ]
     .map(|(name, text)| (name.to_owned(), text.map(str::to_owned)));
-    assert_eq!(fields(&format!("{schema}\n")), expected);
-    let local = format!("holder :: proc() {{\n{}}}\n", indented(schema));
+    assert_eq!(fields(&format!("{decl}\n")), expected);
+    let local = format!("holder :: proc() {{\n{}}}\n", indented(decl));
     assert_eq!(fields(&local), expected);
     // A `:=` field reads its description as a field with a type does.
-    let walked = "Target :: schema {\n  /// Tries.\n  retries := 3,\n}\n";
-    let DeclValue::Schema(decl) = declaration(walked, "Target").value else {
-        panic!("a schema");
+    let walked = "Target :: struct {\n  /// Tries.\n  retries := 3,\n}\n";
+    let DeclValue::Struct(decl) = declaration(walked, "Target").value else {
+        panic!("a struct");
     };
     assert_eq!(decl.fields[0].description.as_deref(), Some("Tries."));
 }
 
 #[test]
-fn a_schema_instance_takes_a_description() {
+fn a_struct_constant_takes_a_description() {
     assert_described_top_and_local(
-        "Target :: schema { host: str }\n\n",
-        "staging :: Target {\n  host \"staging.example.com\"\n}",
-        "staging",
+        "Target :: struct { host: str }\n\n",
+        "STAGING :: Target {\n  host \"staging.example.com\"\n}",
+        "STAGING",
     );
 }
 

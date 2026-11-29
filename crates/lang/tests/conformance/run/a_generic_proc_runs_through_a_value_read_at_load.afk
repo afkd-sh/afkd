@@ -2,7 +2,7 @@
 // spec: 6.7, 5.2, 6.4, 5.5
 // A proc with type parameters runs through each value read at load that holds it, as the
 // type each fits: a constant's struct field as a list of strings and as a list of ints, a
-// parameter's default left out at the call, a schema instance's setting and its slot.
+// parameter's default left out at the call, a struct constant's setting and its proc field.
 import "afkd"; import "svc:manual"; import "std:io"
 
 Check :: struct { name: str, pick: proc(xs: list[str]) -> str? }
@@ -24,13 +24,13 @@ pick_one :: proc(xs: list[str], by: proc(xs: list[str]) -> str? = first) -> str 
   by(xs) ?? "-"
 }
 
-Target :: schema {
+Target :: struct {
   host:   str,
   checks: list[Check],
   pick:   proc(xs: list[str]) -> str?,
 }
 
-staging :: Target {
+STAGING :: Target {
   host   "staging.example.com"
   checks [ Check{ name: "hosts", pick: first } ]
   pick   first
@@ -42,8 +42,8 @@ site :: service(manual) {
     io.println("#{CHECKS[0].name}: #{CHECKS[0].pick(words) ?? "-"}")
     io.println("#{COUNTS[0].name}: #{COUNTS[0].pick([ 3, 4 ]) ?? 0}")
     io.println("default: #{pick_one([ "日本 ✓", "x" ])}")
-    io.println("#{staging.checks[0].name}: #{staging.checks[0].pick([ "a.example", "b" ]) ?? "-"}")
-    io.println("slot: #{staging.pick([ "staging.example.com" ]) ?? "-"}")
+    io.println("#{STAGING.checks[0].name}: #{STAGING.checks[0].pick([ "a.example", "b" ]) ?? "-"}")
+    io.println("slot: #{STAGING.pick([ "staging.example.com" ]) ?? "-"}")
     io.println("empty: #{CHECKS[0].pick([ ]) ?? "nobody"}")
   }
 }

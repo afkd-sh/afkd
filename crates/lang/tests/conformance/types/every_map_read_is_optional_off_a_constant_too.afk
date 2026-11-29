@@ -2,7 +2,7 @@
 // spec: 2.6, 3.6
 // A map read off a constant is a `V?`, as every map read is, whatever parentheses wrap
 // it and wherever it is read: in code, in a constant, in a parameter's default, in a
-// schema field's default and in a setting. A copy of the constant in a local reads alike,
+// struct field's default and in a setting. A copy of the constant in a local reads alike,
 // and so do a computed key, a key taken from a name and a map literal. Where a `str` is
 // wanted, the read takes a fallback or a check, and a read past a key indexes a `V?`.
 import "afkd"; import "svc:manual"
@@ -15,14 +15,14 @@ Checkout :: struct { path: str, labels: map[str, str] }
 
 REPO :: Checkout{ path: "/srv/repo", labels: { "bug 🐞": "triage" } }
 
-Target :: schema {
+Target :: struct {
   dir:    str,
   labels: map[str, str],
   root:   str = SITES["web-ui"] ?? "/srv",
   bare:   str = SITES["web-ui"], // error: expected str, found str?
 }
 
-blog :: Target {
+BLOG :: Target {
   dir    "/srv/日本 blog"
   labels { a: "ラベル ✓" }
 }
@@ -48,7 +48,7 @@ reads :: proc(name: str) {
   need((SITES)["blog"]) // error: expected str, found str? // hint: (SITES)["blog"] may be nil
   need(SITES[("web-ui")]) // error: expected str, found str? // hint: SITES[("web-ui")] may be nil
   need(REPO.labels["bug 🐞"]) // error: expected str, found str? // hint: REPO.labels["bug 🐞"] may be nil
-  need(blog.labels["a"]) // error: expected str, found str? // hint: blog.labels["a"] may be nil
+  need(BLOG.labels["a"]) // error: expected str, found str? // hint: BLOG.labels["a"] may be nil
   need(BARE) // error: expected str, found str? // hint: BARE may be nil
   need(SITES[name]) // error: expected str, found str? // hint: SITES[name] may be nil
   need(SITES[KEY]) // error: expected str, found str? // hint: SITES[KEY] may be nil
@@ -56,7 +56,7 @@ reads :: proc(name: str) {
   need(NESTED["blog"]["dir"]) // error: cannot index a map[str, str]?, which may be nil // hint: NESTED["blog"] may be nil
   need(DIR)
   need(SITES["blog"] ?? "/srv")
-  need(blog.root)
+  need(BLOG.root)
   s := SITES
   need(s["blog"] ?? "/srv")
   b := SITES["blog"]

@@ -1,0 +1,11 @@
+Target :: struct {
+  host:    str,
+  on_done: proc(),
+}
+
+STAGING :: Target {
+  host "staging.example.com"
+  on_done proc() {
+    $ echo notify staging
+  }
+}

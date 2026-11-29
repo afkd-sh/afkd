@@ -1,0 +1,40 @@
+// case: fail
+// spec: 5.4
+// A field written `name := default` is of its default's type, which a struct constant and
+// code are held to as they are to a written type, and its default is a load-time value.
+import "std:time"
+
+Mode :: enum { Fast, Safe }
+
+safe :: proc() {
+}
+
+ship :: proc() {
+}
+
+Target :: struct {
+  host:    str,
+  retries := 3,
+  mode    := Mode.Fast,
+  stamp   := time.now(), // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+}
+
+STAGING :: Target {
+  host    "staging.example.com"
+  retries "five" // error: expected int, found str // note: setting "retries" takes an int
+  mode    Slow // error: mode has no value "Slow" // hint: write one of its words, such as mode Fast // note: mode takes Fast or Safe
+}
+
+PRODUCTION :: Target {
+  host "example.com"
+  mode Safe
+}
+
+CANARY :: Target {
+  host "canary.example.com"
+  mode ship // error: expected Mode, found proc() // note: setting "mode" takes a Mode // hint: write one of Fast or Safe
+}
+
+check :: proc(t: Target) -> bool {
+  t.retries == "x" // error: cannot compare int with str // hint: compare values of one type
+}

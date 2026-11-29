@@ -4,7 +4,7 @@
 // load that holds it, as the type each fits: a constant's struct field as a list of strings and
 // as a list of ints, a constant copied from another, a parameter's default left out at the call,
 // a default under the enclosing proc's own type parameter and one made by a call at load, each
-// called as two types, and a schema instance's slot.
+// called as two types, and a struct constant's proc field.
 import "afkd"; import "svc:manual"; import "std:json"
 
 Word_Reader :: struct { name: str, read: proc(text: str) -> result[list[str], json.Error] }
@@ -43,12 +43,12 @@ read_each[T] :: proc(
   by(text)
 }
 
-Source :: schema {
+Source :: struct {
   name: str,
   read: proc(text: str) -> result[list[str], json.Error],
 }
 
-night :: Source {
+NIGHT :: Source {
   name "night"
   read read_as
 }
@@ -68,7 +68,7 @@ site :: service(manual) {
     seats: list[int] = ok(read_each("[7, 8]")) ?? [ ]
     marks: list[str] = ok(read_each("[\"夜間 ✓\"]")) ?? [ ]
     $ echo made at load: #{seats[0] + seats[1]} #{marks[0]}
-    slot := ok(night.read("[\"夜\"]")) ?? [ ]
-    $ echo #{night.name}: #{slot[0]}
+    slot := ok(NIGHT.read("[\"夜\"]")) ?? [ ]
+    $ echo #{NIGHT.name}: #{slot[0]}
   }
 }

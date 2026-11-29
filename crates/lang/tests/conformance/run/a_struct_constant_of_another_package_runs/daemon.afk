@@ -1,0 +1,27 @@
+// case: run
+// spec: 5.5, 12.4
+// A struct and its constants are exported as any definition is: a proc field of another
+// package's constant is called by its qualified name, and a local constant of that
+// package's struct passes as its type.
+import "afkd"; import "svc:manual"
+
+import "deploy"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    deploy.STAGING.on_done()
+    ship(LOCAL_TARGET)
+    $ echo #{deploy.STAGING.host}
+  }
+}
+
+ship :: proc(t: deploy.Target) {
+  t.on_done()
+}
+
+LOCAL_TARGET :: deploy.Target {
+  host "local ✓"
+  on_done proc() {
+    $ echo notify local
+  }
+}

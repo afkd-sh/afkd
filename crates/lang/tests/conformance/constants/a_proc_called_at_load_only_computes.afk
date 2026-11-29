@@ -10,8 +10,8 @@ import "ai:claude"
 
 builder :: agent(claude)
 
-Hooks :: schema { on_done: proc() }
-quiet :: Hooks { }
+Hooks :: struct { on_done: proc()? }
+QUIET :: Hooks { }
 gate :: proc() { }
 
 probe :: proc() -> str {
@@ -57,7 +57,7 @@ calls_a_value :: proc(hook: proc()) -> int {
   1
 }
 calls_a_slot :: proc() -> int {
-  quiet.on_done()
+  hook := QUIET.on_done; if hook != nil { hook() }
   1
 }
 untaken :: proc() -> str {
@@ -95,7 +95,7 @@ G :: split() // error: split() cannot run at load: it reaches a `parallel` at da
 H :: stamp() // error: stamp() cannot run at load: it reaches time.now at daemon.afk:49 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run time.now in a slot
 I :: local_def() // error: local_def() cannot run at load: it reaches the local definition WIDTH at daemon.afk:52 // hint: a proc called at load declares no local definitions: move WIDTH to the top level
 J :: calls_a_value(gate) // error: calls_a_value() cannot run at load: it reaches the proc value hook at daemon.afk:56 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run the proc value hook in a slot
-K :: calls_a_slot() // error: calls_a_slot() cannot run at load: it reaches the proc value quiet.on_done at daemon.afk:60 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run the proc value quiet.on_done in a slot
+K :: calls_a_slot() // error: calls_a_slot() cannot run at load: it reaches the proc value hook at daemon.afk:60 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run the proc value hook in a slot
 L :: untaken() // error: untaken() cannot run at load: it reaches a `$` command at daemon.afk:65 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a `$` command in a slot
 M :: via_stamp() // error: via_stamp() cannot run at load: it reaches time.now at daemon.afk:49, through via_stamp -> stamp // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run time.now in a slot
 O :: pushes() // error: pushes() cannot run at load: it reaches list.push at daemon.afk:77 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run list.push in a slot

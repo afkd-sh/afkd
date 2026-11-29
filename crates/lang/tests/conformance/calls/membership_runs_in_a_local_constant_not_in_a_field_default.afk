@@ -1,19 +1,15 @@
 // case: fail
 // spec: 14.2, 14.24, 14.25, 5.6, 5.4, 7.1
 // A constant, top-level or local, calls `len`, `list.contains` and `map.has_key` at load. A
-// schema field's default, an instance's field and the arguments of an agent declared with `::`,
+// struct field's default and the arguments of an agent declared with `::`,
 // top-level or in a block, call nothing but env.get(…), so each such call is an error.
 import "afkd"; import "ai:claude"; import "svc:manual"; import "std:list"; import "std:map"
 
 SITES :: { blog: 1, "web-ui": 2, "日本": 3 }
 
-Repo :: schema {
+Repo :: struct {
   n: int = len([ 1 ]), // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
   count: int,
-}
-
-blog :: Repo {
-  count len(SITES) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 }
 
 builder :: agent(claude) { model "opus-#{len(SITES)}" } // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals

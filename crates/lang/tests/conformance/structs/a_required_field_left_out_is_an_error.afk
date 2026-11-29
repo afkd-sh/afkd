@@ -1,0 +1,18 @@
+// case: fail
+// spec: 5.5
+// A field with no default that is not a `T?`, and a proc field that returns a value, must
+// be written; the hint writes one.
+import "afkd"
+
+Target :: struct {
+  host:    str,
+  retries: int = 3,
+  notify:  str?,
+  on_done: proc()?,
+  pick:    proc(xs: list[str]) -> str,
+}
+
+STAGING :: Target { // error: missing required setting "host" for Target // hint: add host "…" // error: missing required setting "pick" for Target // hint: add pick proc(xs) { … }
+  retries 5
+  notify  "ops — 運用"
+}

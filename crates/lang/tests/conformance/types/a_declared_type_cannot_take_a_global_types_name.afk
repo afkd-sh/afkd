@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.1, 5.1
-// `list`, `map` and `result` are global types, and no struct, enum or schema takes one of
+// `list`, `map` and `result` are global types, and no struct or enum takes one of
 // their names, at the top level or in a block. Nor does one take `List`, `Map` or
 // `Result`, which every written type reads as the global one.
 import "afkd"; import "svc:manual"
@@ -9,7 +9,7 @@ list :: struct { items: list[str] } // error: "list" is a global type and cannot
 
 map :: enum { North, South } // error: "map" is a global type and cannot be declared // hint: pick another name
 
-result :: schema { // error: "result" is a global type and cannot be declared // hint: pick another name
+result :: struct { // error: "result" is a global type and cannot be declared // hint: pick another name
   passed: bool,
 }
 

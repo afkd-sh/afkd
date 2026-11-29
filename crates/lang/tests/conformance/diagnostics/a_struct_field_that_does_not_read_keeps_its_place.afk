@@ -1,0 +1,24 @@
+// case: fail
+// spec: 16.2
+// A struct field whose type or default does not read keeps its place, an `Error`
+// standing in, so a constant that sets it is not also setting an unknown one, and the
+// field after it still reads. A required setting a constant really leaves out is
+// still reported.
+import "afkd"
+
+Target :: struct { host: in t } // error: expected a type, found `in`
+
+HOSTED :: Target {
+  host "x"
+}
+
+Mirror :: struct { host: str = 1 + , port: int } // error: expected an expression, found `,`
+
+PRIMARY :: Mirror {
+  host "git.example.com — 日本"
+  port 22
+}
+
+BACKUP :: Mirror { // error: missing required setting "port" for Mirror
+  host "x"
+}

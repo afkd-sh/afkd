@@ -2,7 +2,7 @@
 // spec: 2.3, 3.6
 // A read gives one error per path, over the whole path, whose hint brackets every
 // map key along it; a write gives one per target. A settings line, an interpolation in
-// one and an instance's setting are no different. A dot after a key read in brackets
+// one and a struct constant's setting are no different. A dot after a key read in brackets
 // reads a field of a `V?`, which is the nil error, off a constant as off a local.
 import "afkd"; import "std:env"; import "svc:webhook"
 
@@ -16,9 +16,9 @@ Cfg :: struct { name: str, ports: map[str, int] }
 
 WEB :: Cfg{ name: "web", ports: { web: 8080 } }
 
-Target :: schema { dir: str = SITES.blog.dir } // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
+Target :: struct { dir: str = SITES.blog.dir } // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
 
-blog :: Target {
+BLOG :: Target {
   dir SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
 }
 

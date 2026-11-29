@@ -576,26 +576,6 @@ fn cases() -> Vec<Case> {
             "Repo :: struct {}\n",
         ),
         main_case(
-            "parser/schema_without_fields",
-            "a schema declares at least one field",
-            "Target :: schema {}\n",
-        ),
-        main_case(
-            "parser/optional_slot_field",
-            "a slot field is never optional",
-            "Target :: schema { on_done: proc()? }\n",
-        ),
-        main_case(
-            "parser/slot_field_default",
-            "a slot field has no default",
-            "Target :: schema { on_done: proc(note: str) = \"./notify.sh ✓\" }\n",
-        ),
-        main_case(
-            "parser/slot_type_parameter_without_type",
-            "parameter `xs` of a slot type needs a type",
-            "Target :: schema { pick: proc(xs) -> str }\n",
-        ),
-        main_case(
             "parser/proc_type_parameter_without_type",
             "parameter `dir` of a proc type needs a type",
             "ship :: proc(on_done: proc(dir) -> bool) {\n  _ = on_done\n}\n",
@@ -911,11 +891,6 @@ fn cases() -> Vec<Case> {
             "parse/a_mut_proc_type_parameter_is_positional",
             "a mut parameter is positional",
             "go :: proc(f: proc(mut ~xs: list[str])) {\n  _ = f\n}\n",
-        ),
-        main_case(
-            "parse/a_slot_type_parameter_takes_no_mut",
-            "a slot's parameter takes no mut",
-            "Target :: schema { pick: proc(mut xs: list[str]) -> str }\n",
         ),
         main_case(
             "parse/a_slot_parameter_takes_no_mut",
@@ -1427,24 +1402,9 @@ fn cases() -> Vec<Case> {
             "Repo :: struct { url: str, url: str }\n",
         ),
         main_case(
-            "resolve/schema_field_declared_twice",
-            "field \"host\" is declared twice",
-            "Target :: schema { host: str, host: str = \"例え.example.com\" }\n",
-        ),
-        main_case(
             "resolve/instance_of_a_struct",
             "struct \"Repo\" takes type parameters, which a settings body cannot give",
             "Repo[T] :: struct { url: T }\nMAIN_REPO :: Repo {\n  url \"/srv/リポ\"\n}\n",
-        ),
-        main_case(
-            "resolve/schema_in_a_proc",
-            "a schema is declared at the top level",
-            "go :: proc() {\n  Target :: schema { host: str }\n}\n",
-        ),
-        main_case(
-            "resolve/assign_to_an_instance",
-            "cannot assign to instance \"staging\"",
-            "Target :: schema { host: str }\nstaging :: Target {\n  host \"staging.example.com\"\n}\ngo :: proc() {\n  staging.host = \"例え.example.com\"\n}\n",
         ),
         main_case(
             "resolve/primitive_literal",
@@ -1967,24 +1927,9 @@ fn cases() -> Vec<Case> {
             "import \"std:io\"\n\nreport :: proc(n: int) -> int {\n  io.println(\"✓ 完了 #{n}\")\n}\n",
         ),
         main_case(
-            "check/schema_slot_can_reach_its_end",
-            "slot \"pick\" of \"staging\" can reach its end without returning str",
-            "Target :: schema { pick: proc(xs: list[str]) -> str }\n\nstaging :: Target {\n  pick proc(xs: list[str]) {\n    if len(xs) > 0 {\n      return xs[0]\n    }\n  }\n}\n",
-        ),
-        main_case(
-            "check/schema_literal",
-            "a schema's instance is a settings body, not a literal",
-            "Target :: schema { host: str, retries: int = 3 }\nSTAGING :: Target{ host: \"staging.example.com\", retries: 5 }\n",
-        ),
-        main_case(
-            "check/assign_to_an_instance_field",
-            "cannot assign to a field of t, an instance of Target",
-            "Target :: schema { host: str }\n\ngo :: proc(mut t: Target) {\n  t.host = \"例え.example.com\"\n}\n",
-        ),
-        main_case(
-            "check/schema_slot_read",
-            "\"on_done\" is a slot of Target, called rather than read",
-            "Target :: schema { host: str, on_done: proc() }\n\ngo :: proc(t: Target) {\n  hook := t.on_done\n  _ = hook\n}\n",
+            "check/a_proc_field_can_reach_its_end",
+            "slot \"pick\" of \"STAGING\" can reach its end without returning str",
+            "Target :: struct { pick: proc(xs: list[str]) -> str }\n\nSTAGING :: Target {\n  pick proc(xs: list[str]) {\n    if len(xs) > 0 {\n      return xs[0]\n    }\n  }\n}\n",
         ),
         main_case(
             "check/with_takes_a_scope",
@@ -2430,7 +2375,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/untyped_field_default",
             "nil has no type of its own",
-            "Target :: schema { host: str, notify := nil }\n",
+            "Target :: struct { host: str, notify := nil }\n",
         ),
         main_case(
             "check/untyped_parameter_default",

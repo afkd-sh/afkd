@@ -11,13 +11,13 @@ heavy :: queue { capacity 2 }
 
 Shift :: struct { day: time.Weekday, level: afkd.Priority, effort: claude.Effort }
 
-Plan :: schema {
+Plan :: struct {
   day:    time.Weekday = Mon,
   level:  afkd.Priority = Normal,
   effort: claude.Effort = Medium,
 }
 
-monday :: Plan { day Tue; level High; effort Xhigh }
+MONDAY :: Plan { day Tue; level High; effort Xhigh }
 
 reviewer :: agent(claude) {
   model  "sonnet"
@@ -53,7 +53,7 @@ site :: service(manual) {
     days: list[time.Weekday] = [ Mon, Tue, Sat ]
     writer := claude.agent(effort=High, model="sonnet")
     $ echo #{next_day(Sat)} #{next_day(Sun, level=High)} #{is_weekend(Sun)} #{day} #{level}
-    $ echo #{shift.day} #{shift.effort} #{rank()[Mon] ?? Low} #{len(days)} #{monday.effort}
+    $ echo #{shift.day} #{shift.effort} #{rank()[Mon] ?? Low} #{len(days)} #{MONDAY.effort}
     _ = ask writer("go")
   }
 }

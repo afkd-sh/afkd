@@ -2,12 +2,13 @@
 // spec: 5.2, 3.5
 // A constant is evaluated whole at load, so a `fail(…)` in its value stands only as the right
 // side of `??`, where it runs when the left side gives no value: anywhere else it would
-// always fail the load, and is refused with a hint naming the form. A schema field's
-// default, an instance's field and an agent's setting call nothing, so a `fail(…)` fallback
-// there is refused as any call is. The code reading them adds nothing.
+// always fail the load, and is refused with a hint naming the form. A struct field's
+// default and an agent's setting call nothing, so a `fail(…)` fallback there is refused as
+// any call is; a struct constant's field is evaluated as a constant is, and its fallback
+// runs at load. The code reading them adds nothing.
 import "afkd"; import "ai:claude"; import "std:env"; import "svc:manual"
 
-Repo :: schema {
+Repo :: struct {
   token: str = env.get("REPO_TOKEN") ?? fail("REPO_TOKEN is unset"), // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
   name:  str,
 }
@@ -16,9 +17,9 @@ NOTHING :: fail() // error: a constant must be known at load: a call is not // h
 LISTED  :: [ "日本 ✓", fail("no item") ] // error: a constant must be known at load: a call is not // hint: in a constant's value, fail(…) runs only as the right side of ??
 FIRST   :: fail("left — 日本 ✓") ?? "x" // error: a constant must be known at load: a call is not // hint: in a constant's value, fail(…) runs only as the right side of ??
 
-site :: Repo {
+SITE :: Repo {
   name  "日本 ✓"
-  token env.get("SITE_TOKEN") ?? fail("SITE_TOKEN is unset") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+  token env.get("SITE_TOKEN") ?? fail("SITE_TOKEN is unset") // error: failed at load: SITE_TOKEN is unset // hint: the fail(…) after ?? runs when the left side is nil at load; set what the left side reads, or give ?? a value to fall back on
 }
 
 writer :: agent(claude) {
@@ -29,7 +30,7 @@ go :: service(manual) {
   on_run proc(_run: afkd.Run) {
     nothing := NOTHING
     listed := LISTED
-    $ echo #{nothing} #{listed[0]} #{FIRST} #{site.name}
+    $ echo #{nothing} #{listed[0]} #{FIRST} #{SITE.name}
     _ = ok(ask writer("one line — 日本")) ?? ""
   }
 }

@@ -1,0 +1,14 @@
+// case: check
+// spec: 5.5, 6.3
+// A cycle through proc fields may cross packages: this package's struct constant calls
+// another package's proc, which calls the proc field back through a value of its struct,
+// and that package's own constant calls back a proc of its package.
+import "afkd"
+import "deploy"
+
+LOCAL_TARGET :: deploy.Target {
+  host "localhost"
+  on_done proc() {
+    deploy.ship(LOCAL_TARGET)
+  }
+}

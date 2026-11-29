@@ -28,13 +28,13 @@ Hooks :: struct {
   say:  proc(text: str, ~via: str, ~loud: bool = _) -> str,
 }
 
-Target :: schema {
+Target :: struct {
   host:  str,
   steps: list[proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool],
   says:  list[proc(text: str, ~via: str, ~loud: bool = _) -> str],
 }
 
-staging :: Target {
+STAGING :: Target {
   host  "staging.例え.example"
   steps retry
   says  notify
@@ -131,11 +131,11 @@ nightly :: proc() {
   _ = strictly(retry)
   _ = strictly(f)
 
-  for s in staging.steps {
+  for s in STAGING.steps {
     _ = s("cargo build")
     _ = s("cargo test", 5, pause=1m)
   }
-  for s in staging.says {
+  for s in STAGING.says {
     _ = s("deployed", via="mail", loud=true)
   }
 

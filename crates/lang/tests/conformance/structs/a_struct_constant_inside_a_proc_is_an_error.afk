@@ -1,0 +1,19 @@
+// case: fail
+// spec: 5.4, 5.5
+// A struct constant is written as a settings body at the top level only.
+import "afkd"
+
+Target :: struct {
+  host:    str,
+  retries: int = 3,
+  notify:  str?,
+  on_done: proc()?,
+  pick:    (proc(xs: list[str]) -> str)?,
+}
+
+ship :: proc() {
+  STAGING :: Target { // error: a settings body is written at the top level only // hint: write `Target{ host: "staging.example.com" }`
+    host "staging.example.com"
+  }
+  $ echo shipped
+}

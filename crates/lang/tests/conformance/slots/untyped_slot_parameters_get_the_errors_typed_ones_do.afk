@@ -44,7 +44,7 @@ untyped_cards :: service(kanban) {
   }
 }
 
-Target :: schema {
+Target :: struct {
   pick: proc(hosts: list[str]) -> str,
 }
 
@@ -56,13 +56,13 @@ shout :: proc(text: str) {
   $ echo #{text}
 }
 
-typed_target :: Target {
+TYPED_TARGET :: Target {
   pick proc(hosts: list[str]) {
     return len(hosts) // error: expected str, found int
   }
 }
 
-untyped_target :: Target {
+UNTYPED_TARGET :: Target {
   pick proc(hosts) {
     return len(hosts) // error: expected str, found int
   }

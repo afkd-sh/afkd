@@ -2,8 +2,8 @@
 // spec: 6.7, 5.2, 6.4, 5.5
 // A proc with type parameters named as a value read at load takes its types from the proc
 // type it fits, as it does in code: a struct field's value in a constant, as one type in one
-// constant and another in the next, a parameter's default, a setting of a schema instance,
-// a schema instance's slot and a service's slot.
+// constant and another in the next, a parameter's default, a setting of a struct constant,
+// a struct constant's proc field and a service's slot.
 import "afkd"; import "svc:manual"; import "std:io"
 
 Check :: struct { name: str, pick: proc(xs: list[str]) -> str? }
@@ -29,13 +29,13 @@ pick_one :: proc(xs: list[str], by: proc(xs: list[str]) -> str? = first) -> str 
   by(xs) ?? "-"
 }
 
-Target :: schema {
+Target :: struct {
   host:   str,
   checks: list[Check],
   pick:   proc(xs: list[str]) -> str?,
 }
 
-staging :: Target {
+STAGING :: Target {
   host   "staging.example.com"
   checks [ Check{ name: "Zoë", pick: first } ]
   pick   first

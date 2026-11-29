@@ -1,0 +1,16 @@
+// case: fail
+// spec: 5.4, 2.7
+// A proc type goes wherever a type goes (§5.1): a struct's field, a parameter, a list's
+// item. A parameter of a proc type needs a type, and a struct declares at least one field.
+
+ship :: proc(_on_done: proc()) {
+}
+
+Hooks :: struct { done: proc() }
+
+Target :: struct {
+  pick:    proc(xs) -> str, // error: parameter `xs` of a proc type needs a type // hint: write `xs: T`
+  hooks:   list[proc()],
+}
+
+Empty :: struct { } // error: a struct declares at least one field // hint: write its fields: `Name :: struct { field: type, … }`

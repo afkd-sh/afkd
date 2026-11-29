@@ -2,10 +2,10 @@
 // A code slot left open at the end of the file, its last token ending in a wide
 // character, is the parser's error: the checker does not also say it can reach its
 // end, at a span that splits the character.
-Target :: schema {
+Target :: struct {
   pick: proc(xs: list[str]) -> str,
 }
 
-staging :: Target { // error: unclosed `{`
+STAGING :: Target { // error: unclosed `{`
   pick proc(xs: list[str]) { // error: unclosed `{`
     $ echo 日本

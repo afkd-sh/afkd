@@ -2804,7 +2804,7 @@ main :: proc() {
 #[test]
 fn a_type_alias_with_type_parameters_is_read_at_load() {
     // reference §2.14 at load (§5.2): constants built through an alias of a struct, with type
-    // parameters or none, a proc run at load that builds one, a schema instance whose fields
+    // parameters or none, a proc run at load that builds one, a struct constant whose fields
     // are typed through aliases with type parameters, so a lone item is a list and a bare
     // word a member, and math.sum's zero of an empty list typed so.
     let place = Place::new();
@@ -2825,12 +2825,12 @@ Odd[T]   :: Job
 Many[T]  :: list[T]
 Outer[U] :: Many[U]
 
-Target :: schema {
+Target :: struct {
   hosts: Many[str],
   stages: Outer[Stage],
 }
 
-staging :: Target {
+STAGING :: Target {
   hosts "夜間.example.com"
   stages Canary
 }
@@ -2853,8 +2853,8 @@ NOTHING :: total([ ])
 
 main :: proc() {
   io.println("#{FIRST.value} #{TWO.value} #{WORKER.name} #{LIST[0].seen[0]} #{MADE.value} #{NOTHING}")
-  for host in staging.hosts {
-    io.println("#{host} #{len(staging.stages)} #{staging.stages[0] == Canary}")
+  for host in STAGING.hosts {
+    io.println("#{host} #{len(STAGING.stages)} #{STAGING.stages[0] == Canary}")
   }
 }
 "##,

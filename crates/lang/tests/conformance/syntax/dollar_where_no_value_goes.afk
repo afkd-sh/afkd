@@ -8,9 +8,9 @@ Repo :: struct {
   a: str = $ ls 日本
 }
 
-// A schema field's default and a call's argument are the same: the `$` line takes the
-// `,` that would end its line, so the list is not also missing its trailing one.
-Mirror :: schema {
+// A second struct field's default and a call's argument are the same: the `$` line takes
+// the `,` that would end its line, so the list is not also missing its trailing one.
+Mirror :: struct {
   path: str,
   // error-next: expected an expression, found a `$` line
   host: str = $ hostname

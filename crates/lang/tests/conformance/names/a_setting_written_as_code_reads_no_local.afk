@@ -2,14 +2,14 @@
 // spec: 12.6, 5.3, 5.5, 16.4
 // A setting reads no local: the bare word `Canary` is a member, not a name, and
 // `Stage.Stable` and a constant are read where the setting stands, outside every proc
-// and slot. So a slot of the same instance whose locals are named like the setting's words,
-// and a proc whose local agent is made by a call, `effort=High`, beside a local `high`, warn
-// of nothing.
+// and slot. So a proc field of the same struct constant whose locals are named like the
+// setting's words, and a proc whose local agent is made by a call, `effort=High`, beside a
+// local `high`, warn of nothing.
 import "ai:claude"
 
 Stage :: enum { Canary, Stable }
 
-Target :: schema {
+Target :: struct {
   pinned:  Stage,
   order:   list[Stage],
   on_ship: proc(name: str),
@@ -17,7 +17,7 @@ Target :: schema {
 
 LIVE :: Stage.Canary
 
-canary_lane :: Target {
+CANARY_LANE :: Target {
   pinned  Canary
   order   [ Stage.Stable, LIVE ]
   on_ship proc(name: str) {

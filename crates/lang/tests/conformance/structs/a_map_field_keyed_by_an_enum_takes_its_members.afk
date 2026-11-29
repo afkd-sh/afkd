@@ -1,0 +1,25 @@
+// case: fail
+// spec: 5.5
+// A struct's map field keyed by an enum takes the enum's members as keys in a struct
+// constant's settings, bare or quoted as any key is, an optional one too, and a key that is
+// no member is the enum's own error, with its did-you-mean. Code reads the field keyed by a
+// `Member`.
+Target :: enum { Staging, Production }
+
+Rollout :: struct {
+  counts: map[Target, int],
+  owners: map[Target, str]?,
+}
+
+NIGHTLY :: Rollout {
+  counts { Staging: 1, Production: 2 }
+  owners { "Staging": "ada — 試験" }
+}
+
+BROKEN :: Rollout {
+  counts { Stagng: 1 } // error: Target has no member "Stagng" // hint: did you mean Staging?
+}
+
+total :: proc(r: Rollout) -> int {
+  (r.counts[Staging] ?? 0) + len(r.owners ?? { })
+}

@@ -15,7 +15,7 @@
 //! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
 //! `work_dir` it gives is judged against the jail's binds by `afkd lint` alone. A chain of
 //! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
-//! A setting takes a word bare, `keep_runs Always`, and a schema's enum field takes a member in
+//! A setting takes a word bare, `keep_runs Always`, and a struct's enum field takes a member in
 //! full, bare or a constant of it, while code writes `effort=High` the same way and the dotted
 //! form is gone. A member is written bare wherever its enum is expected and is an unknown name
 //! where none is, with the hint that writes its enum in full or types a result's local. A
@@ -1213,7 +1213,7 @@ fn a_chain_of_8000_type_aliases_is_one_error_not_a_crash() {
 
 #[test]
 fn a_setting_and_code_write_a_member_bare_and_no_dotted_form_is_left() {
-    // A setting takes a word bare, `Always`, and an enum field of a schema takes a member in
+    // A setting takes a word bare, `Always`, and an enum field of a struct takes a member in
     // full, bare or a constant of it (reference §2.4, §5.3); code writes `effort=High` the same
     // way, a word that is no member of the enum is an unknown name hinted with the nearest
     // member, and the dotted form is no expression at all.
@@ -1230,7 +1230,7 @@ fn a_setting_and_code_write_a_member_bare_and_no_dotted_form_is_left() {
         "  paths  \"docs — 日本\"\n  events [ Create ]",
         "    $ echo \"#{len(changes)}\"\n",
     );
-    let stages = "Stage :: enum { Canary, Stable }\n\nTarget :: schema {\n  stage: Stage,\n  order: list[Stage],\n}\n\nLIVE :: Stage.Canary\n\nstaging :: Target {\n  stage Stage.Canary\n  order [ Canary, LIVE ]\n}\n";
+    let stages = "Stage :: enum { Canary, Stable }\n\nTarget :: struct {\n  stage: Stage,\n  order: list[Stage],\n}\n\nLIVE :: Stage.Canary\n\nSTAGING :: Target {\n  stage Stage.Canary\n  order [ Canary, LIVE ]\n}\n";
     let dir = dir_with_config(&main(&format!("{lane}\n{ship}\n{docs}\n{stages}")));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");

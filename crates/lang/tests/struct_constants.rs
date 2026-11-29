@@ -1,6 +1,6 @@
 //! A struct constant written as a settings body (reference §5.3): `DEV_TEAM :: Team { key
 //! "DEV" … }` is the constant the literal of the same fields makes. What loads clean and what
-//! each mistake reports are the cases in `conformance/run/` and `conformance/schemas/`; these
+//! each mistake reports are the cases in `conformance/run/` and `conformance/structs/`; these
 //! tests pin what a load makes of one: its value, beside the literal's, the fields it leaves
 //! out, and the procs its in-place proc fields are.
 

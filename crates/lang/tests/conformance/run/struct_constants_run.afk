@@ -1,0 +1,41 @@
+// case: run
+// spec: 5.5
+// The struct example of §5.11: `deploy(STAGING)` runs its `on_done`, and
+// `deploy(PRODUCTION)` leaves it out, so calling it after a nil check does nothing. A field
+// left out takes its default.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    deploy(STAGING)
+    deploy(PRODUCTION)
+    $ echo #{PRODUCTION.retries} #{STAGING.retries}
+  }
+}
+
+Target :: struct {
+  host:    str,
+  retries: int = 3,
+  notify:  str?,
+  on_done: proc()?,
+}
+
+STAGING :: Target {
+  host "staging.example.com"
+  on_done proc() {
+    $ echo notify staging
+  }
+}
+
+PRODUCTION :: Target {
+  host    "example.com"
+  retries 5
+}
+
+deploy :: proc(t: Target) {
+  $ echo deploy #{t.host}
+  hook := t.on_done
+  if hook != nil {
+    hook()
+  }
+}

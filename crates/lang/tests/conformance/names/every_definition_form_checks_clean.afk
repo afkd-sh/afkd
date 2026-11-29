@@ -1,8 +1,8 @@
 // case: check
 // spec: 5.1
 // Every definition form of §4.2's table, each used, with a struct type beside them:
-// a queue bare and with a body, a jail, an agent, a proc, a service, a schema and
-// an instance of it.
+// a queue bare and with a body, a jail, an agent, a proc, a service, a struct and
+// a struct constant of it.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
 light :: queue
@@ -25,12 +25,12 @@ Note :: struct {
   tries: int,
 }
 
-Target :: schema {
+Target :: struct {
   host:  str,
   ready: bool = false,
 }
 
-staging :: Target {
+STAGING :: Target {
   host "staging.example.com"
 }
 
@@ -42,7 +42,7 @@ publish :: service(manual) {
   queue   heavy
   jail    work_jail
   on_run proc(_run: afkd.Run) {
-    match ask writer(describe(staging, Note{ title: "日本 ✓", tries: 2 })) {
+    match ask writer(describe(STAGING, Note{ title: "日本 ✓", tries: 2 })) {
       Ok(_) => { }
       Err(e) => fail(e.message)
     }

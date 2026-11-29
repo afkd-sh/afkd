@@ -1,8 +1,8 @@
 // case: fail
 // spec: 5.2, 14.9
 // No load-time place holds `int.to_str` or `float.to_str`: a constant's list, map or struct
-// literal, a local definition, a schema field's default and an instance's field are each read
-// at load, and neither function is known there.
+// literal, a local definition, a struct field's default and a struct constant's field are each
+// read at load, and neither function is known there.
 import "std:float"
 import "std:int"
 
@@ -17,12 +17,12 @@ M :: { "a — 日本": float.to_str } // error: a constant must be known at load
 
 S :: Label{ name: "比率", show: float.to_str } // error: a constant must be known at load: float.to_str is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 
-Report :: schema {
+Report :: struct {
   checks: list[proc(n: int) -> str] = [ int.to_str ], // error: a constant must be known at load: int.to_str is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
   shows: list[proc(x: float) -> str],
 }
 
-nightly :: Report {
+NIGHTLY :: Report {
   shows [ float.to_str ] // error: a constant must be known at load: float.to_str is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 }
 

@@ -1,8 +1,8 @@
 // case: run
 // spec: 6.3, 5.5, 6.6
 // Procs call each other in cycles of every kind, and run: a proc that calls itself, two that
-// call each other, a call through a value in a list, through `fn.partial`, through a schema's
-// slot, and a cycle through another package that calls a proc value back.
+// call each other, a call through a value in a list, through `fn.partial`, through a struct
+// constant's proc field, and a cycle through another package that calls a proc value back.
 import "afkd"; import "svc:manual"; import "std:fn"
 
 import "shared"
@@ -49,18 +49,18 @@ sum_to :: proc(n: int, acc: int) -> int {
   next(n - 1)
 }
 
-Target :: schema {
+Target :: struct {
   host: str,
   hop:  proc(n: int) -> str,
 }
 
-relay :: Target {
+RELAY :: Target {
   host "relay — 中継"
   hop proc(n: int) {
     if n == 0 {
-      return relay.host
+      return RELAY.host
     }
-    return relay.hop(n - 1)
+    return RELAY.hop(n - 1)
   }
 }
 
@@ -74,7 +74,7 @@ site :: service(manual) {
     $ echo #{is_even(10)} #{is_odd(7)}
     $ echo #{halve(16)}
     $ echo #{sum_to(4, 0)}
-    $ echo #{relay.hop(3)}
+    $ echo #{RELAY.hop(3)}
     $ echo #{ping(2)}
   }
 }

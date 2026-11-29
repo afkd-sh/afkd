@@ -7,7 +7,7 @@
 // are these, each with the error that refuses it
 // (`types/a_result_built_bare_where_no_load_time_value_or_comparison_goes_is_an_error.afk` holds
 // them): a comparison, since a result never compares (§2.13), `r == Ok(1)` being "result[int, str]
-// values cannot be compared"; a constant `X :: Ok(1)`, a setting `port Ok(1)` and a schema field's
+// values cannot be compared"; a constant `X :: Ok(1)`, a setting `port Ok(1)` and a struct field's
 // default `port: result[int, str] = Ok(1)`, each "a constant must be known at load: a call is not",
 // which no call of a proc stands in for there; a parameter's default `r: result[int, str] =
 // Ok(1)`, "a default is a load-time value"; and a map key, since a result keys no map,

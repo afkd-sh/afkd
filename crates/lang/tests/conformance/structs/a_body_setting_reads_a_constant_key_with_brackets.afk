@@ -1,0 +1,13 @@
+// case: check
+// spec: 5.5, 5.3
+// A struct constant's setting is a settings line, so it reads a constant's key with brackets
+// and its fallback (§4.3), in an interpolation too.
+
+SITES :: { blog: "/srv/ブログ 📝", "web-ui": "ui — 日本" }
+
+Target :: struct { dir: str, url: str }
+
+BRACKETED :: Target {
+  dir SITES["blog"] ?? "/srv"
+  url "https://#{SITES["web-ui"] ?? "localhost"}/x"
+}

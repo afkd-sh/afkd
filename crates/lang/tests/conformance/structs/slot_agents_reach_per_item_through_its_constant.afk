@@ -1,0 +1,33 @@
+// case: fail
+// spec: 5.5, 7.5
+// An agent a struct constant's proc field calls is used by every service that reaches the
+// field (§9.4): here through its constant.
+import "afkd"; import "svc:daily"; import "ai:claude"
+import "@test/kanban"
+
+groomer :: agent(claude) {
+  session Per_Item // error: session=Per_Item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afk:28), and service(daily) claims nothing // hint: drop session=Per_Item, or use the agent only under a claiming trigger
+}
+
+Target :: struct {
+  host:    str,
+  on_done: proc(),
+}
+
+STAGING :: Target {
+  host "staging.example.com"
+  on_done proc() {
+    _ = ask groomer("groom the deploy of #{STAGING.host} — 日本")
+  }
+}
+
+deploy :: proc(t: Target) {
+  t.on_done()
+}
+
+nightly :: service(daily) {
+  at [ "09:00" ]
+  on_run proc(_run: afkd.Run) {
+    STAGING.on_done()
+  }
+}

@@ -12,13 +12,13 @@ WS :: tracker.Workspace{ api_key: "lin_api_0123456789", watch: [ Urgent, High ] 
 
 Alert :: struct { level: tracker.Priority, history: list[tracker.Priority] }
 
-Policy :: schema {
+Policy :: struct {
   level:   tracker.Priority = Normal,
   levels:  list[tracker.Priority] = [ Urgent, High ],
   by_name: map[str, tracker.Priority] = { web: High },
 }
 
-strict :: Policy { level Urgent; levels [ Low ] }
+STRICT :: Policy { level Urgent; levels [ Low ] }
 
 rank :: proc(p: tracker.Priority = Normal, ~floor: tracker.Priority = Low) -> tracker.Priority {
   if p == floor {

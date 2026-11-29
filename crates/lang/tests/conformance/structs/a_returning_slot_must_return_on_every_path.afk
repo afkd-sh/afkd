@@ -1,0 +1,32 @@
+// case: fail
+// spec: 5.5
+// A returning proc field returns its type on every path, and a proc field with no return
+// type returns no value.
+import "afkd"
+
+Target :: struct {
+  host:    str,
+  retries: int = 3,
+  notify:  str?,
+  on_done: proc()?,
+  pick:    proc(xs: list[str]) -> str,
+}
+
+STAGING :: Target {
+  host "staging.example.com"
+  pick proc(xs: list[str]) {
+    if len(xs) > 0 {
+      return xs[0]
+    }
+  } // error: slot "pick" of "STAGING" can reach its end without returning str // hint: end every path with return or fail(…)
+  on_done proc() {
+    return "done" // error: slot "on_done" declares no return type, so return takes no value // hint: declare it in the schema's slot type, as in name: proc() -> T
+  }
+}
+
+PRODUCTION :: Target {
+  host "example.com"
+  pick proc(_xs: list[str]) {
+    return 1 // error: expected str, found int // note: pick returns str (daemon.afk:29) // hint: write "1"
+  }
+}

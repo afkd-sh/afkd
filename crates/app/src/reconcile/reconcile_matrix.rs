@@ -215,27 +215,27 @@ other :: service(manual) {
 }
 "#;
 
-/// A schema instance's slot, called through the instance.
+/// A struct constant's proc field, called through the constant.
 const INSTANCE_SLOT: &str = r#"import "afkd"; import "svc:manual"; import "ai:claude"
 
 s :: agent(claude) { model "opus" }
 o :: agent(claude) { model "opus" }
 
-Target :: schema {
+Target :: struct {
   host:    str,
   on_done: proc(),
 }
 
-staging :: Target {
+STAGING :: Target {
   host "staging.example.com"
   on_done proc() {
-    _ = ask s("groom the deploy of #{staging.host} — 日本")
+    _ = ask s("groom the deploy of #{STAGING.host} — 日本")
   }
 }
 
 deployer :: service(manual) {
   on_run proc(run: afkd.Run) {
-    staging.on_done()
+    STAGING.on_done()
   }
 }
 
@@ -252,8 +252,8 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
     // (the live miss: `aa`'s timeout doubled), one sent to by a service's own slot, one
     // held in a local and one passed as an argument; a sandbox entered by a `with` inside a
     // called proc and one named by the `jail` key; a proc a service calls, directly or
-    // as `consult`. Then a proc value called through a loop variable, and a schema instance's
-    // slot called through the instance. An agent nothing reaches drifts nothing.
+    // as `consult`. Then a proc value called through a loop variable, and a struct constant's
+    // proc field called through the constant. An agent nothing reaches drifts nothing.
     let model = |agent: &str, from: &str, to: &str| {
         (
             format!("{agent} :: agent(claude) {{ model \"{from}\" }}"),
@@ -319,8 +319,8 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
     }
 }
 
-/// Slots written as a proc's name: two services' `on_run`, another's, and a schema
-/// instance's slot called through the instance.
+/// Slots written as a proc's name: two services' `on_run`, another's, and a struct
+/// constant's proc field called through the constant.
 const NAMED_SLOT: &str = r#"import "afkd"; import "svc:manual"; import "ai:claude"
 
 g :: agent(claude) { model "opus" }
@@ -342,12 +342,12 @@ note :: proc() {
   $ echo "deployed — 配備"
 }
 
-Target :: schema {
+Target :: struct {
   host:    str,
   on_done: proc(),
 }
 
-staging :: Target {
+STAGING :: Target {
   host    "staging.example.com"
   on_done note
 }
@@ -368,7 +368,7 @@ bystander :: service(manual) {
 
 deployer :: service(manual) {
   on_run proc(run: afkd.Run) {
-    staging.on_done()
+    STAGING.on_done()
   }
 }
 "#;
@@ -377,8 +377,8 @@ deployer :: service(manual) {
 fn a_v2_edit_to_a_proc_a_slot_names_drifts_every_service_naming_it() {
     // A slot written as a proc's name holds that proc's code, so an edit to its body, or
     // to an agent it reaches, drifts every service that names it and no other; a comment
-    // inside it drifts nothing. An instance's slot written as a proc's name is reached
-    // through the instance.
+    // inside it drifts nothing. A struct constant's proc field written as a proc's name is
+    // reached through the constant.
     let rows: [(&str, &str, &[&str]); 5] = [
         (
             "  $ cargo build --release\n",

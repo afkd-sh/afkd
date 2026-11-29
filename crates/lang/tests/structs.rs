@@ -112,10 +112,10 @@ site [site] = -
 fn a_bare_name_fills_its_field() {
     // A name after the `{` of a type-like name opens a literal, so a field may be written
     // alone first; after a value, or a constant's all-capital name, the `{` is a block's, and
-    // after `::` a setting line keeps it an instance.
+    // after `::` a setting line keeps it a settings body.
     let src = r#"X :: Check{ name, ok: true, log }
 Y :: shared.Repo{ path }
-site :: Target {
+SITE :: Target {
   host "日本"
 }
 p :: proc(name: str, ok: bool, log: str, n: int, paths: list[str]) {
@@ -136,7 +136,7 @@ p :: proc(name: str, ok: bool, log: str, n: int, paths: list[str]) {
         &tree(src),
         r#"X :: Check{name, ok: true, log}
 Y :: shared.Repo{path}
-site :: Target
+SITE :: Target
   host "日本"
 p :: proc(name: str, ok: bool, log: str, n: int, paths: list[str])
   c := Check{log, name, ok: false}

@@ -342,26 +342,6 @@ daemon.afk:1:9: error: a struct declares at least one field
 Repo :: struct {}
         ^^^^^^^^^
   hint: write its fields: `Name :: struct { field: type, … }`
-== parser/schema_without_fields ==
-daemon.afk:1:11: error: a schema declares at least one field
-Target :: schema {}
-          ^^^^^^^^^
-  hint: write its fields: `Name :: schema { field: type, … }`
-== parser/optional_slot_field ==
-daemon.afk:1:35: error: a slot field is never optional
-Target :: schema { on_done: proc()? }
-                                  ^
-  hint: a slot that returns nothing may be left out of an instance already
-== parser/slot_field_default ==
-daemon.afk:1:47: error: a slot field has no default
-Target :: schema { on_done: proc(note: str) = "./notify.sh ✓" }
-                                              ^^^^^^^^^^^^^^^
-  hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note) { … }`
-== parser/slot_type_parameter_without_type ==
-daemon.afk:1:31: error: parameter `xs` of a slot type needs a type
-Target :: schema { pick: proc(xs) -> str }
-                              ^^
-  hint: write `xs: T`
 == parser/proc_type_parameter_without_type ==
 daemon.afk:1:28: error: parameter `dir` of a proc type needs a type
 ship :: proc(on_done: proc(dir) -> bool) {
@@ -687,11 +667,6 @@ daemon.afk:1:24: error: a mut parameter is positional
 go :: proc(f: proc(mut ~xs: list[str])) {
                        ^
   hint: drop the ~
-== parse/a_slot_type_parameter_takes_no_mut ==
-daemon.afk:1:31: error: a slot's parameter takes no mut
-Target :: schema { pick: proc(mut xs: list[str]) -> str }
-                              ^^^
-  hint: drop the mut: a slot is passed copies
 == parse/a_slot_parameter_takes_no_mut ==
 daemon.afk:5:15: error: a slot's parameter takes no mut
   on_run proc(mut run: afkd.Run) { _ = run }
@@ -1144,27 +1119,11 @@ Repo :: struct { url: str, url: str }
                            ^^^
   note: the first is here (daemon.afk:1)
   hint: delete one
-== resolve/schema_field_declared_twice ==
-daemon.afk:1:31: error: field "host" is declared twice
-Target :: schema { host: str, host: str = "例え.example.com" }
-                              ^^^^
-  note: the first is here (daemon.afk:1)
-  hint: delete one
 == resolve/instance_of_a_struct ==
 daemon.afk:2:14: error: struct "Repo" takes type parameters, which a settings body cannot give
 MAIN_REPO :: Repo {
              ^^^^
   hint: write it as a literal with its types: NAME :: Repo[…]{ … }
-== resolve/schema_in_a_proc ==
-daemon.afk:2:3: error: a schema is declared at the top level, not inside a proc or slot
-  Target :: schema { host: str }
-  ^^^^^^
-  hint: move "Target" to the top level of the file
-== resolve/assign_to_an_instance ==
-daemon.afk:6:3: error: cannot assign to instance "staging"
-  staging.host = "例え.example.com"
-  ^^^^^^^^^^^^
-  hint: an instance is fixed at load; copy the field into a local with mut name := …
 == resolve/primitive_literal ==
 daemon.afk:1:6: error: int is not a struct
 X :: int{ a: 1 }
@@ -1703,26 +1662,11 @@ daemon.afk:4:3: error: proc "report" returns int, but its last line gives nothin
   io.println("✓ 完了 #{n}")
   ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: end the body on an int, or return one with return …
-== check/schema_slot_can_reach_its_end ==
-daemon.afk:8:3: error: slot "pick" of "staging" can reach its end without returning str
+== check/a_proc_field_can_reach_its_end ==
+daemon.afk:8:3: error: slot "pick" of "STAGING" can reach its end without returning str
   }
   ^
   hint: end every path with return or fail(…)
-== check/schema_literal ==
-daemon.afk:2:12: error: a schema's instance is a settings body, not a literal
-STAGING :: Target{ host: "staging.example.com", retries: 5 }
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: declare it at the top level: name :: Target { host "staging.example.com"; retries 5 }
-== check/assign_to_an_instance_field ==
-daemon.afk:4:3: error: cannot assign to a field of t, an instance of Target
-  t.host = "例え.example.com"
-  ^^^^^^
-  hint: an instance is fixed at load; copy the field into a local with mut name := …
-== check/schema_slot_read ==
-daemon.afk:4:13: error: "on_done" is a slot of Target, called rather than read
-  hook := t.on_done
-            ^^^^^^^
-  hint: call it: t.on_done(…)
 == check/with_takes_a_scope ==
 daemon.afk:2:8: error: with takes an afkd.Scope, found result[afkd.Process_Result, afkd.Process_Error]
   with sh("make") {
@@ -2168,7 +2112,7 @@ X :: nil
   hint: nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place
 == check/untyped_field_default ==
 daemon.afk:1:41: error: nil has no type of its own
-Target :: schema { host: str, notify := nil }
+Target :: struct { host: str, notify := nil }
                                         ^^^
   hint: write `notify: T = default`
 == check/untyped_parameter_default ==

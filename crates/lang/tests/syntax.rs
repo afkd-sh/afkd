@@ -816,7 +816,7 @@ fn mut_in_any_other_place_is_one_error_and_the_name_still_parses() {
     // once, with a hint that writes it without, and keeps what it marks.
     let src = r"mut LIMIT :: 3
 Repo :: struct { mut url: str }
-Box :: schema { mut size: int }
+Box :: struct { mut size: int }
 go :: proc(xs: list[int]) {
   for mut x in xs { use(x) }
   mut _ := f()
@@ -844,7 +844,7 @@ go :: proc(xs: list[int]) {
     );
     assert_eq!(
         support::tree(src),
-        "LIMIT :: 3\nRepo :: struct { url: str }\nBox :: schema { size: int }\ngo :: proc(xs: list[int])\n  for x in xs\n    use(x)\n  _ := f()\n  y = 1\n  f()\n  LOCAL :: 2\n"
+        "LIMIT :: 3\nRepo :: struct { url: str }\nBox :: struct { size: int }\ngo :: proc(xs: list[int])\n  for x in xs\n    use(x)\n  _ := f()\n  y = 1\n  f()\n  LOCAL :: 2\n"
     );
 }
 
@@ -941,8 +941,8 @@ fn a_mut_parameter_is_positional_and_takes_no_default() {
 
 #[test]
 fn a_slot_s_parameter_takes_no_mut() {
-    // §10.3: a slot is passed copies. A `mut` on one is reported and dropped, whether the slot
-    // is written in place or is a schema's slot type.
+    // §10.3: a slot is passed copies. A `mut` on one written in place is reported and
+    // dropped.
     let src = "s :: service(interval) {\n  on_run proc(mut run: afkd.Run, card) { }\n}\n";
     let diagnostics = support::parse_diagnostics(src);
     assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
@@ -957,17 +957,6 @@ fn a_slot_s_parameter_takes_no_mut() {
     assert_eq!(
         support::tree(src),
         "s :: service(interval)\n  on_run(run: afkd.Run, card)\n"
-    );
-    let src = "Target :: schema {\n  pick: proc(mut xs: list[str]) -> str,\n}\n";
-    let diagnostics = support::parse_diagnostics(src);
-    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
-    assert!(
-        diagnostics.contains("a slot's parameter takes no mut"),
-        "{diagnostics}"
-    );
-    assert!(
-        diagnostics.contains("hint: drop the mut: a slot is passed copies"),
-        "{diagnostics}"
     );
 }
 
@@ -1670,10 +1659,10 @@ fn a_mark_after_several_return_types_is_eaten() {
     // Several values are not one optional type: the `?` is reported
     // (`conformance/syntax/several_return_values_optional.afk`), every mark eaten, and
     // the list read unwrapped, so nothing after it cascades.
-    let src = "ship :: proc(pick: proc(repo: str) -> (int, str?)??) {\n}\n\nf :: proc() -> (int, list[str])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: schema {\n  on_done: proc() -> (int, str)?,\n}\n";
+    let src = "ship :: proc(pick: proc(repo: str) -> (int, str?)??) {\n}\n\nf :: proc() -> (int, list[str])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: struct {\n  on_done: proc() -> (int, str)?,\n}\n";
     assert_eq!(
         support::tree(src),
-        "ship :: proc(pick: proc(repo: str) -> (int, str?))\nf :: proc() -> (int, list[str])\n  return 1, [\"日本\"]\nTarget :: schema { on_done: proc() -> (int, str) }\n"
+        "ship :: proc(pick: proc(repo: str) -> (int, str?))\nf :: proc() -> (int, list[str])\n  return 1, [\"日本\"]\nTarget :: struct { on_done: proc() -> (int, str) }\n"
     );
 }
 

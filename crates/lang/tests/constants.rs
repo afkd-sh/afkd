@@ -570,7 +570,7 @@ TEXT [TEXT] = "2d12h 2h30m 2s"
 }
 
 #[test]
-fn an_instance_field_written_as_a_list_keeps_it_and_a_lone_item_is_a_list_of_it() {
+fn a_struct_constant_field_written_as_a_list_keeps_it_and_a_lone_item_is_a_list_of_it() {
     // A lone value of a list field is the list of it, and a value that already is a
     // list is that list (§4.3, §5.11), at every level of a nested list type: a
     // `list[list[int]]` field written as a constant once came back a level deeper than
@@ -583,7 +583,7 @@ A4   :: [ [ [ [ 1 ] ], [ ] ], [ ] ]
 TAGS :: [ "日本 ✓", "b" ]
 SUMMED :: list.concat(A2, [ [ 3 ] ])
 
-Batch :: schema {
+Batch :: struct {
   pairs:   list[list[int]],
   maybe:   list[list[int]]?,
   summed:  list[list[int]],
@@ -593,7 +593,7 @@ Batch :: schema {
   names:   list[str],
 }
 
-big :: Batch {
+BIG :: Batch {
   pairs   A2
   maybe   A2
   summed  SUMMED
@@ -603,13 +603,13 @@ big :: Batch {
   names   TAGS
 }
 
-P :: big.pairs
-M :: big.maybe
-S :: big.summed
-D :: big.deep
-W :: big.wrapped
-O :: big.one
-N :: big.names
+P :: BIG.pairs
+M :: BIG.maybe
+S :: BIG.summed
+D :: BIG.deep
+W :: BIG.wrapped
+O :: BIG.one
+N :: BIG.names
 "#;
     let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main.into())]);
     assert_text(&diagnostics, "");
@@ -640,7 +640,7 @@ UNSET :: env.get("LANG_UNSET")
 
 Color :: enum { Red, Green }
 
-Batch :: schema {
+Batch :: struct {
   items:  list[int]?,
   labels: map[str, str]?,
   hues:   list[Color]?,
@@ -653,7 +653,7 @@ Batch :: schema {
   left:   list[int]?,
 }
 
-big :: Batch {
+BIG :: Batch {
   items  nil
   labels nil
   hues   nil
@@ -665,16 +665,16 @@ big :: Batch {
   rows   [ nil, [ 1 ] ]
 }
 
-I :: big.items
-L :: big.labels
-H :: big.hues
-P :: big.paren
-O :: big.one
-N :: big.names
-S :: big.set
-U :: big.unset
-R :: big.rows
-F :: big.left
+I :: BIG.items
+L :: BIG.labels
+H :: BIG.hues
+P :: BIG.paren
+O :: BIG.one
+N :: BIG.names
+S :: BIG.set
+U :: BIG.unset
+R :: BIG.rows
+F :: BIG.left
 "#,
     )]);
     let vars = [("LANG_SET", "set ✓")];
@@ -702,7 +702,7 @@ fn an_optional_enum_field_written_nil_is_nil_and_a_word_is_still_a_member() {
         r"
 Color :: enum { Red, Green }
 
-Batch :: schema {
+Batch :: struct {
   hue:   Color?,
   tint:  Color?,
   paren: Color?,
@@ -712,7 +712,7 @@ Batch :: schema {
   by:    map[str, Color?],
 }
 
-big :: Batch {
+BIG :: Batch {
   hue   nil
   tint  Red
   paren (nil)
@@ -721,13 +721,13 @@ big :: Batch {
   by    { a: nil }
 }
 
-H   :: big.hue
-T   :: big.tint
-P   :: big.paren
-L   :: big.left
-O   :: big.order
-ONE :: big.one
-B   :: big.by
+H   :: BIG.hue
+T   :: BIG.tint
+P   :: BIG.paren
+L   :: BIG.left
+O   :: BIG.order
+ONE :: BIG.one
+B   :: BIG.by
 ",
     )]);
     assert_typecheck(dir.path(), &[], &[], "");
@@ -745,12 +745,12 @@ B   :: big.by
         r"
 Color :: enum { Red, Green }
 
-Batch :: schema {
+Batch :: struct {
   hue:    Color?,
   pinned: Color,
 }
 
-big :: Batch {
+BIG :: Batch {
   hue    Redd
   pinned Redd
 }
@@ -786,21 +786,21 @@ fn a_map_field_of_a_user_enum_takes_its_members_bare_and_an_unknown_word_once() 
         r"
 Color :: enum { Red, Green }
 
-Batch :: schema {
+Batch :: struct {
   by:  map[str, Color],
   opt: map[str, Color?],
   may: map[str, Color]?,
 }
 
-big :: Batch {
+BIG :: Batch {
   by  { a: Red, b: Green }
   opt { a: nil, b: Green }
   may { a: Red }
 }
 
-B :: big.by
-O :: big.opt
-M :: big.may
+B :: BIG.by
+O :: BIG.opt
+M :: BIG.may
 ",
     )]);
     assert_typecheck(dir.path(), &[], &[], "");
@@ -814,13 +814,13 @@ M :: big.may
         r"
 Color :: enum { Red, Green }
 
-Batch :: schema {
+Batch :: struct {
   by:  map[str, Color],
   opt: map[str, Color?],
   may: map[str, Color]?,
 }
 
-big :: Batch {
+BIG :: Batch {
   by  { a: Redd }
   opt { a: Gren }
   may { a: Redd }
@@ -860,7 +860,7 @@ fn a_bare_word_is_its_member_whole_as_a_list_item_and_as_a_map_entry() {
         r#"
 Color :: enum { Red, Green }
 
-Batch :: schema {
+Batch :: struct {
   one:  Color,
   days: list[Color],
   dot:  map[str, Color],
@@ -869,7 +869,7 @@ Batch :: schema {
   q:    map[str, Color],
 }
 
-big :: Batch {
+BIG :: Batch {
   one  Red
   days Red, Green
   dot  { a: Green, b: Red }
@@ -878,12 +878,12 @@ big :: Batch {
   q    { "x-y — 日本": Red }
 }
 
-ONE  :: big.one
-DAYS :: big.days
-DOT  :: big.dot
-OPT  :: big.opt
-MAY  :: big.may
-Q    :: big.q
+ONE  :: BIG.one
+DAYS :: BIG.days
+DOT  :: BIG.dot
+OPT  :: BIG.opt
+MAY  :: BIG.may
+Q    :: BIG.q
 "#,
     )]);
     assert_typecheck(dir.path(), &[], &[], "");
@@ -912,19 +912,19 @@ fn only_an_enum_of_plain_members_hints_its_members_under_a_mismatch() {
 Stage :: enum { Canary, Stable }
 Build :: enum { Queued, Running(int) }
 
-Target :: schema {
+Target :: struct {
   stage: Stage,
   state: Build,
 }
 
 THREE :: 3
 
-one :: Target {
+ONE :: Target {
   stage 3
   state THREE
 }
 
-two :: Target {
+TWO :: Target {
   stage Canary
   state 3
 }
@@ -963,7 +963,7 @@ fn an_unknown_word_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_ke
         r#"
 Color :: enum { Red, Green }
 
-Batch :: schema {
+Batch :: struct {
   one:  Color,
   days: list[Color],
   bad:  map[str, Color],
@@ -973,7 +973,7 @@ Batch :: schema {
   q:    map[str, Color],
 }
 
-big :: Batch {
+BIG :: Batch {
   one  Blue
   days Blue, Green
   bad  { a: Blue }
@@ -1028,14 +1028,14 @@ daemon.afk:21:17: error: q has no value "Blue"
 }
 
 #[test]
-fn an_instance_set_in_full_holds_what_its_bare_words_hold() {
-    // One schema filled three ways (§4.3, §5.2, §5.11): `bare` with each member as its word,
-    // `full` as `Stage.member`, and `named` through constants. Each field of the last two
-    // holds what `bare`'s does.
+fn a_struct_constant_set_in_full_holds_what_its_bare_words_hold() {
+    // One struct filled three ways (§4.3, §5.2, §5.11): `BARE` with each member as its word,
+    // `FULL` as `Stage.member`, and `NAMED` through constants. Each field of the last two
+    // holds what `BARE`'s does.
     const FIELDS: [&str; 11] = [
         "stage", "hue", "order", "one", "by", "repo", "note", "retries", "wait", "name", "tags",
     ];
-    const SPELLINGS: [&str; 2] = ["full", "named"];
+    const SPELLINGS: [&str; 2] = ["FULL", "NAMED"];
     let mut src = r#"
 Stage :: enum { Canary, Stable }
 
@@ -1044,7 +1044,7 @@ Repo :: struct {
   stage: Stage,
 }
 
-Target :: schema {
+Target :: struct {
   stage:   Stage,
   hue:     Stage?,
   order:   list[Stage],
@@ -1068,7 +1068,7 @@ WAIT     :: 5m
 NAME     :: "名前 ✓"
 TAGS     :: [ "a — α", "b" ]
 
-bare :: Target {
+BARE :: Target {
   stage   Canary
   hue     Canary
   order   Canary, Stable
@@ -1082,7 +1082,7 @@ bare :: Target {
   tags    "a — α", "b"
 }
 
-full :: Target {
+FULL :: Target {
   stage   Stage.Canary
   hue     Stage.Canary
   order   [ Stage.Canary, Stage.Stable ]
@@ -1096,7 +1096,7 @@ full :: Target {
   tags    TAGS
 }
 
-named :: Target {
+NAMED :: Target {
   stage   LIVE
   hue     LIVE
   order   LANES
@@ -1111,10 +1111,10 @@ named :: Target {
 }
 "#
     .to_owned();
-    for instance in ["bare"].iter().chain(&SPELLINGS) {
+    for constant_of in ["BARE"].iter().chain(&SPELLINGS) {
         for field in FIELDS {
-            let constant = format!("{instance}_{field}").to_uppercase();
-            let _ = writeln!(src, "{constant} :: {instance}.{field}");
+            let constant = format!("{constant_of}_{field}").to_uppercase();
+            let _ = writeln!(src, "{constant} :: {constant_of}.{field}");
         }
     }
     let dir = config_dir(&[("daemon.afk", src.as_str())]);
@@ -1125,13 +1125,13 @@ named :: Target {
     assert_eq!(value_of(&values, "BARE_ONE"), r#"[ "Canary" ]"#);
     for field in FIELDS {
         let bare = value_of(&values, &format!("BARE_{}", field.to_uppercase()));
-        assert_ne!(bare, "-", "bare.{field} has a value");
-        for instance in SPELLINGS {
-            let constant = format!("{instance}_{field}").to_uppercase();
+        assert_ne!(bare, "-", "BARE.{field} has a value");
+        for constant_of in SPELLINGS {
+            let constant = format!("{constant_of}_{field}").to_uppercase();
             assert_eq!(
                 value_of(&values, &constant),
                 bare,
-                "{instance}.{field} holds what bare.{field} holds"
+                "{constant_of}.{field} holds what BARE.{field} holds"
             );
         }
     }
@@ -1142,17 +1142,17 @@ fn a_field_typed_with_a_plugins_enum_holds_its_bare_word_as_the_member() {
     // A field of a provider plugin's enum takes its members bare as a field of a config's own
     // enum does (§4.3, §16.3): the enum written as the type, through an alias, as a list's item,
     // lone or not, as a map's value and as an optional, and a `name := default` field whose
-    // default is the enum's member or a list of one. `bare` holds each member's name, `full`
-    // holds what `bare` does, and a misspelt word is the checker's one error per key.
+    // default is the enum's member or a list of one. `BARE` holds each member's name, `FULL`
+    // holds what `BARE` does, and a misspelt word is the checker's one error per key.
     const FIELDS: [&str; 8] = [
         "prio", "ranks", "one", "by", "maybe", "alias", "floor", "lanes",
     ];
-    const SPELLINGS: [&str; 1] = ["full"];
-    const SCHEMA: &str = r#"import "@test/tracker"
+    const SPELLINGS: [&str; 1] = ["FULL"];
+    const DECLARED: &str = r#"import "@test/tracker"
 
 Rank :: tracker.Priority
 
-Target :: schema {
+Target :: struct {
   prio:  tracker.Priority,
   ranks: list[tracker.Priority],
   one:   list[tracker.Priority],
@@ -1163,9 +1163,9 @@ Target :: schema {
   lanes := [ tracker.Priority.Normal ],
 }
 "#;
-    let mut src = SCHEMA.to_owned()
+    let mut src = DECLARED.to_owned()
         + r#"
-bare :: Target {
+BARE :: Target {
   prio  High
   ranks Urgent, Low
   one   High
@@ -1176,7 +1176,7 @@ bare :: Target {
   lanes Urgent, Low
 }
 
-full :: Target {
+FULL :: Target {
   prio  tracker.Priority.High
   ranks [ tracker.Priority.Urgent, tracker.Priority.Low ]
   one   [ tracker.Priority.High ]
@@ -1188,10 +1188,10 @@ full :: Target {
 }
 
 "#;
-    for instance in ["bare"].iter().chain(&SPELLINGS) {
+    for constant_of in ["BARE"].iter().chain(&SPELLINGS) {
         for field in FIELDS {
-            let constant = format!("{instance}_{field}").to_uppercase();
-            let _ = writeln!(src, "{constant} :: {instance}.{field}");
+            let constant = format!("{constant_of}_{field}").to_uppercase();
+            let _ = writeln!(src, "{constant} :: {constant_of}.{field}");
         }
     }
     let dir = config_dir(&[("daemon.afk", src.as_str())]);
@@ -1212,24 +1212,24 @@ full :: Target {
         assert_eq!(
             value_of(&values, &constant),
             member,
-            "bare.{field} holds the member's name"
+            "BARE.{field} holds the member's name"
         );
     }
     for field in FIELDS {
         let bare = value_of(&values, &format!("BARE_{}", field.to_uppercase()));
-        for instance in SPELLINGS {
-            let constant = format!("{instance}_{field}").to_uppercase();
+        for constant_of in SPELLINGS {
+            let constant = format!("{constant_of}_{field}").to_uppercase();
             assert_eq!(
                 value_of(&values, &constant),
                 bare,
-                "{instance}.{field} holds what bare.{field} holds"
+                "{constant_of}.{field} holds what BARE.{field} holds"
             );
         }
     }
 
-    let src = SCHEMA.to_owned()
+    let src = DECLARED.to_owned()
         + r"
-bad :: Target {
+BAD :: Target {
   prio  Hgh
   ranks High, Lw
   one   Hgh
@@ -1327,14 +1327,14 @@ fn a_constant_chain_of_10000_links_evaluates_and_types_on_a_2_mib_thread() {
     // Neither the evaluator nor the checker spends a native frame per link: at a frame
     // per link, 10,000 links took about 200 MiB of stack. The chain is read through
     // each path a constant forces another by: a top-level name, a package's member, a
-    // local constant, and a schema field's default.
+    // local constant, and a struct field's default.
     let n = 10_000;
     // Locals resolve by a scan of their block, so 1,000 of them, which natively took
     // about 8 MiB of stack, keep the test quick and still prove it.
     let locals = 1_000;
     let main = format!(
-        "import \"other\"\n\n{}X :: other.D0\nY :: [ X, C0 ]\n\nSized :: schema {{\n  \
-         size: int = C0,\n}}\n\nstandard :: Sized {{ }}\nZ :: standard.size\n\n\
+        "import \"other\"\n\n{}X :: other.D0\nY :: [ X, C0 ]\n\nSized :: struct {{\n  \
+         size: int = C0,\n}}\n\nSTANDARD :: Sized {{ }}\nZ :: STANDARD.size\n\n\
          p :: proc() -> int {{\n{}  PROBE :: [ 0 ][ L0 ]\n  return PROBE\n}}\n",
         chain("C", n, ""),
         chain("L", locals, "  ")
@@ -1367,12 +1367,12 @@ fn a_constant_chain_of_10000_links_evaluates_and_types_on_a_2_mib_thread() {
         values,
         [
             "C0 [C0] = 10000",
+            "STANDARD [STANDARD] = Sized{ size: 10000 }",
             "Sized [Sized] = -",
             "X [X] = 10000",
             "Y [Y] = [ 10000, 10000 ]",
             "Z [Z] = 10000",
             "p [p] = -",
-            "standard [standard] = standard",
         ]
     );
 }
@@ -1693,13 +1693,13 @@ fn a_value_at_the_size_bound_loads_and_one_more_is_the_bound() {
 
 #[test]
 fn a_constant_forced_inside_another_counts_only_its_own_reads() {
-    // `INST` reads `big`, an instance, which is evaluated while `INST` is, and `big`
-    // reads `A4`, forced while `big` is. Each counts only what it reads itself: `INST`
-    // copies 88,890 values (`big` whole, 11,113, and seven `A4`), and would cross the
-    // bound if it paid for `big`'s 11,111 too.
+    // `INST` reads `BIG`, a struct constant, which is evaluated while `INST` is, and `BIG`
+    // reads `A4`, forced while `BIG` is. Each counts only what it reads itself: `INST`
+    // copies 88,890 values (`BIG` whole, 11,113, and seven `A4`), and would cross the
+    // bound if it paid for `BIG`'s 11,111 too.
     let main = format!(
-        "INST :: [ big.held.items, {} ]\n\nHolder :: struct {{ items: list[list[list[list[int]]]] }}\n\
-         Batch :: schema {{ held: Holder }}\n\nbig :: Batch {{\n  held Holder{{ items: A4 }}\n}}\n\n{}",
+        "INST :: [ BIG.held.items, {} ]\n\nHolder :: struct {{ items: list[list[list[list[int]]]] }}\n\
+         Batch :: struct {{ held: Holder }}\n\nBIG :: Batch {{\n  held Holder{{ items: A4 }}\n}}\n\n{}",
         ["A4"; 7].join(", "),
         tens(),
     );
@@ -1873,47 +1873,47 @@ fn aliases_of_a_large_value_are_one_error_where_the_reads_cross() {
 
 #[test]
 fn a_crossing_is_reported_by_the_constant_whose_own_read_crossed() {
-    // `INST` reads `big`, an instance, which `deps(INST)` lists, so `big` is evaluated in
-    // a frame of its own before `INST`'s. `big` is declared before its schema, so the
-    // default of `extra` is forced while `big` is being evaluated, and counts its own
-    // reads in a fresh charge. The load has read 390,106 values before `big`.
+    // `INST` reads `BIG`, a struct constant, which `deps(INST)` lists, so `BIG` is evaluated
+    // in a frame of its own before `INST`'s. `BIG` is declared before its struct, so the
+    // default of `extra` is forced while `BIG` is being evaluated, and counts its own
+    // reads in a fresh charge. The load has read 390,106 values before `BIG`.
     let main = |held: &str, extra: &str| {
         format!(
-            "{}R3 :: {}\nINST :: [ big.held.items ]\n\nbig :: Batch {{\n  held Holder{{ items: {held} }}\n}}\n\n\
+            "{}R3 :: {}\nINST :: [ BIG.held.items ]\n\nBIG :: Batch {{\n  held Holder{{ items: {held} }}\n}}\n\n\
              Holder :: struct {{ items: list[list[list[list[int]]]] }}\n\
-             Batch :: schema {{ held: Holder, extra: list[list[list[list[int]]]] = {extra} }}\n",
+             Batch :: struct {{ held: Holder, extra: list[list[list[list[int]]]] = {extra} }}\n",
             read_twice(),
             list_of("A4", 7),
         )
     };
-    // `big` reads nine `A3`, 9,999 values, and crosses; the default then reads past the
-    // bound and fails without a message. One error, at `big`.
+    // `BIG` reads nine `A3`, 9,999 values, and crosses; the default then reads past the
+    // bound and fails without a message. One error, at `BIG`.
     let (diagnostics, values) = on_a_2_mib_thread(vec![(
         "daemon.afk".into(),
         main(&list_of("A3", 9), "[ A3 ]"),
     )]);
     assert_text(
         &diagnostics,
-        &too_much_read(11, "big :: Batch {", "big", "400000 values"),
+        &too_much_read(11, "BIG :: Batch {", "BIG", "400000 values"),
     );
-    assert_eq!(value_of(&values, "big"), "-");
+    assert_eq!(value_of(&values, "BIG"), "-");
     assert_eq!(value_of(&values, "INST"), "-");
 
-    // `big` reads one `A3`, and the default nine, which cross: one error, at the default,
-    // and `big`, which reads it, fails without a message.
+    // `BIG` reads one `A3`, and the default nine, which cross: one error, at the default,
+    // and `BIG`, which reads it, fails without a message.
     let (diagnostics, values) = on_a_2_mib_thread(vec![(
         "daemon.afk".into(),
         main("[ A3 ]", &list_of("A3", 9)),
     )]);
     let batch = format!(
-        "Batch :: schema {{ held: Holder, extra: list[list[list[list[int]]]] = {} }}",
+        "Batch :: struct {{ held: Holder, extra: list[list[list[list[int]]]] = {} }}",
         list_of("A3", 9)
     );
     assert_text(
         &diagnostics,
         &too_much_read(16, &batch, "extra", "400000 values"),
     );
-    assert_eq!(value_of(&values, "big"), "-");
+    assert_eq!(value_of(&values, "BIG"), "-");
     assert_eq!(value_of(&values, "INST"), "-");
 }
 
@@ -1988,13 +1988,13 @@ fn code_reads_at_the_read_bound_build_and_one_more_is_the_bound() {
 #[test]
 fn every_code_and_setting_read_of_a_constant_counts() {
     // Each read the IR builder copies counts (§4.1): a name or a package's member, of a
-    // constant, a local constant or an instance, in a proc, a slot, a parameter's
+    // constant, a local constant or a struct constant, in a proc, a slot, a parameter's
     // default or a setting. Each form comes after `before` has read `P`, 100,000 values,
-    // four times, the bound; a local constant's value and an instance's field read `P`
+    // four times, the bound; a local constant's value and a struct constant's field read `P`
     // or `H` once more at load, so `before` reads `P` three times there.
     let services = "import \"afkd\"\nimport \"svc:fswatch\"\nimport \"svc:interval\"\n";
     let box_of_h = format!(
-        "Box :: schema {{\n  items: list[str],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
+        "Box :: struct {{\n  items: list[str],\n}}\n\n{}B :: Box {{\n  items H\n}}\n",
         list_of_strings("H", "h", 99_999),
     );
     let forms: [(&str, &str, usize, &str, &str, &str); 7] = [
@@ -2019,9 +2019,9 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             &box_of_h,
             3,
-            "after :: proc() -> list[str] {\n  return b.items\n}\n",
-            "  return b.items",
-            "b",
+            "after :: proc() -> list[str] {\n  return B.items\n}\n",
+            "  return B.items",
+            "B",
         ),
         (
             services,
@@ -2067,13 +2067,13 @@ fn every_code_and_setting_read_of_a_constant_counts() {
 }
 
 #[test]
-fn an_instance_field_and_a_constant_value_are_counted_once() {
-    // What a constant's value or an instance's field reads, the evaluator counted
-    // (§4.1): the checker does not count it again. `b`'s field reads `H`, 99,999
+fn a_struct_constant_field_and_a_constant_value_are_counted_once() {
+    // What a constant's value or a struct constant's field reads, the evaluator counted
+    // (§4.1): the checker does not count it again. `B`'s field reads `H`, 99,999
     // values, and `Q` reads `P`, 100,000; each with three reads of `P` in code is under
     // or at the bound, and builds, where counting the read twice would cross it.
     let box_of_h = format!(
-        "Box :: schema {{\n  items: list[str],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
+        "Box :: struct {{\n  items: list[str],\n}}\n\n{}B :: Box {{\n  items H\n}}\n",
         list_of_strings("H", "h", 99_999),
     );
     for decls in [box_of_h.as_str(), "Q :: P\n"] {

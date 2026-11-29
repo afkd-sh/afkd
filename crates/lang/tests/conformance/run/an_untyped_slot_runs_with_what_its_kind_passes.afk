@@ -1,24 +1,24 @@
 // case: run
 // spec: 10.3, 5.5
-// A slot whose parameters leave out their types runs with what its kind or its schema passes:
-// the run's own slot reads the run, and an instance's slots take an int, a string and a list
-// as their schema types them.
+// A slot whose parameters leave out their types runs with what its kind or its struct passes:
+// the run's own slot reads the run, and a struct constant's proc fields take an int, a string
+// and a list as their struct types them.
 import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run) {
     $ echo #{run.id != ""}
-    staging.label(41, "Zoë — 本番 ✓")
-    $ echo #{staging.pick([ "a.example", "b.example" ])}
+    STAGING.label(41, "Zoë — 本番 ✓")
+    $ echo #{STAGING.pick([ "a.example", "b.example" ])}
   }
 }
 
-Target :: schema {
+Target :: struct {
   label: proc(n: int, name: str),
   pick: proc(hosts: list[str]) -> str,
 }
 
-staging :: Target {
+STAGING :: Target {
   label proc(n, name) {
     $ echo #{n + 1} #{name}
   }

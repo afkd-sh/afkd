@@ -1,35 +1,35 @@
 // case: run
 // spec: 5.3, 5.5, 13.3
-// A schema field typed with `@test/tracker`'s enum `Priority`, a list of it, a map of it and its
+// A struct field typed with `@test/tracker`'s enum `Priority`, a list of it, a map of it and its
 // optional take a member bare, and a `$` line interpolates each as the member's name, read off
-// the instance in code and through a constant.
+// the struct constant in code and through a constant.
 import "afkd"; import "svc:manual"
 import "@test/tracker"
 
-Target :: schema {
+Target :: struct {
   prio:  tracker.Priority,
   ranks: list[tracker.Priority],
   by:    map[str, tracker.Priority],
   maybe: tracker.Priority?,
 }
 
-pinned :: Target {
+PINNED :: Target {
   prio  High
   ranks Urgent, Low
   by    { web: Normal, "docs — 日本": Low }
   maybe Urgent
 }
 
-PRIO :: pinned.prio
-DOCS :: pinned.by["docs — 日本"]
+PRIO :: PINNED.prio
+DOCS :: PINNED.by["docs — 日本"]
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo prio #{PRIO} #{pinned.prio}
-    for rank in pinned.ranks {
+    $ echo prio #{PRIO} #{PINNED.prio}
+    for rank in PINNED.ranks {
       $ echo rank #{rank}
     }
     $ echo docs #{DOCS ?? Low}
-    $ echo maybe #{pinned.maybe ?? Low}
+    $ echo maybe #{PINNED.maybe ?? Low}
   }
 }

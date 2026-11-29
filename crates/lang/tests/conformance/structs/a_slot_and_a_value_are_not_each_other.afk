@@ -1,0 +1,23 @@
+// case: fail
+// spec: 5.4, 5.5
+// A value field takes no parameters, a proc field is not written as a value, and a proc
+// field's parentheses are not left out.
+import "afkd"
+
+Target :: struct {
+  host:    str,
+  retries: int = 3,
+  notify:  str?,
+  on_done: proc(),
+  pick:    proc(xs: list[str]) -> str,
+}
+
+STAGING :: Target {
+  host proc() { // error: "host" is not a code slot: only a slot takes a proc // hint: drop the proc and its parameters: host …
+    $ echo staging
+  }
+  on_done "./notify.sh" // error: expected proc(), found str // note: setting "on_done" takes a proc()
+  pick { // error: slot "pick" needs proc and its parameters // hint: write pick proc(xs) { … }
+    return "x"
+  }
+}

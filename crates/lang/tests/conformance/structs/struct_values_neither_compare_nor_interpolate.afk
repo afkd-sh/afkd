@@ -1,0 +1,34 @@
+// case: fail
+// spec: 5.5
+// A struct value with a proc field neither compares nor interpolates, and a field that is
+// no proc is not called.
+import "afkd"; import "std:list"
+
+Target :: struct {
+  host:    str,
+  retries: int = 3,
+  notify:  str?,
+  on_done: proc()?,
+  pick:    proc(xs: list[str]) -> str,
+}
+
+STAGING :: Target {
+  host "staging.example.com"
+  pick proc(xs: list[str]) {
+    return xs[0]
+  }
+}
+
+ship :: proc(t: Target) {
+  if t == STAGING { // error: Target values cannot be compared // hint: compare their fields one by one
+    // error-next: cannot interpolate a Target // hint: interpolate one of its fields: #{t.<field>}
+    $ echo #{t}
+  }
+  if list.contains([ STAGING ], t) { // error: Target values cannot be compared // hint: compare their fields one by one
+    $ echo listed
+  }
+  // error-next: Target has no field "hots" // hint: did you mean "host"?
+  $ echo #{t.hots}
+  t.host() // error: "t.host", a str, is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: t.host
+  _first := t.pick([ "a", "b" ], 2) // error: t.pick takes 1 positional argument // hint: remove the extra argument
+}

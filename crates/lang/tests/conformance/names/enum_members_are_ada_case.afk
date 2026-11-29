@@ -13,11 +13,11 @@ Verdict :: enum { result, Fine } // error: enum member "result" is not cased as 
 
 Stage :: enum { Canary, Full_Rollout }
 
-Rollout :: schema {
+Rollout :: struct {
   stage: Stage,
 }
 
-staging :: Rollout {
+STAGING :: Rollout {
   stage Canary
 }
 
@@ -32,6 +32,6 @@ advance :: proc(stage: Stage) -> Stage {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     next := advance(Canary)
-    $ echo #{next} #{staging.stage} #{run.id}
+    $ echo #{next} #{STAGING.stage} #{run.id}
   }
 }

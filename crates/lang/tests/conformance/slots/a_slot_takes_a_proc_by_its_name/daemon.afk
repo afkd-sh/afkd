@@ -2,7 +2,7 @@
 // spec: 10.3, 6.4
 // A slot takes the name of a proc of its type, its package's own or an imported one,
 // beside a proc written in place: a service's on_start, on_run and on_stop, a plugin
-// kind's hooks, and a schema instance's slot. The parameters' names are free.
+// kind's hooks, and a struct constant's proc field. The parameters' names are free.
 import "afkd"; import "svc:manual"; import "svc:fswatch"
 import "@test/kanban"; import "deploy"
 
@@ -50,13 +50,13 @@ cards :: service(kanban) {
   on_done deploy.report
 }
 
-Target :: schema {
+Target :: struct {
   host:    str,
   pick:    proc(xs: list[str]) -> str,
   on_done: proc(),
 }
 
-staging :: Target {
+STAGING :: Target {
   host    "staging.example.com"
   pick    first_host
   on_done warm

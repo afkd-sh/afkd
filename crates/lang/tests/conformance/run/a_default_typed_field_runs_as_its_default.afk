@@ -2,13 +2,13 @@
 // spec: 5.4
 // A field written `name := default` runs as the same field written with its type: a
 // field left out is its default, one set is the value written, a lone tag is a list of
-// it, and a bare word is the enum's member, beside a proc and an instance named like it in
-// lower case.
+// it, and a bare word is the enum's member, beside a proc and a struct constant named like
+// it in upper case.
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    for t in [ staging, production ] {
+    for t in [ STAGING, PRODUCTION ] {
       $ echo #{t.host} #{t.retries} #{t.pause} #{t.label} #{t.mode} #{t.stage} #{len(t.tags)} #{t.tags[0]}
     }
   }
@@ -20,11 +20,11 @@ Stage :: enum { Canary, Stable }
 safe :: proc() {
 }
 
-stable :: Target {
+STABLE :: Target {
   host "stable.example.com"
 }
 
-Target :: schema {
+Target :: struct {
   host:    str,
   retries := 3,
   pause   := 1m30s,
@@ -34,11 +34,11 @@ Target :: schema {
   tags    := [ Stage.Canary ],
 }
 
-staging :: Target {
+STAGING :: Target {
   host "staging.example.com"
 }
 
-production :: Target {
+PRODUCTION :: Target {
   host    "example.com"
   retries 5
   label   "本番"

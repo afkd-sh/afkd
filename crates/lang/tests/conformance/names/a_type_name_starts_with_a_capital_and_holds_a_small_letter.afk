@@ -1,7 +1,7 @@
 // case: fail
 // spec: 1.5
 // A type's name only has to tell it from a constant's: it starts with a capital and holds a
-// small letter, or is a lone capital such as `T`. A struct, enum, schema, type alias, local
+// small letter, or is a lone capital such as `T`. A struct, enum, type alias, local
 // struct, type parameter and enum member named so, as `Repo`, `Http_Request`, `HttpRequest`,
 // `Http_request`, `HTTP_request` or `HTTPRequest` is, loads with no finding. A name in the
 // constants' case, `HTTP_REQUEST` or `HTTPREQUEST`, or one that starts with a small letter is
@@ -25,12 +25,12 @@ APIKind :: enum { Draft, Live }
 
 Method :: enum { HttpPost, Http_put, HTTP_patch, HTTPDelete }
 
-Target :: schema { host: str, retries: int = 3 }
-Deploy_Target :: schema { host: str }
-ReleaseTarget :: schema { host: str }
-Deploy_site :: schema { host: str }
-CI_target :: schema { host: str }
-CITarget :: schema { host: str }
+Target :: struct { host: str, retries: int = 3 }
+Deploy_Target :: struct { host: str }
+ReleaseTarget :: struct { host: str }
+Deploy_site :: struct { host: str }
+CI_target :: struct { host: str }
+CITarget :: struct { host: str }
 
 Names :: list[str]
 Name_List :: list[str]
@@ -70,12 +70,12 @@ Bundle :: struct {
   pair: Pair[int, str],
 }
 
-t0 :: Target { host "日本.example.com" }
-t1 :: Deploy_Target { host "a.example.com" }
-t2 :: ReleaseTarget { host "b.example.com" }
-t3 :: Deploy_site { host "c.example.com" }
-t4 :: CI_target { host "d.example.com" }
-t5 :: CITarget { host "e.example.com" }
+T0 :: Target { host "日本.example.com" }
+T1 :: Deploy_Target { host "a.example.com" }
+T2 :: ReleaseTarget { host "b.example.com" }
+T3 :: Deploy_site { host "c.example.com" }
+T4 :: CI_target { host "d.example.com" }
+T5 :: CITarget { host "e.example.com" }
 
 retry :: proc(cmd: str) -> bool {
   match sh(cmd) {
@@ -127,6 +127,6 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     bundle := build()
     verbs := [ Method.Http_put, Method.HTTP_patch, Method.HTTPDelete ]
-    $ echo #{bundle.repo.path} #{bundle.pair.value} #{len(verbs)} #{t0.host} #{t1.host} #{t2.host} #{t3.host} #{t4.host} #{t5.host} #{run.id}
+    $ echo #{bundle.repo.path} #{bundle.pair.value} #{len(verbs)} #{T0.host} #{T1.host} #{T2.host} #{T3.host} #{T4.host} #{T5.host} #{run.id}
   }
 }

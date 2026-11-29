@@ -1,19 +1,17 @@
 // case: fail
 // spec: 14.10, 7.4
 // json.decode reads JSON data, as a typed reply does: a duration, a struct with a field
-// that is not data, a schema, an afkd type and an agent type are each refused at the type.
+// that is not data, an afkd type and an agent type are each refused at the type.
 import "afkd"
 import "std:json"
 import "ai:claude"
 
 Row :: struct { name: str, when: duration }
-Repo :: schema { url: str }
 
 main :: proc(args: list[str]) {
   t := args[0]
   _ = json.decode[duration](t) // error: json.decode reads JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
   _ = json.decode[list[Row]](t) // error: json.decode reads JSON data, and Row.when is a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-  _ = json.decode[Repo](t) // error: json.decode reads JSON data, not a Repo
   _ = json.decode[afkd.Run](t) // error: json.decode reads JSON data, not an afkd.Run
   _ = json.decode[claude.Agent?](t) // error: json.decode reads JSON data, not a claude.Agent?
 }

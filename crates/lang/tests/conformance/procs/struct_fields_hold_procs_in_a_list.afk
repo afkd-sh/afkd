@@ -1,0 +1,44 @@
+// case: check
+// spec: 6.4, 5.4
+// A value field may hold procs inside a list (§5.11).
+import "afkd"
+
+Target :: struct {
+  host:    str,
+  checks:  list[proc() -> bool],
+  on_done: proc()?,
+}
+
+lint :: proc() -> bool {
+  $ echo lint
+  true
+}
+
+run_tests :: proc() -> bool {
+  match sh("cargo test") {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+STAGING :: Target {
+  host   "staging.example.com"
+  checks lint, run_tests
+}
+
+PRODUCTION :: Target {
+  host   "例え.example.com"
+  checks lint
+}
+
+deploy :: proc(t: Target) {
+  for check in t.checks {
+    if !check() {
+      fail("#{t.host} failed a check")
+    }
+  }
+  hook := t.on_done
+  if hook != nil {
+    hook()
+  }
+}

@@ -1,0 +1,47 @@
+// case: check
+// spec: 5.4, 5.5
+// A constant list holds struct constants by name, a proc passes them as their struct's
+// type, and a proc field a constant leaves out is called all the same, after a nil check:
+// it does nothing.
+import "afkd"
+
+Target :: struct {
+  host:    str,
+  retries: int = 3,
+  notify:  str?,
+  on_done: proc()?,
+}
+
+STAGING :: Target {
+  host "staging.example.com"
+  on_done proc() {
+    $ ./notify.sh staging
+  }
+}
+
+PRODUCTION :: Target {
+  host    "example.com"
+  retries 5
+}
+
+deploy :: proc(t: Target) {
+  $ ./deploy.sh #{t.host}
+  hook := t.on_done
+  if hook != nil {
+    hook()
+  }
+}
+
+TARGETS :: [ STAGING, PRODUCTION ]
+
+ship_all :: proc() {
+  deploy(STAGING)
+  deploy(PRODUCTION)
+  hook := PRODUCTION.on_done
+  if hook != nil {
+    hook()
+  }
+  for t in TARGETS {
+    $ echo #{t.host} #{t.retries} #{t.notify ?? "–"}
+  }
+}

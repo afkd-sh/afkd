@@ -5,8 +5,8 @@
 //! A case lives in `tests/conformance/<topic>/`. It is one `.afk` file, the tree's
 //! `daemon.afk`, or a directory holding a package tree whose entry is `daemon.afk`.
 //! Every case sits in a topic folder: `lexical/`, `syntax/`, `shell/`, `names/`,
-//! `packages/`, `constants/`, `types/`, `schemas/` (a user schema and its instances,
-//! §5.4), `calls/`, `procs/`, `agents/` (a session, §7.5), `scopes/`, `slots/`,
+//! `packages/`, `constants/`, `types/`, `structs/` (a struct, its constants and settings
+//! bodies, §5.3), `calls/`, `procs/`, `agents/` (a session, §7.5), `scopes/`, `slots/`,
 //! `services/`, `daemon/`, `config_files/` (a plugin's config file, §13.9),
 //! `diagnostics/` (one mistake, one error, and other languages' habits, §16), `run/`
 //! (the cases that run), and `adversarial/` (hostile inputs, which

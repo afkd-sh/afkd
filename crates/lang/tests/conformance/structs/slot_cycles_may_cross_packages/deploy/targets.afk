@@ -1,0 +1,21 @@
+
+
+Target :: struct {
+  host:    str,
+  on_done: proc(),
+}
+
+ship :: proc(t: Target) {
+  t.on_done()
+}
+
+retry :: proc() {
+  STAGING.on_done()
+}
+
+STAGING :: Target {
+  host "staging.example.com"
+  on_done proc() {
+    retry()
+  }
+}

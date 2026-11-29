@@ -1,0 +1,28 @@
+// case: run
+// spec: 10.3, 5.5
+// `_` skips a parameter of a struct's proc field: the arguments after it keep their places,
+// and nothing is bound under `_`.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    ONE.pair(1, "ü 二")
+    TWO.pair(1, "ü 二")
+  }
+}
+
+Pairs :: struct {
+  pair: proc(a: int, b: str),
+}
+
+ONE :: Pairs {
+  pair proc(_: int, b: str) {
+    $ echo #{b}
+  }
+}
+
+TWO :: Pairs {
+  pair proc(_: int, _: str) {
+    $ echo none
+  }
+}

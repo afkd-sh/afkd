@@ -2,11 +2,12 @@
 // spec: 2.14
 // An `Ada_Case` name with a type after `::` is a second name for exactly that type: a
 // primitive, a `List`, a `Map?`, a `Result`, a proc type with `= _` and `~` parameters, a
-// struct, an enum, a schema, an afkd, agent and plugin type and another alias. Each goes wherever a type is
-// written, a parameter, a return, a field, a list or map item, an annotated local, a `T?`, a
-// proc type's parameter, a schema field and a type argument, and a value of the one is a value
-// of the other in both directions, so `retry` fits a `Step` and a `list[str]` a `Paths`. An
-// alias of a struct builds it and one of an enum names its members, in code and constants.
+// struct, an enum, an afkd, agent and plugin type and another alias. Each goes wherever a
+// type is written, a parameter, a return, a field, a list or map item, an annotated local,
+// a `T?`, a proc type's parameter, a struct field and a type argument, and a value of the
+// one is a value of the other in both directions, so `retry` fits a `Step` and a
+// `list[str]` a `Paths`. An alias of a struct builds it and one of an enum names its
+// members, in code and constants.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"
 import "std:time"; import "std:list"
 import "@test/kanban"
@@ -43,12 +44,12 @@ Batch :: struct {
   owned: map[str, Owners],
 }
 
-Target :: schema {
+Target :: struct {
   dirs: Paths = [ "a" ],
   owners: Owners = nil,
 }
 
-staging :: Target {
+STAGING :: Target {
   dirs "b", "日本 ✓"
 }
 
@@ -160,13 +161,13 @@ site :: service(manual) {
     first := first_dir([ "x" ])
     job := job_of("test", retry)
     mood := Mood.Yes
-    picked := steps(list.concat(CHECKS, [ job ]), MOODS, [ ], places={ staging: staging })
+    picked := steps(list.concat(CHECKS, [ job ]), MOODS, [ ], places={ staging: STAGING })
     fine := maybe(retry, nil) && maybe(nil, [ "a" ]) && apply(try_step)
     decoded := ok(json.decode[Paths]("[\"a\"]")) ?? [ ]
     verdict := asked(judge)
     $ echo "#{n} #{first} #{job.name} #{mood == Verdict.Yes} #{len(picked)} #{fine}"
     $ echo "#{each_dir(count_dirs)} #{len(decoded)} #{verdict == mood} #{run_id(run)}"
-    $ echo "#{len(dirs_of(staging))} #{len(owners_of(nil) ?? { })}"
+    $ echo "#{len(dirs_of(STAGING))} #{len(owners_of(nil) ?? { })}"
     batch := Batch{ job, names: [ "a", "日本" ], sets: [ dirs, [ "b" ] ], owned: { lint: { "a": "Zoë" }, none: nil } }
     step := step_of(batch.job, mood)
     more := paths_of(batch.names, { src: [ "src" ] })

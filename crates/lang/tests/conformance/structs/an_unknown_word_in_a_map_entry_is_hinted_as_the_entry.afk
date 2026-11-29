@@ -1,0 +1,17 @@
+// case: fail
+// spec: 5.3, 2.4
+// A word a setting does not take is hinted with one it does: after the key for a whole
+// value or a list item, and as the entry itself for a map entry.
+Stage :: enum { Canary, Stable }
+
+Target :: struct {
+  pinned: Stage,
+  order:  list[Stage],
+  by:     map[str, Stage],
+}
+
+STAGING :: Target {
+  pinned Beta // error: pinned has no value "Beta" // hint: write one of its words, such as pinned Canary
+  order  Beta, Stable // error: order has no value "Beta" // hint: write one of its words, such as order Canary
+  by     { web: Canary, docs: Beta } // error: by has no value "Beta" // hint: write one of its words, such as docs: Canary
+}

@@ -592,7 +592,7 @@ fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
                     };
                     (ValueType::Slot(sig), required)
                 }
-                FieldKind::Value(_) if unread(f.field) => (ValueType::Unread, false),
+                FieldKind::Value(_) if unread(f.field.ty.as_ref()) => (ValueType::Unread, false),
                 FieldKind::Value(ty) => (
                     field_value_type(ty),
                     f.field.default.is_none() && !ty.is_optional(),
@@ -612,7 +612,8 @@ fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
 
 /// The settings schema a struct constant's body is checked against (§5.3): one key for each
 /// of the struct's `fields`, typed as `declared` writes them, the types an alias gives
-/// already put in. A key is required when the field has no default and is not a `T?`; a
+/// already put in. A key is required when the field has no default and is not a `T?`, and
+/// a field whose type did not read is neither required nor typed (§18.1); a
 /// `proc(…)` field, or a `proc(…)?`, takes a proc written in place or a value of its type.
 pub(super) fn struct_schema(fields: &[StructField<'_>], declared: &ast::StructDecl) -> Schema {
     let proc_key = |ty: &Type| match ty {
@@ -630,10 +631,11 @@ pub(super) fn struct_schema(fields: &[StructField<'_>], declared: &ast::StructDe
                 },
                 ty => proc_key(ty).unwrap_or_else(|| field_value_type(ty)),
             };
+            let not_read = unread(field.ty.as_ref());
             Key {
                 name: (*name).to_owned(),
-                ty: value,
-                required: !field.may_be_left_out(),
+                ty: if not_read { ValueType::Unread } else { value },
+                required: !not_read && !field.may_be_left_out(),
                 jitter: false,
                 default: None,
             }
@@ -657,10 +659,10 @@ fn slot_sig(sig: &ProcSig) -> SlotSig {
     }
 }
 
-/// Whether schema field `field`'s written type, or its `T?`'s `T`, did not read
-/// (§18.1): what an instance sets it to, or leaves out, is already explained.
-fn unread(field: &ast::SchemaField) -> bool {
-    let Some(ty) = &field.ty else {
+/// Whether a field's written type `ty`, or its `T?`'s `T`, did not read (§18.1): what a
+/// body sets it to, or leaves out, is already explained.
+fn unread(ty: Option<&ast::Type>) -> bool {
+    let Some(ty) = ty else {
         return false;
     };
     match &ty.kind {

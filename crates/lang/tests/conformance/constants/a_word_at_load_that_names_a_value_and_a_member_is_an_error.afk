@@ -8,10 +8,10 @@ Grade :: enum { A, B }
 
 A :: 90
 
-Mark :: schema {
+Mark :: struct {
   grade: Grade = B,
 }
 
-report :: Mark { grade A } // error: "A" could be the constant A or the member Grade.A // hint: write Grade.A for the member, or rename the constant
+REPORT :: Mark { grade A } // error: "A" could be the constant A or the member Grade.A // hint: write Grade.A for the member, or rename the constant
 
-listed :: Mark { grade Grade.A }
+LISTED :: Mark { grade Grade.A }

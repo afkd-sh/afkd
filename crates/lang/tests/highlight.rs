@@ -45,7 +45,7 @@ fn assert_tiles(src: &str) {
 /// a shebang, a nested block comment over lines, a plugin import, a declaration of a list,
 /// kinds, numbers and durations, a backtick prompt with wide glyphs and an interpolation holding a
 /// string, a `$` line with a flag, an interpolation, an escape and a continuation, keywords
-/// used as words, primitive types, an enum value and a range, and a schema and an instance
+/// used as words, primitive types, an enum value and a range, and a struct and a constant
 /// of one.
 const SOURCE: &str = r##"#!/usr/bin/env afkd
 /* the nightly build — 夜間 /* nested */ still a comment
@@ -87,8 +87,8 @@ nightly :: service(kanban.board) {
   }
 }
 
-Target :: schema { host: str, on_done: proc() }
-staging :: deploy.Target {
+Target :: struct { host: str, on_done: proc() }
+STAGING :: deploy.Target {
   host "staging ✓"
 }
 "##;
@@ -189,11 +189,12 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("return", 0, Structure),
         ("true", 0, Literal),
         ("Target", 0, Identity),
-        ("schema", 0, Structure),
-        ("str", 1, Identity),
+        ("struct", 1, Structure),
+        ("str", 2, Identity),
         ("proc", 0, Structure),
-        ("staging", 0, Identity),
-        ("deploy.Target", 0, Identity),
+        ("STAGING", 0, Identity),
+        ("deploy", 0, Identity),
+        ("Target", 1, Identity),
         ("\"staging ✓\"", 0, String),
     ] {
         let got = role_of(SOURCE, needle, nth);
@@ -229,14 +230,15 @@ fn test_paints_as_a_keyword_only_where_a_string_names_the_test() {
 }
 
 #[test]
-fn an_instance_header_names_its_schema_as_a_kind() {
-    // `name :: Schema {` and `name :: pkg.Schema {` paint the schema's whole name as a
-    // name, as `service(kind)` does its kind; a constant or a dotted value does not, and its
+fn a_body_header_paints_its_constant_and_its_struct_as_names() {
+    // `NAME :: Struct {` and `NAME :: pkg.Struct {` paint the constant's name and the struct's
+    // name, which a capital makes a type, as names; a dotted value's member does not, and its
     // package paints by its position before the `.`, as every package does.
-    let src = "local :: deploy.Target { host \"ünï ✓\" }\nstaging :: Target {\n  on_done proc() {\n    $ echo 日本\n  }\n}\nREPO :: shared.repo\nlater :: deploy.Target\n";
-    assert_eq!(role_of(src, "local", 0), Role::Identity);
-    assert_eq!(role_of(src, "deploy.Target", 0), Role::Identity);
-    assert_eq!(role_of(src, "staging", 0), Role::Identity);
+    let src = "LOCAL :: deploy.Target { host \"ünï ✓\" }\nSTAGING :: Target {\n  on_done proc() {\n    $ echo 日本\n  }\n}\nREPO :: shared.repo\nlater :: deploy.Target\n";
+    assert_eq!(role_of(src, "LOCAL", 0), Role::Identity);
+    assert_eq!(role_of(src, "deploy", 0), Role::Identity);
+    assert_eq!(role_of(src, "Target", 0), Role::Identity);
+    assert_eq!(role_of(src, "STAGING", 0), Role::Identity);
     assert_eq!(role_of(src, "Target", 1), Role::Identity);
     assert_eq!(role_of(src, "shared", 0), Role::Identity);
     assert_eq!(role_of(src, "repo", 0), Role::Plain);

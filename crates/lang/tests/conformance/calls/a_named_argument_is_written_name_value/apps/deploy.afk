@@ -1,4 +1,4 @@
-Target :: schema { host: str }
+Target :: struct { host: str }
 
 deploy :: proc(name: str, ~staging: Target, ~pause := 5s, ~notes: list[str] = [ ]) -> str {
   "#{name} #{staging.host} #{pause} #{len(notes)}"

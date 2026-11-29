@@ -1,0 +1,26 @@
+// case: check
+// spec: 5.5
+// A struct and its constants are exported like any definition: `deploy.Target` is a type
+// and a body header, `deploy.STAGING` a value and the receiver of a proc field call.
+import "afkd"; import "svc:manual"
+import "deploy"
+
+ship :: proc(t: deploy.Target) {
+  $ ./deploy.sh #{t.host}
+  t.on_done()
+}
+
+LOCAL_TARGET :: deploy.Target {
+  host "localhost"
+  on_done proc() {
+    $ ./notify.sh local
+  }
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    deploy.STAGING.on_done()
+    ship(LOCAL_TARGET)
+    ship(deploy.STAGING)
+  }
+}

@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::ast::{BinaryOp, DefKind};
+use afkd_lang::consts::ProcRef;
 use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
 use afkd_lang::ir::{
     Arg, Callee, Code, DefRef, Expr, Iter, Kind, Origin, ParallelBody, Param, Part, Pattern, Place,
@@ -1717,7 +1718,7 @@ ship :: service(manual) {
   on_start warm
   on_run   build
   on_stop  proc() {
-    t := staging
+    t := STAGING
     $ echo #{t.host}
   }
 }
@@ -1736,12 +1737,12 @@ warm :: proc() {
   $ echo "予熱 ✓"
 }
 
-Target :: schema {
+Target :: struct {
   host: str,
   pick: proc(xs: list[str]) -> str,
 }
 
-staging :: Target {
+STAGING :: Target {
   host "staging.example.com"
   pick first_host
 }
@@ -1777,23 +1778,23 @@ first_host :: proc(hosts: list[str]) -> str {
     assert_eq!(on_start.slot_params, Vec::<Option<String>>::new());
     assert!(!on_start.passed_run);
     assert_eq!(on_start.body, proc_code("warm").body);
-    // An instance's slot written as a proc's name is that proc.
+    // A struct constant's proc field written as a proc's name is that proc.
     let stop = slot(ship, "on_stop");
     let StmtKind::Let {
-        value: Expr::Value(Value::Instance(staging)),
+        value: Expr::Value(Value::Struct { fields, .. }),
         ..
     } = &stop[0].kind
     else {
-        panic!("a copy of the instance: {stop:?}");
+        panic!("a copy of the struct constant: {stop:?}");
     };
     assert_eq!(
-        staging.slots.get("pick").map(String::as_str),
-        Some("first_host")
+        fields.get("pick"),
+        Some(&Value::Proc(ProcRef::Named("first_host".into())))
     );
     assert!(!program
         .procs
         .iter()
-        .any(|p| p.origin.identity == "staging::pick"));
+        .any(|p| p.origin.identity == "STAGING::pick"));
 }
 
 #[test]

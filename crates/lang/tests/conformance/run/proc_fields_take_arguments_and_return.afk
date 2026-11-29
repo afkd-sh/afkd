@@ -1,0 +1,44 @@
+// case: run
+// spec: 5.4, 5.5
+// A proc field is called in the caller's context with its struct's signature, through a
+// struct constant named outright or any value of the struct's type, and returns its value;
+// one no constant writes is called after a nil check.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    chosen := STAGING.pick([ "a", "line one\nline 二" ])
+    $ echo #{chosen}
+    hook := PRODUCTION.on_done
+    if hook != nil {
+      hook("nothing runs")
+    }
+    for t in TARGETS {
+      $ echo #{t.host} #{t.notify ?? "none"} #{t.pick([ "x", "y" ])}
+    }
+  }
+}
+
+Target :: struct {
+  host:    str,
+  notify:  str?,
+  pick:    proc(xs: list[str]) -> str,
+  on_done: proc(note: str)?,
+}
+
+STAGING :: Target {
+  host   "staging.example.com"
+  notify "ops ✓"
+  pick proc(xs: list[str]) {
+    return xs[len(xs) - 1]
+  }
+}
+
+PRODUCTION :: Target {
+  host "例え.example.com"
+  pick proc(items: list[str]) {
+    return items[0]
+  }
+}
+
+TARGETS :: [ STAGING, PRODUCTION ]

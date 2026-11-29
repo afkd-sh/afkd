@@ -44,12 +44,12 @@ cards :: service(kanban) {
   on_done short // error: on_done under service(kanban) is proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome), found proc(run: afkd.Run, card: kanban.Card) // note: short is declared here (daemon.afk:14) // hint: write on_done proc(run, card, outcome)
 }
 
-Target :: schema {
+Target :: struct {
   host: str,
   pick: proc(xs: list[str]) -> str,
 }
 
-staging :: Target {
+STAGING :: Target {
   host "staging.example.com"
-  pick first_len // error: pick is proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int // note: first_len is declared here (daemon.afk:22) // hint: write pick proc(xs)
+  pick first_len // error: expected proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int // note: setting "pick" takes a proc(xs: list[str]) -> str
 }

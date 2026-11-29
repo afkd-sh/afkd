@@ -684,7 +684,7 @@ run :: proc(r: result[int, str]) {
 
 #[test]
 fn an_empty_declaration_is_refused_not_printed() {
-    // A struct, enum or schema declares at least one field or member, so `afkd fmt`
+    // A struct or enum declares at least one field or member, so `afkd fmt`
     // never reaches the printer's empty form for one: it reports the load error.
     for text in [
         "Empty :: struct {}\n",
@@ -2313,7 +2313,7 @@ sweep :: proc() {
     /// The cap.
 LIMIT   ::   3
 
-Target :: schema {
+Target :: struct {
       /// The host.
   host: str,
    /// What runs after.
@@ -2360,7 +2360,7 @@ sweep :: proc() {
 /// The cap.
 LIMIT :: 3
 
-Target :: schema {
+Target :: struct {
   /// The host.
   host: str,
   /// What runs after.
@@ -2384,7 +2384,7 @@ nightly :: service(manual) {
         r#"CAP :: 4 /// "A local cap.""#,
         r#"/// "A local critic.""#,
         r#"LIMIT :: 3 /// "The cap.""#,
-        r#"Target :: schema { host: str /// "The host.", on_done: proc() /// "What runs after." }"#,
+        r#"Target :: struct { host: str /// "The host.", on_done: proc() /// "What runs after." }"#,
         r#"heavy :: queue /// "The lane.""#,
         r#"nightly :: service(manual) /// "Runs by hand.""#,
     ] {
@@ -2393,65 +2393,47 @@ nightly :: service(manual) {
 }
 
 #[test]
-fn schema_fields_keep_the_spelling_they_are_given() {
-    // A field written `name := default` stays so, and one written with its type keeps
-    // the type, even where the default shows it.
-    let before = r#"Target :: schema {retries:=3,
+fn struct_fields_keep_the_spelling_they_are_given() {
+    // `name := default` stays so, and a field written with its type keeps it, even where
+    // the default shows it, a proc default and a trailing comment included.
+    let before = r#"Job :: struct {name: str,retries:=3,
   tries: int = 3, // 日本 ✓
   stage: Stage=Canary,
   label :=  "café — カフェ",
   tags := [ Stage.Canary ],
+  on_done: proc( )=notify_done,
+  after :=  notify_done,
+  hook: proc()?,
 }
 "#;
-    let after = r#"Target :: schema {
+    let after = r#"Job :: struct {
+  name: str,
   retries := 3,
   tries: int = 3, // 日本 ✓
   stage: Stage = Canary,
   label := "café — カフェ",
   tags := [ Stage.Canary ],
+  on_done: proc() = notify_done,
+  after := notify_done,
+  hook: proc()?,
 }
 "#;
     assert_format_keeps_values(before, after);
 }
 
 #[test]
-fn struct_fields_keep_the_spelling_they_are_given() {
-    // As a schema's: `name := default` stays so, and a field written with its type keeps
-    // it, a proc default and a trailing comment included.
-    let before = r"Job :: struct {name: str,retries:=3,
-  tries: int = 3, // 日本 ✓
-  stage: Stage=Canary,
-  on_done: proc( )=notify_done,
-  after :=  notify_done,
-  hook: proc()?,
-}
-";
-    let after = r"Job :: struct {
-  name: str,
-  retries := 3,
-  tries: int = 3, // 日本 ✓
-  stage: Stage = Canary,
-  on_done: proc() = notify_done,
-  after := notify_done,
-  hook: proc()?,
-}
-";
-    assert_format_keeps_values(before, after);
-}
-
-#[test]
-fn schemas_and_instances_print_as_declarations_and_settings_bodies() {
-    // A schema is laid out as a struct is, each field with its `= default` and a slot's
-    // `proc(…) -> T`; an instance's body is a settings body: keys aligned in a run, one
-    // blank line around each slot, and on one line when written on a quiet one.
-    let before = r#"Target :: schema {host:str,retries:int=3, // how often
+fn structs_and_their_constants_print_as_declarations_and_settings_bodies() {
+    // A struct is laid out with each field's `= default` and a proc field's
+    // `proc(…) -> T`; a constant's body is a settings body: keys aligned in a run, one
+    // blank line around each proc, and on one line when written on a quiet one.
+    let before = r#"Target :: struct {host:str,retries:int=3, // how often
   notify: str?=nil,
   on_done: proc( ),
   pick: proc(xs:list[str],n:int)->(str,int),
 }
-Pair :: schema {a: int,b: proc(x: int)->str}
+Pair :: struct {a: int,b: proc(x: int)->str}
 
-staging :: Target {
+STAGING :: Target {
   host "staging.example.com" // 日本 ✓
   retries 5
   on_done proc() {
@@ -2462,21 +2444,21 @@ staging :: Target {
     return xs[0], 1
   }
 }
-production :: Target { host "example.com" }
-local :: deploy.Target {
+PRODUCTION :: Target { host "example.com" }
+LOCAL :: deploy.Target {
   host "localhost"; retries 1
 }
 "#;
-    let after = r#"Target :: schema {
+    let after = r#"Target :: struct {
   host: str,
   retries: int = 3, // how often
   notify: str? = nil,
   on_done: proc(),
   pick: proc(xs: list[str], n: int) -> (str, int),
 }
-Pair :: schema { a: int, b: proc(x: int) -> str }
+Pair :: struct { a: int, b: proc(x: int) -> str }
 
-staging :: Target {
+STAGING :: Target {
   host    "staging.example.com" // 日本 ✓
   retries 5
 
@@ -2490,8 +2472,8 @@ staging :: Target {
     return xs[0], 1
   }
 }
-production :: Target { host "example.com" }
-local :: deploy.Target {
+PRODUCTION :: Target { host "example.com" }
+LOCAL :: deploy.Target {
   host    "localhost"
   retries 1
 }
@@ -3521,9 +3503,9 @@ leave :: proc(n: int) {
   io.println("#{n}")
 }
 
-Target :: schema { pick: proc(xs: list[str]) -> str }
+Target :: struct { pick: proc(xs: list[str]) -> str }
 
-staging :: Target {
+STAGING :: Target {
   pick proc(xs: list[str]) {
     return xs[0]
   }
@@ -3609,9 +3591,9 @@ leave :: proc(n: int) {
   io.println("#{n}")
 }
 
-Target :: schema { pick: proc(xs: list[str]) -> str }
+Target :: struct { pick: proc(xs: list[str]) -> str }
 
-staging :: Target {
+STAGING :: Target {
   pick proc(xs: list[str]) {
     return xs[0]
   }
@@ -3750,17 +3732,17 @@ Project :: struct {
     let short = "Hooks :: struct {\n  done: proc(code: int, why: str) -> bool,\n}\n";
     assert_format(short, short);
 
-    // A long one is a schema field too, and a trailing comment goes after its last line.
+    // A long one is a struct field too, and a trailing comment goes after its last line.
     let before = r#"import "afkd"
 
-Tools :: schema {
+Tools :: struct {
   run_tool_command: proc(cmd: str, cwd: str, env: map[str, str], timeout: duration, label: str) -> result[afkd.Process_Result, afkd.Process_Error], // 道具 ✓
   name: str,
 }
 "#;
     let after = r#"import "afkd"
 
-Tools :: schema {
+Tools :: struct {
   run_tool_command: proc(
     cmd: str,
     cwd: str,
@@ -4373,12 +4355,12 @@ import "svc:fswatch"
 
 Stage :: enum { Canary, Stable }
 
-Target :: schema {
+Target :: struct {
   stage: Stage,
   order: list[Stage],
 }
 
-staging :: Target {
+STAGING :: Target {
   stage Stage.Canary
   order [ Canary, Stage.Stable ]
 }
@@ -4398,12 +4380,12 @@ import "svc:fswatch"
 
 Stage :: enum { Canary, Stable }
 
-Target :: schema {
+Target :: struct {
   stage: Stage,
   order: list[Stage],
 }
 
-staging :: Target {
+STAGING :: Target {
   stage Stage.Canary
   order Canary, Stage.Stable
 }

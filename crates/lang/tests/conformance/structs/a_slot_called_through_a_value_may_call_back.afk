@@ -1,0 +1,21 @@
+// case: check
+// spec: 5.5, 6.3
+// A proc field called through a value of the struct's type may call back the proc that
+// called it.
+import "afkd"
+
+Target :: struct {
+  host:    str,
+  on_done: proc(),
+}
+
+deploy :: proc(t: Target) {
+  t.on_done()
+}
+
+PROD :: Target {
+  host "例え.example.com"
+  on_done proc() {
+    deploy(PROD)
+  }
+}

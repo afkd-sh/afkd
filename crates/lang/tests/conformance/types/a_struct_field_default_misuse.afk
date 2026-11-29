@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.5, 5.4
-// A struct field's default is a load-time value of its field's type, as a schema's is.
+// A struct field's default is a load-time value of its field's type.
 // A literal may leave out a field with a default or a `T?` type, and no other: a required
 // field, and a proc field with neither a default nor `?`, are reported as missing. A
 // default that builds or reads another struct reads its type whatever order the two are

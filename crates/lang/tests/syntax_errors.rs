@@ -358,7 +358,7 @@ fn a_settings_list_ending_in_a_comma_keeps_its_item_and_the_settings_after_it() 
 
 #[test]
 fn a_field_or_return_type_that_does_not_read_keeps_its_place() {
-    // An `Error` stands in for the part after the name, so a literal, an instance or a
+    // An `Error` stands in for the part after the name, so a literal, a struct constant or a
     // `return` is not also missing the item; a default that does not read is `<error>`.
     for (src, tree) in [
         (
@@ -379,8 +379,8 @@ fn a_field_or_return_type_that_does_not_read_keeps_its_place() {
         ),
         ("X :: W{a: 1, b 2}\n", "X :: W{a: 1, b: <error>}\n"),
         (
-            "S :: schema { host: in t, port: int = 1 + , run: proc(x: int) -> in t, n: int }\n",
-            "S :: schema { host: <error>, port: int = <error>, run: <error>, n: int }\n",
+            "S :: struct { host: in t, port: int = 1 + , run: proc(x: int) -> in t, n: int }\n",
+            "S :: struct { host: <error>, port: int = <error>, run: <error>, n: int }\n",
         ),
         (
             "f :: proc() -> (1 + , int) { return 1, 2 }\n",

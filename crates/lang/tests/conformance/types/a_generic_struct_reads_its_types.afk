@@ -5,7 +5,7 @@
 // the type expected where it stands, an optional one included, or from its fields' values,
 // whatever order those are written in. One holds itself with its own type parameters, as
 // they are or swapped, and reaches another with types that do not grow. A generic proc
-// takes and returns one, json.decode reads one, an agent replies with one, and a schema
+// takes and returns one, json.decode reads one, an agent replies with one, and a struct
 // field holds one.
 import "afkd"; import "ai:claude"; import "std:json"
 
@@ -27,12 +27,12 @@ Right[U] :: struct { left: Left[U]? }
 
 Verdict :: struct { ok: bool, why: str }
 
-Config :: schema {
+Config :: struct {
   name: str,
   sample: Box[int],
 }
 
-prod :: Config {
+PROD :: Config {
   name   "prod"
   sample Box{ value: 1, seen: [ 2 ] }
 }
@@ -69,5 +69,5 @@ read :: proc() -> int {
   n := take(Bag{ items: [ ] })
   $ echo "#{unbox(name)} #{later.value} #{len(empty.items)} #{sure.value} #{swapped.here}"
   $ echo "#{tree.kids[0].value} #{holder.pair.second} #{left.right == nil} #{len(rows)}"
-  unbox(decoded) + again.value + n + prod.sample.value + pair.first
+  unbox(decoded) + again.value + n + PROD.sample.value + pair.first
 }

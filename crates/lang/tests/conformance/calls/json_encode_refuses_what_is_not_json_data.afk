@@ -1,8 +1,8 @@
 // case: fail
 // spec: 14.10, 7.4
 // json.encode writes JSON data, as a typed reply is: a duration, a struct with a field that
-// is not data, a proc, an agent, a handle, an afkd value, a time, a schema instance and an
-// optional duration are each refused at the value, and a fail(…) has no value to write.
+// is not data, a proc, an agent, a handle, an afkd value, a time and an optional duration
+// are each refused at the value, and a fail(…) has no value to write.
 import "afkd"
 import "std:json"
 import "std:time"
@@ -10,11 +10,6 @@ import "ai:claude"
 import "@test/kanban"
 
 Row :: struct { name: str, when: duration }
-Repo :: schema { url: str }
-
-upstream :: Repo {
-  url "https://git.example.com/日本.git"
-}
 
 researcher :: agent(claude)
 
@@ -34,7 +29,6 @@ main :: proc() {
   _ = json.encode(helper) // error: json.encode writes JSON data, not a proc(x: int) -> int
   _ = json.encode(researcher) // error: json.encode writes JSON data, not a claude.Agent
   _ = json.encode(time.now()) // error: json.encode writes JSON data, not a time.Time
-  _ = json.encode(upstream) // error: json.encode writes JSON data, not a Repo
   maybe: duration? = nil
   _ = json.encode(maybe) // error: json.encode writes JSON data, not a duration?
   _ = json.encode(fail("no row")) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("no row")

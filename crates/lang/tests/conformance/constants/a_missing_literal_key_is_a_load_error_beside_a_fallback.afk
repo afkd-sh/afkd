@@ -1,17 +1,17 @@
 // case: fail
 // spec: 5.2
-// A literal key off a constant is checked at load in a constant, in a schema field's
-// default and in an instance's setting, so one the constant does not have is a load error
+// A literal key off a constant is checked at load in a constant, in a struct field's
+// default and in a struct constant's setting, so one the constant does not have is a load error
 // on the left of `??` too, and a key it has folds.
 SITES :: { blog: "/srv/日本 blog" }
 HAS   :: SITES["blog"] ?? "x"
 KEY   :: SITES["shop"] ?? "x" // error: constant map SITES has no key "shop" // hint: its keys are blog
 
-Target :: schema {
+Target :: struct {
   dir:  str = SITES["blgo"] ?? "/srv", // error: constant map SITES has no key "blgo" // hint: did you mean "blog"?
   host: str,
 }
 
-site :: Target {
+SITE :: Target {
   host SITES["shop 日本"] ?? "localhost" // error: constant map SITES has no key "shop 日本" // hint: its keys are blog
 }

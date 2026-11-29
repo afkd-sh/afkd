@@ -1188,9 +1188,9 @@ fn a_test_file_declares_only_tests_procs_and_constants() {
         coder :: agent(claude) {\n}\n\n\
         Row :: struct { name: str }\n\n\
         Mode :: enum { Fast, Slow }\n\n\
-        Shape :: schema { width: int }\n\n\
+        Shape :: struct { width: int }\n\n\
         Words :: list[str]\n\n\
-        wide :: Shape {\n  width 3\n}\n\n\
+        WIDE :: Shape {\n  width 3\n}\n\n\
         daemon {\n}\n";
     let dir = tree(&[("daemon.afk", "\n"), ("daemon_test.afk", src)]);
     let program = load_tests(&dir, Tests::Check);
@@ -1204,7 +1204,7 @@ fn a_test_file_declares_only_tests_procs_and_constants() {
         ("Mode", "move Mode into a file of the package"),
         ("Shape", "move Shape into a file of the package"),
         ("Words", "move Words into a file of the package"),
-        ("wide", "move wide into a file of the package"),
+        ("WIDE", "move WIDE into a file of the package"),
     ];
     for (name, hint) in refused {
         let line = src

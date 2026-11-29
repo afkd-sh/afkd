@@ -10,9 +10,9 @@ SITES :: {
 }
 BLOG_DIR :: SITES["blog"] ?? "/srv"
 
-Target :: schema { dir: str }
+Target :: struct { dir: str }
 
-blog :: Target {
+BLOG :: Target {
   dir SITES["blog"] ?? "/srv"
 }
 

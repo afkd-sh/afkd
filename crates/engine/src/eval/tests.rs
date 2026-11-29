@@ -942,11 +942,11 @@ fn exited(code: i32) -> ShellOutcome {
 // --- §7 statements ---------------------------------------------------------------------
 
 #[test]
-fn schema_slots_are_call_nodes_named_by_instance() {
-    // A slot is a call node of the run tree under its `<instance>::<slot>` identity,
-    // called by name or through a value of the schema's type; the run case checks what
+fn proc_fields_are_call_nodes_named_by_struct_constant() {
+    // A proc field is a call node of the run tree under its `<constant>::<field>` identity,
+    // called by name or through a value of the struct's type; the run case checks what
     // it prints.
-    let h = Harness::case(run_case!("schema_slots_take_arguments_and_return"));
+    let h = Harness::case(run_case!("proc_fields_take_arguments_and_return"));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.call_names(), ["pick", "pick", "pick"]);
     // Each reads as the call is written: its name, then the arguments it was given.
@@ -961,24 +961,24 @@ fn schema_slots_are_call_nodes_named_by_instance() {
 }
 
 #[test]
-fn another_packages_slots_are_call_nodes_named_by_qualified_instance() {
+fn another_packages_proc_fields_are_call_nodes_named_by_qualified_struct_constant() {
     let h = Harness::files(&[
         (
             "daemon.afk",
             include_str!(
-                "../../../lang/tests/conformance/run/schema_instances_run_across_packages/daemon.afk"
+                "../../../lang/tests/conformance/run/a_struct_constant_of_another_package_runs/daemon.afk"
             ),
         ),
         (
             "deploy/targets.afk",
             include_str!(
-                "../../../lang/tests/conformance/run/schema_instances_run_across_packages/deploy/targets.afk"
+                "../../../lang/tests/conformance/run/a_struct_constant_of_another_package_runs/deploy/targets.afk"
             ),
         ),
     ]);
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.call_names(), ["on_done", "ship", "on_done"]);
-    assert_eq!(h.calls(), ["on_done()", "ship(local_target)", "on_done()"]);
+    assert_eq!(h.calls(), ["on_done()", "ship({…})", "on_done()"]);
 }
 
 // --- §8.1: procs as values ------------------------------------------------------------

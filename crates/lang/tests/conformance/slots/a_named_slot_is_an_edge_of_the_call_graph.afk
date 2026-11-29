@@ -5,15 +5,15 @@
 import "afkd"; import "svc:daily"; import "ai:claude"
 
 ship_it :: proc() {
-  staging.on_done()
+  STAGING.on_done()
 }
 
-Target :: schema {
+Target :: struct {
   host:    str,
   on_done: proc(),
 }
 
-staging :: Target {
+STAGING :: Target {
   host    "staging.example.com"
   on_done ship_it
 }

@@ -1,0 +1,28 @@
+// case: check
+// spec: 5.5, 6.3
+// A proc field may call a proc that calls a proc field of the struct through a value, here
+// of another struct constant that writes none of its own.
+import "afkd"
+
+Target :: struct {
+  host:    str,
+  on_done: proc()?,
+}
+
+deploy :: proc(t: Target) {
+  hook := t.on_done
+  if hook != nil {
+    hook()
+  }
+}
+
+STAGING :: Target {
+  host "staging.example.com"
+  on_done proc() {
+    deploy(PRODUCTION)
+  }
+}
+
+PRODUCTION :: Target {
+  host "example.com"
+}

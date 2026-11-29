@@ -73,12 +73,12 @@ each_one[T] :: proc(_xs: list[T]) {
   io.println("each — Zoë")
 }
 
-Target :: schema {
+Target :: struct {
   host: str,
   pick: proc(xs: list[Nope]), // error: unknown type "Nope"
 }
 
-staging :: Target {
+STAGING :: Target {
   host "staging.example.com"
   pick each_one
 }

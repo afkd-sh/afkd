@@ -1,11 +1,11 @@
 // case: fail
 // spec: 1.6, 4.3, 4.14, 6.2
 // `mut` marks a local, a name an arm binds or a parameter, and nothing else: on a top-level or
-// a local constant, a loop variable, a struct or schema field or `_` it is one error, whose
+// a local constant, a loop variable, a struct field or `_` it is one error, whose
 // hint says what to write without it, and what it marks still parses.
 mut LIMIT :: 3 // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: what :: declares never changes
 Repo :: struct { mut url: str } // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: a field changes through the mut name that holds its struct
-Target :: schema { mut host: str } // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: a field changes through the mut name that holds its struct
+Target :: struct { mut host: str } // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: a field changes through the mut name that holds its struct
 
 pair :: proc() -> (int, int) {
   return 1, 2

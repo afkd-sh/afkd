@@ -3,7 +3,7 @@
 // A proc or a proc type takes at most three positional parameters, a defaulted one
 // counted and a `~` one never: once per proc at its name, once per proc type at the name
 // it is the type of, through a `?`, and where it starts when nested with no name. A slot
-// written in place has the signature its kind or its schema sets, so it is not counted.
+// written in place has the signature its kind or its struct sets, so it is not counted.
 import "afkd"
 import "@test/kanban"
 
@@ -51,12 +51,12 @@ Job :: struct {
   run:  proc(a: str, b: str, c: str, d: str) -> bool, // warning: `run` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
 }
 
-Ship_Hook :: schema {
+Ship_Hook :: struct {
   host:    str,
   on_ship: proc(a: str, b: str, c: str, d: str), // warning: `on_ship` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
 }
 
-staging :: Ship_Hook {
+STAGING :: Ship_Hook {
   host "ステージング.example.com"
   on_ship proc(a: str, b: str, c: str, d: str) {
     $ echo "#{a} #{b} #{c} #{d}"

@@ -1,0 +1,16 @@
+// case: check
+// spec: 5.5, 6.3
+// A written proc field may call itself through its constant.
+import "afkd"
+
+Target :: struct {
+  host:    str,
+  on_done: proc(),
+}
+
+STAGING :: Target {
+  host "staging.example.com"
+  on_done proc() {
+    STAGING.on_done()
+  }
+}

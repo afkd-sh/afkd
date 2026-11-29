@@ -1,7 +1,7 @@
 // case: check
 // spec: 10.3
 // A slot written in place may leave out its parameters' types: each takes the type its kind,
-// a plugin's hook or a schema passes in its place, and is checked as if it were written. A
+// a plugin's hook or a struct passes in its place, and is checked as if it were written. A
 // head may mix written and left-out types, and `_` skips one either way.
 import "afkd"; import "svc:daily"; import "svc:fswatch"; import "svc:interval"; import "svc:manual"; import "svc:webhook"
 import "@test/kanban"
@@ -84,12 +84,12 @@ report :: proc(run: afkd.Run) {
   $ echo report #{run.id}
 }
 
-Target :: schema {
+Target :: struct {
   pick: proc(hosts: list[str]) -> str,
   label: proc(n: int, name: str),
 }
 
-staging :: Target {
+STAGING :: Target {
   pick proc(hosts) {
     return hosts[0]
   }
