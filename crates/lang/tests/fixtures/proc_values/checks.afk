@@ -6,7 +6,7 @@ Check :: struct {
   run: proc(dir: str) -> bool,
 }
 
-CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
+CHECKS :: [Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests }]
 
 retry_with :: proc(step: proc(dir: str) -> bool, dir: str, tries := 3) -> bool {
   for _ in 0..<tries {

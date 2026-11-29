@@ -40,7 +40,7 @@ Check :: struct { name: str, ok: bool, log: str }
 ///
 /// Returns whether it passed, and what it printed.
 run_check :: proc(target: str) -> Check {
-  match exec([ "make", target ], timeout=10m) {
+  match exec(["make", target], timeout=10m) {
     Ok(r) => Check{ name: target, ok: true, log: "#{r.stdout}#{r.stderr}" }
     Err(e) => Check{ name: target, ok: false, log: "#{e.stdout}#{e.stderr}" }
   }
@@ -53,7 +53,7 @@ run_check :: proc(target: str) -> Check {
 ///
 /// Returns the answer, or why there is none.
 ask_explorer :: proc(question: str) -> str {
-  explorer := claude.agent[str](model="sonnet", allow=[ "Read", "Grep" ])
+  explorer := claude.agent[str](model="sonnet", allow=["Read", "Grep"])
   match ask explorer(question) {
     Ok(answer) => answer
     Err(e) => "the explorer gave no answer: #{e.message}"
@@ -76,8 +76,8 @@ fix_ci :: service(manual) {
     report_to := fn.partial(report, file="#{run.scratch_dir}/report.md")
     fixer := claude.agent[str](
       model="opus",
-      allow=[ "Read", "Edit" ],
-      tools=[ run_check, ask_explorer, report_to ],
+      allow=["Read", "Edit"],
+      tools=[run_check, ask_explorer, report_to],
     )
     match ask fixer("Make every check in the Makefile pass, and report each change you make.") {
       Ok(summary) => io.println(summary)

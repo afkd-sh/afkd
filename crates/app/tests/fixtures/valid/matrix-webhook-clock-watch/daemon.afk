@@ -17,7 +17,7 @@ import "svc:hourly"
 import "svc:webhook"
 
 scan_box :: jail {
-  network    [ ]
+  network    []
   read_write "/home/user/Projects/acme"
   read_only  "/usr"
 }

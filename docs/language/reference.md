@@ -174,7 +174,7 @@ nightly :: service(daily) {
 ///
 /// Returns whether it passed.
 run_check :: proc(name: str, dir := ".") -> bool {
-  match exec([ "make", "-C", dir, name ]) {
+  match exec(["make", "-C", dir, name]) {
     Ok(_) => true
     Err(_) => false
   }
@@ -205,7 +205,7 @@ run_check :: proc(name: str, dir := ".") -> bool {
 ```afk
 import "svc:fswatch"
 
-CHECKS :: [ "cargo fmt --check", "cargo clippy -- -D warnings" ]
+CHECKS :: ["cargo fmt --check", "cargo clippy -- -D warnings"]
 
 docs :: service(fswatch) {
   paths "docs/",
@@ -383,7 +383,7 @@ entry         = ( identifier | string_lit ) ':' expr
 
 **Enum values** are a `.` directly followed by a member's name, `Staging`, where an expression starts. The value belongs to the enum its context expects (§2.4).
 
-**Lists** are `[ a, b, c ]`, items separated by commas. A list on one line has no trailing comma; a list over several lines ends every item, the last one included, with a comma. `[ ]` is the empty list. A setting writes a list without its brackets, `paths "docs/", "README.md"` (§5.3); code and constants always write them.
+**Lists** are `[a, b, c]`, items separated by commas. A list on one line has no space inside its brackets and no trailing comma; a list over several lines ends every item, the last one included, with a comma. `[]` is the empty list. A setting writes a list without its brackets, `paths "docs/", "README.md"` (§5.3); code and constants always write them.
 
 **Maps** are `{ key: value, … }`, with the comma rules of lists. A key is literal: a bare identifier key is the string of its spelling and is never looked up, and a key that is not an identifier is quoted, `{ "web-ui": 8788 }`. `afkd fmt` writes an identifier key bare. `{}` is the empty map. Lists and maps are typed in §2.3.
 
@@ -396,7 +396,7 @@ POLL    :: 1h30m
 WEEK    :: 7d
 SLOW    :: 1s500ms
 VERBOSE :: false
-CHECKS  :: [ "cargo fmt --check", "cargo clippy -- -D warnings" ]
+CHECKS  :: ["cargo fmt --check", "cargo clippy -- -D warnings"]
 SITES   :: { blog: "/srv/blog", "web-ui": "/srv/web ui", "日本": "/srv/日本 ✓" }
 ```
 
@@ -601,13 +601,13 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 - A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ Staging: 1 }`, as a `Member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
 - Reading a key gives a `V?`, since the key may be missing (§2.6).
 - A literal's items, or its values, share one type: the first item's. A `Member` item takes the enum a typed context gives, or the one the first item names.
-- An empty `[ ]` or `{}` takes its item type from where it stands: an argument, as in `list.concat(xs, [ ])`, or an assignment to a typed local or field. Where nothing gives it one, such as `x := [ ]`, it is an error.
+- An empty `[]` or `{}` takes its item type from where it stands: an argument, as in `list.concat(xs, [])`, or an assignment to a typed local or field. Where nothing gives it one, such as `x := []`, it is an error.
 - A list or map is copied on assignment and on every call (§2.12), and changed only through the name that holds it (§4.4).
 - Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `list.contains` and `map.has_key` look for one (§3.3), and `list.concat` joins two lists (§14.24). `list.sort`, `list.reverse`, `list.slice` and `list.unique` give a new list from one (§14.24), and `map.keys` and `map.values` list a map's keys and values in key order (§14.25).
 
 <!-- validate: steps -->
 ```afk
-mut repos := [ "blog", "web-ui", "日本語サイト" ]
+mut repos := ["blog", "web-ui", "日本語サイト"]
 ports := { blog: 8789, "web-ui": 8788 }
 mut served: map[str, bool] = {}
 for repo in repos {
@@ -715,7 +715,7 @@ release :: service(kanban) {
   on_run proc(_run, card) {
     target := pick(list.contains(card.labels, "urgent"))
     ship(target)
-    shipped := [ Target.Staging, Production ]
+    shipped := [Target.Staging, Production]
     if list.contains(shipped, target) {
       _ = kanban.move_to(card, "Shipped — 出荷済み", at=Bottom)
     }
@@ -786,7 +786,7 @@ Repo :: struct {
 }
 
 MASTER    :: "master"
-AFKD_REPO :: Repo{ path: "/srv/afkd", branch: MASTER, checks: [ "cargo test --workspace" ] }
+AFKD_REPO :: Repo{ path: "/srv/afkd", branch: MASTER, checks: ["cargo test --workspace"] }
 
 nightly :: proc(repo: Repo) {
   match git.fetch("origin", repo.branch) {
@@ -809,7 +809,7 @@ nightly_branch :: proc() -> Repo {
 
 local_repo :: proc(path: str) -> Repo {
   branch := "main"
-  Repo{ path, checks: [ "cargo test --workspace" ], branch, retries: 5 }
+  Repo{ path, checks: ["cargo test --workspace"], branch, retries: 5 }
 }
 ```
 
@@ -920,17 +920,17 @@ Check :: struct {
   run: proc(dir: str) -> bool,
 }
 
-CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
+CHECKS :: [Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests }]
 
 lint :: proc(dir: str) -> bool {
-  match exec([ "make", "-C", dir, "lint" ]) {
+  match exec(["make", "-C", dir, "lint"]) {
     Ok(_) => true
     Err(_) => false
   }
 }
 
 run_tests :: proc(d: str) -> bool {
-  match exec([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], timeout=30m) {
+  match exec(["cargo", "test", "--manifest-path", "#{d}/Cargo.toml"], timeout=30m) {
     Ok(_) => true
     Err(_) => false
   }
@@ -946,7 +946,7 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
 }
 
 note_all :: proc(dir: str, record: proc(mut notes: list[str], text: str)) {
-  mut notes: list[str] = [ ]
+  mut notes: list[str] = []
   record(mut notes, "checked #{dir} — 日本 ✓")
 }
 ```
@@ -1005,7 +1005,7 @@ Bad_File :: struct { path: str, reason: str }
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  len(ok(ask a("Find every invalid file in the dir — 無効なファイル")) ?? [ ])
+  len(ok(ask a("Find every invalid file in the dir — 無効なファイル")) ?? [])
 }
 
 follow_up :: proc() -> claude.Session[list[Bad_File]] {
@@ -1189,7 +1189,7 @@ note :: proc(card: kanban.Card, text: str) {
 ```afk
 tries := 3
 ratio: float = 1.5
-items: list[str] = [ ]
+items: list[str] = []
 seen: map[str, int] = {}
 maybe: str? = nil
 reply: result[str, claude.Error] = ask reviewer("Review the diff — 差分を確認して")
@@ -1219,7 +1219,7 @@ Every value is copied on assignment and on every call. Nothing is shared between
 
 <!-- validate: steps -->
 ```afk
-sites := [ "blog", "web-ui" ]
+sites := ["blog", "web-ui"]
 mut mirror := sites
 list.push(mut mirror, "日本語サイト")
 mut ports := { blog: 8789 }
@@ -1356,7 +1356,7 @@ run_all :: proc(checks: list[Check], dirs: Paths) {
   }
 }
 
-CHECKS :: [ Check{ name: "lint", step: retry } ]
+CHECKS :: [Check{ name: "lint", step: retry }]
 ```
 
 - **Which `::` declares one.** A name cased as a type (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.4). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: list[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.Approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: list[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
@@ -1472,7 +1472,7 @@ percent := done * 100 / total
 ratio := float(done) / float(total)
 eta := 4m30s - 30s + 1h
 label := "build #{done} of #{total} — ビルド"
-checks := list.concat([ "cargo fmt --check" ], [ "cargo test --workspace" ])
+checks := list.concat(["cargo fmt --check"], ["cargo test --workspace"])
 $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 ```
 
@@ -1500,7 +1500,7 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 
 <!-- validate: steps -->
 ```afk
-branches := [ "master", "release/2.0", "feat/日本語" ]
+branches := ["master", "release/2.0", "feat/日本語"]
 owners := { blog: "ada", "web-ui": "グレース" }
 branch := env.get("BRANCH") ?? "master"
 if list.contains(branches, branch) && !map.has_key(owners, "docs") {
@@ -1530,7 +1530,7 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 <!-- validate: steps -->
 ```afk
 name := env.get("RELEASE_NAME") ?? ""
-notes := [ "fix the café menu", "日本語の翻訳" ]
+notes := ["fix the café menu", "日本語の翻訳"]
 if name != "" && len(notes) > 0 || fs.exists("RELEASE.md") {
   $ echo releasing #{name}
 }
@@ -1672,8 +1672,8 @@ nightly :: proc() {
     fail("the tests never passed")
   }
   head, _ := split("release notes — リリース")
-  _ = exec([ "git", "tag", "--annotate", "nightly", "--message", head ], timeout=1m)
-  mut problems := [ "日本" ]
+  _ = exec(["git", "tag", "--annotate", "nightly", "--message", head], timeout=1m)
+  mut problems := ["日本"]
   push(mut problems, head)
 }
 ```
@@ -1881,7 +1881,7 @@ mut label := "build"
 label = "#{label} ✓"
 mut pause := 30s
 pause = pause - 10s
-mut sites := [ "blog" ]
+mut sites := ["blog"]
 list.push(mut sites, "web-ui")
 sites[0] = "docs"
 mut ports := { web: 8788 }
@@ -2050,7 +2050,7 @@ sites := { blog: "/srv/blog", "web-ui": "/srv/web ui", "日本": "/srv/日本" }
 for name, dir in sites {
   $ echo #{name} #{dir}
 }
-for i, check in [ "cargo fmt --check", "cargo test --workspace" ] {
+for i, check in ["cargo fmt --check", "cargo test --workspace"] {
   $ echo #{i} #{check}
 }
 for attempt in 1..<4 {
@@ -2305,9 +2305,9 @@ parallel {
     $ pnpm build
   }
 }
-sites := [ "blog", "web-ui", "日本語サイト" ]
+sites := ["blog", "web-ui", "日本語サイト"]
 parallel(max=2) for site in sites {
-  match exec([ "./deploy.sh", site ], timeout=15m) {
+  match exec(["./deploy.sh", site], timeout=15m) {
     Ok(_) => {}
     Err(r) => fail("#{site}: #{r.message}")
   }
@@ -2325,7 +2325,7 @@ version, notes := parallel {
     ok(fs.read_file("NOTES.md")) ?? "リリースノートなし"
   }
 }
-sites := [ "blog", "web-ui", "日本語サイト" ]
+sites := ["blog", "web-ui", "日本語サイト"]
 pages := parallel(max=2) for site in sites {
   ok(fs.read_file("#{site}/index.md")) ?? ""
 }
@@ -2481,8 +2481,8 @@ literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 
 - On a result, `Ok(v)` takes a result that worked, binding `v` to its `T`, and `Err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing. On a `result[nil, E]`, `Ok` carries no value, so its pattern has no place: `Ok()` takes a result that worked.
 - On an enum, a member written `Low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `Failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `Failed(why, _)`. Two places of one pattern bind no name twice.
-- A place may be a literal: a plain string, an int, `true` or `false`, `nil`, the empty list `[ ]` or the empty map `{}`, as in `Ok("done")`, `Failed(_, 1)` and `Ok(nil)`. The arm takes the value when the member matches and each literal place equals what the member carries there, by §3.3's `==`. A float, a duration, a negative int, a string with `#{…}` and a list or map with items are no literal places: bind the value and test it in the arm.
-- Arms are tried top to bottom, so a literal arm above the arm for the same member takes its values first: `Ok([ ]) => …` above `Ok(w) => …` runs for an empty list and `Ok(w)` for every other.
+- A place may be a literal: a plain string, an int, `true` or `false`, `nil`, the empty list `[]` or the empty map `{}`, as in `Ok("done")`, `Failed(_, 1)` and `Ok(nil)`. The arm takes the value when the member matches and each literal place equals what the member carries there, by §3.3's `==`. A float, a duration, a negative int, a string with `#{…}` and a list or map with items are no literal places: bind the value and test it in the arm.
+- Arms are tried top to bottom, so a literal arm above the arm for the same member takes its values first: `Ok([]) => …` above `Ok(w) => …` runs for an empty list and `Ok(w)` for every other.
 - A literal arm covers nothing, so a member whose only arms hold literals still needs an arm without them, or `_`. Such an arm may come after the literal ones; before them, it takes every value, and they are a second arm for the case.
 - An arm may take a guard, `if <condition>` between its pattern and its `=>`, as in `Ok(c) if len(c) > 0 => c[0]`. The guard is a condition (§4.5), so it is a `bool`; it sees the names its pattern binds, besides what the arm's statement sees, and no other arm's. The arm runs only when its pattern takes the value and the guard holds; otherwise matching goes on with the next arm, one of the same member included.
 - A guard runs only once its pattern has taken the value, so `Err(e) if e.message != "" => …` never runs its guard for an `Ok`. Arms are still tried top to bottom.
@@ -2538,14 +2538,14 @@ find_webms :: proc(root: str) -> result[list[str], str] {
   if root == "" {
     return Err("no root — 日本")
   }
-  Ok([ ])
+  Ok([])
 }
 
 webms_of :: proc(root: str) -> int, list[str] {
   webms := match find_webms(root) {
-    Ok([ ]) => return 0, [ ]
+    Ok([]) => return 0, []
     Ok(w) => w
-    Err(e) => return 0, [ e ]
+    Err(e) => return 0, [e]
   }
   return len(webms), webms
 }
@@ -2578,7 +2578,7 @@ cards :: proc(limit: int) -> result[list[Card], Board_Error] {
   if limit < 0 {
     return Err(Board_Error{ message: "no board — 日本" })
   }
-  Ok([ ])
+  Ok([])
 }
 
 first_card :: proc(limit: int) -> Card? {
@@ -2746,7 +2746,7 @@ POLL      :: 1h30m
 GH_TOKEN  :: env.get("GH_TOKEN")
 HOOK      :: env.get("HOOK_API") ?? "dev-hook"
 DOCS      :: "#{REPO}/docs"
-CHECKS    :: [ "cargo fmt --check", "cargo clippy -- -D warnings" ]
+CHECKS    :: ["cargo fmt --check", "cargo clippy -- -D warnings"]
 ALL_TRIES :: TRIES * 2
 SITES :: {
   blog: { dir: "/srv/blog", host: "blog.example.com" },
@@ -2774,7 +2774,7 @@ repo_dirs :: proc() -> list[str] {
   if os.hostname() == "build-01" {
     root = "/srv/app"
   }
-  [ root, "#{root}/.cache" ]
+  [root, "#{root}/.cache"]
 }
 
 DIRS :: repo_dirs()
@@ -2825,9 +2825,9 @@ The bodies of a queue, a jail, a service, an agent and a struct constant are set
 - **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs On_Fail`, and only so. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage Canary`, and any other value of the enum code writes: the member in full, `Stage.Canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day Mon` is `time.Weekday.Mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values is set as code writes it, `stage Running(2)` or `state Queued`, the bare member with its values (§2.4).
 - **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day Mon, Wed, Fri`, `events Create, Modify`.
   - One item is a list of one: `match "**/*.md"`.
-  - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
+  - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: ["docs", "README.md"]`.
   - A line that ends in `,` carries the list onto the next line (§1.3), so a long list is one item per line.
-  - The empty list keeps its brackets: `ignore [ ]`.
+  - The empty list keeps its brackets: `ignore []`.
   - Brackets stay legal, and `afkd fmt` drops them, writing one item per line under the first when the list does not fit on one.
   - Only a setting drops them. In code and in a constant, a list literal keeps its brackets.
 - **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, as a bare word, `{ web: canary }`, the member in full or a constant.
@@ -2841,7 +2841,7 @@ import "std:env"
 import "svc:fswatch"
 
 TOKEN     :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")
-DOC_PATHS :: [ "docs", "README.md" ]
+DOC_PATHS :: ["docs", "README.md"]
 SITES     :: { blog: "/srv/blog", "web-ui": "/srv/web ui" }
 
 docs :: service(fswatch) {
@@ -2909,7 +2909,7 @@ repo_dirs :: proc() -> list[str] {
   if os.hostname() == "build-01" {
     root = "/srv/app"
   }
-  [ root, "#{root}/.cache" ]
+  [root, "#{root}/.cache"]
 }
 
 repo_jail :: jail {
@@ -3079,7 +3079,7 @@ current_pair :: proc() -> int, str {
 }
 
 convert_all_webms_to_mp4 :: proc(root: str) -> int, list[str], Pair_Source {
-  return 0, [ root ], current_pair
+  return 0, [root], current_pair
 }
 ```
 
@@ -3132,8 +3132,8 @@ retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
   false
 }
 
-ship :: proc(name: str, target: Target = Staging, ~into: str, ~notes: list[str] = [ ]) {
-  match exec(list.concat([ "./ship.sh", name, "#{target}", into ], notes), timeout=30m) {
+ship :: proc(name: str, target: Target = Staging, ~into: str, ~notes: list[str] = []) {
+  match exec(list.concat(["./ship.sh", name, "#{target}", into], notes), timeout=30m) {
     Ok(_) => {}
     Err(r) => fail("ship #{name}: #{r.message}")
   }
@@ -3142,7 +3142,7 @@ ship :: proc(name: str, target: Target = Staging, ~into: str, ~notes: list[str] 
 nightly :: proc() {
   if !retry("cargo test --workspace", 5, pause=1m) { fail("the tests never passed") }
   ship("café — カフェ", into="/srv/releases")
-  ship("web-ui", Production, into="/srv/releases", notes=[ "--tag", "nightly" ])
+  ship("web-ui", Production, into="/srv/releases", notes=["--tag", "nightly"])
 }
 ```
 
@@ -3178,10 +3178,10 @@ nightly :: proc() {
 
 <!-- validate: decl -->
 ```afk
-ROOTS :: [ "/srv/blog", "/srv/web ui", "/srv/日本語" ]
+ROOTS :: ["/srv/blog", "/srv/web ui", "/srv/日本語"]
 
 build :: proc(root: str) -> result[afkd.Process_Result, afkd.Process_Error] {
-  exec([ "make", "-C", root ], timeout=30m)
+  exec(["make", "-C", root], timeout=30m)
 }
 
 build_all :: proc() -> int {
@@ -3269,17 +3269,17 @@ Check :: struct {
   run: proc(dir: str) -> bool,
 }
 
-CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
+CHECKS :: [Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests }]
 
 lint :: proc(dir: str) -> bool {
-  match exec([ "make", "-C", dir, "lint" ]) {
+  match exec(["make", "-C", dir, "lint"]) {
     Ok(_) => true
     Err(_) => false
   }
 }
 
 run_tests :: proc(dir: str) -> bool {
-  match exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=30m) {
+  match exec(["cargo", "test", "--manifest-path", "#{dir}/Cargo.toml"], timeout=30m) {
     Ok(_) => true
     Err(_) => false
   }
@@ -3391,7 +3391,7 @@ report :: proc(s: afkd.Service, run: afkd.Run, outcome: afkd.Outcome) {
 
 publish :: proc(dir: str) {
   jailed repo_jail {
-    match exec([ "./publish.sh", dir ], timeout=15m) {
+    match exec(["./publish.sh", dir], timeout=15m) {
       Ok(_) => {}
       Err(r) => fail("publish #{dir}: #{r.message}")
     }
@@ -3451,7 +3451,7 @@ push_tagged :: proc(mut xs: list[str], tag: str, x: str) {
 }
 
 tagged :: proc() -> int {
-  mut names: list[str] = [ ]
+  mut names: list[str] = []
   g := fn.partial(push_tagged, tag="🦀")
   g(mut names, "日本")
   len(names)
@@ -3504,11 +3504,11 @@ none[T] :: proc() -> T? {
 }
 
 wrap[T] :: proc(x: T) -> list[T] {
-  [ x ]
+  [x]
 }
 
 empty[T] :: proc() -> list[T] {
-  [ ]
+  []
 }
 
 show :: proc(names: list[str], nums: list[int]) {
@@ -3639,7 +3639,7 @@ The call's arguments are the agent's settings, each named-only:
 ```afk
 import "ai:claude"
 
-GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
+GIT_WRITES :: ["Bash(git push *)", "Bash(git reset *)"]
 
 critic :: agent(claude) {
   timeout         30m
@@ -3981,7 +3981,7 @@ Check :: struct { name: str, ok: bool, log: str }
 ///
 /// Returns whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
-  match exec([ "make", name ], timeout=10m) {
+  match exec(["make", name], timeout=10m) {
     Ok(r) => Check{ name, ok: true, log: "#{r.stdout}#{r.stderr}" }
     Err(e) => Check{ name, ok: false, log: "#{e.stdout}#{e.stderr}" }
   }
@@ -4045,7 +4045,7 @@ groom :: service(kanban) {
   on_run proc(_run, card) {
     _ = ask creator(
       "Groom «#{card.title}», and comment what is missing.",
-      tools=[ fn.partial(comment, card=card) ],
+      tools=[fn.partial(comment, card=card)],
     )
   }
 }
@@ -4084,7 +4084,7 @@ lint :: proc(target: str, _worktree_dir: str) -> Build_Run {
   Build_Run{ target, ok: true }
 }
 
-WEB :: Project{ name: "web — ウェブ", tools: [ build, fn.partial(lint, target="style") ] }
+WEB :: Project{ name: "web — ウェブ", tools: [build, fn.partial(lint, target="style")] }
 
 coder :: agent(claude) {
   model "opus"
@@ -4193,7 +4193,7 @@ repo_jail :: jail {
 }
 
 offline :: jail {
-  network [ ]
+  network []
 }
 
 gpu :: jail {
@@ -4201,7 +4201,7 @@ gpu :: jail {
 }
 
 build_jail :: jail {
-  network    [ ]
+  network    []
   read_write REPO
   read_only  "/usr/", "/etc/"
   memory     "8G"
@@ -4262,7 +4262,7 @@ repo_jail :: jail {
 }
 
 no_network :: jail {
-  network [ ]
+  network []
 }
 
 ship :: service(manual) {
@@ -5694,7 +5694,7 @@ import "svc:interval"
 import "@local/helpdesk"
 
 ACCOUNT :: helpdesk.Account{ token: env.get("DESK_TOKEN") ?? fail("DESK_TOKEN is unset") }
-LOUD    :: [ helpdesk.Priority.Urgent, helpdesk.Priority.High ]
+LOUD    :: [helpdesk.Priority.Urgent, helpdesk.Priority.High]
 
 watch :: service(interval) {
   every 15m
@@ -5793,7 +5793,7 @@ digest :: service(interval) {
   work_dir QUEUE
 
   on_run proc(run) {
-    match inbox.note("digest ran in #{run.id} — 要約", labels=[ "digest", "日次" ]) {
+    match inbox.note("digest ran in #{run.id} — 要約", labels=["digest", "日次"]) {
       Ok() => {}
       Err(err) => fail("inbox.note: #{err.message}")
     }
@@ -6054,7 +6054,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 <!-- validate: steps -->
 ```afk
 name := "café menu; v2 — メニュー"
-match exec([ "cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}" ], timeout=2m) {
+match exec(["cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}"], timeout=2m) {
   Ok(_) => {}
   Err(copied) => fail("cp: #{copied.message}\n#{copied.stderr}")
 }
@@ -6164,7 +6164,7 @@ import "std:path"
 main :: proc() {
   site := path.abs("site — 日本")
   with fs.lock("#{site}.lock") {
-    mut pages: list[str] = [ ]
+    mut pages: list[str] = []
     match fs.glob("#{site}/docs/**/*.md") {
       Ok(found) => pages = found
       Err(bad) => fail("#{bad.path}: #{bad.message}")
@@ -6188,7 +6188,7 @@ main :: proc() {
       Err(err) => fail(err.message)
     }
     _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
-    names := ok(fs.list_dir("#{site}/releases")) ?? [ ]
+    names := ok(fs.list_dir("#{site}/releases")) ?? []
     _ = fs.append_file("#{site}/deploy.log", "#{len(names)} releases ✓\n")
   }
 }
@@ -6312,7 +6312,7 @@ changelog :: service(manual) {
       Ok(branch) => on = branch ?? fail("HEAD is detached")
       Err(err) => fail(err.message)
     }
-    mut files: list[str] = [ ]
+    mut files: list[str] = []
     match git.changed_files("origin/main") {
       Ok(changed) => files = changed
       Err(diff_err) => fail(diff_err.message)
@@ -6322,7 +6322,7 @@ changelog :: service(manual) {
       Err(wrote) => fail(wrote.message)
     }
     if ok(git.is_clean()) ?? false { return }
-    match git.add([ "ノート/changes — 日本.md" ]) {
+    match git.add(["ノート/changes — 日本.md"]) {
       Ok() => {}
       Err(staged) => fail(staged.message)
     }
@@ -6359,7 +6359,7 @@ bump_plugins :: service(manual) {
       $ cargo build --release
       with git.worktree("origin/main", repo=plugins) {
         $ ./bump-afkd.sh #{version}
-        match git.add([ "." ]) {
+        match git.add(["."]) {
           Ok() => {}
           Err(staged) => fail(staged.message)
         }
@@ -6881,7 +6881,7 @@ catalog :: service(manual) {
       Ok(p) => p
       Err(e) => fail("catalog: #{e.message}")
     }
-    mut rows: list[Row] = [ ]
+    mut rows: list[Row] = []
     match json.decode[list[Row]](page.stdout) {
       Ok(decoded) => rows = decoded
       Err(err) => fail("catalog: #{err.path}: #{err.message}")
@@ -7173,11 +7173,11 @@ main :: proc() {
 import "std:math"
 
 main :: proc() {
-  oere := [ 1250, 87, 3, 4999 ]
+  oere := [1250, 87, 3, 4999]
   total := math.sum(oere)
   kronor := math.round(float(total) / 100.0, places=2)
   $ echo spent #{kronor} kr — 日本 ✓, the dearest run #{math.max(oere)} öre
-  ratios := [ 0.25, 1.5, 0.75 ]
+  ratios := [0.25, 1.5, 0.75]
   $ echo spread #{math.max(ratios) - math.min(ratios)}, drift #{math.abs(-0.125)}
   $ echo grows to #{math.pow(1.05, 10.0)}, pages #{int(math.ceil(float(total) / 50.0))}
 }
@@ -7227,15 +7227,15 @@ import "std:list"
 
 main :: proc() {
   text := ok(fs.read_file("priser — 日本.csv")) ?? fail("cannot read priser — 日本.csv")
-  mut prices: list[map[str, str]] = [ ]
+  mut prices: list[map[str, str]] = []
   match csv.decode(text, sep=";") {
     Ok(rows) => prices = rows
     Err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
-  gone := ok(csv.decode_rows(ok(fs.read_file("utgått.csv")) ?? "")) ?? [ ]
-  mut skip: list[str] = [ ]
+  gone := ok(csv.decode_rows(ok(fs.read_file("utgått.csv")) ?? "")) ?? []
+  mut skip: list[str] = []
   for row in gone { list.push(mut skip, row[0]) }
-  mut report := [ [ "vara", "öre" ] ]
+  mut report := [["vara", "öre"]]
   mut total := 0
   for row in prices {
     name := row["vara"] ?? ""
@@ -7243,13 +7243,13 @@ main :: proc() {
       Ok(oere) => {
         if !list.contains(skip, name) {
           total = total + oere
-          list.push(mut report, [ name, "#{oere}" ])
+          list.push(mut report, [name, "#{oere}"])
         }
       }
       Err(nan) => fail("#{name}: #{nan.message}")
     }
   }
-  list.push(mut report, [ "totalt", "#{total}" ])
+  list.push(mut report, ["totalt", "#{total}"])
   io.print(csv.encode(report))
 }
 ```
@@ -7312,7 +7312,7 @@ Ticket_Page :: struct { items: list[Ticket] }
 main :: proc() {
   token := env.get("ACME_TOKEN") ?? fail("ACME_TOKEN is unset")
   auth := { authorization: "Bearer #{token}", accept: "application/json" }
-  mut tickets: list[Ticket] = [ ]
+  mut tickets: list[Ticket] = []
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     Ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
@@ -7378,7 +7378,7 @@ main :: proc() {
 import "std:path"
 
 main :: proc() {
-  report := path.join([ path.home() ?? "/tmp", "reports", "rapport — 日本.md" ])
+  report := path.join([path.home() ?? "/tmp", "reports", "rapport — 日本.md"])
   if path.ext(report) != ".md" { fail("#{path.base(report)} is not markdown") }
   $ mkdir -p #{path.dir(report)}
   $ pandoc -o #{report} #{path.abs("notes/今日.md")}
@@ -7619,10 +7619,10 @@ label :: proc(mut card: Card, text: str) {
 }
 
 main :: proc() {
-  mut problems: list[str] = [ ]
+  mut problems: list[str] = []
   list.push(mut problems, "subject ends in a full stop")
   list.push(mut problems, "本文 ✓")
-  base := [ "docs", "bug" ]
+  base := ["docs", "bug"]
   everything := list.concat(base, problems)
   mut card := Card{ title: "crash on start — 起動", labels: base }
   label(mut card, "urgent")
@@ -7637,7 +7637,7 @@ It prints the first three of `everything` sorted and without repeats, `bug`, `do
 
 <!-- validate: steps -->
 ```afk
-steps := [ "lint", "build", "test", "build", "ship" ]
+steps := ["lint", "build", "test", "build", "ship"]
 ordered := list.sort(list.unique(steps))
 for step in list.slice(list.reverse(ordered), 0, to=2) {
   $ echo #{step}
@@ -7663,9 +7663,9 @@ bug_titles_by_age :: proc(cards: list[Card]) -> list[str] {
 
 main :: proc() {
   cards := [
-    Card{ title: "crash on start — 起動", labels: [ "bug" ], age: 9 },
-    Card{ title: "dark mode", labels: [ "feature" ], age: 3 },
-    Card{ title: "typo in the guide", labels: [ "bug", "docs" ], age: 2 },
+    Card{ title: "crash on start — 起動", labels: ["bug"], age: 9 },
+    Card{ title: "dark mode", labels: ["feature"], age: 3 },
+    Card{ title: "typo in the guide", labels: ["bug", "docs"], age: 2 },
   ]
   for t in bug_titles_by_age(cards) {
     io.println(t)
@@ -8325,7 +8325,7 @@ A test compares a value with what it should be by writing the value out as sourc
 
 ```afk
 test "a subject is split" {
-  parts := [ "fix", "tidy up" ]
+  parts := ["fix", "tidy up"]
   inspect(parts, want="[ \"fix\", \"tidy up\" ]")
 }
 ```

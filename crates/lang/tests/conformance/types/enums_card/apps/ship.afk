@@ -54,8 +54,8 @@ develop :: service(kanban) {
     t := Target.Production
     $ echo shipped to #{t}
     _ = kanban.move_to(card, "Review — 着地", at=Bottom)
-    ship_all([ Staging, Production ], locale=Pt_Br)
-    mixed := [ Target.Staging, Production ]
+    ship_all([Staging, Production], locale=Pt_Br)
+    mixed := [Target.Staging, Production]
     mut x := pick(false)
     x = Production
     release := Release{ target: x, locale: En_Gb }

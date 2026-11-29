@@ -2247,7 +2247,7 @@ mod tests {
             text,
             main.replace(
                 "inspect( [ \"日本\", \"b\" ] )",
-                "inspect([ \"日本\", \"b\" ], want=\"[ \\\"日本\\\", \\\"b\\\" ]\")"
+                "inspect([\"日本\", \"b\"], want=\"[ \\\"日本\\\", \\\"b\\\" ]\")"
             )
         );
         assert_eq!(

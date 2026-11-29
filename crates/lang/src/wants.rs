@@ -190,19 +190,19 @@ mod tests {
 
     #[test]
     fn a_statement_alone_on_its_lines_is_laid_out_as_fmt_prints_it() {
-        let src = "test \"t\" {\n  names := [ \"a\" ]\n  inspect( names )\n}\n";
+        let src = "test \"t\" {\n  names := [\"a\"]\n  inspect( names )\n}\n";
         let edits = [edit(src, "inspect( names )", None, "[ \"a\" ]")];
         let out = write_wants(src, &edits, agents());
         assert_eq!(
             out,
-            "test \"t\" {\n  names := [ \"a\" ]\n  inspect(names, want=\"[ \\\"a\\\" ]\")\n}\n"
+            "test \"t\" {\n  names := [\"a\"]\n  inspect(names, want=\"[ \\\"a\\\" ]\")\n}\n"
         );
         assert_eq!(format(&out, agents()).unwrap(), out);
     }
 
     #[test]
     fn a_long_snapshot_in_a_clean_file_comes_out_as_fmt_prints_it() {
-        let src = "test \"t\" {\n  commit := [ \"one\" ]\n  inspect(commit, want=\"\")\n}\n";
+        let src = "test \"t\" {\n  commit := [\"one\"]\n  inspect(commit, want=\"\")\n}\n";
         assert_eq!(format(src, agents()).unwrap(), src);
         let text = format!(
             "[ {} ]",
@@ -225,7 +225,7 @@ mod tests {
         let out = write_wants(src, &edits, agents());
         assert_eq!(
             out,
-            "test \"t\" {\n  [ 1, 2 ] |> inspect(want=\"[ 1, 2 ]\")\n  [ 3 ] |> inspect(want=\"[ 3 ]\")\n  [ 4 ] |> inspect(want=\"[ 4 ]\")\n}\n"
+            "test \"t\" {\n  [1, 2] |> inspect(want=\"[ 1, 2 ]\")\n  [3] |> inspect(want=\"[ 3 ]\")\n  [4] |> inspect(want=\"[ 4 ]\")\n}\n"
         );
     }
 

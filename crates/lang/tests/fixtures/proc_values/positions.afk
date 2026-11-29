@@ -53,7 +53,7 @@ go :: proc() {
   g := run_tests
   _ = g("inferred local")
   // a struct field, and a list item
-  steps := Steps{ before: announce, checks: [ lint, run_tests ] }
+  steps := Steps{ before: announce, checks: [lint, run_tests] }
   steps.before("struct field")
   for each in steps.checks {
     _ = each("list item")
@@ -86,7 +86,7 @@ locals :: proc() {
     $ echo helper #{dir}
     true
   }
-  LOCAL_CHECKS :: [ helper ]
+  LOCAL_CHECKS :: [helper]
   _ = twice(helper, "local proc")
   for each in LOCAL_CHECKS {
     _ = each("local constant")

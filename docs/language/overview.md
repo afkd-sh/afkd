@@ -280,12 +280,12 @@ Full rules: [literals](reference.md#17-literals).
 
 ### Lists and maps
 
-A list is `[ a, b, c ]` and a map is `{ key: value }`, with commas between items. On one line there is no trailing comma; spread over lines, every item ends with one, the last included. Items share one type, and map keys are strings or an enum's members, as its type says: a bare key is its own spelling, and a key that is not an identifier is quoted.
+A list is `[a, b, c]` and a map is `{ key: value }`, with commas between items. On one line there is no trailing comma; spread over lines, every item ends with one, the last included. Items share one type, and map keys are strings or an enum's members, as its type says: a bare key is its own spelling, and a key that is not an identifier is quoted.
 
 ```afk
 import "svc:manual"
 
-CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
+CHECKS :: ["cargo fmt --check", "cargo clippy", "cargo test"]
 
 SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 
@@ -322,7 +322,7 @@ deploy :: service(manual) {
     mut attempt := 1
     mut target := TARGET
     for _ in 0..<TRIES {
-      match exec([ "./deploy", target ]) {
+      match exec(["./deploy", target]) {
         Ok(_) => return
         Err(_) => {}
       }
@@ -385,7 +385,7 @@ note :: proc(mut steps: list[str]) {
 
 tidy :: service(manual) {
   on_run proc(_run) {
-    a := [ "fmt", "clippy" ]
+    a := ["fmt", "clippy"]
     mut b := a
     list.push(mut b, "test")
     b[0] = "fmt --check"
@@ -439,7 +439,7 @@ announce :: proc(
 
 release :: service(manual) {
   on_run proc(_run) {
-    announce("v1.4", 2, 90s, passed=true, tags=[ "release", "web" ], owners=OWNERS)
+    announce("v1.4", 2, 90s, passed=true, tags=["release", "web"], owners=OWNERS)
   }
 }
 ```
@@ -502,7 +502,7 @@ Repo :: struct {
   checks: list[str],
 }
 
-APP :: Repo{ path: "/srv/app", branch: "main", checks: [ "cargo test" ] }
+APP :: Repo{ path: "/srv/app", branch: "main", checks: ["cargo test"] }
 
 verify :: proc(repo: Repo) {
   $ git -C #{repo.path} checkout #{repo.branch}
@@ -516,7 +516,7 @@ verify :: proc(repo: Repo) {
 
 nightly_repo :: proc(path: str) -> Repo {
   branch := "nightly"
-  Repo{ path, branch, checks: [ "cargo test" ] }
+  Repo{ path, branch, checks: ["cargo test"] }
 }
 
 nightly :: service(daily) {
@@ -728,7 +728,7 @@ Full rules: [`if`](reference.md#45-if), [conditions and logical operators](refer
 import "std:time"
 import "svc:daily"
 
-CHECKS :: [ "build", "clippy", "test" ]
+CHECKS :: ["build", "clippy", "test"]
 SITES  :: { blog: "/srv/blog", shop: "/srv/shop" }
 
 nightly :: service(daily) {
@@ -771,13 +771,13 @@ Full rules: [`for`](reference.md#46-for).
 ```afk
 import "svc:manual"
 
-MIRRORS :: [ "https://a.example", "https://b.example", "https://c.example" ]
+MIRRORS :: ["https://a.example", "https://b.example", "https://c.example"]
 
 fetch :: service(manual) {
   on_run proc(_run) {
     mut got := false
     for mirror in MIRRORS {
-      match exec([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]) {
+      match exec(["curl", "-fsSO", "#{mirror}/release.tar.gz"]) {
         Ok(_) => {
           got = true
           break
@@ -803,7 +803,7 @@ Full rules: [`break` and `continue`](reference.md#47-break-and-continue).
 import "std:str"
 import "svc:manual"
 
-REPOS :: [ "api", "", "# web — retired", "日本語-docs" ]
+REPOS :: ["api", "", "# web — retired", "日本語-docs"]
 
 pull :: service(manual) {
   on_run proc(_run) {
@@ -827,7 +827,7 @@ A bare `return` ends a slot early, and the run succeeds. In a proc that returns 
 import "std:fs"
 import "svc:daily"
 
-LOGS :: [ "/var/log/app/web.log", "/var/log/app/worker.log" ]
+LOGS :: ["/var/log/app/web.log", "/var/log/app/worker.log"]
 
 rotate :: proc(path: str) {
   if !fs.is_file(path) {
@@ -954,7 +954,7 @@ Full rules: [parameters](reference.md#62-parameters), [calls](reference.md#37-ca
 ```afk
 import "svc:manual"
 
-CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
+CHECKS :: ["cargo fmt --check", "cargo clippy", "cargo test"]
 
 count_failures :: proc(checks: list[str]) -> int {
   mut failed := 0
@@ -1005,7 +1005,7 @@ owner_of :: proc(owners: map[str, str], site: str) -> str {
 
 page :: service(manual) {
   on_run proc(_run) {
-    for site in [ "blog", "docs" ] {
+    for site in ["blog", "docs"] {
       if !map.has_key(OWNERS, site) {
         $ echo #{site} has no owner, paging ops
       }
@@ -1060,17 +1060,17 @@ Check :: struct {
   run: proc(dir: str) -> bool,
 }
 
-CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
+CHECKS :: [Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests }]
 
 lint :: proc(dir: str) -> bool {
-  match exec([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]) {
+  match exec(["cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml"]) {
     Ok(_) => true
     Err(_) => false
   }
 }
 
 run_tests :: proc(dir: str) -> bool {
-  match exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m) {
+  match exec(["cargo", "test", "--manifest-path", "#{dir}/Cargo.toml"], timeout=20m) {
     Ok(_) => true
     Err(_) => false
   }
@@ -1141,7 +1141,7 @@ make_all :: proc(step: Step, dirs: Paths) {
 
 build :: service(manual) {
   on_run proc(_run) {
-    make_all(retry, [ "/srv/blog", "/srv/ドキュメント" ])
+    make_all(retry, ["/srv/blog", "/srv/ドキュメント"])
   }
 }
 ```
@@ -1160,7 +1160,7 @@ A run that fails stops where it failed, and the run tree marks it failed.
 import "std:fs"
 import "svc:manual"
 
-REPOS    :: [ "/srv/web", "/srv/api" ]
+REPOS    :: ["/srv/web", "/srv/api"]
 BRANCHES :: { "/srv/web": "main", "/srv/api": "release" }
 
 pull :: proc(path: str) {
@@ -1328,7 +1328,7 @@ Full rules: [shell lines](reference.md#410-shell-lines).
 ```afk
 import "svc:manual"
 
-CHECKS :: [ "cargo fmt --check", "cargo clippy -- -D warnings", "cargo test --workspace" ]
+CHECKS :: ["cargo fmt --check", "cargo clippy -- -D warnings", "cargo test --workspace"]
 
 ci :: service(manual) {
   work_dir "/srv/app"
@@ -1342,8 +1342,8 @@ ci :: service(manual) {
     }
     $(cwd="web", env={ NODE_ENV: "production" }, timeout=10m) pnpm build
     _ = $(detached=true) ./serve-preview --port 4321
-    for name in [ "preview old", "cache;stale" ] {
-      _ = exec([ "docker", "rm", "-f", name ], timeout=1m)
+    for name in ["preview old", "cache;stale"] {
+      _ = exec(["docker", "rm", "-f", name], timeout=1m)
     }
   }
 }
@@ -1548,7 +1548,7 @@ audit :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run) {
-    mut findings: list[Finding] = [ ]
+    mut findings: list[Finding] = []
     match ask auditor("List every unchecked unwrap in src/, one finding each.") {
       Ok(found) => findings = found
       Err(e) => fail("the auditor did not answer: #{e.message}")
@@ -1659,7 +1659,7 @@ import "svc:manual"
 ///
 /// Returns whether it passed.
 make :: proc(target: str) -> bool {
-  match exec([ "make", target ], timeout=10m) {
+  match exec(["make", target], timeout=10m) {
     Ok(_) => true
     Err(_) => false
   }
@@ -1677,8 +1677,8 @@ note :: proc(report: str, text: str) {
 fix :: service(manual) {
   on_run proc(run) {
     fixer := claude.agent[str](
-      allow=[ "Read", "Edit" ],
-      tools=[ make, fn.partial(note, report="#{run.scratch_dir}/report.md") ],
+      allow=["Read", "Edit"],
+      tools=[make, fn.partial(note, report="#{run.scratch_dir}/report.md")],
     )
     match ask fixer("Make lint and test pass; note anything you could not fix.") {
       Ok(summary) => io.println(summary)
@@ -1744,7 +1744,7 @@ Full rules: [declaring a jail](reference.md#81-declaring-a-jail), [applying a ja
 import "svc:manual"
 
 offline :: jail {
-  network    [ ]
+  network    []
   read_write "/srv/app"
   read_only  "/usr/", "/opt/cargo/"
   env        "CARGO_HOME", "PATH"
@@ -1817,7 +1817,7 @@ deploy :: service(manual) {
   env      { LOG_LEVEL: "info", REGION: "eu-central" }
 
   on_run proc(_run) {
-    for target in [ "staging", "production" ] {
+    for target in ["staging", "production"] {
       with env.vars({ DEPLOY_ENV: target, LOG_LEVEL: "debug" }) {
         $ ./deploy.sh
         $ echo "deployed $DEPLOY_ENV in $REGION at $LOG_LEVEL"
@@ -1933,7 +1933,7 @@ backup :: service(daily) {
   on_run proc(_run) {
     parallel(max=2) for name, path in SITES {
       r := exec(
-        [ "rsync", "-a", "--delete", "#{path}/", "backup.internal:/backups/#{name}/" ],
+        ["rsync", "-a", "--delete", "#{path}/", "backup.internal:/backups/#{name}/"],
         timeout=1h,
       )
       match r {
@@ -1954,7 +1954,7 @@ A branch fails only when something in it fails the run: a `$` line, `fail`, a pr
 ```afk
 import "svc:manual"
 
-HOSTS :: [ "web-1", "web-2", "web-3", "web-4" ]
+HOSTS :: ["web-1", "web-2", "web-3", "web-4"]
 
 rollout :: service(manual) {
   work_dir "/srv/deploy"
@@ -1965,7 +1965,7 @@ rollout :: service(manual) {
       $ ./smoke api
     }
     parallel(max=3) for host in HOSTS {
-      match exec([ "./deploy", host ], timeout=15m) {
+      match exec(["./deploy", host], timeout=15m) {
         Ok(_) => {}
         Err(_) => $ ./page-ops #{host} "deploy failed, carrying on"
       }
@@ -2003,7 +2003,7 @@ preview :: service(interval) {
       Ok() => {}
       Err(err) => fail("cannot make #{CACHE}: #{err.message}")
     }
-    match exec([ "./serve-preview", "--port", "4321", "--root", CACHE ], detached=true) {
+    match exec(["./serve-preview", "--port", "4321", "--root", CACHE], detached=true) {
       Ok(_) => {}
       Err(server) => fail("preview server: #{server.message}")
     }
@@ -2087,7 +2087,7 @@ Full rules: [slots](reference.md#103-slots).
 
 ## Triggers
 
-The trigger kind is the argument of `service(...)`, and its settings sit flat in the service block. Seven kinds are compiled in, and plugins add more. A key that takes several values is a list, written as its items with commas between them: `at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line ending in `,` carries the list onto the next, and only the empty list keeps brackets: `[ ]`.
+The trigger kind is the argument of `service(...)`, and its settings sit flat in the service block. Seven kinds are compiled in, and plugins add more. A key that takes several values is a list, written as its items with commas between them: `at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line ending in `,` carries the list onto the next, and only the empty list keeps brackets: `[]`.
 
 ### `interval`
 
@@ -2712,7 +2712,7 @@ release :: service(manual) {
   on_run proc(_run) {
     orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
     lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
-    for host in [ orion, lab ] {
+    for host in [orion, lab] {
       match afkd.stop("lunchbox.develop", wait=true, daemon=host, timeout=30m) {
         Ok() => {}
         Err(err) => fail("stop: #{err.message}")

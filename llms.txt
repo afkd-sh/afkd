@@ -646,17 +646,17 @@ import "std:list"
 import "svc:interval"
 
 REPO  :: "/srv/widgets"
-TRUST :: [ "/usr/", "/etc/ssl/" ]
+TRUST :: ["/usr/", "/etc/ssl/"]
 
 repo_only :: jail {
   network    "api.anthropic.com:443", "static.crates.io:443", "index.crates.io:443"
   read_write REPO
-  read_only  list.concat(TRUST, [ "/etc/resolv.conf" ])
+  read_only  list.concat(TRUST, ["/etc/resolv.conf"])
   env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
 offline :: jail {
-  network   [ ]
+  network   []
   read_only REPO
 }
 
@@ -1064,7 +1064,7 @@ from `svc:daily`, `monthly` from `svc:monthly`, `manual` from `svc:manual`,
 plugin adds its own (issue trackers, below); any other is an error with a did-you-mean. A
 setting that takes one or more values is a `list`, written as its items with commas between
 them: `at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line ending in `,`
-carries the list onto the next, and only the empty list keeps brackets: `[ ]`. Runs never
+carries the list onto the next, and only the empty list keeps brackets: `[]`. Runs never
 overlap.
 
 | Kind       | Key          | Type                                       | Default            |
@@ -1645,10 +1645,10 @@ import "std:list"
 REPO :: "/srv/widgets"
 
 // Git commands the reviewing agent may never run.
-GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
+GIT_WRITES :: ["Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)"]
 
 // What the reviewing agent is denied: edits, and those git commands.
-CRITIC_DENY :: list.concat([ "Edit", "Write" ], GIT_WRITES)
+CRITIC_DENY :: list.concat(["Edit", "Write"], GIT_WRITES)
 
 // The run's scratch dir is bound automatically.
 repo_only :: jail {

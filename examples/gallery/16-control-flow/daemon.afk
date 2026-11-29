@@ -52,7 +52,7 @@ gated_release :: service(interval) {
           "RELEASE_CHANNEL is unset; set it to stable or beta",
         )
         // The channel is data, so it is one item of the list: never shell syntax.
-        match exec([ "./scripts/release.sh", channel ], timeout=30m) {
+        match exec(["./scripts/release.sh", channel], timeout=30m) {
           Ok(_) => {}
           Err(released) => fail("release: #{released.message}")
         }

@@ -16,7 +16,7 @@ import "std:git"
 import "svc:interval"
 
 build_box :: jail {
-  network    [ ]
+  network    []
   read_write "/home/user/Projects/acme"
 }
 

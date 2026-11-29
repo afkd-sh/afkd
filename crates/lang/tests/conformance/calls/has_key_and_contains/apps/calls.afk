@@ -6,7 +6,7 @@ Target :: enum { Staging, Production }
 
 Site :: struct { name: str, owners: map[str, str] }
 
-TARGETS :: [ Target.Staging ]
+TARGETS :: [Target.Staging]
 OWNERS  :: { blog: "ada", "web-ui": "グレース", "日本": "花子" }
 
 report :: proc(found: bool) {
@@ -24,11 +24,11 @@ ship :: proc(t: Target, m: map[str, int], site: Site, ~names: list[str]) {
   mut found := map.has_key(m, "日本") || map.has_key(site.owners, site.name)
   found = found || !map.has_key(OWNERS, "web-ui")
   found = found && map.has_key({ "naïve — 素朴": 1 }, site.name)
-  report(list.contains(names, "naïve — 素朴") || !list.contains([ ], t))
-  report(list.contains([ 1, 2, 3 ], len(names)))
-  report(!list.contains([ Target.Production, Staging ], t))
+  report(list.contains(names, "naïve — 素朴") || !list.contains([], t))
+  report(list.contains([1, 2, 3], len(names)))
+  report(!list.contains([Target.Production, Staging], t))
   map.delete(mut counts, t)
-  if !map.has_key(counts, t) || list.contains([ Target.Production ], Production) {
+  if !map.has_key(counts, t) || list.contains([Target.Production], Production) {
     $ echo #{found}
   }
 }

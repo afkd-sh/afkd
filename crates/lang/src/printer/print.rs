@@ -735,7 +735,7 @@ impl<'s> Printer<'s> {
     /// before the last ends in a backtick string, whose closing fence ends its line
     /// before the `,`, or a `// fmt: off` or `// fmt: on` is read among them: kept lines
     /// have no line of their own in the bare form, and the list in brackets reads the
-    /// markers. The empty list prints `[ ]` and a list of one is its item (`canon`).
+    /// markers. The empty list prints `[]` and a list of one is its item (`canon`).
     fn bare(&self, items: &[Expr]) -> bool {
         let [first, rest @ ..] = items else {
             return false;
@@ -1384,7 +1384,7 @@ impl<'s> Printer<'s> {
                         |p, (item, _)| p.expr_kind(item),
                     )
                 });
-                container("[", "]", "[ ]", items, held(expr), true)
+                container("[", "]", "[]", items, held(expr), false)
             }
             ExprKind::Map(entries) => {
                 let end = End::Closer(closer(expr.span));
@@ -1825,7 +1825,9 @@ fn short_braces(doc: Doc) -> Doc {
 
 /// A list, map, argument list, parameter list or struct literal: on one line when it
 /// fits and holds no comment, else one item per line, each ending in `,`. `spaced` puts
-/// a space inside the brackets of the one-line form; `empty` is the form with no item.
+/// a space inside the brackets of the one-line form: maps and struct literals are spaced,
+/// lists, argument lists, parameter lists and parentheses are not. `empty` is the form
+/// with no item.
 fn comma_group(open: &str, close: &str, empty: &str, items: Vec<ListItem>, spaced: bool) -> Doc {
     if items.is_empty() {
         return Doc::text(empty);

@@ -360,7 +360,7 @@ fn stdin_keeps_a_bare_return_list_on_a_proc_an_alias_and_an_inline_proc() {
     let canonical = "Pair_Source :: proc() -> int, str\n\n\
                      convert_all_webms_to_mp4 :: proc(root: str) -> int, list[str], Pair_Source {\n  \
                      split := proc(n: str) -> int, str {\n    return len(n), n\n  }\n  \
-                     _ = split(root)\n  return 0, [ root ], Pair_Source\n}\n";
+                     _ = split(root)\n  return 0, [root], Pair_Source\n}\n";
     let (code, out, err) = afkd_stdin(root, &["-"], messy);
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), canonical, ""));
     let (code, out, err) = afkd_stdin(root, &["--check", "-"], canonical);
@@ -390,6 +390,45 @@ fn fmt_writes_an_empty_block_and_map_as_empty_braces() {
     assert_eq!(read(root, "d/empty.afk"), tight);
     let (code, out, err) = afkd(root, &["fmt", "--check", "d/empty.afk"]);
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+}
+
+#[test]
+fn fmt_writes_a_list_literal_with_no_space_inside_its_brackets() {
+    // Written by hand: a one-line list is `["a", "b"]` and an empty one `[]`, however the
+    // author spaced them; a list too long for a line stays one item a line with a trailing comma.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let long = [
+        "\"Review the tree and write review.ok to the scratch dir\"",
+        "\"then stop and say why if one of the checks does not pass\"",
+    ];
+    let broken = format!("LONG :: [\n  {},\n  {},\n]\n", long[0], long[1]);
+    let spaced =
+        format!("SPACED :: [ \"a\", \"b\" ]\nEMPTY :: [ ]\nONE :: [\"a\"]\nNONE :: []\n{broken}");
+    let tight = format!(
+        "SPACED :: [\"a\", \"b\"]\nEMPTY  :: []\nONE    :: [\"a\"]\nNONE   :: []\n{broken}"
+    );
+    write(root, "d/lists.afk", &spaced);
+    let (code, out, err) = afkd(root, &["fmt", "--check", "d/lists.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(1), "d/lists.afk\n", "")
+    );
+    assert_eq!(read(root, "d/lists.afk"), spaced);
+    let (code, out, err) = afkd(root, &["fmt", "d/lists.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "d/lists.afk\n", "")
+    );
+    assert_eq!(read(root, "d/lists.afk"), tight);
+    let (code, out, err) = afkd(root, &["fmt", "--check", "d/lists.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+
+    // A file already in the tight form passes `--check` and is not touched.
+    write(root, "d/tight.afk", &tight);
+    let (code, out, err) = afkd(root, &["fmt", "--check", "d/tight.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+    assert_eq!(read(root, "d/tight.afk"), tight);
 }
 
 #[test]
@@ -515,7 +554,7 @@ fn fmt_keeps_the_lines_between_fmt_off_and_on() {
         .collect();
     let reflowed = afkd_lang::format(&unmarked, afkd_app::agents()).expect("formats");
     for line in [
-        "  [ \"opus\", \"高\", 200000 ],\n",
+        "  [\"opus\", \"高\", 200000],\n",
         "    tag := $ git describe --tags\n",
         "  \"sonnet\",\n  \"haiku\", // 速い\n",
     ] {

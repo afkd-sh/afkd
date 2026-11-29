@@ -898,7 +898,7 @@ intake :: service(inbox) {
       Ok() => {}
       Err(archived) => fail("inbox.archive: #{archived.message}")
     }
-    _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
+    _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=["triaged"])
   }
 }
 ```
@@ -1257,7 +1257,7 @@ digest :: service(interval) {
   every    1h
 
   on_run proc(run) {
-    match inbox.note("digest ran in #{run.id}", labels=[ "digest" ]) {
+    match inbox.note("digest ran in #{run.id}", labels=["digest"]) {
       Ok() => {}
       Err(err) => fail("inbox.note: #{err.message}")
     }

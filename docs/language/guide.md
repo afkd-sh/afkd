@@ -713,7 +713,7 @@ Bad_File :: struct { path: str, reason: str }
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: str) -> int {
-  files := ok(ask a("Find every invalid file in #{dir} — 無効なファイル.")) ?? [ ]
+  files := ok(ask a("Find every invalid file in #{dir} — 無効なファイル.")) ?? []
   len(files)
 }
 
@@ -899,7 +899,7 @@ $ echo stopped after #{time.since(start)}, started #{start}
 
 <!-- validate: steps -->
 ```afk
-for row in [ "pricing", "done: support", "日本 — market" ] {
+for row in ["pricing", "done: support", "日本 — market"] {
   if str.starts_with(row, "done:") {
     continue
   }
@@ -915,7 +915,7 @@ Full rules: [parameters](reference.md#62-parameters), [`for`](reference.md#46-fo
 
 <!-- validate: decl -->
 ```afk
-COMMANDS :: [ "cargo clippy --workspace", "cargo test --workspace", "pnpm --dir web test" ]
+COMMANDS :: ["cargo clippy --workspace", "cargo test --workspace", "pnpm --dir web test"]
 
 count_failures :: proc(cmds: list[str]) -> int, str {
   mut failed := 0
@@ -983,7 +983,7 @@ route :: service(manual) {
 - `match` runs the arm of the case the result holds, with its value, or its error, under the arm's name. Each case needs an arm, or a last `_ =>` arm takes the rest; a case left out is a load error.
 - `match` takes an enum value too, one arm per member, as `Low => …`. A member that carries values, declared `Failed(str, int)` and built `Failed("red", 101)`, is matched with a place for each value: `Failed(why, _) => fail(why)`.
 - A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, but arms of `nil` beside arms of a type `X` give an `X?`, and an arm that ends in `fail(…)` or `return` fits beside any.
-- A place may be a literal as well as a name: `Ok([ ]) => return 0, [ ]` takes only an empty list, and the `Ok(w) => w` arm below it takes every other one. A literal arm covers nothing by itself, so each case still needs an arm without literals, or `_`.
+- A place may be a literal as well as a name: `Ok([]) => return 0, []` takes only an empty list, and the `Ok(w) => w` arm below it takes every other one. A literal arm covers nothing by itself, so each case still needs an arm without literals, or `_`.
 - An arm may take a guard, `if <condition>` after its pattern: `Ok(c) if len(c) > 0 => c[0]` runs only for a result that worked with a non-empty list, and any other value goes on to the next arm, such as `_ => nil`. The guard sees the names the pattern binds, runs only once the pattern took the value, and covers nothing, as a literal arm does.
 - `ok` is a prelude function: `ok(r)` gives the `Ok` value, or `nil` on `Err`, so `ok(r) ??` gives the value or the fallback. `??` takes a `T?` alone: a result on its left is a load error, because an error says what went wrong and a fallback over it would hide it.
 
@@ -1040,7 +1040,7 @@ Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](r
 REPO :: "/home/you/src/app"
 
 check :: proc(run: afkd.Run, name: str, args: list[str]) -> bool {
-  match exec(list.concat([ "cargo" ], args), timeout=30m) {
+  match exec(list.concat(["cargo"], args), timeout=30m) {
     Ok(_) => true
     Err(r) => match fs.write_file("#{run.scratch_dir}/#{name}.log", "#{r.stdout}#{r.stderr}") {
       Ok() => false
@@ -1060,7 +1060,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     step := fn.partial(check, run=run)
-    if !twice(step, "tests", [ "test", "--workspace" ]) {
+    if !twice(step, "tests", ["test", "--workspace"]) {
       fail("the tests failed twice; their output is in tests.log")
     }
   }
@@ -1104,7 +1104,7 @@ Check :: struct { name: str, ok: bool, log: str }
 ///
 /// Returns whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
-  match exec([ "cargo", name ], timeout=30m) {
+  match exec(["cargo", name], timeout=30m) {
     Ok(r) => Check{ name, ok: true, log: "#{r.stdout}#{r.stderr}" }
     Err(e) => Check{ name, ok: false, log: "#{e.stdout}#{e.stderr}" }
   }
@@ -1153,7 +1153,7 @@ build :: proc(worktree_dir: str) -> Build_Run {
   Build_Run{ target: worktree_dir, ok: true }
 }
 
-DEMO :: Project{ name: "demo — デモ", tools: [ build ] }
+DEMO :: Project{ name: "demo — デモ", tools: [build] }
 
 implement :: proc(chat: claude.Session, p: str, project: Project) {
   match ask chat(p, tools=project.tools) {
@@ -1186,11 +1186,11 @@ none[T] :: proc() -> T? {
 
 report :: service(manual) {
   on_run proc(_run) {
-    names := [ "夜間", "Zoë" ]
-    rows := [ Row{ name: "日本 ✓", seats: 3 } ]
+    names := ["夜間", "Zoë"]
+    rows := [Row{ name: "日本 ✓", seats: 3 }]
     name := first(names) ?? "-"
     row := first(rows) ?? Row{ name: "nobody", seats: 0 }
-    n := first[int]([ 7, 8 ]) ?? 0
+    n := first[int]([7, 8]) ?? 0
     owner: str = none() ?? "nobody"
     $ echo "#{name} #{row.name} #{n} #{owner}"
   }
@@ -1560,7 +1560,7 @@ The checks run code from the repository: its build scripts, its tests and the pa
 REPO :: "/home/you/src/app"
 
 build_jail :: jail {
-  network    [ ]
+  network    []
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
   env        "HOME", "PATH"
@@ -1632,7 +1632,7 @@ The `jail` setting confines every slot of a service, with all its commands and a
 REPO :: "/home/you/src/app"
 
 build_jail :: jail {
-  network    [ ]
+  network    []
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
   env        "HOME", "PATH"
@@ -1717,7 +1717,7 @@ CHECKS :: [
 ]
 
 build_jail :: jail {
-  network    [ ]
+  network    []
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
   env        "HOME", "PATH"
@@ -1918,7 +1918,7 @@ CHECKS :: [
 ]
 
 build_jail :: jail {
-  network    [ ]
+  network    []
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
   env        "HOME", "PATH"
@@ -2100,10 +2100,10 @@ Full rules: [`parallel`](reference.md#411-parallel).
 
 <!-- validate: steps -->
 ```afk
-parts := [ "api", "web", "docs — ドキュメント" ]
+parts := ["api", "web", "docs — ドキュメント"]
 parallel(max=2) for part in parts {
   with git.worktree("HEAD") {
-    match exec([ "make", "-C", part, "test" ], timeout=20m) {
+    match exec(["make", "-C", part, "test"], timeout=20m) {
       Ok(_) => {}
       Err(r) => fail("#{part}: #{r.message}")
     }
@@ -2181,7 +2181,7 @@ CHECKS :: [
 ]
 
 build_jail :: jail {
-  network    [ ]
+  network    []
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
   env        "HOME", "PATH"
@@ -2421,7 +2421,7 @@ page := match page_ran {
   Ok(p) => p
   Err(e) => fail("catalog: #{e.message}")
 }
-mut rows: list[Row] = [ ]
+mut rows: list[Row] = []
 match json.decode[Page](page.stdout) {
   Ok(found) => rows = found.items
   Err(err) => fail("catalog: #{err.message}")
@@ -2505,7 +2505,7 @@ CHECKS :: [
 ]
 
 build_jail :: jail {
-  network    [ ]
+  network    []
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
   env        "HOME", "PATH"
@@ -2757,7 +2757,7 @@ CHECKS :: [
 ]
 
 build_jail :: jail {
-  network    [ ]
+  network    []
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
   env        "HOME", "PATH"
@@ -3069,10 +3069,10 @@ import "std:list"
 REPO :: "/home/you/src/app"
 
 // Git commands the critic may never run.
-GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
+GIT_WRITES :: ["Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)"]
 
 // What the critic is denied: edits, and those git commands.
-CRITIC_DENY :: list.concat([ "Edit", "Write" ], GIT_WRITES)
+CRITIC_DENY :: list.concat(["Edit", "Write"], GIT_WRITES)
 
 agent_jail :: jail {
   network    "api.anthropic.com:443"
@@ -3228,7 +3228,7 @@ The same declarations in case:
 
 <!-- validate: decl -->
 ```afk
-SITES :: [ "blog", "docs — ドキュメント" ]
+SITES :: ["blog", "docs — ドキュメント"]
 
 Deploy_Target :: struct {
   host: str,
@@ -3280,7 +3280,7 @@ run_check :: proc(check: Check) -> bool {
 }
 
 report_add_line :: proc(report: Report, line: str) -> Report {
-  Report{ title: report.title, lines: list.concat(report.lines, [ line ]) }
+  Report{ title: report.title, lines: list.concat(report.lines, [line]) }
 }
 
 report_write :: proc(report: Report, path: str) -> result[nil, fs.Error] {
@@ -3383,7 +3383,7 @@ PRODUCTION :: Target {
 }
 
 deploy_target :: proc(t: Target) {
-  match exec([ "./deploy.sh", t.host, "#{t.retries}" ], timeout=30m) {
+  match exec(["./deploy.sh", t.host, "#{t.retries}"], timeout=30m) {
     Ok(_) => {}
     Err(r) => fail("#{t.host}: #{r.message}")
   }
@@ -3524,10 +3524,10 @@ SITES :: [
 ]
 
 TEAMS :: { api: "backend", shop: "payments — 決済" }
-MUTED :: [ "docs" ]
+MUTED :: ["docs"]
 
 check_site :: proc(site: Site) -> bool {
-  r := exec([ "curl", "-fsS", "--max-time", "10", "-o", "/dev/null", site.url ], timeout=30s)
+  r := exec(["curl", "-fsS", "--max-time", "10", "-o", "/dev/null", site.url], timeout=30s)
   match r {
     Ok(_) => true
     Err(_) => false
@@ -3776,9 +3776,9 @@ age :: proc(c: Card) -> int { c.age }
 
 main :: proc() {
   cards := [
-    Card{ title: "crash on start — 起動", labels: [ "bug" ], age: 9 },
-    Card{ title: "dark mode", labels: [ "feature" ], age: 3 },
-    Card{ title: "typo in the guide", labels: [ "bug", "docs" ], age: 2 },
+    Card{ title: "crash on start — 起動", labels: ["bug"], age: 9 },
+    Card{ title: "dark mode", labels: ["feature"], age: 3 },
+    Card{ title: "typo in the guide", labels: ["bug", "docs"], age: 2 },
   ]
   for card in list.sort_by(list.filter(cards, is_bug), age) {
     io.println("#{card.title}, #{card.age} days old")

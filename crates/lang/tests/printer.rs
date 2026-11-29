@@ -219,7 +219,7 @@ fn fmt_keeps_a_structs_type_parameters_and_its_types_as_written() {
                   p.first + len(b.items)\n}\n";
     let after = "Pair[A, B] :: struct { first: A, second: B }\n\n\
                  Bag[T] :: struct { items: list[T] }\n\n\
-                 go :: proc(p: Pair[int, str]) -> int {\n  b := Bag[int]{ items: [ ] }\n  \
+                 go :: proc(p: Pair[int, str]) -> int {\n  b := Bag[int]{ items: [] }\n  \
                  p.first + len(b.items)\n}\n";
     assert_format(before, after);
 }
@@ -237,7 +237,7 @@ fn fmt_keeps_type_parameters_and_a_calls_types_as_written() {
                  first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  \
                  nil\n}\n\n\
                  go :: proc() -> int {\n  n, word := pair[str, int](\"夜間\", 1)\n  \
-                 n + (first[int]([ 1 ]) ?? 0)\n}\n";
+                 n + (first[int]([1]) ?? 0)\n}\n";
     assert_format(before, after);
     let tree = tree(after);
     for shown in [
@@ -298,7 +298,7 @@ sync :: proc(run: afkd.Run) {
     }
 }
 ";
-    let after = r#"builder :: claude.agent(model="opus", skills=[ "review" ])
+    let after = r#"builder :: claude.agent(model="opus", skills=["review"])
 
 sync :: proc(run: afkd.Run) {
   if run.ok {
@@ -810,7 +810,7 @@ fn settings_values_align_in_a_run() {
 }
 ";
     let after = "work_jail :: jail {
-  network   [ ]
+  network   []
   read_only \"/srv/リポジトリ\"
   memory    \"8G\"
 }
@@ -924,7 +924,7 @@ maybe :: proc(
   g: (proc() -> bool?)?,
 ) -> (proc() -> bool)? {
   x: int = 1
-  names: list[str] = [ "日本 🦀" ]
+  names: list[str] = ["日本 🦀"]
   by_key: map[str, proc() -> int] = {}
   f: proc(x: int) -> proc() -> bool = make
   nil
@@ -1014,11 +1014,11 @@ fn an_agents_call_prints_as_any_call_does() {
 quick :: claude.agent(
   model="haiku",
 )
-reviewer :: claude.agent(model="opus — 日本", timeout=20m, effort=High, permission_mode=Dont_Ask, allow=[ "Read", "Grep", "Bash(cargo test:*)" ])
+reviewer :: claude.agent(model="opus — 日本", timeout=20m, effort=High, permission_mode=Dont_Ask, allow=["Read", "Grep", "Bash(cargo test:*)"])
 critic :: claude.agent(
   model="opus",
   // reads the diff, never writes it
-  allow=[ "Read" ], effort=Max,
+  allow=["Read"], effort=Max,
 )
 "#,
         r#"import "ai:claude"
@@ -1029,12 +1029,12 @@ reviewer :: claude.agent(
   timeout=20m,
   effort=High,
   permission_mode=Dont_Ask,
-  allow=[ "Read", "Grep", "Bash(cargo test:*)" ],
+  allow=["Read", "Grep", "Bash(cargo test:*)"],
 )
 critic :: claude.agent(
   model="opus",
   // reads the diff, never writes it
-  allow=[ "Read" ],
+  allow=["Read"],
   effort=Max,
 )
 "#,
@@ -1510,7 +1510,7 @@ pair :: proc() -> str, list[int] {
   mut m := { k: "" }
   head, m.k = split(head)
   _ = sh("cargo fmt --check", timeout=5m)
-  return head, [ one() ]
+  return head, [one()]
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -1548,7 +1548,7 @@ convert :: proc(root: str) -> int, list[str], Pair_Source {
     return len(n), n
   }
   _ = split
-  return 1, [ ], proc() {
+  return 1, [], proc() {
     return 1, "x"
   }
 }
@@ -1604,7 +1604,7 @@ site :: service(manual) {
 #[test]
 fn a_literal_place_prints_as_its_source_beside_the_names_and_discards() {
     // An arm's place may be a literal (§4.14): each prints as an expression of its kind
-    // does, `[ ]` with the space and `{}` without, and `Failed(_, 1)` keeps its `_`.
+    // does, `[]` and `{}` both without a space, and `Failed(_, 1)` keeps its `_`.
     let before = r#"go::proc(r:result[list[str],str],b:Build) {
   match r {
     Ok( [] )=>stop()
@@ -1624,7 +1624,7 @@ fn a_literal_place_prints_as_its_source_beside_the_names_and_discards() {
 "#;
     let after = r#"go :: proc(r: result[list[str], str], b: Build) {
   match r {
-    Ok([ ]) => stop()
+    Ok([]) => stop()
     Ok("完了 — done") => stop()
     Ok(nil) => stop()
     Ok(w) => stop()
@@ -1633,7 +1633,7 @@ fn a_literal_place_prints_as_its_source_beside_the_names_and_discards() {
   match b {
     Failed(_, 1) => stop()
     Failed("赤", true) => stop()
-    Tagged({}, [ ]) => stop()
+    Tagged({}, []) => stop()
     Failed(mut why, code) => stop()
     Queued => stop()
   }
@@ -1699,8 +1699,8 @@ push :: proc(mut xs: list[str], x: str) {
 }
 
 go :: proc(f: proc(mut xs: list[str], ~tag: str = _) -> int) {
-  mut problems := [ "日本" ]
-  mut card := Card{ id: "c-1", labels: [ ] }
+  mut problems := ["日本"]
+  mut card := Card{ id: "c-1", labels: [] }
   push(mut problems, "x")
   push(xs=mut problems, x="y")
   push(mut card.labels, "ünï")
@@ -1743,7 +1743,7 @@ check :: proc(
 }
 
 #[test]
-fn brackets_and_braces_get_inner_space_parens_do_not() {
+fn lists_are_tight_maps_and_struct_literals_keep_their_inner_space() {
     let before = r#"A :: [1,2]
 B :: {lang:"ja"}
 C :: []
@@ -1754,9 +1754,9 @@ G :: Repo{}
 H :: (  1 + 2  ) * 3
 I :: xs[ 0 ]
 "#;
-    let after = r#"A :: [ 1, 2 ]
+    let after = r#"A :: [1, 2]
 B :: { lang: "ja" }
-C :: [ ]
+C :: []
 D :: {}
 E :: max(a, b)
 F :: Repo{ path: "." }
@@ -1765,6 +1765,49 @@ H :: (1 + 2) * 3
 I :: xs[0]
 "#;
     assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_spaced_list_is_written_tight() {
+    assert_format_keeps_values("X :: [ \"a\", \"b\" ]\n", "X :: [\"a\", \"b\"]\n");
+}
+
+#[test]
+fn an_empty_spaced_list_is_written_tight() {
+    assert_format_keeps_values("E :: [ ]\n", "E :: []\n");
+}
+
+#[test]
+fn a_tight_list_stays_as_it_is() {
+    for src in [
+        "X :: [\"a\"]\n",
+        "X :: [\"日本 🦀\", \"\"]\n",
+        "X :: []\n",
+        "go :: proc() {\n  xs := [\"a\"]\n  ys := [\"日本 🦀\", \"\"]\n  zs := []\n}\n",
+        "go :: proc() {\n  f([], [\"a\"])\n}\n",
+        "X :: [[1], []]\n",
+    ] {
+        assert_format_keeps_values(src, src);
+    }
+}
+
+#[test]
+fn a_spaced_list_in_every_place_is_written_tight() {
+    let before =
+        "go :: proc() {\n  xs := [ \"a\" ]\n  f( [ ], [ \"a\" ] )\n  ys := [ [ 1 ], [ ] ]\n}\n";
+    let after = "go :: proc() {\n  xs := [\"a\"]\n  f([], [\"a\"])\n  ys := [[1], []]\n}\n";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_tight_list_too_long_for_a_line_breaks_one_item_a_line() {
+    let items = [quoted(40), quoted(41), quoted(42)];
+    let before = format!("CHECKS :: [{}, {}, {}]\n", items[0], items[1], items[2]);
+    let after = format!(
+        "CHECKS :: [\n  {},\n  {},\n  {},\n]\n",
+        items[0], items[1], items[2]
+    );
+    assert_format_keeps_values(&before, &after);
 }
 
 #[test]
@@ -1995,11 +2038,11 @@ fn quoted(columns: usize) -> String {
 
 #[test]
 fn a_list_over_100_columns_wraps_one_item_per_line() {
-    // `CHECKS :: [ ` and ` ]` take 14 columns, so an 86-column item makes 100.
-    let fits = format!("CHECKS :: [{}]\n", quoted(86));
-    assert_format(&fits, &format!("CHECKS :: [ {} ]\n", quoted(86)));
-    let over = format!("CHECKS :: [ {} ]\n", quoted(87));
-    assert_format(&over, &format!("CHECKS :: [\n  {},\n]\n", quoted(87)));
+    // `CHECKS :: [` and `]` take 12 columns, so an 88-column item makes 100.
+    let fits = format!("CHECKS :: [ {} ]\n", quoted(88));
+    assert_format(&fits, &format!("CHECKS :: [{}]\n", quoted(88)));
+    let over = format!("CHECKS :: [ {} ]\n", quoted(89));
+    assert_format(&over, &format!("CHECKS :: [\n  {},\n]\n", quoted(89)));
 }
 
 #[test]
@@ -2010,7 +2053,7 @@ fn a_wrapped_list_that_fits_joins() {
   "名前",
 ]
 "#;
-    assert_format_keeps_values(before, "TOOLS :: [ \"Bash\", \"Edit\", \"名前\" ]\n");
+    assert_format_keeps_values(before, "TOOLS :: [\"Bash\", \"Edit\", \"名前\"]\n");
 }
 
 #[test]
@@ -2148,11 +2191,11 @@ top :: service(manual) {
 #[test]
 fn an_empty_container_without_comments_keeps_its_one_line_form() {
     // A comment after the closer is not inside the container, and stays after it.
-    let text = r"A :: [ ]
+    let text = r"A :: []
 B :: {}
 C :: Repo{}
 D :: now()
-Z :: [ ] // after
+Z :: [] // after
 
 f :: proc() {
   g() // after
@@ -2207,9 +2250,9 @@ fn nested_lists_wrap_outer_first() {
     let before = r#"MATRIX :: [ [ "ubuntu-24.04", "x86_64", "stable" ], [ "macos-15", "aarch64", "beta" ], [ "windows-2025", "x86_64", "nightly" ] ]
 "#;
     let after = r#"MATRIX :: [
-  [ "ubuntu-24.04", "x86_64", "stable" ],
-  [ "macos-15", "aarch64", "beta" ],
-  [ "windows-2025", "x86_64", "nightly" ],
+  ["ubuntu-24.04", "x86_64", "stable"],
+  ["macos-15", "aarch64", "beta"],
+  ["windows-2025", "x86_64", "nightly"],
 ]
 "#;
     assert_format_keeps_values(before, after);
@@ -2243,7 +2286,7 @@ retry :: proc(ok: bool) {
   for _ in 0..<3 {
     if ok { break }
   }
-  for name in [ "日本", "" ] {
+  for name in ["日本", ""] {
     if name == "" { continue }
     fetch(name)
   }
@@ -2457,7 +2500,7 @@ fn struct_fields_keep_the_spelling_they_are_given() {
   tries: int = 3, // 日本 ✓
   stage: Stage = Canary,
   label := "café — カフェ",
-  tags := [ Stage.Canary ],
+  tags := [Stage.Canary],
   on_done: proc() = notify_done,
   after := notify_done,
   hook: proc()?,
@@ -2566,7 +2609,7 @@ ship :: proc(target: Target, locales: list[Locale]) -> Target {
   if target == Production {
     $ ./deploy --prod
   }
-  pick(target, [ Ja_Jp, En_Gb ], at=Top)
+  pick(target, [Ja_Jp, En_Gb], at=Top)
   Staging
 }
 ";
@@ -2819,7 +2862,7 @@ retry :: proc(
   ratio := 0.5,
   name := "nightly",
   verbose := !false,
-  tags := [ "a", "b" ],
+  tags := ["a", "b"],
   repo := Repo{ path: "." },
   limit := TRIES,
   labels := { lang: "ja" },
@@ -2833,10 +2876,10 @@ retry :: proc(
 open :: proc(
   mode: Mode = Fast,
   stage: Mode = Mode.Full,
-  none: list[str] = [ ],
+  none: list[str] = [],
   empty: map[str, int] = {},
   ratio: float = 1,
-  mixed: list[float] = [ 1, 2.5 ],
+  mixed: list[float] = [1, 2.5],
   loop: int = LOOP_A,
   other: int = shared.TRIES,
   home: str? = env.get("HOME"),
@@ -2879,7 +2922,7 @@ greet :: proc(name: str) {}
 count :: proc(state: map[str, str]) -> int {
   branch := state["web-ui"] ?? fail("no branch for 日本 ✓")
   greet(fail())
-  names := [ fail("a"), "b" ]
+  names := [fail("a"), "b"]
   channel := env.get("RELEASE_CHANNEL") ?? fail(
     "RELEASE_CHANNEL is unset; set it to stable or beta",
   )
@@ -2892,7 +2935,7 @@ count :: proc(state: map[str, str]) -> int {
     // drops as the checker would type it; alone it gives no type, so its own stays.
     assert_format(
         "retry :: proc(tries: list[int] = [ 1, fail() ], limit: int = fail()) {\n  return\n}\n",
-        "retry :: proc(tries := [ 1, fail() ], limit: int = fail()) {\n  return\n}\n",
+        "retry :: proc(tries := [1, fail()], limit: int = fail()) {\n  return\n}\n",
     );
 }
 
@@ -3067,7 +3110,7 @@ fn sh_inside_an_expression_stays_a_call() {
   }
   built := ok(sh("cargo check")) ?? fail("no check")
   out := (ok(sh("make")) ?? fail("no make")).stdout
-  rs := [ sh("make a"), sh("make b") ]
+  rs := [sh("make a"), sh("make b")]
   head, tail := split((ok(sh("ls")) ?? fail("no ls")).stdout)
   total = total + len((ok(sh("wc -l")) ?? fail("no wc")).stdout)
   len((ok(sh("make")) ?? fail("no make")).stdout)
@@ -3096,12 +3139,12 @@ fn exec_stays_a_call() {
     let canonical = r##"import "afkd"
 
 ship :: proc(dir: str) -> result[afkd.Process_Result, afkd.Process_Error] {
-  mut _r := exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
-  _ = exec([ "make", "lint — 日本" ])
-  _r = exec([ "a b", "$HOME", ";ls" ], timeout=1h)
+  mut _r := exec(["cargo", "test", "--manifest-path", "#{dir}/Cargo.toml"])
+  _ = exec(["make", "lint — 日本"])
+  _r = exec(["a b", "$HOME", ";ls"], timeout=1h)
   _r = sh("cargo test", timeout=30m)
   _ = sh("make", capture=false)
-  exec([ "make" ])
+  exec(["make"])
 }
 "##;
     assert_format(canonical, canonical);
@@ -4097,7 +4140,7 @@ fn quoted_strings_and_numbers_keep_their_spelling() {
     let before = r#"LIMITS :: [1_000, 1_250.50, 500ms, -0.0, 007]
 TAB :: "a\tb ##{x} \"q\" #{  LIMITS[0]  }"
 "#;
-    let after = r#"LIMITS :: [ 1_000, 1_250.50, 500ms, -0.0, 007 ]
+    let after = r#"LIMITS :: [1_000, 1_250.50, 500ms, -0.0, 007]
 TAB    :: "a\tb ##{x} \"q\" #{  LIMITS[0]  }"
 "#;
     assert_format_keeps_values(before, after);
@@ -4225,7 +4268,7 @@ fn fenced_list_items() {
   ,
 ]
 ";
-    let one_after = "ONE :: [ `
+    let one_after = "ONE :: [`
   make all
   `
 ]
@@ -4242,7 +4285,7 @@ fn fenced_list_items() {
   ,
 ]
 ";
-    let two_after = "TWO :: [ `
+    let two_after = "TWO :: [`
   make all
   `
 , `
@@ -4348,7 +4391,7 @@ fn settings_lists_print_bare() {
     // as in a definition's.
     assert_format(
         "top :: service(manual) {\n  match [ \"設計/**/*.md\" ]\n  ignore [ ]\n  keys { global { quit [ \"ctrl-q\" ] } }\n}\n",
-        "top :: service(manual) {\n  match  \"設計/**/*.md\"\n  ignore [ ]\n  keys { global { quit \"ctrl-q\" } }\n}\n",
+        "top :: service(manual) {\n  match  \"設計/**/*.md\"\n  ignore []\n  keys { global { quit \"ctrl-q\" } }\n}\n",
     );
 }
 
@@ -4401,7 +4444,7 @@ fn comments_in_a_settings_list_stay_with_their_items() {
          // build output
          "target/**"
   match  "**/*.md", "**/*.rs" // top level ✓
-  events [ ]
+  events []
 }
 "#;
     assert_format(before, after);
@@ -4431,7 +4474,7 @@ fn a_settings_list_keeps_brackets_where_bare_would_read_otherwise() {
 }
 "#;
     let after = r#"w :: service(fswatch) {
-  env [ { a: 1 }, { b: 2 } ]
+  env [{ a: 1 }, { b: 2 }]
   paths [
     /* the docs */ "docs",
     "README.md",
@@ -4439,12 +4482,12 @@ fn a_settings_list_keeps_brackets_where_bare_would_read_otherwise() {
   match [
     "**/*.md", // markdown
   ]
-  deep [ [ "a" ] ]
-  one  [ { a: 1 } ]
-  prompts [ ```
+  deep [["a"]]
+  one  [{ a: 1 }]
+  prompts [```
     first
     ```
-  , "second" ]
+  , "second"]
   last "first", ```
     second
     ```
@@ -4455,12 +4498,12 @@ fn a_settings_list_keeps_brackets_where_bare_would_read_otherwise() {
 
 #[test]
 fn code_and_constants_keep_their_list_brackets() {
-    let src = r#"PATHS :: [ "docs", "日本" ]
-ONE   :: [ "a" ]
+    let src = r#"PATHS :: ["docs", "日本"]
+ONE   :: ["a"]
 
 go :: proc() {
-  xs := [ "a", "b" ]
-  for x in [ "c" ] {
+  xs := ["a", "b"]
+  for x in ["c"] {
     $ echo #{x}
   }
 }
@@ -4555,7 +4598,7 @@ panels {
     limit   50                                            // cards shown
   }
   logs { tail "200", "wrap" } // the log panel
-  modal { accept: [ "y" ] }
+  modal { accept: ["y"] }
 }
 "#;
     assert_settings_format(before, after);
@@ -4632,7 +4675,7 @@ implement :: proc(a: claude.Agent, task: str) -> bool {
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
   reply: str = ok(ask a(task)) ?? ""
-  notes: list[str] = [ "café", "日本" ]
+  notes: list[str] = ["café", "日本"]
   prompt: str = `
     Review the diff — 差分を確認.
     #{task}

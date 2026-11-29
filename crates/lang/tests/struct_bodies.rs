@@ -136,7 +136,7 @@ deploy :: proc(t: Target) {
   }
 }
 
-TARGETS :: [ STAGING, PRODUCTION ]
+TARGETS :: [STAGING, PRODUCTION]
 
 ship_all :: proc() {
   deploy(STAGING)

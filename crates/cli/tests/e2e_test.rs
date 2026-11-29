@@ -227,7 +227,7 @@ test "a string passes" {
 }
 
 test "a list fails" {
-  inspect([ "a", "b" ], want="[ \"a\" ]")
+  inspect(["a", "b"], want="[ \"a\" ]")
 }
 
 test "a map has no want yet" {
@@ -273,7 +273,7 @@ const SNAP_COMMITS_TEST: &str = r#"test "the own struct is written bare" {
 }
 
 test "a piped list" {
-  [ 1, 2 ] |> inspect
+  [1, 2] |> inspect
 }
 "#;
 
@@ -307,7 +307,7 @@ fn a_run_shows_both_texts_of_a_mismatch_and_says_a_missing_want_is_missing() {
          FAIL main    a list fails: inspect got [ \"a\", \"b\" ], want [ \"a\" ] (daemon.afk:{})\n\
          FAIL main    a map has no want yet: inspect has no want yet, run afkd test --update (daemon.afk:{})\n\
          FAIL main    a struct is stale: inspect got shared.Commit_Message{{ subject: \"fix: x\", body: \"\" }}, want stale (daemon.afk:{})\n",
-        at("inspect([ \"a\", \"b\" ]"),
+        at("inspect([\"a\", \"b\"]"),
         at("inspect({ b: 2"),
         at("inspect(shared.Commit_Message"),
     );
@@ -353,8 +353,8 @@ fn update_writes_every_want_and_nothing_else_and_the_files_then_pass_and_stay_fo
     let read = |file: &str| std::fs::read_to_string(config.join(file)).expect("read");
     let main = SNAP_MAIN
         .replace(
-            "inspect([ \"a\", \"b\" ], want=\"[ \\\"a\\\" ]\")",
-            "inspect([ \"a\", \"b\" ], want=\"[ \\\"a\\\", \\\"b\\\" ]\")",
+            "inspect([\"a\", \"b\"], want=\"[ \\\"a\\\" ]\")",
+            "inspect([\"a\", \"b\"], want=\"[ \\\"a\\\", \\\"b\\\" ]\")",
         )
         .replace(
             "inspect({ b: 2, a: 1 })",
@@ -378,8 +378,8 @@ fn update_writes_every_want_and_nothing_else_and_the_files_then_pass_and_stay_fo
             "inspect(\n    Commit_Message{ subject: \"fix: y\", body: \"b\" },\n    want=\"Commit_Message{ subject: \\\"fix: y\\\", body: \\\"b\\\" }\",\n  )",
         )
         .replace(
-            "[ 1, 2 ] |> inspect",
-            "[ 1, 2 ] |> inspect(want=\"[ 1, 2 ]\")",
+            "[1, 2] |> inspect",
+            "[1, 2] |> inspect(want=\"[ 1, 2 ]\")",
         );
     assert_eq!(read("shared/commits_test.afk"), test_file);
 

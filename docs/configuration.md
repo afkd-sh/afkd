@@ -158,7 +158,7 @@ Whatever the setting, a call that still ends with background work pending fails.
 
 <!-- validate: decl -->
 ```conf
-GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
+GIT_WRITES :: ["Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)"]
 
 critic :: agent(claude) {
   model           "opus"
@@ -1122,7 +1122,7 @@ from:
 A kind nothing provides is an error with a did-you-mean. A setting that took one or more
 values is a `list`, written as its items with commas between them: `at "09:00", "17:30"`.
 One item needs nothing more (`at "09:00"`), a line ending in `,` carries the list onto the
-next, and only the empty list keeps brackets: `[ ]`. Runs never overlap, and the
+next, and only the empty list keeps brackets: `[]`. Runs never overlap, and the
 `r`-restart, stop and reload behaviour below holds for every kind.
 
 ### Durations and jitter

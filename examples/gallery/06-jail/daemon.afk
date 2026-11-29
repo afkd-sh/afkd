@@ -20,7 +20,7 @@
 import "svc:interval"
 
 repo_only :: jail {
-  network    [ ]                // no network: maximum defense-in-depth
+  network    []                 // no network: maximum defense-in-depth
   read_write "/path/to/repo"    // the working tree is writable
   read_only  "/usr", "/etc/ssl" // toolchain + TLS roots visible, not writable
   env        "HOME", "PATH"     // cargo is found on PATH and keeps its cache under HOME

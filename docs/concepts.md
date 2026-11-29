@@ -173,7 +173,7 @@ unconfined; that is what `afkd doctor` is checking when it prints a
 
 ```conf
 repo_only :: jail {
-  network    [ ]
+  network    []
   read_only  "/usr/", "/etc/"
   read_write "/srv/project"
 }
