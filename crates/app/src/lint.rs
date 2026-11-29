@@ -179,9 +179,16 @@ mod tests {
     #[test]
     fn lint_files_names_the_rule_and_the_file() {
         let long = format!("// {}", "å".repeat(98));
+        // The package declares a service, so importing it is no unused import (§12.4).
         let (home, root) = write_tree(&[
             ("daemon.afk", format!("import \"lun\"\n{long}\n")),
-            ("lun/lun.afk", format!("{long}\n")),
+            (
+                "lun/lun.afk",
+                format!(
+                    "{long}\nimport \"svc:manual\"\n\nlun :: service(manual) {{\n  \
+                     on_run proc(_run) {{\n    $ echo 日本\n  }}\n}}\n"
+                ),
+            ),
         ]);
         let package = home.path().join("lun/lun.afk");
 
@@ -281,7 +288,7 @@ mod tests {
         let (home, root) = write_tree(&[
             (
                 "daemon.afk",
-                "import \"afkd\"; import \"svc:manual\"\nimport \"shared\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"counts\" {\n  len(\"日本\")\n  fail(\"this test would fail\")\n}\n".to_owned(),
+                "import \"afkd\"; import \"svc:manual\"\nimport \"shared\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    _ = shared.check(\"日本\")\n  }\n}\n\ntest \"counts\" {\n  len(\"日本\")\n  fail(\"this test would fail\")\n}\n".to_owned(),
             ),
             (
                 "shared/commits.afk",
@@ -392,6 +399,13 @@ docs :: service(fswatch) {
   paths [ "docs/", "日本語/メモ.md" ]
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ echo #{run.id} #{len(changes)}
+    counts: map[str, int] = {}
+    handlers: list[Step] = [ ]
+    sync_dir("a", "b", "r")
+    ship("t", counts, "s", [ ])
+    deploy("t", "s", "g", via="v")
+    retry("c", "d", 3)
+    $ echo #{len(handlers)}
   }
 }
 "#,
@@ -458,7 +472,9 @@ docs :: service(fswatch) {
              over :: proc() {{\n{}}}\n\n\
              spaced :: proc() {{\n{spaced}}}\n\n\
              outer :: proc() {{\n{}  inner :: proc() {{\n{}  }}\n  inner()\n{}}}\n\n\
-             prompted :: proc(tag: str) -> str {{\n{}  `\n{prompt}  `\n}}\n",
+             prompted :: proc(tag: str) -> str {{\n{}  `\n{prompt}  `\n}}\n\n\
+             main :: proc() {{\n  exactly()\n  over()\n  spaced()\n  outer()\n  \
+             _ = prompted(\"日本\")\n}}\n",
             steps(100, "  "),
             steps(101, "  "),
             steps(30, "  "),
@@ -584,8 +600,9 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
         // One tree with a finding of each kind of source, in two packages and a plugin config
         // file no load reads, written to disk and held in memory: a line of wide glyphs past
         // the margin, a stray `// fmt: on`, an ungrouped long number, an unused value, a
-        // redundant `as`, a service beside `main`, and that unread file. Each file also holds a
-        // PascalCase type, which is cased as a type and gives no finding.
+        // redundant `as`, a proc nothing names, an import nothing names, a service beside
+        // `main`, and that unread file. Each file also holds a PascalCase type that its code
+        // names, which is cased as a type and gives no finding.
         let wide = format!("// 夜間ビルド {}", "日".repeat(92));
         let tree = [
             (
@@ -595,15 +612,19 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                      DeployTarget :: struct {{\n  path: str,\n}}\n\nmain :: proc() {{\n  \
                      $ echo 日本\n}}\n\nnotes :: service(manual) {{\n  on_run proc(_run: afkd.Run) \
                      {{\n    // fmt: on\n    limit := 20000\n    $ echo 上限 #{{limit}}\n    \
-                     sh(\"echo 媒体 ✓\")\n    jobs.ship(\"/srv/リポ\")\n  }}\n}}\n"
+                     sh(\"echo 媒体 ✓\")\n    target := DeployTarget{{ path: \"/srv/リポ\" }}\n    \
+                     jobs.ship(target.path)\n  }}\n}}\n"
                 ),
             ),
             (
                 "jobs/jobs.afk",
                 format!(
-                    "import \"std:fs\" as fs\n\nShipTarget :: struct {{\n  path: str,\n}}\n\n\
-                     ship :: proc(path: str) {{\n  target := ShipTarget{{ path: path }}\n  \
-                     _ = fs.write_file(\"#{{target.path}}/ノート.md\", \"夜間 ✓\")\n}}\n\n{wide}\n"
+                    "import \"std:fs\" as fs\nimport \"std:path\"\n\nShipTarget :: struct {{\n  \
+                     path: str,\n}}\n\nship :: proc(path: str) {{\n  \
+                     target := ShipTarget{{ path: path }}\n  \
+                     _ = fs.write_file(\"#{{target.path}}/ノート.md\", \"夜間 ✓\")\n}}\n\n\
+                     list_phase_names :: proc() -> list[str] {{\n  return [\"準備\", \"実行\"]\n}}\n\n\
+                     {wide}\n"
                 ),
             ),
             (
@@ -648,6 +669,8 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                 "skipped-service",
                 "line-length",
                 "redundant-as",
+                "unused-declaration",
+                "unused-import",
                 "line-length",
                 "unused-value",
                 "unread-file",

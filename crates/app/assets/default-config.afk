@@ -24,13 +24,18 @@
 // a package of its own, named after it, which a file loads by its path from this
 // directory: `import "shared"`, `import "clients/acme"`.
 
-import "ai:claude"
-import "ai:codex"
-import "svc:daily"
-import "svc:hourly"
+// An import nothing in the file names is a lint finding, so only the import the active
+// `welcome` service names is live. The others are commented out, each with the part of
+// the walkthrough below that needs it. Imports come before any declaration: to use a
+// part, uncomment its import here, not beside the part.
 import "svc:interval"
-import "svc:manual"
-import "svc:monthly"
+
+// import "ai:claude"   // the `agent(claude)` agents in AGENTS
+// import "ai:codex"    // the `agent(codex)` agent in AGENTS
+// import "svc:daily"   // the `daily` service
+// import "svc:hourly"  // the `hourly` service
+// import "svc:monthly" // the `monthly` service
+// import "svc:manual"  // the `manual` service
 
 // ===========================================================================
 // WELCOME - the one active service. Harmless, file-free, runs with zero edits.
@@ -76,6 +81,8 @@ welcome :: service(interval) {
 // A block declares one, `agent(claude) { … }` or `agent(codex) { … }`, its kind
 // imported from "ai:claude" or "ai:codex", and every setting is one line of it.
 // Every setting is optional; the defaults are shown in comments.
+//
+// Uncomment `import "ai:claude"` and `import "ai:codex"` at the top to use them.
 //
 // planner :: agent(claude) {
 //   timeout         15m    // wall-clock cap                  (default: 1h)
@@ -192,6 +199,8 @@ welcome :: service(interval) {
 // }
 
 // ---- daily: a wall-clock daily schedule -------------------------------------
+// Uncomment `import "svc:daily"` at the top to use it.
+//
 // standup_prep :: service(daily) {
 //   at       "09:00", "13:30", "17:00"        // one or more times of day (24h)
 //   day      Mon, Tue, Wed, Thu, Fri          // default: every day
@@ -205,6 +214,8 @@ welcome :: service(interval) {
 // }
 
 // ---- hourly: minutes past each hour ------------------------------------------
+// Uncomment `import "svc:hourly"` at the top to use it.
+//
 // poll_inbox :: service(hourly) {
 //   at      ":15", ":45"                 // one or more minutes past the hour
 //   between "08:00", "20:00"             // an active window            (default: all day)
@@ -218,6 +229,8 @@ welcome :: service(interval) {
 // }
 
 // ---- monthly: days of the month -------------------------------------------------
+// Uncomment `import "svc:monthly"` at the top to use it.
+//
 // reconcile :: service(monthly) {
 //   day      1, 15, Last, Last_Weekday       // a date, `Last`, or `<Ordinal>_<Weekday>`
 //   at       "18:00"
@@ -266,6 +279,8 @@ welcome :: service(interval) {
 // ---- manual: runs only on demand ----------------------------------------------
 // No schedule: it runs when you press the run key in `afkd top`, or `afkd run
 // deploy`.
+// Uncomment `import "svc:manual"` at the top to use it.
+//
 // deploy :: service(manual) {
 //   work_dir "/REPLACE_ME/project"
 //

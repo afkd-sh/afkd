@@ -50,7 +50,6 @@
 // runs nothing of the service. A daemon that is not joined runs no `on` service, and `afkd
 // doctor` says so.
 
-import "afkd"
 import "svc:interval"
 
 single_worker :: service(interval) {

@@ -409,6 +409,8 @@ config.
 | `unused-mut` | Every name declared `mut` is changed in its scope. |
 | `unused-variable` | Every local, loop variable and arm binding is read in its scope. |
 | `unused-parameter` | Every parameter of a proc, a slot and `main` is read in its body. |
+| `unused-declaration` | Every constant, proc, struct, enum, type alias, jail and queue is named outside its own body. |
+| `unused-import` | Every import is named in its file, or loads a package that declares a service. |
 | `proc-reads-no-locals` | A proc written inline after `:=` reads a local or parameter of the code around it. |
 | `proc-description` | A described proc has an item for each parameter and a Returns paragraph when it returns a value, in order. |
 | `scratch-dir-bound` | No jail lists the run's scratch dir, which every jail binds. |
@@ -434,6 +436,16 @@ its name is part of its proc's type, and a `mut` parameter the proc writes or pa
 with `mut` counts as read. A script's `main` that never reads `args` is hinted to drop
 it: `main :: proc()`.
 
+`unused-declaration` and `unused-import` read the whole loaded config: a name counts as
+named when any file the load reached, a test file included, writes it bare in its own
+package or qualified from another, in code, a type, a service setting, a default value or
+another declaration, and a use only inside a declaration's own body, a proc that calls
+itself, does not count. Each finding hints how to fix it: `remove it, or name it where it
+is meant to be used` and `remove the import`. A service, a `main` proc, the `daemon` block,
+an agent and what a conf pack declares are never reported, and neither is an
+import of a package or conf pack that declares a service, or whose own imports reach one,
+since importing loads its services.
+
 `too-many-lines` counts the lines between the braces of a declared proc or a slot
 written in place that hold code: a blank line and a line of nothing but a comment are not
 counted, and a string counts as the one line it opens on, however many it runs over. A
@@ -449,10 +461,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 28 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 30 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 28
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 30
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not

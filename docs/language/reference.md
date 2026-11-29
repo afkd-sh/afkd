@@ -1803,7 +1803,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that ask re
     ask reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match ask reviewer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 28 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 30 rules over 1 file
 ```
 
 **Errors**
@@ -5416,6 +5416,7 @@ An import names a package directory, an installed plugin or a std package:
 - `<what> "<name>" is not lower_snake`, for an `as` name, where `<what>` is `package name`, `plugin name` or `std package name`: `std package name "Rt" is not lower_snake`. Hint: `rename it to "rt"`.
 - `"<word>" is a reserved word and cannot be a name`, for `as queue` (§1.6).
 - Warning: `"as shared" renames nothing: the import binds shared without it`. Hint: ``drop `as shared` ``.
+- Warning: `std:fs is imported but never used`, at the import's path, for an import whose name nothing in its file names (§16.4's `unused-import`). Hint: `remove the import`. An import of a package or a conf pack that declares a service, or whose own imports reach one, is never reported, since importing loads its services.
 
 ### 12.5 Std imports
 
@@ -7893,6 +7894,8 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `unused-mut` | `` `<name>` is mut but never changed ``, at the `mut` and the name of a local, a parameter or a name a `match` arm binds that nothing changes, with the hint `drop the mut` | §4.3, §4.14, §6.2 |
 | `unused-variable` | `` local `<name>` is never read ``, and `` loop variable `<name>` is never read `` for a `for`'s, at the name of a local, a typed local, each name of a destructuring, a loop variable and a name a `match` arm binds that nothing reads, with the hint `rename it _<name> if it is unread on purpose`. A name that starts with `_` is never reported | §4.3, §4.14, §5.1 |
 | `unused-parameter` | `` parameter `<name>` is never read ``, at the name of a parameter of a proc, a local proc, an inline proc, a slot or `main` that its body never reads, with the hint `rename it _<name> if it is unread on purpose`, or `drop it: write main :: proc()` for the `args` of a script's `main`. A name that starts with `_` and a `~` parameter are never reported, and a `mut` parameter the proc changes or passes on with `mut` is read | §6.2, §10.3, §18.2 |
+| `unused-declaration` | `<name> is declared but never used`, at the name of a top-level constant, a constant written `NAME :: Struct { … }`, a proc, a struct, an enum, a type alias, a jail or a queue that no other place of the loaded config names, with the hint `remove it, or name it where it is meant to be used`. A name is used when any file the load reached names it, bare in its own package or qualified from another, in a service setting, a slot, a default value, a type or another declaration, a test file or test block among them; a use only inside the declaration's own body, as a proc that calls itself, is not one. A service, a `main` proc, the `daemon` block, an agent and anything a conf pack's package declares are never reported | §5.1, §12.6 |
+| `unused-import` | `<path> is imported but never used`, at the import's path, with the hint `remove the import`, for a package, plugin or std import whose name, its `as` name when it has one, nothing in the same file names, in a type, a service setting or a `service(…)` kind as much as in code. An import of a package or a conf pack that declares a service, or whose own imports reach one, is never reported: importing loads its services whether or not a name is used | §12.4 |
 | `proc-reads-no-locals` | `<name> reads nothing of the code around it, so name it with ::`, at the local's name of a `name := proc(…) { … }` that is not `mut`, has no written type and whose proc has every parameter's type written and reads no local or parameter of the code around it, no `self` and no type parameter of its proc, with the hint `name :: <the proc as written>`, or `name :: <its header> { … }` when it spans lines. One passed as an argument, returned or put in a field is not reported | §6.4 |
 | `proc-description` | `the description of <proc> has no item for <parameter>`, `<proc> returns <type>, and its description has no Returns paragraph`, `the Returns paragraph of <proc> is not its description's last`, `the Returns paragraph of <proc> has no blank /// line before it` and `Parameters: of <proc> has no blank /// line before it`, at the name of a top-level or local `::` proc that has a description, with a hint that writes the missing item or paragraph. A proc with no description, a type parameter and a proc that returns nothing or `!` are not held to the part that does not apply | §1.2 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |

@@ -184,8 +184,19 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         entry,
         program: &program,
     };
+    // What nothing names is lint's alone, and only a config that loads names everything.
+    let unused = if errors.is_empty() {
+        crate::unused_findings(&program, &resolved)
+    } else {
+        Vec::new()
+    };
     let mut outcome = LoadOutcome {
-        lints: warnings.iter().filter_map(|d| paths.lint(d)).collect(),
+        lints: warnings
+            .iter()
+            .copied()
+            .chain(&unused)
+            .filter_map(|d| paths.lint(d))
+            .collect(),
         files: paths.files(),
         imports: paths.imports(),
         ..LoadOutcome::default()

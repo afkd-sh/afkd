@@ -118,6 +118,7 @@ pub use triggers::{
     DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
     WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS, WEEKDAY_TOKENS,
 };
+pub use unused::unused_findings;
 pub use wants::write_wants;
 
 pub mod agent;
@@ -200,6 +201,8 @@ mod size;
 mod testload;
 #[cfg_attr(not(test), deny(clippy::expect_used))]
 mod triggers;
+#[cfg_attr(not(test), deny(clippy::expect_used))]
+mod unused;
 
 /// Repo-wide proptest sample count, four times proptest's stock 256. `PROPTEST_CASES`
 /// still overrides it, so a run can dial it up without touching the source.

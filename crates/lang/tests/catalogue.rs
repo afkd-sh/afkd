@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the twenty-four sources, so a new one cannot land without its case.
+//! diagnostic sites in the twenty-five sources, so a new one cannot land without its case.
 //! The reference's error lists quote the hints of a call at load that fails and of a computed
 //! password that is nil as these cases render them.
 
@@ -17,8 +17,8 @@ use std::path::Path;
 
 use afkd_lang::package::{MAX_FILE_BYTES, MAX_IMPORT_DEPTH};
 use afkd_lang::{
-    check, ir, load, resolve, CheckOptions, Diagnostic, Evaluation, InstalledPlugin, LabelKind,
-    LoadOptions, PluginShape, Severity,
+    check, ir, load, resolve, unused_findings, CheckOptions, Diagnostic, Evaluation,
+    InstalledPlugin, LabelKind, LoadOptions, PluginShape, Severity,
 };
 
 use crate::support::{self, config_dir, env_of, rendered, with_env, TestSchemas};
@@ -27,6 +27,10 @@ use crate::support::{self, config_dir, env_of, rendered, with_env, TestSchemas};
 const D: &str = "daemon.afk";
 
 /// One diagnostic kind, raised once.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each way a case's tree is loaded or its findings are read"
+)]
 struct Case {
     /// The `== name ==` header in the golden.
     name: &'static str,
@@ -47,6 +51,9 @@ struct Case {
     built: bool,
     /// The load reads test files and checks test blocks (§3.8).
     tests: bool,
+    /// The findings of `unused-declaration` and `unused-import`, which `afkd lint` reads and the
+    /// checker does not give, follow the checker's diagnostics.
+    linted: bool,
 }
 
 /// The case `name`, whose tree is `files`.
@@ -64,6 +71,7 @@ fn case(name: &'static str, expect: &'static str, files: &[(&str, &str)]) -> Cas
         by_hand: false,
         built: false,
         tests: false,
+        linted: false,
     }
 }
 
@@ -114,6 +122,11 @@ impl Case {
 
     fn tests(mut self) -> Self {
         self.tests = true;
+        self
+    }
+
+    fn linted(mut self) -> Self {
+        self.linted = true;
         self
     }
 
@@ -181,11 +194,18 @@ impl Case {
             None
         }
         .unwrap_or_default();
+        // What nothing names, which only `afkd lint` reads.
+        let unused = if self.linted {
+            unused_findings(&program, &resolved)
+        } else {
+            Vec::new()
+        };
         let diagnostics = program
             .diagnostics
             .iter()
             .chain(&resolved.diagnostics)
             .chain(&checked.diagnostics)
+            .chain(&unused)
             .chain(&built)
             .map(|d| d.diagnostic.clone())
             .collect();
@@ -193,6 +213,7 @@ impl Case {
             text: program.render_diagnostics()
                 + &rendered(&program, &resolved.diagnostics)
                 + &rendered(&program, &checked.diagnostics)
+                + &rendered(&program, &unused)
                 + &rendered(&program, &built),
             diagnostics,
         }
@@ -3797,6 +3818,18 @@ fn cases() -> Vec<Case> {
             "a loop variable of this proc shadows it",
             "import \"std:path\"\n\ngo :: proc(dir: str) {\n  base := path.base(dir)\n  for path in [ \"#{dir}/リポ.md\" ] {\n    $ echo #{base} #{path}\n  }\n}\n",
         ),
+        main_case(
+            "warn/a_declaration_nothing_names",
+            "list_phase_names is declared but never used",
+            "// 夜間ビルド — 段階の名前\nlist_phase_names :: proc() -> list[str] {\n  return [\"準備\", \"実行\"]\n}\n",
+        )
+        .linted(),
+        main_case(
+            "warn/an_import_nothing_names",
+            "std:fs is imported but never used",
+            "// 読み込み — nothing here reads a file\nimport \"std:fs\"\n\nmain :: proc() {\n  $ echo 日本\n}\n",
+        )
+        .linted(),
     ]
 }
 
@@ -4124,7 +4157,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the twenty-four in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the twenty-five in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -4141,7 +4174,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 524;
+const SITES: usize = 526;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -4170,6 +4203,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/check/tools.rs"),
         include_str!("../src/check/value.rs"),
         include_str!("../src/schema.rs"),
+        include_str!("../src/unused.rs"),
     ];
     let sites: usize = sources
         .iter()

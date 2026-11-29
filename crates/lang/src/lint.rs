@@ -160,6 +160,14 @@ pub const LINT_RULES: &[LintRule] = &[
         "Every parameter of a proc, a slot and `main` is read in its body.",
     ),
     load_rule(
+        Lint::UnusedDeclaration,
+        "Every constant, proc, struct, enum, type alias, jail and queue is named outside its own body.",
+    ),
+    load_rule(
+        Lint::UnusedImport,
+        "Every import is named in its file, or loads a package that declares a service.",
+    ),
+    load_rule(
         Lint::ProcReadsNoLocals,
         "A proc written inline after `:=` reads a local or parameter of the code around it.",
     ),
@@ -299,7 +307,7 @@ pub fn lint_tree(
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
     // No rule reads a value the zone gives, so the load reads none, as the docs' check.
     // The test files and test blocks are loaded and linted, and no test runs (§3.8).
-    let (program, diagnostics, _) = fence::run(
+    let (program, diagnostics, _, unused) = fence::run(
         &files,
         plugins,
         env,
@@ -310,7 +318,7 @@ pub fn lint_tree(
     );
     // Run by hand, a file with `main` skips its services. The rest of that load is the
     // script's, which `validate` does not ask about, and reads no test.
-    let (script, by_hand, _) = fence::run(
+    let (script, by_hand, _, _) = fence::run(
         &files,
         plugins,
         env,
@@ -340,6 +348,7 @@ pub fn lint_tree(
     let load = diagnostics
         .iter()
         .filter(|d| d.diagnostic.lint.is_some())
+        .chain(&unused)
         .map(|d| (program.source(d.file), d));
     let skipped = by_hand
         .iter()
@@ -624,15 +633,15 @@ mod tests {
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afk", 0, 1),
-            "✓ /h/daemon.afk: no findings — 28 rules over 1 file"
+            "✓ /h/daemon.afk: no findings — 30 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afk", 1, 3),
-            "✗ /h/daemon.afk: 1 finding — 28 rules over 3 files"
+            "✗ /h/daemon.afk: 1 finding — 30 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afk", 2, 2),
-            "✗ daemon.afk: 2 findings — 28 rules over 2 files"
+            "✗ daemon.afk: 2 findings — 30 rules over 2 files"
         );
     }
 

@@ -25,6 +25,7 @@ use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, Te
 use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, Evaluation, ResolveOptions};
 use crate::schema::Schemas;
+use crate::unused::unused_findings;
 
 pub use scan::{define_before_use, frame_definitions, frame_imports, DefineBeforeUse};
 pub use stand_in::{doc_example, stand_ins, Plugins, StandIn};
@@ -400,7 +401,7 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
             (path, files, Frame::new(shape, source, plugins.agents()))
         }
     };
-    let (program, diagnostics, _) = run(
+    let (program, diagnostics, _, _) = run(
         &files,
         plugins,
         &doc_env,
@@ -480,7 +481,7 @@ pub fn build_tree(
     zone: Option<&dyn Zone>,
 ) -> (Vec<Found>, Option<ir::Program>) {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics, built) = run(
+    let (program, diagnostics, built, _) = run(
         &files,
         plugins,
         env,
@@ -502,7 +503,7 @@ pub fn build_tree(
 #[must_use]
 pub fn check_types(files: &[(String, String)], plugins: &Plugins) -> Vec<Found> {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics, _) = run(
+    let (program, diagnostics, _, _) = run(
         &files,
         plugins,
         &|_| None,
@@ -534,9 +535,11 @@ fn tree_found(program: &Program, diagnostics: Vec<FileDiagnostic>) -> Vec<Found>
 /// Loads, resolves and checks the tree `files` with `plugins` installed and `env` the
 /// environment and `zone` the zone of the `time` calculators, and builds it when that is
 /// clean, as `afkd validate` does: the program, every diagnostic, ordered by file, then by
-/// where it starts, and the IR when it built. `by_hand` loads the entry file as `afkd FILE`
-/// runs it (reference §18). Under [`Evaluation::TypesOnly`] nothing is evaluated and nothing
-/// is built. `tests` says what the load does with test files and test blocks (§3.8).
+/// where it starts, the IR when it built, and the `unused-declaration` and `unused-import`
+/// findings of a tree with no error, which only `afkd lint` reads. `by_hand` loads the entry
+/// file as `afkd FILE` runs it (reference §18). Under [`Evaluation::TypesOnly`] nothing is
+/// evaluated and nothing is built. `tests` says what the load does with test files and test
+/// blocks (§3.8).
 pub(crate) fn run(
     files: &BTreeMap<String, String>,
     plugins: &Plugins,
@@ -545,7 +548,12 @@ pub(crate) fn run(
     by_hand: bool,
     evaluation: Evaluation,
     tests: Tests<'_>,
-) -> (Program, Vec<FileDiagnostic>, Option<ir::Program>) {
+) -> (
+    Program,
+    Vec<FileDiagnostic>,
+    Option<ir::Program>,
+    Vec<FileDiagnostic>,
+) {
     let installed = plugins.installed();
     let program = load_from(
         Tree::Memory(files),
@@ -586,6 +594,11 @@ pub(crate) fn run(
     let clean = !diagnostics
         .iter()
         .any(|d| d.diagnostic.severity == Severity::Error);
+    let unused = if clean {
+        unused_findings(&program, &resolved)
+    } else {
+        Vec::new()
+    };
     let mut built = None;
     if clean && evaluation.computes() {
         match build(&program, &resolved, &checked, &opts) {
@@ -594,7 +607,7 @@ pub(crate) fn run(
         }
     }
     diagnostics.sort_by_key(|d| (d.file, d.diagnostic.span.start));
-    (program, diagnostics, built)
+    (program, diagnostics, built, unused)
 }
 
 /// Answers one check request, the JSON the site's checker module takes:

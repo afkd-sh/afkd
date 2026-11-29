@@ -160,7 +160,9 @@ fn split_duplicates_lines_flags_a_split_on_either_line_end_and_nothing_else() {
         escaped :: proc(note_text: str) {\n  _ = str.split(note_text, \"\\\\n\")\n}\n\n\
         held :: proc(note_text: str, separator: str) {\n  \
           _ = str.split(note_text, separator)\n}\n\n\
-        lines :: proc(note_text: str) {\n  _ = str.lines(note_text)\n}\n";
+        lines :: proc(note_text: str) {\n  _ = str.lines(note_text)\n}\n\n\
+        main :: proc() {\n  lf(\"夜間\")\n  crlf(\"夜間\")\n  piped()\n  comma(\"夜間\")\n  \
+          escaped(\"夜間\")\n  held(\"夜間\", \"✓\")\n  lines(\"夜間\")\n}\n";
     let found = lint(&[("daemon.afk", daemon)]);
     assert_eq!(
         placed(&found),

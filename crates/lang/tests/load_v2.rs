@@ -195,6 +195,11 @@ fn a_warning_is_carried_as_its_rules_finding_at_its_file() {
         ("daemon.afk", MAIN),
         ("tools/tools.afk", TOOLS),
         ("媒体.afk", "hold :: queue { capacity 0 }\n"),
+        // A service joins the paused queue, so the queue is named.
+        (
+            "held.afk",
+            "import \"afkd\"; import \"svc:manual\"\n\nheld :: service(manual) {\n  queue hold\n  on_run proc(_run: afkd.Run) {\n    $ echo 保留\n  }\n}\n",
+        ),
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert!(outcome.config.is_some());
@@ -502,7 +507,9 @@ fn a_file_with_main_and_services_runs_by_hand_as_a_script() {
 #[test]
 fn a_file_with_main_and_services_loads_as_a_daemon_config() {
     for entry in ["m.afk", "daemon.afk"] {
-        let (dir, outcome) = load_entry(&[(entry, MIXED), ("x.afk", "LIMIT :: 3\n")], entry);
+        // The sibling's own `main` names what it declares (§3.7).
+        let sibling = "LIMIT :: 3\n\nmain :: proc() {\n  $ echo #{LIMIT}\n}\n";
+        let (dir, outcome) = load_entry(&[(entry, MIXED), ("x.afk", sibling)], entry);
         let (errors, warnings) = headlines(&outcome);
         assert!(errors.is_empty(), "{entry}: {errors:?}");
         assert!(warnings.is_empty(), "{entry}: {warnings:?}");
@@ -538,7 +545,7 @@ fn a_scripts_service_errors_are_the_daemons() {
 /// while a service's slot and a proc it defines get the daemon's.
 #[test]
 fn a_mixed_files_daemon_calls_take_names_as_strings() {
-    let text = "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  _ = afkd.run(\"tick\")\n  poke :: proc() {\n    _ = afkd.restart(\"tick\")\n  }\n  poke()\n}\n\nhalt :: proc() {\n  _ = afkd.stop(\"other\")\n}\n\ntick :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    _ = afkd.stop(\"other\")\n    nudge :: proc() {\n      _ = afkd.start(\"other\")\n    }\n    nudge()\n  }\n}\n\nother :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 他\n  }\n}\n";
+    let text = "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  _ = afkd.run(\"tick\")\n  poke :: proc() {\n    _ = afkd.restart(\"tick\")\n  }\n  poke()\n  halt()\n}\n\nhalt :: proc() {\n  _ = afkd.stop(\"other\")\n}\n\ntick :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    _ = afkd.stop(\"other\")\n    nudge :: proc() {\n      _ = afkd.start(\"other\")\n    }\n    nudge()\n  }\n}\n\nother :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 他\n  }\n}\n";
     let skipped = [
         "tick is a service and is skipped when the file runs as a script",
         "other is a service and is skipped when the file runs as a script",
@@ -587,7 +594,11 @@ fn a_mixed_files_daemon_calls_take_names_as_strings() {
 /// loaded by the daemon it is not (§3.7).
 #[test]
 fn a_mixed_script_still_declares_no_queue_or_daemon_block() {
-    let text = format!("{MIXED}\nheavy :: queue {{ capacity 1 }}\n\ndaemon {{\n}}\n");
+    // A service of the file joins the queue, so the daemon's load has nothing to warn of.
+    let text = format!(
+        "{MIXED}\nheavy :: queue {{ capacity 1 }}\n\nqueued :: service(manual) {{\n  queue heavy\n  \
+         on_run proc(_run: afkd.Run) {{\n    $ echo 列\n  }}\n}}\n\ndaemon {{\n}}\n"
+    );
     let (_, outcome) = load_entry_as(&[("m.afk", &text)], "m.afk", true);
     assert_eq!(
         headlines(&outcome).0,
@@ -675,11 +686,15 @@ fn two_files_of_main_each_declare_their_own_main() {
 /// cannot. With no `main` anywhere, it is an unknown name.
 #[test]
 fn a_files_main_is_named_only_in_its_own_file() {
-    // Each file's code names its own `main`.
+    // Each file's code names its own `main`, and a service of the file runs that code.
     let a = format!(
-        "{A_FILE}\nrerun :: proc() {{\n  main([\"再\"])\n}}\n\nF :: main\n\nagain :: proc() {{\n  F([\"又\"])\n}}\n"
+        "{A_FILE}\nrerun :: proc() {{\n  main([\"再\"])\n}}\n\nF :: main\n\nagain :: proc() {{\n  F([\"又\"])\n}}\n\n\
+         runner_a :: service(manual) {{\n  on_run proc(_run: afkd.Run) {{\n    rerun()\n    again()\n  }}\n}}\n"
     );
-    let b = format!("{B_FILE}\npoke2 :: proc() {{\n  main([])\n}}\n");
+    let b = format!(
+        "{B_FILE}\npoke2 :: proc() {{\n  main([])\n}}\n\n\
+         runner_b :: service(manual) {{\n  on_run proc(_run: afkd.Run) {{\n    poke2()\n  }}\n}}\n"
+    );
     let (_, outcome) = load(&[("daemon.afk", DAEMON), ("a.afk", &a), ("b.afk", &b)]);
     let (errors, warnings) = headlines(&outcome);
     assert!(errors.is_empty(), "{errors:?}");
@@ -985,7 +1000,7 @@ type Ended<'a> = (&'a str, &'a str, Option<(&'a str, usize, &'a str)>);
 /// package main, over [`MAIN`] and [`TOOLS`].
 const TESTED: [(&str, &str); 5] = [
     ("daemon.afk", "import \"afkd\"; import \"svc:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"main holds\" {\n  _ = len(\"日本\")\n}\n"),
-    ("tools/tools.afk", "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(_run: afkd.Run) {\n    $ echo beat\n  }\n}\n\nshout :: proc(word: str) -> str {\n  return \"#{word}!\"\n}\n"),
+    ("tools/tools.afk", "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(_run: afkd.Run) {\n    $ echo #{shout(\"beat\")}\n  }\n}\n\nshout :: proc(word: str) -> str {\n  return \"#{word}!\"\n}\n"),
     ("tools/tools_test.afk", "import \"std:str\"\n\ntest \"shouts\" {\n  if str.lower(shout(\"HEY 日本\")) != \"hey 日本!\" {\n    fail(\"the word is not shouted\")\n  }\n}\n\ntest \"fails\" {\n  fail(\"こう言った\\nsecond line\")\n}\n"),
     ("tools/more_test.afk", "test \"also\" {\n  _ = shout(\"x\")\n}\n"),
     ("daemon_test.afk", "test \"in main's test file\" {\n  _ = len(\"\")\n}\n"),

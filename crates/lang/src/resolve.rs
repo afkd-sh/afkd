@@ -42,6 +42,7 @@ pub(crate) use alias::named_in;
 use alias::AliasEnds;
 
 mod alias;
+mod named;
 
 /// The prelude words (§14.1), its functions.
 pub(crate) const PRELUDE: [&str; 10] = [
@@ -212,6 +213,13 @@ pub struct Resolved<'p> {
     /// What each `inspect` of the tests [`Tests::Update`] ran wrote that its `want` does not
     /// say, in the order they ran; none of a test that did not pass.
     pub snapshots: Vec<Snapshot>,
+    /// The top-level declarations some other place names, as `(package, name)`: what
+    /// `unused-declaration` passes. A name inside the declaration that holds it is not among
+    /// them, so a proc that only calls itself is not.
+    pub(crate) named: HashSet<(&'p str, &'p str)>,
+    /// The imports whose binding the file names, as `(file, binding)`: what `unused-import`
+    /// passes.
+    pub(crate) imports_named: HashSet<(FileId, String)>,
 }
 
 /// What an `inspect` wrote that its call's `want` does not say (§3.8), for `afkd test
@@ -406,6 +414,7 @@ fn resolve_with<'p>(
     resolver.index_aliases();
     resolver.evaluate_all();
     resolver.walk_all();
+    resolver.name_by_syntax();
     resolver.check_tests();
     // Tests run on a load that computes its constants and found no error, the loader's included.
     if let Tests::Run(names) | Tests::Update(names) = opts.tests {
@@ -718,6 +727,8 @@ pub(crate) struct LocalSite<'p> {
     pub(crate) pkg: &'p str,
     /// Its block's scope, an index into [`Resolver::scopes`].
     pub(crate) scope: usize,
+    /// The top-level declaration, as `(package, name)`, whose body holds it.
+    pub(crate) owner: Option<(&'p str, &'p str)>,
 }
 
 /// A block that declares local definitions.
@@ -937,6 +948,13 @@ pub(crate) struct Resolver<'p, 'o> {
     /// The shape of what each `inspect` is passed, from the checker, so a `str` that is an
     /// enum's member is written as one (§3.8). Empty where the load was not checked first.
     pub(crate) inspected: Inspected,
+    /// The top-level declaration the walk is in, as `(package, name)`: a name it reads of
+    /// its own name does not count as a use. None in the `daemon` block and the tests.
+    pub(crate) owner: Option<(&'p str, &'p str)>,
+    /// The top-level declarations some name reached, as `(package, name)`.
+    named: HashSet<(&'p str, &'p str)>,
+    /// The import bindings some name reached, as `(file, binding)`.
+    imports_named: HashSet<(FileId, String)>,
 }
 
 impl<'p, 'o> Resolver<'p, 'o> {
@@ -993,6 +1011,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
             snapshots: Vec::new(),
             reached: HashMap::new(),
             inspected: Inspected::default(),
+            owner: None,
+            named: HashSet::new(),
+            imports_named: HashSet::new(),
         }
     }
 
@@ -2081,7 +2102,11 @@ impl<'p> Resolver<'p, '_> {
                 };
                 for item in &file.ast.items {
                     match item {
-                        Item::Decl(decl) => self.walk_decl(&mut walk, decl),
+                        Item::Decl(decl) => {
+                            self.owner = Some((pkg.as_str(), decl.name.name.as_str()));
+                            self.walk_decl(&mut walk, decl);
+                            self.owner = None;
+                        }
                         Item::Daemon(daemon) => {
                             let of = BodyOf::Daemon;
                             self.walk_body(&mut walk, &daemon.body, None, In::Slot, of);
@@ -2400,7 +2425,10 @@ impl<'p> Resolver<'p, '_> {
             .decl_named(file, name)
             .and_then(|(pkg, decl)| self.literal_end(file, pkg, decl));
         match (found, name.segments.as_slice()) {
-            (Some(_), [ty, ..]) => self.record_use(file, &ty.name, ty.span),
+            (Some(_), [ty, ..]) => {
+                self.record_use(file, &ty.name, ty.span);
+                self.name_written(file, name);
+            }
             _ => self.check_type_name(file, name, TypeUse::Literal),
         }
         found
@@ -2452,6 +2480,7 @@ impl<'p> Resolver<'p, '_> {
         if let [ty, ..] = name.segments.as_slice() {
             self.record_use(file, &ty.name, ty.span);
         }
+        self.name_written(file, name);
         if let Some(value @ (DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_))) =
             self.decl_named(file, name).map(|(_, decl)| &decl.value)
         {
@@ -2608,6 +2637,7 @@ impl<'p> Resolver<'p, '_> {
         if let [ty, ..] = name.segments.as_slice() {
             self.record_use(file, &ty.name, ty.span);
         }
+        self.name_written(file, name);
         let Some((_, decl)) = self.decl_named(file, name) else {
             return;
         };
@@ -2972,6 +3002,7 @@ impl<'p> Resolver<'p, '_> {
             file,
             pkg: w.pkg,
             scope,
+            owner: self.owner,
         });
         let id = self.locals.len() - 1;
         let scope = &mut self.scopes[scope];
@@ -3426,6 +3457,8 @@ impl<'p> Resolver<'p, '_> {
     fn walk_inline(&mut self, w: &mut Walk<'p>, proc: &'p ast::Proc) {
         self.last_inline = None;
         if w.at == In::Load {
+            // Not walked, but its names are names all the same.
+            self.name_proc(w.file, proc);
             return;
         }
         for param in &proc.params {
@@ -3684,7 +3717,7 @@ impl<'p> Resolver<'p, '_> {
         // Leave out a bare word a schema may take, which it reads as its own word before a
         // std package of that name (§4.3).
         if let Some(target) = target.filter(|t| !enum_word || !matches!(t, Target::Std(_))) {
-            self.outer_read(name, span, target);
+            self.outer_read(w.file, name, span, target);
         }
         match target {
             Some(target @ (Target::Package(_) | Target::Plugin | Target::Std(_))) => Some(target),
@@ -3826,6 +3859,8 @@ impl<'p> Resolver<'p, '_> {
     /// whose reply type (§9.3) is read as a type, as a type argument is. Brackets that
     /// spell no type are the checker's to report.
     fn walk_made_agent(&mut self, w: &mut Walk<'p>, callee: &'p Expr, made: AgentCallee<'p>) {
+        // The call names the import that binds its leaf: `claude` of `claude.agent(…)`.
+        self.name_import(w.file, made.leaf);
         match &callee.kind {
             ExprKind::Index { base, .. } => self.walk_expr(w, base, VALUE),
             _ => self.walk_expr(w, callee, VALUE),
@@ -4008,11 +4043,12 @@ impl<'p> Resolver<'p, '_> {
             self.unbound(w, root.span, name, called);
             return;
         };
-        self.outer_read(name, root.span, target);
+        self.outer_read(w.file, name, root.span, target);
         if let Target::Package(pkg) = target {
             let key = member_key(member);
-            if self.member_top(w.file, pkg, &key).is_none() {
-                self.unknown_member(w.file, member_span(member), pkg, &key);
+            match self.member_top(w.file, pkg, &key).map(|top| top.decl) {
+                Some(decl) => self.name_top(pkg, &decl.name.name),
+                None => self.unknown_member(w.file, member_span(member), pkg, &key),
             }
         }
     }
@@ -4498,7 +4534,8 @@ impl<'p> Resolver<'p, '_> {
     /// Records `name`, read at `span` where it means `target`, for the unit being walked:
     /// a top-level name of the package, an import or a prelude function. A local definition
     /// and an import that failed are not recorded.
-    fn outer_read(&mut self, name: &str, span: Span, target: Target<'p>) {
+    fn outer_read(&mut self, file: FileId, name: &str, span: Span, target: Target<'p>) {
+        self.name_target(file, name, target);
         if self.unit.is_none() {
             return;
         }
@@ -4530,7 +4567,7 @@ impl<'p> Resolver<'p, '_> {
         };
         let target = self.lookup(file, &first.name);
         if let Some(target @ (Target::Package(_) | Target::Plugin | Target::Std(_))) = target {
-            self.outer_read(&first.name, first.span, target);
+            self.outer_read(file, &first.name, first.span, target);
         }
     }
 
@@ -4541,6 +4578,9 @@ impl<'p> Resolver<'p, '_> {
     /// schema.
     fn check_kind(&mut self, file: FileId, def: DefKind, form: KindForm, kind: &QName) {
         let first = kind.segments[0].name.as_str();
+        // The import that binds the kind's first segment is named by it: `svc:manual` by
+        // `service(manual)`, a plugin by `service(kanban.pr)`.
+        self.name_import(file, first);
         let names = &self.names[&file];
         let plugin = names.plugins.contains_key(first);
         let (compiled, is_compiled): (Vec<&str>, bool) = match def {
@@ -4780,6 +4820,8 @@ impl<'p> Resolver<'p, '_> {
             alias_ends: self.alias_ends,
             tests: self.tests,
             snapshots: self.snapshots,
+            named: self.named,
+            imports_named: self.imports_named,
         }
     }
 }

@@ -2177,6 +2177,65 @@ fn no_repo_afk_file_or_fence_leaves_a_name_unread() {
     );
 }
 
+/// The `unused-declaration` and `unused-import` findings `afkd lint` gives the tree `files`, each
+/// rendered and named by `at`.
+fn unnamed_in_tree(at: &str, files: &[(String, String)], plugins: &fence::Plugins) -> Vec<String> {
+    afkd_lang::lint::lint_tree(files, plugins, &fence::doc_env)
+        .iter()
+        .filter(|found| {
+            matches!(
+                found.diagnostic.lint,
+                Some(afkd_lang::Lint::UnusedDeclaration | afkd_lang::Lint::UnusedImport)
+            )
+        })
+        .map(|found| format!("{at}:\n{}", found.diagnostic.render(&found.file)))
+        .collect()
+}
+
+#[test]
+fn no_doc_tree_declares_or_imports_what_nothing_names() {
+    // Each package tree a doc page shows whole, a `<!-- validate: file … -->` unit, is a
+    // config of its own: nothing in it declares or imports what nothing in it names (reference
+    // §16.4). A one-fence excerpt shows a declaration out of its config, so nothing could name
+    // it, and is not read.
+    let plugins = in_process_plugins();
+    let mut trees = 0;
+    let mut left = Vec::new();
+    for (page, doc, _) in SNIPPET_PAGES {
+        let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
+        for unit in validation_units(page, snippets).unwrap_or_else(|err| panic!("{err}")) {
+            for (at, input) in unit_inputs(page, &unit).unwrap_or_else(|err| panic!("{err}")) {
+                if let fence::Input::Tree(files) = input {
+                    trees += 1;
+                    left.extend(unnamed_in_tree(&at, &files, &plugins));
+                }
+            }
+        }
+    }
+    assert!(
+        trees > 0,
+        "no doc page shows a package tree, so the scan reads nothing"
+    );
+    assert!(
+        left.is_empty(),
+        "{} declaration(s) or import(s) of a doc tree are named by nothing: remove each, or name \
+         it where it is meant to be used:\n\n{}",
+        left.len(),
+        left.join("\n")
+    );
+
+    // The scan is not vacuous: a tree with a proc nothing calls is found.
+    let probe = [(
+        "daemon.afk".to_owned(),
+        "list_phase_names :: proc() -> list[str] {\n  return [ \"準備\" ]\n}\n".to_owned(),
+    )];
+    assert_eq!(
+        unnamed_in_tree("probe", &probe, &plugins).len(),
+        1,
+        "an unused proc is found"
+    );
+}
+
 #[test]
 fn no_repo_afk_file_or_fence_writes_a_slot_without_proc() {
     // No fence, example, gallery lesson or fixture writes a slot as `key(params) { … }`:

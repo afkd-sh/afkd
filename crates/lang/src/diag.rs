@@ -92,6 +92,11 @@ pub enum Lint {
     UnusedVariable,
     /// A proc's, a slot's or `main`'s parameter that the body never reads.
     UnusedParameter,
+    /// A top-level constant, proc, struct, enum, type alias, jail or queue that nothing else in
+    /// the loaded config names.
+    UnusedDeclaration,
+    /// An import whose binding nothing in its file names.
+    UnusedImport,
     /// A `name := proc(…) { … }` that reads nothing of the code around it, which `::` declares
     /// the same.
     ProcReadsNoLocals,
@@ -124,7 +129,7 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 30] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::DigitGrouping,
@@ -140,6 +145,8 @@ impl Lint {
         Self::UnusedMut,
         Self::UnusedVariable,
         Self::UnusedParameter,
+        Self::UnusedDeclaration,
+        Self::UnusedImport,
         Self::ProcReadsNoLocals,
         Self::ProcDescription,
         Self::ScratchDirBound,
@@ -174,6 +181,8 @@ impl Lint {
             Self::UnusedMut => "unused-mut",
             Self::UnusedVariable => "unused-variable",
             Self::UnusedParameter => "unused-parameter",
+            Self::UnusedDeclaration => "unused-declaration",
+            Self::UnusedImport => "unused-import",
             Self::ProcReadsNoLocals => "proc-reads-no-locals",
             Self::ProcDescription => "proc-description",
             Self::ScratchDirBound => "scratch-dir-bound",

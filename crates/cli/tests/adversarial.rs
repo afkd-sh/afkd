@@ -896,7 +896,8 @@ fn size() -> Vec<Adversary> {
         let mut text = "go :: proc(t: str) {\n  mut cmd := \"make\"\n".to_owned();
         text.push_str(&"  cmd = \"#{cmd} #{t}\"\n".repeat(2_000));
         text.push_str(&"  _ = sh(cmd)\n".repeat(2_000));
-        text.push_str("}\n");
+        // `main` calls it, so the proc is named, and the lines of the warnings stay put.
+        text.push_str("}\n\nmain :: proc() {\n  go(\"日本\")\n}\n");
         let pasted = "sh pastes #{t} into the command unquoted";
         let mut marked: Vec<(String, Marker)> = (0..2_000)
             .map(|i| (ENTRY.to_owned(), warning(2_003 + i, pasted)))

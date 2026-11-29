@@ -43,3 +43,4 @@ mod test_blocks;
 mod tokens;
 mod trivia;
 mod types_only;
+mod unused;

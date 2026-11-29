@@ -3508,3 +3508,13 @@ daemon.afk:4:11: warning: path here is the std package, and a loop variable of t
           ^^^^
   note: the loop variable path is here (daemon.afk:5)
   hint: rename the loop variable, so path means one thing in this proc
+== warn/a_declaration_nothing_names ==
+daemon.afk:2:1: warning: list_phase_names is declared but never used
+list_phase_names :: proc() -> list[str] {
+^^^^^^^^^^^^^^^^
+  hint: remove it, or name it where it is meant to be used
+== warn/an_import_nothing_names ==
+daemon.afk:2:8: warning: std:fs is imported but never used
+import "std:fs"
+       ^^^^^^^^
+  hint: remove the import

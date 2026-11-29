@@ -230,7 +230,10 @@ fn cases() -> Vec<Case> {
             // variable, that a proc only reads.
             tree: entry(main(&format!(
                 "{}\nreads :: proc(mut tally: int) {{\n  $ echo \"合計 #{{tally}}\"\n}}\n",
-                manual("    mut tries := 0\n    $ echo \"försök #{tries} — 日本 ✓\"\n")
+                manual(
+                    "    mut tries := 0\n    $ echo \"försök #{tries} — 日本 ✓\"\n    \
+                     mut total := 3\n    reads(mut total)\n"
+                )
             ))),
             headline: "daemon.afk:5:5: warning: unused-mut: `tries` is mut but never changed",
         },
@@ -251,6 +254,25 @@ fn cases() -> Vec<Case> {
             ))),
             headline: "daemon.afk:3:14: warning: unused-parameter: parameter `target` is never \
                        read",
+        },
+        Case {
+            rule: "unused-declaration",
+            // A proc that nothing calls, beside a service that runs.
+            tree: entry(main(&format!(
+                "list_phase_names :: proc() -> list[str] {{\n  return [ \"準備\", \"実行\" ]\n}}\n\n{}",
+                manual("    $ echo \"夜間 — 日本 ✓\"\n")
+            ))),
+            headline: "daemon.afk:3:1: warning: unused-declaration: list_phase_names is declared \
+                       but never used",
+        },
+        Case {
+            rule: "unused-import",
+            // An import that nothing in the file names, beside a service that runs.
+            tree: entry(main(&format!(
+                "import \"std:fs\"\n\n{}",
+                manual("    $ echo \"夜間 — 日本 ✓\"\n")
+            ))),
+            headline: "daemon.afk:3:8: warning: unused-import: std:fs is imported but never used",
         },
         Case {
             rule: "proc-reads-no-locals",
@@ -304,7 +326,7 @@ fn cases() -> Vec<Case> {
             rule: "paused-queue",
             tree: entry(main(&format!(
                 "idle :: queue {{ capacity 0 }}\n\n{}",
-                manual("    $ true\n")
+                service("notes", "manual", "  queue idle\n", "    $ true\n")
             ))),
             headline: "daemon.afk:3:26: warning: paused-queue: queue \"idle\" is paused at \
                        capacity 0",
@@ -841,12 +863,14 @@ fn the_newest_claude_models_lint_clean() {
 
 #[test]
 fn every_example_lints_clean() {
-    // Each gallery lesson and the tour, linted by its entry file under the docs' check
-    // environment, has no `proc-description` and no `split-duplicates-lines` finding: a described
-    // proc in an example has an item for each parameter and a `Returns` paragraph when it
-    // returns a value, and no example cuts a text at a line end with `str.split`. The tour's
-    // `agents/agents.afk` keeps one finding of another rule, a skill no plugin of this test
-    // installs, so the assertion holds to these rules alone.
+    // Each gallery lesson, the tour and the seeded default config, linted by its entry file
+    // under the docs' check environment, has no `proc-description`, no `split-duplicates-lines`,
+    // no `unused-declaration` and no `unused-import` finding: a described proc in an example
+    // has an item for each parameter and a `Returns` paragraph when it returns a value, no
+    // example cuts a text at a line end with `str.split`, and every declaration and import an
+    // example makes is named by it. The tour's `agents/agents.afk` keeps one finding of
+    // another rule, a skill no plugin of this test installs, so the assertion holds to these
+    // rules alone.
     let mut entries: Vec<std::path::PathBuf> =
         std::fs::read_dir(Path::new(EXAMPLES).join("gallery"))
             .expect("read the gallery")
@@ -854,6 +878,7 @@ fn every_example_lints_clean() {
             .filter(|entry| entry.is_file())
             .collect();
     entries.push(Path::new(EXAMPLES).join("tour/daemon.afk"));
+    entries.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/assets/default-config.afk"));
     entries.sort();
     assert!(
         entries.len() >= 26,
@@ -862,6 +887,7 @@ fn every_example_lints_clean() {
     );
     let dir = dir_with_config("");
     let secrets = doc_secret_env();
+    let mut failures = Vec::new();
     for entry in &entries {
         let shown = entry.display().to_string();
         let out = run_subcommand_args_with_env(dir.path(), &["lint", &shown], &secrets);
@@ -870,16 +896,26 @@ fn every_example_lints_clean() {
         let found: Vec<&str> = headlines(&stderr)
             .into_iter()
             .filter(|line| {
-                line.contains(": warning: proc-description: ")
-                    || line.contains(": warning: split-duplicates-lines: ")
+                [
+                    "proc-description",
+                    "split-duplicates-lines",
+                    "unused-declaration",
+                    "unused-import",
+                ]
+                .iter()
+                .any(|rule| line.contains(&format!(": warning: {rule}: ")))
             })
             .collect();
-        assert!(
-            found.is_empty() && matches!(out.status.code(), Some(0 | 1)),
-            "{shown}: a shipped example's description is not complete, or it splits a text at a \
-             line end instead of calling str.lines.\n{stdout}{stderr}"
-        );
+        if !found.is_empty() || !matches!(out.status.code(), Some(0 | 1)) {
+            failures.push(format!("{shown}:\n{stdout}{stderr}"));
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "a shipped example's description is not complete, it splits a text at a line end \
+         instead of calling str.lines, or it declares or imports what nothing names:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
