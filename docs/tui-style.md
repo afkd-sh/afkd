@@ -375,7 +375,7 @@ on white.
 | accent | `Cyan` | `#7aa2f7` | 7.51 | `▶ Busy`, a held queue cell, the executing `◆` mark and the legend's executing note; below 24-bit the parked `◇` mark; at 24-bit a `Held` count above 0 |
 | pre-run | `Cyan` | `#bb9af7` | 8.18 | `▷ Queued`, `◎ Checking`, a waiting pip; at 24-bit a `Waiting` count above 0 and the load strip's mem bars |
 | caution | `Yellow` | `#e0af68` | 9.46 | `◌ Starting`, `■ Stopping`, a recovered `↻`; at 24-bit the header's cost |
-| alarm | `Red` | `#f7768e` | 7.15 | `✕ Crashed`, a failed/killed node, a troubled mark and the legend's failed note; at 24-bit the header's down count |
+| alarm | `Red` | `#f7768e` | 7.15 | `✕ Crashed`, a failed/killed node, a troubled mark and the legend's failed note; at 24-bit a faulted header down count |
 | ok | `Green` | `#9ece6a` | 10.35 | the header's running dot, an `Ok` node; at 24-bit the up count, `● Idle`'s dot and the load strip's two net lanes' bars |
 | secondary | `Gray` | `#a9b1d6` | 8.96 | `● Idle`; at 24-bit only its word, and every trigger that is not a plugin's |
 | faint | `DarkGray` | `#565f89` | 3.06 | `□ Stopped`, the stopped `▫` mark, a receded row/cell, the quiet node statuses; below 24-bit a free queue cell and a key cell or badge the selection cannot take; at 24-bit the header's `·`, a plugin trigger's `@scope/`, a lane's `≡` lead and its fence |
@@ -443,8 +443,10 @@ spells afkd's own palette from the ground up rather than recolouring the
   marks without the weight they carry below 24-bit, the hue alone (above), with the
   `?` legend's two mark notes.
 - **The header**: the `●` and the up count in the ok green, the down count bold in
-  the alarm red above 0 and faint at 0 — spelled `· 0 down` at 24-bit, where it is
-  omitted at 16 colours — the cost in the caution amber, every `·` faint.
+  the alarm red only when a service it counts has crashed or carries the troubled
+  mark, and faint, as a stopped row recedes, when every one was stopped cleanly or
+  none is down — spelled `· 0 down` at 24-bit, where it is omitted at 16 colours —
+  the cost in the caution amber, every `·` faint.
 - **The column headers**, the list's and the `Queues` section's, muted and **not**
   bold; a fresh `Last Activity` and a soon `Next Run` muted, a stale or far one
   faint.
@@ -493,6 +495,9 @@ terminal), the omitted `0 down` and the unhued header, triggers, times and queue
 counts. `NO_COLOR` outranks every arm and is
 unchanged. *Enforced by* `shell::tests::the_night_board_paints_every_role` (every
 role above, cell by cell, on one adversarial board),
+`shell::tests::the_night_header_reds_a_down_count_only_when_a_down_service_faulted`
+(the down count faint for cleanly stopped services, red for a crashed or a troubled
+one),
 `palette::tests::every_role_spells_its_contract_colour_on_every_arm` (every role's
 `ansi`, night and day triple), `palette::tests::the_day_text_roles_read_on_white`
 (the day contrast claims and the low set),

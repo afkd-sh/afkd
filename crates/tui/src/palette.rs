@@ -44,7 +44,7 @@ pub(crate) enum Hue {
     /// the header's cost.
     Caution,
     /// A fault: `✕ Crashed`, a troubled `◇`/`◆` row mark, a failed/killed trace node, and at
-    /// 24-bit the header's down count.
+    /// 24-bit a faulted header down count.
     Alarm,
     /// Health: the header's running dot, an `Ok` trace node, and at 24-bit the up count and
     /// the host-load strip's two net lanes.

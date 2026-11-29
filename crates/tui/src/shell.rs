@@ -905,9 +905,10 @@ fn tone_style(palette: Palette, role: Tone) -> Style {
 }
 
 /// The title row's spans from the planned `plan`. At 24-bit a running header hues its runs:
-/// every `·` faint, the up count green, the down count bold red above 0 and faint at 0, and
-/// the cost in the caution amber; the rest takes the ground. A quitting left rest keeps its
-/// one caution tint. Below 24-bit only the dot and the quitting rest are hued.
+/// every `·` faint, the up count green, the down count bold red when a service it counts
+/// faulted and faint otherwise (cleanly stopped, or none down), and the cost in the caution
+/// amber; the rest takes the ground. A quitting left rest keeps its one caution tint. Below
+/// 24-bit only the dot and the quitting rest are hued.
 fn title_spans(plan: HeaderPlan, run_state: RunState, palette: Palette) -> Vec<Span<'static>> {
     let night = palette.truecolor();
     let faint = fg_style(palette, Hue::Faint);
@@ -931,8 +932,10 @@ fn title_spans(plan: HeaderPlan, run_state: RunState, palette: Palette) -> Vec<S
                 .map(|sep| (sep.clone(), faint))
                 .collect();
             runs.push((plan.up.clone(), fg_style(palette, Hue::Ok)));
-            if let Some((down, above_zero)) = plan.down.clone() {
-                let style = if above_zero {
+            if let Some((down, alarm)) = plan.down.clone() {
+                // Without an alarm the count wears the faint a stopped row recedes in, so a
+                // service stopped on purpose never reads as a fault.
+                let style = if alarm {
                     fg_style(palette, Hue::Alarm).add_modifier(Modifier::BOLD)
                 } else {
                     faint
@@ -8644,6 +8647,65 @@ mod tests {
     }
 
     #[test]
+    fn the_night_header_reds_a_down_count_only_when_a_down_service_faulted() {
+        // `N down` counts every service that is not up, but is the alarm red only when one of
+        // them crashed or failed since its arm. Services stopped on purpose leave it faint,
+        // the faint a stopped row's name recedes in, so a clean stop never reads as a fault.
+        let (width, height) = (110u16, 12u16);
+        let (none, bold) = (Modifier::empty(), Modifier::BOLD);
+        let faint = Color::Rgb(0x56, 0x5f, 0x89);
+        let alarm = Color::Rgb(0xf7, 0x76, 0x8e);
+        let stopped = || {
+            let card = |name: &str| {
+                let mut c = crate::model::CardModel::seed(name, "Every 1h", false);
+                c.badge = Badge::Stopped;
+                c
+            };
+            let cards = vec![card("alpha-off"), card("bravo-off"), card("charlie-off")];
+            DashboardModel::seed("afkd.conf", Instant::now(), cards)
+        };
+        let down_cells = |board: &DashboardModel| {
+            let terminal = render_list_buf(board, width, height, Palette::Night);
+            let buf = terminal.backend().buffer().clone();
+            let at = needle_col(&buf, 0, width, "3 down", false);
+            (buf, at)
+        };
+
+        // Three cleanly stopped: faint and not bold, and the very faint of a stopped name.
+        let (buf, at) = down_cells(&stopped());
+        assert_cells(
+            &buf,
+            (at, 0),
+            6,
+            faint,
+            none,
+            "three stopped: the down count",
+        );
+        let line = needle_row(&buf, width, height, "bravo-off");
+        let name = needle_col(&buf, line, width, "bravo-off", false);
+        assert_cells(&buf, (name, line), 9, faint, none, "a stopped row's name");
+
+        // Two stopped and one crashed: red and bold.
+        let mut crashed = stopped();
+        crashed.cards[2].badge = Badge::Crashed;
+        let (buf, at) = down_cells(&crashed);
+        assert_cells(&buf, (at, 0), 6, alarm, bold, "two stopped, one crashed");
+
+        // Three stopped, one after failed runs: red and bold.
+        let mut failed = stopped();
+        failed.cards[1].faulted_since_arm = true;
+        let (buf, at) = down_cells(&failed);
+        assert_cells(
+            &buf,
+            (at, 0),
+            6,
+            alarm,
+            bold,
+            "one stopped after failed runs",
+        );
+    }
+
+    #[test]
     fn the_night_board_paints_every_role() {
         // The night look, read off the buffer of a 24-bit render of the night board, cell by
         // cell and by screen column: each badge's glyph and word, the ground, the bar, each
@@ -8736,7 +8798,8 @@ mod tests {
             assert_eq!(col(y, needle), 2, "{needle}: the name column");
         }
         // 3. The header: the dot and the up count green, the down count bold red, the cost
-        // amber, every `·` faint, and the rest the ground.
+        // amber, every `·` faint, and the rest the ground. The `2 down` is still red though
+        // `bravo-stopped` is a clean stop: the board holds a crashed `夜間_backup` too.
         let total = board.cards.len();
         let alive = board
             .cards
@@ -13791,7 +13854,11 @@ mod tests {
         let header = list_view(&flat, flat.started, stock()).header;
         assert_eq!(
             header.status,
-            layout::HeaderStatus::Counts { alive: 4, total: 4 }
+            layout::HeaderStatus::Counts {
+                alive: 4,
+                total: 4,
+                faulted: false
+            }
         );
         let mut down = flat.clone();
         for card in down
@@ -13806,7 +13873,12 @@ mod tests {
         let header = list_view(&down, down.started, stock()).header;
         assert_eq!(
             header.status,
-            layout::HeaderStatus::Counts { alive: 3, total: 4 }
+            layout::HeaderStatus::Counts {
+                alive: 3,
+                total: 4,
+                // Only copies are stopped, cleanly.
+                faulted: false
+            }
         );
     }
 

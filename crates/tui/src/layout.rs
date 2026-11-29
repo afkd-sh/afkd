@@ -257,7 +257,9 @@ pub struct HeaderView {
     /// The endpoint to name (`Some(ip:port)`), or `None` for the hidden default socket.
     pub target: Option<String>,
     /// Whether the tally spells `· 0 down` at zero, as the 24-bit night look does, where the
-    /// faint zero says nothing is down. Below 24-bit `M down` is drawn only when nonzero.
+    /// faint zero says nothing is down (the same faint a down count of only cleanly stopped
+    /// services wears; the `faulted` flag of [`HeaderStatus::Counts`] decides the red). Below
+    /// 24-bit `M down` is drawn only when nonzero.
     pub zero_down: bool,
 }
 
@@ -272,6 +274,9 @@ pub enum HeaderStatus {
         alive: usize,
         /// All configured services.
         total: usize,
+        /// Whether a service that is not up has crashed or failed since its arm: the
+        /// alarm that paints the `down` count red, which a clean stop does not raise.
+        faulted: bool,
     },
     /// Quitting: an optional ` (<n> busy)` riding the `Quitting <elapsed>` label.
     Draining(usize),
@@ -296,8 +301,8 @@ pub(crate) struct HeaderPlan {
     /// The byte range of the `<N> up` run, or the collapsed `<N>/<M> up`, in
     /// [`left_rest`](Self::left_rest); empty while quitting.
     pub up: Range<usize>,
-    /// The byte range of the `<M> down` run in [`left_rest`](Self::left_rest), and whether M
-    /// is above 0; `None` when it is not drawn.
+    /// The byte range of the `<M> down` run in [`left_rest`](Self::left_rest), and whether it
+    /// alarms (a down service faulted); `None` when it is not drawn.
     pub down: Option<(Range<usize>, bool)>,
     /// The spaces between the two clusters; below [`HEADER_MIN_GAP`] they collide and shed.
     pub pad: usize,
@@ -346,7 +351,7 @@ struct HeaderLeft {
     run: HeaderRun,
     /// The `up` run, empty while quitting.
     up: Range<usize>,
-    /// The `down` run and whether its count is above 0.
+    /// The `down` run and whether it alarms: a down service faulted.
     down: Option<(Range<usize>, bool)>,
 }
 
@@ -419,7 +424,11 @@ fn header_left_rest(h: &HeaderView, collapsed: bool) -> HeaderLeft {
             // An empty `up` at the end, so a range read never panics.
             left.up = run.text.len()..run.text.len();
         }
-        HeaderStatus::Counts { alive, total } => {
+        HeaderStatus::Counts {
+            alive,
+            total,
+            faulted,
+        } => {
             run.push(&format!(" {} {}", h.state_word, h.elapsed));
             run.sep();
             if collapsed {
@@ -429,7 +438,7 @@ fn header_left_rest(h: &HeaderView, collapsed: bool) -> HeaderLeft {
                 let down = total - alive;
                 if down > 0 || h.zero_down {
                     run.sep();
-                    left.down = Some((run.push(&format!("{down} down")), down > 0));
+                    left.down = Some((run.push(&format!("{down} down")), down > 0 && faulted));
                 }
             }
         }
@@ -901,6 +910,10 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     // is one service here.
     let total = model.row_cards().count();
     let alive = model.row_cards().filter(|c| c.badge.is_alive()).count();
+    // Whether any service that is not up has faulted: only that alarms the `down` count.
+    let faulted = model
+        .row_cards()
+        .any(|c| !c.badge.is_alive() && card_troubled(c));
     // One match decides the dot, the word and the elapsed, each from the state's own anchor,
     // so they cannot disagree: a precomputed uptime once read `Quitting 12h 7m` for a drain
     // seconds old. The quit dot is `Badge::Stopping`'s own glyph, so a drain looks alike in
@@ -915,7 +928,11 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         RunState::Running => (
             '●',
             "Running",
-            HeaderStatus::Counts { alive, total },
+            HeaderStatus::Counts {
+                alive,
+                total,
+                faulted,
+            },
             format_elapsed(now.saturating_duration_since(model.up_since)),
         ),
     };
@@ -1357,13 +1374,16 @@ impl Mark {
     }
 }
 
+/// Whether a card is troubled: it crashed or failed a run since its arm. A crash leaves
+/// `faulted_since_arm` untouched but is as much a fault; both clear on the next arm.
+pub(crate) fn card_troubled(card: &CardModel) -> bool {
+    card.faulted_since_arm || card.badge == Badge::Crashed
+}
+
 /// The mark a card's row opens on. Trouble outranks stopped and executing outranks both, so a
 /// receding glyph never swallows an alarm or a live drain.
 pub(crate) fn card_mark(card: &CardModel) -> Mark {
-    // A crash leaves `faulted_since_arm` untouched but is as much a fault; both clear on the
-    // next arm.
-    let trouble = card.faulted_since_arm || card.badge == Badge::Crashed;
-    match (trouble, card.is_executing()) {
+    match (card_troubled(card), card.is_executing()) {
         // A guard on the clean and parked cell, so neither precedence rule depends on arm
         // order.
         (false, false) if card.badge == Badge::Stopped => Mark::Stopped,
@@ -2296,6 +2316,7 @@ mod tests {
             status: HeaderStatus::Counts {
                 alive: 11,
                 total: 13,
+                faulted: false,
             },
             tokens: "15.8M".into(),
             cost: 25.33,
@@ -2428,12 +2449,39 @@ mod tests {
     }
 
     #[test]
+    fn the_header_status_flags_a_down_service_that_faulted() {
+        // `faulted` is true only when a service that is not up crashed or failed since its
+        // arm; a clean stop, however many, leaves it false. The count itself stays every
+        // service not up.
+        let status = |m: &DashboardModel| view(m, m.started).header.status;
+        let counts = |faulted| HeaderStatus::Counts {
+            alive: 0,
+            total: 3,
+            faulted,
+        };
+
+        let mut m = grouped();
+        for card in &mut m.cards {
+            card.badge = Badge::Stopped;
+        }
+        assert_eq!(status(&m), counts(false), "three cleanly stopped");
+
+        m.cards[2].badge = Badge::Crashed;
+        assert_eq!(status(&m), counts(true), "two stopped, one crashed");
+
+        m.cards[2].badge = Badge::Stopped;
+        m.cards[1].faulted_since_arm = true;
+        assert_eq!(status(&m), counts(true), "one stopped after failed runs");
+    }
+
+    #[test]
     fn plan_header_records_the_runs_a_night_header_hues() {
         // The ranges the night header hues are composed as the strings are built, so each one
         // slices exactly its run at every shed rung: the prefix's `·`, the left rest's `·`s,
         // the `up` and `down` runs and the cost. A version and an endpoint that spell `·`
         // themselves prove nothing is searched for. `zero_down` spells `· 0 down` on an
-        // all-alive board, and without it the tally stays a calm `N up`.
+        // all-alive board, and without it the tally stays a calm `N up`. The `down` flag is
+        // the alarm: set only when a down service faulted, not for every nonzero count.
         let slice = |text: &str, r: &Range<usize>| text[r.clone()].to_owned();
         let slices = |text: &str, rs: &[Range<usize>]| -> Vec<String> {
             rs.iter().map(|r| slice(text, r)).collect()
@@ -2442,10 +2490,19 @@ mod tests {
             version: "0.2·543".into(),
             target: Some("host·a:7777".into()),
             zero_down: true,
+            status: HeaderStatus::Counts {
+                alive: 11,
+                total: 13,
+                faulted: true,
+            },
             ..header_fixture()
         };
         let all_alive = HeaderView {
-            status: HeaderStatus::Counts { alive: 5, total: 5 },
+            status: HeaderStatus::Counts {
+                alive: 5,
+                total: 5,
+                faulted: false,
+            },
             cost: 3.41,
             ..tricky.clone()
         };
@@ -2460,10 +2517,27 @@ mod tests {
         assert_eq!(p.left_rest, " Running 9h 7m · 11 up · 2 down");
         assert_eq!(slices(&p.left_rest, &p.left_seps), ["·", "·"]);
         assert_eq!(slice(&p.left_rest, &p.up), "11 up");
-        let (down, above_zero) = p.down.clone().expect("a down run");
+        let (down, alarm) = p.down.clone().expect("a down run");
         assert_eq!(
-            (slice(&p.left_rest, &down).as_str(), above_zero),
+            (slice(&p.left_rest, &down).as_str(), alarm),
             ("2 down", true)
+        );
+        // Two services down that were all stopped cleanly: the same run, no alarm.
+        let stopped = plan_header(
+            &HeaderView {
+                status: HeaderStatus::Counts {
+                    alive: 11,
+                    total: 13,
+                    faulted: false,
+                },
+                ..tricky.clone()
+            },
+            200,
+        );
+        let (down, alarm) = stopped.down.clone().expect("a down run");
+        assert_eq!(
+            (slice(&stopped.left_rest, &down).as_str(), alarm),
+            ("2 down", false)
         );
         assert_eq!(p.right, "15.8M tok · $25.33 · host·a:7777");
         assert_eq!(slices(&p.right, &p.right_seps), ["·", "·"]);
@@ -2480,9 +2554,9 @@ mod tests {
         let p = plan_header(&all_alive, 200);
         assert_eq!(p.left_rest, " Running 9h 7m · 5 up · 0 down");
         assert_eq!(slice(&p.left_rest, &p.up), "5 up");
-        let (down, above_zero) = p.down.clone().expect("the zero down run");
+        let (down, alarm) = p.down.clone().expect("the zero down run");
         assert_eq!(
-            (slice(&p.left_rest, &down).as_str(), above_zero),
+            (slice(&p.left_rest, &down).as_str(), alarm),
             ("0 down", false)
         );
         assert_eq!(
