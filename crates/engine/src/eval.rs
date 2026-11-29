@@ -951,12 +951,8 @@ impl Evaluator<'_, '_> {
 
     /// A `$` line (§7.11): its [command line](Self::command_line) run through
     /// `/bin/sh -c` as a `Cmd` node, bounded at `sh`'s default timeout; anything but a
-    /// zero exit fails the run. One with options runs under them, as
-    /// [`Self::dollar_with_options`] says. Used as a value, it is [`Self::dollar_value`].
+    /// zero exit fails the run. Used as a value, it is [`Self::dollar_value`].
     fn dollar(&self, frame: &mut Frame, line: &ShellLine, ctx: &RunContext) -> Result<(), Fault> {
-        if !line.opts.is_empty() {
-            return self.dollar_with_options(frame, line, ctx);
-        }
         let line = self.command_line(frame, &line.parts, ctx)?;
         let id = ctx
             .trace
@@ -1004,42 +1000,24 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// A `$` statement with options (§7.11): its options evaluated left to right, then its
-    /// [command line](Self::command_line) run under them as `sh` runs its call, holding no
-    /// output unless `capture=true` says to, since a statement keeps no result. Anything but a
-    /// zero exit fails the run, and for `detached=true` anything but a launch.
-    fn dollar_with_options(
-        &self,
-        frame: &mut Frame,
-        line: &ShellLine,
-        ctx: &RunContext,
-    ) -> Result<(), Fault> {
-        let options = self.bind(frame, &line.opts, COMMAND_OPTIONS, ctx)?;
-        let command = self.command_line(frame, &line.parts, ctx)?;
-        let cmd = ShellCommand::Line(command.clone());
-        let (req, vars) = request(frame, DOLLAR, cmd, options, false, ctx)?;
-        match self.shell(&req, &vars, ctx).error {
-            None => Ok(()),
-            Some(error) => Err(frame
-                .fault(format!("command failed: {command} ({error})"))
-                .traced()),
-        }
-    }
-
-    /// A `$` command as a value (§7.11): its options evaluated left to right, then its
-    /// [command line](Self::command_line) run as `sh` runs one with those options, its
-    /// outcome an `afkd.Process_Result` that the statement holding it uses (§7.9).
+    /// A `$` command as a value (§7.11): its [command line](Self::command_line) run as `sh`
+    /// runs one with its defaults, its outcome an `afkd.Process_Result` that the statement
+    /// holding it uses (§7.9).
     fn dollar_value(
         &self,
         frame: &mut Frame,
         line: &ShellLine,
         ctx: &RunContext,
     ) -> Result<CallResult, Fault> {
-        let options = self.bind(frame, &line.opts, COMMAND_OPTIONS, ctx)?;
         let command = self.command_line(frame, &line.parts, ctx)?;
-        let cmd = ShellCommand::Line(command);
-        let (req, vars) = request(frame, DOLLAR, cmd, options, true, ctx)?;
-        Ok(self.shell(&req, &vars, ctx))
+        let req = ShellRequest {
+            cmd: ShellCommand::Line(command),
+            cwd: None,
+            timeout: bound(None, false),
+            capture: true,
+            detached: false,
+        };
+        Ok(self.shell(&req, &BTreeMap::new(), ctx))
     }
 
     /// A `$` command's text: the raw text, each `#{…}` quoted for the quote it stands in, so
@@ -1324,7 +1302,7 @@ impl Evaluator<'_, '_> {
         options: [Option<Val>; 5],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let (req, vars) = request(frame, callee, cmd, options, true, ctx)?;
+        let (req, vars) = request(frame, callee, cmd, options, ctx)?;
         Ok(value::process(self.shell(&req, &vars, ctx)))
     }
 
@@ -1653,10 +1631,6 @@ fn argv_items(frame: &Frame, items: Vec<Val>) -> Result<Vec<String>, Fault> {
         .collect()
 }
 
-/// How a `$` line names itself where a call names its callee: `a $ line's timeout cannot be
-/// negative`.
-const DOLLAR: &str = "a $ line";
-
 /// How many proc calls a run may have open at once on one path (§8.2): a call that would be
 /// the next one past it fails the run, naming the proc and the depth. It is the depth afkd
 /// lets every other nesting reach, `afkd_lang::parser::MAX_DEPTH`, so a proc that calls
@@ -1669,19 +1643,14 @@ pub const MAX_CALL_DEPTH: usize = 256;
 /// the pages a run reaches are ever touched.
 pub const RUN_STACK: usize = 32 << 20;
 
-/// A `$` line's options (§7.11): `sh`'s and `exec`'s named parameters, in the order
-/// [`request`] takes their values.
-const COMMAND_OPTIONS: [&str; 5] = ["timeout", "detached", "capture", "cwd", "env"];
-
-/// What `cmd`, the command of a call of `callee` or of a `$` line ([`DOLLAR`]), runs under:
-/// its `timeout`, `detached`, `capture`, `cwd` and `env` values, `capture_by_default` when
-/// `capture` is not written, and the variables its `env` overlays.
+/// What `cmd`, the command of a call of `callee`, runs under: its `timeout`, `detached`,
+/// `capture`, `cwd` and `env` values, capturing when `capture` is not written, and the
+/// variables its `env` overlays.
 fn request(
     frame: &Frame,
     callee: &str,
     cmd: ShellCommand,
     [timeout, detached, capture, cwd, env]: [Option<Val>; 5],
-    capture_by_default: bool,
     ctx: &RunContext,
 ) -> Result<(ShellRequest, BTreeMap<String, String>), Fault> {
     let timeout = match timeout {
@@ -1699,7 +1668,7 @@ fn request(
         Some(other) => Err(frame.fault(expected(name, "a bool", &other))),
     };
     let detached = flag(detached, "detached", false)?;
-    let capture = flag(capture, "capture", capture_by_default)?;
+    let capture = flag(capture, "capture", true)?;
     let cwd = match cwd {
         None => None,
         Some(Val::Str(dir)) => Some(ctx.resolve_path(&dir)),

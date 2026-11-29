@@ -99,39 +99,6 @@ q :: proc()
 }
 
 #[test]
-fn an_option_written_with_a_tilde_reads_as_its_hint_writes_it() {
-    // A `$` line's options are a call's arguments, so `~timeout=1m` is the call's error
-    // (`conformance/calls/`), and the option is read on as `timeout=1m`, nothing cascading.
-    // A `$` line cannot carry a case's same-line marker, which is why this is not a case.
-    let src = "p :: proc() {\n  $(~timeout=1m) make\n  $(~cwd) make\n}\n";
-    let messages: Vec<(String, Vec<String>)> = parse(src, support::agents())
-        .diagnostics
-        .iter()
-        .map(|d| {
-            let labels = d.labels.iter().map(|l| l.message.clone()).collect();
-            (d.message.clone(), labels)
-        })
-        .collect();
-    assert_eq!(
-        messages,
-        [
-            (
-                "a named argument takes no ~".to_owned(),
-                vec!["write timeout=1m".to_owned()]
-            ),
-            (
-                "a named argument takes no ~".to_owned(),
-                vec!["write cwd=cwd".to_owned()]
-            ),
-        ]
-    );
-    assert_eq!(
-        support::tree(src),
-        "p :: proc()\n  $(timeout=1m) make\n  $(cwd=cwd) make\n"
-    );
-}
-
-#[test]
 fn a_broken_header_skips_its_whole_body() {
     // The body's lines are never read as declarations of their own.
     let src = "x :: service(y) z {\n  a b c\n  d e\n}\nok :: 1\n";

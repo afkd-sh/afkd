@@ -692,7 +692,6 @@ fn dollar(stmt: &mut Stmt) {
     };
     // The command holds no `#{…}`, so there is no quote to keep.
     let line = ShellLine {
-        opts: Vec::new(),
         command,
         quotes: Vec::new(),
     };

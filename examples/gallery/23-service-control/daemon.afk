@@ -61,8 +61,10 @@ background_worker :: service(interval) {
   queue    build // a member of the lane the release narrows
 
   on_run proc(_run) {
-    // A drain can outlast a `$` line's 10m, so it writes its own bound.
-    $(timeout=1h) ./scripts/drain-queue.sh
+    // A drain can outlast a `$` line's 10m, so it is an `sh` call with its own bound.
+    if Err(e) := sh("./scripts/drain-queue.sh", timeout=1h, capture=false) {
+      fail("command failed: ./scripts/drain-queue.sh (#{e.message})")
+    }
   }
 }
 
@@ -82,7 +84,9 @@ release :: service(manual) {
       Ok() => {}
       Err(err) => fail("afkd.set_capacity: #{err.message}")
     }
-    $(timeout=30m) ./scripts/swap-release.sh
+    if Err(e) := sh("./scripts/swap-release.sh", timeout=30m, capture=false) {
+      fail("command failed: ./scripts/swap-release.sh (#{e.message})")
+    }
     // Put its declared capacity back.
     match afkd.reset_capacity("build") {
       Ok() => {}

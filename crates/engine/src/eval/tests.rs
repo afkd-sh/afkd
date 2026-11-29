@@ -4791,72 +4791,6 @@ fn sh_and_exec_pass_their_options_alike() {
 }
 
 #[test]
-fn a_dollar_line_passes_its_options_as_sh_does() {
-    // One fixture of options, each given to `sh`, to a `$` value and to a `$` statement: the
-    // three reach the runner with one request and one context, but for the statement's
-    // `capture`, off unless written, as a statement keeps no result (§7.11). None goes
-    // through `run`, the option-less statement's path.
-    let calls = [
-        ("a", "capture=false, timeout=1h"),
-        ("b", "detached=true"),
-        ("c", r#"cwd="web", env={ A: "1", "B-2": "日本\ntwo" }"#),
-        ("d", "timeout=90s, capture=true"),
-    ];
-    let body: String = calls.iter().fold(String::new(), |mut out, (cmd, opts)| {
-        let _ = writeln!(
-            out,
-            "_ = sh(\"{cmd}\", {opts})\n_ = $({opts}) {cmd}\n$({opts}) {cmd}"
-        );
-        out
-    });
-    let h = Harness::new(&body, "");
-    let base = BTreeMap::from([("BASE".to_owned(), "x".to_owned())]);
-    let ctx = h.ctx().with_env(&base);
-    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
-    assert!(h.commands.seen().is_empty(), "{:?}", h.commands.seen());
-    let shells = h.commands.shells();
-    assert_eq!(shells.len(), 3 * calls.len());
-    for (triple, (cmd, opts)) in shells.chunks(3).zip(calls) {
-        let [call, value, statement] = triple else {
-            unreachable!()
-        };
-        assert_eq!(value.req, call.req, "{cmd}");
-        let capture = opts.contains("capture=true");
-        assert_eq!(
-            statement.req,
-            ShellRequest {
-                capture,
-                ..call.req.clone()
-            },
-            "{cmd}"
-        );
-        for other in [value, statement] {
-            assert_eq!(other.working_dir, call.working_dir, "{cmd}");
-            assert_eq!(other.extra_env, call.extra_env, "{cmd}");
-        }
-    }
-    assert_eq!(shells[6].req.cwd, Some(PathBuf::from("/work/web")));
-    assert_eq!(
-        shells[6].extra_env.get("B-2").map(String::as_str),
-        Some("日本\ntwo")
-    );
-}
-
-#[test]
-fn a_dollar_line_with_options_quotes_each_interpolation() {
-    // Options change how the line runs, not how it is built: each `#{…}` is still one word.
-    let h = Harness::new(
-        "x := \"a b;c 日本\"\n$(timeout=1m) echo #{x}\nr := $(cwd=\"web\") echo #{x} 'y'",
-        "",
-    );
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.shell_lines(),
-        ["echo 'a b;c 日本'", "echo 'a b;c 日本' 'y'"]
-    );
-}
-
-#[test]
 fn a_dollar_line_quotes_each_interpolation_for_the_quote_it_stands_in() {
     // Inside the author's `"…"` or `'…'` a value is text of that quoted word, written so the
     // shell reads back what it holds; outside them it is one word of its own.
@@ -4880,49 +4814,10 @@ $ echo --name="#{x}"x #{x}"##,
 }
 
 #[test]
-fn a_failing_dollar_statement_with_options_fails_the_run() {
-    // Run as `sh` runs its call, it still fails the run as a `$` statement does (§7.9),
-    // naming its own bound when that stopped it.
-    let h = Harness::new("$(cwd=\"web\") exit 2\n$ echo next", "");
-    h.commands.push_shell(exited(2));
-    assert_eq!(
-        h.run(),
-        h.fault("exit 2", "command failed: exit 2 (exit status 2)")
-    );
-    assert_eq!(h.shell_lines(), ["exit 2"]);
-    assert!(h.commands.seen().is_empty(), "{:?}", h.commands.seen());
-    assert_eq!(h.closed("exit 2").0, NodeStatus::Failed);
-
-    let h = Harness::new("$(timeout=90s) sleep 900 # 日本\n$ echo next", "");
-    h.commands.push_shell(ShellOutcome {
-        end: ShellEnd::TimedOut,
-        ..ShellOutcome::ok()
-    });
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "sleep 900",
-            "command failed: sleep 900 # 日本 (timed out after 90s)"
-        )
-    );
-    assert_eq!(h.closed("sleep 900 # 日本").0, NodeStatus::Killed);
-
-    // A detached one has launched once it returns, and the run goes on.
-    let h = Harness::new("$(detached=true) ./serve\n$ echo next", "");
-    h.commands.push_shell(ShellOutcome {
-        end: ShellEnd::Launched,
-        ..ShellOutcome::ok()
-    });
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo next"]);
-}
-
-#[test]
 fn the_10m_default_bounds_sh_dollar_values_and_git() {
     // One default for every command path that waits (§14.1): an option-less `sh` or `exec`,
-    // a `$` value, `git.*`, a `$` line with other options and a `$` statement without any
-    // (which goes through `run`, not `run_shell`); a written timeout wins, larger or smaller,
-    // and a detached call has none.
+    // a `$` value, `git.*` and a `$` statement (which goes through `run`, not `run_shell`); a
+    // written timeout wins, larger or smaller, and a detached call has none.
     let h = Harness::new(
         r#"_ = sh("make")
 _ = exec([ "make", "lint — 日本" ])
@@ -4935,8 +4830,6 @@ _ = sh("cargo build", timeout=1h)
 _ = exec([ "cargo", "test" ], timeout=1m)
 _ = sh("./serve --port 8080", detached=true)
 _ = exec([ "./serve", "--port", "8080" ], detached=true)
-_ = $(capture=false) make docs
-$(cwd="web") make site
 $ cargo build --release"#,
         "",
     );
@@ -4962,8 +4855,6 @@ $ cargo build --release"#,
             Some(Duration::from_secs(60)),
             None,
             None,
-            ten,
-            ten,
         ]
     );
     assert_eq!(h.commands.run_timeouts(), [ten]);

@@ -1,0 +1,2 @@
+sub 日本
+fail: daemon.afk:12: command failed: (timeout=1m) echo hi (exit status 2)

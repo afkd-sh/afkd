@@ -85,14 +85,7 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
                 paint.span(token.span, Role::String);
                 paint.interpolations(segments);
             }
-            Paint::Shell(segments) => {
-                // After its options, the `$` is theirs.
-                let own_dollar = !index
-                    .checked_sub(1)
-                    .is_some_and(|i| matches!(tokens[i].kind, TokenKind::ShellOptions(_)));
-                paint.shell(token.span, segments, own_dollar);
-            }
-            Paint::Options(options) => paint.options(options),
+            Paint::Shell(segments) => paint.shell(token.span, segments),
             Paint::Word(name) => {
                 let after_dot = paint.src[..token.span.start].ends_with('.');
                 let next = |kind: TokenKind| paint.next_on_line(tokens, index, &kind);
@@ -130,8 +123,6 @@ enum Paint<'a> {
     Text(&'a [Segment]),
     /// A `$` line.
     Shell(&'a [Segment]),
-    /// A `$` line's `$(…)`.
-    Options(&'a Interp),
     /// A word, painted by its spelling and what stands beside it.
     Word(&'a str),
     /// In the ink.
@@ -147,7 +138,6 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
         TokenKind::Ident(name) => Paint::Word(name),
         TokenKind::Str(segments) | TokenKind::Fenced(segments) => Paint::Text(segments),
         TokenKind::Shell(segments) => Paint::Shell(segments),
-        TokenKind::ShellOptions(options) => Paint::Options(options),
         TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Duration { .. } => {
             Paint::Role(Role::Literal)
         }
@@ -608,24 +598,12 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Paints a `$` line's `$(…)`: the `$` the operator, and its options, worked out when the
-    /// line runs, deferred as a `#{…}` is.
-    fn options(&mut self, options: &Interp) {
-        let span = options.span;
+    /// Paints a `$` line's command spanning `span`: its `$` the operator, the rest deferred,
+    /// over that the shell in it as the grammar's `shell-*` rules read it, and last each
+    /// `#{…}`.
+    fn shell(&mut self, span: Span, segments: &[Segment]) {
         self.span(Span::new(span.start, span.start + 1), Role::Operator);
-        self.deferred(Span::new(span.start + 1, span.end), options);
-    }
-
-    /// Paints a `$` line's command spanning `span`: its `$` the operator when it is its own
-    /// (`own_dollar`, not one that options took), the rest deferred, over that the shell in it
-    /// as the grammar's `shell-*` rules read it, and last each `#{…}`.
-    fn shell(&mut self, span: Span, segments: &[Segment], own_dollar: bool) {
-        let body = if own_dollar {
-            self.span(Span::new(span.start, span.start + 1), Role::Operator);
-            Span::new(span.start + 1, span.end.max(span.start + 1))
-        } else {
-            span
-        };
+        let body = Span::new(span.start + 1, span.end.max(span.start + 1));
         self.span(body, Role::Deferred);
         let interps: Vec<Span> = segments
             .iter()

@@ -2460,18 +2460,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A `$` line: its options as named arguments, and its command's parts, each `#{…}` with
-    /// the quote the parser read it in.
+    /// A `$` line: its command's parts, each `#{…}` with the quote the parser read it in.
     fn shell_line(&mut self, cx: &mut Cx<'_>, line: &ast::ShellLine) -> ShellLine {
-        let opts = line
-            .opts
-            .iter()
-            .map(|arg| Arg {
-                name: arg.name.as_ref().map(|name| name.name.clone()),
-                mutable: arg.mutable.is_some(),
-                value: self.expr(cx, &arg.value),
-            })
-            .collect();
         let mut quotes = line.quotes.iter();
         let parts = line
             .command
@@ -2493,7 +2483,7 @@ impl<'a> Builder<'a> {
                 }
             })
             .collect();
-        ShellLine { opts, parts }
+        ShellLine { parts }
     }
 
     fn parts(&mut self, cx: &mut Cx<'_>, lit: &StrLit) -> Vec<Part> {

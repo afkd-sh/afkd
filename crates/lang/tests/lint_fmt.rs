@@ -205,10 +205,10 @@ fn split_duplicates_lines_flags_a_split_on_either_line_end_and_nothing_else() {
 
 #[test]
 fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
-    // Each proc runs one command whose hint writes code: a `$` line with options and a
-    // `#{…}` lifted out of its quotes, one reading a field, one for a local given one string,
-    // and an `exec` list for a local built up by `cmd = "#{cmd} …"`, with a `str`, an `int` and a
-    // field.
+    // Each proc runs one command whose hint writes code: an `exec` list with its options for a
+    // call that writes them, a `$` line with a `#{…}` lifted out of its quotes, one reading a
+    // field, an `exec` list with its options for a local given one string, and an `exec` list
+    // for a local built up by `cmd = "#{cmd} …"`, with a `str`, an `int` and a field.
     let daemon = "import \"afkd\"\n\n\
         literal :: proc(branch: str, dir: str) {\n  \
           _ = sh(\"git -C #{dir} checkout '日本 #{branch}'\", timeout=1h, cwd=dir)\n}\n\n\
@@ -255,10 +255,10 @@ fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
     assert_eq!(
         codes,
         [
-            "$(timeout=1h, cwd=dir) git -C #{dir} checkout '日本 '#{branch}",
+            "exec([ \"git\", \"-C\", dir, \"checkout\", \"日本 #{branch}\" ], timeout=1h, cwd=dir)",
             "$ notify \"Zoë: \"#{name}\" ✓\" --tag=#{name}",
             "$ ls #{run.scratch_dir}/日本",
-            "$(timeout=5m) git checkout #{branch} — 確認",
+            "exec([ \"git\", \"checkout\", branch, \"—\", \"確認\" ], timeout=5m)",
             "exec([ \"cargo\", \"test\", \"-p\", pkg ], timeout=30m)",
             "exec([ \"make\", \"-j\", \"#{jobs}\", \"--message=日本 ✓\" ])",
             "exec([ \"ls\", \"-la\", \"#{run.scratch_dir}\" ])",

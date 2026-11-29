@@ -3090,8 +3090,7 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
 }
 "#;
     assert_format(before, after);
-    // The `//` of the URL stayed shell text: no comment came out of it, and the blank after
-    // the `$` kept the subshell a command, not options.
+    // The `//` of the URL stayed shell text: no comment came out of it.
     assert!(!tree(after).contains("comment"), "{}", tree(after));
     for src in [before, after] {
         let dir = config_dir(&[MAIN, ("apps/ship.afk", src)]);
@@ -3996,20 +3995,6 @@ fn shell_lines_are_untouched() {
 }
 ";
     assert_format_keeps_values(before, after);
-    // Options are the line's as written too: `afkd fmt` keeps them byte for byte.
-    let options = "prep :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
-  $(timeout=10m,  cwd = \"web\") cargo test   --workspace
-  r :=  $(capture=false) ls
-  return $( env={ A: \"日本\" } ) make
-}
-";
-    let options_after = "prep :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
-  $(timeout=10m,  cwd = \"web\") cargo test   --workspace
-  r := $(capture=false) ls
-  return $( env={ A: \"日本\" } ) make
-}
-";
-    assert_format_keeps_values(options, options_after);
 }
 
 #[test]

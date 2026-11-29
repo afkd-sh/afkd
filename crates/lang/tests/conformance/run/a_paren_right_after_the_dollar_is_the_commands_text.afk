@@ -1,0 +1,15 @@
+// case: run
+// spec: 4.10
+// A `(` right after the `$` is the command's text, as after `$ `: `$(cd "sub 日本" && …)` is a
+// subshell, and `$(timeout=1m) echo hi` is the command `(timeout=1m) echo hi`, which `sh`
+// refuses, and the run fails there.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ mkdir -p "sub 日本"
+    $(cd "sub 日本" && basename "$(pwd)")
+    $(timeout=1m) echo hi
+    $ echo never
+  }
+}

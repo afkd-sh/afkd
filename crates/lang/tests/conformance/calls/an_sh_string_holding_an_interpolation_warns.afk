@@ -1,10 +1,11 @@
 // case: fail
 // spec: 4.10, 14.2, 16.4
 // `sh` pastes a `#{…}` into its command unquoted, so each one in a string the call runs
-// warns, with the call written as the `$` line that passes it as one argument. A string
-// moved into a local still warns, at the call, with a note at the `#{…}` the local is given,
-// by `:=`, `=` or a `#{local}` of another, through other locals and rings of them. A local
-// in a nested block is not followed, and a `#{local}` given no `#{…}` is a paste: `plain`.
+// warns, with the call written as the `$` line, or the `exec` list when it writes options,
+// that passes it as one argument. A string moved into a local still warns, at the call, with
+// a note at the `#{…}` the local is given, by `:=`, `=` or a `#{local}` of another, through
+// other locals and rings of them. A local in a nested block is not followed, and a
+// `#{local}` given no `#{…}` is a paste: `plain`.
 import "afkd"
 
 SITE :: "/srv/日本"
@@ -15,7 +16,7 @@ checkout :: proc(branch: str) {
 }
 
 copy :: proc(from: str, to: str, dir: str) {
-  _ = sh("cp #{from} #{to}", timeout=1h, cwd=dir) // warning: sh pastes #{from} // hint: $(timeout=1h, cwd=dir) cp #{from} #{to} // warning: sh pastes #{to} // hint: $(timeout=1h, cwd=dir) cp #{from} #{to}
+  _ = sh("cp #{from} #{to}", timeout=1h, cwd=dir) // warning: sh pastes #{from} // hint: exec([ "cp", from, to ], timeout=1h, cwd=dir) // warning: sh pastes #{to} // hint: exec([ "cp", from, to ], timeout=1h, cwd=dir)
 }
 
 quoted :: proc(name: str) -> bool {
@@ -38,17 +39,18 @@ scripts :: proc(dir: str) {
 
 local :: proc(branch: str) {
   line := "git checkout #{branch}"
-  _ = sh(line) // warning: sh pastes #{branch} into the command unquoted // note: line is given #{branch} here (daemon.afk:40) // hint: $ git checkout #{branch}
-  _ = sh("#{line} --quiet") // warning: sh pastes #{branch} // note: line is given #{branch} here (daemon.afk:40) // hint: pass each value in env
+  _ = sh(line) // warning: sh pastes #{branch} into the command unquoted // note: line is given #{branch} here (daemon.afk:41) // hint: $ git checkout #{branch}
+  _ = sh(line, timeout=1h) // warning: sh pastes #{branch} into the command unquoted // note: line is given #{branch} here (daemon.afk:41) // hint: exec([ "git", "checkout", branch ], timeout=1h)
+  _ = sh("#{line} --quiet") // warning: sh pastes #{branch} // note: line is given #{branch} here (daemon.afk:41) // hint: pass each value in env
 }
 
 built :: proc(pkg: str, jobs: int) {
   mut args := "cargo test"
   args = "#{args} -p #{pkg}"
-  _ = sh(args, timeout=30m) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:47) // hint: build it as a list for exec, which passes each item as one argument: exec([ "cargo", "test", "-p", pkg ], timeout=30m)
+  _ = sh(args, timeout=30m) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:49) // hint: build it as a list for exec, which passes each item as one argument: exec([ "cargo", "test", "-p", pkg ], timeout=30m)
   mut cmd := "make"
   cmd = "#{cmd} -j #{jobs}"
-  _ = sh(cmd) // warning: sh pastes #{jobs} // note: cmd is given #{jobs} here (daemon.afk:50) // hint: exec([ "make", "-j", "#{jobs}" ])
+  _ = sh(cmd) // warning: sh pastes #{jobs} // note: cmd is given #{jobs} here (daemon.afk:52) // hint: exec([ "make", "-j", "#{jobs}" ])
 }
 
 conditional :: proc(pkg: str, all: bool) {
@@ -56,47 +58,47 @@ conditional :: proc(pkg: str, all: bool) {
   if !all {
     args = "#{args} -p #{pkg}"
   }
-  _ = sh(args) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:57) // hint: build args as a list, adding items with list.push(mut args, …), and run it with exec(args), which passes each item as one argument
+  _ = sh(args) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:59) // hint: build args as a list, adding items with list.push(mut args, …), and run it with exec(args), which passes each item as one argument
 }
 
 looped :: proc(tags: list[str]) {
   mut cmd := "make"
   for t in tags {
-    _ = sh(cmd) // warning: sh pastes #{t} // note: cmd is given #{t} here (daemon.afk:66) // hint: build cmd as a list
+    _ = sh(cmd) // warning: sh pastes #{t} // note: cmd is given #{t} here (daemon.afk:68) // hint: build cmd as a list
     cmd = "make release VERSION=#{t}"
   }
 }
 
 summed :: proc(from: str, to: str) {
   mirror := "rsync -a #{from}/ #{to}/"
-  _ = sh(mirror) // warning: sh pastes #{from} // note: mirror is given #{from} here (daemon.afk:71), and more #{…} after it // hint: $ rsync -a #{from}/ #{to}/
+  _ = sh(mirror) // warning: sh pastes #{from} // note: mirror is given #{from} here (daemon.afk:73), and more #{…} after it // hint: $ rsync -a #{from}/ #{to}/
 }
 
 reassigned :: proc(branch: str) {
   mut b := branch
   line := "git checkout #{b}"
   b = "main"
-  _ = sh(line) // warning: sh pastes #{b} // note: line is given #{b} here (daemon.afk:77) // hint: pass each value in env
+  _ = sh(line) // warning: sh pastes #{b} // note: line is given #{b} here (daemon.afk:79) // hint: pass each value in env
 }
 
 through :: proc(dir: str) {
   base := "git -C #{dir}"
   cmd := "#{base} status"
-  _ = sh(cmd) // warning: sh pastes #{dir} // note: cmd is given #{dir} here (daemon.afk:83) // hint: pass each value in env
+  _ = sh(cmd) // warning: sh pastes #{dir} // note: cmd is given #{dir} here (daemon.afk:85) // hint: pass each value in env
 }
 
 grown :: proc(t: str) {
   mut x := "make #{t}"
   x = "#{x} -v"
-  _ = sh(x) // warning: sh pastes #{t} into the command unquoted // note: x is given #{t} here (daemon.afk:89) // hint: build it as a list for exec, which passes each item as one argument: exec([ "make", t, "-v" ])
+  _ = sh(x) // warning: sh pastes #{t} into the command unquoted // note: x is given #{t} here (daemon.afk:91) // hint: build it as a list for exec, which passes each item as one argument: exec([ "make", t, "-v" ])
 }
 
 pair :: proc(p: str) {
   mut a := "x #{p}"
   b := "#{a} y"
   a = "#{b} z"
-  _ = sh(b) // warning: sh pastes #{p} // note: b is given #{p} here (daemon.afk:95) // hint: pass each value in env
-  _ = sh(a) // warning: sh pastes #{p} // note: a is given #{p} here (daemon.afk:95) // hint: build a as a list
+  _ = sh(b) // warning: sh pastes #{p} // note: b is given #{p} here (daemon.afk:97) // hint: pass each value in env
+  _ = sh(a) // warning: sh pastes #{p} // note: a is given #{p} here (daemon.afk:97) // hint: build a as a list
 }
 
 ring :: proc(t: str) {
@@ -104,9 +106,9 @@ ring :: proc(t: str) {
   r1 := "#{r0} x"
   r2 := "#{r1} y"
   r0 = "#{r2} #{t}"
-  _ = sh(r2) // warning: sh pastes #{t} // note: r2 is given #{t} here (daemon.afk:106)
-  _ = sh(r1) // warning: sh pastes #{t} // note: r1 is given #{t} here (daemon.afk:106)
-  _ = sh(r0) // warning: sh pastes #{t} // note: r0 is given #{t} here (daemon.afk:106)
+  _ = sh(r2) // warning: sh pastes #{t} // note: r2 is given #{t} here (daemon.afk:108)
+  _ = sh(r1) // warning: sh pastes #{t} // note: r1 is given #{t} here (daemon.afk:108)
+  _ = sh(r0) // warning: sh pastes #{t} // note: r0 is given #{t} here (daemon.afk:108)
 }
 
 nested :: proc(x: str, v: bool) {
@@ -121,11 +123,11 @@ nested :: proc(x: str, v: bool) {
 // A call before the locals that give the `#{…}` warns as the one after them does.
 before_its_locals :: proc(x: str) {
   mut cmd := "make"
-  _ = sh(cmd) // warning: sh pastes #{x} // note: cmd is given #{x} here (daemon.afk:125) // hint: build cmd as a list
+  _ = sh(cmd) // warning: sh pastes #{x} // note: cmd is given #{x} here (daemon.afk:127) // hint: build cmd as a list
   n := " #{x}"
   m := "all#{n}"
   cmd = m
-  _ = sh(cmd) // warning: sh pastes #{x} // note: cmd is given #{x} here (daemon.afk:125) // hint: build cmd as a list
+  _ = sh(cmd) // warning: sh pastes #{x} // note: cmd is given #{x} here (daemon.afk:127) // hint: build cmd as a list
 }
 
 // A `#{…}` after a shell comment's `#` has no `$` line that quotes it.
@@ -142,7 +144,7 @@ touched :: proc(pkg: str) {
   mut cmd := "cargo test"
   cmd = "#{cmd} -p #{pkg}"
   trim(mut cmd)
-  _ = sh(cmd) // warning: sh pastes #{pkg} // note: cmd is given #{pkg} here (daemon.afk:143) // hint: build cmd as a list, adding items with list.push(mut cmd, …), and run it with exec(cmd), which passes each item as one argument
+  _ = sh(cmd) // warning: sh pastes #{pkg} // note: cmd is given #{pkg} here (daemon.afk:145) // hint: build cmd as a list, adding items with list.push(mut cmd, …), and run it with exec(cmd), which passes each item as one argument
 }
 
 // A `#{local}` of a local given no `#{…}` is a paste of its own, like any other `#{…}`.

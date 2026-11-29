@@ -421,7 +421,7 @@ fn fmt_marker(file: &SourceFile) -> Vec<Diagnostic> {
 /// The `digit-grouping` rule: one finding per integer or float written with no `_` whose whole
 /// part, the digits before any `.`, is five or more long, over the literal. It reads the
 /// literal as written, which the checker no longer holds, so it lexes the file and walks every
-/// token, those inside a `#{…}` and a `$(…)` options list too.
+/// token, those inside a `#{…}` too.
 fn digit_grouping(file: &SourceFile) -> Vec<Diagnostic> {
     let text = file.text();
     let mut findings = Vec::new();
@@ -454,7 +454,6 @@ fn group_digits(tokens: &[Token], text: &str, findings: &mut Vec<Diagnostic>) {
                     }
                 }
             }
-            TokenKind::ShellOptions(interp) => group_digits(&interp.tokens, text, findings),
             _ => {}
         }
     }
@@ -689,10 +688,10 @@ mod tests {
     }
 
     #[test]
-    fn a_number_inside_a_shell_line_or_its_options_is_found_in_order() {
-        let text = "X :: 10000\n    $(timeout: 30000ms, retries: 40000) echo #{50000}\n";
+    fn a_number_inside_a_shell_line_is_found_in_order() {
+        let text = "X :: 10000\n    $(sleep 30000) echo #{50000}\n";
         let literals: Vec<String> = grouping(text).into_iter().map(|(l, _)| l).collect();
-        assert_eq!(literals, ["10000", "40000", "50000"], "{text}");
+        assert_eq!(literals, ["10000", "50000"], "{text}");
     }
 
     #[test]

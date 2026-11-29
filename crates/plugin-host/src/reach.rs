@@ -444,16 +444,13 @@ fn callee_refs(
     }
 }
 
-/// Walks a `$` line's option values, as a call's arguments, then its command's parts.
+/// Walks a `$` line's command's parts.
 fn shell_refs(
     line: &ir::ShellLine,
     config: Within<'_>,
     refs: &mut ReachableRefs,
     seen_workflows: &mut Vec<String>,
 ) {
-    for opt in &line.opts {
-        expr_refs(&opt.value, config, refs, seen_workflows);
-    }
     for part in &line.parts {
         match part {
             ir::ShellPart::Text(_) => {}

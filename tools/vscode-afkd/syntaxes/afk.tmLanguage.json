@@ -6,7 +6,6 @@
     { "include": "#shebang" },
     { "include": "#block-comment" },
     { "include": "#line-comment" },
-    { "include": "#shell-line-options" },
     { "include": "#shell-line" },
     { "include": "#backtick-string" },
     { "include": "#string" },
@@ -50,7 +49,7 @@
 
     "shell-line": {
       "comment": "A $ opens a command at the start of a line, or after :=, =, return or a match arm's =>, and the command runs to the line's end and over every line a trailing \\ continues. Its shell rules are the grammar's own rather than an embedded source.shell: a shell grammar's comments and quotes would swallow #{...}, which afkd interpolates anywhere in the line, inside shell quotes and comments too, and the line would paint differently wherever sh happens not to be loaded. Approximations: a command word is the word right after the $ or after | || && ; on the same line, so the first word of a continuation line reads as an argument; FOO=1 make paints FOO=1 as the command; a quote that runs past a continuation ends at its line's end and repaints on the next; 2>&1 paints its digits as arguments.",
-      "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|=>|\\breturn)\\s*)(\\$)(?=\\s|$)(?:[ \\t]+([^ \\t\\r\\n|&;<>(){}\"'`#$\\\\-][^ \\t\\r\\n|&;<>(){}\"'`#$\\\\]*))?",
+      "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|=>|\\breturn)\\s*)(\\$)(?=[ \\t(]|$)(?:[ \\t]+([^ \\t\\r\\n|&;<>(){}\"'`#$\\\\-][^ \\t\\r\\n|&;<>(){}\"'`#$\\\\]*))?",
       "end": "(?<!\\\\)(?=\\n)",
       "beginCaptures": {
         "1": { "name": "keyword.operator.shell.afk" },
@@ -60,21 +59,8 @@
       "patterns": [{ "include": "#shell-text" }]
     },
 
-    "shell-line-options": {
-      "comment": "A $ line that takes options: the $ at once followed by (…), which closes at the ) that balances its (, a \"…\" string's ) not counting, and paints as an interpolation does, a string in it a string; then the command word after its blanks and the shell text as shell-line paints them. Approximation: a \" inside a #{...} inside an option's string ends that string for the balance, which the lexer reads whole.",
-      "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|=>|\\breturn)\\s*)(\\$)(\\((?:[^()\"]|\"(?:[^\"\\\\]|\\\\.)*\"|\\g<2>)*\\))(?:[ \\t]+([^ \\t\\r\\n|&;<>(){}\"'`#$\\\\-][^ \\t\\r\\n|&;<>(){}\"'`#$\\\\]*))?",
-      "end": "(?<!\\\\)(?=\\n)",
-      "beginCaptures": {
-        "1": { "name": "keyword.operator.shell.afk" },
-        "2": { "name": "meta.interpolation.afk", "patterns": [{ "include": "#string" }] },
-        "3": { "name": "entity.name.function.shell.afk" }
-      },
-      "contentName": "meta.embedded.line.shell.afk",
-      "patterns": [{ "include": "#shell-text" }]
-    },
-
     "shell-text": {
-      "comment": "What a $ line's command holds after its $, or after its options, as the grammar's own shell rules read it, with every #{...} afk's.",
+      "comment": "What a $ line's command holds after its $, as the grammar's own shell rules read it, with every #{...} afk's.",
       "patterns": [
         { "include": "#escape-interp" },
         { "include": "#interpolation" },

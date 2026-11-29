@@ -33,11 +33,16 @@ build_release :: service(interval) {
   work_dir "/path/to/repo"
 
   on_run proc(_run) {
-    // A `$` line stops at 10m, so the build and the upload write their own timeouts.
+    // A `$` line stops at 10m, so the build and the upload are `sh` calls with their own
+    // timeouts, each failing the run on a failure.
     jailed repo_only {
-      $(timeout=30m) cargo build --release
+      if Err(e) := sh("cargo build --release", timeout=30m, capture=false) {
+        fail("command failed: cargo build --release (#{e.message})")
+      }
     }
-    $(timeout=30m) ./scripts/upload-release.sh
+    if Err(e) := sh("./scripts/upload-release.sh", timeout=30m, capture=false) {
+      fail("command failed: ./scripts/upload-release.sh (#{e.message})")
+    }
   }
 }
 

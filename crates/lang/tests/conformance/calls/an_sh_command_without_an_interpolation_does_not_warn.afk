@@ -36,7 +36,9 @@ clean :: proc(t: str, branch: str, note: str) {
   _ = sh(CMD)
   _ = exec([ "git", "checkout", branch, "--message=#{note}" ])
   $ git checkout #{branch}
-  $(timeout=1h) make #{t}
+  if Err(e) := exec([ "make", t ], timeout=1h, capture=false) {
+    fail("command failed: make #{t} (#{e.message})")
+  }
   r := $ make #{t}
   _ = r
   _ = sh("make \"$T\"", env={ T: "#{t}" })

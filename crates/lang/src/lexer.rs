@@ -46,12 +46,8 @@ pub enum TokenKind {
     /// A backtick string, dedented by its closing fence, the newlines after the opener
     /// and before the closer dropped.
     Fenced(Vec<Segment>),
-    /// A `$` line: the raw text after `$` and its blanks, continuations included. After
-    /// [`TokenKind::ShellOptions`], the raw text after their `)` and its blanks.
+    /// A `$` line: the raw text after `$` and its blanks, continuations included.
     Shell(Vec<Segment>),
-    /// The `$(…)` of a `$` line that takes options (§7.11): the tokens between the `$(` and
-    /// the `)` that closes it, a [`TokenKind::Shell`] always following.
-    ShellOptions(Interp),
     /// `::`
     ColonColon,
     /// `:=`
@@ -316,12 +312,11 @@ pub enum Segment {
     Interp(Interp),
 }
 
-/// One `#{…}`, or a `$` line's `$(…)`: the tokens between its opener and its closer, and the
-/// span of the whole thing.
+/// One `#{…}`: the tokens between its opener and its closer, and the span of the whole
+/// thing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Interp {
-    /// The tokens inside, without the `#{` or `$(` and the closing `}` or `)`; no `Newline`
-    /// or `Eof`.
+    /// The tokens inside, without the `#{` and the closing `}`; no `Newline` or `Eof`.
     pub tokens: Vec<Token>,
     /// From the opener through its closer (or where an unterminated one stopped).
     pub span: Span,
@@ -421,12 +416,12 @@ struct Lexer<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
-    /// Where this lexer stops: the file's end, or for a `#{…}` or `$(…)` its line's end.
+    /// Where this lexer stops: the file's end, or for a `#{…}` its line's end.
     end: usize,
-    /// How many `#{…}` and `$(…)` this lexer is inside; inside one it stops at `closer`.
+    /// How many `#{…}` this lexer is inside; inside one it stops at `closer`.
     depth: usize,
-    /// What ends the `#{…}` or `$(…)` this lexer reads, `}` or `)`, met outside its brackets;
-    /// `None` at the top level.
+    /// What ends the `#{…}` this lexer reads, `}`, met outside its brackets; `None` at the
+    /// top level.
     closer: Option<u8>,
     /// "nesting deeper than [`MAX_DEPTH`]" has been reported.
     too_deep: bool,
@@ -469,8 +464,8 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Lexes up to `end`, or for a `#{…}` or `$(…)` up to its closer or line end. Returns
-    /// whether a `#{…}` or `$(…)` found its closer (always `false` at the top level).
+    /// Lexes up to `end`, or for a `#{…}` up to its closer or line end. Returns whether a
+    /// `#{…}` found its closer (always `false` at the top level).
     fn run(&mut self) -> bool {
         while self.pos < self.end {
             let b = self.bytes[self.pos];
@@ -488,7 +483,7 @@ impl<'a> Lexer<'a> {
         false
     }
 
-    /// Whether this lexer reads the inside of a `#{…}` or a `$(…)`.
+    /// Whether this lexer reads the inside of a `#{…}`.
     fn in_interp(&self) -> bool {
         self.depth > 0
     }
@@ -646,9 +641,9 @@ impl<'a> Lexer<'a> {
         );
     }
 
-    /// A `$` command (§7.11): its options, when a `(` follows the `$` at once, then the rest
-    /// of the line raw, plus every line a trailing `\` continues. The `\` and the newline stay
-    /// in the text; the shell reads them.
+    /// A `$` command (§7.11): the rest of the line raw after the `$` and its blanks, plus
+    /// every line a trailing `\` continues. The `\` and the newline stay in the text; the
+    /// shell reads them.
     fn shell_line(&mut self, start: usize) {
         if !self.line_start && !self.after_assignment() {
             self.diags.push(
@@ -659,30 +654,7 @@ impl<'a> Lexer<'a> {
                 .hint(DOLLAR_HINT),
             );
         }
-        let mut from = start + 1;
-        let options = self.bytes.get(from) == Some(&b'(') && self.depth + 1 < MAX_DEPTH;
-        if options {
-            // Unclosed, they ran to the line's end and left no command to read; the lines a
-            // trailing `\` continues are the command's, so they are skipped, not read as code.
-            let Some(end) = self.shell_options(start) else {
-                let mut line = start;
-                self.pos = loop {
-                    let (end, _, continues) = self.continued_line(line);
-                    if !continues {
-                        break end;
-                    }
-                    line = end + 1;
-                };
-                self.tokens.push(Token {
-                    kind: TokenKind::Shell(Vec::new()),
-                    span: Span::new(self.pos, self.pos),
-                });
-                self.line_start = false;
-                return;
-            };
-            from = end;
-        }
-        self.pos = self.scan(from, |b| b == b' ' || b == b'\t');
+        self.pos = self.scan(start + 1, |b| b == b' ' || b == b'\t');
         let mut segments = Vec::new();
         let body_end = loop {
             let (end, text_end, continues) = self.continued_line(self.pos);
@@ -695,21 +667,14 @@ impl<'a> Lexer<'a> {
             self.pos = end + 1;
         };
         if segments.is_empty() {
-            let hint = if options {
-                "write the command after the options, as in `$(timeout=1h) make test`"
-            } else {
-                "write the command after `$`, as in `$ make test`"
-            };
             self.diags.push(
                 Diagnostic::error(Span::new(start, start + 1), "a `$` line needs a command")
-                    .hint(hint),
+                    .hint("write the command after `$`, as in `$ make test`"),
             );
         }
-        // After options the token starts at their `)`'s end; their token holds the `$`.
-        let token_start = if options { from } else { start };
         self.tokens.push(Token {
             kind: TokenKind::Shell(segments),
-            span: Span::new(token_start, body_end),
+            span: Span::new(start, body_end),
         });
         self.line_start = false;
     }
@@ -722,27 +687,6 @@ impl<'a> Lexer<'a> {
         let text_end = line.map_or(end, |line| from + line.len());
         let continues = self.src[..text_end].ends_with('\\') && end != self.end;
         (end, text_end, continues)
-    }
-
-    /// Lexes the `$(…)` at `start` into a [`TokenKind::ShellOptions`]. Returns where its `)`
-    /// ends, or `None` when it does not close on its line, which is diagnosed here.
-    fn shell_options(&mut self, start: usize) -> Option<usize> {
-        let limit = self.line_end(start);
-        let (tokens, end, closed) = self.nested(start, b')', limit);
-        if !closed {
-            self.diags.push(
-                Diagnostic::error(Span::new(start, start + 2), "unterminated `$(`").hint(
-                    "close the options with `)` on the `$`'s line, as in `$(timeout=1h) make`; \
-                     a command that starts with a subshell is written `$ (…)`, with a blank",
-                ),
-            );
-        }
-        let span = Span::new(start, end);
-        self.tokens.push(Token {
-            kind: TokenKind::ShellOptions(Interp { tokens, span }),
-            span,
-        });
-        closed.then_some(end)
     }
 
     /// Whether a `$` here is the whole right side of a `:=`, `=` or `return`, or the
@@ -814,10 +758,10 @@ impl<'a> Lexer<'a> {
         (interp, closed)
     }
 
-    /// Lexes the inside of the two-byte opener at `start`, a `#{` or a `$(`, up to the byte
-    /// `until` that ends it outside its own brackets, before `limit`, its line's end. Returns
-    /// its tokens, where it ends and whether it closed; an unclosed one's own diagnostics are
-    /// dropped, as a cascade of the caller's.
+    /// Lexes the inside of the `#{` at `start`, up to the byte `until` that ends it outside
+    /// its own brackets, before `limit`, its line's end. Returns its tokens, where it ends
+    /// and whether it closed; an unclosed one's own diagnostics are dropped, as a cascade of
+    /// the caller's.
     fn nested(&mut self, start: usize, until: u8, limit: usize) -> (Vec<Token>, usize, bool) {
         let mut inner = Lexer::new(self.src, start + 2, limit, self.depth + 1, Some(until));
         inner.too_deep = self.too_deep;
@@ -1010,16 +954,9 @@ impl<'a> Lexer<'a> {
         let n = fence.end - fence.start;
         self.pos = fence.end;
         if self.in_interp() {
-            let (inside, then) = match self.closer {
-                Some(b')') => ("`$(...)`", "pass the local"),
-                _ => ("`#{...}`", "interpolate the local"),
-            };
             self.diags.push(
-                Diagnostic::error(
-                    fence,
-                    format!("a backtick string cannot appear inside {inside}"),
-                )
-                .hint(format!("bind the text to a local first, then {then}")),
+                Diagnostic::error(fence, "a backtick string cannot appear inside `#{...}`")
+                    .hint("bind the text to a local first, then interpolate the local"),
             );
             self.push(TokenKind::Invalid, start);
             return;

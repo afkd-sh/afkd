@@ -57,7 +57,9 @@ reindexer :: service(interval) {
   queue    heavy(priority=Low)
 
   on_run proc(_run) {
-    $(timeout=45m) ./reindex.sh
+    if Err(e) := sh("./reindex.sh", timeout=45m, capture=false) {
+      fail("command failed: ./reindex.sh (#{e.message})")
+    }
   }
 }
 
@@ -70,7 +72,9 @@ builder :: service(fswatch) {
   queue    heavy(weight=3)
 
   on_run proc(_run, _changes) {
-    $(timeout=10m) ./build.sh
+    if Err(e) := sh("./build.sh", timeout=10m, capture=false) {
+      fail("command failed: ./build.sh (#{e.message})")
+    }
   }
 }
 
@@ -82,7 +86,9 @@ docs :: service(fswatch) {
   queue    heavy
 
   on_run proc(_run, _changes) {
-    $(timeout=10m) ./build-docs.sh
+    if Err(e) := sh("./build-docs.sh", timeout=10m, capture=false) {
+      fail("command failed: ./build-docs.sh (#{e.message})")
+    }
   }
 }
 
@@ -94,6 +100,8 @@ hotfix :: service(manual) {
   queue    heavy(priority=High)
 
   on_run proc(_run) {
-    $(timeout=10m) ./ship-hotfix.sh
+    if Err(e) := sh("./ship-hotfix.sh", timeout=10m, capture=false) {
+      fail("command failed: ./ship-hotfix.sh (#{e.message})")
+    }
   }
 }

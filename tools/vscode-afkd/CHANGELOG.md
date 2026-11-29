@@ -3,6 +3,11 @@
 Entries before 0.15.0 show the language's file extension and scope suffix as 0.15.0 spells
 them, `.afk`.
 
+## 0.19.0
+
+- A `(` right after a `$` paints as the line's shell text, as it does after a blank: a `$`
+  line takes no options, so `$(cd web && make)` is the subshell `$ (cd web && make)` is.
+
 ## 0.18.0
 
 - A type's case is a capital first, then letters, digits and `_`, with a small letter among

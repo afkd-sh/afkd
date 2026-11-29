@@ -413,7 +413,7 @@ Full rules: [constants](reference.md#52-constants).
 
 ## 3. Running commands
 
-Most of a run's work is commands. afkd runs one with a `$` line, which takes options when it needs them, and a command held in a string with the `sh(…)` function. This chapter builds a nightly build of a project at `/home/you/src/app`.
+Most of a run's work is commands. afkd runs one with a `$` line, and a command that needs options, or is held in a string, with the `sh(…)` and `exec(…)` functions. This chapter builds a nightly build of a project at `/home/you/src/app`.
 
 ### 3.1 `$` lines
 
@@ -495,20 +495,31 @@ Full rules: [shell lines](reference.md#410-shell-lines), [`fail`](reference.md#4
 
 ### 3.4 Options
 
-A `$` line takes options in parentheses right after its `$`: `timeout`, `cwd`, `env`, `capture` and `detached`. A `$` line is stopped after 10 minutes unless it writes another `timeout`, so a long command writes its bound:
+A `$` line takes no options: it runs with `sh`'s defaults, and is stopped after 10 minutes. A command that needs another `timeout`, or `cwd`, `env`, `capture` or `detached`, is an `sh(…)` or `exec(…)` call with them as named arguments, read with `if Err(e) := … { fail(…) }` to fail the run on a failure as a `$` line does:
 
 <!-- validate: steps -->
 ```afk
-$(timeout=30m) cargo test --workspace
-$(cwd="web", env={ NODE_ENV: "production" }, timeout=15m) pnpm build
+if Err(e) := sh("cargo test --workspace", timeout=30m, capture=false) {
+  fail("command failed: cargo test --workspace (#{e.message})")
+}
+if Err(e) := sh(
+  "pnpm build",
+  cwd="web",
+  env={ NODE_ENV: "production" },
+  timeout=15m,
+  capture=false,
+) {
+  fail("command failed: pnpm build (#{e.message})")
+}
 archive := "/home/you/builds/app #{run.id}"
-$(timeout=1m) cp target/release/app #{archive}
+if Err(e) := exec(["cp", "target/release/app", archive], timeout=1m, capture=false) {
+  fail("command failed: cp target/release/app #{archive} (#{e.message})")
+}
 ```
 
-- **The `(` follows the `$` at once.** `$ (cd web && make)`, with a blank after the `$`, is a command that starts with a subshell.
-- **The line is still a `$` line.** `#{archive}` reaches `cp` as one argument, its space included, and a line that fails still fails the run. As the right side of `:=`, `tests := $(timeout=30m) cargo test`, it gives the result instead, as in §3.3.
-- **`sh(cmd)`** runs a command held in a string, such as a constant or a script built in code, and takes the same options as named arguments: `sh(CHECK, timeout=10m)`. Unlike a `$` line, `#{x}` in its string is not quoted: it inserts shell text, and `afkd lint` warns at it, with the `$` line to write instead. `sh` never fails the run by itself, even as a statement on its own: read its result, or drop it on purpose with `_ = sh(…)`.
-- **`exec`** takes a list: a program and its arguments, `exec([ "cp", from, to ])`, with the same options and result, and no shell reads any item, for a command built from data.
+- **`sh(cmd)`** runs a command held in a string, such as a constant or a script built in code, and takes the options as named arguments: `sh(CHECK, timeout=10m)`. Unlike a `$` line, `#{x}` in its string is not quoted: it inserts shell text, and `afkd lint` warns at it, with the safe form to write instead. `sh` never fails the run by itself, even as a statement on its own: read its result, as above, or drop it on purpose with `_ = sh(…)`. As the right side of `:=`, `tests := sh("cargo test", timeout=30m)`, it gives the result, as in §3.3.
+- **`exec`** takes a list: a program and its arguments, `exec([ "cp", from, to ])`, with the same options and result, and no shell reads any item, so `archive` reaches `cp` as one argument, its space included. It is for a command built from data.
+- **`capture=false`** holds no output, which a statement has no use for: it still reaches the run's log.
 
 Full rules: [shell lines](reference.md#410-shell-lines), [prelude](reference.md#142-prelude).
 
@@ -518,7 +529,7 @@ A command's result holds one of two things. `Ok` holds an `afkd.Process_Result` 
 
 <!-- validate: steps -->
 ```afk
-tests := $(timeout=30m) cargo test --workspace
+tests := sh("cargo test --workspace", timeout=30m)
 match tests {
   Ok(done) => $ echo tests took #{done.duration} >> #{run.scratch_dir}/timings.txt
   Err(e) => fail("cargo test exited #{e.code}: #{e.message}\n#{e.stderr}")
@@ -529,7 +540,7 @@ An arm whose `=>` ends its line takes its value from the next line, which reads 
 
 <!-- validate: steps -->
 ```afk
-tests := $(timeout=30m) cargo test --workspace
+tests := sh("cargo test --workspace", timeout=30m)
 summary := match tests {
   Ok(done) =>
     if done.stdout != "" {
@@ -570,7 +581,7 @@ nightly :: service(daily) {
       }
       Err(e) => fail("git status: #{e.message}")
     }
-    tests := $(timeout=30m) cargo test --workspace
+    tests := sh("cargo test --workspace", timeout=30m)
     match tests {
       Ok(done) => $ echo tests took #{done.duration} >> #{run.scratch_dir}/timings.txt
       Err(e) => fail("cargo test exited #{e.code}: #{e.message}\n#{e.stderr}")
@@ -579,7 +590,9 @@ nightly :: service(daily) {
       pnpm install --frozen-lockfile && \
       pnpm build
     archive := "/home/you/builds/app #{run.id}"
-    $(timeout=1m) cp target/release/app #{archive}
+    if Err(e) := exec(["cp", "target/release/app", archive], timeout=1m, capture=false) {
+      fail("command failed: cp target/release/app #{archive} (#{e.message})")
+    }
   }
 }
 ```
@@ -647,7 +660,7 @@ A longer prompt is a backtick string inside the parentheses. It spans lines, its
 
 <!-- validate: steps -->
 ```afk
-tests := $(timeout=30m) cargo test --workspace
+tests := sh("cargo test --workspace", timeout=30m)
 output := match tests {
   Ok(_) => return
   Err(e) => e.stdout
@@ -747,7 +760,7 @@ nightly :: service(daily) {
   work_dir REPO
 
   on_run proc(run) {
-    tests := $(timeout=30m) cargo test --workspace
+    tests := sh("cargo test --workspace", timeout=30m)
     output := match tests {
       Ok(_) => return
       Err(e) => e.stdout
@@ -764,7 +777,9 @@ nightly :: service(daily) {
       Err(e) => fail("fixer: #{e.message}")
     }
     $ echo fixer took #{fixer.turns} turns and cost #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
-    $(timeout=30m) cargo test --workspace
+    if Err(e) := sh("cargo test --workspace", timeout=30m, capture=false) {
+      fail("command failed: cargo test --workspace (#{e.message})")
+    }
   }
 }
 ```
@@ -778,7 +793,7 @@ Chapter 4's nightly run does one thing twice: it runs the tests, then decides wh
 <!-- validate: decl -->
 ```afk
 run_tests :: proc(dir: str) -> bool {
-  tests := $(cwd=dir, timeout=30m) cargo test --workspace
+  tests := sh("cargo test --workspace", cwd=dir, timeout=30m)
   match tests {
     Ok(_) => true
     Err(_) => false
@@ -996,7 +1011,7 @@ Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), 
 REPO :: "/home/you/src/app"
 
 run_tests :: proc(run: afkd.Run) -> bool {
-  tests := $(timeout=30m) cargo test --workspace
+  tests := sh("cargo test --workspace", timeout=30m)
   match tests {
     Ok(_) => true
     Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", "#{e.stdout}#{e.stderr}") {
@@ -1226,7 +1241,7 @@ fixer :: agent(claude) {
 }
 
 run_tests :: proc(run: afkd.Run) -> bool {
-  tests := $(timeout=30m) cargo test --workspace
+  tests := sh("cargo test --workspace", timeout=30m)
   match tests {
     Ok(_) => true
     Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", "#{e.stdout}#{e.stderr}") {
@@ -1662,7 +1677,7 @@ Full rules: [applying a jail](reference.md#82-applying-a-jail), [service setting
 ```afk
 $ git pull --ff-only
 jailed build_jail {
-  r := $(timeout=30m) cargo test --workspace
+  r := sh("cargo test --workspace", timeout=30m)
   match r {
     Ok(_) => {}
     Err(_) => $ touch #{run.scratch_dir}/tests.failed

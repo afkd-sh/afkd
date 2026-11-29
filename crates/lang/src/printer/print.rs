@@ -1658,9 +1658,9 @@ impl<'s> Printer<'s> {
     }
 
     /// A string-like literal, copied from the source: a `"…"` string as written, a
-    /// backtick string to re-indent with its line, a `$` line as written, its options
-    /// included. A `$` line `canon` wrote for an `sh("…")` call has an empty span, as no
-    /// lexed one does (its span holds the `$`), and prints from its text.
+    /// backtick string to re-indent with its line, a `$` line as written. A `$` line
+    /// `canon` wrote for an `sh("…")` call has an empty span, as no lexed one does (its
+    /// span holds the `$`), and prints from its text.
     fn string(&self, lit: &StrLit) -> Doc {
         if lit.kind == StrKind::Shell && lit.span.start == lit.span.end {
             let text = lit.plain().expect("canon writes a `$` line as plain text");

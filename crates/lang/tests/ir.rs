@@ -2723,59 +2723,6 @@ site :: service(manual) {
 }
 
 #[test]
-fn a_dollar_lines_options_lower_to_named_arguments() {
-    // As a statement and as a value, each option is the named argument it sets, in the order
-    // written, beside the command's own parts.
-    let program = ir_of(
-        r#"import "afkd"; import "svc:manual"
-
-LONG :: 1h
-
-site :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    x := "日本 a;b"
-    $(timeout=LONG, cwd="web") make #{x}
-    r := $(capture=false) ls
-  }
-}
-"#,
-        &[],
-    );
-    let named = |name: &str, value: Expr| Arg {
-        name: Some(name.into()),
-        mutable: false,
-        value,
-    };
-    let body = slot(service(&program, "site"), "on_run");
-    assert_eq!(
-        body[1].kind,
-        StmtKind::Shell(ShellLine {
-            opts: vec![
-                named("timeout", Expr::Value(Value::Duration(3_600_000))),
-                named("cwd", Expr::Value(Value::Str("web".into()))),
-            ],
-            parts: vec![
-                ShellPart::Text("make ".into()),
-                ShellPart::Interp {
-                    value: Expr::Local("x".into()),
-                    quote: Quote::Bare,
-                },
-            ],
-        })
-    );
-    assert_eq!(
-        body[2].kind,
-        StmtKind::Let {
-            name: "r".into(),
-            value: Expr::Shell(ShellLine {
-                opts: vec![named("capture", Expr::Value(Value::Bool(false)))],
-                parts: vec![ShellPart::Text("ls".into())],
-            }),
-        }
-    );
-}
-
-#[test]
 fn a_fail_in_an_expression_lowers_to_a_fail_expression() {
     // Inside an expression `fail(…)` is its own form (reference §4.9); on a line of its
     // own, parenthesized or not, it stays the statement.

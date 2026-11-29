@@ -690,25 +690,24 @@ fn net_is_a_namespace_only_before_a_dot() {
 
 #[test]
 fn a_dollar_value_paints_as_a_dollar_line() {
-    // Options after the `$` are deferred, as a `#{…}` is, a string in them a string; the
-    // command word after them is a name as after a bare `$`.
-    let options = "f :: proc() {\n  $(timeout=10m, cwd=\"w)b\") cargo test #{x}\n  r := $(capture=false)  ls -l\n}\n";
-    for (needle, nth, role) in [
-        ("$", 0, Role::Operator),
-        ("(timeout=10m, cwd=", 0, Role::Deferred),
-        ("\"w)b\"", 0, Role::String),
-        (")", 2, Role::Deferred),
-        ("cargo", 0, Role::Identity),
-        (" test ", 0, Role::Deferred),
-        ("#{x}", 0, Role::Deferred),
-        ("$", 1, Role::Operator),
-        ("(capture=false)", 0, Role::Deferred),
-        ("ls", 1, Role::Identity),
-        ("-l", 0, Role::Literal),
-    ] {
-        assert_eq!(role_of(options, needle, nth), role, "{needle:?} #{nth}");
-    }
-    assert_tiles(options);
+    // A `(` right after the `$` is the command's text, so it paints as it does after a blank:
+    // the `$` the operator, and each byte after it as the same text after `$ ` is.
+    let tight = "r := $(cd web && make) #{x}\n";
+    let blank = "r := $ (cd web && make) #{x}\n";
+    assert_eq!(role_of(tight, "$", 0), Role::Operator);
+    let after_dollar = |src: &str, skip: usize| -> Vec<Role> {
+        let from = src.find('$').expect("a `$`") + 1 + skip;
+        let mut roles = Vec::new();
+        for (span, role) in highlight(src) {
+            for _ in span.start.max(from)..span.end {
+                roles.push(role);
+            }
+        }
+        roles
+    };
+    assert_eq!(after_dollar(tight, 0), after_dollar(blank, 1));
+    assert_tiles(tight);
+    assert_tiles(blank);
 
     // After `:=`, `=` and `return` the `$` is the operator and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the command word is a name, a flag a

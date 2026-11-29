@@ -1,7 +1,7 @@
 //! `$` commands (reference §4.10): the raw rest of the line, `\` continuations, and
 //! interpolation, lexed without any of the language's own comment, separator or brace
 //! rules, as a statement or as the `afkd.Process_Result` value of a `:=`, `=` or
-//! `return`, after the `$(…)` options a line may take.
+//! `return`.
 
 use afkd_lang::{lex, Keyword, Segment, TokenKind};
 
@@ -178,121 +178,34 @@ fn a_dollar_value_lexes_as_the_statement_form_does() {
 }
 
 #[test]
-fn options_after_the_dollar_are_code_and_the_rest_is_the_command() {
-    // The options close at their own `)`, past a string's and a call's; the command after
-    // them is raw as ever, `#{…}` and all.
-    let src = "$(timeout=10m, env={ A: \"x)y\" }, cwd=dir(\"w\")) cargo test #{n}\n";
-    assert_eq!(shell_lines(src), [["cargo test ", "#{n}"]]);
-    let expected = r##"1:1 ShellOptions "$(timeout=10m, env={ A: \"x)y\" }, cwd=dir(\"w\"))"
-    1:3 Ident(timeout) "timeout"
-    1:10 Eq "="
-    1:11 Duration(10m) "10m"
-    1:14 Comma ","
-    1:16 Ident(env) "env"
-    1:19 Eq "="
-    1:20 LBrace "{"
-    1:22 Ident(A) "A"
-    1:23 Colon ":"
-    1:25 Str "\"x)y\""
-      text "x)y"
-    1:31 RBrace "}"
-    1:32 Comma ","
-    1:34 Ident(cwd) "cwd"
-    1:37 Eq "="
-    1:38 Ident(dir) "dir"
-    1:41 LParen "("
-    1:42 Str "\"w\""
-      text "w"
-    1:45 RParen ")"
-1:47 Shell " cargo test #{n}"
-  text "cargo test "
-  interp "#{n}"
-    1:61 Ident(n) "n"
-1:63 Newline "\n"
-2:1 Eof ""
-"##;
-    assert_eq!(support::dump(src), expected);
-}
-
-#[test]
-fn options_go_on_a_dollar_value_and_before_a_continued_command() {
-    let src = "r := $(capture=false) ls\n$(cwd=\"w\") make \\\n  all\n";
-    assert_eq!(shell_lines(src), [vec!["ls"], vec!["make \\\n  all"]]);
-    let options = lex(src)
-        .tokens
-        .iter()
-        .filter(|t| matches!(t.kind, TokenKind::ShellOptions(_)))
-        .count();
-    assert_eq!(options, 2);
-}
-
-#[test]
-fn a_blank_after_the_dollar_keeps_a_subshell_a_command() {
-    let src = "$ (cd web && make)\n";
-    assert_eq!(shell_lines(src), [["(cd web && make)"]]);
-    assert!(!support::kinds(src)
-        .iter()
-        .any(|kind| matches!(kind, TokenKind::ShellOptions(_))));
-}
-
-#[test]
-fn unclosed_options_are_one_error_and_take_the_line() {
-    let src = "$(timeout=1m cargo test \"a)\"\nx :: 1\n";
-    let lexed = lex(src);
-    let messages: Vec<(&str, Vec<&str>)> = lexed
-        .diagnostics
-        .iter()
-        .map(|d| {
-            let labels = d.labels.iter().map(|l| l.message.as_str()).collect();
-            (d.message.as_str(), labels)
-        })
-        .collect();
-    assert_eq!(
-        messages,
-        [(
-            "unterminated `$(`",
-            vec![
-                "close the options with `)` on the `$`'s line, as in `$(timeout=1h) make`; \
-                 a command that starts with a subshell is written `$ (…)`, with a blank"
-            ]
-        )]
-    );
-    // The rest of the line is neither code nor a command, and the next line lexes as ever.
-    let kinds = support::kinds(src);
-    assert!(matches!(&kinds[0], TokenKind::ShellOptions(_)), "{kinds:?}");
-    assert_eq!(kinds[1], TokenKind::Shell(Vec::new()));
-    assert_eq!(
-        kinds[2..4],
-        [TokenKind::Newline, TokenKind::Ident("x".into())]
-    );
-
-    // So do the lines a trailing `\` continues the command onto, a CRLF's too: still one error.
-    let continued = "$(timeout=1m cargo test \\\r\n  --workspace \\\n  --locked\nx :: 1\n";
-    assert_eq!(lex(continued).diagnostics.len(), 1, "{continued:?}");
-    let kinds = support::kinds(continued);
-    assert_eq!(kinds[1], TokenKind::Shell(Vec::new()));
-    assert_eq!(
-        kinds[2..4],
-        [TokenKind::Newline, TokenKind::Ident("x".into())]
-    );
-}
-
-#[test]
-fn a_backtick_string_in_options_is_refused_naming_them() {
-    // A backtick string spans lines, and options close on the `$`'s line, as a `#{…}` does.
-    let lexed = lex("$(cwd=`web`) make\n");
-    let messages: Vec<(&str, Vec<&str>)> = lexed
-        .diagnostics
-        .iter()
-        .map(|d| {
-            let labels = d.labels.iter().map(|l| l.message.as_str()).collect();
-            (d.message.as_str(), labels)
-        })
-        .collect();
-    // Each backtick of the pair is one, as in a `#{…}`.
-    let refused = (
-        "a backtick string cannot appear inside `$(...)`",
-        vec!["bind the text to a local first, then pass the local"],
-    );
-    assert_eq!(messages, [refused.clone(), refused]);
+fn a_paren_right_after_the_dollar_is_the_commands_text() {
+    // Each is one `Shell` token that starts at its `$`, with no diagnostic, and no token
+    // after it but the line's end (`shell_lines` checks the file lexed cleanly).
+    for (src, text) in [
+        ("$(cd web && make)\n", "(cd web && make)"),
+        ("r := $(timeout=1m) ls\n", "(timeout=1m) ls"),
+        (
+            "$(timeout=1m cargo test \"a)\"\n",
+            "(timeout=1m cargo test \"a)\"",
+        ),
+        (
+            "$(timeout=1m cargo test \\\r\n  --workspace \\\n  --locked\nx :: 1\n",
+            "(timeout=1m cargo test \\\n  --workspace \\\n  --locked",
+        ),
+        ("$(cwd=`web`) make\n", "(cwd=`web`) make"),
+    ] {
+        assert_eq!(shell_lines(src), [[text]], "{src:?}");
+        let lexed = lex(src);
+        let shell: Vec<_> = lexed
+            .tokens
+            .iter()
+            .filter(|t| matches!(t.kind, TokenKind::Shell(_)))
+            .collect();
+        assert_eq!(shell.len(), 1, "{src:?}");
+        assert_eq!(
+            &src[shell[0].span.start..][..1],
+            "$",
+            "its span starts at the `$`: {src:?}"
+        );
+    }
 }

@@ -11,7 +11,7 @@ Check :: struct { name: str, ok: bool, log: str }
 Upload :: struct { path: str, size: int }
 
 run_check :: proc(name: str) -> Check {
-  r := $(timeout=10m) make #{name}
+  r := exec([ "make", name ], timeout=10m)
   log := match r {
     Ok(p) => "#{p.stdout}#{p.stderr}"
     Err(e) => "#{e.stdout}#{e.stderr}"

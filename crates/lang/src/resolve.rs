@@ -3265,11 +3265,8 @@ impl<'p> Resolver<'p, '_> {
         w.frames.pop();
     }
 
-    /// A `$` line's option values, in order, then its command's interpolations.
+    /// A `$` line's command's interpolations.
     fn walk_shell(&mut self, w: &mut Walk<'p>, line: &'p ShellLine) {
-        for opt in &line.opts {
-            self.walk_expr(w, &opt.value, VALUE);
-        }
         self.walk_str(w, &line.command);
     }
 

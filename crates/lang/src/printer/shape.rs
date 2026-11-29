@@ -422,7 +422,6 @@ fn expr(e: &mut Expr) {
 }
 
 fn shell(line: &mut ShellLine) {
-    line.opts.iter_mut().for_each(call_arg);
     string(&mut line.command);
 }
 

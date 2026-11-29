@@ -41,7 +41,7 @@ gated_release :: service(interval) {
 
     // `||` short-circuits: the network build runs only if the offline one failed.
     // A condition's commands may have side effects; that is the point of this form.
-    offline := $(timeout=30m) cargo build --offline
+    offline := sh("cargo build --offline", timeout=30m)
     if worked(offline) || worked(sh("cargo build", timeout=30m)) {
       // `&&` short-circuits too: the suite runs, and only a green suite on a repo
       // without the opt-out marker reaches the release script.

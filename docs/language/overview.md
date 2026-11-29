@@ -77,7 +77,7 @@ nightly :: service(daily) {
   work_dir "/srv/app"
 
   on_run proc(_run) {
-    r := $(timeout=30m) cargo test
+    r := sh("cargo test", timeout=30m)
     match r {
       Ok(_) => return
       Err(t) => match ask fixer("Fix it: #{t.stderr}") {
@@ -1267,11 +1267,11 @@ Full rules: [`fs`](reference.md#143-fs).
 
 ## Shell
 
-There are two ways to run a command: a `$` line for the everyday case, with options when it needs them, and `sh` for a command held in a string or built from data.
+There are two ways to run a command: a `$` line for the everyday case, and `sh` for a command that needs options, is held in a string or is built from data.
 
 ### Shell lines
 
-A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run: the one statement that does, where an `sh(…)` call on its own does not. As the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `result[afkd.Process_Result, afkd.Process_Error]`, read with `match` or `ok(…) ??` as [command results](#command-results) show, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line. Options go in parentheses right after the `$`, `$(timeout=30m, cwd="web") cargo test`: `sh`'s own, checked as its named arguments are, and the line is still a `$` line, its `#{…}` quoted and its failure failing the run. `$ (cd web && make)`, with a blank, is a command that starts with a subshell.
+A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run: the one statement that does, where an `sh(…)` call on its own does not. As the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `result[afkd.Process_Result, afkd.Process_Error]`, read with `match` or `ok(…) ??` as [command results](#command-results) show, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line. A `$` line takes no options and runs with `sh`'s defaults; a command that needs them is an `sh(…)` or `exec(…)` call, below. A `(` right after the `$` is the command's text, so `$(cd web && make)` is the same subshell as `$ (cd web && make)`.
 
 ```afk
 import "svc:manual"
@@ -1323,7 +1323,7 @@ Full rules: [shell lines](reference.md#410-shell-lines).
 
 ### `sh`
 
-`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string, which goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below, and `afkd lint` warns at a `#{x}` in it, with the `$` line to write instead. `exec(argv)` takes the same named arguments and a list instead, a program and its arguments, `exec([ "docker", "stop", name ])`: no shell reads any item, and each one reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and so is a `$` line unless its options write one; there is no "no limit", so a long command writes its bound. `detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
+`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string, which goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below, and `afkd lint` warns at a `#{x}` in it, with the safe form to write instead. `exec(argv)` takes the same named arguments and a list instead, a program and its arguments, `exec([ "docker", "stop", name ])`: no shell reads any item, and each one reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and a `$` line, which takes none, always is; there is no "no limit", so a long command writes its bound in an `sh` or `exec` call. `detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
 
 ```afk
 import "svc:manual"
@@ -1340,8 +1340,16 @@ ci :: service(manual) {
         Err(r) => fail("#{check}: #{r.message}")
       }
     }
-    $(cwd="web", env={ NODE_ENV: "production" }, timeout=10m) pnpm build
-    _ = $(detached=true) ./serve-preview --port 4321
+    if Err(e) := sh(
+      "pnpm build",
+      cwd="web",
+      env={ NODE_ENV: "production" },
+      timeout=10m,
+      capture=false,
+    ) {
+      fail("command failed: pnpm build (#{e.message})")
+    }
+    _ = sh("./serve-preview --port 4321", detached=true)
     for name in ["preview old", "cache;stale"] {
       _ = exec(["docker", "rm", "-f", name], timeout=1m)
     }
@@ -1362,7 +1370,7 @@ tidy_check :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(_run) {
-    status := $(timeout=30s) git status --porcelain
+    status := sh("git status --porcelain", timeout=30s)
     r := match status {
       Ok(p) => p
       Err(e) => fail("git status exited #{e.code} after #{e.duration}: #{e.message}\n#{e.stderr}")
@@ -1722,7 +1730,7 @@ nightly :: service(daily) {
   jail     repo_jail
 
   on_run proc(_run) {
-    r := $(timeout=30m) cargo test --offline
+    r := sh("cargo test --offline", timeout=30m)
     match r {
       Ok(_) => {}
       Err(t) => match ask fixer("Fix the failing tests:\n#{t.stderr}") {
@@ -1904,7 +1912,7 @@ ci :: service(manual) {
         $ pnpm --dir web build
       }
       {
-        r := $(timeout=30m) cargo test --workspace
+        r := sh("cargo test --workspace", timeout=30m)
         match r {
           Ok(done) => $ echo tests took #{done.duration} >> #{log_file}
           Err(e) => fail("cargo test: #{e.message}")
@@ -1984,7 +1992,7 @@ A service is a supervised unit: one trigger, named in its header, and up to thre
 
 ### Slots
 
-`on_start proc()` runs once when the service starts, `on_run` once per run, and `on_stop proc()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `$(detached=true) …` and is killed in `on_stop`. Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parentheses written even when it takes nothing. A slot may name a proc of its type instead, `on_run build` with `build :: proc(run: afkd.Run) { … }`, so two services that run the same steps share one proc, each running it in its own `work_dir` and jail.
+`on_start proc()` runs once when the service starts, `on_run` once per run, and `on_stop proc()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `sh(…, detached=true)` and is killed in `on_stop`. Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parentheses written even when it takes nothing. A slot may name a proc of its type instead, `on_run build` with `build :: proc(run: afkd.Run) { … }`, so two services that run the same steps share one proc, each running it in its own `work_dir` and jail.
 
 ```afk
 import "std:fs"
@@ -2426,7 +2434,7 @@ develop :: service(kanban) {
   work_dir "/srv/app"
 
   on_run proc(run, card) {
-    tests := $(timeout=30m) cargo test --workspace
+    tests := sh("cargo test --workspace", timeout=30m)
     match tests {
       Ok(_) => {}
       Err(failed) => {
@@ -2552,7 +2560,9 @@ web :: service(manual) {
   work_dir "/srv/app"
 
   on_start proc() {
-    $(detached=true) ./serve --port 8080
+    if Err(e) := sh("./serve --port 8080", detached=true, capture=false) {
+      fail("command failed: ./serve --port 8080 (#{e.message})")
+    }
   }
 
   on_run proc(_run) {
@@ -2670,7 +2680,7 @@ config_watch :: service(fswatch) {
   debounce 2s
 
   on_run proc(_run, changes) {
-    check := $(timeout=1m) afkd validate
+    check := sh("afkd validate", timeout=1m)
     match check {
       Ok(_) => {}
       Err(e) => {

@@ -34,7 +34,7 @@ gate :: proc(phase: str, ~build: str = "b", tries := 3) -> Verdict? {
      2] }
   jailed box {
     $ echo "#{phase}" // stays
-    $(cwd = "web") make
+    $(cd web && make)
   }
   if false { fail("no") } else { return self }
   parallel { }
@@ -201,14 +201,9 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
     21:15 Ident(phase) "phase"
   text "\" // stays"
 21:31 Newline "\n"
-22:5 ShellOptions "$(cwd = \"web\")"
-    22:7 Ident(cwd) "cwd"
-    22:11 Eq "="
-    22:13 Str "\"web\""
-      text "web"
-22:19 Shell " make"
-  text "make"
-22:24 Newline "\n"
+22:5 Shell "$(cd web && make)"
+  text "(cd web && make)"
+22:22 Newline "\n"
 23:3 RBrace "}"
 23:4 Newline "\n"
 24:3 Kw(if) "if"
@@ -261,7 +256,6 @@ fn name(kind: &TokenKind) -> &'static str {
         TokenKind::Str(_) => "Str",
         TokenKind::Fenced(_) => "Fenced",
         TokenKind::Shell(_) => "Shell",
-        TokenKind::ShellOptions(_) => "ShellOptions",
         TokenKind::ColonColon => "ColonColon",
         TokenKind::ColonEq => "ColonEq",
         TokenKind::OpEq(_) => "OpEq",
@@ -305,7 +299,7 @@ fn name(kind: &TokenKind) -> &'static str {
 }
 
 /// Every name `name` can return, in its order.
-const ALL_NAMES: [&str; 48] = [
+const ALL_NAMES: [&str; 47] = [
     "Ident",
     "Kw",
     "Int",
@@ -314,7 +308,6 @@ const ALL_NAMES: [&str; 48] = [
     "Str",
     "Fenced",
     "Shell",
-    "ShellOptions",
     "ColonColon",
     "ColonEq",
     "OpEq",
@@ -356,13 +349,10 @@ const ALL_NAMES: [&str; 48] = [
     "Eof",
 ];
 
-/// The names of `tokens` and of every token inside their interpolations and options.
+/// The names of `tokens` and of every token inside their interpolations.
 fn names_in(tokens: &[Token], out: &mut Vec<&'static str>) {
     for token in tokens {
         out.push(name(&token.kind));
-        if let TokenKind::ShellOptions(options) = &token.kind {
-            names_in(&options.tokens, out);
-        }
         if let TokenKind::Str(segments) | TokenKind::Fenced(segments) | TokenKind::Shell(segments) =
             &token.kind
         {

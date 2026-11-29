@@ -20,11 +20,16 @@ deploy :: service(interval) {
   env      { DEPLOY_ENV: "staging", LOG_LEVEL: "info" }
 
   on_run proc(_run) {
-    // A `$` line stops at 10m, so the build and the deploy write their own timeouts.
-    $(timeout=30m) ./scripts/build.sh
+    // A `$` line stops at 10m, so the build and the deploy are `sh` calls with their own
+    // timeouts, each failing the run on a failure.
+    if Err(e) := sh("./scripts/build.sh", timeout=30m, capture=false) {
+      fail("command failed: ./scripts/build.sh (#{e.message})")
+    }
 
     with env.vars({ DEPLOY_ENV: "production" }) {
-      $(timeout=30m) ./scripts/deploy.sh
+      if Err(e) := sh("./scripts/deploy.sh", timeout=30m, capture=false) {
+        fail("command failed: ./scripts/deploy.sh (#{e.message})")
+      }
     }
   }
 }

@@ -1,0 +1,38 @@
+// case: run
+// spec: 4.10, 14.2
+// `sh` and `exec` run under their options, as a statement read with `if Err(e) :=` and as a
+// value, each `#{…}` of an `exec` list still one argument.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ mkdir -p "sub 日本" && printf 'from sub\n' > "sub 日本/note.txt"
+    if Err(e) := sh("cat note.txt", cwd="sub 日本", capture=false) {
+      fail("command failed: cat note.txt (#{e.message})")
+    }
+    if Err(e) := sh("basename \"$(pwd)\"", cwd="sub 日本", capture=false) {
+      fail("command failed: basename \"$(pwd)\" (#{e.message})")
+    }
+    if Err(e) := sh("printf '%s\\n' \"$GREETING\"", env={ GREETING: "hej 日本" }, capture=false) {
+      fail("command failed: printf '%s\\n' \"$GREETING\" (#{e.message})")
+    }
+    quiet := sh("printf 'streamed\\n'", capture=false)
+    match quiet {
+      Ok(q) => $ printf '[%s]\n' #{q.stdout} true
+      Err(e) => $ printf '[%s]\n' #{e.stdout} false
+    }
+    slow := sh("sleep 5", timeout=200ms)
+    match slow {
+      Ok(_) => { }
+      Err(failed) => $ printf '[%s]\n' #{failed.code} #{failed.message}
+    }
+    p := "a b;c"
+    if Err(e) := exec([ "printf", "<%s>\\n", p ], timeout=1m, capture=false) {
+      fail("command failed: printf '<%s>\\n' #{p} (#{e.message})")
+    }
+    if Err(e) := sh("true", detached=true, capture=false) {
+      fail("command failed: true (#{e.message})")
+    }
+    $ echo after the detached line
+  }
+}

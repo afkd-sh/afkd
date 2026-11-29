@@ -14,11 +14,12 @@
 //! `:=` and `=` of `name` gives it a string literal, so a command built up by
 //! `cmd = "#{cmd} …"` is followed and a local holding data, as in `b := branch`, is a paste.
 //!
-//! The hint writes the safe form where it runs the same command: the call as a `$` line with
-//! the same options, each `#{…}` written inside shell quotes lifted out of them, since a `$`
-//! line quotes it as a word of its own; and for a local built up by `cmd = "#{cmd} …"` in
-//! straight-line code, the `exec` list of its words. Where neither spells the same command,
-//! it names the safe form without writing it.
+//! The hint writes the safe form where it runs the same command: for a call that writes no
+//! options, the call as a `$` line, each `#{…}` written inside shell quotes lifted out of
+//! them, since a `$` line quotes it as a word of its own; for a call that writes options,
+//! which a `$` line takes none of, and for a local built up by `cmd = "#{cmd} …"` in
+//! straight-line code, the `exec` list of its words with those options. Where none spells
+//! the same command, it names the safe form without writing it.
 //!
 //! Following a local reads one index of its body's assignments, built once per body, and
 //! each local is followed once in a load: the locals a local reaches are walked depth first
@@ -295,8 +296,12 @@ impl<'a> Found<'a> {
 /// How a local is given its strings, which decides what its hint can write.
 #[derive(Debug, Clone)]
 enum Form {
-    /// By its `:=` alone: the `$` command that runs the same, when one does.
-    Fixed(Option<String>),
+    /// By its `:=` alone: the `$` command that runs the same, and the items of the `exec`
+    /// list that does, each when one does.
+    Fixed {
+        command: Option<String>,
+        items: Option<String>,
+    },
     /// By its `:=` and `cmd = "#{cmd} …"`: the items of the `exec` list that runs the same,
     /// when one does, and where its last such assignment ends, which a call must come after
     /// for that list to hold.
@@ -433,6 +438,16 @@ impl<'a> Checker<'a> {
             }
             held.push(given.map(|given| (at, given)));
         }
+        // The options the call writes, once for the call, where a warning reads them.
+        let warns = pieces
+            .iter()
+            .zip(&held)
+            .any(|(piece, given)| matches!(piece, Piece::Interp(_)) || given.is_some());
+        let options = if warns {
+            self.written_options(sc.file, sig, bound)
+        } else {
+            String::new()
+        };
         // Make the hint of every `#{…}` written in the call once for the call.
         let mut written: Option<String> = None;
         for (piece, given) in pieces.iter().zip(held) {
@@ -440,7 +455,7 @@ impl<'a> Checker<'a> {
                 Piece::Interp(value) => {
                     let at = interp_span(source, value.span);
                     let hint = written
-                        .get_or_insert_with(|| self.written_hint(sc.file, &pieces, sig, bound))
+                        .get_or_insert_with(|| self.written_hint(sc, &pieces, &options))
                         .clone();
                     let text = &source[at.start..at.end];
                     self.interpolation_warning(sc.file, at, text, None, hint);
@@ -473,16 +488,13 @@ impl<'a> Checker<'a> {
                     // A local's own hint holds only where the call runs it alone.
                     let hint = match form {
                         _ if pieces.len() > 1 => ENV_HINT.to_owned(),
-                        Form::Fixed(Some(command)) => {
-                            dollar_hint(&self.written_options(sc.file, sig, bound), command)
+                        Form::Fixed { command, items } => {
+                            spelled_hint(&options, command.as_deref(), items.as_deref())
                         }
-                        Form::Fixed(None) => ENV_HINT.to_owned(),
                         Form::Built {
                             items: Some(items),
                             last_add,
-                        } if *last_add <= cmd.span.start => {
-                            list_hint(&self.written_options(sc.file, sig, bound), items)
-                        }
+                        } if *last_add <= cmd.span.start => list_hint(&options, items),
                         Form::Built { .. } | Form::Chosen => format!(
                             "build {name} as a list, adding items with list.push(mut {name}, …), \
                              and run it with exec({name}), which passes each item as one argument"
@@ -495,24 +507,19 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The hint of each `#{…}` written in a call whose command is `pieces`: the `$` line that
-    /// runs the same, with the options the call binds as `bound` to `sig`, when one does.
-    fn written_hint(
-        &self,
-        file: FileId,
-        pieces: &[Piece<'a>],
-        sig: &Signature,
-        bound: &[Option<&'a Arg>],
-    ) -> String {
-        let source = self.program.source(file).text();
+    /// The hint of each `#{…}` written in a call whose command is `pieces` and whose options
+    /// are written `options`: the `$` line that runs the same when it writes none, else the
+    /// `exec` list that does, when one does.
+    fn written_hint(&self, sc: &Scope<'a>, pieces: &[Piece<'a>], options: &str) -> String {
+        let source = self.program.source(sc.file).text();
         let bits: Option<Vec<Bit<'_>>> = pieces.iter().map(|piece| bit(source, piece)).collect();
-        match bits.and_then(|bits| dollar_command(&bits)) {
-            Some(command) => dollar_hint(
-                &self.written_options(file, sig, bound),
-                &cut_to(&command, HINT_CHARS),
-            ),
-            None => ENV_HINT.to_owned(),
-        }
+        let Some(bits) = bits else {
+            return ENV_HINT.to_owned();
+        };
+        let command = dollar_command(&bits).map(|command| cut_to(&command, HINT_CHARS));
+        let items =
+            exec_items(&bits, |name| is_str(sc, name)).map(|items| cut_to(&items, HINT_CHARS));
+        spelled_hint(options, command.as_deref(), items.as_deref())
     }
 
     /// What the `:=` local `name`, run by an `sh` call, is given; `None` when `name` is no
@@ -729,36 +736,51 @@ impl<'a> Checker<'a> {
             }
             Some(out)
         };
+        let items = |bits: &[Bit<'a>]| {
+            exec_items(bits, |name| is_str(sc, name)).map(|items| cut_to(&items, HINT_CHARS))
+        };
         match last_add {
             _ if chosen => Form::Chosen,
-            None => Form::Fixed(
-                spelled(&values)
-                    .and_then(|bits| dollar_command(&bits))
-                    .map(|command| cut_to(&command, HINT_CHARS)),
-            ),
+            None => {
+                let bits = spelled(&values);
+                Form::Fixed {
+                    command: bits
+                        .as_deref()
+                        .and_then(dollar_command)
+                        .map(|command| cut_to(&command, HINT_CHARS)),
+                    items: bits.as_deref().and_then(items),
+                }
+            }
             Some(last_add) => {
-                let is_str = |name: &str| {
-                    is_identifier(name) && sc.local(name).is_some_and(|l| l.ty == Type::String)
-                };
                 let items = adds_inline
                     .then(|| spelled(&values))
                     .flatten()
-                    .and_then(|bits| exec_items(&bits, is_str))
-                    .map(|items| cut_to(&items, HINT_CHARS));
+                    .and_then(|bits| items(&bits));
                 Form::Built { items, last_add }
             }
         }
     }
 }
 
-/// The hint that writes a command as the `$` line `command` with the options `options`.
-fn dollar_hint(options: &str, command: &str) -> String {
-    let line = if options.is_empty() {
-        format!("$ {command}")
+/// Whether `name` is a local of `str` type in `sc`, which an `exec` item may name as itself.
+fn is_str(sc: &Scope<'_>, name: &str) -> bool {
+    is_identifier(name) && sc.local(name).is_some_and(|l| l.ty == Type::String)
+}
+
+/// The hint for a command that `command`, a `$` line, or `items`, an `exec` list, spells,
+/// each when one does: the `$` line for a call that writes no options, since a `$` line takes
+/// none, else the `exec` list with them.
+fn spelled_hint(options: &str, command: Option<&str>, items: Option<&str>) -> String {
+    if options.is_empty() {
+        command.map_or_else(|| ENV_HINT.to_owned(), dollar_hint)
     } else {
-        format!("$({options}) {command}")
-    };
-    format!("write it as a $ line, which passes each #{{…}} as one argument: {line}")
+        items.map_or_else(|| ENV_HINT.to_owned(), |items| list_hint(options, items))
+    }
+}
+
+/// The hint that writes a command as the `$` line `command`.
+fn dollar_hint(command: &str) -> String {
+    format!("write it as a $ line, which passes each #{{…}} as one argument: $ {command}")
 }
 
 /// The hint that writes a command as an `exec` call of `items`, with the options `options`.

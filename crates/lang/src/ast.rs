@@ -1879,13 +1879,10 @@ impl StrLit {
     }
 }
 
-/// A `$` line (reference §4.10): the options it takes, and its command.
+/// A `$` line (reference §4.10): its command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellLine {
-    /// The options written in its `$(…)`, bound as `sh`'s named parameters; empty for a line
-    /// without them.
-    pub opts: Vec<Arg>,
-    /// The command. Its span is the whole line from the `$`, the options included.
+    /// The command. Its span is the whole line from the `$`.
     pub command: StrLit,
     /// The quote each `#{…}` of the command stands in, in order: `None` for one whose place
     /// the parser refused, which is a load error.
@@ -1893,20 +1890,14 @@ pub struct ShellLine {
 }
 
 impl ShellLine {
-    /// Its option values, then its command's interpolations, in the order they run.
+    /// Its command's interpolations, in the order they run.
     pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
-        self.opts
-            .iter()
-            .map(|arg| &arg.value)
-            .chain(self.command.interps())
+        self.command.interps()
     }
 
     /// [`ShellLine::exprs`], to change.
     pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.opts
-            .iter_mut()
-            .map(|arg| &mut arg.value)
-            .chain(self.command.interps_mut())
+        self.command.interps_mut()
     }
 }
 

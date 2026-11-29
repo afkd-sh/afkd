@@ -28,11 +28,6 @@ daemon.afk:2:3: error: a `$` line needs a command
   $
   ^
   hint: write the command after `$`, as in `$ make test`
-== lexer/unterminated_dollar_options ==
-daemon.afk:2:3: error: unterminated `$(`
-  $(cd web && make
-  ^^
-  hint: close the options with `)` on the `$`'s line, as in `$(timeout=1h) make`; a command that starts with a subshell is written `$ (…)`, with a blank
 == lexer/unterminated_interpolation ==
 daemon.afk:1:10: error: unterminated interpolation
 X :: "媒体 #{Y"
@@ -172,11 +167,6 @@ daemon.afk:1:8: error: unexpected `~`
 X :: 1m~2m
        ^
   hint: `~` makes a jitter range only as a setting's value, `every 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
-== parser/dollar_options_empty ==
-daemon.afk:2:3: error: `$()` sets no option
-  $() make
-  ^^^
-  hint: write `$ …`, or name an option, as in `$(timeout=1h) make`
 == parser/dollar_interpolation_in_a_substitution ==
 daemon.afk:3:22: error: a `$` line cannot tell how to quote #{x} inside `$(…)`
   $ echo "$(basename #{x})"
@@ -3466,7 +3456,7 @@ daemon.afk:4:12: warning: str.split(…, "\n") duplicates str.lines
 daemon.afk:2:28: warning: sh pastes #{branch} into the command unquoted
   _ = sh("git checkout '日本 #{branch}' — 確認", timeout=1h)
                              ^^^^^^^^^
-  hint: write it as a $ line, which passes each #{…} as one argument: $(timeout=1h) git checkout '日本 '#{branch} — 確認
+  hint: build it as a list for exec, which passes each item as one argument: exec([ "git", "checkout", "日本 #{branch}", "—", "確認" ], timeout=1h)
 == warn/sh_interpolation_in_a_local ==
 daemon.afk:4:10: warning: sh pastes #{dir} into the command unquoted
   _ = sh(line)

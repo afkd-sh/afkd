@@ -1,0 +1,14 @@
+// case: run
+// spec: 4.10, 4.13
+// An `sh` call read with `if Err(e) :=` fails the run on its command's failure, here its own
+// timeout, which the error names.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    if Err(e) := sh("sleep 5", timeout=200ms, capture=false) {
+      fail("command failed: sleep 5 (#{e.message})")
+    }
+    $ echo next
+  }
+}

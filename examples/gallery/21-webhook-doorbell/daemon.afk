@@ -33,7 +33,10 @@ deploy :: service(webhook) {
 
   // Ring it from CI:  curl -X POST "https://your-proxy.example/hook/$DEPLOY_HOOK_SECRET"
   on_run proc(_run, _request) {
-    // A deploy may take longer than the 10m a `$` line stops at unless it says otherwise.
-    $(timeout=30m) ./scripts/deploy.sh
+    // A deploy may take longer than the 10m a `$` line stops at unless it is an `sh` call
+    // with its own bound.
+    if Err(e) := sh("./scripts/deploy.sh", timeout=30m, capture=false) {
+      fail("command failed: ./scripts/deploy.sh (#{e.message})")
+    }
   }
 }

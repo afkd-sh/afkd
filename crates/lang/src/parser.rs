@@ -812,7 +812,7 @@ impl<'s> Parser<'s> {
         match &token.kind {
             TokenKind::Str(_) => "a string".into(),
             TokenKind::Fenced(_) => "a backtick string".into(),
-            TokenKind::Shell(_) | TokenKind::ShellOptions(_) => "a `$` line".into(),
+            TokenKind::Shell(_) => "a `$` line".into(),
             TokenKind::Newline => "a line break".into(),
             TokenKind::Eof if self.in_interp => "`}`".into(),
             TokenKind::Eof => "the end of the file".into(),
@@ -2834,7 +2834,7 @@ impl<'s> Parser<'s> {
                 StmtKind::Continue
             }
             TokenKind::LBrace => StmtKind::Block(self.block()?),
-            TokenKind::Shell(_) | TokenKind::ShellOptions(_) => StmtKind::Shell(self.shell_line()),
+            TokenKind::Shell(_) => StmtKind::Shell(self.shell_line()),
             TokenKind::Kw(Keyword::Package) => return Err(self.package_line()),
             TokenKind::Kw(Keyword::Else) => {
                 let span = self.peek().span;
@@ -3149,10 +3149,7 @@ impl<'s> Parser<'s> {
     /// The right side of a `:=`, `=` or `return`: a `$` command (§7.11), or an
     /// expression, where a `proc` first takes the whole list of return types up to its `{`.
     fn assigned(&mut self) -> PResult<Expr> {
-        if !matches!(
-            self.peek_kind(),
-            TokenKind::Shell(_) | TokenKind::ShellOptions(_)
-        ) {
+        if !matches!(self.peek_kind(), TokenKind::Shell(_)) {
             if self.at_kw(Keyword::Proc) {
                 self.list_rets_at = Some(self.peek().span.start);
             }
@@ -3165,26 +3162,11 @@ impl<'s> Parser<'s> {
         Ok(Expr::new(ExprKind::Shell(line), span))
     }
 
-    /// A `$` line (§7.11): the options of its `$(…)`, if it has one, and its command, whose
-    /// span then starts at the `$`.
+    /// A `$` line (§7.11): its command, whose span starts at the `$`.
     fn shell_line(&mut self) -> ShellLine {
-        let (opts, start) = match self.peek_kind() {
-            TokenKind::ShellOptions(_) => {
-                let start = self.peek().span.start;
-                (self.shell_options(), Some(start))
-            }
-            _ => (Vec::new(), None),
-        };
         let quotes = self.dollar_places();
-        let mut command = self.str_lit();
-        if let Some(start) = start {
-            command.span = Span::new(start, command.span.end);
-        }
-        ShellLine {
-            opts,
-            command,
-            quotes,
-        }
+        let command = self.str_lit();
+        ShellLine { command, quotes }
     }
 
     /// The quote each `#{…}` of the `$` command here stands in (§7.11), `None` for one whose
@@ -3224,52 +3206,6 @@ impl<'s> Parser<'s> {
             );
         }
         quotes
-    }
-
-    /// The options of the `$(…)` here, read as a call's arguments are (§7.11), each bound to
-    /// `sh`'s parameter of its name by the checker. A `$()` that sets none is reported; an
-    /// unterminated one is the lexer's error alone, and sets none.
-    fn shell_options(&mut self) -> Vec<Arg> {
-        let token = self.bump_token();
-        let TokenKind::ShellOptions(options) = token.kind else {
-            unreachable!("shell_options at {:?}", token.kind)
-        };
-        let span = token.span;
-        let unterminated = Span::new(span.start, span.start + 2);
-        if self.broken.contains(&unterminated) {
-            return Vec::new();
-        }
-        if options.tokens.is_empty() {
-            self.diags.push(
-                Diagnostic::error(span, "`$()` sets no option")
-                    .hint("write `$ …`, or name an option, as in `$(timeout=1h) make`"),
-            );
-            return Vec::new();
-        }
-        // Its `)` closes the list, and the end follows it.
-        let mut tokens = options.tokens;
-        tokens.push(Token {
-            kind: TokenKind::RParen,
-            span: Span::new(span.end - 1, span.end),
-        });
-        tokens.push(Token {
-            kind: TokenKind::Eof,
-            span: Span::new(span.end, span.end),
-        });
-        let mut inner = Parser::new(
-            self.src,
-            tokens,
-            self.broken,
-            self.depth,
-            false,
-            self.agents,
-        );
-        inner.too_deep = self.too_deep;
-        let open = Span::new(span.start + 1, span.start + 2);
-        let opts = inner.comma_list(open, Noun::Args, Self::arg);
-        self.diags.append(&mut inner.diags);
-        self.too_deep = inner.too_deep;
-        opts
     }
 
     /// The name a `:=` declares, which must be a plain one.
@@ -4529,7 +4465,7 @@ impl<'s> Parser<'s> {
                     self.since(open.start),
                 ));
             }
-            TokenKind::Shell(_) | TokenKind::ShellOptions(_) => {
+            TokenKind::Shell(_) => {
                 return Err(self.expected_hint("an expression", DOLLAR_HINT.to_owned()));
             }
             // An `if` or `with` where a value stands gives a value (§7.4, §7.8).

@@ -1,0 +1,1 @@
+fail: daemon.afk:10: command failed: sleep 5 (timed out after 200ms)

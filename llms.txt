@@ -870,8 +870,8 @@ per run, and runs never overlap: an event during a run coalesces into one pendin
 faulted `on_start` — never after each run, so write it to tolerate an `on_start` that
 never finished. A bare `return` ends a slot early with success; `fail` ends it with a
 fault. **A foreground command that never returns holds the graceful drain until its
-timeout** (10m unless its `$` line or `sh` call writes another): start a long-running process
-in `on_start proc()` with `$(detached=true) …`, which returns once it is spawned, and kill it
+timeout** (10m unless its `sh` or `exec` call writes another): start a long-running process
+in `on_start proc()` with `sh(…, detached=true)`, which returns once it is spawned, and kill it
 in `on_stop proc()` (§12).
 
 **`keep_runs`.** Every run gets a directory — its `run.log`, `trace.jsonl` and scratch.
@@ -1026,7 +1026,9 @@ ship :: proc(run: afkd.Run, target: Target) {
     fail("no release notes in run #{run.id}")
   }
   with env.vars({ DEPLOY_ENV: "#{target}" }) {
-    $(timeout=15m) ./deploy.sh
+    if Err(e) := sh("./deploy.sh", timeout=15m, capture=false) {
+      fail("command failed: ./deploy.sh (#{e.message})")
+    }
   }
 }
 
@@ -1572,7 +1574,9 @@ backup :: service(daily) {
       Ok() => {}
       Err(made) => fail("cannot make the backup dir: #{made.message}")
     }
-    $(timeout=30m) ./backup.sh
+    if Err(e) := sh("./backup.sh", timeout=30m, capture=false) {
+      fail("command failed: ./backup.sh (#{e.message})")
+    }
     _ = fs.remove_file("/srv/data/.lock", force=true)
   }
 }
@@ -1592,7 +1596,10 @@ vite :: service(interval) {
   autostart false
 
   on_start proc() {
-    $(detached=true) echo $$ > .vite.pid; exec vite --port 5173
+    serve := "echo $$ > .vite.pid; exec vite --port 5173"
+    if Err(e) := sh(serve, detached=true, capture=false) {
+      fail("command failed: #{serve} (#{e.message})")
+    }
     time.sleep(2s)
   }
 
@@ -1743,7 +1750,7 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
    conversation per service.
 5. **Blocking in `on_run`.** A foreground command that never returns holds its run, and
    the graceful drain, until its 10m timeout. Long-running processes start in
-   `on_start proc()` with `$(detached=true) …` and are killed in `on_stop proc()` (§12).
+   `on_start proc()` with `sh(…, detached=true)` and are killed in `on_stop proc()` (§12).
 6. **Reading a green `validate` as "it will run".** `validate` never touches the
    filesystem. Run `doctor` to learn whether the agent runtime and the jail backend
    are actually available; a missing `work_dir` neither command catches.

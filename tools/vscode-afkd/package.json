@@ -2,7 +2,7 @@
   "name": "afkd",
   "displayName": "afk language",
   "description": "Syntax highlighting for the afk language, afkd's hybrid scripting language.",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "publisher": "afkd",
   "engines": { "vscode": "^1.75.0" },
   "license": "(MIT OR Apache-2.0)",

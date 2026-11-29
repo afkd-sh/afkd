@@ -32,7 +32,10 @@ dev_server :: service(interval) {
   autostart false
 
   on_start proc() {
-    $(detached=true) echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080
+    serve := "echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080"
+    if Err(e) := sh(serve, detached=true, capture=false) {
+      fail("command failed: #{serve} (#{e.message})")
+    }
     time.sleep(2s)
   }
 

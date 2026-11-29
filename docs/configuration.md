@@ -723,7 +723,9 @@ Target :: enum { Staging, Production }
 
 ship :: proc(target: Target) {
   with env.vars({ DEPLOY_ENV: "#{target}" }) {
-    $(timeout=15m) ./deploy.sh
+    if Err(e) := sh("./deploy.sh", timeout=15m, capture=false) {
+      fail("command failed: ./deploy.sh (#{e.message})")
+    }
   }
 }
 
@@ -800,9 +802,9 @@ card with no restart asked for.
 - A bare `return` ends a slot early with success; `fail` ends it with a fault.
 
 **A foreground command that never returns holds the graceful drain until its timeout**
-(10m unless its `$` line or `sh` call writes another), since afkd waits for the current step
+(10m unless its `sh` or `exec` call writes another), since afkd waits for the current step
 before stopping. A long-running process starts in `on_start proc()` with
-`$(detached=true) …`, which returns once the process is spawned, and is killed in
+`sh(…, detached=true)`, which returns once the process is spawned, and is killed in
 `on_stop proc()`. A detached command is one step line and no completion — you read "did
 it launch?", never "did it finish?" — has no timeout, and `detached=true` beside a `timeout`
 is an error.
@@ -816,7 +818,10 @@ vite :: service(interval) {
   autostart false
 
   on_start proc() {
-    $(detached=true) echo $$ > .vite.pid; exec vite --port 5173
+    serve := "echo $$ > .vite.pid; exec vite --port 5173"
+    if Err(e) := sh(serve, detached=true, capture=false) {
+      fail("command failed: #{serve} (#{e.message})")
+    }
     time.sleep(2s)
   }
 
@@ -1311,7 +1316,9 @@ rebuild_docs :: service(fswatch) {
     for path in changes {
       $ ./render.sh #{path}
     }
-    $(timeout=10m) make docs
+    if Err(e) := sh("make docs", timeout=10m, capture=false) {
+      fail("command failed: make docs (#{e.message})")
+    }
   }
 }
 ```

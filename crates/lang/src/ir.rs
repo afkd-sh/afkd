@@ -987,27 +987,18 @@ pub enum ShellPart {
 /// A `$` line (§7.11), run as a statement or as a value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellLine {
-    /// The options of its `$(…)`, each named for the `sh` parameter it sets, evaluated left to
-    /// right before the command; empty for a line without them.
-    pub opts: Vec<Arg>,
     /// The command: its text, and each `#{…}` to quote for the quote it stands in.
     pub parts: Vec<ShellPart>,
 }
 
 impl ShellLine {
-    /// A line without options.
+    /// A line of these parts.
     #[must_use]
     pub fn new(parts: Vec<ShellPart>) -> Self {
-        Self {
-            opts: Vec::new(),
-            parts,
-        }
+        Self { parts }
     }
 
     fn strip_lines(&mut self) {
-        for opt in &mut self.opts {
-            opt.value.strip_lines();
-        }
         for part in &mut self.parts {
             if let ShellPart::Interp { value, .. } = part {
                 value.strip_lines();

@@ -5443,23 +5443,8 @@ impl<'a> Checker<'a> {
         Type::Unknown
     }
 
-    /// A `$` line (§7.11): the options of its `$(…)`, bound and typed as `sh`'s named
-    /// parameters are, under `sh`'s own rules, then its command's interpolations.
+    /// A `$` line (§7.11): its command's interpolations.
     fn shell_line(&mut self, sc: &mut Scope<'a>, line: &'a ShellLine) {
-        if !line.opts.is_empty() {
-            let sh = stdlib::lookup(None, "sh").expect("the prelude has sh");
-            let mut sig = sh.signature();
-            sig.params.retain(|param| param.name != "cmd");
-            let bound = self.bind(
-                sc,
-                line.command.span,
-                &sig,
-                &line.opts,
-                "$",
-                Words::Resolver,
-            );
-            self.std_rules(sc, line.command.span, sh, &sig, &bound.args);
-        }
         self.interps(sc, &line.command);
     }
 

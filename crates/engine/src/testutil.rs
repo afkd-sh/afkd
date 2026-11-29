@@ -2780,15 +2780,15 @@ pub fn shell_line(body: &Body) -> Option<&str> {
     shell_lines(body).into_iter().next()
 }
 
-/// Every plain `$` line of `body`'s top-level statements, without options, in order — the
-/// multi-line sibling of [`shell_line`].
+/// Every plain `$` line of `body`'s top-level statements, in order — the multi-line sibling
+/// of [`shell_line`].
 #[must_use]
 pub fn shell_lines(body: &Body) -> Vec<&str> {
     let stmts = body.code().map_or(&[][..], |code| &code.body.stmts);
     stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
-            ir::StmtKind::Shell(line) if line.opts.is_empty() => match line.parts.as_slice() {
+            ir::StmtKind::Shell(line) => match line.parts.as_slice() {
                 [ir::ShellPart::Text(cmd)] => Some(cmd.as_str()),
                 _ => None,
             },

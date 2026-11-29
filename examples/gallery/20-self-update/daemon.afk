@@ -39,8 +39,10 @@ afkd_selfupdate :: service(interval) {
     match moved {
       Ok(_) => {
         $ git pull --ff-only
-        // A cold install outlasts a `$` line's 10m, so it writes its own bound.
-        $(timeout=1h) cargo xtask install
+        // A cold install outlasts a `$` line's 10m, so it is an `sh` call with its own bound.
+        if Err(e) := sh("cargo xtask install", timeout=1h, capture=false) {
+          fail("command failed: cargo xtask install (#{e.message})")
+        }
       }
       Err(_) => {}
     }
