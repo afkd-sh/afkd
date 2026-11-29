@@ -21,9 +21,12 @@ pub fn fold_name(name: &str) -> String {
 }
 
 /// The character between a configuration's name and a name it declares, `develop/builder`.
-/// No identifier holds it, so a name with one is a configuration's, and its first one ends the
-/// configuration's name. A plugin's install name, `@scope/name`, holds one of its own, so a name
-/// that starts with `@` is a bare install name: no configuration's name starts with `@`.
+/// A name does not say whether it has a configuration: a package path holds the character too,
+/// `harbor/webapp.build_service`, and a configuration's name and a path's first segment
+/// overlap (`develop`). What a name is declared under is data, `Service::configuration`, set by
+/// [`Config::under`](crate::Config::under); only a name known to be under a configuration may
+/// be split at the first one. A plugin's install name, `@scope/name`, holds one of its own, and
+/// no configuration's name starts with `@`.
 pub const CONFIGURATION_SEPARATOR: char = '/';
 
 /// `name` as the configuration `configuration` declares it, `develop/builder`, or `name` itself
@@ -36,26 +39,17 @@ pub fn qualified(configuration: Option<&str>, name: &str) -> String {
     }
 }
 
-/// The configuration a [`qualified`] name is declared under, `develop` for
-/// `develop/ops::worker.3` or `develop/@acme/kanban`, or `None` for a bare name.
-#[must_use]
-pub fn configuration_of(name: &str) -> Option<&str> {
-    split(name).map(|(configuration, _)| configuration)
-}
-
 /// The name a [`qualified`] name's configuration wrote, `ops::worker.3` for
-/// `develop/ops::worker.3`, or the whole of a bare name, `@acme/kanban` included.
+/// `develop/ops::worker.3`, or the whole of an install name, `@acme/kanban`. Only for a name
+/// known to be qualified, a joined daemon's or an install name: a package path holds the
+/// separator too, so a bare `harbor/webapp.build_service` would lose `harbor/`.
 #[must_use]
 pub fn unqualified(name: &str) -> &str {
-    split(name).map_or(name, |(_, declared)| declared)
-}
-
-/// A [`qualified`] name's configuration and the name it declares, or `None` for a bare name.
-fn split(name: &str) -> Option<(&str, &str)> {
     if name.starts_with('@') {
-        return None;
+        return name;
     }
     name.split_once(CONFIGURATION_SEPARATOR)
+        .map_or(name, |(_, declared)| declared)
 }
 
 #[cfg(test)]
@@ -79,6 +73,13 @@ mod tests {
             ("prune_runs", "prune_runs"),
             // A lone `:` is not touched either.
             ("a:b", "a:b"),
+            // A package's path is part of the identity and holds `/`: the segment keeps it, so
+            // a run dir and a worktree branch nest below the path.
+            (
+                "harbor/webapp.build_service.1",
+                "harbor/webapp.build_service.1",
+            ),
+            ("Harbor/Webapp.Build_Service", "harbor/webapp.build_service"),
         ];
         for (name, segment) in cases {
             assert_eq!(name_segment(name), segment, "{name}");
@@ -89,11 +90,10 @@ mod tests {
         }
     }
 
-    /// A name under a configuration splits at its first separator, and a bare one, whatever
-    /// namespace or instance suffix it carries, a plugin's install name too, belongs to no
-    /// configuration.
+    /// A name known to be under a configuration splits at its first separator, and an install
+    /// name, whatever it carries, is whole.
     #[test]
-    fn a_qualified_name_splits_back_into_its_configuration_and_name() {
+    fn a_qualified_name_splits_back_into_its_name() {
         let cases = [
             (None, "builder", "builder"),
             (None, "ops::worker", "ops::worker"),
@@ -101,6 +101,11 @@ mod tests {
             (Some("develop"), "builder", "develop/builder"),
             (Some("develop"), "ops::worker.3", "develop/ops::worker.3"),
             (Some("nightly-2"), "監視", "nightly-2/監視"),
+            (
+                Some("develop"),
+                "harbor/webapp.build_service",
+                "develop/harbor/webapp.build_service",
+            ),
             // An install name's own separator ends no configuration's name.
             (None, "@acme/kanban", "@acme/kanban"),
             (Some("develop"), "@acme/kanban", "develop/@acme/kanban"),
@@ -108,14 +113,12 @@ mod tests {
         ];
         for (configuration, name, full) in cases {
             assert_eq!(qualified(configuration, name), full, "{full}");
-            assert_eq!(configuration_of(full), configuration, "{full}");
             assert_eq!(unqualified(full), name, "{full}");
         }
         // A name written with a separator of its own, as a string can be, keeps all of it
         // after the first one: `ops/builder` from `develop` names `develop`'s `ops/builder`.
         let foreign = qualified(Some("develop"), "ops/builder");
         assert_eq!(foreign, "develop/ops/builder");
-        assert_eq!(configuration_of(&foreign), Some("develop"));
         assert_eq!(unqualified(&foreign), "ops/builder");
     }
 

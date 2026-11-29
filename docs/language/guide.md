@@ -2650,9 +2650,9 @@ A directory under the config's directory is a package of its own. Move the build
   build/services.afk    package build
 ```
 
-- The directory's name is the package's name, so `build/` is package `build`. It is written in `lower_snake`, as a proc's name is.
+- The directory's path from the config's directory is the package's name, so `build/` is package `build`, and a package in `acme/web/` is `acme/web`. Every directory of the path is written in `lower_snake`, as a proc's name is.
 - No file says which package it belongs to: the language has no `package` line, and a file's directory decides.
-- An `import` line, `import "build"`, loads the package, and in that file its names are `build.run_check`, `build.CHECKS` and so on. An import path starts at the config's directory, whichever file imports it.
+- An `import` line, `import "build"`, loads the package, and in that file its names are `build.run_check`, `build.CHECKS` and so on. An import path starts at the config's directory, whichever file imports it, and binds the path's last segment: `import "acme/web"` binds `web`. Two imports in one file that end in the same segment take `as` on one of them, `import "wharf/web" as wharf_web`.
 - Importing a package loads all of it, its services included. `nightly` and `verify` run though `daemon.afk` names neither.
 
 Full rules: [packages](reference.md#121-packages), [`import`](reference.md#124-import).
@@ -2670,7 +2670,7 @@ afkd run build.verify
 build.verify: run started
 ```
 
-Its runs go under `~/.local/state/afkd/runs/build.verify/`. Inside the config, the name is whatever the importing file calls the package: `build.verify` beside `import "build"`, `ci.verify` beside `import "build" as ci`. The service's own name, outside the config, stays `build.verify`.
+Its runs go under `~/.local/state/afkd/runs/build.verify/`. Inside the config, the name is whatever the importing file calls the package: `build.verify` beside `import "build"`, `ci.verify` beside `import "build" as ci`. The service's own name, outside the config, stays `build.verify`. A package in a nested directory is named by its whole path: `acme/web.deploy` on the command line, in `afkd top`'s group `acme/web` and under `runs/acme/web.deploy/`, so `acme/web` and `wharf/web` are two packages whose services never meet.
 
 Full rules: [name resolution](reference.md#126-name-resolution), [qualified identity](reference.md#127-qualified-identity).
 

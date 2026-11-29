@@ -22,7 +22,7 @@ names the words a term replaced: they do not appear in new text or new code.
 | **hook** | A trigger kind's own `on_*` slot, such as a tracker's `on_claim` or `on_done`. | — |
 | **copy** | One of a service's instances: `develop.0`, `develop.1`. | `develop+1` |
 | **proc** | A named, typed piece of code, called like a function: `lint_and_test()`. | workflow |
-| **package** | A directory of `.afk` files, named after the directory and loaded by its path from the config root, `import "shared"`. The entry file's directory is package `main`. | namespace, include, fragment |
+| **package** | A directory of `.afk` files, named by its path from the config root and loaded by it, `import "shared"`; an import binds the path's last segment. The entry file's directory is package `main`. | namespace, include, fragment |
 | **step** | One node of the run tree: a call, an agent call, a `$` line, a scope, a branch. | — |
 | **result**, **reply** | The value of a command-like call (`sh`, `fs.*`, `afkd.*`) and of an agent call, a `result[T, E]`: `Ok` when it worked, `Err` of its error when it did not, read with `match` or `ok(…) ??`, or asked with `result.is_ok` or `result.is_err`. A failed one never fails the run by itself. | — |
 | **scope**, **withable** | What `with` enters for one block (a worktree, a lane's place, an env overlay), and a call that returns one: `git.worktree(...)`, `queue(...)`, `env.vars(...)`. A jail is entered by `jailed`, not by `with`. | the `in_*` steps |

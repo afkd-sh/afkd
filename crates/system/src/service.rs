@@ -438,6 +438,7 @@ impl ServiceRunner {
                 ctx.trace.clone_from(&base.trace);
                 ctx.control = base.control.clone();
                 ctx.service.clone_from(&base.service);
+                ctx.configuration.clone_from(&base.configuration);
                 ctx.payload.clone_from(&base.payload);
                 ctx.slot_values.clone_from(&base.slot_values);
                 ctx
@@ -815,6 +816,7 @@ mod tests {
     fn agent(name: &str) -> Agent {
         Agent {
             name: name.into(),
+            configuration: None,
             namespace: String::new(),
             line: 1,
             file: PathBuf::new(),
@@ -1158,6 +1160,7 @@ mod tests {
             afkd_engine::log::stdio_sink(),
             ControlHandle::noop(),
             "probe".into(),
+            None,
             afkd_engine::trace::TraceHandle::noop(),
             false,
         )
@@ -2464,6 +2467,7 @@ mod tests {
             Arc::clone(&sink),
             ControlHandle::noop(),
             "site".into(),
+            None,
             trace_handle,
             false,
         );

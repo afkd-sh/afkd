@@ -385,6 +385,57 @@ mod tests {
         assert_eq!(rows[0].run, under);
     }
 
+    /// A package named by a path puts its services below the path's segments, `harbor/webapp`,
+    /// and a joined daemon's below the configuration's root too: both lay out as nested dirs, and
+    /// each service lists by its path from the base, beside a root package's.
+    #[test]
+    fn a_package_paths_services_list_below_its_segments_bare_and_under_a_configuration() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let ran = [
+            opened(1, None, NodeKind::Cmd, "./build.sh — ビルド", ""),
+            closed(1, NodeStatus::Ok, 40, None, None, None, None),
+        ];
+        let bare = "261128-080039-unit-4AK7KNpS-1";
+        let under = "261128-080040-unit-Pbb7Krh9-1";
+        let root = "261128-080041-unit-WbT7KXG4-1";
+        write_corpus_run(home.path(), "harbor/webapp.build_service", bare, &ran, 40);
+        write_corpus_run(
+            home.path(),
+            "develop/harbor/webapp.build_service",
+            under,
+            &ran,
+            40,
+        );
+        write_corpus_run(home.path(), "shared.cleanup", root, &ran, 40);
+        let bases = RunBases::kept(base(&home));
+
+        assert_eq!(
+            backfill::service_segments(&bases),
+            [
+                "develop",
+                "develop/harbor",
+                "develop/harbor/webapp.build_service",
+                "harbor",
+                "harbor/webapp.build_service",
+                "shared.cleanup",
+            ]
+        );
+        let rows = collect(&bases, None, RUNS_LIMIT).expect("the corpus lists");
+        let mut named: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.service.as_str(), row.run.as_str()))
+            .collect();
+        named.sort_unstable();
+        assert_eq!(
+            named,
+            [
+                ("develop/harbor/webapp.build_service", under),
+                ("harbor/webapp.build_service", bare),
+                ("shared.cleanup", root),
+            ]
+        );
+    }
+
     #[test]
     fn collect_narrows_to_one_service() {
         // Every spelling of one service is one query — the name as the operator knows

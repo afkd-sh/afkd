@@ -54,10 +54,10 @@ fn the_selfdev_fixture_resolves_clean() {
 }
 
 #[test]
-fn a_package_path_binds_the_import_that_loaded() {
-    // `import "clients/acme"` binds `acme`. Of two paths with one name, the one that
-    // loaded binds it: `util.MAX` is `a/util`'s, never `b/util`'s, renamed or not. The
-    // errors are `names/a_package_path_binds_its_last_segment`'s.
+fn two_package_paths_with_one_last_segment_both_load_and_bind_apart() {
+    // `import "clients/acme"` binds `acme`. `a/util` and `b/util` both load: the file binds
+    // `util` to `a/util` and `b_util` to `b/util`, so `util.MAX` is `a/util`'s. The errors
+    // are `names/a_missing_path_binds_nothing_and_an_unimported_one_hints_its_path`'s.
     let dir = config_dir(&[
         (
             "daemon.afk",
@@ -87,7 +87,7 @@ LIMIT :: acme.QUOTA + util.MAX
 #[test]
 fn a_package_imported_with_as_binds_only_its_as_name() {
     // `as` renames a package import in its file only, and a sibling file importing it
-    // without `as` reaches it as `acme`. The identity stays `acme.QUOTA` (§3.6). The
+    // without `as` reaches it as `acme`. The identity stays `clients/acme.QUOTA` (§3.6). The
     // errors are `names/a_package_imported_with_as_binds_only_its_as_name`'s.
     let dir = config_dir(&[
         (
@@ -114,8 +114,8 @@ LIMIT :: acme_client.QUOTA + 1
     assert_eq!(value("LIMIT"), Some("4".into()));
     assert_eq!(value("QUOTA_TOO"), Some("3".into()));
     assert_eq!(
-        resolved.packages["acme"].names["QUOTA"].identity,
-        "acme.QUOTA"
+        resolved.packages["clients/acme"].names["QUOTA"].identity,
+        "clients/acme.QUOTA"
     );
     let main = &program.packages["main"].files;
     let scope = |path: &str| {
@@ -125,13 +125,13 @@ LIMIT :: acme_client.QUOTA + 1
     assert_eq!(
         scope("daemon.afk").into_iter().collect::<Vec<_>>(),
         [
-            ("acme_client".to_owned(), "acme".to_owned()),
+            ("acme_client".to_owned(), "clients/acme".to_owned()),
             ("gone".to_owned(), "missing".to_owned()),
         ]
     );
     assert_eq!(
         scope("other.afk").into_iter().collect::<Vec<_>>(),
-        [("acme".to_owned(), "acme".to_owned())]
+        [("acme".to_owned(), "clients/acme".to_owned())]
     );
 }
 

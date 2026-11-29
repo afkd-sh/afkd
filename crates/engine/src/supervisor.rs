@@ -46,6 +46,10 @@ use crate::trigger::{DriveOutcome, Trigger};
 pub struct SupervisedService {
     /// A label for the service (used to name its thread).
     pub name: String,
+    /// The configuration the name is declared under ([`afkd_lang::Service::configuration`]),
+    /// stamped onto every run so `self` and the names a run uses resolve within it; `None`
+    /// for a daemon running its own files.
+    pub configuration: Option<String>,
     /// Whether the service arms at process boot; `false` parks it `Stopped` without running
     /// `init`. Boot-only: a control `Start` always arms.
     pub autostart: bool,
@@ -92,6 +96,7 @@ impl std::fmt::Debug for SupervisedService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SupervisedService")
             .field("name", &self.name)
+            .field("configuration", &self.configuration)
             .field("autostart", &self.autostart)
             .field("stop_on_error", &self.stop_on_error)
             .field("keeps_runs", &self.keeps_runs)
@@ -130,6 +135,9 @@ pub struct ReportingRunner {
     control: ControlHandle,
     /// The service's name, stamped as [`RunContext::service`] so a step can resolve `self`.
     service: String,
+    /// The configuration the service's name is declared under, stamped as
+    /// [`RunContext::configuration`].
+    configuration: Option<String>,
     /// The service's trace observer handle.
     trace: TraceHandle,
     /// When set, the first faulted run enqueues a [`ServiceControl::Stop`] for this
@@ -150,6 +158,7 @@ impl std::fmt::Debug for ReportingRunner {
             .field("handle", &self.handle)
             .field("control", &self.control)
             .field("service", &self.service)
+            .field("configuration", &self.configuration)
             .field("trace", &self.trace)
             .field("stop_on_error", &self.stop_on_error)
             .field("on_fail", &self.on_fail)
@@ -160,14 +169,20 @@ impl std::fmt::Debug for ReportingRunner {
 
 impl ReportingRunner {
     /// Wraps `inner`, binding the service's report handle, log sink, the supervisor's control
-    /// handle and the service name onto every run. Its runs hold a latch of their own until
-    /// [`with_in_flight`](Self::with_in_flight) shares the spec's.
+    /// handle, the service name and the configuration it is declared under onto every run. Its
+    /// runs hold a latch of their own until [`with_in_flight`](Self::with_in_flight) shares
+    /// the spec's.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per seam the runner stamps on every run"
+    )]
     pub fn new(
         inner: Arc<dyn StepsRunner + Send + Sync>,
         handle: ReportHandle,
         sink: Arc<dyn LogSink>,
         control: ControlHandle,
         service: String,
+        configuration: Option<String>,
         trace: TraceHandle,
         stop_on_error: bool,
     ) -> Self {
@@ -178,6 +193,7 @@ impl ReportingRunner {
             sink,
             control,
             service,
+            configuration,
             trace,
             stop_on_error,
             in_flight,
@@ -208,6 +224,7 @@ impl ReportingRunner {
             log: Arc::clone(&self.sink),
             control: self.control.clone(),
             service: Some(self.service.clone()),
+            configuration: self.configuration.clone(),
             ..base.clone()
         }
     }
@@ -674,6 +691,7 @@ fn build_retained(
     )]
     let SupervisedService {
         name,
+        configuration,
         autostart: _,
         stop_on_error,
         keeps_runs,
@@ -699,6 +717,7 @@ fn build_retained(
             Arc::clone(&sink),
             ControlHandle::new(control.clone(), roster.clone()),
             name.clone(),
+            configuration,
             trace,
             stop_on_error,
         )
@@ -1872,6 +1891,7 @@ mod tests {
     fn service(name: &str, ticks: Vec<Tick>) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             // Boot-arm by default; the autostart tests set this explicitly.
             autostart: true,
             stop_on_error: false,
@@ -1951,6 +1971,7 @@ mod tests {
     fn manual_service(name: &str, runner: &Arc<CountingRunner>) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -1994,6 +2015,7 @@ mod tests {
         let lifecycle_base = base().with_sandbox(sandbox);
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -2471,6 +2493,7 @@ mod tests {
     ) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -2642,6 +2665,7 @@ mod tests {
             stdio_sink(),
             ControlHandle::new(control, Roster::default()),
             "svc".to_owned(),
+            None,
             TraceHandle::noop(),
             false,
         )
@@ -2753,6 +2777,7 @@ mod tests {
                 stdio_sink(),
                 ControlHandle::new(control, Roster::default()),
                 "svc".to_owned(),
+                None,
                 TraceHandle::noop(),
                 false,
             );
@@ -2794,6 +2819,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn LogSink>,
             ControlHandle::new(control, Roster::default()),
             "svc".to_owned(),
+            None,
             TraceHandle::noop(),
             stop_on_error,
         );
@@ -3029,6 +3055,7 @@ mod tests {
             stdio_sink(),
             ControlHandle::new(control, Roster::default()),
             "svc".to_owned(),
+            None,
             TraceHandle::noop(),
             false,
         )
@@ -3100,6 +3127,7 @@ mod tests {
                 stdio_sink(),
                 ControlHandle::new(control, Roster::default()),
                 "svc".to_owned(),
+                None,
                 TraceHandle::noop(),
                 false,
             )
@@ -3248,6 +3276,7 @@ mod tests {
     ) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error,
             keeps_runs: true,
@@ -3529,6 +3558,7 @@ mod tests {
     fn stop_level_service(runner: StopLevelRunner) -> SupervisedService {
         SupervisedService {
             name: "svc".to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -4359,6 +4389,7 @@ mod tests {
         let _gate = runner.gate(); // kept closed: the run (and thus the Stop join) hangs
         let svc = SupervisedService {
             name: "svc".to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -4444,6 +4475,7 @@ mod tests {
         let loop_stop_a = runner_a.loop_stop();
         let a = SupervisedService {
             name: "A".to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -4629,6 +4661,7 @@ mod tests {
         let loop_stop_a = runner_a.loop_stop();
         let a = SupervisedService {
             name: "A".to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -5550,6 +5583,7 @@ mod tests {
         let gate = runner.gate();
         let svc = SupervisedService {
             name: "svc".to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -5835,6 +5869,7 @@ mod tests {
         let loop_stop = runner.loop_stop();
         let svc = SupervisedService {
             name: "svc".to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -5995,6 +6030,7 @@ mod tests {
     fn gated_service(name: &str, runner: GatedRunner) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -6363,6 +6399,7 @@ mod tests {
     fn self_terminating_service(name: &str) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -7433,6 +7470,7 @@ mod tests {
     ) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -8216,6 +8254,7 @@ mod tests {
     fn capturing_service(name: &str, runner: Arc<CapturingRunner>) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -8346,6 +8385,7 @@ mod tests {
 
         let svc = SupervisedService {
             name: "svc".to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -9896,6 +9936,7 @@ mod tests {
     ) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
+            configuration: None,
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -10531,6 +10572,7 @@ mod tests {
             stdio_sink(),
             ControlHandle::noop(),
             "svc".into(),
+            None,
             TraceHandle::noop(),
             false,
         )

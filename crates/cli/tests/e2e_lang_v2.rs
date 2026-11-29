@@ -489,3 +489,135 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A package `<name>/webapp` whose interval service `build_service` calls its own package's
+/// proc, writes the branch of its run's `git.worktree` into its run's scratch dir, and then
+/// marks `<name>.marker` so it runs once.
+fn webapp_package(name: &str) -> String {
+    format!(
+        r#"import "afkd"; import "std:git"; import "svc:interval"
+
+say :: proc() {{
+  $ echo proc of {name}
+}}
+
+build_service :: service(interval) {{
+  every     100ms
+  keep_runs Always
+
+  on_run proc(run: afkd.Run) {{
+    match sh("test ! -f {name}.marker") {{
+      Ok(_) => {{
+        say()
+        with git.worktree("HEAD") {{
+          $ git branch --show-current > #{{run.scratch_dir}}/branch.txt
+        }}
+        $ touch {name}.marker
+      }}
+      Err(_) => {{ }}
+    }}
+  }}
+}}
+"#
+    )
+}
+
+/// What `service`'s kept runs hold: every run log joined, and each branch a run wrote.
+fn webapp_runs(home: &Path, service: &str) -> (String, Vec<String>) {
+    let logs = run_logs(home, service);
+    let text = logs
+        .iter()
+        .map(|log| std::fs::read_to_string(log).expect("read a run.log"))
+        .collect();
+    let branches = logs
+        .iter()
+        .filter_map(|log| std::fs::read_to_string(log.with_file_name("branch.txt")).ok())
+        .map(|branch| branch.trim_end().to_owned())
+        .collect();
+    (text, branches)
+}
+
+#[test]
+fn two_packages_ending_alike_run_under_their_whole_paths() {
+    // `harbor/webapp` and `wharf/webapp` are two packages of one configuration: each
+    // service runs under its own path, in a run directory and on a branch of its own, and a
+    // root package beside them keeps its one segment.
+    if !git_available() {
+        eprintln!("SKIP e2e_lang_v2: `git` not found on PATH (the lang and system unit tests remain the proof).");
+        return;
+    }
+    let home = dir_with_config(
+        "import \"harbor/webapp\"\nimport \"wharf/webapp\" as wharf_webapp\nimport \"shared\"\n",
+    );
+    write_sibling(
+        home.path(),
+        "harbor/webapp/app.afk",
+        &webapp_package("harbor"),
+    );
+    write_sibling(
+        home.path(),
+        "wharf/webapp/app.afk",
+        &webapp_package("wharf"),
+    );
+    write_sibling(
+        home.path(),
+        "shared/shared.afk",
+        "import \"afkd\"; import \"svc:interval\"\n\nwatch :: service(interval) {\n  every     100ms\n  keep_runs Always\n\n  on_run proc(run: afkd.Run) {\n    match sh(\"test -f harbor.marker && test -f wharf.marker\") {\n      Ok(_) => {\n        $ touch done.marker\n      }\n      Err(_) => { }\n    }\n  }\n}\n",
+    );
+    git_init_repo(home.path());
+
+    let validate = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&validate.stderr);
+    assert_eq!(validate.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(stderr, "", "two packages ending alike load clean");
+
+    let out = run_observing(home.path(), DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+
+    let runs = runs_root(home.path());
+    assert!(
+        !runs.join("webapp.build_service").exists(),
+        "no run dir named by the leaf"
+    );
+    for (service, own, other) in [
+        ("harbor/webapp.build_service", "harbor", "wharf"),
+        ("wharf/webapp.build_service", "wharf", "harbor"),
+    ] {
+        assert!(runs.join(service).is_dir(), "no run dir for {service}");
+        let (logs, branches) = webapp_runs(home.path(), service);
+        assert!(
+            logs.contains(&format!("proc of {own}")),
+            "{service} called its own package's proc:\n{logs}"
+        );
+        assert!(
+            !logs.contains(&format!("proc of {other}")),
+            "{service} reached the other package's proc:\n{logs}"
+        );
+        let prefix = format!("afkd/run/{service}/");
+        assert!(
+            branches.iter().any(|branch| branch
+                .strip_prefix(&prefix)
+                .is_some_and(|token| !token.is_empty() && !token.contains('/'))),
+            "no branch `{prefix}<token>` among {branches:?}"
+        );
+    }
+    assert!(
+        !run_logs(home.path(), "shared.watch").is_empty(),
+        "the root package's service runs as `shared.watch`"
+    );
+
+    let listed = run_subcommand_args(home.path(), &["runs"]);
+    let table = String::from_utf8_lossy(&listed.stdout);
+    assert_eq!(listed.status.code(), Some(0), "{table}");
+    for service in [
+        "harbor/webapp.build_service",
+        "wharf/webapp.build_service",
+        "shared.watch",
+    ] {
+        assert!(
+            table.contains(service),
+            "`afkd runs` lists {service}:\n{table}"
+        );
+    }
+}

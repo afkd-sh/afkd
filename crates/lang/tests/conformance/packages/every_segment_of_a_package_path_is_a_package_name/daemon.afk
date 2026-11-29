@@ -1,0 +1,6 @@
+// case: fail
+// spec: 12.1, 12.4
+// Every segment of the path names a package, not only the last: `Clients/acme` is refused
+// at `Clients`, so its identity is a valid git ref and the case fold collides with nothing.
+import "Clients/acme" // error: directory "Clients/acme/" cannot be a package: "Clients" is not a lower_snake name // hint: rename the directory to "clients"
+import "clients/queue/acme" // error: directory "clients/queue/acme/" cannot be a package: "queue" is a reserved word // hint: rename the directory

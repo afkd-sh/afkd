@@ -67,6 +67,9 @@ impl StripSpans for Service {
         )]
         let Self {
             name: _,
+            // Not a span: part of the identity, so a service moved to another configuration
+            // is an orphan and an add.
+            configuration: _,
             line,
             // A span too: the same service written in another file of its package is the
             // same service.
@@ -122,6 +125,8 @@ impl StripSpans for Agent {
         )]
         let Self {
             name: _,
+            // Not a span: part of the identity.
+            configuration: _,
             // Not a span: a pure function of the kept `name`.
             namespace: _,
             line,

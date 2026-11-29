@@ -1,7 +1,7 @@
 // 12 — import: share definitions across files
 //
 // A config is a tree of packages, and a package is a directory: every `.afk` file
-// directly in one directory is part of that one package, named after the directory.
+// directly in one directory is part of that one package, named by its path from the config root.
 // This file's own directory is package `main`. `import "shared"` loads the package in
 // `shared/`, a path from this directory, and its definitions are then reached as
 // `shared.<name>`. Reach for it to define an agent (or a proc, or a jail) once and
@@ -9,7 +9,8 @@
 //
 // Here the `reviewer` agent lives in `shared/agents.afk` and is called below as
 // `shared.reviewer`. A deeper directory is imported by its whole path,
-// `import "clients/acme"`, and named by its last segment, `acme`.
+// `import "clients/acme"`, which names the package `clients/acme` and binds its last
+// segment, `acme`.
 
 import "svc:daily"
 

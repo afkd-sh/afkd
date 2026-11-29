@@ -62,6 +62,29 @@ pub fn v2_agent_schema(decl: &PluginKind) -> afkd_lang::schema::Schema {
 /// beside the task.
 const CALL: &str = "run";
 
+/// One agent's settings block, lowered to JSON once, with the configuration its name is
+/// declared under: data from `afkd_lang::Agent::configuration`, not read out of the name, since a
+/// package path holds `/` too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSettings {
+    /// The configuration the agent's name is declared under, `None` for a daemon running its
+    /// own files.
+    pub configuration: Option<String>,
+    /// The settings the plugin is sent.
+    pub settings: serde_json::Value,
+}
+
+impl AgentSettings {
+    /// `settings` of an agent declared under `configuration`.
+    #[must_use]
+    pub fn new(configuration: Option<String>, settings: serde_json::Value) -> Self {
+        Self {
+            configuration,
+            settings,
+        }
+    }
+}
+
 /// A worker backed by an installed plugin's executable: one shared worker for every service,
 /// configured per agent, one child per task.
 pub struct PluginWorker {
@@ -77,8 +100,9 @@ pub struct PluginWorker {
     exec: PathBuf,
     /// The plugin's state directory, which every task's child is handed.
     state_dir: Option<PathBuf>,
-    /// Each agent's settings block, lowered to JSON once; an absent agent sends `{}`.
-    settings: BTreeMap<String, serde_json::Value>,
+    /// Each agent's settings block, lowered to JSON once, with its configuration; an absent
+    /// agent sends `{}`.
+    settings: BTreeMap<String, AgentSettings>,
     /// The keys the kind's agent sends, which a made agent's settings are lowered by.
     own: afkd_lang::schema::Schema,
     process_groups: Arc<ChildProcessGroups>,
@@ -103,7 +127,7 @@ impl PluginWorker {
     /// The worker for `decl`'s kind.
     pub fn new(
         decl: &PluginKind,
-        settings: BTreeMap<String, serde_json::Value>,
+        settings: BTreeMap<String, AgentSettings>,
         process_groups: Arc<ChildProcessGroups>,
     ) -> Self {
         let reply = decl
@@ -305,7 +329,11 @@ impl Worker for PluginWorker {
                 // rather than type-errors.
                 settings: made
                     .as_ref()
-                    .or_else(|| self.settings.get(&task.agent_name))
+                    .or_else(|| {
+                        self.settings
+                            .get(&task.agent_name)
+                            .map(|agent| &agent.settings)
+                    })
                     .unwrap_or(&empty),
                 state_dir: state_dir.to_string_lossy().into_owned(),
             });
@@ -383,13 +411,13 @@ impl Worker for PluginWorker {
         // An agent a call made carries the settings it was made with, which the body wrote as
         // data; a declared one is the configuration's own.
         if task.made.is_none() {
-            if !self.settings.contains_key(&task.agent_name) {
+            let Some(agent) = self.settings.get(&task.agent_name) else {
                 return Err(self.refused(format!(
                     "it holds no settings for the agent `{}`",
                     task.agent_name
                 )));
-            }
-            if afkd_lang::configuration_of(&task.agent_name) != record.configuration() {
+            };
+            if agent.configuration.as_deref() != record.configuration() {
                 return Err(self.refused(format!(
                     "the agent `{}` is not one of this scope's configuration",
                     task.agent_name
@@ -766,7 +794,7 @@ role = "worker"
         let built = serde_json::json!({"model": "fast"});
         let worker = PluginWorker::new(
             &decl,
-            BTreeMap::from([("bot".to_owned(), built)]),
+            BTreeMap::from([("bot".to_owned(), AgentSettings::new(None, built))]),
             ChildProcessGroups::new(),
         );
         let text = |t: &str| Value::Str(t.into());
@@ -816,7 +844,7 @@ role = "worker"
         let settings = serde_json::json!({"model": "fast — 速い", "label": ["ünï"]});
         let with_settings = PluginWorker::new(
             &decl,
-            BTreeMap::from([("bot".to_owned(), settings.clone())]),
+            BTreeMap::from([("bot".to_owned(), AgentSettings::new(None, settings.clone()))]),
             ChildProcessGroups::new(),
         );
         assert_eq!(
@@ -1738,7 +1766,10 @@ main = true
             );
             let settings = BTreeMap::from([(
                 "develop/cards".to_owned(),
-                serde_json::Value::Object(serde_json::Map::new()),
+                AgentSettings::new(
+                    Some("develop".to_owned()),
+                    serde_json::Value::Object(serde_json::Map::new()),
+                ),
             )]);
             let worker = PluginWorker::new(&decl, settings, groups).with_imports(table);
 
@@ -1748,6 +1779,7 @@ main = true
             std::fs::create_dir_all(&scratch).expect("mk the scratch dir");
             let record = RunContext::new(work.clone(), scratch, RunToken::new("run-jailed"))
                 .with_service("develop/cards")
+                .with_configuration("develop")
                 .with_sandbox(SandboxStack(vec![level(
                     "read_write",
                     &[&work.to_string_lossy(), "@{run:scratch_dir}"],
@@ -1930,7 +1962,10 @@ main = true
         task.agent_name = "ops/cards".to_owned();
         jail.refused(&task, None, "holds no settings for the agent `ops/cards`");
         // A worker that held settings for it still serves its own configuration only.
-        let held = BTreeMap::from([("ops/cards".to_owned(), serde_json::json!({}))]);
+        let held = BTreeMap::from([(
+            "ops/cards".to_owned(),
+            AgentSettings::new(Some("ops".to_owned()), serde_json::json!({})),
+        )]);
         let decl = kind_from(jail.tmp.path());
         let table = ProviderSettings::with_imports(
             BTreeMap::new(),
@@ -1954,6 +1989,52 @@ main = true
             unwired.run_jailed(&jail.task(), &jail.record, None),
             Err(WorkerError::Prepare(_))
         ));
+    }
+
+    /// An agent of a package named by a path, `harbor/webapp.reviewer`, is no other
+    /// configuration's for the `/` in its name: on a daemon running its own files, its record
+    /// holds no configuration, and the agent's, which is data, holds none either.
+    #[test]
+    fn a_bare_agent_of_a_nested_package_passes_on_a_record_with_no_configuration() {
+        let jail = Jail::new(&[IMPORTED]);
+        let decl = kind_from(jail.tmp.path());
+        let held = BTreeMap::from([(
+            "harbor/webapp.reviewer".to_owned(),
+            AgentSettings::new(None, serde_json::json!({})),
+        )]);
+        let table = ProviderSettings::with_imports(
+            BTreeMap::new(),
+            ["@local/linear".to_owned(), IMPORTED.to_owned()]
+                .into_iter()
+                .collect(),
+        );
+        let groups = ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&jail.seen))));
+        let worker = PluginWorker::new(&decl, held, groups).with_imports(table);
+        // The scope is the daemon's own: no configuration, as the agent's.
+        let mut record = jail.record.clone();
+        record.service = Some("harbor/webapp.build_service".to_owned());
+        record.configuration = None;
+        let task = WorkerTask {
+            agent_name: "harbor/webapp.reviewer".to_owned(),
+            ..jail.task()
+        };
+        let outcome = worker
+            .run_jailed(&task, &record, None)
+            .expect("the plugin answers");
+        assert_eq!(outcome, RunOutcome::finished());
+        assert!(jail.marker.exists(), "the plugin was started");
+
+        // The same agent under a record of `develop` is another configuration's.
+        let develop = jail.record.clone();
+        match worker.run_jailed(&task, &develop, None) {
+            Err(WorkerError::Prepare(why)) => assert!(
+                why.contains(
+                    "the agent `harbor/webapp.reviewer` is not one of this scope's configuration"
+                ),
+                "{why}"
+            ),
+            other => panic!("not refused: {other:?}"),
+        }
     }
 
     #[test]

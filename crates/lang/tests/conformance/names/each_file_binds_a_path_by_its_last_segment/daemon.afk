@@ -1,0 +1,8 @@
+// case: check
+// spec: 12.3, 12.4, 12.7
+// `import "clients/acme"` binds `acme`. `a/util` and `b/util` are two packages, and each
+// file that imports one binds `util`; `other.afk` binds `b/util`'s.
+import "clients/acme"
+import "a/util"
+
+LIMIT :: acme.QUOTA + util.MAX

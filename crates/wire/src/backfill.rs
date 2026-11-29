@@ -366,31 +366,41 @@ pub fn run_listing(service_runs: &ServiceRuns, n: usize) -> Vec<RunEntry> {
 
 /// The services with a run corpus: the on-disk segments under either base, sorted and each
 /// once. Not registry names, since the fold is not reversible, which is what lets a pool copy
-/// list. A configuration's services sit one level down, under the configuration's root
-/// (`develop/builder`): a dir that holds no run may be one, so its child dirs are segments too,
-/// and one of them that holds no run lists no row. A dot dir is no service at either level,
-/// such as a configuration's `.work`.
+/// list. A service sits below its package's path (`harbor/webapp.build_service`) and its
+/// configuration's root (`develop/builder`, `develop/harbor/webapp.build_service`): a dir
+/// that holds no run may be one of those, so its child dirs are segments too, as
+/// `<parent>/<child>` at every depth up to [`MAX_SEGMENT_DEPTH`], and one of them that holds no
+/// run lists no row. A dot dir is no service at any level, such as a configuration's `.work`.
 pub(crate) fn service_segments(bases: &RunBases) -> Vec<String> {
     let mut segments = Vec::new();
     for base in [&bases.kept, &bases.live].into_iter().flatten() {
-        for dir in child_dirs(base) {
-            let parent = base.join(&dir);
-            let children = child_dirs(&parent);
-            if !children
-                .iter()
-                .any(|child| is_real_run_dir(&parent.join(child)))
-            {
-                let under = children
-                    .iter()
-                    .map(|child| afkd_lang::qualified(Some(&dir), child));
-                segments.extend(under);
-            }
-            segments.push(dir);
-        }
+        segments_below(base, None, 1, &mut segments);
     }
     segments.sort();
     segments.dedup();
     segments
+}
+
+/// How many levels of dirs below a runs base [`service_segments`] reads: a configuration and a
+/// package path of up to five segments, the last of which is the dir `<leaf>.<service>`, so the
+/// service is no level of its own.
+const MAX_SEGMENT_DEPTH: usize = 6;
+
+/// Adds the child dirs of `dir`, the dir `prefix` names, at `depth` levels below the base, as
+/// segments, and goes into each that holds no real run dir while `depth` is within
+/// [`MAX_SEGMENT_DEPTH`].
+fn segments_below(dir: &Path, prefix: Option<&str>, depth: usize, out: &mut Vec<String>) {
+    for child in child_dirs(dir) {
+        let segment = afkd_lang::qualified(prefix, &child);
+        let path = dir.join(&child);
+        let holds_run = child_dirs(&path)
+            .iter()
+            .any(|grandchild| is_real_run_dir(&path.join(grandchild)));
+        if !holds_run && depth < MAX_SEGMENT_DEPTH {
+            segments_below(&path, Some(&segment), depth + 1, out);
+        }
+        out.push(segment);
+    }
 }
 
 /// The names of `dir`'s child dirs, dot dirs left out; none when it does not read.

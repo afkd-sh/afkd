@@ -75,9 +75,7 @@ pub use model::{
     Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_CAPACITY,
     MAX_QUEUE_WEIGHT,
 };
-pub use namespace::{
-    configuration_of, fold_name, name_segment, qualified, unqualified, CONFIGURATION_SEPARATOR,
-};
+pub use namespace::{fold_name, name_segment, qualified, unqualified, CONFIGURATION_SEPARATOR};
 pub use naming::Case;
 pub use network::{
     is_loopback, parse_network_entry, Destination, EntryHost, EntryPort, NetworkEntry,

@@ -1,0 +1,10 @@
+// `util.LIMIT` below is `b/util`'s, and this file's `util` is not `daemon.afk`'s.
+import "afkd"
+import "svc:manual"
+import "b/util"
+
+second :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo #{util.LIMIT}
+  }
+}

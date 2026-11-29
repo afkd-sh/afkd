@@ -110,6 +110,11 @@ pub struct RunContext {
     /// The name of the service this run belongs to, so a step can resolve `self`; `None`
     /// outside a supervised service.
     pub service: Option<String>,
+    /// The configuration the service's name is declared under
+    /// (`afkd_lang::Service::configuration`), `None` for a daemon running its own files. Data,
+    /// not parsed out of `service`: a package path holds `/` too, so
+    /// `harbor/webapp.build_service` names no configuration.
+    pub configuration: Option<String>,
     /// The run's log sink for per-step diagnostics, the console by default, so an
     /// interactive front-end can keep them off its alternate screen.
     pub log: Arc<dyn LogSink>,
@@ -219,6 +224,7 @@ impl std::fmt::Debug for RunContext {
             .field("report", &self.report)
             .field("control", &self.control)
             .field("service", &self.service)
+            .field("configuration", &self.configuration)
             .field("log", &"<log-sink>")
             .field("captured_output", &"<captured-output>")
             .field("trace", &self.trace)
@@ -257,6 +263,7 @@ impl RunContext {
             report: ReportHandle::noop(),
             control: ControlHandle::noop(),
             service: None,
+            configuration: None,
             log: stdio_sink(),
             captured_output: None,
             trace: TraceHandle::noop(),
@@ -484,9 +491,15 @@ impl RunContext {
     /// configuration.
     #[must_use]
     pub fn configuration(&self) -> Option<&str> {
-        self.service
-            .as_deref()
-            .and_then(afkd_lang::configuration_of)
+        self.configuration.as_deref()
+    }
+
+    /// A copy of this context carrying `configuration` as the configuration its service is
+    /// declared under.
+    #[must_use]
+    pub fn with_configuration(mut self, configuration: impl Into<String>) -> Self {
+        self.configuration = Some(configuration.into());
+        self
     }
 
     /// The name of the definition the run's code names `name`: the one its configuration

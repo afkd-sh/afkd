@@ -1,0 +1,8 @@
+// case: check
+// spec: 12.3, 12.4, 12.7
+// The same two imports with `as` on one: each package keeps its whole path as its name,
+// and the file binds `webapp` and `wharf_webapp`.
+import "harbor/webapp"
+import "wharf/webapp" as wharf_webapp
+
+PORTS :: [webapp.PORT, wharf_webapp.PORT]

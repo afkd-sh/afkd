@@ -800,6 +800,14 @@ bosse :: service(interval) {
         for name in develop.iter().chain(&bosse) {
             assert_check_ref_format(&format!("afkd/run/{}/{raw}", afkd_lang::name_segment(name)));
         }
+        // A package named by its path, bare and under a configuration, nests the branch below
+        // the path's segments.
+        for name in [
+            "harbor/webapp.build_service.1",
+            "develop/harbor/webapp.build_service.1",
+        ] {
+            assert_check_ref_format(&format!("afkd/run/{}/{raw}", afkd_lang::name_segment(name)));
+        }
 
         let repo = init_repo();
         let mut wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());

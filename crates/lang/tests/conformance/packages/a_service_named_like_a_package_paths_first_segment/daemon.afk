@@ -1,0 +1,13 @@
+// case: fail
+// spec: 12.7
+// A service of main named `harbor` runs under `runs/harbor/`, where `harbor/webapp`'s
+// runs go too, so the two cannot both load.
+import "afkd"
+import "svc:manual"
+import "harbor/webapp" // error: the service "harbor" and the package "harbor/webapp" share runs/harbor/ // hint: rename the service or the directory
+
+harbor :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo hello
+  }
+}

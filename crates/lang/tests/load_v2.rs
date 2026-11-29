@@ -148,10 +148,10 @@ fn a_clean_tree_lowers_and_lists_main_first() {
 }
 
 #[test]
-fn a_nested_package_lowers_under_its_last_segment() {
+fn a_nested_package_lowers_under_its_whole_path() {
     // No `package` line anywhere: the root is main, `shared/` is `shared` and
-    // `clients/acme/` is `acme`, so the services are `shared.x` and `acme.y`, each in
-    // its package's group.
+    // `clients/acme/` is `clients/acme`, so the services are `shared.x` and
+    // `clients/acme.y`, each in its package's group.
     let (dir, outcome) = load(&[
         (
             "daemon.afk",
@@ -185,7 +185,11 @@ fn a_nested_package_lowers_under_its_last_segment() {
         .collect();
     assert_eq!(
         groups,
-        [("acme.y", "acme"), ("hello", ""), ("shared.x", "shared")]
+        [
+            ("clients/acme.y", "clients/acme"),
+            ("hello", ""),
+            ("shared.x", "shared")
+        ]
     );
 }
 

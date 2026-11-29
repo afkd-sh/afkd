@@ -1711,9 +1711,19 @@ pub fn spelled(span: Duration) -> String {
 /// wrote it: a name the run uses resolves within its configuration again.
 fn self_ref(ctx: &RunContext) -> Option<Val> {
     ctx.service.as_deref().map(|identity| {
+        // The configuration is the context's own, not read out of the name: a package path
+        // holds `/` too, so a bare `harbor/webapp.build_service` is not `harbor`'s.
+        let written = ctx
+            .configuration()
+            .and_then(|configuration| {
+                identity
+                    .strip_prefix(configuration)?
+                    .strip_prefix(afkd_lang::CONFIGURATION_SEPARATOR)
+            })
+            .unwrap_or(identity);
         Val::Def(ir::DefRef {
             kind: DefKind::Service,
-            identity: afkd_lang::unqualified(identity).to_owned(),
+            identity: written.to_owned(),
         })
     })
 }

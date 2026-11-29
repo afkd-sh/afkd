@@ -2850,6 +2850,7 @@ fn stmt(kind: ir::StmtKind) -> ir::Stmt {
 pub fn agent(name: &str) -> Agent {
     Agent {
         name: name.to_owned(),
+        configuration: None,
         namespace: String::new(),
         line: 1,
         file: PathBuf::new(),

@@ -1,0 +1,6 @@
+// case: fail
+// spec: 12.3, 12.4
+// `harbor/webapp` and `wharf/webapp` are two packages, and both bind `webapp` in this
+// file: the second import takes `as`.
+import "harbor/webapp"
+import "wharf/webapp" // error: two packages imported in this file are both named webapp // note: the first is here (daemon.afk:5) // hint: import one of them under another name: import "wharf/webapp" as webapp_pkg or import "harbor/webapp" as webapp_pkg

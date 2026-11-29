@@ -158,8 +158,9 @@ pub struct Program {
     pub script: bool,
     /// Every file read, loaded or not, in the order it was read; the entry file first.
     pub sources: Vec<SourceFile>,
-    /// The packages reachable from `main`, conf packs under their leaf, keyed by package
-    /// name. `main` is always present.
+    /// The packages reachable from `main`, keyed by package name: a tree package by its
+    /// whole import path from the config root, `harbor/webapp`, and a conf pack by its
+    /// leaf. `main` is always present.
     pub packages: BTreeMap<String, LoadedPackage>,
     /// Each installed companion's and provider's config file, keyed by install name; a
     /// plugin without one is absent.
@@ -214,12 +215,13 @@ impl Program {
 /// One loaded package: the `.afk` files directly in its directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedPackage {
-    /// The package's name.
+    /// The package's name, the key it has in [`Program::packages`]: its import path for a
+    /// tree package, `harbor/webapp`; `main`, or a conf pack's leaf, otherwise.
     pub name: String,
     /// Its directory.
     pub dir: PathBuf,
     /// The `/`-separated path an import names it by, from the config root; `None` for
-    /// `main` and conf packs.
+    /// `main` and conf packs. For a tree package it is [`name`](Self::name).
     pub path: Option<String>,
     /// Where it came from.
     pub origin: PackageOrigin,
@@ -364,8 +366,9 @@ impl FileImports {
 /// `import "path" [as alias]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageImport {
-    /// The package's name, the path's last segment; empty when the path is, which the
-    /// parser reported.
+    /// The name the import binds in its file without `as`, the path's last segment; empty
+    /// when the path is, which the parser reported. The package's own name is its whole
+    /// [`path`](Self::path).
     pub name: String,
     /// The path as written, from the config root.
     pub path: String,
@@ -593,7 +596,7 @@ const PLUGINS_DIR: &str = "plugins";
 /// A node of the import graph.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Node {
-    /// A package of the config tree, by name.
+    /// A package of the config tree, by its import path (`main` for the entry's).
     Tree(String),
     /// A conf pack, by index into [`LoadOptions::installed`].
     Pack(usize),
@@ -687,13 +690,14 @@ struct Loader<'a> {
     opts: &'a LoadOptions<'a>,
     sources: Vec<SourceFile>,
     diags: Vec<FileDiagnostic>,
-    /// The tree's packages by name, `main` included.
+    /// The tree's packages by import path, `main` included.
     tree: BTreeMap<String, Found>,
     /// Each imported conf pack's package, or `None` when it was refused.
     pack_names: HashMap<usize, Option<String>>,
-    /// The loaded conf packs by package name.
+    /// The loaded conf packs by package name, their leaf.
     packs: BTreeMap<String, (usize, Found)>,
-    /// Where each loaded package but `main` was first imported, by file and path span.
+    /// Where each loaded package but `main` was first imported, by package name and then
+    /// file and path span.
     first_import: HashMap<String, (FileId, Span)>,
     /// The import paths refused because their name was taken, reported once.
     clashed: HashSet<String>,
@@ -1021,16 +1025,15 @@ impl<'a> Loader<'a> {
             self.refuse(id, import, diagnostic);
             return;
         }
-        let name = leaf(path);
-        if self.tree.get(name).and_then(|f| f.path.as_deref()) == Some(path) {
-            self.follow(Node::Tree(name.into()), id, import.path_span);
+        if self.tree.get(path).is_some_and(|f| f.path.is_some()) {
+            self.follow(Node::Tree(path.into()), id, import.path_span);
             return;
         }
         if self.clashed.contains(path) {
             self.refused.insert((id, import.span));
             return;
         }
-        if self.too_deep(id, import, name) {
+        if self.too_deep(id, import, path) {
             return;
         }
         let dir = self.root.join(path);
@@ -1044,23 +1047,23 @@ impl<'a> Loader<'a> {
                 return;
             }
         };
-        if let Some(diagnostic) = self.clash(name, &dir, None, import.path_span) {
+        if let Some(diagnostic) = self.clash(path, &dir, None, import.path_span) {
             self.clashed.insert(path.into());
             self.refuse(id, import, diagnostic);
             return;
         }
         let files = self.read_package(paths);
         self.first_import
-            .insert(name.into(), (id, import.path_span));
+            .insert(path.into(), (id, import.path_span));
         self.tree.insert(
-            name.into(),
+            path.into(),
             Found {
                 dir,
                 path: Some(path.into()),
                 files,
             },
         );
-        self.follow(Node::Tree(name.into()), id, import.path_span);
+        self.follow(Node::Tree(path.into()), id, import.path_span);
     }
 
     /// The package files of `dir`, the directory import path `path` names, or why it is
@@ -1085,9 +1088,10 @@ impl<'a> Loader<'a> {
             });
             return Err(Some(diagnostic.note(importable_note(&importable))));
         }
-        let name = leaf(path);
-        if !is_package_name(name) {
-            return Err(Some(directory_name_error(path, name, span)));
+        // Every segment names a package, so an identity is a valid git ref and holds no `.`
+        // in its package part.
+        if let Some(segment) = path.split('/').find(|segment| !is_package_name(segment)) {
+            return Err(Some(directory_name_error(path, segment, span)));
         }
         let Some(entries) = self.list(dir) else {
             return Err(None);
@@ -1137,7 +1141,9 @@ impl<'a> Loader<'a> {
 
     /// The error for loading package `name` from `dir`, imported at `span`, when a
     /// loaded package already has that name, since identities are `package.name`
-    /// (§3.6). `pack` is the conf pack being loaded, if it is one.
+    /// (§3.6). `name` is a tree package's import path or a conf pack's leaf, so a clash
+    /// is two conf packs sharing a leaf, or a conf pack against a directory at the root of
+    /// that name. `pack` is the conf pack being loaded, if it is one.
     fn clash(&self, name: &str, dir: &Path, pack: Option<usize>, span: Span) -> Option<Diagnostic> {
         let (first_dir, first_pack) = match (self.tree.get(name), self.packs.get(name)) {
             (Some(found), _) => (&found.dir, None),
@@ -1162,11 +1168,8 @@ impl<'a> Loader<'a> {
         Some(diagnostic.hint(match (first_pack, pack) {
             _ if name == MAIN => "a conf pack whose leaf is main cannot be imported",
             (Some(_), Some(_)) => "two conf packs sharing a leaf cannot both be imported",
-            (None, None) => {
-                "identities are package.name, so no two loaded packages may share a name: rename one directory"
-            }
             _ => {
-                "identities are package.name, so no two loaded packages may share a name: rename the directory"
+                "a conf pack's package is named by its leaf, as a directory at the config root is, and no two loaded packages may share a name: rename the directory"
             }
         }))
     }
@@ -1266,7 +1269,8 @@ impl<'a> Loader<'a> {
         }
     }
 
-    /// Whether the package `name`, which `import` of file `id` would load next, sits
+    /// Whether the package `name`, its import path or a conf pack's install name, which
+    /// `import` of file `id` would load next, sits
     /// past [`MAX_IMPORT_DEPTH`], which is then reported. The stack holds the path from
     /// `main` to the importing package, so its length is the new package's depth.
     fn too_deep(&mut self, id: FileId, import: &ast::Import, name: &str) -> bool {
@@ -1420,6 +1424,7 @@ impl<'a> Loader<'a> {
             packages.insert(name, package);
         }
         self.check_daemon_blocks(&packages);
+        self.check_service_dirs(&packages);
         self.check_test_files(&packages);
         let plugin_config_paths = self
             .opts
@@ -1473,6 +1478,48 @@ impl<'a> Loader<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// A top-level service of `main` is named `name`, and runs under `runs/name/`; a loaded
+    /// package whose path starts with `name/` keeps its runs in `runs/name/…` too, where
+    /// the listing of runs would never find them. Reported at the package's first import.
+    fn check_service_dirs(&mut self, packages: &BTreeMap<String, LoadedPackage>) {
+        let Some(main) = packages.get(MAIN) else {
+            return;
+        };
+        let services: HashSet<&str> = main
+            .files
+            .iter()
+            .filter(|file| !file.test)
+            .flat_map(|file| top_decls(&file.ast))
+            .filter(|decl| is_service(decl))
+            .map(|decl| decl.name.name.as_str())
+            .collect();
+        if services.is_empty() {
+            return;
+        }
+        for (name, package) in packages {
+            if package.path.is_none() {
+                continue;
+            }
+            let Some((first, _)) = name.split_once('/') else {
+                continue;
+            };
+            let (true, Some(&(id, at))) = (services.contains(first), self.first_import.get(name))
+            else {
+                continue;
+            };
+            self.push(
+                id,
+                Diagnostic::error(
+                    at,
+                    format!(
+                        "the service \"{first}\" and the package \"{name}\" share runs/{first}/"
+                    ),
+                )
+                .hint("rename the service or the directory"),
+            );
         }
     }
 
@@ -1619,8 +1666,9 @@ fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension() == Some(OsStr::new(ext))
 }
 
-/// The last segment of an import path, the package's name (§3.1), or of a plugin's
-/// install name (§16.2).
+/// The last segment of an import path, the name its import binds in its file (§3.1), or of a
+/// plugin's install name, which is a conf pack's package name (§16.2). A tree package's name
+/// is its whole path.
 pub(crate) fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -1974,7 +2022,7 @@ fn check_path(path: &str, span: Span) -> Option<Diagnostic> {
     None
 }
 
-/// The error for directory `path`, whose last segment `name` is not a package name
+/// The error for directory `path`, one of whose segments, `name`, is not a package name
 /// (§3.1), at `span`.
 fn directory_name_error(path: &str, name: &str, span: Span) -> Diagnostic {
     let (why, hint) = if is_reserved_word(name) {

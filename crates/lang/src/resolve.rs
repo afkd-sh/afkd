@@ -312,7 +312,7 @@ pub struct Declared<'p> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileScope {
     /// The packages, by the name the file uses: the path's last segment, or the `as`
-    /// name, each to the package it names.
+    /// name, each to the name of the package it names, its whole import path.
     pub packages: BTreeMap<String, String>,
     /// The package names among them whose import loaded nothing, which the loader
     /// reported.
@@ -473,9 +473,9 @@ pub(crate) struct Top<'p> {
 
 /// A package as a file imports it.
 struct PackageName<'p> {
-    /// The loaded package's name, the path's last segment.
+    /// The loaded package's name, its whole import path.
     pkg: &'p str,
-    /// The path as written.
+    /// The path as written, which is the package's name.
     path: &'p str,
     /// The name as bound: the `as` name, or the path.
     span: Span,
@@ -523,7 +523,7 @@ impl FileNames<'_> {
         let package = self
             .packages
             .iter()
-            .filter(|(bound, p)| p.pkg == name && **bound != name)
+            .filter(|(bound, p)| leaf(p.pkg) == name && **bound != name)
             .min_by_key(|(_, p)| p.span.start);
         if let Some((bound, p)) = package {
             return Some((p.path, bound));
@@ -1210,7 +1210,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 names.unloaded.insert(bound);
             }
             let package = PackageName {
-                pkg: name,
+                pkg: path,
                 path,
                 span,
             };
@@ -1981,13 +1981,8 @@ impl<'p> Resolver<'p, '_> {
             .collect();
         if !installs.is_empty() {
             diag = diag.hint(import_hint(name, &installs));
-        } else if let Some(package) = self.program.packages.get(name).filter(|_| name != MAIN) {
-            diag = diag.hint(if name == pkg {
-                format!("{name} is this file's own package: use its names without the package")
-            } else {
-                let path = package.path.as_deref().unwrap_or(name);
-                format!("package {name} is not imported in this file: add import \"{path}\"")
-            });
+        } else if let Some(hint) = self.package_hint(name, pkg) {
+            diag = diag.hint(hint);
         } else if let Some(hint) = member.and_then(|m| std_member_hint(m, &names.std)) {
             diag = diag.hint(hint);
         } else if let Some(hint) = (member.is_none() && !is_primitive(name))
@@ -2050,6 +2045,44 @@ impl<'p> Resolver<'p, '_> {
             }
         }
         self.push(file, diag);
+    }
+
+    /// The hint for the unknown name `name` when it is the last segment of a loaded package's
+    /// path, read in a file of package `pkg`: the file's own package needs no import, and
+    /// any other is imported by its path, each loaded one that ends in `name` written out.
+    fn package_hint(&self, name: &str, pkg: &str) -> Option<String> {
+        if name == MAIN {
+            return None;
+        }
+        if leaf(pkg) == name && pkg != MAIN {
+            return Some(format!(
+                "{name} is this file's own package: use its names without the package"
+            ));
+        }
+        let paths: Vec<&str> = self
+            .program
+            .packages
+            .iter()
+            .filter(|(key, _)| leaf(key) == name)
+            .filter_map(|(_, package)| package.path.as_deref())
+            .collect();
+        match paths.as_slice() {
+            [] => None,
+            [path] => Some(format!(
+                "package {name} is not imported in this file: add import \"{path}\""
+            )),
+            _ => {
+                let adds: Vec<String> = paths
+                    .iter()
+                    .map(|path| format!("import \"{path}\""))
+                    .collect();
+                Some(format!(
+                    "{name} is not imported in this file, and {} packages end in it: add {}",
+                    paths.len(),
+                    adds.join(" or ")
+                ))
+            }
+        }
     }
 
     /// Reports `member` of package `pkg`, read at `span` of `file`, as unknown.

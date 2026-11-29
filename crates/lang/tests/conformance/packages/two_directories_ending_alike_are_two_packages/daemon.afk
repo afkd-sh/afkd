@@ -1,0 +1,13 @@
+// case: check
+// spec: 12.1, 12.3, 12.7
+// A package is named by its whole path, so `a/util` and `b/util` are two packages, and
+// both load. Each file that imports one binds `util`.
+import "afkd"
+import "svc:manual"
+import "a/util"
+
+first :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo #{util.LIMIT}
+  }
+}

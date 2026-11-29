@@ -95,7 +95,7 @@ Full rules: [services](reference.md#10-services), [the `manual` trigger](referen
 
 ## Files, packages and imports
 
-A config is a tree of `.afk` files. The entry file is `daemon.afk`; its directory is the config root, and every `.afk` file directly in it belongs to package `main`. Any other directory is a package of its own, named after the directory, and no file names its package.
+A config is a tree of `.afk` files. The entry file is `daemon.afk`; its directory is the config root, and every `.afk` file directly in it belongs to package `main`. Any other directory is a package of its own, named by its path from the config root (`clients/acme`), and no file names its package. An import binds the last segment of that path.
 
 ```text
 ~/.config/afkd/

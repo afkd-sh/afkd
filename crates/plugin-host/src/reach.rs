@@ -9,7 +9,7 @@
 use afkd_lang::ast::DefKind;
 use afkd_lang::consts::{BoundProc, ProcRef};
 use afkd_lang::ir;
-use afkd_lang::{configuration_of, qualified, Config, Service, Value};
+use afkd_lang::{qualified, Config, Service, Value};
 
 /// A loaded config as a service of the configuration `configuration` reads it: a name its code
 /// writes resolves to that configuration's definition, [`qualified`]. `None` for a config of no
@@ -23,12 +23,14 @@ pub struct Within<'a> {
 }
 
 impl<'a> Within<'a> {
-    /// `config` as `service` reads it, within the configuration its name is under.
+    /// `config` as `service` reads it, within the configuration its name is declared under,
+    /// which the service carries: a package path in the name holds `/` too, so it is no
+    /// reading of the name.
     #[must_use]
     pub fn service(config: &'a Config, service: &'a Service) -> Self {
         Self {
             config,
-            configuration: configuration_of(&service.name),
+            configuration: service.configuration.as_deref(),
         }
     }
 
@@ -692,6 +694,48 @@ builder :: service(interval) {
         assert_eq!(outside.workflows, ["helper"]);
         assert!(outside.agents.is_empty(), "{:?}", outside.agents);
         assert!(outside.sandboxes.is_empty(), "{:?}", outside.sandboxes);
+    }
+
+    /// A service of a package named by a path, `harbor/webapp`, reads no configuration out of
+    /// its name: bare, it reaches `harbor/webapp.helper`, and under `develop`, whose
+    /// configuration it carries, `develop/harbor/webapp.helper`.
+    #[test]
+    fn a_service_of_a_nested_package_reads_the_configuration_it_carries() {
+        let files = BTreeMap::from([
+            (
+                "daemon.afk".to_owned(),
+                "import \"harbor/webapp\"\n".to_owned(),
+            ),
+            ("harbor/webapp/app.afk".to_owned(), HELPER.to_owned()),
+        ]);
+        let agents = crate::testutil::agents();
+        let config = crate::configload::strict_memory(&files, &Plugins::default(), agents)
+            .expect("the config loads");
+        assert_eq!(config.services[0].name, "harbor/webapp.builder");
+
+        let bare = Within::service(&config, &config.services[0]);
+        assert_eq!(bare.configuration, None);
+        let mut refs = ReachableRefs::default();
+        let mut seen = Vec::new();
+        for body in config.services[0].bodies() {
+            collect_reachable_refs(body, bare, &mut refs, &mut seen);
+        }
+        assert_eq!(refs.workflows, ["harbor/webapp.helper"]);
+        assert_eq!(refs.agents, ["harbor/webapp.reviewer"]);
+        assert_eq!(refs.sandboxes, ["harbor/webapp.strict"]);
+
+        let develop = config.under("develop", Path::new("/w"));
+        assert_eq!(develop.services[0].name, "develop/harbor/webapp.builder");
+        let within = Within::service(&develop, &develop.services[0]);
+        assert_eq!(within.configuration, Some("develop"));
+        let mut refs = ReachableRefs::default();
+        let mut seen = Vec::new();
+        for body in develop.services[0].bodies() {
+            collect_reachable_refs(body, within, &mut refs, &mut seen);
+        }
+        assert_eq!(refs.workflows, ["develop/harbor/webapp.helper"]);
+        assert_eq!(refs.agents, ["develop/harbor/webapp.reviewer"]);
+        assert_eq!(refs.sandboxes, ["develop/harbor/webapp.strict"]);
     }
 
     /// A service whose slot writes a proc inline reaches what that proc's body names, as it

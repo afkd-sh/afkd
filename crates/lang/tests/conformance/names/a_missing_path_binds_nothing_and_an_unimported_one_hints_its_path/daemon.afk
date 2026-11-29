@@ -1,0 +1,10 @@
+// case: fail
+// spec: 12.3, 12.4, 12.7
+// `import "clients/acme"` binds `acme`. A path the loader refused binds nothing, and is
+// not "imported twice".
+import "clients/acme"
+import "x/util" // error: no package directory "x/util" under the config root // hint: create the directory, or import one the note lists // note: the config root has no package directories
+import "a/util"
+import "clients/acme" // error: package "clients/acme" is imported twice in this file // note: the first is here (daemon.afk:5) // hint: delete this import
+
+LIMIT :: acme.QUOTA + util.MAX

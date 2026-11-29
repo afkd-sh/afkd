@@ -41,7 +41,7 @@ use afkd_plugin_host::plugins::{PluginKind, Plugins, PluginsRoot};
 use afkd_plugin_host::plugintrigger::{
     unit_ephemeral_scratch, PluginSpine, PluginTrigger, PluginUnits,
 };
-use afkd_plugin_host::pluginworker::PluginWorker;
+use afkd_plugin_host::pluginworker::{AgentSettings, PluginWorker};
 
 /// Builds the worker for one `worker_kind`'s agents, with the host requirements it declares.
 /// The requirements are gathered here, while the
@@ -830,7 +830,8 @@ pub(crate) fn build_worker_router(
                     .iter()
                     .map(|agent| {
                         let json = typed_settings(Some(&own), &agent.plugin_settings);
-                        (agent.name.clone(), json)
+                        let held = AgentSettings::new(agent.configuration.clone(), json);
+                        (agent.name.clone(), held)
                     })
                     .collect();
                 (
@@ -866,6 +867,7 @@ mod tests {
     fn agent(name: &str, worker_kind: &str, line: usize) -> Agent {
         Agent {
             name: name.to_owned(),
+            configuration: None,
             namespace: String::new(),
             line,
             file: PathBuf::new(),

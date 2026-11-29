@@ -10,8 +10,8 @@
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`.
 //! - **Everything else declared is `lower_snake`:** procs, definitions (local ones
 //!   too), parameters, locals, loop variables, struct fields and every import's `as`
-//!   name. A package's name is its directory's, which
-//!   the loader checks with [`is_package_name`]. A name that binds a value, a parameter, a
+//!   name. A package's name is its path from the config root, and the loader checks every
+//!   segment of it with [`is_package_name`]. A name that binds a value, a parameter, a
 //!   local, a loop variable or an arm's binding, may start with one `_`, which says it is
 //!   unread on purpose, `_card`; see [`binding_misnaming`].
 //!

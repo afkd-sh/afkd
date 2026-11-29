@@ -1705,8 +1705,8 @@ import "@local/notes"
 ```
 
 - A pack's package is the `.afk` files directly in its install directory, and its name is
-  the pack's leaf, as a tree package's is its directory's; a pack's subdirectories are not
-  read.
+  the pack's leaf, where a tree package's is its whole path; a pack's subdirectories are
+  not read.
 - Only the plugin import reads a pack's directory; a package path never names `plugins/`.
   Importing a pack loads it,
   services included, and its definitions are reached as `notes.triage` and have the identity
@@ -1845,7 +1845,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 | Area | Errors |
 |------|--------|
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
-| packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afk` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
+| packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afk` file, a package directory with a path segment that is not a `lower_snake` identifier or is a reserved word (every segment of the path is checked, not only the leaf), a conf pack and a directory at the config root with one name, two conf packs with one name, a service of `main` named like the first segment of a loaded package's path (the two would share `runs/<name>/`), an import cycle, an import of `main` |
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable, a struct, enum or type alias named `list`, `map` or `result`, or `List`, `Map` or `Result` |
 | types | every expression, argument, return and setting value; a member outside its enum, a member's name with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil` or on a result, and `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; `List`, `Map` or `Result` written with a capital, which no global type is; an `if` used as a value without `else`, branches of a value of two types, or one that gives nothing; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |

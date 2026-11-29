@@ -3449,6 +3449,7 @@ mod tests {
                 RecordingSink::shared() as Arc<dyn LogSink>,
                 ControlHandle::noop(),
                 "svc".to_owned(),
+                None,
                 TraceHandle::noop(),
                 false,
             )),
@@ -3679,6 +3680,7 @@ mod tests {
                     RecordingSink::shared() as Arc<dyn LogSink>,
                     ControlHandle::noop(),
                     "svc".to_owned(),
+                    None,
                     TraceHandle::noop(),
                     false,
                 )
@@ -4658,6 +4660,7 @@ mod tests {
             RecordingSink::shared() as Arc<dyn LogSink>,
             ControlHandle::noop(),
             "svc".to_owned(),
+            None,
             TraceHandle::noop(),
             true,
         );
@@ -4690,6 +4693,7 @@ mod tests {
             RecordingSink::shared() as Arc<dyn LogSink>,
             ControlHandle::noop(),
             "svc".to_owned(),
+            None,
             TraceHandle::noop(),
             false,
         )

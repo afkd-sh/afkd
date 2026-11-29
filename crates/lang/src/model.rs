@@ -70,6 +70,7 @@ impl Config {
         let rename = |name: &mut String| *name = crate::qualified(Some(configuration), name);
         for service in &mut self.services {
             rename(&mut service.name);
+            service.configuration = Some(configuration.to_owned());
             if let Some(queue) = &mut service.queue {
                 rename(&mut queue.name);
             }
@@ -89,6 +90,7 @@ impl Config {
         }
         for agent in &mut self.agents {
             rename(&mut agent.name);
+            agent.configuration = Some(configuration.to_owned());
         }
         for sandbox in &mut self.sandboxes {
             rename(&mut sandbox.name);
@@ -213,6 +215,10 @@ impl std::fmt::Debug for EnvBinding {
 pub struct Service {
     /// The service's unique top-level name.
     pub name: String,
+    /// The configuration the name is declared under, set by [`Config::under`] and `None` for a
+    /// daemon running its own files. The name alone cannot say: a package path holds `/` too,
+    /// so `harbor/webapp.build_service` is no configuration `harbor`'s.
+    pub configuration: Option<String>,
     /// Source line of the definition header.
     pub line: usize,
     /// The source file the service was defined in, named as the load's findings name it, so
@@ -658,6 +664,9 @@ pub struct Trigger {
 pub struct Agent {
     /// The agent's unique top-level name.
     pub name: String,
+    /// The configuration the name is declared under, set by [`Config::under`]; `None` for a
+    /// daemon running its own files.
+    pub configuration: Option<String>,
     /// The namespace split off `ns::name`; empty for a bare name.
     pub namespace: String,
     /// Source line of the definition header.
@@ -770,6 +779,8 @@ nightly :: service(interval) {
             Some("develop/heavy")
         );
         assert_eq!(builder.sandbox.as_deref(), Some("strict"));
+        assert_eq!(builder.configuration.as_deref(), Some("develop"));
+        assert_eq!(config.services[0].configuration, None);
         assert_eq!(builder.root, work_root);
         assert_eq!(builder.on_trigger, config.services[0].on_trigger);
         let nightly = &under.services[1];
@@ -779,6 +790,8 @@ nightly :: service(interval) {
         assert_eq!(under.queues[0].namespace, config.queues[0].namespace);
         assert_eq!(under.sandboxes[0].name, "develop/strict");
         assert_eq!(under.agents[0].name, "develop/reviewer");
+        assert_eq!(under.agents[0].configuration.as_deref(), Some("develop"));
+        assert_eq!(config.agents[0].configuration, None);
         assert_eq!(under.workflows[0].name, "develop/helper");
         assert_eq!(under.workflows[0].code, config.workflows[0].code);
         assert_eq!(under.companions[0].install, "develop/@acme/webui");
@@ -1024,6 +1037,7 @@ nightly :: service(interval) {
     fn service_named(name: &str) -> Service {
         Service {
             name: name.to_owned(),
+            configuration: None,
             line: 7,
             file: PathBuf::from("main.afk"),
             root: PathBuf::from("."),
@@ -1126,6 +1140,7 @@ nightly :: service(interval) {
         };
         let agent = Agent {
             name: "reviewer".to_owned(),
+            configuration: None,
             namespace: "team".to_owned(),
             line: 4,
             file: PathBuf::from("team/agents.afk"),

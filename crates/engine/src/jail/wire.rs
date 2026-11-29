@@ -664,6 +664,8 @@ pub(crate) struct ContextSnapshot {
     pub(crate) backing_store: BackingStore,
     /// [`RunContext::service`].
     pub(crate) service: Option<String>,
+    /// [`RunContext::configuration`].
+    pub(crate) configuration: Option<String>,
     /// [`RunContext::claim`].
     pub(crate) claim: Option<String>,
     /// [`RunContext::post_run`].
@@ -707,6 +709,7 @@ impl std::fmt::Debug for ContextSnapshot {
             .field("sandbox", &self.sandbox)
             .field("backing_store", &self.backing_store)
             .field("service", &self.service)
+            .field("configuration", &self.configuration)
             .field("claim", &self.claim)
             .field("post_run", &self.post_run)
             .field("payload", &self.payload)
@@ -737,6 +740,7 @@ impl ContextSnapshot {
             sandbox: ctx.sandbox.clone(),
             backing_store: ctx.backing_store.clone(),
             service: ctx.service.clone(),
+            configuration: ctx.configuration.clone(),
             claim: ctx.claim.clone(),
             post_run: ctx.post_run.clone(),
             payload: ctx.payload.clone(),

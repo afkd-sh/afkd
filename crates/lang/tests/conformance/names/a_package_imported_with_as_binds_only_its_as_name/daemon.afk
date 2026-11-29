@@ -2,8 +2,8 @@
 // spec: 12.4, 12.7
 // `as` renames a package import in its file only: there `acme` names nothing, and a
 // sibling file importing it without `as` reaches it as `acme`. The identity stays
-// `acme.QUOTA` (§3.6), its types and enum members read through the `as` name, and a
-// renamed import that failed reports nothing more.
+// `clients/acme.QUOTA` (§3.6), its types and enum members read through the `as` name,
+// and a renamed import that failed reports nothing more.
 import "clients/acme" as acme_client
 import "missing" as gone // error: no package directory "missing" under the config root // hint: create the directory, or import one the note lists // note: the config root has no package directories
 

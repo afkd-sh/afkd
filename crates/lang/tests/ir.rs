@@ -958,7 +958,8 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
 #[test]
 fn a_package_imported_under_as_keeps_its_identity() {
     // The checker and the IR builder read `acme_client` as the resolver does: package
-    // `acme`, whose identities are `acme.<name>` whatever the file imports it as.
+    // `clients/acme`, whose identities are `clients/acme.<name>` whatever the file imports
+    // it as.
     let dir = config_dir(&[
         (
             "daemon.afk",
@@ -996,16 +997,16 @@ beat :: service(manual) {
     ]);
     let program = build_ir(dir.path(), &[], &[])
         .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
-    let beat = service(&program, "acme.beat");
+    let beat = service(&program, "clients/acme.beat");
     let hello = service(&program, "hello");
     let lane = Some(&SettingValue::Ref(DefRef {
         kind: DefKind::Queue,
-        identity: "acme.lane".into(),
+        identity: "clients/acme.lane".into(),
     }));
     assert_eq!(hello.get("queue"), lane);
     assert_eq!(beat.get("queue"), lane);
     let on_run = format!("{:?}", slot(hello, "on_run"));
-    assert!(on_run.contains("\"acme.deploy\""), "{on_run}");
+    assert!(on_run.contains("\"clients/acme.deploy\""), "{on_run}");
     assert!(on_run.contains("東京"), "{on_run}");
     assert!(!on_run.contains("acme_client"), "{on_run}");
 }

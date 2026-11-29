@@ -1,0 +1,9 @@
+// case: check
+// spec: 12.3, 13.10
+// A conf pack's package is named by its leaf, `notes`, and a tree package by its path,
+// `jobs/notes`: two packages, so both load. They clash only with a directory at the
+// root of the leaf's name. The file binds both, so one takes `as`.
+import "@local/notes"
+import "jobs/notes" as jobs_notes
+
+TOTAL :: notes.CAP + jobs_notes.LIMIT

@@ -151,7 +151,7 @@ import "@test/kanban"
 #[test]
 fn a_tree_without_package_lines_loads() {
     // A tree without package lines: the root is main, whatever it is called; every other package is
-    // a directory, imported by its path from the root and named by its last segment.
+    // a directory, imported by its path from the root and named by that whole path.
     let dir = tree(&[
         (
             "daemon.afk",
@@ -171,7 +171,7 @@ fn a_tree_without_package_lines_loads() {
     ]);
     let program = load_tree(&dir, &[]);
     assert_eq!(program.render_diagnostics(), "");
-    assert_eq!(packages(&program), ["acme", "main", "shared"]);
+    assert_eq!(packages(&program), ["clients/acme", "main", "shared"]);
 
     let main = &program.packages["main"];
     assert_eq!(files(&program, main), ["daemon.afk", "extra.afk"]);
@@ -179,7 +179,7 @@ fn a_tree_without_package_lines_loads() {
         package_imports(main, 0),
         [("shared", "shared", true), ("acme", "clients/acme", true)]
     );
-    let acme = &program.packages["acme"];
+    let acme = &program.packages["clients/acme"];
     assert_eq!(acme.path.as_deref(), Some("clients/acme"));
     assert_eq!(acme.dir, dir.path().join("clients/acme"));
     assert_eq!(files(&program, acme), ["clients/acme/請求.afk"]);
@@ -194,7 +194,7 @@ fn a_tree_without_package_lines_loads() {
         "\"clients/acme\""
     );
 
-    // Identities are `package.name`, the package being the directory's name (§3.6).
+    // Identities are `package.name`, the package being the directory's path (§3.6).
     let env = env_of(&[]);
     let resolved = resolve(&program, &with_env(&[], &env));
     assert_eq!(rendered(&program, &resolved.diagnostics), "");
@@ -205,8 +205,8 @@ greet [shared.greet] = -
 "
     );
     assert_eq!(
-        values(&resolved, "acme"),
-        r"y [acme.y] = -
+        values(&resolved, "clients/acme"),
+        r"y [clients/acme.y] = -
 "
     );
     assert_eq!(
@@ -214,6 +214,79 @@ greet [shared.greet] = -
         r#"REPO [REPO] = "/srv/afkd"
 welcome [welcome] = -
 "#
+    );
+}
+
+/// A service for the package `name`, run by hand and named for the package.
+fn webapp_service(name: &str) -> String {
+    format!(
+        "import \"afkd\"; import \"svc:manual\"\n\nbuild_service :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo {name}\n  }}\n}}\n"
+    )
+}
+
+#[test]
+fn two_packages_ending_alike_load_each_under_its_whole_path() {
+    // `harbor/webapp` and `wharf/webapp` end in one name and are two packages: each is
+    // keyed, identified and grouped by its path, and a root package keeps its one segment.
+    let main = "import \"afkd\"; import \"svc:manual\"\nimport \"harbor/webapp\"\nimport \"wharf/webapp\" as wharf_webapp\nimport \"shared\"\n";
+    let dir = tree(&[
+        ("daemon.afk", main),
+        ("harbor/webapp/app.afk", webapp_service("harbor").as_str()),
+        ("wharf/webapp/app.afk", webapp_service("wharf").as_str()),
+        (
+            "shared/shared.afk",
+            "import \"afkd\"; import \"svc:manual\"\n\ncleanup :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo shared\n  }\n}\n",
+        ),
+    ]);
+    let program = load_tree(&dir, &[]);
+    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(
+        packages(&program),
+        ["harbor/webapp", "main", "shared", "wharf/webapp"]
+    );
+    let webapp = &program.packages["harbor/webapp"];
+    assert_eq!(webapp.name, "harbor/webapp");
+    assert_eq!(webapp.path.as_deref(), Some("harbor/webapp"));
+    assert_eq!(
+        package_imports(&program.packages["main"], 0)
+            .iter()
+            .map(|(name, path, _)| (*name, *path))
+            .collect::<Vec<_>>(),
+        [
+            ("webapp", "harbor/webapp"),
+            ("webapp", "wharf/webapp"),
+            ("shared", "shared")
+        ]
+    );
+
+    let schemas = support::TestSchemas::new();
+    let env = |_: &str| None;
+    let outcome = afkd_lang::load_v2(
+        &dir.path().join("daemon.afk"),
+        &afkd_lang::V2Options {
+            installed: &[],
+            schemas: &schemas,
+            env: &env,
+            hostname: &|| "build-01".to_owned(),
+            zone: None,
+            by_hand: false,
+            tests: Tests::Skip,
+        },
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let config = outcome.config.expect("a clean tree lowers");
+    let groups: Vec<(&str, &str)> = config
+        .services
+        .iter()
+        .map(|s| (s.name.as_str(), s.group.as_str()))
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            ("harbor/webapp.build_service", "harbor/webapp"),
+            ("shared.cleanup", "shared"),
+            ("wharf/webapp.build_service", "wharf/webapp"),
+        ]
     );
 }
 
@@ -278,24 +351,26 @@ fn a_missing_import_directory_loads_nothing() {
 }
 
 #[test]
-fn the_first_of_two_packages_named_alike_loads() {
-    // Identities are `package.name`, so `a/util` and `b/util` cannot both load: the
-    // first import keeps the name, and a later one loads nothing, in every file. The
-    // errors are `packages/two_packages_named_alike`'s and its siblings'.
+fn two_packages_named_alike_by_their_last_segment_both_load() {
+    // A package is named by its whole path, so `a/util` and `b/util` are two packages: both
+    // load, in every file that imports them, each bound as `util` where it is imported. The
+    // loads are `packages/two_directories_ending_alike_are_two_packages`'.
     let dir = tree(&[
         ("daemon.afk", "import \"a/util\"\n"),
         ("extra.afk", "import \"b/util\"\n"),
         ("more.afk", "import \"b/util\"\n"),
         ("a/util/x.afk", "LIMIT :: 3\n"),
-        ("b/util/y.afk", BROKEN),
+        ("b/util/y.afk", "LIMIT :: 4\n"),
     ]);
     let program = load_tree(&dir, &[]);
-    assert_eq!(packages(&program), ["main", "util"]);
-    let util = &program.packages["util"];
-    assert_eq!(util.path.as_deref(), Some("a/util"));
+    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(packages(&program), ["a/util", "b/util", "main"]);
+    assert_eq!(program.packages["a/util"].path.as_deref(), Some("a/util"));
+    assert_eq!(program.packages["b/util"].path.as_deref(), Some("b/util"));
     let main = &program.packages["main"];
-    assert_eq!(package_imports(main, 1), [("util", "b/util", false)]);
-    assert_eq!(package_imports(main, 2), [("util", "b/util", false)]);
+    assert_eq!(package_imports(main, 0), [("util", "a/util", true)]);
+    assert_eq!(package_imports(main, 1), [("util", "b/util", true)]);
+    assert_eq!(package_imports(main, 2), [("util", "b/util", true)]);
 }
 
 #[test]
@@ -715,7 +790,7 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
     // A leftover `top.conf` and `plugins/@scope/name.conf` are not read, so not named.
     assert!(!rendered.contains(".conf"), "{rendered}");
     assert_eq!(packages(&memory), packages(&disk));
-    assert_eq!(packages(&disk), ["agents", "main", "pack", "tools"]);
+    assert_eq!(packages(&disk), ["main", "pack", "shared/agents", "tools"]);
     for (name, package) in &disk.packages {
         assert_eq!(
             files(&memory, &memory.packages[name]),

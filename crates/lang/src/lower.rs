@@ -749,6 +749,7 @@ impl Lowering {
         };
         Agent {
             name: origin.identity.clone(),
+            configuration: None,
             namespace: namespace(origin),
             line: origin.line,
             file: origin.file.clone(),
@@ -838,6 +839,7 @@ impl Lowering {
         let kind = kind_key(&service.kind);
         let mut lowered = Service {
             name: origin.identity.clone(),
+            configuration: None,
             line: origin.line,
             file: origin.file.clone(),
             root: PathBuf::from("."),

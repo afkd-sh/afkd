@@ -900,14 +900,20 @@ mod tests {
             PluginCallAdapter::new(&providers, Arc::clone(&settings), ChildProcessGroups::new())
                 .with_call_deadline(Duration::from_secs(5));
         let runs = [
-            (Some("develop/builder"), "develop — 開発 \"q\"\nline 2"),
-            (Some("builder"), "bare — 素"),
+            (
+                Some(("develop/builder", Some("develop"))),
+                "develop — 開発 \"q\"\nline 2",
+            ),
+            (Some(("builder", None)), "bare — 素"),
             (None, "bare — 素"),
         ];
         for (service, _) in runs {
             let run = ctx(tmp.path());
             let run = match service {
-                Some(service) => run.with_service(service),
+                Some((service, Some(configuration))) => {
+                    run.with_service(service).with_configuration(configuration)
+                }
+                Some((service, None)) => run.with_service(service),
                 None => run,
             };
             let end = adapter.call("@acme/kanban", "note", vec![(None, text("x"))], &run);
@@ -930,7 +936,9 @@ mod tests {
         let providers = installed(&scopes, &scoped(&scope_seen, OK, OK));
         let adapter = PluginCallAdapter::new(&providers, settings, ChildProcessGroups::new())
             .with_call_deadline(Duration::from_secs(5));
-        let run = ctx(tmp.path()).with_service("develop/ops::worker.3");
+        let run = ctx(tmp.path())
+            .with_service("develop/ops::worker.3")
+            .with_configuration("develop");
         adapter
             .enter("@acme/kanban", "lock", lock_card(), &run)
             .unwrap_or_else(|err| panic!("the scope is set up: {err}"))
@@ -2005,7 +2013,9 @@ mod tests {
     /// The record of a scope of the configuration `develop`: confined to its working dir and
     /// its scratch dir, which is how a lowered `sandbox` binds a run.
     fn record(root: &Path) -> RunContext {
-        let record = ctx(root).with_service("develop/builder");
+        let record = ctx(root)
+            .with_service("develop/builder")
+            .with_configuration("develop");
         let work = record.working_dir.to_string_lossy().into_owned();
         let stack = SandboxStack(vec![level(&[(
             "read_write",
@@ -2243,6 +2253,7 @@ mod tests {
         let stop = StopToken::new();
         let record = ctx(tmp.path())
             .with_service("develop/builder")
+            .with_configuration("develop")
             .with_stop(stop.clone());
 
         let started = Instant::now();
@@ -2279,7 +2290,9 @@ mod tests {
         );
 
         // The same call under a scope that is not ending is the deadline's, not the watcher's.
-        let live = ctx(tmp.path()).with_service("develop/builder");
+        let live = ctx(tmp.path())
+            .with_service("develop/builder")
+            .with_configuration("develop");
         let patient = PluginCallAdapter::new(&providers, importing(&[KANBAN]), groups)
             .with_call_deadline(Duration::from_millis(300));
         let end = patient
@@ -2302,7 +2315,9 @@ mod tests {
         let groups = ChildProcessGroups::new();
         let adapter = PluginCallAdapter::new(&providers, importing(&[KANBAN]), Arc::clone(&groups))
             .with_call_deadline(Duration::from_secs(5));
-        let record = ctx(tmp.path()).with_service("develop/builder");
+        let record = ctx(tmp.path())
+            .with_service("develop/builder")
+            .with_configuration("develop");
 
         let scope = adapter
             .enter_jailed("@acme/kanban", "lock", lock_card(), &record, &record)

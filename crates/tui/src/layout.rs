@@ -3512,6 +3512,24 @@ mod tests {
     }
 
     #[test]
+    fn a_card_of_a_package_named_by_a_path_shows_its_leaf_under_the_group_header() {
+        // The group is the package's whole path, `harbor/webapp`, which holds a `/`: the
+        // leaf strips exactly the group and the separator, so `build_service` shows under
+        // the header, and the flat view spells the whole name.
+        let mut card = CardModel::seed("harbor/webapp.build_service", "manual", false);
+        card.group = "harbor/webapp".to_owned();
+        assert_eq!(displayed_name(&card, NameStyle::Leaf), "build_service");
+        assert_eq!(
+            displayed_name(&card, NameStyle::Qualified),
+            "harbor/webapp.build_service"
+        );
+        // A pool copy keeps its `.N`.
+        let mut copy = CardModel::seed("harbor/webapp.build_service.0", "manual", false);
+        copy.group = "harbor/webapp".to_owned();
+        assert_eq!(displayed_name(&copy, NameStyle::Leaf), "build_service.0");
+    }
+
+    #[test]
     fn name_range_addresses_the_displayed_name() {
         // `Row::name_range` locates the displayed name by construction, so its one invariant — it
         // addresses *exactly* the displayed name inside the composed cell — has to hold on every

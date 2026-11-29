@@ -1488,6 +1488,8 @@ fn build_service(
 
     Ok(SupervisedService {
         name: service.name.clone(),
+        // Data from `Config::under`, never read out of the name: a package path holds `/` too.
+        configuration: service.configuration.clone(),
         // Read only at boot.
         autostart: service.autostart,
         // Unlike `autostart`, it outlives boot.
@@ -4148,18 +4150,19 @@ mod tests {
             Arc::clone(&provider_settings),
             ChildProcessGroups::new(),
         );
-        let call = |service: &str| {
+        let call = |service: &str, configuration: &str| {
             let record = RunContext::new("/work", "/scratch/run-1", RunToken::new("run-1"))
-                .with_service(service);
+                .with_service(service)
+                .with_configuration(configuration);
             adapter.call_jailed("@acme/kanban", "note", Vec::new(), &record, &record)
         };
         assert_eq!(
-            call("develop/builder"),
+            call("develop/builder", "develop"),
             Err("@acme/kanban.note: no installed plugin @acme/kanban declares actions".to_owned()),
             "`develop` imports it"
         );
         assert_eq!(
-            call("ops/builder"),
+            call("ops/builder", "ops"),
             Err(
                 "@acme/kanban.note: this scope's configuration imports no plugin @acme/kanban"
                     .to_owned()
@@ -4171,10 +4174,10 @@ mod tests {
         provider_settings.apply_imports(std::collections::BTreeSet::from([
             "ops/@acme/kanban".to_owned()
         ]));
-        assert!(call("develop/builder")
+        assert!(call("develop/builder", "develop")
             .expect_err("dropped")
             .contains("imports no plugin"));
-        assert!(call("ops/builder")
+        assert!(call("ops/builder", "ops")
             .expect_err("added")
             .contains("declares actions"));
     }
@@ -4482,6 +4485,7 @@ role = "worker"
 
         let agent = Agent {
             name: "reviewer".to_owned(),
+            configuration: None,
             namespace: String::new(),
             line: 2,
             file: PathBuf::new(),

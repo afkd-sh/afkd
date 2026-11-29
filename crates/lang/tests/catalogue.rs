@@ -1012,12 +1012,22 @@ fn cases() -> Vec<Case> {
             ],
         ),
         case(
-            "package/two_packages_one_name",
-            "two packages named",
+            "package/directory_segment_not_lower_snake",
+            "\"Clients\" is not a lower_snake name",
             &[
-                (D, "import \"a/tools\"\nimport \"b/tools\"\n"),
-                ("a/tools/x.afk", "\n"),
-                ("b/tools/x.afk", "\n"),
+                (D, "import \"Clients/acme\"\n"),
+                ("Clients/acme/x.afk", "\n"),
+            ],
+        ),
+        case(
+            "package/service_and_package_share_runs_dir",
+            "share runs/harbor/",
+            &[
+                (
+                    D,
+                    "import \"afkd\"\nimport \"svc:manual\"\nimport \"harbor/webapp\"\n\nharbor :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo hello\n  }\n}\n",
+                ),
+                ("harbor/webapp/x.afk", "\n"),
             ],
         ),
         case(
@@ -4189,7 +4199,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 528;
+const SITES: usize = 529;
 
 #[test]
 fn the_catalogue_covers_every_site() {

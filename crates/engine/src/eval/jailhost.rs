@@ -439,6 +439,7 @@ impl JailChannel {
                 ControlHandle::noop()
             },
             service: snapshot.service,
+            configuration: snapshot.configuration,
             log: Arc::new(ChannelLog::log(Arc::clone(&client))),
             captured_output,
             trace,

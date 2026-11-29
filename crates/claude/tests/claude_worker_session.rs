@@ -482,6 +482,7 @@ printf '%s\n' '{SUCCESS_ENVELOPE}'"#,
         reply: None,
         tools: Vec::new(),
         declared: None,
+        configuration: None,
     };
     let task = WorkerTask {
         run_token: "run-made".into(),

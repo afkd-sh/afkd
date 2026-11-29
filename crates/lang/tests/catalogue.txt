@@ -763,19 +763,23 @@ import "empty"
        ^^^^^^^
   hint: add a .afk file to it, or import a directory the note lists
   note: importable directories: shared
-== package/two_packages_one_name ==
-daemon.afk:2:8: error: two packages named "tools": a/tools/ and b/tools/
-import "b/tools"
-       ^^^^^^^^^
-  note: a/tools/ is loaded first (daemon.afk:1)
-  hint: identities are package.name, so no two loaded packages may share a name: rename one directory
+== package/directory_segment_not_lower_snake ==
+daemon.afk:1:8: error: directory "Clients/acme/" cannot be a package: "Clients" is not a lower_snake name
+import "Clients/acme"
+       ^^^^^^^^^^^^^^
+  hint: rename the directory to "clients"
+== package/service_and_package_share_runs_dir ==
+daemon.afk:3:8: error: the service "harbor" and the package "harbor/webapp" share runs/harbor/
+import "harbor/webapp"
+       ^^^^^^^^^^^^^^^
+  hint: rename the service or the directory
 == package/conf_pack_and_directory_one_name ==
 daemon.afk:2:8: error: two packages named "tools": tools/ and plugins/@local/tools/
 import "@local/tools"
        ^^^^^^^^^^^^^^
   note: tools/ is loaded first (daemon.afk:1)
   note: "@local/tools" is a conf pack, and its package is its leaf
-  hint: identities are package.name, so no two loaded packages may share a name: rename the directory
+  hint: a conf pack's package is named by its leaf, as a directory at the config root is, and no two loaded packages may share a name: rename the directory
 == package/two_conf_packs_one_leaf ==
 daemon.afk:2:8: error: two packages named "tools": plugins/@local/tools/ and plugins/@acme/tools/
 import "@acme/tools"

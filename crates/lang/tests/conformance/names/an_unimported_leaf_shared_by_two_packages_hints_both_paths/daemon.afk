@@ -1,0 +1,8 @@
+// case: fail
+// spec: 12.4, 12.6
+// `webapp` is no name in `other.afk`, which imports nothing. Two loaded packages end in
+// it, so the hint offers both paths.
+import "harbor/webapp"
+import "wharf/webapp" as wharf_webapp
+
+PORTS :: [webapp.PORT, wharf_webapp.PORT]

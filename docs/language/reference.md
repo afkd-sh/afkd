@@ -311,7 +311,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 - `constant "Again" is not UPPER_SNAKE`, for an `Ada_Case` name with a value after `::`, which would declare a type alias were the value a type (§2.14), with the note `an Ada_Case name declares a type alias, and retry is not a type`. Hint: `write AGAIN :: retry`. A `PascalCase` name, `DeployStep :: retry`, gets the note `a PascalCase name declares a type alias, and retry is not a type`. A value longer than 40 bytes or over more than one line is not quoted: the note reads `an Ada_Case name declares a type alias, and its value is not a type`, and the hint `write DEFAULTS :: …`.
 - `proc "step" has no block`, for a `lower_snake` or `UPPER_SNAKE` name with a proc type and no block after `::`. Hint: `a proc needs a block, and a type alias is Ada_Case: Step :: proc(…)`, the name in `Ada_Case`.
 - `"list" is a global type and cannot be declared`, and the same for `map` and `result`, at a struct, an enum or a type alias declared under one of those names, top-level or in a block. One declared as `List`, `Map` or `Result` is `"List" is read as the global type list and cannot be declared`, and the same for the other two. Hint: `pick another name`.
-- `directory "<path>/" cannot be a package: "<dir>" is not a lower_snake name`, where `<dir>` is the path's last directory, as in `directory "clients/Acme-Corp/" cannot be a package: "Acme-Corp" is not a lower_snake name`. Hint: `rename the directory to "<name in case>"`, or `rename the directory to a lower_snake name` where no such name can be made, as for `05-jobs`.
+- `directory "<path>/" cannot be a package: "<dir>" is not a lower_snake name`, where `<dir>` is the first directory of the path that is not one, the last or an outer one, as in `directory "clients/Acme-Corp/" cannot be a package: "Acme-Corp" is not a lower_snake name` and `directory "Clients/acme/" cannot be a package: "Clients" is not a lower_snake name`. Hint: `rename the directory to "<name in case>"`, or `rename the directory to a lower_snake name` where no such name can be made, as for `05-jobs`.
 
 ### 1.6 Reserved words
 
@@ -5320,17 +5320,17 @@ A config is a tree of packages rooted at one entry file. Every name in it resolv
 ~/.config/afkd/
   daemon.afk                package main: the entry file and its directory
   shared/lanes.afk          package shared
-  clients/acme/deploy.afk   package acme
+  clients/acme/deploy.afk   package clients/acme
   plugins/@acme/kanban/      an installed plugin, never a package directory (chapter 13)
 ```
 
 ### 12.1 Packages
 
 - A package is one directory. Its files are the `.afk` files directly in it, and each subdirectory is a package of its own.
-- Its name is the directory's name, the last segment of its path: `clients/acme/` is package `acme`. The name is `lower_snake` (§1.5) and not a reserved word (§1.6). A directory whose name is not is an error at the import that names it.
+- Its name is its path from the config root, as an import writes it: `clients/acme/` is package `clients/acme`, and `shared/` is package `shared`. Every segment of the path is `lower_snake` (§1.5) and not a reserved word (§1.6), so a name is a valid branch name and holds no `.`. A directory with a segment that is not is an error at the import that names it, whichever segment it is.
 - No file names its package: a `package` line is an error (§1.1). So a file cannot drift from its folder, and a copy of it in another directory loads only through an import of that directory.
 - Every top-level name of a package is visible to every file of the package and, as `pkg.name`, to every file that imports it. There is one private name: a `main` proc of package main is local to its file (§18.1).
-- A name is declared once per package, across all of its files (§5.1), except that each file of package main may declare its own `main` proc, which no other file can name. The same name in two packages is two declarations, `shared.deploy` and `acme.deploy`.
+- A name is declared once per package, across all of its files (§5.1), except that each file of package main may declare its own `main` proc, which no other file can name. The same name in two packages is two declarations, `shared.deploy` and `clients/acme.deploy`.
 
 The directory-name errors are §1.5's and §1.6's.
 
@@ -5388,7 +5388,7 @@ heavy :: queue { capacity 2 }
 
 <!-- validate: file clients/acme/deploy.afk -->
 ```afk
-// clients/acme/deploy.afk: package acme, which imports shared too
+// clients/acme/deploy.afk: package clients/acme, which imports shared too
 import "svc:manual"
 
 import "shared"
@@ -5404,7 +5404,7 @@ deploy :: service(manual) {
 }
 ```
 
-The services are `nightly` and `acme.deploy`, whatever name `daemon.afk` imports their package under.
+The services are `nightly` and `clients/acme.deploy`, whatever name `daemon.afk` imports their package under.
 
 ### 12.3 What loads
 
@@ -5412,13 +5412,15 @@ The services are `nightly` and `acme.deploy`, whatever name `daemon.afk` imports
 - **Package files.** In a directory it reads, only the files ending in `.afk` are package files, and anything whose name starts with `.` is skipped. Symlinks are followed, to a file or to a directory. A file is at most 4 MiB, and one past that is refused before more of it is read (§1.1).
 - **Test files.** A file ending in `_test.afk`, `commits_test.afk` beside `commits.afk`, is a test file of its directory's package, and no package file: a directory holding only test files is no package. Every load but `afkd test`'s and `afkd lint`'s skips test files, a broken one included, and drops the test blocks of the files it reads, so a test adds nothing to a configuration (§19).
 - **Not packages.** `plugins/` holds installed plugins and is never a package directory (chapter 13).
-- **One name, one package.** Identities are `pkg.name` (§12.7), so no two loaded packages share a name: importing `a/tools` and `b/tools` is an error at the later import, naming both directories. A conf pack's package joins the same rule (§13.10).
+- **One path, one package.** Identities are `pkg.name` (§12.7) and a package is named by its whole path, so `a/tools` and `b/tools` are two packages, `a/tools.run` and `b/tools.run`, and both load. Two packages clash only when their names are the same: a conf pack's package, which its leaf names, against a directory directly under the config root of that name, or two conf packs that share a leaf (§13.10). The later import is the error, naming both directories.
+- **A service never shares a run directory.** A service of package main named like the first segment of a loaded package's path, `harbor` beside `harbor/webapp`, is an error at that package's first import: the service's runs and the package's would both go under `runs/harbor/`.
 - **Depth first.** Imports are followed depth first, each package's files in name order and each file's imports in source order. The package loaded first keeps its name, so the same import takes the blame on every load.
 - **Nothing is fatal.** A file or directory that cannot be read is an error at its start, and the load goes on, so one `afkd validate` reports every problem in the tree.
 
 **Errors**
 
-- `two packages named "<name>": <dir>/ and <dir>/`, as in `two packages named "tools": a/tools/ and b/tools/`, with the note `a/tools/ is loaded first (daemon.afk:1)`. Hint: `identities are package.name, so no two loaded packages may share a name: rename one directory`.
+- `two packages named "<name>": <dir>/ and <dir>/`, as in `two packages named "tools": tools/ and plugins/@local/tools/`, with the note `tools/ is loaded first (daemon.afk:1)`, for a conf pack and a directory at the root of its leaf's name (§13.10). Hint: `a conf pack's package is named by its leaf, as a directory at the config root is, and no two loaded packages may share a name: rename the directory`.
+- `the service "<name>" and the package "<path>" share runs/<name>/`, as in `the service "harbor" and the package "harbor/webapp" share runs/harbor/`, at the package's first import. Hint: `rename the service or the directory`.
 - `cannot read the file: <reason>` and `cannot read the directory: <reason>`, with the host's reason.
 - `the file is not UTF-8 text` and `file larger than 4 MiB` (§1.1).
 
@@ -5448,8 +5450,8 @@ An import names a package directory, an installed plugin or a std package:
 - **`afkd fmt` lays the imports out in sections.** First the std imports, `afkd`, `std:`, `ai:` and `svc:`, with `import "afkd"` first among them, then the plugins, `@scope/name`, then the config's own packages, each section by path. It puts one blank line between two sections and none inside one, whatever the source has, and a section with no imports leaves no blank line. The leading comments of the first import written, up to their last blank line, are the file's header and stay at the top; any other comment moves with its import, with the section's blank line above it.
 - **Per file.** Each file lists its own imports. An import in one file makes nothing visible in its siblings.
 - **Importing loads.** Importing a package loads it, its services included, even when the file uses none of its names.
-- **`as` renames any import**, package, plugin or std, whether or not anything clashes: `import "clients/acme" as acme_client` gives `acme_client.deploy`. In that file the import binds only its `as` name, never its default, the path's last segment. The rename is per file, so a sibling that imports the same package without `as` reaches it under its default, and the package's identity stays its directory's name (§12.7). The `as` name is `lower_snake` and not a reserved word. An `as` equal to the default renames nothing, which is a warning.
-- **One name per file.** No two imports of a file bind one name, and no import is repeated in one file. A top-level name of the package equal to a name one of its files imports is an error too (§12.6).
+- **`as` renames any import**, package, plugin or std, whether or not anything clashes: `import "clients/acme" as acme_client` gives `acme_client.deploy`. In that file the import binds only its `as` name, never its default, the path's last segment. The rename is per file, so a sibling that imports the same package without `as` reaches it under its default, and the package's identity stays its whole path (§12.7): `import "wharf/webapp" as wharf_webapp` is still `wharf/webapp.build_service`. The `as` name is `lower_snake` and not a reserved word. An `as` equal to the default renames nothing, which is a warning.
+- **One name per file.** No two imports of a file bind one name, and no import is repeated in one file. Two paths that end in one segment, `harbor/webapp` and `wharf/webapp`, are two packages that bind one name in a file importing both, so one of them takes `as`. A top-level name of the package equal to a name one of its files imports is an error too (§12.6).
 - **No cycles.** A cycle of imports is an error that names the chain, and so is a package that imports itself.
 - **Bounded depth.** A package loads at most 64 imports away from main. An import past that is an error naming the chain, the depth being that of the first path the loader follows to the package (§12.3).
 
@@ -5469,7 +5471,7 @@ An import names a package directory, an installed plugin or a std package:
 - `import cycle: apps -> shared -> apps`. Hint: `move what the packages share into one that each of them imports`. For a package that imports itself it is `import cycle: apps -> apps`, hint `a package sees its own names without importing itself`.
 - `import chain deeper than 64: main -> p1 -> … -> p65`. Hint: `import the package from one nearer daemon.afk`.
 - `package "<path>" is imported twice in this file`, and `"@acme/kanban" is imported twice in this file` for a plugin or `"std:fs" …` for a std package, with the note `the first is here (daemon.afk:1)`. Hint: `delete this import`.
-- `two packages imported in this file are both named <name>`, with the note `the first is here (daemon.afk:1)`. Hint: `import one of them under another name: import "tools" as tools_pkg or import "shared" as shared_pkg`.
+- `two packages imported in this file are both named <name>`, with the note `the first is here (daemon.afk:1)`. Hint: `import one of them under another name: import "wharf/webapp" as webapp_pkg or import "harbor/webapp" as webapp_pkg`.
 - `<what> "<name>" is not lower_snake`, for an `as` name, where `<what>` is `package name`, `plugin name` or `std package name`: `std package name "Rt" is not lower_snake`. Hint: `rename it to "rt"`.
 - `"<word>" is a reserved word and cannot be a name`, for `as queue` (§1.6).
 - Warning: `"as shared" renames nothing: the import binds shared without it`. Hint: ``drop `as shared` ``.
@@ -5604,7 +5606,7 @@ A name that is not dotted resolves to the first of these that has it:
 **Errors**
 
 - `"<name>" is both a top-level name of package <package> and a name imported in this file`, at the import, with the note `the declaration is here (daemon.afk:3)`. Hint: `rename the declaration, or import the package under another name: import "shared" as shared_pkg`, and the same for a plugin or a std package.
-- `unknown name "<name>"`, with a hint naming the import it lacks: `package shared is not imported in this file: add import "shared"`, or `no plugin named kanban is imported in this file: add import "@acme/kanban"`. For a package naming itself it is `apps is this file's own package: use its names without the package`.
+- `unknown name "<name>"`, with a hint naming the import it lacks: `package shared is not imported in this file: add import "shared"`, or `no plugin named kanban is imported in this file: add import "@acme/kanban"`. For a package naming itself it is `apps is this file's own package: use its names without the package`. For a name that ends several loaded packages' paths, the hint writes each import: `webapp is not imported in this file, and 2 packages end in it: add import "harbor/webapp" or import "wharf/webapp"`.
 - `unknown name "<name>"`, for a namespace that does not exist, with the std function it may mean as its hint: `did you mean "afkd.stop()"?`.
 - `package shared has no name "<name>"` (§3.6).
 - `this file cannot name "main"`, for `main` read in a file of package main that declares none while another file does, with the note `a main is declared here (a.afk:3)`. Hint: `main is local to its file: move what it runs into a proc of its own, and call that`.
@@ -5612,18 +5614,20 @@ A name that is not dotted resolves to the first of these that has it:
 
 ### 12.7 Qualified identity
 
-Every definition has a qualified identity: `<package>.<name>`, where `<package>` is the package's directory name, or a conf pack's leaf (§13.10), or the plain `<name>` in package main. A local definition's identity is hidden, `<owner>::<name>` (§5.4), and an instance copy adds its index, `develop.0` (§10.6).
+Every definition has a qualified identity: `<package>.<name>`, where `<package>` is the package's whole path from the config root, `harbor/webapp`, or a conf pack's leaf (§13.10), or the plain `<name>` in package main. A package's path holds no `.`, since every segment is a package name (§12.1), so an identity splits at its last `.` into its package and its name. A local definition's identity is hidden, `<owner>::<name>` (§5.4), and an instance copy adds its index, `develop.0` (§10.6).
 
 | Use | Form | Example |
 | --- | --- | --- |
-| A reference from another package | `pkg.name`, under the importing file's name for the package | `shared.develop` |
-| The CLI and `afkd top` | the identity | `afkd start selfdev.develop` |
-| The dashboard's group | the package's name; main's services stand at the top level | group `selfdev` |
-| A run's directory | `runs/<identity>/<run id>/` | `runs/selfdev.develop/261017-055220-m/` |
-| A worktree's branch | `afkd/run/<identity>/<token>` | `afkd/run/selfdev.develop/<token>` |
+| A reference from another package | `pkg.name`, under the importing file's name for the package | `shared.develop`, `webapp.build_service` |
+| The CLI and `afkd top` | the identity | `afkd start selfdev.develop`, `afkd start harbor/webapp.build_service` |
+| The dashboard's group | the package's name, its whole path; main's services stand at the top level | group `selfdev`, group `harbor/webapp` |
+| A run's directory | `runs/<identity>/<run id>/` | `runs/selfdev.develop/261017-055220-m/`, `runs/harbor/webapp.build_service/261017-055220-m/` |
+| A worktree's branch | `afkd/run/<identity>/<token>` | `afkd/run/selfdev.develop/<token>`, `afkd/run/harbor/webapp.build_service/<token>` |
 
-- One spelling everywhere: the identity is the run directory's name and the branch's segment exactly as written.
-- An identity never depends on an `as` name: a service of `clients/acme/` is `acme.deploy` whatever a file imports its package as.
+- One spelling everywhere: the identity is the run directory's name and the branch's segment exactly as written, and a package path nests both, below `runs/harbor/` and `afkd/run/harbor/`. `afkd runs` lists each nested service by its identity.
+- An identity never depends on an `as` name: a service of `clients/acme/` is `clients/acme.deploy` whatever a file imports its package as, and `import "wharf/webapp" as wharf_webapp` names no `wharf_webapp.build_service`.
+- On a daemon that runs several configurations, a name is declared under its configuration, `develop/harbor/webapp.build_service`. The daemon keeps the configuration beside the name and never reads it back out of the name, whose `/` may be a package path's.
+- A service of package main is never named like the first segment of a loaded package's path (§12.3).
 - Names that differ only in case are an error (§1.4), so identities stay distinct on a file system that ignores case.
 
 ## 13. Plugins
@@ -5991,15 +5995,15 @@ A conf pack is a plugin with `shape = "conf-pack"`: no executable, only `.afk` f
 import "@local/notes"   in a file of the config: notes.triage is the pack's agent triage
 ```
 
-- **A package.** A pack's package is the `.afk` files directly in its install directory, and its name is the pack's leaf, as a tree package's is its directory's (§12.1). Its subdirectories are not read.
+- **A package.** A pack's package is the `.afk` files directly in its install directory, and its name is the pack's leaf, where a tree package's is its whole path (§12.1). Its subdirectories are not read.
 - **Only through the plugin import.** A package path never names `plugins/` (§12.4). Importing a pack loads it, its services included, and its definitions are reached under the leaf or `as` name: `notes.triage`.
 - **Its identity is its leaf's.** A pack's definitions are `notes.triage` whatever name a file imports the pack under (§12.7).
-- **One name, one package.** A pack's package joins §12.3's rule across the tree's packages and every imported pack: a pack whose leaf another loaded package already has is an error at the later import. A pack whose leaf is `main` cannot be imported.
+- **One name, one package.** A pack's package joins §12.3's rule across the tree's packages and every imported pack: a pack whose leaf a directory directly under the config root, or another pack, already has is an error at the later import. A directory deeper down, `jobs/notes`, is package `jobs/notes` and clashes with no pack. A pack whose leaf is `main` cannot be imported.
 - **No config file.** A pack runs nothing, and a `plugins/@scope/name.afk` for it is a warning (§13.9).
 
 **Errors**
 
-- `two packages named "<name>": tools/ and plugins/@local/tools/`, with the notes `tools/ is loaded first (daemon.afk:1)` and `"@local/tools" is a conf pack, and its package is its leaf`. Hint: `identities are package.name, so no two loaded packages may share a name: rename the directory`, or `two conf packs sharing a leaf cannot both be imported`.
+- `two packages named "<name>": tools/ and plugins/@local/tools/`, with the notes `tools/ is loaded first (daemon.afk:1)` and `"@local/tools" is a conf pack, and its package is its leaf`. Hint: `a conf pack's package is named by its leaf, as a directory at the config root is, and no two loaded packages may share a name: rename the directory`, or `two conf packs sharing a leaf cannot both be imported`.
 - `two packages named "main": ./ and plugins/@local/main/`, with the note `./ is package main, the entry file's directory`. Hint: `a conf pack whose leaf is main cannot be imported`.
 
 ## 14. Standard library

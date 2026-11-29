@@ -5198,6 +5198,9 @@ fn machine_service_and_instance_reach_a_slot_and_a_proc_passed_run() {
             (joined.handle(service), "orbit ✓ 日本"),
         ] {
             let mut ctx = h.ctx().with_service(service).with_report(report);
+            if let Some(configuration) = configuration {
+                ctx = ctx.with_configuration(configuration);
+            }
             if let Some(env) = env {
                 ctx.extra_env
                     .insert(afkd_lang::ENV_INSTANCE.to_owned(), env.to_owned());
@@ -8966,9 +8969,42 @@ const NAMED_WITHIN: [&str; 2] = [
 /// it sent, the deferred ones last.
 fn run_controlled(h: &Harness, service: &str) -> (Signal, Vec<ControlRequest>) {
     let (ctx, rx) = h.controlled();
-    let body = Harness::slot(h.service(service).on_trigger.as_ref());
-    let signal = h.run_body(&h.commands, &body, &ctx.with_service(service));
+    let declared = h.service(service);
+    let body = Harness::slot(declared.on_trigger.as_ref());
+    // The supervisor stamps the configuration the service carries, never one read off its name.
+    let mut ctx = ctx.with_service(service);
+    if let Some(configuration) = &declared.configuration {
+        ctx = ctx.with_configuration(configuration.clone());
+    }
+    let signal = h.run_body(&h.commands, &body, &ctx);
     (signal, rx.try_iter().collect())
+}
+
+/// A service of a package named by a path, which calls its package's proc and names `self`.
+const NESTED_PACKAGE: &str = "import \"afkd\"; import \"svc:manual\"\n\nhelper :: proc() {\n  $ echo helped\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper()\n    afkd.restart(self)\n  }\n}\n";
+
+#[test]
+fn a_service_of_a_package_named_by_a_path_resolves_its_names_bare_and_under_a_configuration() {
+    // `harbor/webapp.site` holds a `/` that no configuration put there: bare, its run
+    // resolves `helper` and `self` to the package's own, and under `develop` to `develop`'s.
+    let files = [
+        ("daemon.afk", "import \"harbor/webapp\"\n"),
+        ("harbor/webapp/app.afk", NESTED_PACKAGE),
+    ];
+    let h = Harness::files(&files);
+    let (signal, sent) = run_controlled(&h, "harbor/webapp.site");
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(lifecycle_names(&sent), ["restart harbor/webapp.site"]);
+    assert_eq!(h.commands.seen(), ["echo helped"]);
+
+    let h = Harness::files(&files).under("develop");
+    let (signal, sent) = run_controlled(&h, "develop/harbor/webapp.site");
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        lifecycle_names(&sent),
+        ["restart develop/harbor/webapp.site"]
+    );
+    assert_eq!(h.commands.seen(), ["echo helped"]);
 }
 
 /// The `name` of each lifecycle command in `sent`, as `stop develop/ops/builder`.

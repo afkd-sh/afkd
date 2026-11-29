@@ -179,6 +179,7 @@ mod tests {
     fn agent_with(entries: Vec<SettingsEntry>) -> Agent {
         Agent {
             name: "a".into(),
+            configuration: None,
             namespace: String::new(),
             line: 1,
             file: PathBuf::new(),
