@@ -4,4 +4,7 @@
 // cycle of calls by name stays inside one package; here it spans two of its files.
 
 import "apps"
-import "shared"
+
+later :: proc() {
+  apps.plan()
+}

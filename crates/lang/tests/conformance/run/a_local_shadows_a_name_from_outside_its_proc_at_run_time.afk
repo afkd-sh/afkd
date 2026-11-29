@@ -4,7 +4,7 @@
 // and locals named `fail` and `sh` are the locals at run time: the loop runs over its own
 // list, `len` holds its number, and `fail(…)` and `sh(…)` call the proc each holds, so the
 // run goes on past them.
-import "afkd"; import "svc:manual"; import "std:path"
+import "afkd"; import "svc:manual"; import "std:path" // warning: path is imported but never used
 
 note :: proc(line: str) {
   $ echo note: #{line}

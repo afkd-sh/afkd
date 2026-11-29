@@ -1,9 +1,10 @@
 //! The `unused-declaration` and `unused-import` rules (§16.4): what the load's resolver
 //! recorded as named, turned into findings. A top-level constant, proc, struct, enum, type
 //! alias, jail or queue that no other place names is dead code, and an import whose binding
-//! nothing in its file names does nothing. The findings are lint's alone: the checker's
-//! diagnostics hold none, so a conformance case or a doc fence that declares something to
-//! show it is not warned of.
+//! nothing in its file names does nothing. An import's finding is the checker's too, like
+//! `unused-value`'s ([`unused_import_findings`]); a declaration's is lint's alone
+//! ([`unused_declaration_findings`]), so a conformance case or a doc fence that declares
+//! something to show it is not warned of.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +14,7 @@ use crate::package::{leaf, settle, FileDiagnostic, FileId, PackageOrigin, Plugin
 use crate::resolve::Resolved;
 
 /// The `unused-declaration` and `unused-import` findings of `program`, resolved as
-/// `resolved`, ordered by file and where each starts.
+/// `resolved`, ordered by file and where each starts: both seams below, settled.
 ///
 /// A service, a `main` proc, the `daemon` block and an agent are never findings, and neither
 /// is anything a conf pack's package declares, which a plugin's
@@ -22,8 +23,8 @@ use crate::resolve::Resolved;
 /// any name is used (§12.4).
 #[must_use]
 pub fn unused_findings<'p>(program: &'p Program, resolved: &Resolved<'p>) -> Vec<FileDiagnostic> {
-    let mut found = unused_declarations(program, resolved);
-    found.extend(unused_imports(program, resolved));
+    let mut found = unused_declaration_findings(program, resolved);
+    found.extend(unused_import_findings(program, resolved));
     settle(&mut found);
     found
 }
@@ -36,8 +37,13 @@ fn is_conf_pack(program: &Program, package: &str) -> bool {
         .is_some_and(|p| matches!(p.origin, PackageOrigin::ConfPack { .. }))
 }
 
-/// The `unused-declaration` findings: one per candidate no name reached.
-fn unused_declarations<'p>(program: &'p Program, resolved: &Resolved<'p>) -> Vec<FileDiagnostic> {
+/// The `unused-declaration` findings alone: one per candidate no name reached. Only
+/// `afkd lint` reads them.
+#[must_use]
+pub fn unused_declaration_findings<'p>(
+    program: &'p Program,
+    resolved: &Resolved<'p>,
+) -> Vec<FileDiagnostic> {
     let mut found = Vec::new();
     for pkg in program.packages.keys() {
         let Some(names) = resolved.packages.get(pkg) else {
@@ -76,20 +82,28 @@ fn unused_declarations<'p>(program: &'p Program, resolved: &Resolved<'p>) -> Vec
     found
 }
 
-/// The `unused-import` findings: one per import of a file whose binding no name of the file
-/// reached, but for one that loads services.
-fn unused_imports<'p>(program: &'p Program, resolved: &Resolved<'p>) -> Vec<FileDiagnostic> {
+/// The `unused-import` findings alone: one per import of a file whose binding no name of the
+/// file reached, but for one that loads services. Each names the binding, the `as` name when
+/// the import has one, at the import's path, and its hint quotes the import line. The checker
+/// reports them with its own diagnostics, as it does `unused-value`.
+#[must_use]
+pub fn unused_import_findings<'p>(
+    program: &'p Program,
+    resolved: &Resolved<'p>,
+) -> Vec<FileDiagnostic> {
     let serving = packages_reaching_a_service(program, resolved);
     let mut found = Vec::new();
-    let mut push = |file: FileId, span: Span, path: &str| {
+    let mut push = |file: FileId, import: Span, path: Span, bound: &str| {
+        let text = program.source(file).text();
+        let line = text.get(import.start..import.end).unwrap_or_default();
         found.push(FileDiagnostic {
             file,
             diagnostic: Diagnostic::warning(
                 Lint::UnusedImport,
-                span,
-                format!("{path} is imported but never used"),
+                path,
+                format!("{bound} is imported but never used"),
             )
-            .hint("remove the import"),
+            .hint(format!("remove the line {line}")),
         });
     };
     for package in program.packages.values() {
@@ -112,7 +126,7 @@ fn unused_imports<'p>(program: &'p Program, resolved: &Resolved<'p>) -> Vec<File
                     .map_or(import.name.as_str(), |alias| alias.name.as_str());
                 let held = scope.packages.get(bound).map(String::as_str) == Some(&*import.name);
                 if held && !named(bound) && !serving.contains(import.name.as_str()) {
-                    push(file.id, import.path_span, &import.path);
+                    push(file.id, import.span, import.path_span, bound);
                 }
             }
             for import in &file.imports.plugins {
@@ -127,7 +141,7 @@ fn unused_imports<'p>(program: &'p Program, resolved: &Resolved<'p>) -> Vec<File
                 let serves = conf_pack_package(program, &import.name)
                     .is_some_and(|pkg| serving.contains(pkg));
                 if held && !named(bound) && !serves {
-                    push(file.id, import.path_span, &import.name);
+                    push(file.id, import.span, import.path_span, bound);
                 }
             }
             for import in &file.imports.std {
@@ -143,7 +157,7 @@ fn unused_imports<'p>(program: &'p Program, resolved: &Resolved<'p>) -> Vec<File
                     .bound(bound)
                     .is_some_and(|p| p.path() == package.path());
                 if held && !named(bound) {
-                    push(file.id, import.path_span, &import.path);
+                    push(file.id, import.span, import.path_span, bound);
                 }
             }
         }

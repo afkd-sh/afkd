@@ -9,6 +9,10 @@ shout :: proc(bool: str, flag: bool) {
   $ echo #{bool} #{flag}
 }
 
+flagged :: proc(text: str) -> bool {
+  bool.parse_str(text) ?? false
+}
+
 tidy :: service(manual) {
   on_run proc(_run: afkd.Run) {
     bool := "rapport — 日本 ✓"

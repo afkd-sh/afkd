@@ -10,6 +10,10 @@ shout :: proc(str: str) {
   $ echo #{str}
 }
 
+loud :: proc(text: str) -> str {
+  str.upper(text)
+}
+
 tidy :: service(manual) {
   on_run proc(_run: afkd.Run) {
     str := "rapport — 日本 ✓"

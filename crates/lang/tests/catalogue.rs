@@ -51,8 +51,8 @@ struct Case {
     built: bool,
     /// The load reads test files and checks test blocks (§3.8).
     tests: bool,
-    /// The findings of `unused-declaration` and `unused-import`, which `afkd lint` reads and the
-    /// checker does not give, follow the checker's diagnostics.
+    /// The findings of `unused-declaration` and `unused-import` follow the checker's
+    /// diagnostics; the harness adds them for a case that asks, since it runs the stages itself.
     linted: bool,
 }
 
@@ -3836,7 +3836,7 @@ fn cases() -> Vec<Case> {
         .linted(),
         main_case(
             "warn/an_import_nothing_names",
-            "std:fs is imported but never used",
+            "fs is imported but never used",
             "// 読み込み — nothing here reads a file\nimport \"std:fs\"\n\nmain :: proc() {\n  $ echo 日本\n}\n",
         )
         .linted(),

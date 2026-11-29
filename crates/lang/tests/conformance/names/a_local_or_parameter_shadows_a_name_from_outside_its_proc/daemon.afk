@@ -70,6 +70,10 @@ base_of :: proc(p: str) -> str {
   path.base(p)
 }
 
+card_title :: proc(card: kanban.Card) -> str {
+  str.upper(card.title)
+}
+
 archive :: service(manual) {
   on_run proc(_run: afkd.Run) {
     path := "logs/rapport — 日本.md"

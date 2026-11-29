@@ -6,7 +6,7 @@
 // a note at the `#{…}` the local is given, by `:=`, `=` or a `#{local}` of another, through
 // other locals and rings of them. A local in a nested block is not followed, and a
 // `#{local}` given no `#{…}` is a paste: `plain`.
-import "afkd"
+
 
 SITE :: "/srv/日本"
 

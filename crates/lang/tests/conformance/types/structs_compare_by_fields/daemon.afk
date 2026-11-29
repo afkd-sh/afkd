@@ -4,3 +4,7 @@
 // and `contains` finds one in a list.
 
 import "apps"
+
+kept :: proc(r: apps.Repo) -> str {
+  r.path
+}

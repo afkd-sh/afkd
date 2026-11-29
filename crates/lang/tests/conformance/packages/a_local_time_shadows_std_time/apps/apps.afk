@@ -4,3 +4,7 @@ go :: proc(pause: duration) {
   time := pause
   $ echo "待機 #{time}"
 }
+
+stamp :: proc() -> time.Time {
+  time.now()
+}

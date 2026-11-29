@@ -1,7 +1,6 @@
 // case: check
 // spec: 5.3, 6.3
 // A written proc field may call itself through its constant.
-import "afkd"
 
 Target :: struct {
   host:    str,

@@ -284,7 +284,7 @@ fn cases() -> Vec<Case> {
                 "import \"std:fs\"\n\n{}",
                 manual("    $ echo \"夜間 — 日本 ✓\"\n")
             ))),
-            headline: "daemon.afk:3:8: warning: unused-import: std:fs is imported but never used",
+            headline: "daemon.afk:3:8: warning: unused-import: fs is imported but never used",
         },
         Case {
             rule: "proc-reads-no-locals",

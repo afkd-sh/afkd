@@ -153,7 +153,6 @@ lock and no config tree: the folder around the script is never read.
 #!/usr/bin/env afkd
 import "ai:claude"
 import "std:git"
-import "@afkd/trello"
 
 reviewer :: agent(claude) { model "opus" }
 
@@ -437,15 +436,22 @@ its name is part of its proc's type, and a `mut` parameter the proc writes or pa
 with `mut` counts as read. A script's `main` that never reads `args` is hinted to drop
 it: `main :: proc()`.
 
-`unused-declaration` and `unused-import` read the whole loaded config: a name counts as
-named when any file the load reached, a test file included, writes it bare in its own
-package or qualified from another, in code, a type, a service setting, a default value or
-another declaration, and a use only inside a declaration's own body, a proc that calls
-itself, does not count. Each finding hints how to fix it: `remove it, or name it where it
-is meant to be used` and `remove the import`. A service, a `main` proc, the `daemon` block,
-an agent and what a conf pack declares are never reported, and neither is an
-import of a package or conf pack that declares a service, or whose own imports reach one,
-since importing loads its services.
+`unused-declaration` reads the whole loaded config: a name counts as named when any file
+the load reached, a test file included, writes it bare in its own package or qualified
+from another, in code, a type, a service setting, a default value or another declaration,
+and a use only inside a declaration's own body, a proc that calls itself, does not count.
+Its finding hints `remove it, or name it where it is meant to be used`. A service, a
+`main` proc, the `daemon` block, an agent and what a conf pack declares are never
+reported.
+
+`unused-import` reads one file at a time, since imports are per file: an import counts as
+used only by the file that holds it, by its `as` name when it is renamed, so a file that
+imports `std:fs` for nothing is reported though another file of its package calls
+`fs.write_file`. The finding names the import as its file would use it, `fs is imported
+but never used`, and hints at the line: `remove the line import "std:fs"`. The site's
+checker and a doc block's check show it too, as they show `unused-value`. An import of a package or conf
+pack that declares a service, or whose own imports reach one, is never reported, since
+importing loads its services.
 
 `too-many-lines` counts the lines between the braces of a declared proc or a slot
 written in place that hold code: a blank line and a line of nothing but a comment are not
@@ -1853,7 +1859,6 @@ here starts once no other machine runs it, and the ones that stay run on without
 A `pacer` that every machine runs, each on its own load:
 
 ```conf
-import "afkd"
 import "svc:interval"
 
 pacer :: service(interval) {
@@ -1871,7 +1876,6 @@ other: they load it stopped, and it starts only where you start it, with
 `afkd start develop/build` on that machine, or `afkd @orion start develop/build` from another.
 
 ```conf
-import "afkd"
 import "svc:manual"
 
 build :: service(manual) {

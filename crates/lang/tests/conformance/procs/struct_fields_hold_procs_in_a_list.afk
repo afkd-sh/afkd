@@ -1,7 +1,6 @@
 // case: check
 // spec: 6.4, 2.5
 // A value field may hold procs inside a list (§5.11).
-import "afkd"
 
 Target :: struct {
   host:    str,

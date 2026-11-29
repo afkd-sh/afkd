@@ -11,7 +11,10 @@ use afkd_lang::fence::{
     frame_definitions, frame_imports, stand_ins, Found, Frame, Input, Plugins, Shape, StandIn,
     COMPANION, DOC_HOME, DOC_SECRETS, ENTRY_FILE,
 };
-use afkd_lang::{needs_std_import, Diagnostic, FormatError, PluginShape, Schemas, Severity, Span};
+use afkd_lang::{
+    needs_std_import, Diagnostic, FormatError, LabelKind, Lint, PluginShape, Schemas, Severity,
+    Span,
+};
 use serde_json::Value;
 
 use crate::support;
@@ -317,6 +320,106 @@ fn a_tree_diagnostic_keeps_its_own_file() {
     );
 }
 
+/// The `unused-import` findings among `found`.
+fn unused_imports_of(found: &[Found]) -> Vec<&Found> {
+    found
+        .iter()
+        .filter(|f| f.diagnostic.lint == Some(Lint::UnusedImport))
+        .collect()
+}
+
+/// A `complete` block with an import it uses and one it does not.
+const TWO_IMPORTS: &str = "// 環境変数 — read one ✓\nimport \"std:env\"\nimport \"std:io\"\n\n\
+                           HOME_DIR :: env.get(\"HOME\") ?? fail(\"HOME は未設定 ✓\")\n";
+
+#[test]
+fn a_complete_block_s_unused_import_is_warned_at_its_path() {
+    let found = block(Shape::Complete, TWO_IMPORTS);
+    let unused = unused_imports_of(&found);
+    assert_eq!(unused.len(), 1, "{}", rendered(&found));
+    let d = &unused[0].diagnostic;
+    assert_eq!(d.severity, Severity::Warning);
+    assert_eq!(d.message, "io is imported but never used");
+    let hints: Vec<&str> = d
+        .labels
+        .iter()
+        .filter(|label| label.kind == LabelKind::Hint)
+        .map(|label| label.message.as_str())
+        .collect();
+    assert_eq!(hints, ["remove the line import \"std:io\""]);
+    assert_eq!(&TWO_IMPORTS[d.span.start..d.span.end], "\"std:io\"");
+    let at = unused[0].file.position(d.span.start);
+    assert_eq!((at.line, at.col), (3, 8));
+    assert!(errors_of(&found).is_empty(), "{}", rendered(&found));
+}
+
+#[test]
+fn the_imports_a_frame_adds_are_not_the_readers_to_warn_of() {
+    // A `steps` and a `decl` block use none of the frame's imports, which are not the
+    // reader's: none of them is a finding.
+    let found = block(Shape::Steps, "// 夜間 ✓\n$ echo \"夜間 ✓\"\n");
+    assert!(unused_imports_of(&found).is_empty(), "{}", rendered(&found));
+    let found = block(Shape::Decl, "// 夜間 ✓\nRETENTION :: 14\n");
+    assert!(unused_imports_of(&found).is_empty(), "{}", rendered(&found));
+}
+
+#[test]
+fn a_file_check_answers_an_unused_import_in_its_json() {
+    let request = serde_json::json!({
+        "shape": "file",
+        "files": [{ "path": "daemon.afk", "source": TWO_IMPORTS }],
+    })
+    .to_string();
+    let answer = check_answer(&request);
+    let diagnostics = answer["diagnostics"]
+        .as_array()
+        .expect("a diagnostics list");
+    assert_eq!(diagnostics.len(), 1, "{answer}");
+    let d = &diagnostics[0];
+    assert_eq!(d["severity"], "warning");
+    assert_eq!(d["message"], "io is imported but never used");
+    assert_eq!(d["file"], "daemon.afk");
+    assert_eq!((d["line"].as_u64(), d["col"].as_u64()), (Some(3), Some(8)));
+    assert_eq!(
+        d["hints"],
+        serde_json::json!(["remove the line import \"std:io\""])
+    );
+}
+
+#[test]
+fn a_tree_warns_of_an_import_only_the_other_file_of_its_package_uses() {
+    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
+    let tree = [
+        (
+            ENTRY_FILE.to_owned(),
+            "import \"std:fs\"\nimport \"tools\"\n\nBASE :: tools.REPO\n".to_owned(),
+        ),
+        (
+            "tools/idle.afk".to_owned(),
+            "// 共有 ✓\nimport \"std:fs\"\n\nREPO :: \"/srv/リポ\"\n".to_owned(),
+        ),
+        (
+            "tools/writes.afk".to_owned(),
+            "import \"std:fs\"\n\nsave :: proc() {\n  _ = fs.write_file(\"/tmp/ノート.md\", \"✓\")\n}\n"
+                .to_owned(),
+        ),
+    ];
+    let (found, _) = build_tree(&tree, &plugins(), &env, None);
+    let unused: Vec<(&str, &str)> = unused_imports_of(&found)
+        .iter()
+        .map(|f| (f.file.path(), f.diagnostic.message.as_str()))
+        .collect();
+    assert_eq!(
+        unused,
+        [
+            (ENTRY_FILE, "fs is imported but never used"),
+            ("tools/idle.afk", "fs is imported but never used"),
+        ],
+        "{}",
+        rendered(&found)
+    );
+}
+
 #[test]
 fn a_companion_block_reads_as_the_companion_s_config_file() {
     let found = block(Shape::Companion, "port 8080\nfrobnicate 3\n");
@@ -560,7 +663,7 @@ fn a_check_answer_is_the_18_1_shape_with_byte_offsets() {
     let tree = serde_json::json!({
         "shape": "file",
         "files": [
-            { "path": "daemon.afk", "source": "import \"tools\"\n" },
+            { "path": "daemon.afk", "source": "import \"tools\"\n\nBASE :: tools.LIMIT\n" },
             { "path": "tools/tools.afk", "source": "LIMIT :: 3\n" },
         ],
     });

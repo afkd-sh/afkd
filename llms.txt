@@ -343,7 +343,6 @@ down.
 #!/usr/bin/env afkd
 import "ai:claude"
 import "std:git"
-import "@afkd/trello"
 
 reviewer :: agent(claude) { model "opus" }
 
@@ -933,7 +932,6 @@ keys reach every copy.
 A pacer that every machine of a configuration runs, each on its own load:
 
 ```conf
-import "afkd"
 import "svc:interval"
 
 pacer :: service(interval) {
@@ -951,7 +949,6 @@ runs only where it is started, with `afkd start develop/build` on that machine o
 `afkd @orion start develop/build` from another.
 
 ```conf
-import "afkd"
 import "svc:manual"
 
 build :: service(manual) {

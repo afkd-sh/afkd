@@ -4,3 +4,7 @@
 // scope (§3.5), as `fs` does beside `std:fs`. Where it is not imported the name is free
 // (`std_names_are_free_names`).
 import "apps"
+
+pause :: proc() {
+  apps.go(5s)
+}

@@ -1,6 +1,5 @@
 // case: fail
 // spec: 14.2
-import "afkd"
 
 tidy :: proc(dir: str, a: str, b: str, ~prog: str) {
   _ = exec(["git", "fetch", "origin", "master"]) // warning: this exec command duplicates git.fetch // hint: call git.fetch(…) instead

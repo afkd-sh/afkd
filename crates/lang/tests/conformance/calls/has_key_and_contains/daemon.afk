@@ -5,3 +5,5 @@
 // either without parentheses, in conditions, assignments and arguments; `map.delete` takes a
 // `mut` map.
 import "apps"
+
+STAGES :: apps.TARGETS

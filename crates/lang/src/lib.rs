@@ -118,7 +118,7 @@ pub use triggers::{
     DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
     WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS, WEEKDAY_TOKENS,
 };
-pub use unused::unused_findings;
+pub use unused::{unused_declaration_findings, unused_findings, unused_import_findings};
 pub use wants::write_wants;
 
 pub mod agent;

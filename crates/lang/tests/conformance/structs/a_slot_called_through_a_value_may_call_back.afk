@@ -2,7 +2,6 @@
 // spec: 5.3, 6.3
 // A proc field called through a value of the struct's type may call back the proc that
 // called it.
-import "afkd"
 
 Target :: struct {
   host:    str,

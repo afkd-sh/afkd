@@ -3,7 +3,6 @@
 // An `sh` string without a `#{…}`, a local only ever given such strings, and a command held
 // as data, in a parameter, a field, what a proc returns, a loop variable or a constant, run
 // by `sh` without a warning; so do an `exec` list, a `$` line, and a `#{…}` passed in `env`.
-import "afkd"
 
 TARGET :: "日本"
 CMD :: "make #{TARGET}"

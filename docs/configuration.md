@@ -930,7 +930,6 @@ characters other than `*` wins, and the first written wins a tie. A pacer that e
 runs, each on its own load:
 
 ```conf
-import "afkd"
 import "svc:interval"
 
 pacer :: service(interval) {
@@ -949,7 +948,6 @@ on that machine or `afkd @orion start develop/build` from another. A machine no 
 loads none of it.
 
 ```conf
-import "afkd"
 import "svc:manual"
 
 build :: service(manual) {

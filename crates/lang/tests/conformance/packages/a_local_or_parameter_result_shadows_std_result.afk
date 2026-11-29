@@ -9,6 +9,10 @@ describe :: proc(result: result[int, str]) {
   $ echo #{ok(result) ?? 0}
 }
 
+parses :: proc(text: str) -> bool {
+  result.is_ok(int.from_str(text))
+}
+
 tidy :: service(manual) {
   on_run proc(_run: afkd.Run) {
     result := int.from_str("四十二")

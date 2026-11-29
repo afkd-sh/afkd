@@ -3,7 +3,7 @@
 // A name that starts with one `_` is unread on purpose: a local, a parameter, a loop variable,
 // a name an arm binds and a slot's parameter load with no warning and no naming error. A
 // bare `_` still discards a value, in a slot's head too.
-import "afkd"; import "svc:manual"
+import "svc:manual"
 
 lookup :: proc(word: str) -> result[str, str] {
   Ok(word)

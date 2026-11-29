@@ -66,8 +66,7 @@ fn the_struct_example_prints_folds_and_formats() {
     let src = case_source(EXAMPLE);
     assert_text(
         &tree(src),
-        r#"import "afkd" Std
-Target :: struct { host: str, retries: int = 3, notify: str?, on_done: proc()? }
+        r#"Target :: struct { host: str, retries: int = 3, notify: str?, on_done: proc()? }
 STAGING :: Target
   host "staging.example.com"
   on_done()
@@ -106,9 +105,7 @@ TARGETS = [ Target{ host: "staging.example.com", notify: nil, on_done: STAGING::
     let formatted = format(src, support::agents()).expect("the example formats");
     assert_text(
         &formatted,
-        r#"import "afkd"
-
-Target :: struct {
+        r#"Target :: struct {
   host: str,
   retries: int = 3,
   notify: str?,
@@ -178,11 +175,11 @@ fn struct_constants_build_proc_field_procs() {
     assert_eq!(
         procs,
         [
-            ("STAGING::on_done", 12, vec![]),
-            ("deploy", 22, vec!["t"]),
-            ("ship_all", 32, vec![]),
-            ("REVIEWED::on_done::log", 47, vec!["line"]),
-            ("REVIEWED::on_done", 46, vec![]),
+            ("STAGING::on_done", 11, vec![]),
+            ("deploy", 21, vec!["t"]),
+            ("ship_all", 31, vec![]),
+            ("REVIEWED::on_done::log", 46, vec!["line"]),
+            ("REVIEWED::on_done", 45, vec![]),
         ]
     );
 }

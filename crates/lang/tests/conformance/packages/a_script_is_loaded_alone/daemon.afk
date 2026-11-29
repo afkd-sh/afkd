@@ -9,6 +9,10 @@ import "std:git"
 import "ai:claude"
 import "@test/kanban"
 
+card_url :: proc(card: kanban.Card) -> str {
+  card.url
+}
+
 reviewer :: agent(claude) {
   model "opus"
 }

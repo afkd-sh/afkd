@@ -25,7 +25,7 @@ use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, Te
 use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, Evaluation, ResolveOptions};
 use crate::schema::Schemas;
-use crate::unused::unused_findings;
+use crate::unused::{unused_declaration_findings, unused_import_findings};
 
 pub use scan::{define_before_use, frame_definitions, frame_imports, DefineBeforeUse};
 pub use stand_in::{doc_example, stand_ins, Plugins, StandIn};
@@ -379,7 +379,9 @@ impl Found {
 /// Checks `input` against `plugins`, as `afkd validate` would with them installed (up to
 /// what this crate holds; see the module doc): every error and warning, in order of file
 /// and then position. `env.get("HOME")` reads [`DOC_HOME`], each of the [`DOC_SECRETS`]
-/// reads [`DOC_SECRET`], and every other name is unset.
+/// reads [`DOC_SECRET`], and every other name is unset. An import of the block that nothing
+/// in it names is an `unused-import` warning, as a value never used is an `unused-value`
+/// one; the imports a frame adds around a block are not the reader's and are never reported.
 #[must_use]
 pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let (shape, source) = match input {
@@ -413,11 +415,15 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let block = Arc::new(SourceFile::new(path.as_str(), source));
     let mut found: Vec<Found> = diagnostics
         .iter()
-        // The frame's own `run` is no parameter of the block's, which may never read it.
+        // The frame's own `run` is no parameter of the block's, which may never read it,
+        // and the frame's own imports are not the reader's.
         .filter(|d| {
-            d.diagnostic.lint != Some(Lint::UnusedParameter)
-                || program.source(d.file).path() != path
-                || frame.holds(d.diagnostic.span)
+            let in_block = program.source(d.file).path() == path;
+            match d.diagnostic.lint {
+                Some(Lint::UnusedParameter) => !in_block || frame.holds(d.diagnostic.span),
+                Some(Lint::UnusedImport) => in_block && frame.holds(d.diagnostic.span),
+                _ => true,
+            }
         })
         .map(|d| {
             // Only the block is the reader's: a diagnostic in a file the frame alone holds
@@ -473,7 +479,9 @@ const NO_ZONE: Option<&dyn Zone> = None;
 /// Checks a package tree as [`check`] does, reading the environment from `env` and the
 /// `time` calculators' zone from `zone`: each diagnostic against the file it is about.
 /// Hands back the tree's IR beside the diagnostics when it built: when no error was found.
-/// Every IR path is relative to the tree's root, as `files` names it.
+/// Every IR path is relative to the tree's root, as `files` names it. An import that nothing
+/// in its own file names is an `unused-import` warning among the diagnostics, in the file
+/// that holds it.
 pub fn build_tree(
     files: &[(String, String)],
     plugins: &Plugins,
@@ -499,7 +507,8 @@ pub fn build_tree(
 /// runs and nothing is built. Every error that needs no value is reported, each against
 /// the file it is about; one only a value can show is left to the machine that loads the
 /// config. Every name is unset in the environment the options are handed, which is never
-/// read.
+/// read. An import nothing in its file names is an `unused-import` warning, as in
+/// [`build_tree`].
 #[must_use]
 pub fn check_types(files: &[(String, String)], plugins: &Plugins) -> Vec<Found> {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
@@ -535,8 +544,9 @@ fn tree_found(program: &Program, diagnostics: Vec<FileDiagnostic>) -> Vec<Found>
 /// Loads, resolves and checks the tree `files` with `plugins` installed and `env` the
 /// environment and `zone` the zone of the `time` calculators, and builds it when that is
 /// clean, as `afkd validate` does: the program, every diagnostic, ordered by file, then by
-/// where it starts, the IR when it built, and the `unused-declaration` and `unused-import`
-/// findings of a tree with no error, which only `afkd lint` reads. `by_hand` loads the entry
+/// where it starts, the `unused-import` findings of a tree with no error among them, the IR
+/// when it built, and the `unused-declaration` findings of such a tree, which only `afkd lint`
+/// reads. `by_hand` loads the entry
 /// file as `afkd FILE` runs it (reference §18). Under [`Evaluation::TypesOnly`] nothing is
 /// evaluated and nothing is built. `tests` says what the load does with test files and test
 /// blocks (§3.8).
@@ -595,7 +605,10 @@ pub(crate) fn run(
         .iter()
         .any(|d| d.diagnostic.severity == Severity::Error);
     let unused = if clean {
-        unused_findings(&program, &resolved)
+        // An unused import is the checker's, as an unused value is; an unused declaration
+        // is lint's alone.
+        diagnostics.extend(unused_import_findings(&program, &resolved));
+        unused_declaration_findings(&program, &resolved)
     } else {
         Vec::new()
     };

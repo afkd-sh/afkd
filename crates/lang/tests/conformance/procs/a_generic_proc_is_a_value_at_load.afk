@@ -4,7 +4,7 @@
 // type it fits, as it does in code: a struct field's value in a constant, as one type in one
 // constant and another in the next, a parameter's default, a setting of a struct constant,
 // a struct constant's proc field and a service's slot.
-import "afkd"; import "svc:manual"; import "std:io"
+import "svc:manual"; import "std:io"
 
 Check :: struct { name: str, pick: proc(xs: list[str]) -> str? }
 

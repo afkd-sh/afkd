@@ -1,6 +1,5 @@
 
 import "std:list"
-import "shared"
 
 Node :: struct { name: str, kids: list[Node] }
 Nested :: struct { repo: Repo, tags: map[str, str] }

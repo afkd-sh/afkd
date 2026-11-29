@@ -3,7 +3,7 @@
 // A `parallel` gives each branch's own type, in written order, to a destructuring with `:=`,
 // `=` and `_ =`; one branch is a value where an expression stands, and a `parallel for` gives
 // a `list[T]` of its body's last line.
-import "afkd"; import "std:io"
+import "std:io"
 
 size :: proc(name: str) -> int {
   len(name)

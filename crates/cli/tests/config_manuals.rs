@@ -2177,6 +2177,35 @@ fn no_repo_afk_file_or_fence_leaves_a_name_unread() {
     );
 }
 
+#[test]
+fn no_repo_afk_file_or_fence_imports_what_nothing_uses() {
+    // No fence, example, gallery lesson, `crates/app/assets` config or fixture imports what
+    // nothing in its file names (reference §16.4): what a reader copies keeps only the
+    // imports it needs. A fence shows its imports whole, so the scan is not vacuous: a
+    // block that imports `std:io` and never calls it is found.
+    fn unused(diagnostic: &afkd_lang::Diagnostic) -> bool {
+        diagnostic.lint == Some(afkd_lang::Lint::UnusedImport)
+    }
+    let left = found_in_repo(unused);
+    assert!(
+        left.is_empty(),
+        "{} import(s) are named by nothing in their file: remove the line of each:\n\n{}",
+        left.len(),
+        left.join("\n")
+    );
+    let plugins = in_process_plugins();
+    let probe = fence::Input::Block {
+        shape: Shape::Complete,
+        source: "import \"std:env\"\nimport \"std:io\"\n\nHOME_DIR :: env.get(\"HOME\") ?? fail(\"日本\")\n"
+            .to_owned(),
+    };
+    assert_eq!(
+        found_in_process("probe", &probe, &plugins, unused).len(),
+        1,
+        "an unused import is found"
+    );
+}
+
 /// The `unused-declaration` and `unused-import` findings `afkd lint` gives the tree `files`, each
 /// rendered and named by `at`.
 fn unnamed_in_tree(at: &str, files: &[(String, String)], plugins: &fence::Plugins) -> Vec<String> {

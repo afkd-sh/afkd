@@ -3524,7 +3524,7 @@ list_phase_names :: proc() -> list[str] {
 ^^^^^^^^^^^^^^^^
   hint: remove it, or name it where it is meant to be used
 == warn/an_import_nothing_names ==
-daemon.afk:2:8: warning: std:fs is imported but never used
+daemon.afk:2:8: warning: fs is imported but never used
 import "std:fs"
        ^^^^^^^^
-  hint: remove the import
+  hint: remove the line import "std:fs"

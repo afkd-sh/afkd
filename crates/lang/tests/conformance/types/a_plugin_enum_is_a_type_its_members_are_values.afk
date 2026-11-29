@@ -4,7 +4,7 @@
 // own enum is: a handle field of it compares with `Urgent`, a member is written
 // `tracker.Priority.High` where no type is known, in a constant too, and a value of it is a
 // parameter, a local, a `match`'s subject, an interpolation, a map's key and a list's item.
-import "afkd"; import "std:list"; import "svc:interval"
+import "afkd"; import "std:list"
 import "@test/tracker"
 
 FLOOR :: tracker.Priority.High

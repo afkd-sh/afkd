@@ -8,6 +8,7 @@ use afkd_lang::{
     Severity,
 };
 
+use crate::conformance_cases::shared;
 use crate::support;
 
 /// One finding as `(rule, file, 1-based line, message, hint)`.
@@ -15,9 +16,6 @@ type Row = (&'static str, String, usize, String, String);
 
 /// The hint of an `unused-declaration` finding.
 const DECLARED_HINT: &str = "remove it, or name it where it is meant to be used";
-
-/// The hint of an `unused-import` finding.
-const IMPORTED_HINT: &str = "remove the import";
 
 /// The `unused-declaration` finding of `name`, declared at `line` of `file`.
 fn declared(file: &str, line: usize, name: &str) -> Row {
@@ -30,14 +28,15 @@ fn declared(file: &str, line: usize, name: &str) -> Row {
     )
 }
 
-/// The `unused-import` finding of the import of `path`, written at `line` of `file`.
-fn imported(file: &str, line: usize, path: &str) -> Row {
+/// The `unused-import` finding of the import `import`, as written at `line` of `file`, which
+/// the file would use by `bound`.
+fn imported(file: &str, line: usize, bound: &str, import: &str) -> Row {
     (
         "unused-import",
         file.to_owned(),
         line,
-        format!("{path} is imported but never used"),
-        IMPORTED_HINT.to_owned(),
+        format!("{bound} is imported but never used"),
+        format!("remove the line {import}"),
     )
 }
 
@@ -321,14 +320,14 @@ fn an_import_nothing_names_is_a_finding_at_its_path() {
     let found = lint(&[("daemon.afk", daemon)]);
     assert_eq!(
         rows(&found),
-        [imported("daemon.afk", 2, "std:fs")],
+        [imported("daemon.afk", 2, "fs", "import \"std:fs\"")],
         "{found:#?}"
     );
     let finding = &found[0];
     assert_eq!(
         finding.diagnostic.clone().named().render(&finding.file),
-        "daemon.afk:2:8: warning: unused-import: std:fs is imported but never used\n\
-         import \"std:fs\" // 読み込み\n       ^^^^^^^^\n  hint: remove the import\n"
+        "daemon.afk:2:8: warning: unused-import: fs is imported but never used\n\
+         import \"std:fs\" // 読み込み\n       ^^^^^^^^\n  hint: remove the line import \"std:fs\"\n"
     );
 }
 
@@ -429,7 +428,7 @@ fn a_package_import_with_no_service_and_no_name_used_is_a_finding() {
     assert_eq!(
         unused(&[("daemon.afk", daemon), ("shared/shared.afk", shared)]),
         [
-            imported("daemon.afk", 2, "shared"),
+            imported("daemon.afk", 2, "shared", "import \"shared\""),
             declared("shared/shared.afk", 2, "REPO"),
         ]
     );
@@ -515,7 +514,186 @@ fn a_conf_packs_declarations_and_service_import_are_not_findings() {
     );
     assert_eq!(
         pack_findings(&dir, &installed),
-        ["unused-import: @local/notes is imported but never used"],
+        ["unused-import: notes is imported but never used"],
         "a pack nothing names"
+    );
+}
+
+/// The `unused-import` findings alone in the tree `files`, with `plugins` installed, after
+/// checking that the tree loads.
+#[track_caller]
+fn import_rows_with(plugins: &Plugins, files: &[(&str, &str)]) -> Vec<Row> {
+    let (checked, _) = build_tree(&tree(files), plugins, &|_| None, None);
+    let errors: Vec<String> = checked
+        .iter()
+        .filter(|f| f.diagnostic.severity == Severity::Error)
+        .map(|f| f.diagnostic.clone().named().render(&f.file))
+        .collect();
+    assert!(errors.is_empty(), "the tree does not load: {errors:?}");
+    let mut found = rows(&lint_tree(&tree(files), plugins, &|_| None));
+    found.retain(|row| row.0 == "unused-import");
+    found
+}
+
+/// The `unused-import` findings alone in `daemon`, a one-file tree, with no plugin installed.
+#[track_caller]
+fn import_rows(daemon: &str) -> Vec<Row> {
+    let plugins = Plugins::new(&[], support::agents()).expect("no stand-in to read");
+    import_rows_with(&plugins, &[("daemon.afk", daemon)])
+}
+
+#[test]
+fn a_std_package_is_used_by_a_call_or_by_a_type_and_unused_by_neither() {
+    let called = format!(
+        "import \"svc:manual\"\nimport \"std:io\"\n\n{}",
+        nightly("", "    io.println(\"夜間 ✓\")\n")
+    );
+    assert_eq!(import_rows(&called), []);
+
+    let typed = format!(
+        "import \"svc:manual\"\nimport \"std:time\"\n\n\
+         show :: proc(at: time.Time) {{\n  $ echo 夜間 ✓\n}}\n\n{}",
+        nightly("", "    $ echo 夜間 ✓\n")
+    );
+    assert_eq!(import_rows(&typed), []);
+
+    let unused = format!(
+        "import \"svc:manual\"\nimport \"std:time\"\n\n{}",
+        nightly("", "    $ echo 夜間 ✓\n")
+    );
+    assert_eq!(
+        import_rows(&unused),
+        [imported("daemon.afk", 2, "time", "import \"std:time\"")]
+    );
+}
+
+#[test]
+fn a_service_kind_is_used_by_its_service_and_unused_beside_another() {
+    let used = format!("import \"svc:manual\"\n\n{}", nightly("", "    $ echo ✓\n"));
+    assert_eq!(import_rows(&used), []);
+
+    let unused = format!(
+        "import \"svc:manual\"\nimport \"svc:daily\"\n\n{}",
+        nightly("", "    $ echo 夜間 ✓\n")
+    );
+    assert_eq!(
+        import_rows(&unused),
+        [imported("daemon.afk", 2, "daily", "import \"svc:daily\"")]
+    );
+}
+
+#[test]
+fn an_agent_kind_is_used_by_an_agent_of_it_and_unused_without_one() {
+    let used = format!(
+        "import \"svc:manual\"\nimport \"ai:claude\"\n\n\
+         critic :: agent(claude) {{ model \"opus\" }}\n\n{}",
+        nightly("", "    $ echo 夜間 ✓\n")
+    );
+    assert_eq!(import_rows(&used), []);
+
+    let unused = format!(
+        "import \"svc:manual\"\nimport \"ai:claude\"\n\n{}",
+        nightly("", "    $ echo 夜間 ✓\n")
+    );
+    assert_eq!(
+        import_rows(&unused),
+        [imported("daemon.afk", 2, "claude", "import \"ai:claude\"")]
+    );
+}
+
+#[test]
+fn a_code_plugin_is_used_by_its_name_and_unused_without_it() {
+    let plugins = Plugins::new(&shared(), support::agents()).expect("the stand-ins read");
+    let run = |daemon: &str| import_rows_with(&plugins, &[("daemon.afk", daemon)]);
+
+    let by_agent = format!(
+        "import \"svc:manual\"\nimport \"@test/scribe\"\n\n\
+         writer :: agent(scribe) {{ model \"scribe-2\" }}\n\n{}",
+        nightly("", "    $ echo 夜間 ✓\n")
+    );
+    assert_eq!(run(&by_agent), []);
+
+    let by_type = format!(
+        "import \"svc:manual\"\nimport \"@test/scribe\"\n\n\
+         draft :: proc(a: scribe.Agent) {{\n  $ echo 夜間 ✓\n}}\n\n{}",
+        nightly("", "    $ echo 夜間 ✓\n")
+    );
+    assert_eq!(run(&by_type), []);
+
+    let unused = format!(
+        "import \"svc:manual\"\nimport \"@test/scribe\"\n\n{}",
+        nightly("", "    $ echo 夜間 ✓\n")
+    );
+    assert_eq!(
+        run(&unused),
+        [imported(
+            "daemon.afk",
+            2,
+            "scribe",
+            "import \"@test/scribe\""
+        )]
+    );
+}
+
+#[test]
+fn afkd_is_used_by_its_types_and_unused_beside_an_untyped_run() {
+    let used = "import \"afkd\"\nimport \"svc:manual\"\n\nnightly :: service(manual) {\n  \
+                on_run proc(run: afkd.Run) {\n    $ echo 夜間 #{run.id} ✓\n  }\n}\n";
+    assert_eq!(import_rows(used), []);
+
+    let unused = "import \"afkd\"\nimport \"svc:manual\"\n\nnightly :: service(manual) {\n  \
+                  on_run proc(_run) {\n    $ echo 夜間 ✓\n  }\n}\n";
+    assert_eq!(
+        import_rows(unused),
+        [imported("daemon.afk", 1, "afkd", "import \"afkd\"")]
+    );
+}
+
+#[test]
+fn a_renamed_import_is_used_by_its_as_name_and_named_by_it_when_unused() {
+    let used = format!(
+        "import \"svc:manual\"\nimport \"std:fs\" as files\n\n{}",
+        nightly(
+            "",
+            "    _ = files.write_file(\"/tmp/ノート.md\", \"夜間 ✓\")\n"
+        )
+    );
+    assert_eq!(import_rows(&used), []);
+
+    let unused = format!(
+        "import \"svc:manual\"\nimport \"std:fs\" as files\n\n{}",
+        nightly("", "    $ echo 夜間 ✓\n")
+    );
+    assert_eq!(
+        import_rows(&unused),
+        [imported(
+            "daemon.afk",
+            2,
+            "files",
+            "import \"std:fs\" as files"
+        )]
+    );
+}
+
+#[test]
+fn an_import_only_another_file_of_the_package_uses_is_a_finding_in_the_file_that_does_not() {
+    let daemon = format!(
+        "import \"svc:manual\"\nimport \"shared\"\n\n{}",
+        nightly("  work_dir shared.REPO\n", "    shared.save()\n")
+    );
+    let idle = "import \"std:fs\"\n\n// 共有\nREPO :: \"/srv/リポ\"\n";
+    let writes = "import \"std:fs\"\n\n\
+                  save :: proc() {\n  _ = fs.write_file(\"/tmp/ノート.md\", \"夜間 ✓\")\n}\n";
+    let plugins = Plugins::new(&[], support::agents()).expect("no stand-in to read");
+    assert_eq!(
+        import_rows_with(
+            &plugins,
+            &[
+                ("daemon.afk", &daemon),
+                ("shared/idle.afk", idle),
+                ("shared/writes.afk", writes),
+            ]
+        ),
+        [imported("shared/idle.afk", 1, "fs", "import \"std:fs\"")]
     );
 }

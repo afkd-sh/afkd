@@ -7,7 +7,7 @@
 // they are or swapped, and reaches another with types that do not grow. A generic proc
 // takes and returns one, json.decode reads one, an agent replies with one, and a struct
 // field holds one.
-import "afkd"; import "ai:claude"; import "std:json"
+import "ai:claude"; import "std:json"
 
 Box[T] :: struct { value: T, seen: list[T] }
 

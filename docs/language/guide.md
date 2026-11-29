@@ -3643,7 +3643,6 @@ A script that takes arguments names them as `main`'s one parameter. Save this as
 #!/usr/bin/env afkd
 import "ai:claude"
 import "std:git"
-import "@afkd/trello"
 
 reviewer :: agent(claude) { model "opus" }
 

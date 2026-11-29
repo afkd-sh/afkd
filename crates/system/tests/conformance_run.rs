@@ -656,7 +656,7 @@ fn a_run_case_that_cannot_run_is_reported() {
         ["tests/conformance/t/x.afk:4: a run case's service is a service(manual)"]
     );
     assert_eq!(
-        failures("// case: run\nimport \"afkd\"\n\nX :: 1\n"),
+        failures("// case: run\n\nX :: 1\n"),
         [
             "tests/conformance/t/x.afk:1: a run case declares one service(manual), and this one \
           none"

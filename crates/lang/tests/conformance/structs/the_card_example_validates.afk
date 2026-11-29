@@ -3,7 +3,6 @@
 // A constant list holds struct constants by name, a proc passes them as their struct's
 // type, and a proc field a constant leaves out is called all the same, after a nil check:
 // it does nothing.
-import "afkd"
 
 Target :: struct {
   host:    str,

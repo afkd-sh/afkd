@@ -3,3 +3,5 @@
 // A proc, a queue and a constant spelled like std packages and kinds, in a file that
 // does not import those packages: all clean.
 import "apps"
+
+SWITCH :: apps.FSWATCH

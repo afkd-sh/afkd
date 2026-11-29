@@ -2,7 +2,6 @@
 // spec: 5.3, 6.3
 // No false edge (§8.2): a proc field left out, a proc field that calls another constant's,
 // and a value passed down a proc that calls none back.
-import "afkd"
 
 Target :: struct {
   host:    str,
