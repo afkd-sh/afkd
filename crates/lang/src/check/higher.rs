@@ -1,8 +1,9 @@
-//! The `fn` package's calls (reference §14.21). Each proc an `fn` function is passed fits the
-//! shape its parameter writes as §2.7 fits a proc to a proc type: `T` is the item type of the
-//! call's list, and `U`, `K`, `B` and `C` are the type of the one value the proc passed
-//! returns. The six that call their proc call it as a call through a value does (§6.4), and
-//! a call through `compose`'s value reaches what a call through each of its procs reaches.
+//! The calls of the `list` functions that take a proc (reference §14.24) and of `fn.compose`
+//! (§14.21). Each proc such a function is passed fits the shape its parameter writes as §2.7
+//! fits a proc to a proc type: `T` is the item type of the call's list, and `U`, `K`, `B`
+//! and `C` are the type of the one value the proc passed returns. The six `list` functions
+//! call their proc as a call through a value does (§6.4), and a call through `compose`'s
+//! value reaches what a call through each of its procs reaches.
 
 use std::sync::Arc;
 
@@ -12,15 +13,15 @@ use crate::diag::Diagnostic;
 use crate::stdlib::{Shape, StdFn};
 use crate::types::{article, ProcParam, ProcSig, SigParam, Signature, Type};
 
-/// A proc argument of an `fn` call: the argument, the parameter it is passed for and the
-/// call as written, `fn.map`.
+/// A proc argument of a `list` or `fn` call: the argument, the parameter it is passed for and
+/// the call as written, `list.map`.
 struct Passed<'p, 'a> {
     arg: &'a Arg,
     param: &'p SigParam,
     shown: &'p str,
 }
 
-/// What a proc an `fn` call was passed gives the call, once it fits: its type, and the one
+/// What a proc a `list` or `fn` call was passed gives the call, once it fits: its type, and the one
 /// value it returns, which is `U`, `K`, `B` or `C`.
 struct Fitted {
     sig: Arc<ProcSig>,
@@ -28,8 +29,8 @@ struct Fitted {
 }
 
 impl<'a> Checker<'a> {
-    /// The type of `f(…)`, an `fn` call written `shown`, bound against `sig` as
-    /// `bound` (§14.21): each proc it was passed checked against its shape and, for the six
+    /// The type of `f(…)`, a `list` or `fn` call written `shown`, bound against `sig` as
+    /// `bound` (§14.24, §14.21): each proc it was passed checked against its shape and, for the six
     /// that call it, called through as a value; `list[U]`, `list[T]`, `bool`, `T?` or
     /// `proc(x: A) -> C` by the function, `Unknown` where a part is not known.
     pub(super) fn higher_call(

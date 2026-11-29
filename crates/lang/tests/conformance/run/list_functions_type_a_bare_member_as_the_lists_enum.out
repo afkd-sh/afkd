@@ -1,0 +1,6 @@
+load 2 true true
+load true true 完了 ✓
+load true false true
+code 2 true true
+code true true 完了 ✓
+code true false true

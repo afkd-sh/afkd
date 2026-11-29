@@ -2190,6 +2190,107 @@ fn a_bare_call_of_a_moved_function_is_found_and_a_package_s_own_is_not() {
     assert_eq!(found, [3]);
 }
 
+/// The functions of `std:list` that call a proc on each item (§14.24): each is called through
+/// its package, `list.map(xs, f)`, and `std:fn` holds `compose` and `partial` alone (§14.21).
+const LIST_PROC_FUNCTIONS: [&str; 6] = ["map", "filter", "any", "all", "find", "sort_by"];
+
+/// Each `fn.<name>` of [`LIST_PROC_FUNCTIONS`] that `line` writes, call or not, in the order
+/// they stand: no word byte and no `.` comes before the `fn`, so `xfn.map` and `list.map` are
+/// not found, and the whole identifier after the `.` is the name, so `fn.mapping`,
+/// `fn.map_all` and `fn.compose` are not either.
+fn fn_list_calls(line: &str) -> Vec<&'static str> {
+    let bytes = line.as_bytes();
+    let mut found = Vec::new();
+    for (at, _) in line.match_indices("fn.") {
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        if before.is_some_and(|byte| byte == b'.' || is_word_byte(byte)) {
+            continue;
+        }
+        let rest = &line[at + 3..];
+        let end = rest
+            .bytes()
+            .position(|byte| !is_word_byte(byte))
+            .unwrap_or(rest.len());
+        if let Some(name) = LIST_PROC_FUNCTIONS
+            .iter()
+            .find(|name| **name == &rest[..end])
+        {
+            found.push(*name);
+        }
+    }
+    found
+}
+
+#[test]
+fn no_manual_page_or_afk_file_calls_a_list_function_through_fn() {
+    let mut found = Vec::new();
+    let walked = each_page_config_and_manifest(|path, lines| {
+        for (number, line) in lines {
+            if !fn_list_calls(&line).is_empty() {
+                found.push(format!("{path}:{number}: {}", line.trim()));
+            }
+        }
+    });
+    walked.assert_whole();
+    assert!(
+        found.is_empty(),
+        "`map`, `filter`, `any`, `all`, `find` and `sort_by` are `std:list`'s: call them as \
+         `list.map(xs, f)` (§14.24), and `std:fn` holds `compose` and `partial` alone \
+         (§14.21):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_list_function_called_through_fn_is_found_and_the_others_are_not() {
+    assert_eq!(fn_list_calls("n := fn.map(xs, f)"), ["map"]);
+    assert_eq!(
+        fn_list_calls("fn.sort_by(fn.filter(xs, keep), age)"),
+        ["sort_by", "filter"]
+    );
+    // A name with no call is found, and so is one a quote's `'s` follows.
+    assert_eq!(fn_list_calls("`fn.filter`'s keep"), ["filter"]);
+    assert_eq!(fn_list_calls("the bare fn.map"), ["map"]);
+    assert_eq!(
+        fn_list_calls("fn.any, fn.all and fn.find; (fn.any)"),
+        ["any", "all", "find", "any"]
+    );
+    for kept in [
+        "fn.mapping(xs)",
+        "fn.map_all(xs)",
+        "xfn.map(xs, f)",
+        "_fn.find(xs, f)",
+        "list.map(xs, f)",
+        "afn.map and x.fn.map",
+        "fn.compose(a, b) and fn.partial(p, x=1)",
+        "each.map(xs, f)",
+        "fn. map and fn.",
+        "fn is the package",
+    ] {
+        assert!(
+            fn_list_calls(kept).is_empty(),
+            "{kept:?} is found: {:?}",
+            fn_list_calls(kept)
+        );
+    }
+    // A page is read as the gate reads one: fenced or not.
+    let page = "# Lists\n\nCall `fn.filter(xs, keep)`.\n\n```afk\nn := list.map(xs, f)\n```\n";
+    let found: Vec<(usize, String)> = page_lines("docs/concepts.md", page)
+        .into_iter()
+        .filter(|(_, line)| !fn_list_calls(line).is_empty())
+        .collect();
+    assert_eq!(found, [(3, "Call `fn.filter(xs, keep)`.".to_owned())]);
+    // The spec's decisions, §22, keep the old name as history.
+    let spec =
+        "## 14. Library\n\nNo `fn.map(xs, f)`.\n\n## 22. Decisions\n\n| 99 | `fn.map(xs, f)` |\n";
+    let found: Vec<usize> = page_lines(SPEC, spec)
+        .into_iter()
+        .filter(|(_, line)| !fn_list_calls(line).is_empty())
+        .map(|(number, _)| number)
+        .collect();
+    assert_eq!(found, [3]);
+}
+
 /// What [`one_type_map_lines`] reads in one file.
 #[derive(Debug, Default)]
 struct OneTypeMaps {
@@ -3397,7 +3498,7 @@ fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
                   if outcome.error != nil { $ echo #{outcome.error.message} }\n\
                   name := env.get(\"X\")\n\
                   if name == nil { }\n\
-                  found := fn.find(cards, old)\n\
+                  found := list.find(cards, old)\n\
                   if found == nil { }\n\
                   if a.err == nil { }\n";
     assert_eq!(
@@ -3409,8 +3510,8 @@ fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
         [5, 7, 8, 9, 11]
     );
     // An aliased std package's calls are std's, and a package of the config's own is no plugin.
-    let packages = "import \"std:fn\" as each\nimport \"shared\"\n\
-                    first := each.find(cards, old)\nif first != nil { }\n\
+    let packages = "import \"std:list\" as lists\nimport \"shared\"\n\
+                    first := lists.find(cards, old)\nif first != nil { }\n\
                     lane := shared.lane_of(\"web\")\nif lane == nil { }\n\
                     import \"afkd\"; import \"std:fs\" as files\n\
                     err := files.read(p)\nif err == nil { }\n";

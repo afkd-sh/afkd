@@ -1,0 +1,44 @@
+// case: fail
+// spec: 5.2, 14.24
+// A `list` function at load runs its proc as a direct call would: a `fail` in it fails the
+// load at the call, a proc that does not only compute is refused with the chain through the
+// `list` call, and each call through the proc pays the load's steps, so the call that runs
+// past them is the steps error. A proc it calls at load is written in the call: one held in
+// a constant is a call through a value, which a call at load refuses, and so is one a proc
+// at load passes on from its parameter. A std value is not known at load, as everywhere.
+import "std:int"
+import "std:list"
+
+shout :: proc(s: str) -> str {
+  $ echo #{s}
+  s
+}
+refuse :: proc(n: int) -> int {
+  if n > 2 { fail("too many — #{n}") }
+  n
+}
+spin :: proc(n: int) -> int {
+  mut total := 0
+  for _ in 0..<n {
+    total = total + 1
+  }
+  total
+}
+title :: proc(n: int) -> str { "#{n}" }
+apply :: proc(f: proc(x: int) -> str) -> list[str] {
+  list.map([ 1, 2 ], f)
+}
+
+as_texts :: proc() -> list[str] {
+  list.map([ 1 ], int.to_str)
+}
+
+PICK :: title
+
+LOUD :: list.map([ "a — 日本" ], shout) // error: list.map() cannot run at load: it reaches a `$` command at daemon.afk:13, through list.map -> shout // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a `$` command in a slot
+FEW :: list.map([ 1, 2, 3 ], refuse) // error: list.map() failed at load: too many — 3 // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
+HELD :: list.map([ 1 ], PICK) // error: a constant must be known at load: the proc value PICK is not
+TEXTS :: list.map([ 1 ], int.to_str) // error: a constant must be known at load: int.to_str is not
+PASSED :: apply(title) // error: apply() cannot run at load: it reaches the proc value f at daemon.afk:29
+STD :: as_texts() // error: as_texts() cannot run at load: it reaches the proc value int.to_str at daemon.afk:33
+LONG :: list.map([ 600_000, 600_000 ], spin) // error: list.map() ran past the load's 1000000 steps // hint: the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot

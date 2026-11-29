@@ -12,6 +12,6 @@ fn deploy(repo) { // error: `fn` is not a keyword // hint: a proc is declared wi
 }
 
 main :: proc() {
-  doubled := fn.map([ 1, 2 ], double)
-  io.println("#{len(doubled)} — 日本 ✓")
+  twice := fn.compose(double, double)
+  io.println("#{twice(1)} — 日本 ✓")
 }

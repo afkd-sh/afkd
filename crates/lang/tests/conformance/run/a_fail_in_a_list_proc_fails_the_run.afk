@@ -1,8 +1,8 @@
 // case: run
-// spec: 14.21, 4.9
-// A `fail` in a proc an `fn` function calls fails the run as at a direct call, at the line
+// spec: 14.24, 4.9
+// A `fail` in a proc a `list` function calls fails the run as at a direct call, at the line
 // of the `fail` and with its reason, and nothing after it runs.
-import "afkd"; import "svc:manual"; import "std:fn"
+import "afkd"; import "svc:manual"; import "std:list"
 
 /// The length of `name`, which must not be empty.
 ///
@@ -20,7 +20,7 @@ size :: proc(name: str) -> int {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     $ echo before
-    sizes := fn.map([ "a", "", "b" ], size)
+    sizes := list.map([ "a", "", "b" ], size)
     $ echo never #{len(sizes)}
   }
 }

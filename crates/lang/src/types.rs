@@ -1647,8 +1647,8 @@ pub(crate) enum ParamTy {
     LaneName,
     /// An agent's `~tools`, any expression of a list of procs (§9.8).
     Tools,
-    /// A proc an `fn` function takes (§14.21), which the call's rule checks against the
-    /// shape its parameter writes once every argument is bound.
+    /// A proc a `list` function or `fn.compose` takes (§14.24, §14.21), which the call's rule
+    /// checks against the shape its parameter writes once every argument is bound.
     Higher,
     /// A result of any value and error type: `ok`'s `r` (§3.5), `result.is_ok`'s and
     /// `result.is_err`'s `r` (§14.26).

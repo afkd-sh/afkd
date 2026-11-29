@@ -3,10 +3,10 @@
 // A proc written inline may hold a local `::` proc, which reads its own parameters and `mut`
 // locals, and changes them, as it does anywhere. It reads nothing of the inline proc around
 // it, which copies for itself alone what it reads of the code around it.
-import "std:fn"
+import "std:list"
 
 go :: proc(words: list[str]) -> list[str] {
-  fn.map(words, proc(w: str) -> str {
+  list.map(words, proc(w: str) -> str {
     helper :: proc(x: str) -> str {
       mut y := x
       y = "#{y}…"

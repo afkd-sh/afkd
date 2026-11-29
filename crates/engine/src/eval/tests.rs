@@ -405,6 +405,12 @@ fn service(body: &str, rest: &str) -> String {
                 "list.reverse",
                 "list.unique",
                 "list.slice",
+                "list.map",
+                "list.filter",
+                "list.any",
+                "list.all",
+                "list.find",
+                "list.sort_by",
             ],
         ),
         (
@@ -5117,12 +5123,12 @@ fn an_inline_proc_call_is_a_workflow_node_named_for_what_holds_it() {
             "starting::proc@20(\"ärger\")"
         ]
     );
-    // `keep`, made in `kept`, is called by hand twice and then by `fn.filter` on each word.
+    // `keep`, made in `kept`, is called by hand twice and then by `list.filter` on each word.
     let kept = from("kept::proc@32");
     assert_eq!(kept.len(), 7);
     assert_eq!(kept[0], "kept::proc@32(\"ärger\")");
     // One written in a service's slot is named for the slot, `on_run`: the four passed to
-    // `fn.filter` and `fn.map` on five words each, the struct field's two calls and `double`.
+    // `list.filter` and `list.map` on five words each, the struct field's two calls and `double`.
     assert!(workflows.contains(&"on_run::proc@56(21)".to_owned()));
     assert_eq!(from("on_run::proc@").len(), 4 * 5 + 2 + 1);
 }
@@ -9954,11 +9960,11 @@ fn rnd_draws_from_the_random_seam() {
 }
 
 #[test]
-fn fn_functions_call_their_proc_on_each_item_as_its_own_node() {
-    // §14.21: each call through the proc is a node named after the proc it holds, in order;
+fn list_functions_call_their_proc_on_each_item_as_its_own_node() {
+    // §14.24: each call through the proc is a node named after the proc it holds, in order;
     // on an empty list none is opened, and a composed proc opens its first proc's node, then
     // its second's. A std value runs as its function does, opening none.
-    let h = Harness::case(run_case!("fn_functions_call_their_proc_on_each_item"));
+    let h = Harness::case(run_case!("list_functions_call_their_proc_on_each_item"));
     assert_eq!(h.run(), Signal::Proceed);
     let each = |proc: &str| vec![proc.to_owned(); 3];
     let mut calls = each("said");
@@ -9976,7 +9982,7 @@ fn fn_functions_call_their_proc_on_each_item_as_its_own_node() {
     }
     calls.extend(["title", "shout"].map(str::to_owned));
     assert_eq!(h.call_names(), calls);
-    // A call `fn.map` makes is written with the item it passed, a map as `{…}`.
+    // A call `list.map` makes is written with the item it passed, a map as `{…}`.
     let labels = h.calls();
     assert_eq!(labels[0], "said({…})");
     assert!(
@@ -9986,12 +9992,12 @@ fn fn_functions_call_their_proc_on_each_item_as_its_own_node() {
 }
 
 #[test]
-fn fn_any_all_and_find_call_no_further_than_the_item_that_settles_them() {
-    // §14.21: `any` stops at the first item that passes, `all` at the first that does not,
+fn list_any_all_and_find_call_no_further_than_the_item_that_settles_them() {
+    // §14.24: `any` stops at the first item that passes, `all` at the first that does not,
     // `find` at the first that passes, so `check` runs on two items of each list and never
     // on the third, where it would fail.
     let h = Harness::case(run_case!(
-        "fn_any_all_and_find_stop_at_the_item_that_settles_them"
+        "list_any_all_and_find_stop_at_the_item_that_settles_them"
     ));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.call_names(), vec!["check".to_owned(); 6]);
@@ -10002,10 +10008,10 @@ fn fn_any_all_and_find_call_no_further_than_the_item_that_settles_them() {
 }
 
 #[test]
-fn a_fail_in_an_fn_proc_fails_the_run_at_the_fail() {
-    // §14.21: the proc's `fail` is the caller's, at its own line with its own reason, and
-    // `fn.map` calls nothing after it.
-    let h = Harness::case(run_case!("a_fail_in_an_fn_proc_fails_the_run"));
+fn a_fail_in_a_list_proc_fails_the_run_at_the_fail() {
+    // §14.24: the proc's `fail` is the caller's, at its own line with its own reason, and
+    // `list.map` calls nothing after it.
+    let h = Harness::case(run_case!("a_fail_in_a_list_proc_fails_the_run"));
     assert_eq!(
         h.run(),
         h.fault("fail(\"an empty name", "an empty name — 空")

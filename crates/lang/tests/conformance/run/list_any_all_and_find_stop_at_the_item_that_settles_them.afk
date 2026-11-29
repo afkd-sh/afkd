@@ -1,9 +1,9 @@
 // case: run
-// spec: 14.21
+// spec: 14.24
 // `any` stops at the first item that passes, `all` at the first that does not, and `find` at
 // the first that passes: the proc is never called on the items after it, so its `fail` on
 // them never happens and the run goes on.
-import "afkd"; import "svc:manual"; import "std:fn"
+import "afkd"; import "svc:manual"; import "std:list"
 
 /// Whether `n` is above 1, said as it is checked; past 3 it fails.
 ///
@@ -21,8 +21,8 @@ check :: proc(n: int) -> bool {
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo any #{fn.any([ 1, 2, 4 ], check)}
-    $ echo all #{fn.all([ 2, 1, 4 ], check)}
-    $ echo find #{fn.find([ 1, 3, 4 ], check) ?? 0} — 日本 ✓
+    $ echo any #{list.any([ 1, 2, 4 ], check)}
+    $ echo all #{list.all([ 2, 1, 4 ], check)}
+    $ echo find #{list.find([ 1, 3, 4 ], check) ?? 0} — 日本 ✓
   }
 }

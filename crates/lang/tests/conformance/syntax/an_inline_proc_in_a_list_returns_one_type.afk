@@ -3,12 +3,12 @@
 // An inline proc written as an argument, a list item or a struct field returns at most
 // one type; the whole list and its block are still read, so the proc still has the types
 // it names and the one refusal is followed only by what those types do not fit.
-import "std:fn"
+import "std:list"
 
 Row :: struct { name: str, split: proc(n: str) -> str }
 
 go :: proc(xs: list[str]) {
-  _ = fn.map(xs, proc(n: str) -> int, str { // error: an inline proc here returns at most one type // hint: make it a local first, name := proc(n: str) -> int, str { … }, and pass name // error: expected proc(x: str) -> U, found proc(n: str) -> int, str
+  _ = list.map(xs, proc(n: str) -> int, str { // error: an inline proc here returns at most one type // hint: make it a local first, name := proc(n: str) -> int, str { … }, and pass name // error: expected proc(x: str) -> U, found proc(n: str) -> int, str
     return len(n), n
   })
   _ = [ proc(n: str) -> int, str { // error: an inline proc here returns at most one type // hint: make it a local first, name := proc(n: str) -> int, str { … }, and pass name

@@ -1,10 +1,10 @@
 // case: check
-// spec: 6.7, 14.21
+// spec: 6.7, 14.24
 // A proc with type parameters passed as a value takes its types from the proc type it
-// fits: an `fn` function's proc, whose parameter is the list's item type, an annotated
+// fits: a `list` function's proc, whose parameter is the list's item type, an annotated
 // local, an argument for a parameter of a proc type, whether the call's types are read
 // before or after it, a list item of a known type and a return.
-import "std:fn"; import "std:io"
+import "std:list"; import "std:io"
 
 first[T] :: proc(xs: list[T]) -> T? {
   for x in xs {
@@ -43,8 +43,8 @@ picker :: proc() -> proc(xs: list[int]) -> int? {
 
 report :: proc() {
   names := [ "夜間", "Zoë 🦀" ]
-  wrapped := fn.map(names, wrap)
-  kept := fn.filter(names, keep)
+  wrapped := list.map(names, wrap)
+  kept := list.filter(names, keep)
   g: proc(xs: list[str]) -> str? = first
   picks: list[proc(xs: list[str]) -> str?] = [ first ]
   who := pick(names, first)

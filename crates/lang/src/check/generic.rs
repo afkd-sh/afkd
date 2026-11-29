@@ -315,7 +315,7 @@ impl<'a> Checker<'a> {
                 // parameter takes its default's type.
                 let hint = match sc.site {
                     Site::Code => format!(
-                        "pass {shown} where a proc type is expected, as in fn.map(names, \
+                        "pass {shown} where a proc type is expected, as in list.map(names, \
                          {shown}), or give the local a proc type"
                     ),
                     Site::Default => {
@@ -363,7 +363,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The type of proc `decl`, which takes type parameters, passed by its name `arg` to
-    /// an `fn` call for a proc whose one parameter takes `input` (§8.7, §14.21): its first
+    /// a `list` or `fn` call for a proc whose one parameter takes `input` (§8.7, §14.24): its first
     /// parameter's type read as `input`, and its types read off that. Where `input` is
     /// not known, or a type is not read off it, that is reported, and `None`.
     pub(super) fn generic_fit(

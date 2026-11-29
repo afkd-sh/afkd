@@ -1,6 +1,5 @@
 // case: check
-// spec: 14.21
-import "std:fn"
+// spec: 14.24
 import "std:io"
 import "std:list"
 
@@ -11,7 +10,7 @@ age :: proc(c: Card) -> int { c.age }
 title :: proc(c: Card) -> str { c.title }
 
 bug_titles_by_age :: proc(cards: list[Card]) -> list[str] {
-  fn.map(fn.sort_by(fn.filter(cards, is_bug), age), title)
+  list.map(list.sort_by(list.filter(cards, is_bug), age), title)
 }
 
 main :: proc() {

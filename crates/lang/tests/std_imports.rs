@@ -580,7 +580,7 @@ fn time_reads_are_std_time() {
 /// runs' cost, §14.16's script that totals a price list, §14.5's script that commits and
 /// pushes with no `$ git`, §14.17's script that reads and comments on an API, §14.18's script
 /// that files a report under its directory, §14.19's script that tidies its branch list,
-/// §14.20's script that names and samples a run at random, §14.21's script that lists its
+/// §14.20's script that names and samples a run at random, §14.22's script that lists its
 /// bugs by age, §14.22's script that grows and joins lists and §14.23's script that checks
 /// whether its calls failed, as check cases: each case's body after its two header lines.
 const SPEC_EXAMPLES: [&str; 21] = [
@@ -602,7 +602,7 @@ const SPEC_EXAMPLES: [&str; 21] = [
     include_str!("conformance/calls/path_spec_example.afk"),
     include_str!("conformance/calls/str_spec_example.afk"),
     include_str!("conformance/calls/rnd_spec_example.afk"),
-    include_str!("conformance/calls/fn_spec_example.afk"),
+    include_str!("conformance/calls/list_procs_spec_example.afk"),
     include_str!("conformance/calls/list_spec_example.afk"),
     include_str!("conformance/calls/result_spec_example.afk"),
 ];
@@ -616,6 +616,30 @@ fn the_spec_s_std_examples_are_conformance_cases() {
             out
         });
         assert!(spec.contains(&format!("```\n{body}```\n")), "{body}");
+    }
+}
+
+#[test]
+fn fn_offers_compose_and_partial_alone() {
+    // §14.21: `std:fn` holds `compose` and `partial`; `map`, `filter`, `any`, `all`, `find`
+    // and `sort_by` are `std:list`'s (§14.24), and check clean there.
+    for name in ["map", "filter", "any", "all", "find", "sort_by"] {
+        let proc = if name == "sort_by" { "key" } else { "keep" };
+        let procs = "keep :: proc(n: int) -> bool { n > 1 }\nkey :: proc(n: int) -> int { n }\n";
+        let call = format!("go :: proc() {{\n  _ = NS.{name}([ 1, 2 ], {proc})\n}}\n");
+        let through_fn = format!("import \"std:fn\"\n\n{procs}\n{}", call.replace("NS", "fn"));
+        let dir = config_dir(&[("daemon.afk", &through_fn)]);
+        let found = typecheck(dir.path(), &[], &[]);
+        assert!(
+            found.contains(&format!("error: std namespace fn has no member \"{name}\"")),
+            "fn.{name}: {found}"
+        );
+        let through_list = format!(
+            "import \"std:list\"\n\n{procs}\n{}",
+            call.replace("NS", "list")
+        );
+        let dir = config_dir(&[("daemon.afk", &through_list)]);
+        assert_typecheck(dir.path(), &[], &[], "");
     }
 }
 

@@ -410,7 +410,7 @@ impl<'p> Scan<'_, 'p, '_> {
                         self.found(what, callee.span);
                     }
                     Callee::Proc(proc) => self.events.push(Event::Calls(proc, expr.span)),
-                    // The procs an `fn` function calls are called here (§14.21).
+                    // The procs a `list` function calls are called here (§14.24).
                     Callee::Std(f) if f.calls_its_proc() => {
                         match self.resolver.higher_procs(self.file, &is_local, &f, args) {
                             Ok(procs) => self.events.extend(
@@ -670,8 +670,8 @@ impl<'p> Resolver<'p, '_> {
         if !self.opts.evaluation.computes() {
             // Nothing runs: its arguments are walked first, as a load evaluates them, so every
             // name in them resolves, and then what refuses the call, which needs no value. An
-            // `fn` function's procs are looked at only when its arguments report no error, as
-            // a load stops at an argument without a value before it looks at them.
+            // `list` function's procs are looked at only when its arguments report no error,
+            // as a load stops at an argument without a value before it looks at them.
             let before = self.errors();
             for arg in args {
                 self.eval(cx, &arg.value);
@@ -763,8 +763,8 @@ impl<'p> Resolver<'p, '_> {
         None
     }
 
-    /// The procs the `fn` function `f`, called as `call` at `span` with `args` in `cx`, calls at
-    /// load (§14.21), or `None` when the call is refused there, and reported: a proc value that
+    /// The procs the `list` function `f`, called as `call` at `span` with `args` in `cx`, calls
+    /// at load (§14.24), or `None` when the call is refused there, and reported: a proc value that
     /// names no top-level proc is not known at load, and a proc refused as
     /// [`refused_at_load`](Self::refused_at_load) says refuses the call.
     fn higher_procs_at_load(
@@ -795,7 +795,7 @@ impl<'p> Resolver<'p, '_> {
     /// Whether `proc`, which the call `call` at `span` in `file` runs at load, is refused
     /// there, and reported: as a cycle when what it reaches is a read of `reader`, the
     /// definition whose setting calls it, and otherwise as reaching what does not only
-    /// compute, through `via` first when the call reaches it through an `fn` function. A
+    /// compute, through `via` first when the call reaches it through a `list` function. A
     /// top-level proc reads none of the local definitions in scope at the call.
     fn refused_at_load(
         &mut self,
@@ -1263,8 +1263,8 @@ impl<'p> Resolver<'p, '_> {
         deps
     }
 
-    /// The top-level procs `expr`, written in `file`, calls, in source order, those an `fn`
-    /// function calls among them (§14.21).
+    /// The top-level procs `expr`, written in `file`, calls, in source order, those a `list`
+    /// function calls among them (§14.24).
     fn called_procs(&self, file: FileId, expr: &'p Expr, out: &mut Vec<ProcAt<'p>>) {
         if let ExprKind::Call { callee, args } = &expr.kind {
             match self.callee(file, &|_| false, callee) {

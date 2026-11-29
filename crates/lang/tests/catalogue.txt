@@ -2319,11 +2319,11 @@ daemon.afk:7:28: error: fn.partial sets each parameter by name
   f := fn.partial(comment, card)
                            ^^^^
   hint: write card=card
-== check/fn_proc_leaves_its_letter_open ==
-daemon.afk:6:27: error: expected proc(x: str) -> K, found proc(s: str) -> bool
-  _ = fn.sort_by([ "a" ], loud)
-                          ^^^^
-  note: parameter key of fn.sort_by takes a proc(x: str) -> K, where K is a str, an int or a float
+== check/list_proc_leaves_its_letter_open ==
+daemon.afk:6:29: error: expected proc(x: str) -> K, found proc(s: str) -> bool
+  _ = list.sort_by([ "a" ], loud)
+                            ^^^^
+  note: parameter key of list.sort_by takes a proc(x: str) -> K, where K is a str, an int or a float
   hint: return the str or number to sort by, as in name :: proc(x: str) -> str { … }
 == check/fn_partial_sets_twice ==
 daemon.afk:6:38: error: fn.partial sets card twice
@@ -2568,7 +2568,7 @@ daemon.afk:6:11: error: cannot tell which type T of none is
 daemon.afk:9:8: error: cannot tell which type T of first is
   f := first
        ^^^^^
-  hint: pass first where a proc type is expected, as in fn.map(names, first), or give the local a proc type
+  hint: pass first where a proc type is expected, as in list.map(names, first), or give the local a proc type
 == check/generic_bracket_count ==
 daemon.afk:9:9: error: first takes 1 type in its brackets, found 2
   first[int, str]([ 1 ]) ?? 0

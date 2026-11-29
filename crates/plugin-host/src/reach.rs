@@ -701,7 +701,7 @@ builder :: service(interval) {
     /// reaches what a proc it calls does.
     #[test]
     fn a_service_holding_an_inline_proc_reaches_the_agent_its_body_names() {
-        let source = r#"import "afkd"; import "svc:interval"; import "ai:claude"; import "std:fn"
+        let source = r#"import "afkd"; import "svc:interval"; import "ai:claude"; import "std:list"
 
 reviewer :: agent(claude) { model "opus" }
 
@@ -709,7 +709,7 @@ builder :: service(interval) {
   every 1m
   on_run proc(run: afkd.Run) {
     topics := ["レビュー", "once more"]
-    asked := fn.map(topics, proc(t: str) -> bool {
+    asked := list.map(topics, proc(t: str) -> bool {
       _ = ask reviewer("go over #{t}")
       true
     })

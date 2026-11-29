@@ -255,14 +255,14 @@ fn a_proc_written_inline_prints_as_a_declared_proc_does() {
     // that holds it takes one argument to a line, as it does for any argument that spans lines;
     // its header is spaced as a declared proc's.
     let before = "go :: proc(words: list[str], min: int) -> list[str] {
-fn.filter(words,   proc(n:str)->bool {
+list.filter(words,   proc(n:str)->bool {
       // 長さを見る — the length check
   len(n) > min   // 日本語 ✓
 })
 }
 ";
     let after = "go :: proc(words: list[str], min: int) -> list[str] {
-  fn.filter(
+  list.filter(
     words,
     proc(n: str) -> bool {
       // 長さを見る — the length check
@@ -274,8 +274,8 @@ fn.filter(words,   proc(n:str)->bool {
     assert_format_keeps_values(before, after);
     // One that is written on a line stays on it, whatever the spacing of its header.
     assert_format_keeps_values(
-        "go :: proc(xs: list[str]) -> list[int] {\n  fn.map(xs,proc( n )  {len(n)})\n}\n",
-        "go :: proc(xs: list[str]) -> list[int] {\n  fn.map(xs, proc(n) { len(n) })\n}\n",
+        "go :: proc(xs: list[str]) -> list[int] {\n  list.map(xs,proc( n )  {len(n)})\n}\n",
+        "go :: proc(xs: list[str]) -> list[int] {\n  list.map(xs, proc(n) { len(n) })\n}\n",
     );
     // A `return` that ends one of one written return type is dropped as a declared proc's is;
     // one with none written keeps it.

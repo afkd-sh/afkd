@@ -3393,23 +3393,23 @@ report :: proc() -> str {
         // reference §6.4: `<holder>::proc@<line>`, the holder the proc, the service's slot or
         // the instance of a proc that takes type parameters whose code writes it, and `#2` for
         // a second on a line.
-        let src = r#"import "afkd"; import "svc:manual"; import "std:fn"
+        let src = r#"import "afkd"; import "svc:manual"; import "std:list"
 
 review :: proc(words: list[str]) -> list[str] {
-  fn.filter(words, proc(n: str) -> bool { len(n) > 2 }) // in a proc
+  list.filter(words, proc(n: str) -> bool { len(n) > 2 }) // in a proc
 }
 
 twice :: proc(words: list[str]) -> list[int] {
-  fn.map(fn.filter(words, proc(n) { len(n) > 1 }), proc(n) { len(n) }) // two on a line
+  list.map(list.filter(words, proc(n) { len(n) > 1 }), proc(n) { len(n) }) // two on a line
 }
 
 keep[T] :: proc(xs: list[T]) -> list[T] {
-  fn.filter(xs, proc(x: T) -> bool { true }) // in an instance
+  list.filter(xs, proc(x: T) -> bool { true }) // in an instance
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = fn.filter([ "日本" ], proc(n: str) -> bool { len(n) > 1 }) // in a slot
+    _ = list.filter([ "日本" ], proc(n: str) -> bool { len(n) > 1 }) // in a slot
     _ = keep([ 1 ])
   }
 }
@@ -3487,13 +3487,13 @@ site :: service(manual) {
         // reference §5.4, §6.4: the local `::` proc is hoisted under the inline proc, which reads
         // nothing of the code around it for it: no copy, and the helper's `x` is its own local.
         let src = r"go :: proc(words: list[str]) -> list[str] {
-  fn.map(words, proc(w: str) -> str {
+  list.map(words, proc(w: str) -> str {
     helper :: proc(x: str) -> str { x }
     helper(w)
   })
 }
 ";
-        let src = format!("import \"std:fn\"\n\n{src}");
+        let src = format!("import \"std:list\"\n\n{src}");
         let (_, built) = checked_and_built(&[("daemon.afk", &src)]);
         let inline = format!("go::proc@{}", line_of(&src, "proc(w: str)"));
         assert_eq!(param_names(proc_named(&built, &inline)), ["w"]);

@@ -49,6 +49,8 @@ when :: proc(t: str) -> result[clock.Time, clock.Error] {
   clock.parse(t, "%Y-%m-%d")
 }
 
+loud :: proc(s: str) -> str { text.upper(s) }
+
 main :: proc() {
   dir := paths.join([environ.get("HOME") ?? "/srv", "キャッシュ ✓"])
   term.println(text.upper("hej — 日本 #{dir}"))
@@ -65,7 +67,7 @@ main :: proc() {
   term.println("#{num.abs(n)} #{files.is_file(dir)} #{clock.now()}")
   term.println(ok(repo.rev_parse("HEAD")) ?? "")
   term.println("#{chance.int(1, 7)} #{chance.float()} #{chance.uuid_v4()}")
-  term.println(text.join(each.map([ n, 7 ], whole.to_str), " — "))
+  term.println(text.join(lists.map([ n, 7 ], each.compose(whole.to_str, loud)), " — "))
   term.println(text.join(lists.concat([ "日本" ], [ text.upper(dir) ]), " — "))
   term.println(text.join(maps.keys({ "日本": 1 }), " — "))
   term.println("#{results.is_ok(whole.from_str("42"))}")

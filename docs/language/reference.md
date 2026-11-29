@@ -2675,8 +2675,8 @@ A constant names a value that is known at load.
 
 **Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.4), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
-- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, named procs, `Ok(…)` and `Err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, the `time` calculators (§14.8), and the `fn` functions, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name; the `time` calculators read the zone of the process that loads, as a run's do.
-- **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec`, `list.push` and `map.delete`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, an `fn` function's proc held in a constant, a local or a parameter, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
+- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, named procs, `Ok(…)` and `Err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, the `time` calculators (§14.8), and the `list` functions that take a proc, `list.map` among them, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.24, §14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name; the `time` calculators read the zone of the process that loads, as a run's do.
+- **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec`, `list.push` and `map.delete`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, a proc held in a constant, a local or a parameter that is passed to one of the `list` functions that take a proc, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its result, which `match` reads and `ok(…) ??` takes a fallback over, and a fault fails the load as `fail` does. An empty list's `math.sum` is `0` or `0.0` by the item type its list is written with, as in a run: a parameter's or a local's type, `xs: list[float] = [ ]`, or the return type of the proc whose call gives the list, followed through untyped locals, constants and type aliases. An empty list written with no type, such as a `for` variable's, is refused.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil`, which an `ok(…)` of an `Err(…)` is, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
@@ -3128,7 +3128,7 @@ nightly :: proc() {
 
 - `name(args)` calls a proc of the same package, `pkg.name(args)` one of another package. Arguments bind as §3.7 says.
 - A call is an expression wherever its value fits: `if !retry("cargo test") { … }`. A proc that returns nothing is called as a statement only, and a proc that returns several values only on the right of a destructuring (§3.7).
-- **Recursion.** A proc may call itself, directly or through other procs, and through a proc value (§6.4), a struct constant's proc field (§5.3) or a proc of another package. At most 256 proc calls are open at once on a run's path, the call being made included, so a call a slot or `main` makes is 1 deep. Every proc call counts, whether it recurses or not: a call by name, through a value, of a proc field written in place, or of the proc an `fn` function calls (§14.21). A `parallel` branch (§4.11) and a tool call (§7.6) count on from the calls open where they start.
+- **Recursion.** A proc may call itself, directly or through other procs, and through a proc value (§6.4), a struct constant's proc field (§5.3) or a proc of another package. At most 256 proc calls are open at once on a run's path, the call being made included, so a call a slot or `main` makes is 1 deep. Every proc call counts, whether it recurses or not: a call by name, through a value, of a proc field written in place, or of the proc a `list` function calls (§14.24). A `parallel` branch (§4.11) and a tool call (§7.6) count on from the calls open where they start.
 - **Past the limit.** The call that would be the 257th open one is a fault, at the call and before the proc runs: `is_even() nests 257 calls deep, past the limit of 256`, naming the proc as the run's tree does (§6.5). It fails the run as any fault does (§4.13), and no `match` or `ok(…) ??` catches it. 256 is the depth every other nesting reaches (§1.1, §5.2), so a proc that calls itself once for each level walks any value afkd holds, a `json.decode` document being at most 128 deep (§14.10). A list is walked with `for` (§4.6).
 - **The call graph.** Whether a service or a script's `main` uses an agent (§7.5) follows every call its code may make: each named call, a parameter default's included, each slot that names a proc (§10.3), each proc field a struct constant writes in place (§5.3), and each call through a proc value to every proc used as a value that fits its type (§6.4). A cycle in the graph is no error.
 - **Failure.** A proc whose body fails fails its caller, and the run: the caller cannot catch it (§4.13). A failed result it returns, such as a program's, is the caller's to read.
@@ -3209,11 +3209,11 @@ An inline proc is a `proc(…) { … }` with a block after its parameters and `-
 - `f := retry` gives `f` the proc's whole type, its `~` parameters and defaults included: `retry` of §6.2 is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. So every call that loads on `retry` loads on `f` and binds the same way, and every call that fails on one fails on the other with the same message.
 - **Where a type is written,** a proc fits it by §2.7: the same parameters and returns, and a default for every parameter the type marks `= _`. `retry` fits `proc(cmd: str, tries: int) -> bool` too, whose calls always pass `tries`, and a proc with no default for `tries` does not fit `proc(cmd: str, tries: int = _) -> bool`.
 - **Bound procs.** `fn.partial(p, name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `fn.partial(comment, card=card)` is a `proc(text: str) -> str`.
-- **Only procs.** Prelude and std functions, plugin actions and withables are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, compose two, or set some of one's parameters (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
+- **Only procs.** Prelude and std functions, plugin actions and withables are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `list` functions that take a proc value call it on each item (§14.24), and `fn` composes two or sets some of one's parameters (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **Written inline.** `proc(params) -> T { body }` with no name is an expression wherever a proc value stands: an argument, the right side of `:=` or `=`, a `return`, a struct field, a list item. Its body is a block, and its last expression is its value as a block's is (§4.1). It is made each time the code around it runs, as `x := 1` is, where `X :: 1` and a `name :: proc(…)` are bound at load (§5.4). Only code makes one: a constant, a setting and a parameter's default hold a named proc, and one written inline there is an error.
 - **Return types of an inline proc.** On the right of `:=`, `=` or `return` it takes the whole list up to its `{`, so `split := proc(n: str) -> int, str { … }` is a proc of two values, destructured when called and passed by its name. As an argument, a list item or a field it reads the one type after its `->`, so a second one is an error, and `proc(…) -> A, B {` there is always an inline proc, never a proc type followed by a struct literal. Make it a local first, `name := proc(…) -> A, B { … }`, and pass `name`.
 - **Copies.** An inline proc may read the locals and parameters of the code around it: `keep := proc(n: str) -> bool { str.starts_with(n, prefix) }`. Each one it reads is copied into the proc value when the value is made, so a later change to the local is not seen, as every value is copied (§2.12), and the proc reads its own copy as a local. Its copies are the names it reads, in the order it first reads them. A proc written inside another copies for the outer one, too, what the inner reads of the code around the outer. Assigning to a copy inside the proc, through its name, a field of it or `map.delete`, is an error, whether the local is `mut` or not: `mut own := prefix` makes a local of the proc's own to change. Its own parameters and locals take no name of a local around it (§7.2), which keeps its copies unambiguous. It may read `self` in a service's slot and the type parameters of the proc around it, as that code does, which are not copies.
-- **Left-out types.** An inline proc's parameter and return types may be left out where the proc type it fits gives them, as `fn.filter(names, proc(n) { len(n) > 3 })` reads `n: str` and `-> bool` from `fn.filter` (§14.21): where a struct field, a declared return, a list item, a typed local, the place an `=` changes or a parameter of a proc has a proc type, too. Where the type leaves its return open, `fn.map`'s `U`, `fn.sort_by`'s `K` and `fn.compose`'s `C`, a left-out `->` is the type of the body's last expression, and a `return` with a value in the proc is an error, since it has no type to be checked against. Where no proc type is expected, as after `:=`, every parameter's type is written, and a proc that leaves out its `->` returns nothing, as a declared one does.
+- **Left-out types.** An inline proc's parameter and return types may be left out where the proc type it fits gives them, as `list.filter(names, proc(n) { len(n) > 3 })` reads `n: str` and `-> bool` from `list.filter` (§14.24): where a struct field, a declared return, a list item, a typed local, the place an `=` changes or a parameter of a proc has a proc type, too. Where the type leaves its return open, `list.map`'s `U`, `list.sort_by`'s `K` and `fn.compose`'s `C` (§14.21), a left-out `->` is the type of the body's last expression, and a `return` with a value in the proc is an error, since it has no type to be checked against. Where no proc type is expected, as after `:=`, every parameter's type is written, and a proc that leaves out its `->` returns nothing, as a declared one does.
 - **A proc that reads nothing.** `name := proc(…) { … }` whose proc reads no local or parameter of the code around it, no `self` and no type parameter, runs as written and is the `proc-reads-no-locals` warning (§16.4): `name :: proc(…) { … }` declares the same proc at load. One passed straight as an argument, returned or put in a field is not reported.
 - **Identity and tracing.** The proc is loaded under `<holder>::proc@<line>` (§5.4), and a call through its value is a node of the run's tree named so (§17.7). An agent's `~tools` takes its procs by name (§9.8), so an inline proc there is refused, as a bound one is (§6.6).
 - **No closures over variables.** A proc declared with `::` captures nothing (§5.4), so its value carries no state of the code around it. An inline proc carries copies of the values it read when it was made, and a bound proc the values bound (§6.6): neither shares a variable with the code around it.
@@ -3289,11 +3289,11 @@ nightly :: proc() {
 }
 ```
 
-A proc written inline reads `prefix` and `min` below, and copies each when it is made: `keep` sees the `prefix` it had on that line, `"ü"`, not the `"ä"` the local holds when `keep` is called. The other two read nothing of the code around them and take their types from `fn.filter` and from the declared return.
+A proc written inline reads `prefix` and `min` below, and copies each when it is made: `keep` sees the `prefix` it had on that line, `"ü"`, not the `"ä"` the local holds when `keep` is called. The other two read nothing of the code around them and take their types from `list.filter` and from the declared return.
 
 <!-- validate: decl -->
 ```afk
-import "std:fn"
+import "std:list"
 import "std:str"
 
 longer :: proc(min: int) -> proc(text: str) -> bool {
@@ -3304,11 +3304,11 @@ titled :: proc(cards: list[str], min: int) -> list[str] {
   mut prefix := "ü"
   keep := proc(n: str) -> bool { str.starts_with(n, prefix) && len(n) > min }
   prefix = "ä"
-  short := fn.filter(cards, proc(n) { len(n) <= min })
+  short := list.filter(cards, proc(n) { len(n) <= min })
   long := longer(min)
   _ = long(prefix)
   _ = short
-  fn.filter(cards, keep)
+  list.filter(cards, keep)
 }
 ```
 
@@ -3439,12 +3439,12 @@ A proc takes type parameters in brackets after its name, so one proc works over 
 - **Inside the proc** a type parameter goes wherever a type is written: a parameter, a return, a local's annotation, `list[T]`, `map[str, T]`, `T?`, `result[T, E]`, a proc type. Its name there is the type parameter, before any type of that name. It is no map's key: `map[T, int]` is `T cannot key a map` (§2.3).
 - **What a `T` allows.** The body may do with a `T` only what every type allows: pass it, store it, return it, put it in a list or a map. A `T` fits only a `T`, so `1` returned under `-> T` is a mismatch. Arithmetic, a comparison, a field, interpolation, and what needs JSON data, `json.encode` and an agent's reply type, are load errors at the proc, whether or not anything calls it.
 - **Calling it.** A call writes the types in brackets before its arguments, `first[int](nums)`, `pair[int, str](1, "Zoë")`: one for each type parameter, in the order the proc declares them. It may leave them out where they can be read. One in a parameter's type is read off the argument passed for it, and a later argument is checked against the type read. One that only the return types name is read from the type the call's value is expected to have, wherever that type is known: an annotated local, `blank: list[str] = empty()`, an assignment to a local or a field of a known type, a `return` or the last value under the proc's declared return, an argument for a parameter of a known type, a field in a struct literal, and an item of a list or a value of a map of a known type. Through `??` into an annotated local, and through `ok(…) ??`, it is read as `json.decode`'s is (§14.10): `fallback: str = none() ?? "nobody"`. The arguments are read first, so when they and the expected type disagree, the error is the usual mismatch at the call, `expected list[str], found list[int]`. Where nothing gives the type, `rows := empty()`, it is the error below.
-- **As a value.** Passed as a value, it takes its types from the proc type it fits: an argument for a parameter of a proc type, an annotated local, a return, a list item of a known type, and the proc an `fn` function takes (§14.21), whose parameter's type is the list's item type, `fn.map(names, wrap)`. A value read at load takes its types the same way: a struct field or list item of a known type in a constant (§5.2) or a setting, a parameter's default under its parameter's type, and a slot that names it (§10.3) under the slot's signature. `fn.partial` (§6.6), an agent's `tools` (§7.6) and a script's `main` (§18.2) take a proc whose every type is known.
+- **As a value.** Passed as a value, it takes its types from the proc type it fits: an argument for a parameter of a proc type, an annotated local, a return, a list item of a known type, and the proc a `list` function takes (§14.24), whose parameter's type is the list's item type, `list.map(names, wrap)`. A value read at load takes its types the same way: a struct field or list item of a known type in a constant (§5.2) or a setting, a parameter's default under its parameter's type, and a slot that names it (§10.3) under the slot's signature. `fn.partial` (§6.6), an agent's `tools` (§7.6) and a script's `main` (§18.2) take a proc whose every type is known.
 - **Built once per list of types.** A proc with type parameters is built once for each list of types its uses give it, an instance, which the run tree names by its types: `first[str]`, `shared.first[list[int]]`, and `#2` after one written alike. A use inside another such proc takes the types that proc's instance gives it. Inside an instance, `json.decode[T](text)` reads the text as the instance's `T`, so `nums: list[int] = ok(parse(raw)) ?? [ ]` with `parse[T] :: proc(text: str) -> result[T, json.Error] { json.decode[T](text) }` decodes a `list[int]`. A type that nests deeper than 32 levels or is made of more than 256 types is not built, and a load builds at most 1024 instances. A proc no use gives types is built for none, and a local definition inside one is built once, under the proc's own identity.
 
 <!-- validate: decl -->
 ```afk
-import "std:fn"
+import "std:list"
 
 first[T] :: proc(xs: list[T]) -> T? {
   for x in xs {
@@ -3475,7 +3475,7 @@ show :: proc(names: list[str], nums: list[int]) {
   b, a := pair[int, str](n, name)
   fallback: str = none() ?? "nobody"
   blank: list[str] = empty()
-  wrapped := fn.map(names, wrap)
+  wrapped := list.map(names, wrap)
   $ echo "#{name} #{n} #{b} #{a} #{fallback} #{len(blank)} #{len(wrapped)}"
 }
 ```
@@ -3484,7 +3484,7 @@ show :: proc(names: list[str], nums: list[int]) {
 
 **Errors**
 
-- `cannot tell which type T of none is`, for `rows := none() ?? [ ]`, where nothing gives `T`; `cannot tell which types A and B of convert are` for several. Hint: `write it in brackets, none[str](…), or give the local the value goes to through ?? a type`. Named as a value where no proc type is expected, `f := first`, the hint is `pass first where a proc type is expected, as in fn.map(names, first), or give the local a proc type`; in a constant, `PICK :: first`, it is `put first where a proc type is written, such as a struct field of one`; as an untyped parameter's default, `by := first`, `give the parameter a proc type with every type parameter in it`; and named in a slot whose signature gives no `T`, `on_run handle` with `handle[T] :: proc(run: afkd.Run)`, `T is in none of handle's parameters or returns, so on_run cannot give it: drop it from the brackets`.
+- `cannot tell which type T of none is`, for `rows := none() ?? [ ]`, where nothing gives `T`; `cannot tell which types A and B of convert are` for several. Hint: `write it in brackets, none[str](…), or give the local the value goes to through ?? a type`. Named as a value where no proc type is expected, `f := first`, the hint is `pass first where a proc type is expected, as in list.map(names, first), or give the local a proc type`; in a constant, `PICK :: first`, it is `put first where a proc type is written, such as a struct field of one`; as an untyped parameter's default, `by := first`, `give the parameter a proc type with every type parameter in it`; and named in a slot whose signature gives no `T`, `on_run handle` with `handle[T] :: proc(run: afkd.Run)`, `T is in none of handle's parameters or returns, so on_run cannot give it: drop it from the brackets`.
 - `cannot apply + to T and int`, for `x + 1` with `x: T`, and alike `T has no field "name"`, `T values cannot be compared` and `cannot interpolate a T`. Hint: `T is a type parameter of first, so a T is only passed, stored, returned or put in a list or a map`.
 - `json.decode in parse reads JSON data, not an afkd.Run`, at the use that gives `parse` a `T` that is not JSON data, with the note `here T of parse is afkd.Run`, and `, through again` for each such proc it passed through. Hint: `give parse a type that is JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `deep is given a type that nests deeper than 32 levels`, at the use that would build it, such as `deep([ x ])` in `deep[T] :: proc(x: T)`, and `grow is given a type that is made of more than 256 types`, for one that holds its `T` twice and doubles with each call. Hint: `pass deep a value of a type that does not grow with each call`.
@@ -5441,8 +5441,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
 | `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.trim_start`, `str.trim_end`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.slice`, `str.sha256` | §14.19, §14.13 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
-| `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose`, `fn.partial` | §14.21 |
-| `import "std:list"` | `list` | `list.push`, `list.concat`, `list.contains`, `list.sort`, `list.reverse`, `list.unique`, `list.slice` | §14.24 |
+| `import "std:fn"` | `fn` | `fn.compose`, `fn.partial` | §14.21 |
+| `import "std:list"` | `list` | `list.push`, `list.concat`, `list.contains`, `list.sort`, `list.reverse`, `list.unique`, `list.slice`, `list.map`, `list.filter`, `list.any`, `list.all`, `list.find`, `list.sort_by` | §14.24 |
 | `import "std:map"` | `map` | `map.keys`, `map.values`, `map.has_key`, `map.delete` | §14.25 |
 | `import "std:result"` | `result` | `result.is_ok`, `result.is_err` | §14.26 |
 | `import "svc:interval"` | `interval` | the service kind `interval` | §11.2 |
@@ -5962,8 +5962,8 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
 | `std:str` | `str` | text: splitting, joining, trimming, replacing, searching, cutting, changing case and hashing | §14.19, §14.13 |
 | `std:rnd` | `rnd` | randomness: a whole number in a range, a fraction and a version 4 UUID | §14.20 |
-| `std:fn` | `fn` | procs over lists: mapping, filtering, testing, finding and sorting by a key, and composing two procs | §14.21 |
-| `std:list` | `list` | lists: adding an item to a variable's list, joining two lists, finding an item, sorting, reversing, removing repeats and cutting | §14.24 |
+| `std:fn` | `fn` | procs: composing two and setting some of one's parameters | §14.21 |
+| `std:list` | `list` | lists: adding an item to a variable's list, joining two lists, finding an item, sorting, reversing, removing repeats and cutting, and calling a proc on each item to map, filter, test, find and sort by a key | §14.24 |
 | `std:map` | `map` | maps: their keys and values, whether one holds a key, and removing a key from a variable's map | §14.25 |
 | `std:result` | `result` | results: whether one is an Ok or an Err | §14.26 |
 | `svc:interval`, `svc:daily`, `svc:hourly`, `svc:monthly`, `svc:manual`, `svc:fswatch`, `svc:webhook` | the kind's name | a service kind each | §14.22 |
@@ -7462,83 +7462,21 @@ main :: proc() {
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `fn.map(xs: list[T], f: proc(x: T) -> U) -> list[U]` | each item of `xs` through `f`, in order | yes |
-| `fn.filter(xs: list[T], keep: proc(x: T) -> bool) -> list[T]` | the items of `xs` that `keep` returns `true` for, in order | yes |
-| `fn.any(xs: list[T], test: proc(x: T) -> bool) -> bool` | whether some item of `xs` passes `test`; `false` for an empty list | yes |
-| `fn.all(xs: list[T], test: proc(x: T) -> bool) -> bool` | whether every item of `xs` passes `test`; `true` for an empty list | yes |
-| `fn.find(xs: list[T], test: proc(x: T) -> bool) -> T?` | the first item of `xs` that passes `test`, or `nil` | yes |
-| `fn.sort_by(xs: list[T], key: proc(x: T) -> K) -> list[T]` | the items of `xs` in the order `list.sort` gives their keys, equal keys keeping their order | yes |
 | `fn.compose(f: proc(x: A) -> B, g: proc(y: B) -> C) -> proc(x: A) -> C` | a proc value that runs `f`, then `g` on its result | yes |
 | `fn.partial(p, param=value, …) -> proc(…)` | a proc value of `p` with each parameter written after it set to a copy of its value (§6.6) | yes |
 
-- **Each but `partial` takes its proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, an `fn.partial(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)`, or a value of a proc type held in a local, a parameter or a field. It calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree labelled with the name of the proc it holds and the item it was given, `shout("web")`.
-- **What fits.** The proc fits the shape its parameter writes as any proc fits a proc type (§2.7). `T` is the item type of `xs`, and `U`, `K`, `B` and `C` are the type of the one value the proc returns. So `keep` is a `proc(x: T) -> bool` exactly: a proc of another parameter type, of a second parameter, defaulted or not, of a `~` parameter, or that returns another type does not fit, and neither does one that returns nothing, several values or `!` where a letter after the arrow is wanted. A `sort_by` key is a `str`, an `int` or a `float`, which `list.sort` orders (§14.24), and `compose`'s `g` takes what its `f` returns.
-- **A proc written inline is a proc value too** (§6.4): `fn.filter(names, proc(n) { len(n) > 3 })`. It may leave out the types the shape gives it: `n` is `T`, and `-> bool` is what `filter`'s `keep` returns. Where the shape leaves the return open, `map`'s `U`, `sort_by`'s `K` and `compose`'s `C`, the proc's last expression gives it; `compose`'s `f` writes its own parameter's type. It copies the locals it reads when it is made, as the call runs, so `proc(c) { c.age > min }` holds the `min` it was made with.
-- **`map`, `filter` and `sort_by` give new lists** and leave `xs` as it was. `sort_by` calls `key` once for each item, then orders the items by their keys as `list.sort` orders a list: strings byte-wise and numbers from least to greatest. It is stable, so items with equal keys keep their order.
-- **`any`, `all` and `find` stop at the first item that settles them**: `any` and `find` at the first item that passes, `all` at the first that does not, and the proc is never called on the items after it. `any` of an empty list is `false`, `all` of one is `true` and `find` of one is `nil`.
+- **`compose` takes its procs as proc values** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, an `fn.partial(…)` (§6.6), a std value such as `int.to_str` (§14.9), another `fn.compose(…)`, or a value of a proc type held in a local, a parameter or a field. Each fits the shape its parameter writes as any proc fits a proc type (§2.7): `A` and `B` are the types of `f`'s one parameter and the one value it returns, and `C` is the type of the one value `g` returns, which takes what `f` returns. A proc written inline is a proc value too (§6.4), and may leave out the types the shape gives it: `g`'s parameter is `B`, and `C` is what its last expression gives; `f` writes its own parameter's type.
 - **`partial` follows §6.6.** It sets some of a proc's parameters and gives a proc value of the rest, calling nothing: its proc is named directly, not passed as any proc value, and every other argument sets one of its parameters by name.
 - **`compose` calls nothing.** Its value carries `f` and `g` and nothing else, so it is no closure (§6.4). A call through it, `h(x)`, runs `f(x)`, then `g` on what `f` returned, each its own node. In the call graph, a call through a value of its type reaches what a call through `f` and through `g` reach (§6.3).
-- **The proc's failure is the caller's.** A `fail` in the proc, or a fault, fails the run as at a direct call (§4.13), with the proc's own reason.
-- **At load** (§5.2), each runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc an `fn` function calls at load is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). So is a proc written inline, which is made when code runs. `compose` calls nothing, so a constant may hold `fn.compose(build, ship)` whatever `build` does.
-- **A local or a parameter named `fn` shadows `std:fn`** in a file that imports it (§4.3, §12.6): in its scope `fn.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `fn` is still `"fn" is already declared` (§5.4). To keep both names, import the package `as` another name, `import "std:fn" as each`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
-
-```afk
-import "std:fn"
-import "std:io"
-import "std:list"
-
-Card :: struct { title: str, labels: list[str], age: int }
-
-is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
-age :: proc(c: Card) -> int { c.age }
-title :: proc(c: Card) -> str { c.title }
-
-bug_titles_by_age :: proc(cards: list[Card]) -> list[str] {
-  fn.map(fn.sort_by(fn.filter(cards, is_bug), age), title)
-}
-
-main :: proc() {
-  cards := [
-    Card{ title: "crash on start — 起動", labels: [ "bug" ], age: 9 },
-    Card{ title: "dark mode", labels: [ "feature" ], age: 3 },
-    Card{ title: "typo in the guide", labels: [ "bug", "docs" ], age: 2 },
-  ]
-  for t in bug_titles_by_age(cards) {
-    io.println(t)
-  }
-}
-```
-
-It prints `typo in the guide`, then `crash on start — 起動`: the two bugs, the younger first.
-
-A proc that needs a local of the code around it is written in the call. Each takes its types from the call, and `older` copies `min`:
-
-<!-- validate: decl -->
-```afk
-import "std:fn"
-
-Card :: struct { title: str, age: int }
-
-older_titles :: proc(cards: list[Card], min: int) -> list[str] {
-  older := fn.filter(cards, proc(c) { c.age > min })
-  fn.map(fn.sort_by(older, proc(c) { c.age }), proc(c) { "#{c.title} (#{c.age})" })
-}
-```
+- **At load** (§5.2), both run as in a run, and neither calls its proc, so a constant may hold `fn.compose(build, ship)` whatever `build` does. A proc they take is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those. The `list` functions that call a proc (§14.24) run at load too, and are `std:list`'s.
+- **A local or a parameter named `fn` shadows `std:fn`** in a file that imports it (§4.3, §12.6): in its scope `fn.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `fn` is still `"fn" is already declared` (§5.4). To keep both names, import the package `as` another name, `import "std:fn" as each`, which reads `each.compose(…)` and `each.partial(…)`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
 
 **Errors**
 
-- `expected proc(x: Card) -> bool, found proc(c: Card) -> str`, for a `keep` that returns a `str`, with the note `parameter keep of fn.filter takes a proc(x: Card) -> bool`; the same for a proc of another parameter type, of a second parameter or of a `~` one.
-- `expected proc(x: Card) -> U, found proc(c: Card)`, for an `f` that returns nothing, several values or `!`, or a value that is no proc, with the note `parameter f of fn.map takes a proc(x: Card) -> U, where U is the type of the one value it returns`. Hint: `return one value from it, as in name :: proc(x: Card) -> str { … }`.
-- `expected proc(x: Card) -> K, found proc(c: Card) -> bool`, for a `sort_by` key that is no `str` or number, with the note `parameter key of fn.sort_by takes a proc(x: Card) -> K, where K is a str, an int or a float`. Hint: `return the str or number to sort by, as in name :: proc(x: Card) -> str { … }`.
 - `expected proc(x: A) -> B, found proc(a: int, b: int) -> int`, for a `compose` whose `f` is not one parameter to one value, with the note `parameter f of fn.compose takes a proc(x: A) -> B, where A and B are the types of its one parameter and the one value it returns`. Hint: `pass a proc of one parameter that returns one value`. A `g` that does not take what `f` returns is `expected proc(y: int) -> int, found proc(s: str) -> int`, with the note `parameter g of fn.compose takes a proc(y: int) -> int`.
 - `cannot tell the type of n`, for a `compose` `f` written inline that leaves its parameter's type out, which no shape gives (§6.4).
-- `expected proc(x: Card) -> bool, found claude.Agent`, for an agent where a proc goes (§6.4).
-- `cannot infer the item type of an empty list`, for `fn.map([ ], title)` (§2.3).
-- `missing argument keep of fn.filter`; `std namespace fn has no member "mapp"`, whose hint is the member it is close to, `did you mean "map"?`; `fn.map is a function`, for `fn.map` read without a call. Hint: `call it: fn.map(…)`.
-- `unknown name "sort_by"`, for a bare `sort_by(…)`. Hint: `did you mean "fn.sort_by()"?`, with the file's `as` name for `std:fn`.
+- `std namespace fn has no member "map"`, for any of `map`, `filter`, `any`, `all`, `find` and `sort_by` read from `fn`, which are `std:list`'s (§14.24); for a member it is close to, as `fn.compos`, the hint is `did you mean "compose"?`. `fn.compose is a function`, for `fn.compose` read without a call. Hint: `call it: fn.compose(…)`.
 - `fn is not imported in this file` (§12.5).
-- At load: `fn.map() cannot run at load: it reaches a $ command at daemon.afk:4, through fn.map -> shout`, for a proc it calls that does not only compute; `a constant must be known at load: the proc value PICK is not`, for a proc value held in a constant; `fn.map() failed at load: <reason>`, for a proc that fails; and `fn.map() ran past the load's 1000000 steps`.
-- Fails the run: the proc's own failure, with its reason.
 
 ### 14.22 Trigger packages
 
@@ -7597,6 +7535,12 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 | `list.reverse(xs) -> list[T]` | the items of `xs`, last first | yes |
 | `list.unique(xs) -> list[T]` | the items of `xs` without repeats, the first of each kept in order (§3.3) | yes |
 | `list.slice(xs, from: int, ~to: int? = nil) -> list[T]` | the items of `xs` from `from` up to `to`, clamped to its length | yes |
+| `list.map(xs: list[T], f: proc(x: T) -> U) -> list[U]` | each item of `xs` through `f`, in order | yes |
+| `list.filter(xs: list[T], keep: proc(x: T) -> bool) -> list[T]` | the items of `xs` that `keep` returns `true` for, in order | yes |
+| `list.any(xs: list[T], test: proc(x: T) -> bool) -> bool` | whether some item of `xs` passes `test`; `false` for an empty list | yes |
+| `list.all(xs: list[T], test: proc(x: T) -> bool) -> bool` | whether every item of `xs` passes `test`; `true` for an empty list | yes |
+| `list.find(xs: list[T], test: proc(x: T) -> bool) -> T?` | the first item of `xs` that passes `test`, or `nil` | yes |
+| `list.sort_by(xs: list[T], key: proc(x: T) -> K) -> list[T]` | the items of `xs` in the order `list.sort` gives their keys, equal keys keeping their order | yes |
 
 - **`push` changes the caller's variable** as any `mut` argument does (§3.7): `xs` is written `mut`, and is a local, or a field or an item of one, of any list type, whose item type is the `T` of the call. With `map.delete` (§14.25) it is one of the two std parameters that take `mut`. It is a statement, as `map.delete` is, and gives no value.
 - **`x` is typed by the list.** `x` is typed as an assignment to the list's item type is (§2.12), so a `Member` takes the list's enum, and an item of another type is an error naming both types. A `str?` does not enter a `list[str]`. An empty `[ ]` given as `xs` takes its item type from `x`.
@@ -7612,6 +7556,14 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - **`push` fails only where its place is not there**: `list.push(mut m[k], x)` on a key `m` lacks, or a list index past the end, fails the run (§4.4, §4.13), and no key is added. It opens no node. It is a step of the run as an assignment is.
 - **`list` stays the type's name** in a file that imports `std:list`: `list[str]` is the type where a type is written and `list.push` the package's function, as `str` is both (§14.19) and `map` is beside `std:map` (§14.25). A local named `list` shadows the package in its scope, as `str` does.
 - **`+` and `+=` join no lists** (§3.2, §4.4): `list.push` and `list.concat` are the one way to grow and join a list, and `xs + ys` and `xs += [ x ]` are load errors whose hints write them.
+- **`map`, `filter`, `any`, `all`, `find` and `sort_by` take their proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, an `fn.partial(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)` (§14.21), or a value of a proc type held in a local, a parameter or a field. Each calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree labelled with the name of the proc it holds and the item it was given, `shout("web")`.
+- **`T` is read off the list, so a `Member` takes the list's enum.** In `list.find([ Stage.Review, Draft ], open)`, the bare `Draft` is `Stage.Draft` (§2.4), and the call is a `Stage?`. An empty `[ ]` has no `T`, and is an error.
+- **What fits.** The proc fits the shape its parameter writes as any proc fits a proc type (§2.7). `T` is the item type of `xs`, and `U` and `K` are the type of the one value the proc returns. So `keep` is a `proc(x: T) -> bool` exactly: a proc of another parameter type, of a second parameter, defaulted or not, of a `~` parameter, or that returns another type does not fit, and neither does one that returns nothing, several values or `!` where a letter after the arrow is wanted. A `sort_by` key is a `str`, an `int` or a `float`, which `list.sort` orders.
+- **A proc written inline is a proc value too** (§6.4): `list.filter(names, proc(n) { len(n) > 3 })`. It may leave out the types the shape gives it: `n` is `T`, and `-> bool` is what `filter`'s `keep` returns. Where the shape leaves the return open, `map`'s `U` and `sort_by`'s `K`, the proc's last expression gives it. It copies the locals it reads when it is made, as the call runs, so `proc(c) { c.age > min }` holds the `min` it was made with.
+- **`map`, `filter` and `sort_by` give new lists** and leave `xs` as it was. `sort_by` calls `key` once for each item, then orders the items by their keys as `list.sort` orders a list: strings byte-wise and numbers from least to greatest. It is stable, so items with equal keys keep their order.
+- **`any`, `all` and `find` stop at the first item that settles them**: `any` and `find` at the first item that passes, `all` at the first that does not, and the proc is never called on the items after it. `any` of an empty list is `false`, `all` of one is `true` and `find` of one is `nil`.
+- **The proc's failure is the caller's.** A `fail` in the proc, or a fault, fails the run as at a direct call (§4.13), with the proc's own reason.
+- **At load** (§5.2), each of the six runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc a `list` function calls at load is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). So is a proc written inline, which is made when code runs.
 
 ```afk
 import "std:io"
@@ -7652,6 +7604,48 @@ $ echo #{len(ordered)} #{list.contains(ordered, "ship")}
 
 The loop prints `test` and `ship`, and the last line `4 true`: `ordered` is `[ "build", "lint", "ship", "test" ]`.
 
+```afk
+import "std:io"
+import "std:list"
+
+Card :: struct { title: str, labels: list[str], age: int }
+
+is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
+age :: proc(c: Card) -> int { c.age }
+title :: proc(c: Card) -> str { c.title }
+
+bug_titles_by_age :: proc(cards: list[Card]) -> list[str] {
+  list.map(list.sort_by(list.filter(cards, is_bug), age), title)
+}
+
+main :: proc() {
+  cards := [
+    Card{ title: "crash on start — 起動", labels: [ "bug" ], age: 9 },
+    Card{ title: "dark mode", labels: [ "feature" ], age: 3 },
+    Card{ title: "typo in the guide", labels: [ "bug", "docs" ], age: 2 },
+  ]
+  for t in bug_titles_by_age(cards) {
+    io.println(t)
+  }
+}
+```
+
+It prints `typo in the guide`, then `crash on start — 起動`: the two bugs, the younger first.
+
+A proc that needs a local of the code around it is written in the call. Each takes its types from the call, and `older` copies `min`:
+
+<!-- validate: decl -->
+```afk
+import "std:list"
+
+Card :: struct { title: str, age: int }
+
+older_titles :: proc(cards: list[Card], min: int) -> list[str] {
+  older := list.filter(cards, proc(c) { c.age > min })
+  list.map(list.sort_by(older, proc(c) { c.age }), proc(c) { "#{c.title} (#{c.age})" })
+}
+```
+
 **Errors**
 
 - `expected str, found int`, for `list.push(mut problems, 3)` onto a `list[str]`, with the note `parameter x of list.push takes a str`; the same for a `str?`.
@@ -7667,8 +7661,17 @@ The loop prints `test` and `ship`, and the last line `4 true`: `ordered` is `[ "
 - `cannot compare int with str`, for `list.contains([ "a" ], 3)`. Hint: `the second argument of list.contains is one item of the list`.
 - `proc() values cannot be compared`, for `list.unique` or `list.contains` over a list of procs, and the same for any item `==` cannot compare (§3.3).
 - `missing argument from of list.slice`, and `to is named-only` for `list.slice(names, 0, 2)` with the hint `pass it by name: to=2` (§3.7).
+- `expected proc(x: Card) -> bool, found proc(c: Card) -> str`, for a `keep` that returns a `str`, with the note `parameter keep of list.filter takes a proc(x: Card) -> bool`; the same for a proc of another parameter type, of a second parameter or of a `~` one, and for `list.filter([ Stage.Review, Draft ], is_bug)`, whose `T` is `Stage`: `expected proc(x: Stage) -> bool, found proc(c: Card) -> bool`.
+- `expected proc(x: Card) -> U, found proc(c: Card)`, for an `f` that returns nothing, several values or `!`, or a value that is no proc, with the note `parameter f of list.map takes a proc(x: Card) -> U, where U is the type of the one value it returns`. Hint: `return one value from it, as in name :: proc(x: Card) -> str { … }`.
+- `expected proc(x: Card) -> K, found proc(c: Card) -> bool`, for a `sort_by` key that is no `str` or number, with the note `parameter key of list.sort_by takes a proc(x: Card) -> K, where K is a str, an int or a float`. Hint: `return the str or number to sort by, as in name :: proc(x: Card) -> str { … }`.
+- `expected proc(x: Card) -> bool, found claude.Agent`, for an agent where a proc goes (§6.4).
+- `expected int, found Stage?`, for `n: int = list.find([ Stage.Review, Draft ], open)`.
+- `cannot infer the item type of an empty list`, for `list.map([ ], title)` (§2.3).
+- `missing argument keep of list.filter`.
 - `std namespace list has no member "pushh"`, whose hint is the member it is close to, `did you mean "push"?`; `list.push is a function`, for `list.push` read without a call. Hint: `call it: list.push(…)`.
-- `unknown name "push"`, for a bare `push(…)`. Hint: `did you mean "list.push()"?`, with the file's `as` name for `std:list`; the same for `concat`, `sort`, `reverse` and `unique`, and `did you mean "str.contains()" or "list.contains()"?` for a bare `contains` and `slice` (§14.19).
+- `unknown name "push"`, for a bare `push(…)`. Hint: `did you mean "list.push()"?`, with the file's `as` name for `std:list`; the same for `concat`, `sort`, `reverse`, `unique`, `map`, `filter`, `any`, `all`, `find` and `sort_by`, and `did you mean "str.contains()" or "list.contains()"?` for a bare `contains` and `slice` (§14.19).
+- At load: `list.map() cannot run at load: it reaches a $ command at daemon.afk:4, through list.map -> shout`, for a proc it calls that does not only compute; `a constant must be known at load: the proc value PICK is not`, for a proc value held in a constant; `list.map() failed at load: <reason>`, for a proc that fails; and `list.map() ran past the load's 1000000 steps`.
+- Fails the run: the proc's own failure, with its reason.
 - `list is not imported in this file` (§12.5).
 
 ### 14.25 `map`

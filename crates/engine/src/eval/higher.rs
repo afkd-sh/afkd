@@ -1,8 +1,8 @@
-//! `std:fn`'s functions over a run's values (reference §14.21): each but `compose` calls its proc
-//! on the items of its list, in order, as a call through a value does, so each call is a node
-//! named after the proc it holds and its failure is the caller's; `any`, `all` and `find`
-//! call it no further than the first item that settles them. `compose` gives a value of its
-//! two procs, which a call runs one after the other.
+//! The functions of `std:list` that take a proc, over a run's values (reference §14.24): each
+//! calls its proc on the items of its list, in order, as a call through a value does, so each
+//! call is a node named after the proc it holds and its failure is the caller's; `any`, `all`
+//! and `find` call it no further than the first item that settles them. `std:fn`'s `compose`
+//! (§14.21) gives a value of its two procs, which a call runs one after the other.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +16,8 @@ use super::{Evaluator, Fault, ProcCall};
 use crate::context::RunContext;
 
 impl Evaluator<'_, '_> {
-    /// `fn.<name>(args)` (§14.21).
+    /// `list.<name>(args)` for the `list` functions that take a proc (§14.24), and
+    /// `fn.compose(args)` (§14.21).
     ///
     /// # Errors
     ///
@@ -44,7 +45,7 @@ impl Evaluator<'_, '_> {
         };
         let [Some(Val::List(items)), Some(proc)] = self.bind(frame, args, ["xs", takes], ctx)?
         else {
-            return Err(frame.fault(format!("fn.{name} takes a list and a proc")));
+            return Err(frame.fault(format!("list.{name} takes a list and a proc")));
         };
         match name {
             "map" => items
@@ -91,7 +92,7 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// Whether `proc`, the proc `fn.<name>` was passed, passes `item`: the `bool` it returns.
+    /// Whether `proc`, the proc `list.<name>` was passed, passes `item`: the `bool` it returns.
     fn passes(
         &self,
         frame: &Frame,
@@ -103,7 +104,7 @@ impl Evaluator<'_, '_> {
         match self.call_value(frame, proc, vec![item.clone()], ctx)? {
             Val::Bool(passed) => Ok(passed),
             other => Err(frame.fault(format!(
-                "fn.{name}'s proc gave {}, not a bool",
+                "list.{name}'s proc gave {}, not a bool",
                 other.describe()
             ))),
         }

@@ -1,7 +1,8 @@
-//! The `fn` functions at load (reference §14.21): the procs a call that calls its proc runs,
-//! found where the call writes them, so the scan, a constant's dependencies and the reach
-//! check see them as they see a direct call; and the call run through its library twin,
-//! which hands each proc of the program back here to run as a direct call runs it.
+//! The `list` functions that take a proc at load (reference §14.24): the procs a call that
+//! calls its proc runs, found where the call writes them, so the scan, a constant's
+//! dependencies and the reach check see them as they see a direct call; and the call run
+//! through its library twin, which hands each proc of the program back here to run as a
+//! direct call runs it.
 
 use std::collections::HashMap;
 
@@ -17,11 +18,11 @@ use crate::stdlib::StdFn;
 type ProcCall<'p> = (ProcAt<'p>, Vec<(Option<&'p str>, Value)>);
 
 impl<'p> Resolver<'p, '_> {
-    /// The top-level procs `expr`, a proc an `fn` function is passed in `file`, runs when it is
-    /// called (§14.21), a name `is_local` holds being a local's: a proc by its name, the proc of an
-    /// `fn.partial`, or the procs of an `fn.compose` of those. `None` for anything else: a proc
-    /// value held in a local, a parameter, a constant or a field, which a call at load cannot
-    /// follow, and a std value, which is not known at load (§6.4).
+    /// The top-level procs `expr`, a proc a `list` function is passed in `file`, runs when it
+    /// is called (§14.24), a name `is_local` holds being a local's: a proc by its name, the proc
+    /// of an `fn.partial`, or the procs of an `fn.compose` of those. `None` for anything else:
+    /// a proc value held in a local, a parameter, a constant or a field, which a call at load
+    /// cannot follow, and a std value, which is not known at load (§6.4).
     pub(super) fn fn_procs(
         &self,
         file: FileId,
@@ -48,7 +49,7 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The procs `f`, an `fn` function that calls its proc, runs when called in `file` with
+    /// The procs `f`, a `list` function that calls its proc, runs when called in `file` with
     /// `args` ([`fn_procs`](Self::fn_procs) of each proc argument); `Err` with the first
     /// proc argument that writes no proc a call at load can follow.
     pub(super) fn higher_procs(
@@ -77,10 +78,10 @@ impl<'p> Resolver<'p, '_> {
         Ok(procs)
     }
 
-    /// What `f`, an `fn` function, gives for `passed` at load (§14.21), through its library
-    /// twin, each proc of the program it calls run as a direct call runs it: one of `procs`,
-    /// by identity, bound or not. A `fail` in one is the call's, and any other stop, the
-    /// load's steps among them, stops the call.
+    /// What `f`, a `list` function that calls its proc, gives for `passed` at load (§14.24),
+    /// through its library twin, each proc of the program it calls run as a direct call runs
+    /// it: one of `procs`, by identity, bound or not. A `fail` in one is the call's, and any
+    /// other stop, the load's steps among them, stops the call.
     pub(super) fn higher_call(
         &mut self,
         f: &StdFn,

@@ -938,14 +938,15 @@ struct Bound<'a> {
     /// The type the argument each parameter of a fixed type got is, by the parameter's index,
     /// where it was typed: what `inspect`'s `x` is.
     typed: Vec<Option<Type>>,
-    /// The type each proc an `fn` call was passed got, by its parameter's index (§14.21).
+    /// The type each proc a `list` or `fn` call was passed got, by its parameter's index
+    /// (§14.24, §14.21).
     procs: Vec<(usize, Type)>,
-    /// Each proc that takes type parameters an `fn` call was passed by its name, by its
-    /// parameter's index: its types are read off the shape it fits (§8.7).
+    /// Each proc that takes type parameters a `list` or `fn` call was passed by its name, by
+    /// its parameter's index: its types are read off the shape it fits (§8.7).
     generic: Vec<(usize, &'a ast::Decl)>,
-    /// Each proc written inline that leaves a type out, passed to an `fn` call, by its
-    /// parameter's index: not typed yet, as the shape its parameter writes gives it the types
-    /// (§6.4, §14.21).
+    /// Each proc written inline that leaves a type out, passed to a `list` or `fn` call, by
+    /// its parameter's index: not typed yet, as the shape its parameter writes gives it the
+    /// types (§6.4, §14.24).
     inline: Vec<(usize, &'a Expr)>,
     /// The type each type parameter of a proc's call was read as from its arguments, by its
     /// place (§8.7); `None` for one not read yet.
@@ -2409,9 +2410,9 @@ impl<'a> Checker<'a> {
     }
 
     /// A proc written inline (§6.4), `expr`, which `expected` is the type the context expects
-    /// of: its type, with each type it leaves out read off `expected`'s proc type (§14.21): a
+    /// of: its type, with each type it leaves out read off `expected`'s proc type (§14.24): a
     /// parameter's from the one in its place, the return types from it too. Where `expected`
-    /// leaves them open with an `Unknown` return, `fn.map`'s `U`, they are its body's last
+    /// leaves them open with an `Unknown` return, `list.map`'s `U`, they are its body's last
     /// expression's. A parameter left out where no proc type is expected is reported, and a
     /// proc that leaves out its `->` there returns nothing, as a declared one does. Only code
     /// makes one: a setting or a default is reported.
@@ -7232,7 +7233,7 @@ impl<'a> Checker<'a> {
                     rets = vec![Type::Unknown];
                 }
             }
-            // An `fn` function's procs fit the shapes its list fills in (§14.21).
+            // A `list` function's procs fit the shapes its list fills in (§14.24).
             if f.higher() {
                 rets = vec![self.higher_call(sc, f, &sig, &bound, shown)];
             }
@@ -8431,7 +8432,7 @@ impl<'a> Checker<'a> {
                     let at = arg.name.as_ref().map_or(arg.span, |name| name.span);
                     self.tool_items(sc, at, &arg.value, allow, KindForm::Call);
                 }
-                // Checked against its shape once the list gives `T` (§14.21); a proc that
+                // Checked against its shape once the list gives `T` (§14.24); a proc that
                 // takes type parameters reads them off that shape (§8.7).
                 ParamTy::Higher => match self.generic_proc(sc, &arg.value) {
                     Some(decl) => {

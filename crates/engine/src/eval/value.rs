@@ -694,12 +694,12 @@ pub(crate) fn sorted(mut items: Vec<Val>) -> Result<Vec<Val>, String> {
     Ok(items)
 }
 
-/// `fn.sort_by`'s answer (§14.21): `items` in the order [`sorted`] gives `keys`, the key of
+/// `list.sort_by`'s answer (§14.24): `items` in the order [`sorted`] gives `keys`, the key of
 /// each item at its index, items with equal keys keeping their order. Keys `sort` cannot
 /// order, which the checker rules out, are an `Err`.
 pub(crate) fn sorted_by(items: Vec<Val>, keys: Vec<Val>) -> Result<Vec<Val>, String> {
     if !orderable(&keys) || keys.len() != items.len() {
-        return Err("fn.sort_by's keys are strings, ints or floats".to_owned());
+        return Err("list.sort_by's keys are strings, ints or floats".to_owned());
     }
     let mut pairs: Vec<(Val, Val)> = keys.into_iter().zip(items).collect();
     pairs.sort_by(|(a, _), (b, _)| order(a, b).unwrap_or(Ordering::Equal));
@@ -1085,7 +1085,7 @@ mod tests {
             Ok(texts(&["cli", "api", "web — 日本", "web docs"]))
         );
         assert_eq!(sorted_by(Vec::new(), Vec::new()), Ok(Vec::new()));
-        let refused = Err("fn.sort_by's keys are strings, ints or floats".to_owned());
+        let refused = Err("list.sort_by's keys are strings, ints or floats".to_owned());
         let mixed = vec![Val::Int(1), Val::Str("1".to_owned())];
         assert_eq!(sorted_by(texts(&["a", "b"]), mixed), refused);
         assert_eq!(sorted_by(texts(&["a"]), vec![Val::Bool(true)]), refused);

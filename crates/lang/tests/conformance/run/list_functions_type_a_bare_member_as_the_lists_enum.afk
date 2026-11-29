@@ -1,0 +1,45 @@
+// case: run
+// spec: 14.24, 2.4
+// `list.map`, `list.filter`, `list.any`, `list.all`, `list.find` and `list.sort_by` need only
+// `import "std:list"`, in a constant, where they run at load, and in code. `T` is read off
+// the list, so a bare `Draft` in `[ Stage.Review, Draft, Done ]` takes the list's enum, and
+// each call gives the type its signature writes.
+import "afkd"; import "svc:manual"; import "std:list"
+
+Stage :: enum { Draft, Review, Done }
+
+is_open :: proc(s: Stage) -> bool { s != Done }
+is_done :: proc(s: Stage) -> bool { s == Done }
+rank :: proc(s: Stage) -> int {
+  if s == Draft { return 0 }
+  if s == Review { return 1 }
+  2
+}
+tag :: proc(s: Stage) -> str {
+  if s == Done { return "完了 ✓" }
+  "open"
+}
+
+OPEN :: list.filter([ Stage.Review, Draft, Done ], is_open)
+ORDER :: list.sort_by([ Stage.Review, Draft, Done ], rank)
+TAGS :: list.map([ Stage.Review, Draft, Done ], tag)
+ANY_DONE :: list.any([ Stage.Review, Draft, Done ], is_done)
+ALL_OPEN :: list.all([ Stage.Review, Draft, Done ], is_open)
+FOUND :: list.find([ Stage.Review, Draft, Done ], is_done)
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo load #{len(OPEN)} #{OPEN[0] == Review} #{OPEN[1] == Draft}
+    $ echo load #{ORDER[0] == Draft} #{ORDER[2] == Done} #{TAGS[2]}
+    $ echo load #{ANY_DONE} #{ALL_OPEN} #{FOUND != nil}
+    open: list[Stage] = list.filter([ Stage.Review, Draft, Done ], is_open)
+    ordered: list[Stage] = list.sort_by([ Stage.Review, Draft, Done ], rank)
+    tags: list[str] = list.map([ Stage.Review, Draft, Done ], tag)
+    some: bool = list.any([ Stage.Review, Draft, Done ], is_done)
+    every: bool = list.all([ Stage.Review, Draft, Done ], is_open)
+    found: Stage? = list.find([ Stage.Review, Draft, Done ], is_done)
+    $ echo code #{len(open)} #{open[0] == Review} #{open[1] == Draft}
+    $ echo code #{ordered[0] == Draft} #{ordered[2] == Done} #{tags[2]}
+    $ echo code #{some} #{every} #{found != nil}
+  }
+}

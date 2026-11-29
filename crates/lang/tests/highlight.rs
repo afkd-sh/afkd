@@ -659,7 +659,7 @@ fn fn_is_a_namespace_only_before_a_dot() {
     // `fn` paints as the std package by its position before a `.` alone, as every package
     // does, so `fn` before a name, the habit error's word, stays plain, and so does one in a
     // comment's aside.
-    let src = "fn deploy(repo) {\n}\n\nall :: proc(xs: list[int]) -> list[int] {\n  fn.map(xs, all) // fn 日本 ✓\n}\n";
+    let src = "fn deploy(repo) {\n}\n\nall :: proc(xs: list[int]) -> list[int] {\n  fn.compose(all, all) // fn 日本 ✓\n}\n";
     assert_eq!(role_of(src, "fn", 0), Role::Plain);
     assert_eq!(role_of(src, "fn", 1), Role::Identity);
     assert_eq!(role_of(src, "fn", 2), Role::Aside);

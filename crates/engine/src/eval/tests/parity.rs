@@ -1,8 +1,9 @@
 //! One datum, two paths: every std function that runs at load (§5.2) called through its
 //! load-time twin, [`afkd_lang::consts::call_with_procs_at_load`], and through the
 //! interpreter, on the same arguments, giving the same value or failing with the same reason.
-//! An `fn` function's twin runs the harness's procs through [`stand_in`], which gives what
-//! their bodies in [`PARITY_PROCS`] give, so the twin's walk of its list is held to the run's.
+//! The twin of a `list` function that takes a proc runs the harness's procs through
+//! [`stand_in`], which gives what their bodies in [`PARITY_PROCS`] give, so the twin's walk of
+//! its list is held to the run's.
 
 use std::collections::BTreeSet;
 
@@ -20,7 +21,7 @@ use crate::wallclock::ClockZone;
 /// An argument row: each argument with its name when it is named.
 type Row = Vec<(Option<&'static str>, Value)>;
 
-/// The procs the `fn` rows call, declared beside the harness's service.
+/// The procs the `list` and `fn` rows that call a proc call, declared beside the harness's service.
 const PARITY_PROCS: &str = "is_big :: proc(n: int) -> bool { n > 2 }
 word_len :: proc(s: str) -> int { len(s) }
 ";
@@ -347,29 +348,6 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("str.sha256", one(text(""))),
         ("str.sha256", one(text("日本 ✓"))),
         // `fn` (§14.21), over the harness's procs and std values.
-        ("fn.map", args([ints(&[3, -1]), std_value("int", "to_str")])),
-        ("fn.map", args([ints(&[]), proc("is_big")])),
-        ("fn.filter", args([ints(&[1, 3, 5, 2]), proc("is_big")])),
-        ("fn.any", args([ints(&[3, 1]), proc("is_big")])),
-        ("fn.any", args([ints(&[]), proc("is_big")])),
-        ("fn.all", args([ints(&[3, 1, 4]), proc("is_big")])),
-        ("fn.all", args([ints(&[]), proc("is_big")])),
-        ("fn.find", args([ints(&[1, 4, 9]), proc("is_big")])),
-        ("fn.find", args([ints(&[1, 2]), proc("is_big")])),
-        (
-            "fn.sort_by",
-            args([texts(&["ccc", "日本", "a", "bb"]), proc("word_len")]),
-        ),
-        (
-            "fn.sort_by",
-            vec![
-                (Some("key"), std_value("bool", "to_str")),
-                (
-                    Some("xs"),
-                    Value::List(vec![Value::Bool(true), Value::Bool(false)]),
-                ),
-            ],
-        ),
         (
             "fn.compose",
             args([std_value("int", "to_str"), proc("word_len")]),
@@ -382,8 +360,36 @@ fn cases() -> Vec<(&'static str, Row)> {
                 (Some("count"), Value::Int(2)),
             ],
         ),
+        // `list` (§14.24): the functions that call a proc on each item, over the harness's
+        // procs and std values.
         (
-            "fn.map",
+            "list.map",
+            args([ints(&[3, -1]), std_value("int", "to_str")]),
+        ),
+        ("list.map", args([ints(&[]), proc("is_big")])),
+        ("list.filter", args([ints(&[1, 3, 5, 2]), proc("is_big")])),
+        ("list.any", args([ints(&[3, 1]), proc("is_big")])),
+        ("list.any", args([ints(&[]), proc("is_big")])),
+        ("list.all", args([ints(&[3, 1, 4]), proc("is_big")])),
+        ("list.all", args([ints(&[]), proc("is_big")])),
+        ("list.find", args([ints(&[1, 4, 9]), proc("is_big")])),
+        ("list.find", args([ints(&[1, 2]), proc("is_big")])),
+        (
+            "list.sort_by",
+            args([texts(&["ccc", "日本", "a", "bb"]), proc("word_len")]),
+        ),
+        (
+            "list.sort_by",
+            vec![
+                (Some("key"), std_value("bool", "to_str")),
+                (
+                    Some("xs"),
+                    Value::List(vec![Value::Bool(true), Value::Bool(false)]),
+                ),
+            ],
+        ),
+        (
+            "list.map",
             args([
                 ints(&[10, 7]),
                 Value::Composed(Box::new(Composed {
@@ -392,7 +398,7 @@ fn cases() -> Vec<(&'static str, Row)> {
                 })),
             ]),
         ),
-        // `list` (§14.24): `concat` joins two lists and leaves both as they were.
+        // `concat` joins two lists and leaves both as they were.
         (
             "list.concat",
             args([texts(&["日本 ✓", "a"]), texts(&["", "日本"])]),

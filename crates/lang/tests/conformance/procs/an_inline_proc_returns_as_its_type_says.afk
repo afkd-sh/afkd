@@ -3,13 +3,13 @@
 // A proc written inline returns as its type says, written or read off the proc type it fits: its
 // last expression gives the value, a last line that gives nothing is told so, and a value of
 // another type is a mismatch against the return type.
-import "std:fn"; import "std:io"
+import "std:list"; import "std:io"
 
 go :: proc(names: list[str]) {
-  _ = fn.filter(names, proc(n: str) -> bool {
+  _ = list.filter(names, proc(n: str) -> bool {
     io.println("✓ #{n}") // error: this proc returns bool, but its last line gives nothing // hint: end the body on a bool, or return one with return …
   })
-  _ = fn.filter(names, proc(n) {
+  _ = list.filter(names, proc(n) {
     n // error: expected bool, found str // note: this proc returns bool
   })
   total := proc(n: str) -> int { // warning: total reads nothing of the code around it, so name it with :: // hint: total :: proc(n: str) -> int { … }

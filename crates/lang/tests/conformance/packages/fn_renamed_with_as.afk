@@ -1,8 +1,8 @@
 // case: check
 // spec: 12.5, 14.21
-// `import "std:fn" as each` binds the package under its `as` name, which reads every one of
-// its functions, so a local may be named `fn`.
-import "std:fn" as each
+// `import "std:fn" as each` binds the package under its `as` name, which reads `compose` and
+// `partial`, so a local may be named `fn`.
+import "std:fn" as each; import "std:list"
 import "std:io"
 
 Card :: struct { title: str, age: int }
@@ -11,11 +11,13 @@ title :: proc(c: Card) -> str { c.title }
 age :: proc(c: Card) -> int { c.age }
 old :: proc(c: Card) -> bool { c.age > 30 }
 shout :: proc(s: str) -> str { "#{s}!" }
+named :: proc(c: Card, mark: str) -> str { "#{mark}#{c.title}" }
 
 main :: proc() {
   cards := [ Card{ title: "日本 ✓", age: 40 }, Card{ title: "web", age: 3 } ]
   fn := each.compose(title, shout)
-  titles := each.map(each.sort_by(each.filter(cards, old), age), fn)
-  first := each.find(cards, old)
-  io.println("#{len(titles)} #{each.any(cards, old)} #{each.all(cards, old)} #{first != nil}")
+  marked := each.partial(named, mark="#")
+  titles := list.map(list.sort_by(list.filter(cards, old), age), fn)
+  first := list.find(cards, old)
+  io.println("#{len(titles)} #{list.any(cards, old)} #{list.all(cards, old)} #{first != nil} #{marked(cards[1])}")
 }

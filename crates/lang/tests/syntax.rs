@@ -132,8 +132,8 @@ fn a_proc_with_a_block_parses_as_a_value_where_a_value_stands() {
     // Its parameters may leave their types out, and on the right of `:=`, `=` or `return`
     // it may return several values, written bare.
     assert_expr(
-        "fn.filter(xs, proc(n) { n > 3 })",
-        "fn.filter(xs, <proc(n); (n > 3)>)",
+        "list.filter(xs, proc(n) { n > 3 })",
+        "list.filter(xs, <proc(n); (n > 3)>)",
     );
     assert_body(
         "return proc(a, b: int) -> int, str { return 1, \"x\" }",

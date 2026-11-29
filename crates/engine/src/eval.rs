@@ -410,7 +410,7 @@ struct ProcCall {
 }
 
 impl ProcCall {
-    /// A call no source line wrote, a proc a `fn` function or an agent's tool runs, its
+    /// A call no source line wrote, a proc a `list` function or an agent's tool runs, its
     /// arguments written positional first, then the named ones by name. It passes no place,
     /// as no proc a value of a proc type holds there takes a `mut` parameter.
     fn made(positional: Vec<Val>, named: BTreeMap<String, Val>, mask: &Mask) -> Self {

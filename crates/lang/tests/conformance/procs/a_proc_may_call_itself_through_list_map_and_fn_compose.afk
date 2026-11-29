@@ -1,13 +1,13 @@
 // case: check
-// spec: 6.3, 14.21
-// An `fn` function calls its proc as a call through a value does, so a proc may pass itself
-// to `fn.map`, and may compose itself with `fn.compose` and call the value: each calls
+// spec: 6.3, 14.24
+// A `list` function calls its proc as a call through a value does, so a proc may pass itself
+// to `list.map`, and may compose itself with `fn.compose` and call the value: each calls
 // itself, and loads.
-import "std:fn"
+import "std:fn"; import "std:list"
 import "std:io"
 
 loop :: proc(x: int) -> int {
-  fn.map([ x ], loop)[0]
+  list.map([ x ], loop)[0]
 }
 
 back :: proc(s: str) -> int { len(s) }

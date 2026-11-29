@@ -1849,7 +1849,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/inline_proc_return_untyped",
             "cannot tell the type this proc returns",
-            "import \"std:fn\"\n\ngo :: proc(names: list[str]) -> list[int] {\n  fn.map(names, proc(n) {\n    return len(n)\n  })\n}\n",
+            "import \"std:list\"\n\ngo :: proc(names: list[str]) -> list[int] {\n  list.map(names, proc(n) {\n    return len(n)\n  })\n}\n",
         ),
         main_case(
             "check/inline_proc_in_a_setting",
@@ -2581,9 +2581,9 @@ fn cases() -> Vec<Case> {
             "import \"std:fn\"\n\ncomment :: proc(card: str, text: str) -> str { _ = card; text }\n\ngo :: proc() {\n  card := \"c-1\"\n  f := fn.partial(comment, card)\n  _ = f\n}\n",
         ),
         main_case(
-            "check/fn_proc_leaves_its_letter_open",
+            "check/list_proc_leaves_its_letter_open",
             "expected proc(x: str) -> K, found proc(s: str) -> bool",
-            "import \"std:fn\"\n\nloud :: proc(s: str) -> bool { s == \"日本\" }\n\ngo :: proc() {\n  _ = fn.sort_by([ \"a\" ], loud)\n}\n",
+            "import \"std:list\"\n\nloud :: proc(s: str) -> bool { s == \"日本\" }\n\ngo :: proc() {\n  _ = list.sort_by([ \"a\" ], loud)\n}\n",
         ),
         main_case(
             "check/fn_partial_sets_twice",

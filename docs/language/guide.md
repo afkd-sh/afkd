@@ -1075,15 +1075,15 @@ A test that needs a local is shorter written where it is passed. A proc with no 
 
 <!-- validate: decl -->
 ```afk
-import "std:fn"
+import "std:list"
 import "std:str"
 
 branches_for :: proc(names: list[str], prefix: str) -> list[str] {
-  fn.filter(names, proc(n) { str.starts_with(n, prefix) })
+  list.filter(names, proc(n) { str.starts_with(n, prefix) })
 }
 ```
 
-- **It reads the types from the call.** `fn.filter` passes each name as a `str` and wants a `bool` back, so `proc(n) { … }` writes neither. After `:=`, where nothing says so, the types are written: `keep := proc(n: str) -> bool { … }`.
+- **It reads the types from the call.** `list.filter` passes each name as a `str` and wants a `bool` back, so `proc(n) { … }` writes neither. After `:=`, where nothing says so, the types are written: `keep := proc(n: str) -> bool { … }`.
 - **It sees what the local was.** `prefix` is copied when the proc is made, so a later change to it is not seen, and the proc cannot assign to it: copy it into a local of its own first.
 - **`::` is for a proc that needs no local.** `name :: proc(…) { … }` is bound at load and reads none, which is also what `afkd lint` asks of a `name := proc(…) { … }` that reads none.
 
@@ -1200,7 +1200,7 @@ report :: service(manual) {
 - **`first[T]` takes a type parameter.** The `[T]` after the name says `first` works over a list of any type: `T` is whatever type its call gives it, a `str` for `names` and a `Row` for `rows`. A proc takes several the same way, `pair[A, B] :: proc(…)`.
 - **A call reads `T` where it can.** `first(names)` reads it off its argument. A call may write it in brackets too, `first[int](…)`, and must where nothing gives it: `none()` takes no argument, so it reads `T` from the type its value is expected to have: `owner: str = none() ?? "nobody"` reads it from `owner`'s type, and so would `owner: str? = none()`, an argument or a `return`. `x := none() ?? "-"` expects nothing, so it is an error whose hint writes the brackets.
 - **A `T` is any type, so the body treats it as one.** `first` passes, stores and returns a `T`, and may put one in a list or a map, but `x + 1`, `x.name` or `"#{x}"` would not load: not every type has them.
-- **It is a value where a proc type says its types.** `fn.map(names, wrap)` passes a `wrap[T] :: proc(x: T) -> list[T]` that reads `T` off `names`.
+- **It is a value where a proc type says its types.** `list.map(names, wrap)` passes a `wrap[T] :: proc(x: T) -> list[T]` that reads `T` off `names`.
 - **It decodes as the type its call gives.** A proc with type parameters is built once for each type its calls give it, so `parse[T] :: proc(text: str) -> result[T, json.Error]` may call `json.decode[T](text)`, and `nums: list[int] = ok(parse(raw)) ?? [ ]` decodes a `list[int]`.
 
 Full rules: [type parameters](reference.md#67-type-parameters).
@@ -3763,10 +3763,9 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 
 - It draws random values through the `rnd` package, `import "std:rnd"`: `rnd.uuid_v4()` names a scratch file or a request nobody can guess, `rnd.int(5, 30)` picks a wait from 5 up to but not including 30 seconds, and `rnd.float() < 0.1` samples a tenth of the runs. They draw from the operating system's secure source with no seed, so no two runs draw alike, and none runs in a constant, where a random value is not yet known.
 
-- It sifts and sorts lists of its own types through the `fn` package, `import "std:fn"`: `fn.filter(cards, is_bug)` keeps the items a proc says yes to, `fn.sort_by(cards, age)` orders them by the key a proc gives each one, which `list.sort` cannot do for a struct, and `fn.map(cards, title)` turns each into what a proc returns. `fn.any`, `fn.all` and `fn.find` ask whether some or every item passes, or which one passes first, and `fn.compose(title, shout)` makes one proc of two. Each takes a proc by its name, and the types are checked when the file loads, so a `key` that returns a `bool` is an error before anything runs. This script lists the bugs, the youngest first:
+- It sifts and sorts lists of its own types through `std:list`'s functions that take a proc, `import "std:list"`: `list.filter(cards, is_bug)` keeps the items a proc says yes to, `list.sort_by(cards, age)` orders them by the key a proc gives each one, which `list.sort` cannot do for a struct, and `list.map(cards, title)` turns each into what a proc returns. `list.any`, `list.all` and `list.find` ask whether some or every item passes, or which one passes first, and `fn.compose(title, shout)`, from the `fn` package, `import "std:fn"`, makes one proc of two. Each takes a proc by its name, and the types are checked when the file loads, so a `key` that returns a `bool` is an error before anything runs. This script lists the bugs, the youngest first:
 
 ```afk
-import "std:fn"
 import "std:io"
 import "std:list"
 
@@ -3781,7 +3780,7 @@ main :: proc() {
     Card{ title: "dark mode", labels: [ "feature" ], age: 3 },
     Card{ title: "typo in the guide", labels: [ "bug", "docs" ], age: 2 },
   ]
-  for card in fn.sort_by(fn.filter(cards, is_bug), age) {
+  for card in list.sort_by(list.filter(cards, is_bug), age) {
     io.println("#{card.title}, #{card.age} days old")
   }
 }

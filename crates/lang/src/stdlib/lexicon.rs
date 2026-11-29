@@ -331,9 +331,9 @@ fn entry(page: &mut String, f: &StdFn) {
 /// float`, one that takes a type in brackets writes `[T]` after its name and returns `T`, an
 /// agent's session, which replies as the agent it was given does, writes `[T]` on both,
 /// `fn.partial`, which sets parameters of its proc by name, writes `param=value, …` and a
-/// `proc(…)`, an `fn` function writes its list, procs and return in their letters,
-/// `list[T]`, `proc(x: T) -> U`, `T?`, and a parameter the caller passes `mut` writes `mut `
-/// before its name: `list.push(mut xs: list[T], x: T)`.
+/// `proc(…)`, a `list` function that takes a proc and `fn.compose` write their list, procs
+/// and return in their letters, `list[T]`, `proc(x: T) -> U`, `T?`, and a parameter the
+/// caller passes `mut` writes `mut ` before its name: `list.push(mut xs: list[T], x: T)`.
 fn written(f: &StdFn) -> String {
     // `fn.partial` sets any of its proc's parameters by name.
     if f.binds_a_proc() {
@@ -376,9 +376,9 @@ fn written(f: &StdFn) -> String {
 
 /// A parameter as a signature writes it: `~` before a named-only one, `mut ` before one the
 /// caller passes its variable to, no type for one that takes several kinds of value but a
-/// `list` or `fn` function's list, item and procs, written in their letters, and a default
-/// written `name := value`, as `afkd fmt` prints one whose type is the default's, else
-/// `name: T = value`, as for `nil`, `{ }` or `Normal`.
+/// `list` function that takes a proc's, or `fn.compose`'s, list, item and procs, written in
+/// their letters, and a default written `name := value`, as `afkd fmt` prints one whose type
+/// is the default's, else `name: T = value`, as for `nil`, `{ }` or `Normal`.
 fn written_param(f: &StdFn, p: &StdParam) -> String {
     let mark = match (p.named_only, p.mutable) {
         (true, _) => "~",
@@ -642,24 +642,24 @@ mod tests {
         );
         assert_eq!(written_as(Some("rnd"), "uuid_v4"), "rnd.uuid_v4() -> str");
         assert_eq!(
-            written_as(Some("fn"), "map"),
-            "fn.map(xs: list[T], f: proc(x: T) -> U) -> list[U]"
+            written_as(Some("list"), "map"),
+            "list.map(xs: list[T], f: proc(x: T) -> U) -> list[U]"
         );
         assert_eq!(
-            written_as(Some("fn"), "filter"),
-            "fn.filter(xs: list[T], keep: proc(x: T) -> bool) -> list[T]"
+            written_as(Some("list"), "filter"),
+            "list.filter(xs: list[T], keep: proc(x: T) -> bool) -> list[T]"
         );
         assert_eq!(
-            written_as(Some("fn"), "any"),
-            "fn.any(xs: list[T], test: proc(x: T) -> bool) -> bool"
+            written_as(Some("list"), "any"),
+            "list.any(xs: list[T], test: proc(x: T) -> bool) -> bool"
         );
         assert_eq!(
-            written_as(Some("fn"), "find"),
-            "fn.find(xs: list[T], test: proc(x: T) -> bool) -> T?"
+            written_as(Some("list"), "find"),
+            "list.find(xs: list[T], test: proc(x: T) -> bool) -> T?"
         );
         assert_eq!(
-            written_as(Some("fn"), "sort_by"),
-            "fn.sort_by(xs: list[T], key: proc(x: T) -> K) -> list[T]"
+            written_as(Some("list"), "sort_by"),
+            "list.sort_by(xs: list[T], key: proc(x: T) -> K) -> list[T]"
         );
         assert_eq!(
             written_as(Some("fn"), "compose"),

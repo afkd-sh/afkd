@@ -4,7 +4,7 @@
 // assigns, through the name, a field of it or `map.delete`, is not the local: it is an error,
 // whether the local is `mut` or not, and passing the copy with `mut` to a proc that changes it
 // is the same error. A local of the proc's own is changed freely.
-import "std:fn"; import "std:map"; import "std:str"
+import "std:list"; import "std:map"; import "std:str"
 
 Repo :: struct { path: str, branch: str }
 
@@ -16,7 +16,7 @@ go :: proc(words: list[str], limit: int) -> list[str] {
   mut prefix := "ü"; _ = limit
   mut repo := Repo{ path: "/srv/リポ", branch: "main" }
   mut seen := { first: "ä" }
-  fn.filter(words, proc(n: str) -> bool {
+  list.filter(words, proc(n: str) -> bool {
     prefix = n // error: prefix is a copy the proc took when it was made, and cannot be assigned // hint: copy it into a local of the proc's own, as in mut own := prefix, and change that
     repo.path = n // error: repo is a copy the proc took when it was made, and cannot be assigned // hint: copy it into a local of the proc's own, as in mut own := repo, and change that
     limit = 2 // error: limit is a copy the proc took when it was made, and cannot be assigned // hint: copy it into a local of the proc's own, as in mut own := limit, and change that

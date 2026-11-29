@@ -3,8 +3,9 @@
 //! [`crate::stdcore`], [`crate::csv`], [`crate::json`] and [`crate::re`]. A twin binds its
 //! arguments as the engine does, gives the value or the std error a run's call gives, and
 //! fails with the fault's reason a run's call fails with, word for word. What the checker
-//! rules out, a wrong count, name or type of argument, gives no value. The `fn` functions'
-//! twins run the procs of the program they call through the caller's [`CallProc`].
+//! rules out, a wrong count, name or type of argument, gives no value. The `list` functions
+//! that take a proc, and `fn.compose`, run the procs of the program they call through the
+//! caller's [`CallProc`].
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -76,7 +77,7 @@ type Args<'a> = Vec<(Option<&'a str>, Value)>;
 type Given = Option<Result<Value, String>>;
 
 /// Runs a proc of the program, a top-level proc or an `fn.partial` of one, held as a value, on its
-/// positional arguments, as an `fn` function calls it (§14.21): what it gives as a twin
+/// positional arguments, as a `list` function calls it (§14.24): what it gives as a twin
 /// does, `None` for a proc it cannot run.
 pub type CallProc<'c> = dyn FnMut(&Value, Vec<Value>) -> Given + 'c;
 
@@ -90,8 +91,9 @@ pub fn call_at_load(ns: Option<&str>, name: &str, args: Args<'_>, host: &LoadHos
     call_with_procs_at_load(ns, name, args, host, &mut |_, _| None)
 }
 
-/// What [`call_at_load`] gives, an `fn` function running the procs of the program it is
-/// passed through `call` (§14.21), and a std value or an `fn.compose` of them itself.
+/// What [`call_at_load`] gives, a `list` function that takes a proc running the procs of the
+/// program it is passed through `call` (§14.24), and a std value or an `fn.compose` of them
+/// itself.
 /// `json.encode`, which reads a struct's declared fields, is [`json_encode_at_load`]'s, and
 /// `json.decode`, which reads a shape, [`json_decode_at_load`]'s, so this gives `None` for
 /// them.
@@ -129,7 +131,10 @@ pub fn call_with_procs_at_load(
         (Some("path"), _) => path(name, args),
         (Some("str"), _) => str(name, args),
         (Some("fn"), "partial") => Some(Ok(partial(args)?)),
-        (Some("fn"), _) => higher::higher(name, args, host, call),
+        (Some("fn"), "compose")
+        | (Some("list"), "map" | "filter" | "any" | "all" | "find" | "sort_by") => {
+            higher::higher(name, args, host, call)
+        }
         // `list.push` and `map.delete` change a variable, so they never run at load and the
         // guard above ends them.
         (Some("list"), _) => list(name, args),
@@ -392,7 +397,7 @@ fn sorted(mut items: Vec<Value>) -> Option<Vec<Value>> {
     Some(items)
 }
 
-/// `fn.sort_by`'s answer (§14.21): `items` in the order [`sorted`] gives `keys`, the key of
+/// `list.sort_by`'s answer (§14.24): `items` in the order [`sorted`] gives `keys`, the key of
 /// each item at its index, items with equal keys keeping their order. `None` for keys
 /// `sort` cannot order, which the checker rules out.
 fn sorted_by(items: Vec<Value>, keys: Vec<Value>) -> Option<Vec<Value>> {

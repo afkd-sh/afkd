@@ -1,0 +1,72 @@
+// case: run
+// spec: 14.24
+// Each `list` function that takes a proc calls it on the items of its list, in order: `map`
+// gives what each call returns, `filter` the items that pass, `sort_by` the items by their
+// keys, equal keys keeping their order, `find` the first item that passes or `nil`, and `any`
+// and `all` whether some or every item does. On an empty list none calls its proc. A composed
+// proc runs its first proc, then its second on what the first gave, through `list.map` and
+// directly, and a std value is a proc too.
+import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:list"; import "std:str"
+
+Card :: struct { title: str, age: int, rank: float }
+
+///
+/// Parameters:
+///   c : The card.
+///
+/// Returns its title.
+said :: proc(c: Card) -> str {
+  $ echo reading #{c.title}
+  c.title
+}
+
+title :: proc(c: Card) -> str { c.title }
+word :: proc(c: Card) -> str { str.split(c.title, " ")[0] }
+age :: proc(c: Card) -> int { c.age }
+rank :: proc(c: Card) -> float { c.rank }
+old :: proc(c: Card) -> bool { c.age > 5 }
+young :: proc(c: Card) -> bool { c.age < 5 }
+shout :: proc(s: str) -> str { str.upper(s) }
+
+/// Fails on any card, so a call of it is one too many.
+///
+/// Parameters:
+///   c : The card.
+///
+/// Returns nothing, for it fails first.
+never :: proc(c: Card) -> bool {
+  fail("called on #{c.title}")
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    cards := [
+      Card{ title: "web — 日本", age: 9, rank: 0.5 },
+      Card{ title: "api", age: 3, rank: -1.5 },
+      Card{ title: "web docs", age: 2, rank: 0.5 },
+    ]
+    $ echo #{str.join(list.map(cards, said), ", ")}
+    $ echo old #{str.join(list.map(list.filter(cards, old), title), ", ")}
+    $ echo by age #{str.join(list.map(list.sort_by(cards, age), title), ", ")}
+    $ echo by rank #{str.join(list.map(list.sort_by(cards, rank), title), ", ")}
+    $ echo by word #{str.join(list.map(list.sort_by(cards, word), title), ", ")}
+    found := list.find(cards, young)
+    if found != nil {
+      $ echo found #{found.title}
+    }
+    $ echo #{list.any(cards, old)} #{list.all(cards, old)} #{list.all(cards, fn.partial(title_set))}
+    none: list[Card] = [ ]
+    $ echo empty #{len(list.map(none, said))} #{len(list.filter(none, never))} #{len(list.sort_by(none, age))} #{list.any(none, never)} #{list.all(none, never)} #{list.find(none, never) == nil}
+    loud := fn.compose(title, shout)
+    $ echo #{str.join(list.map(cards, loud), ", ")} — #{loud(cards[1])}
+    $ echo #{str.join(list.map([ 3, -1 ], int.to_str), ", ")}
+  }
+}
+
+/// Whether the card has a title.
+///
+/// Parameters:
+///   c : The card.
+///
+/// Returns true if it has one.
+title_set :: proc(c: Card) -> bool { len(c.title) > 0 }

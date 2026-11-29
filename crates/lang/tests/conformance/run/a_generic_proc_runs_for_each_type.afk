@@ -2,9 +2,9 @@
 // spec: 6.7
 // A proc with type parameters runs for each type its calls read: strings, ints, an empty
 // list, a struct, two type parameters written in brackets, a type read from a local
-// through `??`, a proc passed to an `fn` function, which reads its type off the list, and
+// through `??`, a proc passed to a `list` function, which reads its type off the list, and
 // one passed for a parameter of a proc type, read off an argument after it.
-import "afkd"; import "svc:manual"; import "std:fn"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:io"
 
 Row :: struct { name: str, seats: int }
 
@@ -55,7 +55,7 @@ rows :: service(manual) {
     io.println("#{n} #{word}")
     gone: str = none() ?? "none read"
     io.println(gone)
-    wrapped := fn.map(names, wrap)
+    wrapped := list.map(names, wrap)
     io.println("#{len(wrapped)} #{wrapped[1][0]}")
     io.println("#{apply(same, 41) + 1} #{apply(same, "夜")}")
   }

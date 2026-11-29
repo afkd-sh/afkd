@@ -764,9 +764,8 @@ impl Evaluator<'_, '_> {
                 | "contains" | "starts_with" | "ends_with" | "lower" | "upper",
             ) => self.str(frame, name, args, ctx),
             (Some("rnd"), "int" | "float" | "uuid_v4") => self.rnd(frame, name, args, ctx),
-            (Some("fn"), "map" | "filter" | "any" | "all" | "find" | "sort_by" | "compose") => {
-                self.higher(frame, name, args, ctx)
-            }
+            (Some("list"), "map" | "filter" | "any" | "all" | "find" | "sort_by")
+            | (Some("fn"), "compose") => self.higher(frame, name, args, ctx),
             (Some("list"), "concat") => match self.bind(frame, args, ["a", "b"], ctx)? {
                 [Some(Val::List(mut items)), Some(Val::List(more))] => {
                     items.extend(more);

@@ -109,18 +109,19 @@ enum StdTy {
     Proc,
     /// A proc value of the call's `Proc` argument, less the parameters the call sets.
     Bound,
-    /// `list[T]`: the list an `fn` or `list` function takes (§14.21, §14.24), whose item
-    /// type is the call's `T`.
+    /// `list[T]`: the list a `list` function takes (§14.24), whose item type is the call's
+    /// `T`.
     Items,
     /// `T`: the item `list.push` adds (§14.24), typed as the list's item type.
     Added,
     /// `list[T]`: the second list `list.concat` joins (§14.24), typed as the first.
     Joined,
-    /// A proc an `fn` function takes, of the shape its parameter writes (§14.21).
+    /// A proc a `list` function or `fn.compose` takes, of the shape its parameter writes
+    /// (§14.24, §14.21).
     Takes(Shape),
-    /// `list[U]`: `fn.map`'s, of what its proc returns.
+    /// `list[U]`: `list.map`'s, of what its proc returns.
     Mapped,
-    /// `T?`: `fn.find`'s, one item of the call's list or `nil`.
+    /// `T?`: `list.find`'s, one item of the call's list or `nil`.
     Found,
     /// `T`: a value of any type, `inspect`'s `x` (§3.8).
     Value,
@@ -232,9 +233,9 @@ impl StdTy {
         }
     }
 
-    /// The type a signature writes for an `fn`, `list` or `map` function's list, map, item,
-    /// key, return or proc (§14.21, §14.24, §14.25), in its letters: `list[T]`, `map[K, V]`,
-    /// `T`, `K`, `proc(x: T) -> U`; `None` for any other type.
+    /// The type a signature writes for a `list` or `map` function's, or `fn.compose`'s, list,
+    /// map, item, key, return or proc (§14.24, §14.25, §14.21), in its letters: `list[T]`,
+    /// `map[K, V]`, `T`, `K`, `proc(x: T) -> U`; `None` for any other type.
     fn higher_written(self) -> Option<&'static str> {
         Some(match self {
             Self::Items | Self::Joined => "list[T]",
@@ -251,16 +252,16 @@ impl StdTy {
     }
 }
 
-/// The proc an `fn` function takes (§14.21), by the shape its parameter writes, whose
-/// letters the call's list and procs fill in.
+/// The proc a `list` function or `fn.compose` takes (§14.24, §14.21), by the shape its
+/// parameter writes, whose letters the call's list and procs fill in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shape {
-    /// `proc(x: T) -> U`: `fn.map`'s `f`, of any one return.
+    /// `proc(x: T) -> U`: `list.map`'s `f`, of any one return.
     Each,
-    /// `proc(x: T) -> bool`: `fn.filter`'s `keep`, and `fn.any`'s, `fn.all`'s and
-    /// `fn.find`'s `test`.
+    /// `proc(x: T) -> bool`: `list.filter`'s `keep`, and `list.any`'s, `list.all`'s and
+    /// `list.find`'s `test`.
     Test,
-    /// `proc(x: T) -> K`: `fn.sort_by`'s `key`, whose return `sort` orders.
+    /// `proc(x: T) -> K`: `list.sort_by`'s `key`, whose return `sort` orders.
     Key,
     /// `proc(x: A) -> B`: `fn.compose`'s `f`, of one parameter and one return.
     First,
@@ -520,20 +521,21 @@ impl StdFn {
         self.ns == Some(RND)
     }
 
-    /// Whether it is a function of the `fn` package (§14.21), which takes or gives a proc
-    /// value of a shape its call's arguments fill in.
+    /// Whether it takes a proc whose shape its call's arguments fill in, or gives a proc value
+    /// of such a shape: the `list` functions that call a proc on each item (§14.24) and
+    /// `fn.compose` and `fn.partial` (§14.21).
     pub(crate) fn higher(&self) -> bool {
-        self.ns == Some(FN)
+        self.takes().next().is_some() || matches!(self.ret, Some(StdTy::Bound | StdTy::Composed))
     }
 
-    /// Whether it calls the proc it is passed: every `fn` function but `compose` and
-    /// `partial`, which only give a proc value (§14.21).
+    /// Whether it calls the proc it is passed: every higher function but `fn.compose` and
+    /// `fn.partial`, which only give a proc value (§14.24).
     pub(crate) fn calls_its_proc(&self) -> bool {
         self.higher() && !matches!(self.ret, Some(StdTy::Composed | StdTy::Bound))
     }
 
-    /// Each of its parameters that takes a proc (§14.21), by its index among its signature's
-    /// parameters, with the shape it writes; none for a function outside the `fn` package.
+    /// Each of its parameters that takes a proc (§14.24), by its index among its signature's
+    /// parameters, with the shape it writes; none for a function that takes no such proc.
     pub(crate) fn takes(&self) -> impl Iterator<Item = (usize, Shape)> + '_ {
         self.params
             .iter()
@@ -776,7 +778,7 @@ pub(crate) const SESSION_OPEN: &str = "session_open";
 /// time.
 const RND: &str = "rnd";
 
-/// The std package of the functions that take or give a proc (§14.21).
+/// The std package of the functions that work on procs: `compose` and `partial` (§14.21).
 const FN: &str = "fn";
 
 /// The std package of the functions of lists (§14.24).
@@ -788,7 +790,7 @@ const MAP: &str = "map";
 /// The std package that says whether a result is an `Ok` or an `Err` (§14.26).
 const RESULT: &str = "result";
 
-/// An `fn` function's list and the proc it calls on each item, of `shape`, named `proc`.
+/// A `list` function's list and the proc it calls on each item, of `shape`, named `proc`.
 const fn over_items(proc: &'static str, shape: Shape, does: &'static str) -> [StdParam; 2] {
     [
         pos("xs", StdTy::Items).described("The list whose items the proc is called on."),
@@ -796,28 +798,28 @@ const fn over_items(proc: &'static str, shape: Shape, does: &'static str) -> [St
     ]
 }
 
-/// `fn.map`'s parameters.
+/// `list.map`'s parameters.
 const MAPS: [StdParam; 2] = over_items(
     "f",
     Shape::Each,
     "The proc each item is passed through; it returns one value, whatever its type.",
 );
 
-/// `fn.filter`'s parameters.
+/// `list.filter`'s parameters.
 const KEEPS: [StdParam; 2] = over_items(
     "keep",
     Shape::Test,
     "The proc that says whether an item stays; it returns a `bool`.",
 );
 
-/// `fn.any`'s, `fn.all`'s and `fn.find`'s parameters.
+/// `list.any`'s, `list.all`'s and `list.find`'s parameters.
 const TESTS: [StdParam; 2] = over_items(
     "test",
     Shape::Test,
     "The proc each item is tested with; it returns a `bool`.",
 );
 
-/// `fn.sort_by`'s parameters.
+/// `list.sort_by`'s parameters.
 const KEYS: [StdParam; 2] = over_items(
     "key",
     Shape::Key,
@@ -833,7 +835,7 @@ const COMPOSES: [StdParam; 2] = [
         .described("The proc that runs second, on what `f` returned."),
 ];
 
-/// The failure of a function that calls the proc it is passed (§14.21).
+/// The failure of a function that calls the proc it is passed (§14.24).
 const PROC_FAULTS: &[&str] = &["<the reason the proc fails with>"];
 
 /// Every prelude and std function.
@@ -2686,82 +2688,6 @@ static FUNCTIONS: &[StdFn] = &[
     loads(
         fun(
             Some(FN),
-            "map",
-            &MAPS,
-            Some(StdTy::Mapped),
-            "each item of `xs` through `f`, in order",
-        )
-        .giving("A new list of what `f` returned for each item, in order; `xs` is left as it was.")
-        .faulting(PROC_FAULTS),
-    ),
-    loads(
-        fun(
-            Some(FN),
-            "filter",
-            &KEEPS,
-            Some(StdTy::Same),
-            "the items of `xs` that `keep` returns `true` for, in order",
-        )
-        .giving("A new list of the items `keep` returned `true` for, in order.")
-        .faulting(PROC_FAULTS),
-    ),
-    loads(
-        fun(
-            Some(FN),
-            "any",
-            &TESTS,
-            Some(StdTy::Bool),
-            "whether some item of `xs` passes `test`; `false` for an empty list",
-        )
-        .giving(
-            "`true` when some item passes, stopping at the first that does; `false` for an \
-             empty list.",
-        )
-        .faulting(PROC_FAULTS),
-    ),
-    loads(
-        fun(
-            Some(FN),
-            "all",
-            &TESTS,
-            Some(StdTy::Bool),
-            "whether every item of `xs` passes `test`; `true` for an empty list",
-        )
-        .giving(
-            "`true` when every item passes, stopping at the first that does not; `true` for an \
-             empty list.",
-        )
-        .faulting(PROC_FAULTS),
-    ),
-    loads(
-        fun(
-            Some(FN),
-            "find",
-            &TESTS,
-            Some(StdTy::Found),
-            "the first item of `xs` that passes `test`, or `nil`",
-        )
-        .giving("The first item that passes, stopping there, or `nil` when none does.")
-        .faulting(PROC_FAULTS),
-    ),
-    loads(
-        fun(
-            Some(FN),
-            "sort_by",
-            &KEYS,
-            Some(StdTy::Same),
-            "the items of `xs` in the order `list.sort` gives their keys, equal keys keeping their \
-             order",
-        )
-        .giving(
-            "A new list of the items ordered by their keys, `key` called once for each item; \
-             items with equal keys keep their order.",
-        )
-        .faulting(PROC_FAULTS),
-    ),
-    loads(
-        fun(
-            Some(FN),
             "compose",
             &COMPOSES,
             Some(StdTy::Composed),
@@ -2875,6 +2801,82 @@ static FUNCTIONS: &[StdFn] = &[
             "the items of `xs` from `from` up to `to`, clamped to its length",
         )
         .giving("A new list of the items from `from` up to `to`."),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "map",
+            &MAPS,
+            Some(StdTy::Mapped),
+            "each item of `xs` through `f`, in order",
+        )
+        .giving("A new list of what `f` returned for each item, in order; `xs` is left as it was.")
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "filter",
+            &KEEPS,
+            Some(StdTy::Same),
+            "the items of `xs` that `keep` returns `true` for, in order",
+        )
+        .giving("A new list of the items `keep` returned `true` for, in order.")
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "any",
+            &TESTS,
+            Some(StdTy::Bool),
+            "whether some item of `xs` passes `test`; `false` for an empty list",
+        )
+        .giving(
+            "`true` when some item passes, stopping at the first that does; `false` for an \
+             empty list.",
+        )
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "all",
+            &TESTS,
+            Some(StdTy::Bool),
+            "whether every item of `xs` passes `test`; `true` for an empty list",
+        )
+        .giving(
+            "`true` when every item passes, stopping at the first that does not; `true` for an \
+             empty list.",
+        )
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "find",
+            &TESTS,
+            Some(StdTy::Found),
+            "the first item of `xs` that passes `test`, or `nil`",
+        )
+        .giving("The first item that passes, stopping there, or `nil` when none does.")
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "sort_by",
+            &KEYS,
+            Some(StdTy::Same),
+            "the items of `xs` in the order `list.sort` gives their keys, equal keys keeping their \
+             order",
+        )
+        .giving(
+            "A new list of the items ordered by their keys, `key` called once for each item; \
+             items with equal keys keep their order.",
+        )
+        .faulting(PROC_FAULTS),
     ),
     // §14.25
     loads(
@@ -3173,7 +3175,7 @@ mod tests {
             ["sh's timeout cannot be negative"]
         );
         assert_eq!(
-            lookup(Some("fn"), "map").unwrap().fault_messages(),
+            lookup(Some("list"), "map").unwrap().fault_messages(),
             ["<the reason the proc fails with>"]
         );
         assert_eq!(
@@ -4059,10 +4061,9 @@ mod tests {
     }
 
     #[test]
-    fn fn_holds_the_functions_that_take_or_give_a_proc() {
-        // §14.21: each takes its list first and its proc after it, both positional, and all
-        // seven run at load. Six call their proc; `compose` only gives a proc value, and so
-        // does `partial`, below.
+    fn list_holds_the_functions_that_call_a_proc_on_its_items() {
+        // §14.24: each takes its list first and its proc after it, both positional, calls the
+        // proc on the items, and runs at load.
         for (name, params) in [
             ("map", ["xs", "f"]),
             ("filter", ["xs", "keep"]),
@@ -4070,39 +4071,47 @@ mod tests {
             ("all", ["xs", "test"]),
             ("find", ["xs", "test"]),
             ("sort_by", ["xs", "key"]),
-            ("compose", ["f", "g"]),
         ] {
-            let f = lookup(Some("fn"), name).unwrap();
-            assert!(f.higher(), "fn.{name}");
-            assert_eq!(f.calls_its_proc(), name != "compose", "fn.{name}");
-            assert!(f.at_load, "fn.{name}");
-            assert!(!f.value, "fn.{name}");
-            assert!(f.error.is_none(), "fn.{name}");
+            let f = lookup(Some("list"), name).unwrap();
+            assert!(f.higher(), "list.{name}");
+            assert!(f.calls_its_proc(), "list.{name}");
+            assert!(f.at_load, "list.{name}");
+            assert!(!f.value, "list.{name}");
+            assert!(f.error.is_none(), "list.{name}");
             let sig = f.signature();
             let shapes: Vec<_> = sig
                 .params
                 .iter()
                 .map(|p| (p.name.as_str(), p.named_only))
                 .collect();
-            assert_eq!(shapes, params.map(|p| (p, false)), "fn.{name}");
+            assert_eq!(shapes, params.map(|p| (p, false)), "list.{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["list"], "{name}");
         }
-        let xs = &lookup(Some("fn"), "map").unwrap().signature().params[0];
+        let xs = &lookup(Some("list"), "map").unwrap().signature().params[0];
         assert!(matches!(xs.ty, ParamTy::AnyList));
-        let any = lookup(Some("fn"), "any").unwrap().signature();
+        let any = lookup(Some("list"), "any").unwrap().signature();
         assert_eq!(any.rets, [Type::Bool]);
+        assert!(!lookup(Some("list"), "sort").unwrap().higher());
+        assert!(!lookup(Some("str"), "contains").unwrap().calls_its_proc());
+    }
+
+    #[test]
+    fn fn_holds_compose_and_partial_alone() {
+        // §14.21: both run at load and give a proc value; neither calls its proc.
+        assert_eq!(members("fn", agent::fixture()), ["compose", "partial"]);
+        for name in ["map", "filter", "any", "all", "find", "sort_by"] {
+            assert!(lookup(Some("fn"), name).is_none(), "fn.{name}");
+        }
+        let compose = lookup(Some("fn"), "compose").unwrap();
+        assert!(compose.higher(), "fn.compose");
+        assert!(!compose.calls_its_proc(), "fn.compose calls nothing");
+        assert!(compose.at_load, "fn.compose runs at load");
         let partial = lookup(Some("fn"), "partial").unwrap();
-        assert!(partial.higher(), "fn.partial is an fn function");
+        assert!(partial.higher(), "fn.partial takes or gives a proc");
         assert!(partial.binds_a_proc(), "fn.partial gives a bound proc");
         assert!(partial.at_load, "fn.partial runs at load");
         assert!(!partial.calls_its_proc(), "fn.partial calls nothing");
         assert!(!partial.value, "fn.partial is no value");
-        assert_eq!(
-            members("fn", agent::fixture()),
-            ["map", "filter", "any", "all", "find", "sort_by", "compose", "partial"]
-        );
-        assert_eq!(namespaces_of("sort_by", agent::fixture()), ["fn"]);
-        assert!(!lookup(Some("list"), "sort").unwrap().higher());
-        assert!(!lookup(Some("str"), "contains").unwrap().calls_its_proc());
     }
 
     #[test]
@@ -4112,7 +4121,10 @@ mod tests {
         // functions that read a list.
         assert_eq!(
             members("list", agent::fixture()),
-            ["push", "concat", "contains", "sort", "reverse", "unique", "slice"]
+            [
+                "push", "concat", "contains", "sort", "reverse", "unique", "slice", "map",
+                "filter", "any", "all", "find", "sort_by"
+            ]
         );
         for name in ["contains", "sort", "reverse", "unique", "slice"] {
             assert!(
@@ -4703,12 +4715,6 @@ mod tests {
                 "str.upper",
                 "str.slice",
                 "str.sha256",
-                "fn.map",
-                "fn.filter",
-                "fn.any",
-                "fn.all",
-                "fn.find",
-                "fn.sort_by",
                 "fn.compose",
                 "fn.partial",
                 "list.concat",
@@ -4717,6 +4723,12 @@ mod tests {
                 "list.reverse",
                 "list.unique",
                 "list.slice",
+                "list.map",
+                "list.filter",
+                "list.any",
+                "list.all",
+                "list.find",
+                "list.sort_by",
                 "map.keys",
                 "map.values",
                 "map.has_key",

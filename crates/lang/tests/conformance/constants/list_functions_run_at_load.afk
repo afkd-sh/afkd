@@ -1,10 +1,10 @@
 // case: run
-// spec: 5.2, 14.21
-// The `fn` functions run at load as in a run: constants built with each of them, a proc
-// passed by its name, as an `fn.partial` or as an `fn.compose` written in the call, and a proc
-// called at load that calls one. A constant may hold a composed proc that runs a `$` line,
-// since holding it runs nothing; the run calls it through `fn.map` and directly, and passes
-// a std value, which only a run knows.
+// spec: 5.2, 14.24
+// The `list` functions that take a proc run at load as in a run: constants built with each of
+// them, a proc passed by its name, as an `fn.partial` or as an `fn.compose` written in the
+// call, and a proc called at load that calls one. A constant may hold a composed proc that
+// runs a `$` line, since holding it runs nothing; the run calls it through `list.map` and
+// directly, and passes a std value, which only a run knows.
 import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:list"
 import "std:str"
 
@@ -23,23 +23,23 @@ age :: proc(c: Card) -> int { c.age }
 old :: proc(c: Card) -> bool { c.age > 5 }
 shout :: proc(s: str) -> str { str.upper(s) }
 size :: proc(s: str) -> int { len(s) }
-titles :: proc(cards: list[Card]) -> list[str] { fn.map(cards, title) }
+titles :: proc(cards: list[Card]) -> list[str] { list.map(cards, title) }
 build :: proc(c: Card) -> str {
   $ echo building #{c.title}
   c.title
 }
 ship :: proc(s: str) -> str { "shipped #{s}" }
 
-BUGS :: fn.map(fn.filter(CARDS, is_bug), title)
-BY_AGE :: fn.map(fn.sort_by(CARDS, age), title)
-ANY_OLD :: fn.any(CARDS, old)
-ALL_OLD :: fn.all(CARDS, old)
-FOUND :: fn.find(CARDS, old)
-NONE :: fn.find(CARDS, fn.partial(labelled, label="nope"))
-DOCS :: fn.map(fn.filter(CARDS, fn.partial(labelled, label="docs")), title)
-LOUD :: fn.map(CARDS, fn.compose(title, shout))
+BUGS :: list.map(list.filter(CARDS, is_bug), title)
+BY_AGE :: list.map(list.sort_by(CARDS, age), title)
+ANY_OLD :: list.any(CARDS, old)
+ALL_OLD :: list.all(CARDS, old)
+FOUND :: list.find(CARDS, old)
+NONE :: list.find(CARDS, fn.partial(labelled, label="nope"))
+DOCS :: list.map(list.filter(CARDS, fn.partial(labelled, label="docs")), title)
+LOUD :: list.map(CARDS, fn.compose(title, shout))
 NAMES :: titles(CARDS)
-SIZES :: fn.map([ "a", "日本" ], size)
+SIZES :: list.map([ "a", "日本" ], size)
 PIPE :: fn.compose(build, ship)
 
 load :: service(manual) {
@@ -53,8 +53,8 @@ load :: service(manual) {
     $ echo #{str.join(DOCS, ", ")}
     $ echo #{str.join(LOUD, ", ")}
     $ echo #{str.join(NAMES, ", ")}
-    $ echo #{str.join(fn.map(SIZES, int.to_str), ", ")}
-    shipped := fn.map(CARDS, PIPE)
+    $ echo #{str.join(list.map(SIZES, int.to_str), ", ")}
+    shipped := list.map(CARDS, PIPE)
     $ echo #{str.join(shipped, ", ")}
     $ echo #{PIPE(CARDS[0])}
   }

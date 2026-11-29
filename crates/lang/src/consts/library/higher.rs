@@ -1,13 +1,14 @@
-//! The `fn` functions' twins (reference §14.21): each over the load-time [`Value`], calling its
-//! proc on the items of its list as the engine's call does, in order, and `any`, `all` and
-//! `find` no further than the first item that settles them. A std value and an `fn.compose`
-//! of procs run here; a proc of the program runs through the caller's [`CallProc`].
+//! The twins of the `list` functions that take a proc (reference §14.24) and of `fn.compose`
+//! (§14.21): each over the load-time [`Value`], calling its proc on the items of its list as
+//! the engine's call does, in order, and `any`, `all` and `find` no further than the first
+//! item that settles them. A std value and an `fn.compose` of procs run here; a proc of the
+//! program runs through the caller's [`CallProc`].
 
 use super::{bind, call_at_load, sorted_by, Args, CallProc, Given, LoadHost};
 use crate::consts::{std_proc, Composed, ProcRef, Value};
 
-/// What `fn.<name>` gives for `args` (§14.21), the procs of the program it calls run
-/// through `call`.
+/// What `list.<name>`, or `fn.compose`, gives for `args` (§14.24, §14.21), the procs of the
+/// program it calls run through `call`.
 pub(super) fn higher(
     name: &str,
     args: Args<'_>,

@@ -1,10 +1,10 @@
 // case: check
-// spec: 6.4, 14.21
+// spec: 6.4, 14.24, 14.21
 // A proc written inline may leave out the types of its parameters and its return where the proc
-// type it fits gives them: an `fn` function's, a struct field's, a declared return's, a list
-// item's, a typed local's and the place an `=` changes. It reads the open letter of `fn.map`,
-// `fn.sort_by` and `fn.compose` off its body's last expression. Each is also written out.
-import "std:fn"; import "std:str"
+// type it fits gives them: a `list` function's, a struct field's, a declared return's, a list
+// item's, a typed local's and the place an `=` changes. It reads the open letter of `list.map`,
+// `list.sort_by` and `fn.compose` off its body's last expression. Each is also written out.
+import "std:fn"; import "std:list"; import "std:str"
 
 Matcher :: struct { name: str, test: proc(text: str) -> bool }
 
@@ -19,12 +19,12 @@ longer :: proc(min: int) -> proc(text: str) -> bool {
 }
 
 go :: proc(words: list[str], min: int) -> list[str] {
-  written := fn.filter(words, proc(n: str) -> bool { len(n) > min })
-  read := fn.filter(words, proc(n) { len(n) <= min })
-  sizes := fn.map(words, proc(n) { len(n) + min })
-  upper := fn.map(words, proc(n: str) -> str { str.upper(n) })
-  ordered := fn.sort_by(words, proc(n) { len(n) + min })
-  keyed := fn.sort_by(words, proc(n: str) -> int { len(n) * min })
+  written := list.filter(words, proc(n: str) -> bool { len(n) > min })
+  read := list.filter(words, proc(n) { len(n) <= min })
+  sizes := list.map(words, proc(n) { len(n) + min })
+  upper := list.map(words, proc(n: str) -> str { str.upper(n) })
+  ordered := list.sort_by(words, proc(n) { len(n) + min })
+  keyed := list.sort_by(words, proc(n: str) -> int { len(n) * min })
   pipe := fn.compose(proc(n: str) -> int { len(n) + min }, proc(k) { "#{k}!" })
   matcher := Matcher{ name: "日本", test: proc(text) { len(text) > min } }
   tests: list[proc(text: str) -> bool] = [ proc(t) { len(t) > min }, longer(min) ]
