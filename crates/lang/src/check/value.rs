@@ -348,7 +348,7 @@ impl<'a> Checker<'a> {
             ParallelBody::For(stmt) => {
                 // The `for` is the branch: its body cannot break it.
                 Self::loop_kills(sc, &stmt.body);
-                let heads = self.for_types(sc, &stmt.head);
+                let (heads, _) = self.for_types(sc, &stmt.head);
                 let item = match expected {
                     Some((Type::List(item), why)) => Some((&**item, why)),
                     _ => None,

@@ -1805,7 +1805,7 @@ daemon.afk:11:5: warning: unused-value: the result[str, claude.Error] that ask r
     ask reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match ask reviewer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 30 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 31 rules over 1 file
 ```
 
 **Errors**
@@ -7238,8 +7238,7 @@ main :: proc() {
     Err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
   gone := ok(csv.decode_rows(ok(fs.read_file("utgått.csv")) ?? "")) ?? []
-  mut skip: list[str] = []
-  for row in gone { list.push(mut skip, row[0]) }
+  skip := list.map(gone, proc(row) { row[0] })
   mut report := [["vara", "öre"]]
   mut total := 0
   for row in prices {
@@ -7947,6 +7946,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `proc-description` | `the description of <proc> has no item for <parameter>`, `<proc> returns <type>, and its description has no Returns paragraph`, `the Returns paragraph of <proc> is not its description's last`, `the Returns paragraph of <proc> has no blank /// line before it` and `Parameters: of <proc> has no blank /// line before it`, at the name of a top-level or local `::` proc that has a description, with a hint that writes the missing item or paragraph. A proc with no description, a type parameter and a proc that returns nothing or `!` are not held to the part that does not apply | §1.2 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
 | `split-duplicates-lines` | `str.split(…, "\n") duplicates str.lines`, and `str.split(…, "\r\n") duplicates str.lines`, at a `str.split` call, written out or piped, whose separator is that string literal, with the hint `str.lines(<text>) splits on \n and \r\n and leaves no empty last line after a final line end`; any other separator, and one that is not a literal, is never reported | §14.19 |
+| `push-loop` | `build <list> with list.map`, with the hint `list.map(<iterated>, proc(<item>) { … })`, and `build <list> with list.filter`, with the hint `list.filter(<iterated>, proc(<item>) { … })`, at the head of a `for`, from `for` to the iterated value, over a list with one loop variable, whose body is one statement: `list.push(mut <list>, <x>)` for the first, an `if` with no pattern and no `else` whose block is `list.push(mut <list>, <item>)` of the loop variable itself for the second. `<list>` is a `mut` local declared `= [ ]` in the block the `for` is a statement of. The hint names std:list by whatever name the file binds it as. The rule is this narrow because the inline proc the hint writes carries copies of what it reads and shares no variable with the code around it (§6.4, §14.24), so any other loop is never reported: one whose body changes any other variable, passes a second place with `mut`, reads the list it builds or does more than the one push, one over a range or a map or with two loop variables, a `parallel for`, one nested in an `if` or another block rather than the list's own, and one whose list starts non-empty, is read or changed between its `[ ]` and the loop, or is changed after it | §4.6, §6.4, §14.24 |
 | `sh-interpolation` | `sh pastes #{<expr>} into the command unquoted`, at each `#{…}` of a string literal that is an `sh` call's command (one under `??`, an `if` or a call is not read), and at the call for a `:=` local the command is made of that is given one: the whole argument, or a `#{local}` of the string, followed through the `#{local}`s of other locals it is given, where the local holds only string literals, the `#{name}` of any other local being a paste of its own, with the note `<local> is given #{<expr>} here (daemon.afk:4)`, and the hint that writes the `$` line that runs the same for a call with no options, the `exec` list with the call's options for a call that writes some, or names the safe form | §4.10, §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |
 | `unknown-model` | `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written `` | §7.2 |

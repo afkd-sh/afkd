@@ -11,13 +11,8 @@ positive :: proc(n: int) -> bool {
 count :: proc(items: list[int], keep: proc(n: int) -> bool) -> int {
   Pair :: list[int]
   Pick :: proc(n: int) -> bool
-  mut kept: Pair = [ ]
   pick: Pick = keep
-  for item in items {
-    if pick(item) {
-      list.push(mut kept, item)
-    }
-  }
+  kept: Pair = list.filter(items, pick)
   len(kept)
 }
 

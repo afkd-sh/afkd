@@ -73,6 +73,7 @@ mod generic_struct;
 mod higher;
 mod instance;
 mod members;
+mod push_loop;
 mod reply;
 mod settings;
 mod sh_interp;
@@ -2234,10 +2235,11 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The types a `for` with `head` binds, in `head.binds` order.
-    fn for_types(&mut self, sc: &mut Scope<'a>, head: &'a ForHead) -> Vec<Type> {
+    /// The types a `for` with `head` binds, in `head.binds` order, and the type of the value it
+    /// iterates, `None` for a range.
+    fn for_types(&mut self, sc: &mut Scope<'a>, head: &'a ForHead) -> (Vec<Type>, Option<Type>) {
         let n = head.binds.len();
-        let types = match &head.iter {
+        let (types, iterated) = match &head.iter {
             ForIter::Range { lo, hi } => {
                 self.expect(sc, lo, &Type::Int, VALUE, Why::Plain);
                 self.expect(sc, hi, &Type::Int, VALUE, Why::Plain);
@@ -2251,11 +2253,11 @@ impl<'a> Checker<'a> {
                 }
                 let mut types = vec![Type::Int];
                 types.resize(n, Type::Unknown);
-                types
+                (types, None)
             }
             ForIter::Expr(iter) => {
                 let ty = self.expr(sc, iter, None, VALUE);
-                bind_types(&ty, n).unwrap_or_else(|| {
+                let types = bind_types(&ty, n).unwrap_or_else(|| {
                     let diag = match ty {
                         Type::Optional(_) => Diagnostic::error(
                             iter.span,
@@ -2267,10 +2269,11 @@ impl<'a> Checker<'a> {
                     };
                     self.push(sc.file, diag);
                     vec![Type::Unknown; n]
-                })
+                });
+                (types, Some(ty))
             }
         };
-        types
+        (types, iterated)
     }
 
     fn proc(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, proc: &'a Proc) {
@@ -4027,7 +4030,9 @@ impl<'a> Checker<'a> {
 
     fn for_stmt(&mut self, sc: &mut Scope<'a>, stmt: &'a ForStmt) {
         Self::loop_kills(sc, &stmt.body);
-        let types = self.for_types(sc, &stmt.head);
+        let (types, iterated) = self.for_types(sc, &stmt.head);
+        // Before the loop's own frame, so the list's lookup finds the outer `:=`.
+        self.push_loop(sc, stmt, iterated.as_ref());
         sc.frames.push(bind_locals(&stmt.head, types, sc.branch));
         *sc.loops.last_mut().expect("a loop count per branch") += 1;
         self.block(sc, &stmt.body);
@@ -4063,7 +4068,7 @@ impl<'a> Checker<'a> {
             ParallelBody::For(stmt) => {
                 // The `for` is the branch: its body cannot break it.
                 Self::loop_kills(sc, &stmt.body);
-                let types = self.for_types(sc, &stmt.head);
+                let (types, _) = self.for_types(sc, &stmt.head);
                 self.branch(sc, |this, sc| {
                     sc.frames.push(bind_locals(&stmt.head, types, sc.branch));
                     this.block(sc, &stmt.body);

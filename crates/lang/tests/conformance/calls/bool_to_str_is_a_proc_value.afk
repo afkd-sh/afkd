@@ -11,9 +11,7 @@ Label :: struct {
 }
 
 apply :: proc(xs: list[bool], f: proc(b: bool) -> str) -> list[str] {
-  mut out: list[str] = []
-  for x in xs { list.push(mut out, f(x)) }
-  out
+  list.map(xs, f)
 }
 
 flags :: proc(xs: list[bool]) -> list[str] {

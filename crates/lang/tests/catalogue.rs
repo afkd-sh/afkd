@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the twenty-five sources, so a new one cannot land without its case.
+//! diagnostic sites in the twenty-six sources, so a new one cannot land without its case.
 //! The reference's error lists quote the hints of a call at load that fails and of a computed
 //! password that is nil as these cases render them.
 
@@ -3753,6 +3753,16 @@ fn cases() -> Vec<Case> {
             "import \"std:str\"\n\ncount :: proc(message_text: str) -> int {\n  lines := str.split(message_text, \"\\n\")\n  len(lines)\n}\n",
         ),
         main_case(
+            "warn/push_loop_map",
+            "build names with list.map",
+            "import \"std:list\"\n\ncount :: proc(labels: list[str]) -> int {\n  mut names: list[str] = [ ]\n  for label in labels {\n    list.push(mut names, \"#{label} ✓\")\n  }\n  len(names)\n}\n",
+        ),
+        main_case(
+            "warn/push_loop_filter",
+            "build kept with list.filter",
+            "import \"std:list\"\n\ncount :: proc(labels: list[str]) -> int {\n  mut kept: list[str] = [ ]\n  for label in labels {\n    if len(label) > 3 {\n      list.push(mut kept, label)\n    }\n  }\n  len(kept)\n}\n",
+        ),
+        main_case(
             "warn/sh_interpolation",
             "sh pastes #{branch} into the command unquoted",
             "go :: proc(branch: str) {\n  _ = sh(\"git checkout '日本 #{branch}' — 確認\", timeout=1h)\n}\n",
@@ -4157,7 +4167,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the twenty-five in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the twenty-six in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -4174,7 +4184,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 526;
+const SITES: usize = 527;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -4197,6 +4207,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/check/higher.rs"),
         include_str!("../src/check/instance.rs"),
         include_str!("../src/check/members.rs"),
+        include_str!("../src/check/push_loop.rs"),
         include_str!("../src/check/reply.rs"),
         include_str!("../src/check/settings.rs"),
         include_str!("../src/check/sh_interp.rs"),

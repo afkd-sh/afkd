@@ -37,11 +37,7 @@ either_order :: proc(name: str, ok: bool) -> Check {
 }
 
 uploads :: proc(paths: list[str]) -> list[Upload] {
-  mut out: list[Upload] = [ ]
-  for path in paths {
-    list.push(mut out, Upload { path, size: 3 })
-  }
-  out
+  list.map(paths, proc(path) { Upload { path, size: 3 } })
 }
 
 same :: proc(c: Check, name: str, ok: bool, ~log: str) -> bool {

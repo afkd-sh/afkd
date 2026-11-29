@@ -3452,6 +3452,16 @@ daemon.afk:4:12: warning: str.split(…, "\n") duplicates str.lines
   lines := str.split(message_text, "\n")
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: str.lines(message_text) splits on \n and \r\n and leaves no empty last line after a final line end
+== warn/push_loop_map ==
+daemon.afk:5:3: warning: build names with list.map
+  for label in labels {
+  ^^^^^^^^^^^^^^^^^^^
+  hint: list.map(labels, proc(label) { … })
+== warn/push_loop_filter ==
+daemon.afk:5:3: warning: build kept with list.filter
+  for label in labels {
+  ^^^^^^^^^^^^^^^^^^^
+  hint: list.filter(labels, proc(label) { … })
 == warn/sh_interpolation ==
 daemon.afk:2:28: warning: sh pastes #{branch} into the command unquoted
   _ = sh("git checkout '日本 #{branch}' — 確認", timeout=1h)

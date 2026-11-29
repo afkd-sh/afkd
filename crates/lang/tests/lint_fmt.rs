@@ -1,6 +1,8 @@
 //! `afkd lint` and `afkd fmt` over a config tree held in memory (`afkd_lang::lint`,
 //! `afkd_lang::fmt`), as a caller with no disk runs them.
 
+use std::fmt::Write as _;
+
 use afkd_lang::fence::{build_tree, Found, Plugins};
 use afkd_lang::fmt::{format_tree, FmtFault, FmtOutcome};
 use afkd_lang::lint::lint_tree;
@@ -201,6 +203,239 @@ fn split_duplicates_lines_flags_a_split_on_either_line_end_and_nothing_else() {
         hint(&found[2]),
         format!("str.lines(\"夜間 — 日本\\n✓\") {tail}")
     );
+}
+
+/// One proc of `push_loop_flags_a_list_map_or_filter_loop_and_nothing_else`: its name, its
+/// parameters, the arguments `main` calls it with, and its body.
+type PushCase = (&'static str, &'static str, &'static str, &'static str);
+
+/// The `echo` line every case ends on, which reads what it built.
+const PUSH_ECHO: &str = "  $ echo \"#{len(names)} — 日本\"\n";
+
+#[test]
+fn push_loop_flags_a_list_map_or_filter_loop_and_nothing_else() {
+    let mapped = "  mut names: list[str] = [ ]\n  for l in labels {\n    \
+                  list.push(mut names, \"#{l} ✓\")\n  }\n";
+    let filtered = "  mut names: list[str] = [ ]\n  for l in labels {\n    if len(l) > 3 {\n      \
+                    list.push(mut names, l)\n    }\n  }\n";
+    // The two loops that are flagged, then every one that is not.
+    let flagged: [PushCase; 2] = [
+        (
+            "mapped",
+            "labels: list[str]",
+            "[ \"日本\", \"Zoë\" ]",
+            mapped,
+        ),
+        (
+            "filtered",
+            "labels: list[str]",
+            "[ \"日本語\", \"Zoë\", \"✓\" ]",
+            filtered,
+        ),
+    ];
+    let left: [PushCase; 21] = [
+        (
+            "assigns_another_local",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  mut total := 0\n  for l in labels {\n    \
+             list.push(mut names, l)\n    total = total + 1\n  }\n  $ echo \"#{total}\"\n",
+        ),
+        (
+            "assigns_in_the_item",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  mut total := 0\n  for l in labels {\n    \
+             list.push(mut names, if l == \"\" { total = 1\n \"a\" } else { \"b\" })\n  }\n  \
+             $ echo \"#{total}\"\n",
+        ),
+        (
+            "passes_a_second_mut",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  mut total := 0\n  for l in labels {\n    \
+             list.push(mut names, bump(mut total, l))\n  }\n  $ echo \"#{total}\"\n",
+        ),
+        (
+            "two_statements",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for l in labels {\n    list.push(mut names, l)\n    \
+             $ echo \"#{l} ✓\"\n  }\n",
+        ),
+        (
+            "two_pushes",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for l in labels {\n    list.push(mut names, l)\n    \
+             list.push(mut names, \"#{l} ✓\")\n  }\n",
+        ),
+        (
+            "an_else",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for l in labels {\n    if len(l) > 3 {\n      \
+             list.push(mut names, l)\n    } else {\n      $ echo \"skip #{l} ✓\"\n    }\n  }\n",
+        ),
+        (
+            "an_else_if",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for l in labels {\n    if len(l) > 3 {\n      \
+             list.push(mut names, l)\n    } else if len(l) > 1 {\n      \
+             $ echo \"skip #{l} ✓\"\n    }\n  }\n",
+        ),
+        (
+            "a_pattern_if",
+            "rs: list[result[str, str]]",
+            "[ Ok(\"日本\"), Err(\"✓\") ]",
+            "  mut names: list[str] = [ ]\n  for r in rs {\n    if Ok(v) := r {\n      \
+             list.push(mut names, v)\n    }\n  }\n",
+        ),
+        (
+            "filters_another_item",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for l in labels {\n    if len(l) > 3 {\n      \
+             list.push(mut names, \"#{l} ✓\")\n    }\n  }\n",
+        ),
+        (
+            "reads_the_list_in_the_item",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for l in labels {\n    \
+             list.push(mut names, \"#{l} #{len(names)}\")\n  }\n",
+        ),
+        (
+            "reads_the_list_in_the_condition",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for l in labels {\n    if len(names) < 3 {\n      \
+             list.push(mut names, l)\n    }\n  }\n",
+        ),
+        (
+            "reads_the_list_in_the_iterated_value",
+            "_labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for l in list.map(names, proc(n) { n }) {\n    \
+             list.push(mut names, l)\n  }\n",
+        ),
+        (
+            "reads_before_the_loop",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  $ echo \"#{len(names)} ✓\"\n  for l in labels {\n    \
+             list.push(mut names, l)\n  }\n",
+        ),
+        (
+            "pushes_after_the_loop",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for l in labels {\n    list.push(mut names, l)\n  }\n  \
+             list.push(mut names, \"end ✓\")\n",
+        ),
+        (
+            "starts_non_empty",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ \"✓\" ]\n  for l in labels {\n    \
+             list.push(mut names, l)\n  }\n",
+        ),
+        (
+            "pushes_into_a_field",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut card := Card{ labels: [ ] }\n  for l in labels {\n    \
+             list.push(mut card.labels, l)\n  }\n  $ echo \"#{len(card.labels)} ✓\"\n",
+        ),
+        (
+            "loops_over_a_range",
+            "n: int",
+            "3",
+            "  mut ids: list[int] = [ ]\n  for i in 0..<n {\n    list.push(mut ids, i)\n  }\n  \
+             $ echo \"#{len(ids)} — 日本\"\n",
+        ),
+        (
+            "loops_over_a_map",
+            "table: map[str, str]",
+            "{ \"日本\": \"Zoë\" }",
+            "  mut names: list[str] = [ ]\n  for v in table {\n    list.push(mut names, v)\n  }\n",
+        ),
+        (
+            "binds_two_names",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  for _i, l in labels {\n    list.push(mut names, l)\n  }\n",
+        ),
+        (
+            "nests_in_an_if",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  if len(labels) > 0 {\n    for l in labels {\n      \
+             list.push(mut names, l)\n    }\n  }\n",
+        ),
+        (
+            "runs_in_parallel",
+            "labels: list[str]",
+            "[ \"日本\" ]",
+            "  mut names: list[str] = [ ]\n  parallel for l in labels {\n    \
+             list.push(mut names, l)\n  }\n",
+        ),
+    ];
+    let mut src = String::from(
+        "import \"std:list\"\n\nCard :: struct {\n  labels: list[str],\n}\n\n\
+         bump :: proc(mut n: int, label: str) -> str {\n  n = n + 1\n  \"#{label} #{n} ✓\"\n}\n\n",
+    );
+    let mut expected = Vec::new();
+    for (i, (name, params, _, body)) in flagged.iter().chain(&left).enumerate() {
+        let at = src.lines().count();
+        if i < flagged.len() {
+            let offset = body
+                .lines()
+                .position(|line| line.trim_start().starts_with("for "))
+                .expect("a flagged case has a for");
+            expected.push(("push-loop", "daemon.afk", at + 2 + offset));
+        }
+        let body = if body.contains("echo") {
+            (*body).to_owned()
+        } else {
+            format!("{body}{PUSH_ECHO}")
+        };
+        let _ = write!(src, "{name} :: proc({params}) {{\n{body}}}\n\n");
+    }
+    src.push_str("main :: proc() {\n");
+    for (name, _, args, _) in flagged.iter().chain(&left) {
+        let _ = writeln!(src, "  {name}({args})");
+    }
+    src.push_str("}\n");
+    let found = lint(&[("daemon.afk", &src)]);
+    assert_eq!(placed(&found), expected, "{found:#?}\n{src}");
+    let hint = |f: &Found| {
+        f.diagnostic
+            .labels
+            .iter()
+            .find(|label| label.kind == LabelKind::Hint)
+            .expect("a push-loop finding has a hint")
+            .message
+            .clone()
+    };
+    assert_eq!(found[0].diagnostic.message, "build names with list.map");
+    assert_eq!(hint(&found[0]), "list.map(labels, proc(l) { … })");
+    assert_eq!(found[1].diagnostic.message, "build names with list.filter");
+    assert_eq!(hint(&found[1]), "list.filter(labels, proc(l) { … })");
+
+    // The hint names std:list by whatever name the file binds it as.
+    let aliased = "import \"std:list\" as l\n\n\
+        main :: proc() {\n  labels := [ \"日本\", \"Zoë\" ]\n  mut names: list[str] = [ ]\n  \
+        for label in labels {\n    l.push(mut names, \"#{label} ✓\")\n  }\n  \
+        $ echo \"#{len(names)} — 日本\"\n}\n";
+    let found = lint(&[("daemon.afk", aliased)]);
+    assert_eq!(
+        placed(&found),
+        [("push-loop", "daemon.afk", 6)],
+        "{found:#?}"
+    );
+    assert_eq!(hint(&found[0]), "l.map(labels, proc(label) { … })");
 }
 
 #[test]

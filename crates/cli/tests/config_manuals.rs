@@ -2335,6 +2335,34 @@ fn no_repo_afk_file_or_fence_pastes_a_value_into_sh() {
     );
 }
 
+#[test]
+fn no_repo_afk_file_or_fence_builds_a_list_by_push() {
+    // No fence, example, gallery lesson or fixture builds a list with `list.push` in a `for`
+    // where one `list.map` or `list.filter` call gives it (reference §16.4): what a reader copies
+    // passes `afkd lint`. A map loop, checked the same way, is found, so the scan is not vacuous.
+    fn pushes(diagnostic: &afkd_lang::Diagnostic) -> bool {
+        diagnostic.lint == Some(afkd_lang::Lint::PushLoop)
+    }
+    let probe = fence::Input::Block {
+        shape: Shape::Complete,
+        source: "import \"std:list\"\n\nshow :: proc(labels: list[str]) -> int {\n  \
+                 mut names: list[str] = [ ]\n  for l in labels {\n    \
+                 list.push(mut names, \"#{l} ✓ — 日本\")\n  }\n  len(names)\n}\n"
+            .to_owned(),
+    };
+    let found = found_in_process("probe.afk", &probe, &in_process_plugins(), pushes);
+    assert_eq!(found.len(), 1, "a map loop is found: {found:?}");
+
+    let pushed = found_in_repo(pushes);
+    assert!(
+        pushed.is_empty(),
+        "{} list(s) are built by `list.push` in a `for`: write each as the list.map or \
+         list.filter call the hint gives:\n\n{}",
+        pushed.len(),
+        pushed.join("\n")
+    );
+}
+
 /// The fewest `.afk` files [`repo_afk_files`] finds: the conformance cases alone are more.
 const MIN_REPO_AFK_FILES: usize = 1000;
 

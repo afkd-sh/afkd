@@ -146,10 +146,7 @@ maybe :: proc(step: Step?, dirs: Paths?) -> bool {
 }
 
 steps :: proc(jobs: list[Job], moods: map[str, Mood], held: list[Card_Of], ~places: map[str, Place]) -> list[Step] {
-  mut out: list[Step] = [ ]
-  for job in jobs {
-    list.push(mut out, job.step)
-  }
+  out: list[Step] = list.map(jobs, proc(job) { job.step })
   $ echo "#{len(moods)} #{len(held)} #{len(places)}"
   out
 }
