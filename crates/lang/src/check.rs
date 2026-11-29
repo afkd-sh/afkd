@@ -3576,7 +3576,8 @@ impl<'a> Checker<'a> {
                     .hint("move _ last, or drop this arm"),
                 );
             } else if whole.is_some() {
-                any = Some(pattern.span);
+                // A guarded arm covers nothing: the guard may refuse the value.
+                any = arm.guard.is_none().then_some(pattern.span);
             } else if let Some(case) = self.pattern_case(sc, &cases, &ty, pattern) {
                 let refused;
                 (places, refused) = self.place_types(sc, &cases, pattern);
@@ -3594,11 +3595,11 @@ impl<'a> Checker<'a> {
                                 .hint("merge them into one arm"),
                         );
                     }
-                    None if literal => {}
+                    None if literal || arm.guard.is_some() => {}
                     None => taken.push((case, pattern.span)),
                 }
             } else if pattern.kind == PatternKind::Any {
-                any = Some(pattern.span);
+                any = arm.guard.is_none().then_some(pattern.span);
             }
             sc.frames.push(Vec::new());
             if let Some(name) = whole {
@@ -3621,6 +3622,9 @@ impl<'a> Checker<'a> {
                         Self::declare(sc, name, ty, Declared::Matched);
                     }
                 }
+            }
+            if let Some(guard) = &arm.guard {
+                self.condition(sc, guard);
             }
             let broken = pattern.kind == PatternKind::Error;
             self.arm_value(sc, &mut joined, &arm.body, want, broken);
@@ -10872,6 +10876,11 @@ fn mut_places(stmt: &Stmt) -> Vec<&Expr> {
     for expr in stmt.exprs() {
         collect(expr, &mut out);
     }
+    if let StmtKind::Match(stmt) = &stmt.kind {
+        for guard in stmt.arms.iter().filter_map(|arm| arm.guard.as_ref()) {
+            collect(guard, &mut out);
+        }
+    }
     out
 }
 
@@ -11052,6 +11061,9 @@ fn arm_assignments<'s, B>(
     visit: &mut impl FnMut(&'s Stmt, Option<&'s Block>) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     for arm in &stmt.arms {
+        if let Some(guard) = &arm.guard {
+            expr_assignments(guard, visit)?;
+        }
         stmt_assignments(&arm.body, None, visit)?;
     }
     ControlFlow::Continue(())

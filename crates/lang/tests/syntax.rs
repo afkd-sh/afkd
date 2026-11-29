@@ -1913,6 +1913,32 @@ fn a_bare_member_is_a_pattern_and_the_dotted_form_is_no_expression() {
 }
 
 #[test]
+fn a_guard_lands_on_the_arm_it_follows() {
+    // `if <condition>` between a pattern and its `=>` is the arm's guard, whatever the
+    // pattern; an arm without one has none.
+    assert_body(
+        "match r {\n  Ok(c) if len(c) > 0 => stop()\n  Err(e) if e != \"日本\" => stop()\n  _ if ready => stop()\n  Ok(_) => stop()\n}",
+        "match r\n  Ok(c) if (len(c) > 0) =>\n    stop()\n  Err(e) if (e != \"日本\") =>\n    stop()\n  _ if ready =>\n    stop()\n  Ok(_) =>\n    stop()",
+    );
+    let src =
+        "p :: proc() {\n  match r {\n    Ok(c) if c => stop()\n    Err(_) => stop()\n  }\n}\n";
+    let parsed = parse(src, support::agents());
+    assert_eq!(support::parse_diagnostics(src), "");
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    let StmtKind::Match(stmt) = &proc.body.stmts[0].kind else {
+        panic!("a match statement");
+    };
+    let guard = stmt.arms[0].guard.as_ref().expect("the first arm's guard");
+    assert_eq!(&src[guard.span.start..guard.span.end], "c");
+    assert!(stmt.arms[1].guard.is_none());
+}
+
+#[test]
 fn a_mut_name_is_a_pattern_that_binds_the_whole_value() {
     // `mut e` is a name the arm may change, bound to the value whole. A bare `e` reads as a
     // member's word until the resolver finds it names none, so it parses as one.

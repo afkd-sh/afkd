@@ -307,6 +307,9 @@ impl<'t> Tree<'t> {
                     self.node(place.span, &mut place.trivia);
                 }
             }
+            if let Some(guard) = &mut arm.guard {
+                self.expr(guard);
+            }
             self.stmt(&mut arm.body);
         }
         self.end(stmt.span, &mut stmt.end);

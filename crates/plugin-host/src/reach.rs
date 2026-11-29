@@ -165,7 +165,15 @@ fn stmt_refs(
         ir::StmtKind::If(stmt) => if_refs(stmt, config, refs, seen_workflows),
         ir::StmtKind::Match { value, arms } => {
             expr_refs(value, config, refs, seen_workflows);
-            for ir::MatchArm { pattern: _, body } in arms {
+            for ir::MatchArm {
+                pattern: _,
+                guard,
+                body,
+            } in arms
+            {
+                if let Some(guard) = guard {
+                    expr_refs(guard, config, refs, seen_workflows);
+                }
                 block_refs(body, config, refs, seen_workflows);
             }
         }
@@ -371,7 +379,15 @@ fn expr_refs(
         ir::Expr::If(stmt) => if_refs(stmt, config, refs, seen_workflows),
         ir::Expr::Match { value, arms } => {
             expr_refs(value, config, refs, seen_workflows);
-            for ir::MatchArm { pattern: _, body } in arms {
+            for ir::MatchArm {
+                pattern: _,
+                guard,
+                body,
+            } in arms
+            {
+                if let Some(guard) = guard {
+                    expr_refs(guard, config, refs, seen_workflows);
+                }
                 block_refs(body, config, refs, seen_workflows);
             }
         }

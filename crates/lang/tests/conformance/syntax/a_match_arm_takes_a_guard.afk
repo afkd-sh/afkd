@@ -1,0 +1,49 @@
+// case: check
+// spec: 4.14
+// An arm may write `if <condition>` between its pattern and its `=>`: on `Ok(…)` and
+// `Err(…)`, on an enum member with places, on `_`, on an arm after a `;`, and before a
+// `=>` that ends its line. A guarded arm covers nothing, so each member has an arm
+// without one, or `_` takes the rest.
+import "std:io"
+
+Build :: enum { Queued, Failed(str, int) }
+
+lanes_of :: proc(name: str) -> result[list[str], str] {
+  if name == "ops" {
+    return Ok([ "web", "日本" ])
+  }
+  Err("no lanes named #{name}")
+}
+
+first_lane :: proc(name: str) -> str {
+  match lanes_of(name) {
+    Ok(lanes) if len(lanes) > 0 => lanes[0]
+    Ok(_) => ""
+    Err(e) if e != "" => e
+    Err(_) => "unknown"
+  }
+}
+
+report :: proc(name: str, build: Build) {
+  match build {
+    Failed(why, code) if code > 1 => io.println("failed #{code}: #{why}")
+    Failed(_, _) => io.println("failed")
+    Queued => io.println("queued")
+  }
+  match lanes_of(name) { Ok(l) if len(l) > 1 => io.println("many"); Ok(_) => io.println("one"); Err(_) => io.println("none") }
+  match build {
+    Queued if name == "" => io.println("anonymous")
+    _ if name == "ops" => io.println("ops")
+    _ => io.println("other")
+  }
+  match lanes_of(name) {
+    Ok(lanes) if len(lanes) > 0 =>
+      io.println("first of #{len(lanes)}: #{lanes[0]}")
+    _ => io.println("no lanes — 日本")
+  }
+}
+
+main :: proc() {
+  io.println(first_lane("ops"))
+  report("ops", Failed("赤", 2))
+}

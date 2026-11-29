@@ -2231,6 +2231,7 @@ impl<'a> Builder<'a> {
                 cx.locals.push(name.clone());
             }
         }
+        let guard = arm.guard.as_ref().map(|guard| self.expr(cx, guard));
         let body = match (&arm.body.kind, tail) {
             (ast::StmtKind::Block(block), _) => self.block_as(cx, block, tail),
             (_, Tail::None) => Block {
@@ -2241,7 +2242,11 @@ impl<'a> Builder<'a> {
             },
         };
         cx.leave(mark);
-        MatchArm { pattern, body }
+        MatchArm {
+            pattern,
+            guard,
+            body,
+        }
     }
 
     fn for_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::ForStmt) -> For {

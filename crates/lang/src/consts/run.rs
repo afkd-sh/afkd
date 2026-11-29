@@ -380,6 +380,9 @@ impl<'p> Scan<'_, 'p, '_> {
         for (index, arm) in stmt.arms.iter().enumerate() {
             let bound = stmt.may_bind(index).into_iter();
             self.locals.extend(bound.map(|name| name.name.as_str()));
+            if let Some(guard) = &arm.guard {
+                self.expr(guard);
+            }
             self.stmt(&arm.body);
         }
     }
@@ -1715,8 +1718,9 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// `match` (§7.12): the first arm whose pattern takes the value runs, in a scope of its
-    /// own holding what the pattern binds; its value when `tail`.
+    /// `match` (§7.12): the first arm whose pattern takes the value and whose guard, if it
+    /// has one, holds runs, in a scope of its own holding what the pattern binds; its value
+    /// when `tail`.
     fn run_match(
         &mut self,
         frame: &mut Frame<'p>,
@@ -1724,35 +1728,43 @@ impl<'p> Resolver<'p, '_> {
         tail: bool,
     ) -> Flow<Option<Value>> {
         let value = self.run_expr(frame, &stmt.value)?;
-        // A value no arm takes is the checker's.
-        let mut taken = None;
         for (index, arm) in stmt.arms.iter().enumerate() {
             // The last arm's bare word that names no member takes the value whole.
-            if let Some(word) = self.whole_word(frame.file, stmt, index) {
-                taken = Some((arm, vec![(word.name.as_str(), value.clone())]));
-                break;
-            }
-            if let Some(bound) = self.takes(frame, &arm.pattern, &value)? {
-                taken = Some((arm, bound));
-                break;
+            let bound = if let Some(word) = self.whole_word(frame.file, stmt, index) {
+                vec![(word.name.as_str(), value.clone())]
+            } else if let Some(bound) = self.takes(frame, &arm.pattern, &value)? {
+                bound
+            } else {
+                continue;
+            };
+            frame.scopes.push(HashMap::new());
+            // `None` when the arm's guard does not hold: the next arm is tried.
+            let out = (|| {
+                for (name, value) in bound {
+                    self.bind(frame, name, value, None)?;
+                }
+                if let Some(guard) = &arm.guard {
+                    let Value::Bool(holds) = self.run_expr(frame, guard)? else {
+                        return Err(Stop::Stuck);
+                    };
+                    if !holds {
+                        return Ok(None);
+                    }
+                }
+                match &arm.body.kind {
+                    StmtKind::Block(block) => self.run_stmts(frame, &block.stmts, tail),
+                    _ if tail => self.run_tail(frame, &arm.body),
+                    _ => self.run_stmt(frame, &arm.body).map(|()| None),
+                }
+                .map(Some)
+            })();
+            frame.scopes.pop();
+            if let Some(done) = out? {
+                return Ok(done);
             }
         }
-        let Some((arm, bound)) = taken else {
-            return Err(Stop::Stuck);
-        };
-        frame.scopes.push(HashMap::new());
-        let out = (|| {
-            for (name, value) in bound {
-                self.bind(frame, name, value, None)?;
-            }
-            match &arm.body.kind {
-                StmtKind::Block(block) => self.run_stmts(frame, &block.stmts, tail),
-                _ if tail => self.run_tail(frame, &arm.body),
-                _ => self.run_stmt(frame, &arm.body).map(|()| None),
-            }
-        })();
-        frame.scopes.pop();
-        out
+        // A value no arm takes is the checker's.
+        Err(Stop::Stuck)
     }
 
     /// What `pattern` binds when it takes `value`, as the engine matches (§7.12): the

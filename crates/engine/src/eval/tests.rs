@@ -2567,6 +2567,7 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
     };
     let arm = |pattern, stmts| ir::MatchArm {
         pattern,
+        guard: None,
         body: ir::Block { stmts },
     };
     let lane = ir::Expr::Ok(Box::new(ir::Expr::Value(Value::Str(
@@ -2636,6 +2637,7 @@ fn a_literal_place_takes_only_the_value_equal_to_it() {
     };
     let arm = |pattern, stmts| ir::MatchArm {
         pattern,
+        guard: None,
         body: ir::Block { stmts },
     };
     let ok = |items: Vec<Value>| ir::Expr::Ok(Box::new(ir::Expr::Value(Value::List(items))));
@@ -2733,6 +2735,7 @@ fn a_name_binds_the_whole_value_and_the_arm_may_change_it() {
     };
     let arm = |pattern, stmts| ir::MatchArm {
         pattern,
+        guard: None,
         body: ir::Block { stmts },
     };
     let mut frame = Frame::new(PathBuf::from("daemon.afk"), 3);
@@ -2805,6 +2808,109 @@ fn a_name_binds_the_whole_value_and_the_arm_may_change_it() {
         })
     );
     assert_eq!(h.commands.seen(), ["echo 'High'", "echo 'Low'"]);
+}
+
+/// A guard that does not hold hands the value on to the next arm, even of the same member,
+/// and sees what its pattern binds. A guard is evaluated only for a value its pattern
+/// takes, so one that would fault on an `Err` arm is never run for an `Ok`; a guard that
+/// faults leaves no scope behind.
+#[test]
+fn a_false_guard_falls_through_to_the_next_arm() {
+    let h = Harness::new("$ echo 日本", "");
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+        spent: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    let stmt = |kind| ir::Stmt { kind, line: 3 };
+    let said = |text: &str| {
+        stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
+            ir::ShellPart::Text(format!("echo {text}")),
+        ])))
+    };
+    let guarded = |pattern, guard, stmts| ir::MatchArm {
+        pattern,
+        guard: Some(guard),
+        body: ir::Block { stmts },
+    };
+    let plain = |pattern, stmts| ir::MatchArm {
+        pattern,
+        guard: None,
+        body: ir::Block { stmts },
+    };
+    let on = |value, arms| stmt(ir::StmtKind::Match { value, arms });
+    // The guard reads `v`, which the pattern bound; it is the bool the result carries.
+    let arms = || {
+        vec![
+            guarded(
+                ir::Pattern::Ok(ir::Place::Bind("v".into())),
+                ir::Expr::Local("v".into()),
+                vec![said("taken")],
+            ),
+            plain(ir::Pattern::Ok(ir::Place::Skip), vec![said("fell")]),
+            // An int is no condition, so this guard would fault if it ever ran.
+            guarded(
+                ir::Pattern::Err(ir::Place::Skip),
+                ir::Expr::Value(Value::Int(1)),
+                vec![said("never")],
+            ),
+        ]
+    };
+    let mut frame = Frame::new(PathBuf::from("daemon.afk"), 3);
+    let ok = |holds| ir::Expr::Ok(Box::new(ir::Expr::Value(Value::Bool(holds))));
+    let ran = evaluator.stmts(
+        &mut frame,
+        &[on(ok(true), arms()), on(ok(false), arms())],
+        &ctx,
+    );
+    assert!(ran.is_ok(), "{:?}", ran.err());
+    assert_eq!(h.commands.seen(), ["echo taken", "echo fell"]);
+
+    // A false guard on an `Err` arm moves on to the next arm of the member.
+    let on_err = on(
+        ir::Expr::Err(Box::new(ir::Expr::Value(Value::Str("赤".into())))),
+        vec![
+            guarded(
+                ir::Pattern::Err(ir::Place::Skip),
+                ir::Expr::Value(Value::Bool(false)),
+                vec![said("guarded")],
+            ),
+            plain(ir::Pattern::Err(ir::Place::Skip), vec![said("plain")]),
+        ],
+    );
+    let ran = evaluator.stmts(&mut frame, &[on_err], &ctx);
+    assert!(ran.is_ok(), "{:?}", ran.err());
+    assert_eq!(h.commands.seen()[2..], ["echo plain"]);
+
+    // A guard that faults ends the run, with its arm's scope popped.
+    let faulty = on(
+        ok(true),
+        vec![guarded(
+            ir::Pattern::Ok(ir::Place::Bind("v".into())),
+            ir::Expr::Value(Value::Int(1)),
+            vec![said("never")],
+        )],
+    );
+    let ran = evaluator.stmts(&mut frame, &[faulty], &ctx);
+    assert_eq!(
+        ran.err().map(|fault| fault.reason),
+        Some("daemon.afk:3: a condition must be a bool, not an int".to_owned())
+    );
+    let read = stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
+        ir::ShellPart::Interp {
+            value: ir::Expr::Local("v".into()),
+            quote: ir::Quote::Bare,
+        },
+    ])));
+    let ran = evaluator.stmts(&mut frame, &[read], &ctx);
+    assert_eq!(
+        ran.err().map(|fault| fault.reason),
+        Some("daemon.afk:3: unknown local v".to_owned())
+    );
 }
 
 #[test]

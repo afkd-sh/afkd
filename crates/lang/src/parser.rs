@@ -3533,6 +3533,7 @@ impl<'s> Parser<'s> {
                         kind: PatternKind::Error,
                         span,
                     },
+                    guard: None,
                     body: Stmt::new(StmtKind::Block(block), span),
                     span,
                     trivia: Trivia::NONE,
@@ -3557,9 +3558,20 @@ impl<'s> Parser<'s> {
         let bar = self.eat(&TokenKind::Pipe);
         let start = self.peek().span.start;
         let pattern = self.pattern()?;
+        let guard = if self.at_kw(Keyword::If) {
+            self.bump();
+            Some(self.expr()?)
+        } else {
+            None
+        };
         let Some(arrow) = self.eat(&TokenKind::FatArrow) else {
             let hint = "an arm is <pattern> => <statement>".to_owned();
-            return Err(self.expected_hint("`=>` after the pattern", hint));
+            let what = if guard.is_some() {
+                "`=>` after the guard"
+            } else {
+                "`=>` after the pattern"
+            };
+            return Err(self.expected_hint(what, hint));
         };
         self.arm_break(arrow)?;
         let mut body = self.stmt()?;
@@ -3585,6 +3597,7 @@ impl<'s> Parser<'s> {
         }
         Ok(MatchArm {
             pattern,
+            guard,
             body,
             span,
             trivia: Trivia::NONE,

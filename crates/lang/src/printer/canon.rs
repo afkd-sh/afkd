@@ -345,6 +345,9 @@ impl Canon<'_> {
         self.expr(&mut stmt.value);
         let kept = self.kept(&stmt.arms, &stmt.end, |arm| &arm.trivia);
         for (arm, _) in stmt.arms.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
+            if let Some(guard) = &mut arm.guard {
+                self.expr(guard);
+            }
             self.stmt(&mut arm.body);
         }
     }
@@ -624,7 +627,12 @@ fn if_binds(stmt: &IfStmt, name: &str) -> bool {
 /// Whether an arm of a `match` binds `name`, by its pattern or its statement.
 fn match_binds(stmt: &MatchStmt, name: &str) -> bool {
     stmt.arms.iter().enumerate().any(|(index, arm)| {
-        stmt.may_bind(index).iter().any(|bound| bound.name == name) || stmt_binds(&arm.body, name)
+        stmt.may_bind(index).iter().any(|bound| bound.name == name)
+            || arm
+                .guard
+                .as_ref()
+                .is_some_and(|guard| expr_binds(guard, name))
+            || stmt_binds(&arm.body, name)
     })
 }
 

@@ -1187,6 +1187,9 @@ pub struct MatchStmt {
 pub struct MatchArm {
     /// What the arm takes.
     pub pattern: Pattern,
+    /// The `if` condition after the pattern: the arm runs only when it holds. It sees the
+    /// pattern's names.
+    pub guard: Option<Expr>,
     /// What it runs: one statement, a `{ … }` block for several.
     pub body: Stmt,
     /// From the pattern to the end of the statement.

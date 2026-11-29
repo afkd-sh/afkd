@@ -406,6 +406,9 @@ impl Stmt {
             StmtKind::Match { value, arms } => {
                 value.strip_lines();
                 for arm in arms {
+                    if let Some(guard) = &mut arm.guard {
+                        guard.strip_lines();
+                    }
                     arm.body.strip_lines();
                 }
             }
@@ -501,7 +504,8 @@ pub enum StmtKind {
     Discard(Expr),
     /// `if … { } else …`.
     If(If),
-    /// `match value { arms }` (§7.12): the first arm whose pattern takes the value runs.
+    /// `match value { arms }` (§7.12): the first arm whose pattern takes the value and whose
+    /// guard, if it has one, holds runs.
     Match {
         /// The value matched.
         value: Expr,
@@ -585,6 +589,9 @@ pub enum Else {
 pub struct MatchArm {
     /// What the arm takes.
     pub pattern: Pattern,
+    /// The `if` condition after the pattern, with the names it binds in scope: the arm runs
+    /// only when it holds, else the next arm is tried.
+    pub guard: Option<Expr>,
     /// What it runs, with the names its pattern binds in scope.
     pub body: Block,
 }
@@ -854,6 +861,9 @@ impl Expr {
             Self::Match { value, arms } => {
                 value.strip_lines();
                 for arm in arms {
+                    if let Some(guard) = &mut arm.guard {
+                        guard.strip_lines();
+                    }
                     arm.body.strip_lines();
                 }
             }

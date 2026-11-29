@@ -1,0 +1,74 @@
+// case: fail
+// spec: 4.14, 4.5
+// A guarded arm covers nothing, as one with a literal place does: a `match` whose only arm
+// for a member is guarded is missing it, with the hint that adds `_`; a guarded arm after
+// an unguarded arm of the member is the member's second. The guard is a condition, so a
+// `str` or an `int` is the error an `if` gives it. A later arm without a guard, or `_`,
+// takes what a guard let through; a guarded `_` takes none, so an arm after it runs.
+Level :: enum { Low, High(str, int) }
+
+lanes_of :: proc(name: str) -> result[list[str], str] {
+  Err("no lanes named #{name} — 日本")
+}
+
+only_guarded_ok :: proc(name: str) -> str {
+  match lanes_of(name) { // error: match does not cover Ok // hint: add an arm for it: Ok(v) => …, or _ => … for the rest
+    Ok(c) if len(c) > 0 => c[0]
+    Err(e) => e
+  }
+}
+
+only_guarded_member :: proc(level: Level) -> int {
+  match level { // error: match does not cover High // hint: add an arm for it: High(_, _) => …, or _ => … for the rest
+    Low => 0
+    High(_, code) if code > 1 => code
+  }
+}
+
+guarded_after_unguarded :: proc(name: str) -> str {
+  match lanes_of(name) {
+    Ok(c) => c[0]
+    Ok(c) if len(c) > 1 => c[1] // error: Ok has two arms // note: the first is here (daemon.afk:30) // hint: merge them into one arm
+    Err(e) => e
+  }
+}
+
+a_str_guard :: proc(name: str) -> str {
+  match lanes_of(name) {
+    Ok(c) if c[0] => c[0] // error: a condition is a bool, found str // hint: compare it: c[0] != ""
+    Ok(_) => ""
+    Err(e) => e
+  }
+}
+
+an_int_guard :: proc(name: str) -> str {
+  match lanes_of(name) {
+    Ok(c) if len(c) => c[0] // error: a condition is a bool, found int // hint: compare it: len(c) > 0
+    Ok(_) => ""
+    Err(e) => e
+  }
+}
+
+guarded_then_unguarded :: proc(name: str) -> str {
+  match lanes_of(name) {
+    Ok(c) if len(c) > 0 => c[0]
+    Ok(_) => ""
+    Err(e) if e != "" => e
+    Err(_) => "failed"
+  }
+}
+
+guarded_then_any :: proc(name: str) -> str {
+  match lanes_of(name) {
+    Ok(c) if len(c) > 0 => c[0]
+    _ => ""
+  }
+}
+
+an_arm_after_a_guarded_any :: proc(name: str) -> str {
+  match lanes_of(name) {
+    _ if name == "" => ""
+    Ok(c) => c[0]
+    Err(e) => e
+  }
+}

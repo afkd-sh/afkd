@@ -1,0 +1,12 @@
+nil
+card 1
+none one many
+guard ok
+many
+guard ok
+few
+guard err
+err
+card 1 nil
+none one many
+none one many

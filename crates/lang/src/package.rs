@@ -1904,6 +1904,9 @@ impl AgentDecls<'_> {
                 .map(|b| b.name.clone())
                 .collect();
             self.locals.extend(names);
+            if let Some(guard) = &mut stmt.arms[index].guard {
+                self.expr(guard);
+            }
             self.stmt(&mut stmt.arms[index].body);
             self.locals.drain(outer..);
         }

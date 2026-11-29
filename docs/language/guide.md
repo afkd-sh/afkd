@@ -984,6 +984,7 @@ route :: service(manual) {
 - `match` takes an enum value too, one arm per member, as `Low => …`. A member that carries values, declared `Failed(str, int)` and built `Failed("red", 101)`, is matched with a place for each value: `Failed(why, _) => fail(why)`.
 - A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, but arms of `nil` beside arms of a type `X` give an `X?`, and an arm that ends in `fail(…)` or `return` fits beside any.
 - A place may be a literal as well as a name: `Ok([ ]) => return 0, [ ]` takes only an empty list, and the `Ok(w) => w` arm below it takes every other one. A literal arm covers nothing by itself, so each case still needs an arm without literals, or `_`.
+- An arm may take a guard, `if <condition>` after its pattern: `Ok(c) if len(c) > 0 => c[0]` runs only for a result that worked with a non-empty list, and any other value goes on to the next arm, such as `_ => nil`. The guard sees the names the pattern binds, runs only once the pattern took the value, and covers nothing, as a literal arm does.
 - `ok` is a prelude function: `ok(r)` gives the `Ok` value, or `nil` on `Err`, so `ok(r) ??` gives the value or the fallback. `??` takes a `T?` alone: a result on its left is a load error, because an error says what went wrong and a fallback over it would hide it.
 
 Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), [results](reference.md#213-results), [`match`](reference.md#414-match).

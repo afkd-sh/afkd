@@ -323,6 +323,9 @@ fn match_stmt(stmt: &mut MatchStmt) {
             }
             PatternKind::Any | PatternKind::Error => {}
         }
+        if let Some(guard) = &mut arm.guard {
+            expr(guard);
+        }
         self::stmt(&mut arm.body);
     }
 }

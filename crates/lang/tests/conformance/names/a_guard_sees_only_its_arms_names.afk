@@ -1,0 +1,32 @@
+// case: fail
+// spec: 4.14, 4.3
+// A guard is read in its arm, so it sees the names its pattern binds, the proc's parameters
+// and locals and the top-level names, and no other arm's binding. A name only a guard reads
+// is read, so it is not warned of as an unread local.
+lanes_of :: proc(name: str) -> result[list[str], str] {
+  Err("no lanes named #{name} — 日本")
+}
+
+other_arm :: proc(name: str) -> str {
+  match lanes_of(name) {
+    Ok(c) => c[0]
+    Err(e) if c == "" => e // error: unknown name "c"
+    Err(_) => ""
+  }
+}
+
+outer :: proc(name: str, floor: int) -> str {
+  match lanes_of(name) {
+    Ok(c) if len(c) > floor => c[0]
+    Ok(_) => ""
+    Err(e) => e
+  }
+}
+
+only_in_the_guard :: proc(name: str) -> str {
+  match lanes_of(name) {
+    Ok(c) if len(c) > 0 => "some"
+    Ok(_) => "none"
+    Err(_) => "failed"
+  }
+}

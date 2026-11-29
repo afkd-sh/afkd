@@ -5043,6 +5043,37 @@ fn a_match_arm_keeps_its_value_on_the_line_after_its_arrow() {
 }
 
 #[test]
+fn a_match_arm_keeps_its_guard() {
+    // A guard stays between the pattern and the `=>`, laid out as an expression is, whether
+    // the arm's value is on the `=>`'s line or the next, and a unicode string in it is kept
+    // whole.
+    let canonical = "go :: proc(n: int) -> str? {
+  card: str? = match cards(n) {
+    Ok(c) if len(c) > 0 => c[0]
+    Err(e) if e != \"日本 — ü\" => fail(\"could not fetch cards: #{e}\")
+    Err(_) if n > 0 =>
+      fail(\"later\")
+    _ => nil
+  }
+  card
+}
+";
+    assert_format_keeps_values(canonical, canonical);
+    let messy = "go :: proc(n: int) -> str? {
+  card: str? = match cards(n) {
+   Ok(c)   if   len(c)>0   =>   c[0]
+    Err(e) if e!=\"日本 — ü\" => fail(\"could not fetch cards: #{e}\")
+     Err(_) if n>0 =>
+          fail(\"later\")
+  _ => nil
+  }
+  card
+}
+";
+    assert_format_keeps_values(messy, canonical);
+}
+
+#[test]
 fn a_match_arm_with_a_block_comment_on_its_arrow_formats_to_what_reparses() {
     // A line break inside a `/* */` is none, but a `/* */` that spans lines ends its line,
     // so the value after it is the next line's and stays there: the output reparses, to the

@@ -1015,7 +1015,14 @@ impl<'s> Printer<'s> {
         // ones that ended the `=>`'s own line, and any `/* */` on the value's own line. A
         // line break inside a `/* */` is none, but a `/* */` that spans lines ends its
         // line, as the parser reads it.
-        let from = arm.pattern.span.end;
+        let mut from = arm.pattern.span.end;
+        let pattern = match &arm.guard {
+            Some(guard) => {
+                from = guard.span.end;
+                Doc::Concat(vec![pattern, Doc::text(" if "), self.expr(guard)])
+            }
+            None => pattern,
+        };
         let broke = gap_lines(self.slice(Span::new(from, arm.body.span.start))).len() > 1;
         if !broke {
             let body = self.stmt(&arm.body);

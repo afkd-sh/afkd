@@ -1,0 +1,14 @@
+// case: fail
+// spec: 4.14
+// A guard is followed by the arm's `=>`; without it the error names the guard, not the
+// pattern.
+cards_of :: proc(name: str) -> result[list[str], str] {
+  Err("no cards for #{name}")
+}
+
+first_card :: proc(name: str) -> str {
+  match cards_of(name) {
+    Ok(c) if len(c) > 0 c[0] // error: expected `=>` after the guard, found `c` // hint: an arm is <pattern> => <statement>
+    Err(e) => e
+  }
+}

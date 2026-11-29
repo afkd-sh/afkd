@@ -160,6 +160,41 @@ pick :: proc(found: result[list[str], str], build: Build) -> int {
     assert_eq!(arms[1].pattern, Pattern::Ok(Place::Bind("w".into())));
 }
 
+/// A guard lowers to its condition, with the names its pattern binds in scope as locals; an
+/// arm without one holds none.
+#[test]
+fn a_guard_lowers_to_its_condition() {
+    let program = ir_of(
+        r#"
+pick :: proc(found: result[str, str]) -> int {
+  match found {
+    Ok(c) if c == "日本" => return 1
+    Ok(_) => return 2
+    Err(_) => return 3
+  }
+  0
+}
+"#,
+        &[],
+    );
+    let [pick] = program.procs.as_slice() else {
+        panic!("one proc: {:?}", program.procs);
+    };
+    let StmtKind::Match { arms, .. } = &pick.code.body.stmts[0].kind else {
+        panic!("a match: {:?}", pick.code.body.stmts[0]);
+    };
+    assert_eq!(
+        arms[0].guard,
+        Some(Expr::Binary {
+            op: BinaryOp::Eq,
+            lhs: Box::new(Expr::Local("c".into())),
+            rhs: Box::new(Expr::Value(text("日本"))),
+        })
+    );
+    assert_eq!(arms[1].guard, None);
+    assert_eq!(arms[2].guard, None);
+}
+
 /// A last arm that is a bare name no enum has as a member, and a `mut` name, lower to a
 /// pattern that binds the whole value; a member's word in the last arm stays the member.
 #[test]

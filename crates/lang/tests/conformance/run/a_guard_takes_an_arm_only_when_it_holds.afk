@@ -1,0 +1,79 @@
+// case: run
+// spec: 4.14
+// An arm with a guard runs only when its pattern takes the value and the guard holds, else
+// the next arm is tried, even one of the same member. A guard runs only once its pattern
+// has taken the value: `trace`'s guards print when they run. The same procs run at load,
+// through the constants, and in the run, and give the same.
+import "afkd"; import "svc:manual"
+import "std:list"
+
+Card :: struct { title: str }
+Board_Error :: struct { message: str }
+
+cards :: proc(n: int) -> result[list[Card], Board_Error] {
+  if n < 0 {
+    return Err(Board_Error{ message: "no board — 日本" })
+  }
+  mut out: list[Card] = [ ]
+  for i in 0..<n {
+    out = list.concat(out, [ Card{ title: "card #{i + 1}" } ])
+  }
+  Ok(out)
+}
+
+title_of :: proc(n: int) -> str {
+  card: Card? = match cards(n) {
+    Ok(c) if len(c) > 0 => c[0]
+    Err(e) => fail("could not fetch cards: #{e.message}")
+    _ => nil
+  }
+  if card == nil {
+    return "nil"
+  }
+  card.title
+}
+
+size_of :: proc(n: int) -> str {
+  match cards(n) {
+    Ok(c) if len(c) > 1 => "many"
+    Ok(c) if len(c) > 0 => "one"
+    Ok(_) => "none"
+    Err(_) => "failed"
+  }
+}
+
+sizes :: proc() -> str {
+  "#{size_of(0)} #{size_of(1)} #{size_of(2)}"
+}
+
+noisy :: proc(label: str, holds: bool) -> bool {
+  $ echo guard #{label}
+  holds
+}
+
+trace :: proc(n: int) -> str {
+  match cards(n) {
+    Ok(c) if noisy("ok", len(c) > 1) => "many"
+    Err(e) if noisy("err", e.message != "") => "err"
+    Ok(_) => "few"
+    Err(_) => "failed"
+  }
+}
+
+LOADED_FIRST :: title_of(2)
+LOADED_NONE :: title_of(0)
+LOADED_SIZES :: sizes()
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo #{title_of(0)}
+    $ echo #{title_of(2)}
+    $ echo #{size_of(0)} #{size_of(1)} #{size_of(2)}
+    $ echo #{trace(3)}
+    $ echo #{trace(1)}
+    $ echo #{trace(-1)}
+    $ echo #{LOADED_FIRST} #{LOADED_NONE}
+    $ echo #{LOADED_SIZES}
+    $ echo #{sizes()}
+  }
+}

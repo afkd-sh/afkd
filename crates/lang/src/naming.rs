@@ -425,6 +425,9 @@ fn match_names(names: &mut Names<'_>, stmt: &MatchStmt) {
         for name in arm.pattern.bindings() {
             binding_misnamed(names, name, "local");
         }
+        if let Some(guard) = &arm.guard {
+            expr_names(names, guard);
+        }
         stmt_names(names, &arm.body);
     }
 }

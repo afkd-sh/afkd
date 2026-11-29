@@ -3212,6 +3212,9 @@ impl<'p> Resolver<'p, '_> {
                 }
                 self.declare(w, name, Role::Arm, mutables[i]);
             }
+            if let Some(guard) = &arm.guard {
+                self.walk_expr(w, guard, VALUE);
+            }
             self.walk_stmt(w, &arm.body);
             w.frames.pop();
         }

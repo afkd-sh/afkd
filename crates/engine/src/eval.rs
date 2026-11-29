@@ -769,8 +769,9 @@ impl Evaluator<'_, '_> {
         value
     }
 
-    /// `match` (§7.12): the first arm whose pattern takes the value runs, in a scope of
-    /// its own holding the name the pattern binds. The checker sees that one does.
+    /// `match` (§7.12): the first arm whose pattern takes the value and whose guard, if it
+    /// has one, holds runs, in a scope of its own holding the name the pattern binds. The
+    /// checker sees that one does.
     fn match_(
         &self,
         frame: &mut Frame,
@@ -798,8 +799,9 @@ impl Evaluator<'_, '_> {
         value
     }
 
-    /// Enters the first arm of a match on `value` whose pattern takes it: a scope of its
-    /// own, holding the name the pattern binds, which the caller pops once the arm ran.
+    /// Enters the first arm of a match on `value` whose pattern takes it and whose guard, if
+    /// it has one, holds: a scope of its own, holding the name the pattern binds, which the
+    /// caller pops once the arm ran. A guard that does not hold, or faults, leaves no scope.
     fn enter_arm<'m>(
         &self,
         frame: &mut Frame,
@@ -808,11 +810,31 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<&'m ir::MatchArm, Fault> {
         let value = self.eval(frame, value, ctx)?;
-        let Some(arm) = arms.iter().find(|arm| Self::takes(&arm.pattern, &value)) else {
-            return Err(frame.fault(format!("no arm of the match takes {}", value.describe())));
-        };
-        frame.push();
-        match (&arm.pattern, value) {
+        for arm in arms {
+            if !Self::takes(&arm.pattern, &value) {
+                continue;
+            }
+            frame.push();
+            let Some(guard) = &arm.guard else {
+                Self::bind_arm(frame, &arm.pattern, value);
+                return Ok(arm);
+            };
+            // The guard runs only now its pattern took the value, with the names bound; the
+            // value is kept for the arms after it.
+            Self::bind_arm(frame, &arm.pattern, value.clone());
+            let holds = self.condition(frame, guard, ctx);
+            if matches!(holds, Ok(true)) {
+                return Ok(arm);
+            }
+            frame.pop();
+            holds?;
+        }
+        Err(frame.fault(format!("no arm of the match takes {}", value.describe())))
+    }
+
+    /// Declares in the frame what `pattern`, which takes `value`, binds.
+    fn bind_arm(frame: &mut Frame, pattern: &Pattern, value: Val) {
+        match (pattern, value) {
             // The whole value, as it is.
             (Pattern::Bind(name), value) => frame.declare(name, value),
             (Pattern::Ok(Place::Bind(name)), Val::Ok(inner))
@@ -827,7 +849,6 @@ impl Evaluator<'_, '_> {
             }
             _ => {}
         }
-        Ok(arm)
     }
 
     /// Whether `pattern` takes `value`: its case is the value's, and each literal place

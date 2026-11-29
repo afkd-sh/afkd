@@ -171,6 +171,9 @@ fn expr_procs(visitor: &mut impl ProcVisitor, expr: &Expr) {
 
 fn match_procs(visitor: &mut impl ProcVisitor, stmt: &MatchStmt) {
     for arm in &stmt.arms {
+        if let Some(guard) = &arm.guard {
+            expr_procs(visitor, guard);
+        }
         stmt_procs(visitor, &arm.body);
     }
 }

@@ -512,7 +512,15 @@ fn dump_if(stmt: &IfStmt, word: &str, depth: usize, out: &mut String) {
 fn dump_match(stmt: &MatchStmt, depth: usize, out: &mut String) {
     line(out, depth, &format!("match {}", expr(&stmt.value)));
     for arm in &stmt.arms {
-        line(out, depth + 1, &format!("{} =>", pattern(&arm.pattern)));
+        let guard = arm
+            .guard
+            .as_ref()
+            .map_or_else(String::new, |guard| format!(" if {}", expr(guard)));
+        line(
+            out,
+            depth + 1,
+            &format!("{}{guard} =>", pattern(&arm.pattern)),
+        );
         dump_stmt(&arm.body, depth + 2, out);
     }
 }
@@ -1141,6 +1149,9 @@ fn hold_match<'a>(stmt: &'a MatchStmt, out: &mut Vec<Holder<'a>>) {
     hold_expr(&stmt.value, out);
     for arm in &stmt.arms {
         hold(out, arm.span, Held::Node, &arm.trivia);
+        if let Some(guard) = &arm.guard {
+            hold_expr(guard, out);
+        }
         hold_stmt(&arm.body, out);
     }
     hold(out, stmt.span, Held::End, &stmt.end);
