@@ -226,6 +226,17 @@ develop :: service(kanban) {{
 /// answered once the test touches `go2`. While `hold.poll` exists, a `poll` touches
 /// `polling` and is answered once the test touches `go.poll`.
 fn exec(home: &Path, units: &[&str], last: &str, hello: &str) -> String {
+    exec_with_fields(home, units, last, hello, fields)
+}
+
+/// [`exec`], sending each unit the fields `fields_of` gives for its key.
+fn exec_with_fields(
+    home: &Path,
+    units: &[&str],
+    last: &str,
+    hello: &str,
+    fields_of: fn(&str) -> serde_json::Value,
+) -> String {
     let mut polls = String::new();
     for (i, key) in units.iter().enumerate() {
         let env = if *key == "kanban:3" {
@@ -236,7 +247,7 @@ fn exec(home: &Path, units: &[&str], last: &str, hello: &str) -> String {
         let id = key.trim_start_matches("kanban:");
         let unit = serde_json::json!({
             "fire": true,
-            "unit": {"id": id, "key": key, "env": env, "fields": fields(key)},
+            "unit": {"id": id, "key": key, "env": env, "fields": fields_of(key)},
         });
         let _ = writeln!(polls, "      {}) reply '{unit}' ;;", i + 1);
     }
@@ -295,6 +306,16 @@ fn fields(key: &str) -> serde_json::Value {
         "kanban:5" => serde_json::json!({"url": url}),
         _ => serde_json::json!({"title": title(key), "url": url}),
     }
+}
+
+/// The `Pull_Request` fields [`exec_with_fields`] hands over with the unit keyed `key`: its
+/// `number`.
+fn pull_request_fields(key: &str) -> serde_json::Value {
+    let number: u64 = key
+        .trim_start_matches("kanban:")
+        .parse()
+        .unwrap_or_default();
+    serde_json::json!({"number": number})
 }
 
 /// The `title` [`fields`] sends for the card keyed `key`.
@@ -555,6 +576,84 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
             "call comment kanban:1",
         ],
         "{requests:#?}"
+    );
+}
+
+/// A kind that declares no `on_fail` of its own gets the service's: `service(kanban.pr)`'s
+/// attempt faults, and its `on_fail proc(run, outcome)`, passed no item, runs once in that
+/// attempt's kept dir with the run's fault. Its actions are plugin calls the hook makes none
+/// of, so nothing crosses the pipe for it.
+#[test]
+fn a_kind_with_no_on_fail_gets_the_services_after_a_faulted_attempt() {
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let dir = home.path();
+    let failed = dir.join("failed.txt");
+    let config = format!(
+        r#"import "afkd"
+
+import "@acme/kanban"
+
+reviews :: service(kanban.pr) {{
+  every        100ms
+  max_attempts 1
+
+  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {{
+    $ echo ran $KANBAN_KEY >> '{ran}'
+    $ test "$KANBAN_FATE" != fail
+  }}
+
+  on_fail proc(run: afkd.Run, outcome: afkd.Outcome) {{
+    if outcome.error != nil {{
+      $ printf '%s|%s\n' #{{run.id}} #{{outcome.error.message}} >> '{failed}'
+    }}
+  }}
+}}
+"#,
+        ran = dir.join("ran.txt").display(),
+        failed = failed.display(),
+    );
+    std::fs::create_dir_all(config_dir(dir)).expect("mk the config dir");
+    std::fs::write(daemon_afk(dir), config).expect("write config");
+    let plugin = plugins_root(dir).join("@acme").join("kanban");
+    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");
+    write_executable(
+        &plugin.join("afkd-kanban"),
+        exec_with_fields(dir, &["kanban:3"], "kanban:3", HELLO, pull_request_fields),
+    );
+
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the service's on_fail loads:\n{out}{err}");
+
+    let daemon = run_observing(dir, "failed.txt");
+    let stderr = String::from_utf8_lossy(&daemon.stderr);
+    assert_eq!(
+        daemon.status.code(),
+        Some(0),
+        "graceful drain exits 0:\n{stderr}"
+    );
+
+    let written = std::fs::read_to_string(&failed).unwrap_or_default();
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "once, for the one faulted attempt: {written}"
+    );
+    let (id, message) = lines[0].split_once('|').expect("run.id|message");
+    let kept: Vec<String> = run_logs(dir, "reviews")
+        .iter()
+        .filter_map(|log| log.parent()?.file_name()?.to_str().map(str::to_owned))
+        .collect();
+    assert_eq!(kept, [id], "run.id names the kept attempt dir");
+    assert!(
+        message.contains("command failed"),
+        "the run's fault: {message}"
+    );
+    let requests = recorded(dir);
+    assert!(
+        requests.iter().all(|request| request["call"] != "call"),
+        "the hook made no plugin call: {requests:#?}"
     );
 }
 

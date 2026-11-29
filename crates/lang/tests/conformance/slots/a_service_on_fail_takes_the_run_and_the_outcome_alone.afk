@@ -1,0 +1,22 @@
+// case: fail
+// spec: 10.3, 11.1
+// A service's on_fail, unlike a tracker's, has no item: its head names the run and the outcome.
+import "afkd"; import "svc:interval"
+
+tick :: service(interval) {
+  every 1h
+  on_run proc(_run: afkd.Run) { }
+  on_fail proc(run) { _ = run } // error: on_fail under service(interval) is missing parameter "outcome" // hint: write on_fail proc(run, outcome)
+}
+
+again :: service(interval) {
+  every 1h
+  on_run proc(_run: afkd.Run) { }
+  on_fail proc(run, item, outcome) { _ = run; _ = item; _ = outcome } // error: too many parameters: on_fail under service(interval) gives (run: afkd.Run, outcome: afkd.Outcome) // hint: write on_fail proc(run, outcome)
+}
+
+typed :: service(interval) {
+  every 1h
+  on_run proc(_run: afkd.Run) { }
+  on_fail proc(run, outcome: afkd.Run) { _ = run; _ = outcome } // error: parameter "outcome" of on_fail is afkd.Outcome under service(interval), not afkd.Run // hint: write on_fail proc(run, outcome)
+}

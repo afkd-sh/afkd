@@ -15,4 +15,12 @@ nightly_backup :: service(daily) {
       fail("command failed: ./scripts/backup.sh (#{e.message})")
     }
   }
+
+  // Once after each night that faults, in that run's own directory: a failed backup is
+  // reported when it happens, not found by reading the log.
+  on_fail proc(run, outcome) {
+    if outcome.error != nil {
+      $ ./scripts/notify.sh #{run.id} #{outcome.error.message}
+    }
+  }
 }

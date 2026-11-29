@@ -1002,8 +1002,19 @@ pub fn service_reserved() -> Schema {
     ])
 }
 
+/// The hooks every service has besides the reserved keys, after the kind's own: `on_fail`,
+/// run once after each run that faults and passed the run and its outcome (§10.3). A
+/// kind that declares its own `on_fail`, as a tracker does with the item too, keeps it,
+/// because [`Schema::with`] keeps the first key of a name.
+#[must_use]
+pub fn service_hooks() -> Schema {
+    let post_run = SlotSig::new(Timing::PostRun, hook_params(Timing::PostRun, None));
+    Schema::new(vec![Key::new("on_fail", ValueType::Slot(post_run))])
+}
+
 /// `service(kind) { … }` for trigger `kind` (§12.1, §12.6): the reserved keys, `on_run`
-/// passed what the kind passes, then the kind's own keys and hooks.
+/// passed what the kind passes, then the kind's own keys and hooks, then the hooks every
+/// service has that the kind does not declare.
 #[must_use]
 pub fn service(kind: &KindSchema) -> Schema {
     let mut schema = service_reserved();
@@ -1014,7 +1025,7 @@ pub fn service(kind: &KindSchema) -> Schema {
             }
         }
     }
-    schema.with(&kind.settings)
+    schema.with(&kind.settings).with(&service_hooks())
 }
 
 /// The compiled-in trigger kinds (§13).
@@ -3206,6 +3217,49 @@ mod tests {
             "(run: afkd.Run, item: kanban.Card, outcome: afkd.Outcome)"
         );
         assert_eq!(run_params(None), [SlotParam::new("run", Type::Run)]);
+    }
+
+    #[test]
+    fn every_kind_takes_on_fail_passed_the_run_and_the_outcome() {
+        let on_fail = |kind: &KindSchema| match service(kind).key("on_fail").map(|k| k.ty.clone()) {
+            Some(ValueType::Slot(sig)) => sig,
+            other => panic!("on_fail is {other:?}"),
+        };
+        for name in TRIGGER_KINDS {
+            let sig = on_fail(&trigger(name).unwrap());
+            assert_eq!(sig.timing, Timing::PostRun, "{name}");
+            assert_eq!(
+                sig.shown(),
+                "(run: afkd.Run, outcome: afkd.Outcome)",
+                "{name}"
+            );
+            assert_eq!(sig.head("on_fail"), "on_fail proc(run, outcome)", "{name}");
+        }
+        let item = Type::Handle {
+            install: "@test/kanban".into(),
+            name: "Card".into(),
+        };
+        let own = SlotSig::new(Timing::PostRun, hook_params(Timing::PostRun, Some(item)));
+        let declares = KindSchema {
+            settings: Schema::new(vec![Key::new("on_fail", ValueType::Slot(own.clone()))]),
+            ..KindSchema::default()
+        };
+        assert_eq!(on_fail(&declares), own);
+        assert_eq!(
+            on_fail(&declares).head("on_fail"),
+            "on_fail proc(run, item, outcome)"
+        );
+        assert_eq!(
+            service(&declares)
+                .names()
+                .iter()
+                .filter(|name| **name == "on_fail")
+                .count(),
+            1
+        );
+        let none = on_fail(&KindSchema::default());
+        assert_eq!(none.head("on_fail"), "on_fail proc(run, outcome)");
+        assert_eq!(none.shown(), "(run: afkd.Run, outcome: afkd.Outcome)");
     }
 
     #[test]

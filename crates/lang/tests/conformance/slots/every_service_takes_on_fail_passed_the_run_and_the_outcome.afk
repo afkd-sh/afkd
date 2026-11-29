@@ -1,0 +1,65 @@
+// case: check
+// spec: 10.3, 10.4, 11.1
+// Every service takes an on_fail slot, run once after each run that faults and passed the run and
+// its outcome: a compiled-in kind and a plugin kind that declares none alike.
+import "afkd"; import "svc:fswatch"; import "svc:interval"; import "svc:manual"; import "svc:webhook"
+import "@test/kanban"
+
+tick :: service(interval) {
+  every 1h
+  on_run proc(_) {
+    $ echo tick
+  }
+  on_fail proc(run, outcome) {
+    if outcome.error != nil {
+      $ echo #{run.id} failed: #{outcome.error.message} after #{outcome.duration}
+    }
+  }
+}
+
+hook :: service(webhook) {
+  secret "0123456789abcdef0123456789abcdef"
+  on_run proc(_, request) {
+    $ deploy #{request.path}
+  }
+  on_fail proc(run: afkd.Run, outcome: afkd.Outcome) {
+    if outcome.error != nil {
+      $ echo #{run.id} #{outcome.error.message}
+    }
+  }
+}
+
+watch :: service(fswatch) {
+  paths [ "src" ]
+  on_run proc(_, changes) {
+    $ echo #{len(changes)}
+  }
+  on_fail proc(run, outcome) {
+    if outcome.error != nil {
+      $ echo #{run.id} #{outcome.error.message}
+    }
+  }
+}
+
+by_hand :: service(manual) {
+  on_run proc(_) {
+    $ echo hand
+  }
+  on_fail proc(_, outcome) {
+    if outcome.error != nil {
+      $ echo #{outcome.error.message}
+    }
+  }
+}
+
+reviews :: service(kanban.pr) {
+  repo "acme/web"
+  on_run proc(_run: afkd.Run, _pr: kanban.Pull_Request) {
+    $ make
+  }
+  on_fail proc(run, outcome) {
+    if outcome.error != nil {
+      $ echo #{run.id} #{outcome.error.message}
+    }
+  }
+}

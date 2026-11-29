@@ -964,6 +964,12 @@ impl StepsRunner for QueuedRunner {
         self.inner.run_body(base, body)
     }
 
+    fn run_hook(&self, base: &RunContext, body: &Body) -> Signal {
+        // Inside the failed run's own lane place, which its bracket still holds, so it
+        // never takes the lane a second time.
+        self.inner.run_hook(base, body)
+    }
+
     fn hold(&self) -> Option<InFlightHold> {
         self.inner.hold()
     }

@@ -1285,6 +1285,41 @@ groom :: service(kanban) {
 }
 
 #[test]
+fn an_interval_services_on_fail_lowers_to_a_hook_passed_the_run_and_the_outcome() {
+    let config = v2(
+        r##"import "afkd"; import "svc:interval"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(_run: afkd.Run) {
+    $ true
+  }
+  on_fail proc(run: afkd.Run, outcome: afkd.Outcome) {
+    if outcome.error != nil {
+      $ echo "#{run.id} failed: #{outcome.error.message}"
+    }
+  }
+}
+"##,
+        &[],
+    );
+    let service = &config.services[0];
+    let names: Vec<&str> = service.hooks.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["on_fail"]);
+    let Some(code) = service.hooks[0].body.as_deref() else {
+        panic!("on_fail holds code: {:?}", service.hooks[0].body);
+    };
+    assert!(code.passed_run);
+    assert_eq!(code.slot_params.len(), 2);
+    assert!(service
+        .trigger
+        .settings
+        .entries()
+        .iter()
+        .all(|e| e.key != "on_fail"));
+}
+
+#[test]
 fn an_empty_slot_lowers_to_no_code() {
     // A slot with no statements lowers to no code, so nothing
     // downstream mints or sandboxes a run for it; a comment is not a statement. A hook

@@ -976,7 +976,7 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `afkd.Run` | `id`, `scratch_dir`, `machine`, `service`, `instance` | a run's slots (§10.3) |
-| `afkd.Outcome` | `duration`, `error` | a tracker's `on_done`, `on_park` and `on_fail` hooks (§11.9) |
+| `afkd.Outcome` | `duration`, `error` | every service's `on_fail` (§10.3), and a tracker's `on_done`, `on_park` and `on_fail` hooks (§11.9) |
 | `afkd.Process_Result` | `stdout`, `stderr`, `duration` | the `Ok` of `sh`, `exec`, `git.fetch` and a `$` command used as a value (§4.10) |
 | `afkd.Service` | `name` | `self` and a reference to a service |
 | `afkd.Jail` | none | a reference to a jail |
@@ -4593,7 +4593,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 - Every other key of the body belongs to the trigger kind (§11.1). An unknown key is an error whose did-you-mean looks at both sets.
 - `env` is the service's layer of the environment its commands and agents get, over the daemon's own and under any `env.vars(…)` (§4.12). Inside a jail the daemon's own is only the variables the jail's `env` lists, and the service's `env` reaches a confined step whatever that list names (§8.1). `env.get(…)` in code reads the environment of the process the code runs in: the daemon's, and inside a jail the jail's, which holds the daemon's variables its `env` lists and the ones afkd sets for the jail itself (§14.5); it never sees the service's `env`.
 - `autostart false` keeps the service stopped at boot, and when a reload adds it: a service a reload adds starts as its `autostart` says. Changing it on a service already loaded starts or stops nothing.
-- `stop_on_fail true` lets the faulted run finish and `on_stop` run, then stops the service as `afkd.stop(self)` would. A faulted `on_start` stops the service in any case.
+- `stop_on_fail true` lets the faulted run finish, its `on_fail proc(run, outcome)` run (§10.3) and then `on_stop` run, then stops the service as `afkd.stop(self)` would. A faulted `on_start` stops the service in any case.
 - `description` is cosmetic: changing it and reloading repaints the dashboard without a restart.
 
 **Errors**
@@ -4613,7 +4613,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 
 A slot is a setting whose value is a proc: `proc`, a parameter list and a block, written after the slot's key as `on_run proc(run) { … }`, or the name of a proc, `on_run build`. A service's slots have two owners:
 
-- **The base service** owns `on_start proc()` and `on_stop proc()`, the same in every service. They are passed nothing, since they are not part of any run.
+- **The base service** owns `on_start proc()` and `on_stop proc()`, the same in every service. They are passed nothing, since they are not part of any run. It also owns `on_fail proc(run, outcome)`, which every service may write, passed the run that faulted and its outcome (§2.8): it runs once after every run that faults, in that run's own directory, so `run.id` and `run.scratch_dir` are the failed run's, and `outcome.error` is the run's fault and `outcome.duration` how long the run took. A trigger kind that declares an `on_fail` of its own, as a tracker's is, replaces it.
 - **The trigger kind** owns everything about runs: which run slots it has, `on_run` always and a plugin's hooks, and what each is passed (§11.1, §11.9).
 
 The rules:
@@ -4694,6 +4694,7 @@ daemon.afk:7:29: error: parameter "changes" of on_run is list[str] under service
 
 - **`on_start proc()`** runs once when the service starts: at boot, when it is started, and on a restart. If it faults, no run happens, `on_stop proc()` still runs, and the service stops.
 - **`on_run proc(…)`** runs once per run. Runs of one service never overlap: a trigger event that arrives during a run coalesces into one pending run.
+- **`on_fail proc(run, outcome)`** runs once after each run that faults, whatever the fault: a `fail(…)`, a runtime error, or the fixed 10-minute bound of a `$` line (§17.6). It never runs after a run that ends well or is parked, nor after an `on_start` that faults. It runs in the failed run's own directory, in the service's jail, `env` and `work_dir`, before `on_stop` when `stop_on_fail` stops the service. A fault in it is logged once, as its own, and never runs it again.
 - **`on_stop proc()`** runs once when the service stops, whatever stops it: a stop, a restart, a quit, `stop_on_fail` after a faulted run, or a faulted `on_start`. It does not run after each run, so it is written to tolerate an `on_start` that never finished.
 - **Ending a slot.** A bare `return` ends a slot early with success, and `fail(…)` ends it with a fault (§4.9).
 - **Commands that never return.** A stop waits for the running step, so a foreground command that never returns holds the stop until its timeout ends it, 10 minutes unless its `sh(…)` or `exec(…)` call sets another. A long-running process starts in `on_start proc()` with `sh(…, detached=true)`, which returns once the process is spawned and fails the run only if it cannot be, and is stopped in `on_stop proc()`.
@@ -4905,6 +4906,7 @@ The compiled-in kinds' slots:
 | Kind | Slot | Parameters |
 | --- | --- | --- |
 | every kind | `on_start`, `on_stop` | none |
+| every kind | `on_fail`, after a run that faults (§10.3) | `run: afkd.Run, outcome: afkd.Outcome` |
 | `interval`, `daily`, `hourly`, `monthly`, `manual` | `on_run` | `run: afkd.Run` |
 | `fswatch` | `on_run` | `run: afkd.Run, changes: list[str]` |
 | `webhook` | `on_run` | `run: afkd.Run, request: webhook.Request` |
@@ -5242,6 +5244,7 @@ A claimed item's new comments are always read back into its run when the plugin 
 - **The outcome.** A post-run hook is passed the deciding attempt's `afkd.Outcome`: `duration`, the attempt's; and `error`, an `afkd.Error?`, `nil` in `on_done` and `on_park`, and in `on_fail` an error whose `message` is the fault, `failed` when it failed with no reason. Cost and turns are on each agent call's reply (§7.4), not on the outcome.
 - **Where hooks run.** A post-run hook runs in the deciding attempt's directory, so its `run` is that attempt's. `on_claim` runs before any run exists, so it is passed no run.
 - **afkd runs the hook, the plugin does each action.** afkd runs a hook's statements in order, as any slot's. Each action call in it, `kanban.move_to(…)`, is one request to the plugin, which runs it with its own credentials. afkd never retries an action: a retry is the plugin's to make. The claim itself is the plugin's, and is not configured: taking it, releasing it, and the attempts `max_attempts` allows.
+- **A kind with no `on_fail` of its own** gets the service's, `on_fail proc(run, outcome)` (§10.3), passed no item: it runs after each attempt that faults, in that attempt's directory, since each attempt is a run (§10.5). A kind that declares an `on_fail`, as the tracker above does, keeps its own, which runs once after the item's last attempt.
 - **A failing `on_claim`** gives the claim back and fails the run: `on_run` never starts.
 - **A failing `on_done`, `on_park` or `on_fail`** is logged, and never changes the run's outcome.
 
@@ -7989,7 +7992,7 @@ There is no ambient run. A run's data arrives as its slots' parameters (§10.3),
 | Datum | Reaches | Holds |
 | --- | --- | --- |
 | `run: afkd.Run` | `on_run`, and each hook that runs after the run (§11.9) | `run.id`, the run directory's name that `afkd runs` lists; `run.scratch_dir`, the run's scratch directory; `run.machine`, the machine's name in the organization it joined, or its hostname; `run.service`, the service as `afkd trace` takes it before the slash; and `run.instance`, a `str`: the copy's string under `each(LIST)`, its index under `n(N)`, and `"0"` for a service that is not copied |
-| `outcome: afkd.Outcome` | each hook that runs after the run | the deciding attempt's `duration` and `error` (§11.9) |
+| `outcome: afkd.Outcome` | each hook that runs after the run, and every service's `on_fail` (§10.3) | the deciding attempt's `duration` and `error` (§11.9); a service's `on_fail` gets the faulted run's own |
 | the trigger's payload | as its kind passes it | `changes`, `request`, or a plugin's claimed item (§11.6, §11.7, §11.9) |
 | `$AFKD_SCRATCH_DIR` | every command and agent a run slot starts | the run's scratch directory, as `run.scratch_dir` holds it |
 | `$AFKD_INSTANCE` | every command of a copy of a pool above one copy, and of each copy of an `each(LIST)` (§10.6) | the copy's index, or its string, as `run.instance` holds it |

@@ -397,8 +397,12 @@ impl ServiceRunner {
     /// A message naming the variable when `work_dir` or an `env` value references a
     /// run-injected var with no value in this run's environment: a reference never falls
     /// through to its literal text.
-    fn context_for(&self, base: &RunContext) -> Result<RunContext, String> {
-        let mut ctx = match &self.scratch {
+    fn context_for(
+        &self,
+        base: &RunContext,
+        scratch: &ScratchPolicy,
+    ) -> Result<RunContext, String> {
+        let mut ctx = match scratch {
             ScratchPolicy::PerRunSubdir { manual } => {
                 // The same-second conflict rule inserts `-<ms>` only on a real collision: the
                 // natural name is statted in the live base, then in the root a failed run is kept
@@ -481,8 +485,8 @@ impl ServiceRunner {
     /// Opens this run's `run.log` and arms its `trace.jsonl` inside its run dir for the run's
     /// extent, returning the guard that clears both on drop. Only the keyless path opens here;
     /// a `CallerPrepared` trigger opens its own. Either leg is a no-op when unwired.
-    fn run_files(&self, ctx: &RunContext) -> Option<RunFileLog<'_>> {
-        if !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
+    fn run_files(&self, ctx: &RunContext, scratch: &ScratchPolicy) -> Option<RunFileLog<'_>> {
+        if !matches!(scratch, ScratchPolicy::PerRunSubdir { .. }) {
             return None;
         }
         let dir = ctx.scratch_dir.clone();
@@ -616,8 +620,14 @@ impl ServiceRunner {
     /// the dir this runner minted; a plugin trigger's `init`/`cleanup` run in its base context,
     /// and reaping that would delete the service's whole runs root. Called after the guards
     /// closed the transcripts, so both are complete.
-    fn reap_run_dir(&self, outcome: &Signal, run_dir: &Path, keep_under: Option<&Path>) {
-        if self.persist_runs || !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
+    fn reap_run_dir(
+        &self,
+        outcome: &Signal,
+        run_dir: &Path,
+        keep_under: Option<&Path>,
+        scratch: &ScratchPolicy,
+    ) {
+        if self.persist_runs || !matches!(scratch, ScratchPolicy::PerRunSubdir { .. }) {
             return;
         }
         dispose_run_dir(
@@ -649,11 +659,11 @@ impl StepsRunner for ServiceRunner {
 
     fn run_once_facts(&self, base: &RunContext) -> RunFacts {
         // `duration` stays zero: the `ReportingRunner` stamps the authoritative span.
-        self.run_in(base, &self.on_trigger, true, None)
+        self.run_in(base, &self.on_trigger, true, None, &self.scratch)
     }
 
     fn run_once_settled(&self, base: &RunContext, parks: &dyn Fn(&RunFacts) -> bool) -> RunFacts {
-        self.run_in(base, &self.on_trigger, true, Some(parks))
+        self.run_in(base, &self.on_trigger, true, Some(parks), &self.scratch)
     }
 
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
@@ -662,7 +672,18 @@ impl StepsRunner for ServiceRunner {
         if body.is_empty() {
             return Signal::Proceed;
         }
-        self.run_in(base, body, false, None).outcome
+        self.run_in(base, body, false, None, &self.scratch).outcome
+    }
+
+    fn run_hook(&self, base: &RunContext, body: &Body) -> Signal {
+        // The failed run's own kept directory, already prepared: the hook runs in it as
+        // a caller-prepared body does, minting no dir, opening no `run.log` or trace over
+        // the run's own and reaping nothing, whatever this runner's policy is.
+        if body.is_empty() {
+            return Signal::Proceed;
+        }
+        self.run_in(base, body, false, None, &ScratchPolicy::CallerPrepared)
+            .outcome
     }
 }
 
@@ -672,15 +693,18 @@ impl ServiceRunner {
     /// files and registers its token for the body's extent, interprets, disposes of the run dir.
     /// `on_lane` is whether `body` holds the service's lane: a run does, and `init`/`cleanup`
     /// never take it. `parks` is the trigger's verdict on the run, `None` for a body none
-    /// classifies.
+    /// classifies. `scratch` is the policy this one body applies: the runner's own for a
+    /// run and an `init`/`cleanup`, [`ScratchPolicy::CallerPrepared`] for an `on_fail` that
+    /// runs in the failed run's directory.
     fn run_in(
         &self,
         base: &RunContext,
         body: &Body,
         on_lane: bool,
         parks: Option<&dyn Fn(&RunFacts) -> bool>,
+        scratch: &ScratchPolicy,
     ) -> RunFacts {
-        let ctx = match self.context_for(base) {
+        let ctx = match self.context_for(base, scratch) {
             Ok(ctx) => ctx,
             // An unresolvable run-injected reference faults the run before any step.
             Err(msg) => return RunFacts::of(Signal::Fault(msg)),
@@ -708,7 +732,7 @@ impl ServiceRunner {
         let run_dir = ctx.scratch_dir.clone();
         // An inner scope, so the guards close the files before a reap removes the dir.
         let facts = {
-            let _run_files = self.run_files(&ctx);
+            let _run_files = self.run_files(&ctx, scratch);
             // A wedge never drops this guard, leaving the token for `Force`.
             let _active_run = self.install_active_run(&ctx);
             self.interpret(body, &ctx, on_lane, parks)
@@ -720,7 +744,7 @@ impl ServiceRunner {
             // No final component (`/`, `..`): leave it unstamped rather than invent a name.
             None => facts,
         };
-        self.reap_run_dir(&facts.outcome, &run_dir, self.keep_root(base));
+        self.reap_run_dir(&facts.outcome, &run_dir, self.keep_root(base), scratch);
         facts
     }
 }
@@ -1067,6 +1091,92 @@ mod tests {
         assert!(
             !dir.path().join("scratch").exists(),
             "and the service root is never created either",
+        );
+    }
+
+    // ---- `on_fail`: a hook runs in the failed run's own dir ----
+
+    /// A hook on a `PerRunSubdir` runner runs in the dir it is handed, as a caller-prepared
+    /// body does: no new dir, the run's `run.log` untouched, nothing reaped even under
+    /// `persist_runs false`, and `AFKD_SCRATCH_DIR` the run's own.
+    #[test]
+    fn a_hook_runs_in_the_dir_it_is_handed_and_touches_nothing_else() {
+        use afkd_engine::log::{stdio_sink, RunFileTee};
+
+        let dir = TempDir::new().unwrap();
+        let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
+        let trace_sink = Arc::new(JsonlTraceSink::new());
+        let runner = ephemeral_runner(&dir, Body::default())
+            .with_run_log(Some(Arc::clone(&tee)))
+            .with_trace_sink(Some(Arc::clone(&trace_sink)));
+        let kept = dir.path().join("scratch/260626-174209-failed");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join(RUN_LOG_FILE), "the run's own log — 日本\n").unwrap();
+        let base = RunContext::new(
+            dir.path(),
+            kept.clone(),
+            RunToken::new("260626-174209-on_fail"),
+        );
+        let body = shell_body(r#"printf '%s' "$AFKD_SCRATCH_DIR" > "$AFKD_SCRATCH_DIR/hook.seen""#);
+
+        assert_eq!(runner.run_hook(&base, &body), Signal::Proceed);
+
+        assert_eq!(
+            std::fs::read_to_string(kept.join("hook.seen")).unwrap(),
+            kept.display().to_string(),
+            "AFKD_SCRATCH_DIR is the failed run's dir"
+        );
+        assert_eq!(
+            run_dirs_in(&dir.path().join("scratch")),
+            ["260626-174209-failed"],
+            "no dir minted, and the kept one not reaped"
+        );
+        assert_eq!(
+            std::fs::read_to_string(kept.join(RUN_LOG_FILE)).unwrap(),
+            "the run's own log — 日本\n",
+            "the run's run.log is left as it was"
+        );
+        assert!(!kept.join(TRACE_FILE).exists(), "no trace opened over it");
+        assert!(!dir.path().join("tmp").exists(), "nothing minted in temp");
+        // An empty body is nothing to run.
+        assert_eq!(runner.run_hook(&base, &Body::default()), Signal::Proceed);
+    }
+
+    /// Through the bracket: an ephemeral run that faults is relocated onto the persistent
+    /// tree, and its `on_fail` still writes into that kept `scratch/<run id>/`.
+    #[test]
+    fn an_on_fail_of_an_ephemeral_run_writes_into_its_kept_dir() {
+        use afkd_engine::control::ControlHandle;
+        use afkd_engine::supervisor::ReportingRunner;
+        use afkd_engine::testutil::RecordingReporter;
+
+        let dir = TempDir::new().unwrap();
+        let runner = ephemeral_runner(&dir, shell_body("false"));
+        let reporting = ReportingRunner::new(
+            Arc::new(runner),
+            RecordingReporter::shared().handle("probe"),
+            afkd_engine::log::stdio_sink(),
+            ControlHandle::noop(),
+            "probe".into(),
+            afkd_engine::trace::TraceHandle::noop(),
+            false,
+        )
+        .with_on_fail(shell_body(r#"touch "$AFKD_SCRATCH_DIR/on_fail.seen""#));
+
+        let facts = reporting.run_once_facts(&base_in(&dir));
+
+        assert!(matches!(facts.outcome, Signal::Fault(_)), "{facts:?}");
+        assert_eq!(facts.run_id.as_deref(), Some(FIXED_NAME));
+        assert!(
+            dir.path()
+                .join(format!("scratch/{FIXED_NAME}/on_fail.seen"))
+                .is_file(),
+            "the hook wrote into the kept run dir"
+        );
+        assert_eq!(
+            run_dirs_in(&dir.path().join("scratch")),
+            [FIXED_NAME],
+            "one dir for the run"
         );
     }
 
@@ -1502,7 +1612,7 @@ mod tests {
                 LinePrefix::plain("svc"),
             )
             .with_naming_clock(fixed_clock());
-            let ctx = runner.context_for(&base).unwrap();
+            let ctx = runner.context_for(&base, &runner.scratch).unwrap();
 
             let expected = match &leaf {
                 Some(leaf) => base.scratch_dir.join(leaf),
@@ -1741,12 +1851,12 @@ mod tests {
             .with_secrets(load.clone());
             let base = base_in(&dir);
             base.mask.add("tok-armed — 秘密");
-            let first = runner.context_for(&base).unwrap();
+            let first = runner.context_for(&base, &runner.scratch).unwrap();
             let branch = first.clone();
             branch.mask.add("tok-first-run");
             let line = "tok-first-run, tok-armed — 秘密";
             assert_eq!(first.mask.mask(line), "***, ***", "{label}");
-            let second = runner.context_for(&base).unwrap();
+            let second = runner.context_for(&base, &runner.scratch).unwrap();
             assert_eq!(second.mask.mask(line), "tok-first-run, ***", "{label}");
             assert_eq!(base.mask.mask(line), "tok-first-run, ***", "{label}");
             // Two whole runs leave the base holding what it held before them.

@@ -18,7 +18,7 @@ use afkd_lang::instance_family;
 
 use crate::active_runs::ActiveRuns;
 use crate::clock::Clock;
-use crate::context::RunContext;
+use crate::context::{RunContext, RunToken};
 use crate::control::{
     control_channel, fans_out, AckSender, AckWaiter, ControlHandle, ControlRequest, ControlScope,
     ControlSender, LifecycleOutcome, Roster, ServiceControl, QUIT_REFUSAL,
@@ -67,6 +67,10 @@ pub struct SupervisedService {
     /// The `cleanup` body, run once on every exit path, including a faulted or panicking
     /// `init` or run.
     pub cleanup: Body,
+    /// The `on_fail` body of a compiled-in kind, run once after each run that faults, in
+    /// that run's own kept directory; empty when the service writes none, and for a plugin
+    /// kind, whose spine runs it.
+    pub on_fail: Body,
     /// The base context `init`/`cleanup` derive their per-run context from; the supervisor
     /// stamps this loop's [`StopToken`] onto it so `cleanup`'s waits end early on a drain.
     pub lifecycle_base: RunContext,
@@ -93,6 +97,7 @@ impl std::fmt::Debug for SupervisedService {
             .field("keeps_runs", &self.keeps_runs)
             .field("init", &self.init)
             .field("cleanup", &self.cleanup)
+            .field("on_fail", &self.on_fail)
             .field("lifecycle_base", &self.lifecycle_base)
             .field("host_requirements", &self.host_requirements)
             .field("trace", &self.trace)
@@ -134,6 +139,9 @@ pub struct ReportingRunner {
     /// The arm's in-flight latch: every run holds it, so a reload's restart waits for the
     /// run to end. Shared with the retained spec, which retires and re-arms it.
     in_flight: Arc<InFlight>,
+    /// The service's `on_fail` body, run once after each run that faults, before the
+    /// `stop_on_error` stop is enqueued; empty when none is written.
+    on_fail: Body,
 }
 
 impl std::fmt::Debug for ReportingRunner {
@@ -144,6 +152,7 @@ impl std::fmt::Debug for ReportingRunner {
             .field("service", &self.service)
             .field("trace", &self.trace)
             .field("stop_on_error", &self.stop_on_error)
+            .field("on_fail", &self.on_fail)
             .field("in_flight", &self.in_flight)
             .finish_non_exhaustive()
     }
@@ -172,7 +181,15 @@ impl ReportingRunner {
             trace,
             stop_on_error,
             in_flight,
+            on_fail: Body::default(),
         }
+    }
+
+    /// Runs `on_fail` once after each run that faults, in that run's own directory.
+    #[must_use]
+    pub fn with_on_fail(mut self, on_fail: Body) -> Self {
+        self.on_fail = on_fail;
+        self
     }
 
     /// Holds `in_flight` for every run, the latch the retained spec retires.
@@ -217,6 +234,9 @@ impl ReportingRunner {
         let started = std::time::Instant::now();
         let facts = self.inner.run_once_settled(&base, parks);
         let elapsed = started.elapsed();
+        // The inner runner leaves `duration` at zero; this is the authoritative span, which
+        // the `on_fail` hook's outcome carries too.
+        let facts = facts.with_duration(elapsed);
         // Name the run dir before its end, so a front-end can point a failure at the run.
         if let Some(run) = &facts.run_id {
             self.handle.run_named(run);
@@ -225,6 +245,7 @@ impl ReportingRunner {
             (RunVerdict::Parked, _) => self.handle.run_parked(elapsed),
             (RunVerdict::Failed, Signal::Fault(reason)) => {
                 self.handle.run_failed(reason, elapsed);
+                self.run_on_fail(&base, &facts);
                 if self.stop_on_error {
                     // Enqueue, never re-enter: the drive loop sees the stop at its next
                     // boundary, so the in-flight run is never cut short. A second `Stop` is a
@@ -240,8 +261,32 @@ impl ReportingRunner {
             }
             _ => self.handle.run_ok(elapsed),
         }
-        // The inner runner leaves `duration` at zero; this is the authoritative span.
-        facts.with_duration(elapsed)
+        facts
+    }
+
+    /// Runs the service's `on_fail` once for a run that faulted: in that run's own kept
+    /// directory and under its token's `-on_fail`, passed the run and its outcome alone.
+    /// A fault in it is logged once and goes no further, so `on_fail` never runs again.
+    fn run_on_fail(&self, base: &RunContext, facts: &RunFacts) {
+        if self.on_fail.is_empty() {
+            return;
+        }
+        let mut hook = base.clone();
+        let run_id = facts.run_id.as_deref();
+        hook.scratch_dir =
+            run_id.map_or_else(|| base.scratch_dir.clone(), |id| base.scratch_dir.join(id));
+        hook.run_token = RunToken::new(format!(
+            "{}-on_fail",
+            run_id.unwrap_or(base.run_token.as_str())
+        ));
+        if let Signal::Fault(reason) = self.inner.run_hook(&hook.after_fault(facts), &self.on_fail)
+        {
+            fault_line(
+                self.sink.as_ref(),
+                &self.service,
+                &format!("on_fail failed: {reason}"),
+            );
+        }
     }
 }
 
@@ -262,6 +307,11 @@ impl StepsRunner for ReportingRunner {
         // `init`/`cleanup` are not runs: stamp the seams but emit no run-boundary events.
         let base = self.stamp(base);
         self.inner.run_body(&base, body)
+    }
+
+    fn run_hook(&self, base: &RunContext, body: &Body) -> Signal {
+        let base = self.stamp(base);
+        self.inner.run_hook(&base, body)
     }
 
     fn hold(&self) -> Option<InFlightHold> {
@@ -632,6 +682,7 @@ fn build_retained(
         clock,
         init,
         cleanup,
+        on_fail,
         lifecycle_base,
         host_requirements: _,
         sink,
@@ -651,7 +702,8 @@ fn build_retained(
             trace,
             stop_on_error,
         )
-        .with_in_flight(Arc::clone(&in_flight)),
+        .with_in_flight(Arc::clone(&in_flight))
+        .with_on_fail(on_fail),
     );
     // The lane gates runs outside the reporter wrap, and that order matters: the wait is
     // announced before the run, the run span measures body time only, and a wait the stop
@@ -1774,6 +1826,7 @@ mod tests {
     use afkd_lang::ir;
     use afkd_lang::{Agent, DurationSpec, Value, Workflow};
 
+    use crate::action::PostRun;
     use crate::clock::{Clock, WaitOutcome};
     use crate::context::{RunContext, RunToken};
     use crate::control::control_channel;
@@ -1829,6 +1882,7 @@ mod tests {
             // No-regression default: empty lifecycle bodies behave as before.
             init: Body::default(),
             cleanup: Body::default(),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             // The supervisor ignores readiness data (a `doctor`-only concern).
             host_requirements: Vec::new(),
@@ -1907,6 +1961,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(Vec::new())),
             init: Body::default(),
             cleanup: Body::default(),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -1947,6 +2002,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(ticks)),
             init,
             cleanup,
+            on_fail: Body::default(),
             lifecycle_base,
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -2317,9 +2373,27 @@ mod tests {
         agents: Vec<Agent>,
         sandboxes: Vec<(String, SandboxPolicy)>,
         skill_prep: crate::skills::SkillPrep,
+        /// The body a run interprets; empty proceeds.
+        on_trigger: Body,
+        /// How long a run is held before its body, a duration fixture and no sequencer.
+        hold: Duration,
+        /// The context of every hook run through [`StepsRunner::run_hook`], in call order.
+        hooks: Mutex<Vec<RunContext>>,
     }
 
     impl InterpRunner {
+        /// This runner with `on_trigger` as its run's body, held `hold` before it runs.
+        fn running(mut self, on_trigger: Body, hold: Duration) -> Self {
+            self.on_trigger = on_trigger;
+            self.hold = hold;
+            self
+        }
+
+        /// The context of every hook run, in call order.
+        fn hooks(&self) -> Vec<RunContext> {
+            lock(&self.hooks).clone()
+        }
+
         /// A runner over a **shared** filesystem. Each service gets its own
         /// `InterpRunner`, so only one shared `MockFs` makes `deleted()` a single
         /// ordered marker log across services — which is how a cross-service *ordering*
@@ -2340,6 +2414,9 @@ mod tests {
                 agents: Vec::new(),
                 sandboxes: Vec::new(),
                 skill_prep: crate::skills::SkillPrep::default(),
+                on_trigger: Body::default(),
+                hold: Duration::ZERO,
+                hooks: Mutex::new(Vec::new()),
             }
         }
 
@@ -2365,14 +2442,20 @@ mod tests {
 
     impl StepsRunner for InterpRunner {
         fn run_once(&self, base: &RunContext) -> Signal {
-            // No on_trigger runs in these drain tests; an empty body proceeds.
-            self.interp().run(&Body::default(), base).outcome
+            // No on_trigger runs in the drain tests; an empty body proceeds.
+            thread::sleep(self.hold);
+            self.interp().run(&self.on_trigger, base).outcome
         }
 
         fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
             // Interpret the lifecycle body for real against the supervisor-stamped
             // context, which carries this loop's stop (already flipped on drain).
             self.interp().run(body, base).outcome
+        }
+
+        fn run_hook(&self, base: &RunContext, body: &Body) -> Signal {
+            lock(&self.hooks).push(base.clone());
+            self.run_body(base, body)
         }
     }
 
@@ -2396,6 +2479,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(ticks)),
             init,
             cleanup,
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -2877,6 +2961,280 @@ mod tests {
         }
     }
 
+    // ---- a service's `on_fail` ---------------------------------------------
+
+    /// An inner runner returning crafted [`RunFacts`] that records the context of every
+    /// hook it is asked to run, and faults them when `hook_fault` is set.
+    struct HookedFactsRunner {
+        facts: RunFacts,
+        hooks: Mutex<Vec<RunContext>>,
+        hook_fault: Option<String>,
+    }
+
+    impl HookedFactsRunner {
+        fn over(facts: RunFacts) -> Arc<Self> {
+            Arc::new(Self {
+                facts,
+                hooks: Mutex::new(Vec::new()),
+                hook_fault: None,
+            })
+        }
+
+        fn hooks(&self) -> Vec<RunContext> {
+            self.hooks.lock().unwrap().clone()
+        }
+    }
+
+    impl StepsRunner for HookedFactsRunner {
+        fn run_once(&self, _base: &RunContext) -> Signal {
+            self.facts.outcome.clone()
+        }
+        fn run_once_facts(&self, _base: &RunContext) -> RunFacts {
+            self.facts.clone()
+        }
+        fn run_body(&self, _base: &RunContext, _body: &Body) -> Signal {
+            Signal::Proceed
+        }
+        fn run_hook(&self, base: &RunContext, _body: &Body) -> Signal {
+            self.hooks.lock().unwrap().push(base.clone());
+            self.hook_fault
+                .clone()
+                .map_or(Signal::Proceed, Signal::Fault)
+        }
+    }
+
+    /// The facts of a run that ended in `outcome` in the run dir `run_id`.
+    fn facts_of(outcome: Signal, run_id: &str) -> RunFacts {
+        RunFacts::of(outcome).with_run_id(run_id)
+    }
+
+    #[test]
+    fn a_run_a_dollar_line_timed_out_runs_on_fail_with_the_fault_and_the_span() {
+        // The only timeout that faults a run is a `$` line's fixed bound: the mock command
+        // reports it, and the real interpreter turns it into the run's fault. The run is
+        // held 20ms as a duration fixture, so the span is provably at least that.
+        let interp = StdArc::new(
+            InterpRunner::with_fs(FakeClock::new([]), StdArc::new(MockFs::new())).running(
+                crate::testutil::shell_body("sleep 900"),
+                Duration::from_millis(20),
+            ),
+        );
+        interp
+            .commands
+            .push(crate::command::CommandStatus::timed_out());
+        let (control, _rx) = control_channel();
+        let runner = ReportingRunner::new(
+            Arc::clone(&interp) as Arc<dyn StepsRunner + Send + Sync>,
+            RecordingReporter::shared().handle("svc"),
+            stdio_sink(),
+            ControlHandle::new(control, Roster::default()),
+            "svc".to_owned(),
+            TraceHandle::noop(),
+            false,
+        )
+        .with_on_fail(RecordingRunner::body("echo failed"));
+        let mut with_payload = base();
+        with_payload.payload = Some(Payload::Changes(vec!["src/日本.rs".to_owned()]));
+
+        let facts = runner.run_once_facts(&with_payload);
+
+        let Signal::Fault(reason) = &facts.outcome else {
+            panic!("the run faults: {:?}", facts.outcome);
+        };
+        assert!(
+            reason.ends_with("command failed: sleep 900 (timed out after 10m)"),
+            "{reason}"
+        );
+        assert!(facts.duration >= Duration::from_millis(20), "{facts:?}");
+        let hooks = interp.hooks();
+        assert_eq!(hooks.len(), 1, "one hook for the one faulted run");
+        assert_eq!(
+            hooks[0].post_run,
+            Some(PostRun {
+                ok: false,
+                duration: facts.duration,
+                error: reason.clone(),
+            })
+        );
+        assert_eq!(hooks[0].payload, None, "the hook is passed no payload");
+        assert_eq!(hooks[0].slot_values, Vec::<Value>::new());
+    }
+
+    #[test]
+    fn on_fail_runs_once_after_each_fault_and_after_nothing_else() {
+        type Row = (&'static str, RunFacts, bool, bool);
+        // The trigger's verdict, `parks`, parks it: the run faulted but is not a failed one.
+        let parked = facts_of(Signal::Fault("daemon.afk:4: parked — 保留".into()), "r3");
+        let rows: [Row; 5] = [
+            (
+                "a fail",
+                facts_of(Signal::Fault("daemon.afk:3: fail — 失敗".into()), "r1"),
+                false,
+                false,
+            ),
+            (
+                "a runtime error",
+                facts_of(
+                    Signal::Fault("daemon.afk:7: index 5 is out of range for a list of 2".into()),
+                    "r2",
+                ),
+                false,
+                false,
+            ),
+            ("a good run", facts_of(Signal::Proceed, "r4"), false, false),
+            ("a parked fault", parked, true, false),
+            (
+                "a refused run",
+                facts_of(Signal::Fault("never ran".into()), "r5"),
+                false,
+                true,
+            ),
+        ];
+        for (label, facts, parks, refused) in rows {
+            let inner = HookedFactsRunner::over(facts.clone());
+            let reporter = RecordingReporter::shared();
+            let (control, _rx) = control_channel();
+            let mut runner = ReportingRunner::new(
+                Arc::clone(&inner) as Arc<dyn StepsRunner + Send + Sync>,
+                reporter.handle("svc"),
+                stdio_sink(),
+                ControlHandle::new(control, Roster::default()),
+                "svc".to_owned(),
+                TraceHandle::noop(),
+                false,
+            )
+            .with_on_fail(RecordingRunner::body("on_fail"));
+            if refused {
+                let latch = Arc::new(InFlight::new(reporter.handle("svc")));
+                assert_eq!(latch.retire(&StopToken::new()), Retire::Now);
+                runner = runner.with_in_flight(latch);
+            }
+            let mut start = base();
+            start.payload = Some(Payload::Item(Item::new("ENG-1", "linear:ENG-1")));
+            start.slot_values.push(Value::Str("kanban".into()));
+            let got = runner.run_once_settled(&start, &|_| parks);
+            let hooks = inner.hooks();
+            let want = usize::from(!parks && !refused && matches!(facts.outcome, Signal::Fault(_)));
+            assert_eq!(hooks.len(), want, "{label}");
+            for hook in hooks {
+                assert_eq!(
+                    hook.post_run,
+                    Some(PostRun {
+                        ok: false,
+                        duration: got.duration,
+                        error: match &facts.outcome {
+                            Signal::Fault(reason) => reason.clone(),
+                            other => panic!("{label}: {other:?}"),
+                        },
+                    }),
+                    "{label}: its own fault text"
+                );
+                assert_eq!((hook.payload, hook.slot_values.len()), (None, 0), "{label}");
+                assert_eq!(
+                    hook.scratch_dir,
+                    start.scratch_dir.join(facts.run_id.as_deref().unwrap()),
+                    "{label}: the failed run's own dir"
+                );
+                assert_eq!(
+                    hook.run_token.as_str(),
+                    format!("{}-on_fail", facts.run_id.as_deref().unwrap()),
+                    "{label}"
+                );
+                assert_eq!(hook.service.as_deref(), Some("svc"), "{label}: stamped");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_on_error_service_runs_on_fail_after_the_run_and_before_cleanup() {
+        let runner = RecordingRunner::faulting_on("run");
+        let log = runner.log();
+        let sink = RecordingSink::shared();
+        let mut svc = fault_policy_service(
+            "hot",
+            runner,
+            vec![Tick::Elapsed, Tick::UntilStop],
+            true,
+            &sink,
+        );
+        svc.on_fail = RecordingRunner::body("on_fail");
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "paused:hot:true");
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["init", "run", "on_fail", "cleanup"],
+            "on_fail runs after its run and before the stop's cleanup"
+        );
+    }
+
+    #[test]
+    fn a_fault_in_on_fail_is_logged_once_and_never_runs_it_again() {
+        let inner = Arc::new(HookedFactsRunner {
+            facts: facts_of(Signal::Fault("daemon.afk:3: fail".into()), "r1"),
+            hooks: Mutex::new(Vec::new()),
+            hook_fault: Some("daemon.afk:9: notify.sh: command failed (exit status 1)".into()),
+        });
+        let (runner, rx, sink, _reporter) = fault_stop_rig(
+            Arc::clone(&inner) as Arc<dyn StepsRunner + Send + Sync>,
+            true,
+        );
+        let runner = runner.with_on_fail(RecordingRunner::body("on_fail"));
+
+        let facts = runner.run_once_facts(&base());
+
+        assert_eq!(facts.outcome, Signal::Fault("daemon.afk:3: fail".into()));
+        assert_eq!(inner.hooks().len(), 1, "no second call");
+        assert_eq!(
+            sink.stream_texts(),
+            vec![
+                (
+                    LogStream::Stderr,
+                    "[svc] on_fail failed: daemon.afk:9: notify.sh: command failed (exit status 1)\n"
+                        .to_owned()
+                ),
+                (
+                    LogStream::Stderr,
+                    "[svc] stopped after a faulted run: daemon.afk:3: fail\n".to_owned()
+                ),
+            ],
+            "one line for the hook, then the stop's own"
+        );
+        assert_eq!(drain(&rx), [r#"Stop("svc")"#.to_owned()]);
+    }
+
+    #[test]
+    fn a_faulted_init_never_runs_on_fail() {
+        let inner = Arc::new(RecordingRunner::faulting_on("init"));
+        let log = inner.log();
+        let (runner, rx, sink, reporter) = fault_stop_rig(
+            Arc::clone(&inner) as Arc<dyn StepsRunner + Send + Sync>,
+            true,
+        );
+        let runner = runner.with_on_fail(RecordingRunner::body("on_fail"));
+
+        let signal = runner.run_body(&base(), &RecordingRunner::body("init"));
+
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert_eq!(*log.lock().unwrap(), ["init"], "no on_fail after init");
+        assert_eq!(
+            (drain(&rx), sink.texts(), reporter.snapshot()),
+            (vec![], Vec::<String>::new(), Vec::<String>::new())
+        );
+    }
+
     /// A service carrying the `stop_on_error` policy under test, with tagged
     /// `init`/`cleanup` bodies and its **own** capturing sink so an end-to-end
     /// assertion reads the operator-visible diagnostic as well as the tag log. The
@@ -2898,6 +3256,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(ticks)),
             init: RecordingRunner::body("init"),
             cleanup: RecordingRunner::body("cleanup"),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: Arc::clone(sink) as Arc<dyn LogSink>,
@@ -3178,6 +3537,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             init: Body::default(),
             cleanup: StepLogRunner::body(&["cleanup"]),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -4009,6 +4369,7 @@ mod tests {
             runner: Arc::new(runner),
             init: Body::default(),
             cleanup: Body::default(),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -4091,6 +4452,7 @@ mod tests {
             runner: Arc::new(runner_a),
             init: Body::default(),
             cleanup: Body::default(),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -4275,6 +4637,7 @@ mod tests {
             runner: Arc::new(runner_a),
             init: Body::default(),
             cleanup: Body::default(),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -5195,6 +5558,7 @@ mod tests {
             runner: Arc::new(runner),
             init: Body::default(),
             cleanup: Body::default(),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -5483,6 +5847,7 @@ mod tests {
             // counts on both sides of the arm/cleanup bracket.
             init: RecordingRunner::body("init"),
             cleanup: RecordingRunner::body("cleanup"),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -5638,6 +6003,7 @@ mod tests {
             runner: Arc::new(runner),
             init: Body::default(),
             cleanup: Body::default(),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -6005,6 +6371,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(vec![Tick::Interrupted])),
             init: Body::default(),
             cleanup: Body::default(),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -7074,6 +7441,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(Vec::new())),
             init: StepLogRunner::body(&["init"]),
             cleanup: StepLogRunner::body(&["cleanup", "cleanup-2"]),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink,
@@ -7857,6 +8225,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             init: RecordingRunner::body("init"),
             cleanup: RecordingRunner::body("cleanup"),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -7986,6 +8355,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(vec![Tick::UntilStop])),
             init: RecordingRunner::body("init"),
             cleanup: Body::default(),
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),
@@ -9534,6 +9904,7 @@ mod tests {
             clock: Arc::new(FakeClock::new(ticks)),
             init,
             cleanup,
+            on_fail: Body::default(),
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: stdio_sink(),

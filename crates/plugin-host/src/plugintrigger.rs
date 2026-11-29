@@ -291,27 +291,31 @@ fn settings_secrets(schema: &PluginSchema, kind: &str, tree: &SettingsTree) -> S
 
 /// A service's trigger hooks, each empty when unfilled.
 #[derive(Debug, Clone, Default)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "each field is named for the afk language's slot it holds: `on_claim`, `on_done`…"
-)]
 struct Hooks {
     on_claim: Body,
     on_done: Body,
     on_park: Body,
+    /// The kind's own `on_fail`, passed the item: the terminal one after the unit's last
+    /// attempt, when the kind's manifest declares one.
     on_fail: Body,
+    /// The service's own `on_fail`, passed the run and the outcome alone: after each faulted
+    /// attempt, when the kind's manifest declares none.
+    service_fail: Body,
 }
 
 impl Hooks {
-    /// The bodies `hooks` fills; lowering refuses any other slot name.
-    fn of(hooks: &[(String, Body)]) -> Self {
+    /// The bodies `hooks` fills; lowering refuses any other slot name. The service's
+    /// `on_fail` is the kind's own when its manifest `declares_on_fail`, else the generic one
+    /// every service has.
+    fn of(hooks: &[(String, Body)], declares_on_fail: bool) -> Self {
         let mut out = Self::default();
         for (name, body) in hooks {
             let slot = match name.as_str() {
                 "on_claim" => &mut out.on_claim,
                 "on_done" => &mut out.on_done,
                 "on_park" => &mut out.on_park,
-                "on_fail" => &mut out.on_fail,
+                "on_fail" if declares_on_fail => &mut out.on_fail,
+                "on_fail" => &mut out.service_fail,
                 _ => continue,
             };
             slot.clone_from(body);
@@ -448,7 +452,13 @@ impl PluginSpine {
                 .get(&decl.kind)
                 .map_or_default(|kind| kind.slot_values.clone()),
             secrets: settings_secrets(&decl.schema, &decl.kind, settings),
-            hooks: Hooks::of(hooks),
+            hooks: Hooks::of(
+                hooks,
+                decl.schema
+                    .triggers
+                    .get(&decl.kind)
+                    .is_some_and(|kind| kind.settings.key("on_fail").is_some()),
+            ),
         })
     }
 
@@ -1957,6 +1967,25 @@ impl UnitsHalf for PluginUnits {
         }
     }
 
+    /// Runs the service's own `on_fail` after an attempt that faulted, in the attempt's kept
+    /// dir, a kind with no `on_fail` of its own being the only one that has it here. Its
+    /// fault is only diagnosed.
+    fn after_fault(
+        &self,
+        unit: &PluginUnit,
+        runner: &(dyn StepsRunner + Sync),
+        ctx: &RunContext,
+        diag: &Diagnostics,
+    ) {
+        let body = &self.hooks.service_fail;
+        if body.is_empty() {
+            return;
+        }
+        if let Signal::Fault(reason) = runner.run_hook(ctx, body) {
+            diag.err(&format_args!("on_fail failed for {}: {reason}", unit.key));
+        }
+    }
+
     /// Runs the post-run hook `outcome` picks, after `finish`; its fault is only diagnosed.
     fn after_finish(
         &self,
@@ -2542,6 +2571,23 @@ main = true
         /// `kanban` is installed as `@local/kanban`, and its main kind registered as
         /// `@local/kanban.card`.
         fn kanban_named(name: &str, calls: &[&str], replies: &[(&str, &[&str])]) -> Self {
+            Self::kanban_kind(name, "card", calls, replies)
+        }
+
+        /// [`kanban`](Self::kanban)'s plugin, with its trigger kind `pr` as its
+        /// [`decl`](Self::decl): the kind whose manifest declares no `on_fail`.
+        fn kanban_prs(calls: &[&str], replies: &[(&str, &[&str])]) -> Self {
+            Self::kanban_kind("@acme/kanban", "pr", calls, replies)
+        }
+
+        /// [`kanban_named`](Self::kanban_named)'s plugin, with its trigger kind `kind` as its
+        /// [`decl`](Self::decl).
+        fn kanban_kind(
+            name: &str,
+            kind: &str,
+            calls: &[&str],
+            replies: &[(&str, &[&str])],
+        ) -> Self {
             let tmp = tempfile::tempdir().expect("tempdir");
             let log = tmp.path().join("calls.jsonl");
             let hello = serde_json::json!({"ok": true, "proto": 2, "calls": calls}).to_string();
@@ -2562,7 +2608,7 @@ main = true
             let exec = dir.join("bot");
             std::fs::write(&exec, body).expect("write the plugin executable");
             std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-            let kind = format!("{}.card", crate::plugins::install_name(name));
+            let kind = format!("{}.{kind}", crate::plugins::install_name(name));
             let decl = discovered(tmp.path(), &kind);
             Self {
                 tmp,
@@ -6394,6 +6440,159 @@ main = true
             );
             assert_eq!(armed.runs_failed().len(), 1, "{label}");
         }
+    }
+
+    /// A `pr` service of `@acme/kanban`, whose kind declares no `on_fail`: its attempts each
+    /// fault on a refused `move_to`, and `on_fail` is the service's own.
+    fn faulting_pr_service(
+        plugin: &Plugin,
+        max_attempts: &str,
+        on_fail: &[(&str, Vec<Act>)],
+    ) -> (Armed, HookRunner) {
+        let settings = vec![
+            scalar("repo", "acme/web"),
+            scalar("max_attempts", max_attempts),
+        ];
+        let armed = Armed::assemble(
+            plugin,
+            settings,
+            "cards",
+            &["cards"],
+            None,
+            None,
+            None,
+            &[hook("on_fail")],
+        );
+        let attempt = Act::Call(
+            "move_to",
+            vec![(None, card_of("kanban:3")), (None, text("Doing"))],
+        );
+        let mut acts = vec![("attempt", vec![attempt])];
+        acts.extend(on_fail.iter().cloned());
+        (armed, HookRunner::new(&acts))
+    }
+
+    #[test]
+    fn a_kind_with_no_on_fail_gets_the_services_after_each_faulted_attempt() {
+        let plugin = Plugin::kanban_prs(
+            &[],
+            &[("poll", &[&card("kanban:3"), IDLE]), ("call", &[READ_ONLY])],
+        );
+        let (armed, runner) = faulting_pr_service(&plugin, "2", &[]);
+
+        assert!(
+            !run_next(&armed, &runner),
+            "a failed unit takes the interval"
+        );
+
+        assert_eq!(
+            runner.ran(),
+            ["attempt", "on_fail", "attempt", "on_fail"],
+            "once per faulted attempt, and nothing after the finish"
+        );
+        let attempts = lock(&runner.attempts).clone();
+        let hooks = lock(&runner.contexts).clone();
+        assert_eq!((attempts.len(), hooks.len()), (2, 2));
+        for (attempt, hook) in attempts.iter().zip(&hooks) {
+            assert_eq!(
+                hook.scratch_dir, attempt.scratch_dir,
+                "the attempt's own dir"
+            );
+            assert!(hook.scratch_dir.is_dir());
+            assert_eq!(hook.payload, None, "no item: (run, outcome) alone");
+            assert_eq!(hook.slot_values, Vec::<Value>::new());
+            assert_eq!(hook.claim, attempt.claim);
+            let outcome = hook.post_run.clone().expect("an outcome");
+            assert!(!outcome.ok);
+            assert!(
+                outcome.error.contains("board is read-only"),
+                "{}",
+                outcome.error
+            );
+            assert!(!hook.stop.is_stopped());
+        }
+        assert_ne!(hooks[0].scratch_dir, hooks[1].scratch_dir);
+        assert_eq!(
+            armed.logged(),
+            "",
+            "nothing is diagnosed: {}",
+            armed.logged()
+        );
+    }
+
+    #[test]
+    fn no_on_fail_runs_after_a_clean_attempt_and_the_generic_slot_is_not_the_post_run_one() {
+        let plugin = Plugin::kanban_prs(&[], &[("poll", &[&card("kanban:3"), IDLE])]);
+        let (armed, runner) = faulting_pr_service(&plugin, "1", &[]);
+        let runner = HookRunner {
+            acts: BTreeMap::new(),
+            ..runner
+        };
+
+        assert!(run_next(&armed, &runner), "a clean unit did work");
+        assert_eq!(runner.ran(), ["attempt"]);
+
+        let given = [hook("on_fail")];
+        let generic = Hooks::of(&given, false);
+        assert!(!generic.service_fail.is_empty());
+        assert!(
+            generic.after(UnitOutcome::Failed).1.is_empty(),
+            "the terminal hook finds nothing for the generic slot"
+        );
+        let own = Hooks::of(&given, true);
+        assert!(own.service_fail.is_empty());
+        assert!(!own.after(UnitOutcome::Failed).1.is_empty());
+    }
+
+    #[test]
+    fn a_kind_that_declares_on_fail_keeps_it_as_the_one_after_the_finish() {
+        // `card` declares `on_fail (run, card, outcome)`: it runs once after the unit's last
+        // attempt, never after each.
+        let plugin = Plugin::kanban(
+            &[],
+            &[("poll", &[&card("kanban:3"), IDLE]), ("call", &[READ_ONLY])],
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::hooked(&plugin, &[hook("on_fail")], &journal);
+        let attempt = Act::Call(
+            "move_to",
+            vec![(None, card_of("kanban:3")), (None, text("Doing"))],
+        );
+        let runner = HookRunner::new(&[("attempt", vec![attempt])]);
+
+        run_next(&armed, &runner);
+
+        assert_eq!(runner.ran(), ["attempt", "on_fail"]);
+        let hooks = lock(&runner.contexts).clone();
+        assert!(
+            matches!(hooks[0].payload, Some(Payload::Item(_))),
+            "its own on_fail is passed the item"
+        );
+    }
+
+    #[test]
+    fn a_faulting_service_on_fail_is_diagnosed_once() {
+        let plugin = Plugin::kanban_prs(
+            &[],
+            &[("poll", &[&card("kanban:3"), IDLE]), ("call", &[READ_ONLY])],
+        );
+        let failing = Act::Call(
+            "move_to",
+            vec![(None, card_of("kanban:3")), (None, text("Done"))],
+        );
+        let (armed, runner) = faulting_pr_service(&plugin, "1", &[("on_fail", vec![failing])]);
+
+        run_next(&armed, &runner);
+
+        assert_eq!(runner.ran(), ["attempt", "on_fail"], "no second call");
+        let logged = armed.logged();
+        assert_eq!(
+            logged
+                .matches("on_fail failed for kanban:3: @acme/kanban.move_to: board is read-only")
+                .count(),
+            1,
+            "{logged}"
+        );
     }
 
     #[test]

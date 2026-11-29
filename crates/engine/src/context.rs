@@ -22,6 +22,7 @@ use crate::queue::HeldPlace;
 use crate::report::ReportHandle;
 use crate::sandbox::{SandboxPolicy, SandboxStack};
 use crate::secret::Mask;
+use crate::step::RunFacts;
 use crate::sync::StopToken;
 use crate::trace::TraceHandle;
 use crate::worktree::{BackingStore, Worktree};
@@ -344,6 +345,17 @@ impl RunContext {
         self
     }
 
+    /// The context a finished run's `on_fail` runs in: this one with the run's payload and
+    /// slot values cleared, so the hook is passed the run and its outcome alone, `facts`'
+    /// fault and duration as that outcome, and a live stop that only a force quit cuts short.
+    #[must_use]
+    pub fn after_fault(mut self, facts: &RunFacts) -> Self {
+        self.payload = None;
+        self.slot_values.clear();
+        self.post_run = Some(facts.post_run(false));
+        self.with_live_stop()
+    }
+
     /// A copy of this context carrying what the trigger passes its run slots.
     #[must_use]
     pub fn with_payload(mut self, payload: Payload) -> Self {
@@ -662,6 +674,43 @@ mod tests {
         assert!(
             matches!(rx.recv().unwrap().command, ServiceControl::Restart { name } if name == "svc")
         );
+    }
+
+    #[test]
+    fn after_fault_drops_the_payload_and_slot_values_and_carries_the_fault() {
+        use crate::payload::WebhookRequest;
+        use crate::signal::Signal;
+        use std::time::Duration;
+        let request = WebhookRequest {
+            method: "POST".to_owned(),
+            path: "/hook/déploiement".to_owned(),
+            body: "{\"msg\":\"héllo ✓\"}".to_owned(),
+            headers: BTreeMap::new(),
+        };
+        let mut run = ctx().with_payload(Payload::Request(request));
+        run.slot_values.push(Value::Str("repo — 日本".into()));
+        let stop = StopToken::new();
+        stop.stop();
+        let run = run.with_stop(stop);
+        let facts = RunFacts::of(Signal::Fault("daemon.afk:4: boom — 失敗".into()))
+            .with_duration(Duration::from_millis(1_500));
+        let hook = run.clone().after_fault(&facts);
+        assert_eq!(hook.payload, None);
+        assert_eq!(hook.slot_values, Vec::<Value>::new());
+        assert_eq!(
+            hook.post_run,
+            Some(PostRun {
+                ok: false,
+                duration: Duration::from_millis(1_500),
+                error: "daemon.afk:4: boom — 失敗".into(),
+            })
+        );
+        assert!(!hook.stop.is_stopped(), "a hook runs to its end");
+        // Where and as whom it runs are the run's own.
+        assert_eq!(hook.working_dir, run.working_dir);
+        assert_eq!(hook.scratch_dir, run.scratch_dir);
+        assert_eq!(hook.run_token, run.run_token);
+        assert!(run.payload.is_some(), "the run's own context is untouched");
     }
 
     #[test]

@@ -758,6 +758,7 @@ plugin's, may declare one:
 | `on_run`       | slot                                     | required                 | once per run, passed what the kind passes |
 | `on_start`     | slot                                     | empty                    | once when the service starts; no parameters |
 | `on_stop`      | slot                                     | empty                    | once when it stops, always; no parameters |
+| `on_fail`      | slot                                     | empty                    | once after each run that faults; passed `run` and `outcome` |
 | `work_dir`     | `str`, absolute                          | afkd's working directory | a relative one is an error, even `"."` |
 | `jail`         | a jail's name                            | unconfined               | wraps every slot, hooks included ([Jails](#jails)) |
 | `queue`        | a lane, or `heavy(priority=…, weight=…)` | no lane                  | [Queues](#queues) |
@@ -777,8 +778,8 @@ waits for `s`. A reload reads it the same way for a service it adds: one that `a
 starts as the reload adds it, and one written `autostart false` stays stopped. Changing
 `autostart` on a service already there starts or stops nothing; it applies at the next boot.
 
-`stop_on_fail true` stops the service on its **first** faulted run: that run finishes,
-`on_stop` runs, and the service stops exactly as `afkd.stop(self)` would stop it — start
+`stop_on_fail true` stops the service on its **first** faulted run: that run finishes, its
+`on_fail` runs, then `on_stop` runs, and the service stops exactly as `afkd.stop(self)` would stop it — start
 it again with `s`. It covers runs only: a faulted `on_start` already stops the service, and
 a faulted `on_stop` is logged and ignored.
 
@@ -793,6 +794,13 @@ card with no restart asked for.
   faults, no run happens and `on_stop proc()` still runs.
 - `on_run proc(…)` runs once per run. Runs of one service never overlap: an event that arrives
   during a run coalesces into one pending run.
+- `on_fail proc(run, outcome)` runs once after each run that faults, whatever the fault: a
+  `fail(…)`, a runtime error or a `$` line's 10-minute bound. It runs in the failed run's own
+  directory, so `run.id` is that run's, with `outcome.error.message` its fault and
+  `outcome.duration` its span, and before `on_stop` when `stop_on_fail` stops the service. It
+  never runs after a run that ends well or parks, nor after a faulted `on_start`. A fault in
+  it is logged once and does not run it again. A tracker kind's own `on_fail` takes the item
+  too and replaces it.
 - `on_stop proc()` runs once when the service stops: after a clean stop, a faulted run or a
   faulted `on_start`. It does not run after each run, and it has to tolerate an `on_start`
   that never finished. A daemon quit stops the services in bands by their typical run time,
@@ -1018,13 +1026,15 @@ reach every copy.
 ### Slots and payloads
 
 A service's slots have two owners. The base service owns `on_start proc()` and `on_stop proc()`,
-identical in every service and passed nothing, since they are not part of any run. The
+identical in every service and passed nothing, since they are not part of any run, and
+`on_fail proc(run, outcome)`, run after each run that faults. The
 trigger kind owns everything about runs: which run slots exist (`on_run`, and for a tracker
 its hooks) and what each is passed.
 
 | Kind                                             | Slot                    | Parameters                                          |
 |--------------------------------------------------|-------------------------|-----------------------------------------------------|
 | every kind                                       | `on_start`, `on_stop`   | none                                                |
+| every kind                                       | `on_fail`               | `run: afkd.Run, outcome: afkd.Outcome`              |
 | the clock kinds and `manual`                     | `on_run`                | `run: afkd.Run`                                     |
 | `fswatch`                                        | `on_run`                | `run: afkd.Run, changes: list[str]`                 |
 | `webhook`                                        | `on_run`                | `run: afkd.Run, request: webhook.Request`      |

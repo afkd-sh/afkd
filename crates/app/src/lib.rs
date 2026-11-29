@@ -1500,6 +1500,7 @@ fn build_service(
         clock: Arc::new(SystemClock),
         init: wrap_service_sandbox(service.sandbox.as_deref(), service.init.as_ref()),
         cleanup: wrap_service_sandbox(service.sandbox.as_deref(), service.cleanup.as_ref()),
+        on_fail: service_on_fail(service, providers),
         lifecycle_base,
         host_requirements,
         sink,
@@ -1528,6 +1529,23 @@ fn service_hooks(service: &Service) -> Vec<(String, Body)> {
             (hook.name.clone(), body)
         })
         .collect()
+}
+
+/// `service`'s own `on_fail`, confined as `init` is, for the supervisor to run after each
+/// run that faults. Only a compiled-in kind has it here: a plugin kind's spine runs it, as
+/// its own `on_fail` or the service's, through [`service_hooks`].
+fn service_on_fail(service: &Service, providers: &ProviderRegistry) -> Body {
+    if !matches!(
+        providers.trigger(&service.trigger.kind),
+        Some(TriggerProvision::Builtin(_))
+    ) {
+        return Body::default();
+    }
+    service
+        .hooks
+        .iter()
+        .find(|hook| hook.name == "on_fail")
+        .map_or_default(|hook| wrap_service_sandbox(service.sandbox.as_deref(), hook.body.as_ref()))
 }
 
 /// The central base every service's run tree hangs under: an explicit `runs_dir`
@@ -4682,5 +4700,111 @@ develop :: service(kanban) {
             ["@{run:scratch_dir}"],
             "the run's scratch dir, which the sandbox never listed"
         );
+    }
+
+    #[test]
+    fn a_compiled_in_kinds_on_fail_is_the_supervisors_and_a_plugin_kinds_is_its_spines() {
+        // A compiled-in kind's `on_fail`, confined by the service's jail, is run by the
+        // supervisor's bracket after each faulted run. A plugin kind's, its own or the
+        // generic one, reaches its spine through `service_hooks` and is never the
+        // supervised service's, or it would run twice.
+        let (_dir, entry, plugins) = afkd_plugin_host::testutil::installed_tree(&[
+            (
+                "daemon.afk",
+                r#"import "afkd"; import "svc:interval"
+
+import "@acme/kanban"
+
+work_jail :: jail {
+  read_only [ "/usr/", "/etc/" ]
+  network   []
+}
+
+nightly :: service(interval) {
+  every 1h
+  jail  work_jail
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+  on_fail proc(run: afkd.Run, outcome: afkd.Outcome) {
+    $ echo "failed: #{run.id}"
+  }
+}
+
+quiet :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+develop :: service(kanban) {
+  board   "Sprint — 監視"
+  jail    work_jail
+  on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    $ echo "failed: #{run.id}"
+  }
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ make
+  }
+}
+"#,
+            ),
+            ("plugins/@examples/web_ui.afk", "token \"s3cret — 日本\"\n"),
+        ]);
+        let outcome = configload::collecting(&entry, &plugins, agents());
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        let config = outcome.config.expect("the config lowers");
+        let providers = ProviderRegistry::with_plugins(plugins);
+        let named = |name: &str| {
+            config
+                .services
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("no service `{name}`"))
+        };
+
+        let nightly = service_on_fail(named("nightly"), &providers);
+        let written = named("nightly")
+            .hooks
+            .iter()
+            .find(|hook| hook.name == "on_fail")
+            .and_then(|hook| hook.body.as_deref());
+        assert!(written.is_some());
+        assert_eq!(nightly.code(), written, "the written code");
+        assert_eq!(nightly.sandbox(), Some("work_jail"), "confined as init is");
+        assert!(service_on_fail(named("quiet"), &providers).is_empty());
+        assert!(
+            service_on_fail(named("develop"), &providers).is_empty(),
+            "a plugin kind's spine runs it"
+        );
+        assert!(
+            service_hooks(named("develop"))
+                .iter()
+                .any(|(name, body)| name == "on_fail" && !body.is_empty()),
+            "and gets it from service_hooks"
+        );
+
+        let services = build_services(
+            &providers,
+            &config,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("builds");
+        let built = |name: &str| {
+            services
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("no built service `{name}`"))
+        };
+        assert_eq!(built("nightly").on_fail, nightly);
+        assert!(built("quiet").on_fail.is_empty());
+        assert!(built("develop").on_fail.is_empty());
     }
 }

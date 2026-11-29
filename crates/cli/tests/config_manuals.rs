@@ -411,6 +411,10 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
         "schema::service_reserved()".to_owned(),
         names(&schema::service_reserved()),
     ));
+    rows.push((
+        "schema::service_hooks()".to_owned(),
+        names(&schema::service_hooks()),
+    ));
     for kind in schema::TRIGGER_KINDS {
         let trigger = schema::trigger(kind).expect("a compiled-in trigger kind has a schema");
         rows.push((

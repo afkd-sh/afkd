@@ -629,7 +629,7 @@ What the runtime itself hands you has a type in `import "afkd"`, a webhook's req
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `afkd.Run` | `id`, `scratch_dir`, `machine`, `service`, `instance` | the first parameter of every run slot; a script's `main` takes none |
-| `afkd.Outcome` | `duration`, `error` | the finishing slots of tracker kinds |
+| `afkd.Outcome` | `duration`, `error` | every service's `on_fail`, and the finishing slots of tracker kinds |
 | `afkd.Scope` | none | the calls `with` enters |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook's `on_run` |
 | `afkd.Service` | `name` | `self`, and a service's name |

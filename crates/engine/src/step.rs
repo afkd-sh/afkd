@@ -224,6 +224,16 @@ pub trait StepsRunner {
     /// `run_once` derives it; an empty body is an immediate [`Signal::Proceed`].
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal;
 
+    /// Runs a service's `on_fail` `body` once in the context `base`, the failed run's own
+    /// kept directory and token ([`RunContext::after_fault`]). The default is
+    /// [`run_body`](StepsRunner::run_body), which mints that directory afresh; a runner that
+    /// owns a run directory runs the body where it is handed instead, opening no `run.log`
+    /// or trace, since the run's own are closed. An empty body is an immediate
+    /// [`Signal::Proceed`].
+    fn run_hook(&self, base: &RunContext, body: &Body) -> Signal {
+        self.run_body(base, body)
+    }
+
     /// Holds the service's [`InFlight`](crate::run::InFlight) latch for work that is a run
     /// in flight before the run itself begins, as a claim-bearing beat is once it has the
     /// lane; `None` once a reload's restart has wound the arm, and the work must not start.

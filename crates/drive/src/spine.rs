@@ -24,7 +24,7 @@ use afkd_engine::report::ReportHandle;
 use afkd_engine::run::RunGate;
 use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::signal::Signal;
-use afkd_engine::step::{RunFacts, StepsRunner};
+use afkd_engine::step::{RunFacts, RunVerdict, StepsRunner};
 use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{drive_poll_loop, DriveOutcome, PollBeat, Trigger};
 use afkd_lang::{DurationSpec, Secrets, Value};
@@ -319,6 +319,20 @@ pub trait UnitsHalf: Send + Sync {
         _n: u32,
         _max: u32,
         _facts: &RunFacts,
+        _diag: &Diagnostics,
+    ) {
+    }
+
+    /// One attempt faulted and was not parked, run after it, in its kept dir and once its
+    /// transcripts are closed, so nothing the hook does is recorded in the attempt's own
+    /// `run.log` or `trace.jsonl`. `ctx` is that attempt's own scratch dir and carries its
+    /// fault, its duration and no payload; it runs under a live stop. The hook of a service's
+    /// own `on_fail`; failures are logged, never propagated, and change nothing.
+    fn after_fault(
+        &self,
+        _unit: &Self::Unit,
+        _runner: &(dyn StepsRunner + Sync),
+        _ctx: &RunContext,
         _diag: &Diagnostics,
     ) {
     }
@@ -1014,7 +1028,7 @@ impl<U: UnitsHalf> UnitTrigger<U> {
             },
         );
         let mut ctx = self
-            .unit_context(unit, scratch.clone(), RunToken::new(name))
+            .unit_context(unit, scratch.clone(), RunToken::new(name.clone()))
             .with_stop(stop.clone());
         // The watch's inbox rides the context to the worker, which delivers what arrives
         // into the live conversation.
@@ -1059,15 +1073,28 @@ impl<U: UnitsHalf> UnitTrigger<U> {
         let outcome = classified
             .take()
             .unwrap_or_else(|| self.units.classify(unit, &scratch, &facts));
+        // Close the watch and the transcripts first, on every path, so they are complete
+        // before they move and before a hook runs beside them.
+        drop(watch_guard);
+        drop(run_log);
         if let Some((_, dispose)) = &self.ephemeral {
-            // Close the watch and the transcripts first, so they are complete before they move.
-            drop(watch_guard);
-            drop(run_log);
             dispose(
                 &scratch,
                 Some(&self.scratch_root),
                 outcome == UnitOutcome::Clean,
             );
+        }
+        // A fault the trigger did not park is a failed run: its `on_fail`, in the dir it is
+        // kept in. Its transcripts are closed, so the hook is recorded in neither.
+        if facts.verdict() == RunVerdict::Failed {
+            let ctx = self
+                .unit_context(
+                    unit,
+                    self.scratch_root.join(&name),
+                    self.hook_token(unit, &format!("fail-{n}")),
+                )
+                .after_fault(&facts);
+            self.units.after_fault(unit, runner, &ctx, &self.diag);
         }
         (outcome, facts, unheard)
     }
@@ -1242,6 +1269,7 @@ mod tests {
     use super::*;
     use crate::claim::{is_claim, CLAIM_MARKER};
     use crate::TASK_FILE;
+    use afkd_engine::action::PostRun;
     use afkd_engine::claimjournal::ClaimJournal;
     use afkd_engine::control::ControlHandle;
     use afkd_engine::log::RUN_LOG_FILE;
@@ -1386,6 +1414,9 @@ mod tests {
         finish_hook_fault: Mutex<Option<String>>,
         /// Every context a hook was handed, in order.
         hook_contexts: Mutex<Vec<RunContext>>,
+        /// Every context `after_fault` was handed, in order, with whether its scratch dir
+        /// existed at the time of the call.
+        fail_contexts: Mutex<Vec<(RunContext, bool)>>,
     }
 
     /// One comment on the scripted unit.
@@ -1653,6 +1684,16 @@ mod tests {
             _diag: &Diagnostics,
         ) {
             lock(&self.script.attempt_marks).push((n, max));
+        }
+
+        fn after_fault(
+            &self,
+            _unit: &ScriptUnit,
+            _runner: &(dyn StepsRunner + Sync),
+            ctx: &RunContext,
+            _diag: &Diagnostics,
+        ) {
+            lock(&self.script.fail_contexts).push((ctx.clone(), ctx.scratch_dir.is_dir()));
         }
 
         fn finish(
@@ -2303,6 +2344,105 @@ mod tests {
         ) -> Result<Box<dyn afkd_engine::action::PluginScope>, String> {
             Err(format!("{install}.{withable}: not entered here"))
         }
+    }
+
+    /// A runner whose attempt faults after it writes the `park` marker: a run its trigger
+    /// parks, which is not a failed one.
+    struct ParkingFaultRunner;
+    impl StepsRunner for ParkingFaultRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            std::fs::write(base.scratch_dir.join(PARK_MARKER), b"").unwrap();
+            Signal::Fault("daemon.afk:5: asked a question — 提問".into())
+        }
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    #[test]
+    fn each_faulted_attempt_runs_after_fault_in_its_own_kept_dir() {
+        // Two attempts under `max_attempts 2`, both faulting, in an ephemeral service:
+        // each gets its own call, in `scratch_root/<that attempt's run id>`, which exists
+        // by then although the attempt ran in temp, carrying its own fault and no payload.
+        let h = Harness::with(
+            Script::shared(),
+            &ScriptCfg {
+                max_attempts: 2,
+                ..ScriptCfg::default()
+            },
+        )
+        .ephemeral();
+        let fault = |n: u32| format!("daemon.afk:3: cargo test: {n} failed — 失敗");
+        let attempt = |n: u32| RunFacts {
+            duration: Duration::from_millis(40 * u64::from(n)),
+            ..RunFacts::of(Signal::Fault(fault(n)))
+        };
+        let runner = FactsRunner::new([attempt(1), attempt(2)]);
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        let attempts = runner.attempts();
+        assert_eq!(attempts.len(), 2);
+        let calls = lock(&h.script.fail_contexts).clone();
+        assert_eq!(calls.len(), 2, "one call per faulted attempt");
+        for (i, (ctx, existed)) in calls.iter().enumerate() {
+            let n = u32::try_from(i + 1).unwrap();
+            let id = attempts[i].file_name().unwrap();
+            assert_eq!(ctx.scratch_dir, h.scratch_root.join(id), "attempt {n}");
+            assert!(existed, "attempt {n}: its kept dir exists at the call");
+            assert_eq!(ctx.run_token.as_str(), format!("issue-7-fail-{n}"));
+            assert_eq!(
+                ctx.post_run,
+                Some(PostRun {
+                    ok: false,
+                    duration: Duration::from_millis(40 * u64::from(n)),
+                    error: fault(n),
+                }),
+                "attempt {n}: its own fault"
+            );
+            assert_eq!(ctx.payload, None, "attempt {n}");
+            assert!(ctx.slot_values.is_empty(), "attempt {n}");
+            assert_eq!(ctx.claim.as_deref(), Some("acme/widgets#7"), "attempt {n}");
+            assert_eq!(ctx.extra_env["SCRIPT_ISSUE_NUMBER"], "7", "attempt {n}");
+        }
+        assert_ne!(calls[0].0.scratch_dir, calls[1].0.scratch_dir);
+        assert!(
+            h.scratch_root
+                .join(attempts[0].file_name().unwrap())
+                .is_dir(),
+            "the faulted attempt is kept"
+        );
+    }
+
+    #[test]
+    fn a_clean_attempt_and_a_parked_one_run_no_after_fault() {
+        let h = Harness::new(Script::shared());
+        h.trigger.run_unit(
+            &FactsRunner::new([RunFacts::of(Signal::Proceed)]),
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+        assert!(lock(&h.script.fail_contexts).is_empty(), "a clean attempt");
+
+        let h = Harness::new(Script::shared());
+        h.trigger.run_unit(
+            &ParkingFaultRunner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+        assert_eq!(
+            h.script.finished()[0].1,
+            UnitOutcome::Park,
+            "the faulted attempt was parked"
+        );
+        assert!(lock(&h.script.fail_contexts).is_empty(), "a parked one");
     }
 
     #[test]
