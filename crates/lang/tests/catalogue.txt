@@ -3503,6 +3503,11 @@ daemon.afk:2:10: warning: this sh command duplicates fs.make_dir
   _ = sh("mkdir -p /srv/キャッシュ")
          ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call fs.make_dir(…), which needs no shell
+== warn/split_duplicates_lines ==
+daemon.afk:4:12: warning: str.split(…, "\n") duplicates str.lines
+  lines := str.split(message_text, "\n")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: str.lines(message_text) splits on \n and \r\n and leaves no empty last line after a final line end
 == warn/sh_interpolation ==
 daemon.afk:2:28: warning: sh pastes #{branch} into the command unquoted
   _ = sh("git checkout '日本 #{branch}' — 確認", timeout=1h)

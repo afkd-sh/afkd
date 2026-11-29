@@ -3782,6 +3782,11 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  _ = sh(\"mkdir -p /srv/キャッシュ\")\n}\n",
         ),
         main_case(
+            "warn/split_duplicates_lines",
+            "str.split(…, \"\\n\") duplicates str.lines",
+            "import \"std:str\"\n\ncount :: proc(message_text: str) -> int {\n  lines := str.split(message_text, \"\\n\")\n  len(lines)\n}\n",
+        ),
+        main_case(
             "warn/sh_interpolation",
             "sh pastes #{branch} into the command unquoted",
             "go :: proc(branch: str) {\n  _ = sh(\"git checkout '日本 #{branch}' — 確認\", timeout=1h)\n}\n",
@@ -4191,7 +4196,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 529;
+const SITES: usize = 530;
 
 #[test]
 fn the_catalogue_covers_every_site() {

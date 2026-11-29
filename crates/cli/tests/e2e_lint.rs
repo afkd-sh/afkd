@@ -159,6 +159,18 @@ fn cases() -> Vec<Case> {
                        git.fetch",
         },
         Case {
+            rule: "split-duplicates-lines",
+            tree: entry(main(&format!(
+                "import \"std:str\"\n\n{}",
+                manual(
+                    "    message_text := \"夜間 — 日本\\n✓ klart\\n\"\n    lines := \
+                     str.split(message_text, \"\\n\")\n    $ echo \"#{len(lines)} rader — 日本\"\n"
+                )
+            ))),
+            headline: "daemon.afk:8:14: warning: split-duplicates-lines: str.split(…, \"\\n\") \
+                       duplicates str.lines",
+        },
+        Case {
             rule: "sh-interpolation",
             tree: entry(main(&manual(
                 "    branch := \"feature/日本-ü\"\n    _ = sh(\"git checkout #{branch} — 確認\")\n",
@@ -830,10 +842,11 @@ fn the_newest_claude_models_lint_clean() {
 #[test]
 fn every_example_lints_clean() {
     // Each gallery lesson and the tour, linted by its entry file under the docs' check
-    // environment, has no `proc-description` finding: a described proc in an example has an
-    // item for each parameter and a `Returns` paragraph when it returns a value. The tour's
+    // environment, has no `proc-description` and no `split-duplicates-lines` finding: a described
+    // proc in an example has an item for each parameter and a `Returns` paragraph when it
+    // returns a value, and no example cuts a text at a line end with `str.split`. The tour's
     // `agents/agents.afk` keeps one finding of another rule, a skill no plugin of this test
-    // installs, so the assertion holds to this rule alone.
+    // installs, so the assertion holds to these rules alone.
     let mut entries: Vec<std::path::PathBuf> =
         std::fs::read_dir(Path::new(EXAMPLES).join("gallery"))
             .expect("read the gallery")
@@ -856,11 +869,15 @@ fn every_example_lints_clean() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let found: Vec<&str> = headlines(&stderr)
             .into_iter()
-            .filter(|line| line.contains(": warning: proc-description: "))
+            .filter(|line| {
+                line.contains(": warning: proc-description: ")
+                    || line.contains(": warning: split-duplicates-lines: ")
+            })
             .collect();
         assert!(
             found.is_empty() && matches!(out.status.code(), Some(0 | 1)),
-            "{shown}: a shipped example's description is not complete.\n{stdout}{stderr}"
+            "{shown}: a shipped example's description is not complete, or it splits a text at a \
+             line end instead of calling str.lines.\n{stdout}{stderr}"
         );
     }
 }

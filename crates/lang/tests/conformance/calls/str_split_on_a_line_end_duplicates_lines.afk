@@ -1,0 +1,16 @@
+// case: fail
+// spec: 14.19
+// A `str.split` whose separator is the literal `"\n"` is a warning at the whole call, written
+// out or piped, that points to `str.lines`; any other separator, one that is not a plain
+// literal and `"\\n"` pass, as does `str.lines` itself.
+import "std:str"
+
+tidy :: proc(message_text: str, separator: str) {
+  _ = str.split(message_text, "\n") // warning: str.split(…, "\n") duplicates str.lines // hint: str.lines(message_text) splits on \n and \r\n and leaves no empty last line after a final line end
+  _ = message_text |> str.split("\n") // warning: str.split(…, "\n") duplicates str.lines // hint: str.lines(message_text) splits on \n and \r\n and leaves no empty last line after a final line end
+  _ = str.split("夜間 — 日本\n✓ klart", "\n") // warning: str.split(…, "\n") duplicates str.lines // hint: str.lines("夜間 — 日本\n✓ klart") splits on \n and \r\n and leaves no empty last line after a final line end
+  _ = str.split(message_text, ",")
+  _ = str.split(message_text, separator)
+  _ = str.split(message_text, "\\n")
+  _ = str.lines(message_text)
+}

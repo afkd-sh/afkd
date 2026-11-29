@@ -5696,7 +5696,7 @@ impl<'a> Checker<'a> {
                 "$",
                 Words::Resolver,
             );
-            self.std_rules(sc, sh, &sig, &bound.args);
+            self.std_rules(sc, line.command.span, sh, &sig, &bound.args);
         }
         self.interps(sc, &line.command);
     }
@@ -7531,7 +7531,7 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(f) = &std {
-            self.std_rules(sc, f, &sig, &bound.args);
+            self.std_rules(sc, expr.span, f, &sig, &bound.args);
             // `sort`, `slice` and the rest give the type of the collection they are passed.
             if let Some(ty) = bound.collection.as_ref().and_then(|c| f.ret_from(c)) {
                 rets = vec![ty];
@@ -9253,7 +9253,14 @@ impl<'a> Checker<'a> {
     }
 
     /// The rules std functions add to their signatures (§14.1, §14.3, §14.4).
-    fn std_rules(&mut self, sc: &Scope<'a>, f: &StdFn, sig: &Signature, bound: &[Option<&'a Arg>]) {
+    fn std_rules(
+        &mut self,
+        sc: &Scope<'a>,
+        call: Span,
+        f: &StdFn,
+        sig: &Signature,
+        bound: &[Option<&'a Arg>],
+    ) {
         let arg = |name: &str| {
             sig.params
                 .iter()
@@ -9406,6 +9413,11 @@ impl<'a> Checker<'a> {
             (Some("csv"), _) => {
                 if let Some(sep) = arg("sep") {
                     self.csv_separator(sc, &sep.value);
+                }
+            }
+            (Some("str"), "split") => {
+                if let (Some(s), Some(sep)) = (arg("s"), arg("sep")) {
+                    self.split_duplicates_lines(sc, call, &s.value, &sep.value);
                 }
             }
             _ => {}
@@ -9649,6 +9661,31 @@ impl<'a> Checker<'a> {
             sc.file,
             Diagnostic::error(sep.span, message)
                 .hint("write one character, such as \";\" or \"\\t\""),
+        );
+    }
+
+    /// §14.19, §18.3: a `str.split` on a line end that `str.lines` covers.
+    fn split_duplicates_lines(&mut self, sc: &Scope<'a>, call: Span, s: &Expr, sep: &Expr) {
+        let ExprKind::Str(lit) = &strip_parens(sep).kind else {
+            return;
+        };
+        let shown = match lit.plain().as_deref() {
+            Some("\n") => "\\n",
+            Some("\r\n") => "\\r\\n",
+            _ => return,
+        };
+        let text = snippet(self.text(sc.file, s.span));
+        self.push(
+            sc.file,
+            Diagnostic::warning(
+                Lint::SplitDuplicatesLines,
+                call,
+                format!("str.split(…, \"{shown}\") duplicates str.lines"),
+            )
+            .hint(format!(
+                "str.lines({text}) splits on \\n and \\r\\n and leaves no empty last line after \
+                 a final line end"
+            )),
         );
     }
 

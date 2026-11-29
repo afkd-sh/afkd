@@ -1804,7 +1804,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that ask re
     ask reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match ask reviewer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 27 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 28 rules over 1 file
 ```
 
 **Errors**
@@ -8003,6 +8003,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `proc-reads-no-locals` | `<name> reads nothing of the code around it, so name it with ::`, at the local's name of a `name := proc(…) { … }` that is not `mut`, has no written type and whose proc has every parameter's type written and reads no local or parameter of the code around it, no `self` and no type parameter of its proc, with the hint `name :: <the proc as written>`, or `name :: <its header> { … }` when it spans lines. One passed as an argument, returned or put in a field is not reported | §6.4 |
 | `proc-description` | `the description of <proc> has no item for <parameter>`, `<proc> returns <type>, and its description has no Returns paragraph`, `the Returns paragraph of <proc> is not its description's last`, `the Returns paragraph of <proc> has no blank /// line before it` and `Parameters: of <proc> has no blank /// line before it`, at the name of a top-level or local `::` proc that has a description, with a hint that writes the missing item or paragraph. A proc with no description, a type parameter and a proc that returns nothing or `!` are not held to the part that does not apply | §1.2 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
+| `split-duplicates-lines` | `str.split(…, "\n") duplicates str.lines`, and `str.split(…, "\r\n") duplicates str.lines`, at a `str.split` call, written out or piped, whose separator is that string literal, with the hint `str.lines(<text>) splits on \n and \r\n and leaves no empty last line after a final line end`; any other separator, and one that is not a literal, is never reported | §14.19 |
 | `sh-interpolation` | `sh pastes #{<expr>} into the command unquoted`, at each `#{…}` of a string literal that is an `sh` call's command (one under `??`, an `if` or a call is not read), and at the call for a `:=` local the command is made of that is given one: the whole argument, or a `#{local}` of the string, followed through the `#{local}`s of other locals it is given, where the local holds only string literals, the `#{name}` of any other local being a paste of its own, with the note `<local> is given #{<expr>} here (daemon.afk:4)`, and the hint that writes the `$` line or `exec` list that runs the same, or names the safe form | §4.10, §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |
 | `unknown-model` | `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written `` | §7.2 |

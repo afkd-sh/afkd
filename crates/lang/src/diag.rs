@@ -73,6 +73,8 @@ pub enum Lint {
     NeverRuns,
     /// An `sh` or `exec` command that does what a std call does.
     ShDuplicatesStd,
+    /// A `str.split` on the literal line end `"\n"` or `"\r\n"`, which `str.lines` covers.
+    SplitDuplicatesLines,
     /// A `#{…}` in a string an `sh` call runs, which `sh` pastes into the shell line unquoted.
     ShInterpolation,
     /// An `as` that renames an import to the name it binds anyway.
@@ -122,13 +124,14 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::DigitGrouping,
         Self::UnusedValue,
         Self::NeverRuns,
         Self::ShDuplicatesStd,
+        Self::SplitDuplicatesLines,
         Self::ShInterpolation,
         Self::RedundantAs,
         Self::TooManyPositionals,
@@ -162,6 +165,7 @@ impl Lint {
             Self::UnusedValue => "unused-value",
             Self::NeverRuns => "never-runs",
             Self::ShDuplicatesStd => "sh-duplicates-std",
+            Self::SplitDuplicatesLines => "split-duplicates-lines",
             Self::ShInterpolation => "sh-interpolation",
             Self::RedundantAs => "redundant-as",
             Self::TooManyPositionals => "too-many-positionals",

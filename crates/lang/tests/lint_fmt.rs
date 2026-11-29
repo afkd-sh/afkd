@@ -149,6 +149,59 @@ fn lint_tree_takes_skipped_service_from_the_by_hand_pass() {
 }
 
 #[test]
+fn split_duplicates_lines_flags_a_split_on_either_line_end_and_nothing_else() {
+    // The language has no `\r` escape, so `"\r\n"` is written as a raw CR and the `\n` escape:
+    // here the Rust string `\r\\n` gives those bytes. A wide text and a piped value ride along.
+    let daemon = "import \"std:str\"\n\n\
+        lf :: proc(note_text: str) {\n  _ = str.split(note_text, \"\\n\")\n}\n\n\
+        crlf :: proc(note_text: str) {\n  _ = str.split(note_text, \"\r\\n\")\n}\n\n\
+        piped :: proc() {\n  _ = \"夜間 — 日本\\n✓\" |> str.split(\"\r\\n\")\n}\n\n\
+        comma :: proc(note_text: str) {\n  _ = str.split(note_text, \",\")\n}\n\n\
+        escaped :: proc(note_text: str) {\n  _ = str.split(note_text, \"\\\\n\")\n}\n\n\
+        held :: proc(note_text: str, separator: str) {\n  \
+          _ = str.split(note_text, separator)\n}\n\n\
+        lines :: proc(note_text: str) {\n  _ = str.lines(note_text)\n}\n";
+    let found = lint(&[("daemon.afk", daemon)]);
+    assert_eq!(
+        placed(&found),
+        [
+            ("split-duplicates-lines", "daemon.afk", 4),
+            ("split-duplicates-lines", "daemon.afk", 8),
+            ("split-duplicates-lines", "daemon.afk", 12),
+        ],
+        "{found:#?}"
+    );
+    let hint = |f: &Found| {
+        f.diagnostic
+            .labels
+            .iter()
+            .find(|label| label.kind == LabelKind::Hint)
+            .expect("a split-duplicates-lines finding has a hint")
+            .message
+            .clone()
+    };
+    let tail = "splits on \\n and \\r\\n and leaves no empty last line after a final line end";
+    assert_eq!(
+        found[0].diagnostic.message,
+        "str.split(…, \"\\n\") duplicates str.lines"
+    );
+    assert_eq!(hint(&found[0]), format!("str.lines(note_text) {tail}"));
+    assert_eq!(
+        found[1].diagnostic.message,
+        "str.split(…, \"\\r\\n\") duplicates str.lines"
+    );
+    assert_eq!(hint(&found[1]), format!("str.lines(note_text) {tail}"));
+    assert_eq!(
+        found[2].diagnostic.message,
+        "str.split(…, \"\\r\\n\") duplicates str.lines"
+    );
+    assert_eq!(
+        hint(&found[2]),
+        format!("str.lines(\"夜間 — 日本\\n✓\") {tail}")
+    );
+}
+
+#[test]
 fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
     // Each proc runs one command whose hint writes code: a `$` line with options and a
     // `#{…}` lifted out of its quotes, one reading a field, one for a local given one string,
