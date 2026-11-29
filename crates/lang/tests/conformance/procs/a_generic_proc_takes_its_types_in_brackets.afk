@@ -15,7 +15,7 @@ first[T] :: proc(xs: list[T]) -> T? {
   nil
 }
 
-tagged[A, B] :: proc(a: A, b: B) -> (A, list[B]) {
+tagged[A, B] :: proc(a: A, b: B) -> A, list[B] {
   return a, [ b ]
 }
 

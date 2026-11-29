@@ -1217,13 +1217,13 @@ impl<'s> Printer<'s> {
         }
     }
 
-    /// A signature's return types: nothing, ` -> T` or ` -> (A, B)`. `-> (T)` is `-> T`.
+    /// A signature's return types: nothing, ` -> T` or ` -> A, B`. `-> (T)` is `-> T`.
     fn rets(&self, rets: &[Type]) -> String {
         let rets: Vec<String> = rets.iter().map(|ret| self.ty(ret)).collect();
-        match rets.as_slice() {
-            [] => String::new(),
-            [ret] => format!(" -> {ret}"),
-            rets => format!(" -> ({})", rets.join(", ")),
+        if rets.is_empty() {
+            String::new()
+        } else {
+            format!(" -> {}", rets.join(", "))
         }
     }
 

@@ -2087,7 +2087,7 @@ fn an_assignment_to_a_secret_field_is_marked_to_mask_what_it_stores() {
         r##"import "afkd"; import "svc:manual"
 import "@test/tracker"
 
-pair :: proc() -> (str, int) {
+pair :: proc() -> str, int {
   return "tok-fourth", 1
 }
 
@@ -2135,7 +2135,7 @@ fn a_destructuring_and_a_discard_lower_with_none_for_each_underscore() {
     let program = ir_of(
         r#"import "afkd"; import "svc:manual"
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }
 

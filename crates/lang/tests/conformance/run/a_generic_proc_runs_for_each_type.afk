@@ -19,7 +19,7 @@ both[T] :: proc(a: T, b: T) -> list[T] {
   [ a, b ]
 }
 
-swap[A, B] :: proc(a: A, b: B) -> (B, A) {
+swap[A, B] :: proc(a: A, b: B) -> B, A {
   return b, a
 }
 

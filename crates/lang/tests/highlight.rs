@@ -264,7 +264,7 @@ fn an_agent_block_names_its_kind_as_a_service_does() {
 #[test]
 fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
     let src =
-        "check :: proc(path: str?) -> (int, Problem?) {\n  return 1, path ?? nil // 日本 ✓\n}\n";
+        "check :: proc(path: str?) -> int, Problem? {\n  return 1, path ?? nil // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "nil", 0), Role::Literal);
     assert_eq!(role_of(src, "?", 0), Role::Structure);
     assert_eq!(role_of(src, "?", 1), Role::Structure);

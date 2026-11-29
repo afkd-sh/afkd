@@ -6,7 +6,7 @@
 import "afkd" as std_daemon
 import "std:fs" as std_fs
 
-load :: proc(path: str) -> (str, std_fs.Error?) {
+load :: proc(path: str) -> str, std_fs.Error? {
   match std_fs.read_file(path) {
     Ok(text) => return text, nil
     Err(err) => return "", err

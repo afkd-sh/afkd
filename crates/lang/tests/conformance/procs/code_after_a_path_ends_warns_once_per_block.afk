@@ -84,7 +84,7 @@ fine :: proc(ok: bool, x: str?) -> int {
   len(y) + z
 }
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }
 

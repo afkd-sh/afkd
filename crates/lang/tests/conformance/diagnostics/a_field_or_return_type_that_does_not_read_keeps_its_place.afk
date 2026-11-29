@@ -24,8 +24,8 @@ Y2 :: U{a: 1, b: 2}
 T :: struct { a: int = 1 + , b: int } // error: expected an expression, found `,`
 Y3 :: T{a: 1, b: 2}
 
-f :: proc() -> (int, 1 + ) { return 1, 2 } // error: expected a type, found `1`
-g :: proc() -> (1 + , str) { return 1, "a" } // error: expected a type, found `1`
+f :: proc() -> int, 1 + { return 1, 2 } // error: expected a type, found `1`
+g :: proc() -> 1 + , str { return 1, "a" } // error: expected a type, found `1`
 h :: proc() -> int {
   a, b := f()
   _ = b

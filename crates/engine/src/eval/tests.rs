@@ -12986,7 +12986,7 @@ import "@test/tracker"
 
 WS :: tracker.Workspace{ api_key: "tok-first" }
 
-pair :: proc() -> (str, int) {
+pair :: proc() -> str, int {
   return "tok-fourth", 1
 }
 

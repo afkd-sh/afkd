@@ -3,6 +3,6 @@
 // Only a proc of one return type returns its last expression: one that returns several
 // values ends with `return a, b`, so a last value is a statement, and the end is reached
 // without returning.
-split :: proc(line: str) -> (str, int) {
+split :: proc(line: str) -> str, int {
   line // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
 } // error: proc "split" can reach its end without returning (str, int) // hint: end every path with return or fail(…)

@@ -3156,7 +3156,7 @@ first[T] :: proc(xs: list[T]) -> T? {
   nil
 }
 
-swap[A, B] :: proc(a: A, b: B) -> (B, A) {
+swap[A, B] :: proc(a: A, b: B) -> B, A {
   return b, a
 }
 

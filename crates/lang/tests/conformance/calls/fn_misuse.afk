@@ -21,7 +21,7 @@ loosely :: proc(c: Card, depth := 1) -> bool { c.age > depth }
 shout :: proc(c: Card) {
   $ echo #{c.title} — 日本
 }
-both :: proc(c: Card) -> (str, int) { return c.title, c.age }
+both :: proc(c: Card) -> str, int { return c.title, c.age }
 labels :: proc(c: Card) -> list[str] { c.labels }
 size :: proc(s: str) -> int { len(s) }
 add :: proc(a: int, b: int) -> int { a + b }
@@ -37,7 +37,7 @@ misuse :: service(manual) {
     _ = fn.find(cards, paired) // error: expected proc(x: Card) -> bool, found proc(c: Card, other: Card) -> bool
     _ = fn.filter(cards, loosely) // error: expected proc(x: Card) -> bool, found proc(c: Card, depth: int = _) -> bool
     _ = fn.map(cards, shout) // error: expected proc(x: Card) -> U, found proc(c: Card) // note: parameter f of fn.map takes a proc(x: Card) -> U, where U is the type of the one value it returns // hint: return one value from it, as in name :: proc(x: Card) -> str { … }
-    _ = fn.map(cards, both) // error: expected proc(x: Card) -> U, found proc(c: Card) -> (str, int)
+    _ = fn.map(cards, both) // error: expected proc(x: Card) -> U, found proc(c: Card) -> str, int
     _ = fn.map(cards, "title — 日本") // error: expected proc(x: Card) -> U, found str
     _ = fn.sort_by(cards, is_bug) // error: expected proc(x: Card) -> K, found proc(c: Card) -> bool // note: parameter key of fn.sort_by takes a proc(x: Card) -> K, where K is a str, an int or a float // hint: return the str or number to sort by, as in name :: proc(x: Card) -> str { … }
     _ = fn.sort_by(cards, labels) // error: expected proc(x: Card) -> K, found proc(c: Card) -> list[str]

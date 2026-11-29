@@ -54,7 +54,7 @@ ADD_ONE :: fn.partial(add, x=1)
 NIGHTLY :: Job{ name: "nightly — 夜", step: fn.partial(scale, by=4) }
 TABLE :: { double: fn.partial(scale, by=2) }
 
-pick_two :: proc() -> (proc(n: int) -> int, proc(n: int) -> int) {
+pick_two :: proc() -> proc(n: int) -> int, proc(n: int) -> int {
   return fn.partial(scale, by=2), fn.partial(scale, by=3)
 }
 

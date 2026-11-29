@@ -917,7 +917,7 @@ Full rules: [parameters](reference.md#62-parameters), [`for`](reference.md#46-fo
 ```afk
 COMMANDS :: [ "cargo clippy --workspace", "cargo test --workspace", "pnpm --dir web test" ]
 
-count_failures :: proc(cmds: list[str]) -> (int, str) {
+count_failures :: proc(cmds: list[str]) -> int, str {
   mut failed := 0
   mut first := ""
   for cmd in cmds {
@@ -949,7 +949,7 @@ nightly :: service(daily) {
 ```
 
 - A name is immutable unless it is declared `mut`, so `mut failed := 0` can take the `failed = failed + 1` below, and a name that is not `mut` holds its value to the end of its block. `mut` covers the whole value: through a `mut` name its fields and items change too. A name changed without it is `` `failed` is not mut ``, hinted `declare it mut failed := …`, and a `mut` that nothing changes is a warning, `` `failed` is mut but never changed ``, from `afkd lint`. In a destructuring it stands before each name it marks, `a, mut b := f()`, and in a `match` arm before the name it binds, `Ok(mut v) => …`.
-- `-> (int, str)` declares two return values, and `return failed, first` gives both, in order. A proc that returns several values ends on `return`, its last line too.
+- `-> int, str` declares two return values, written bare, and `return failed, first` gives both, in order. A proc that returns several values ends on `return`, its last line too. A proc type of several values, nested in another type, is named with an alias first, `Counts :: proc(cmds: list[str]) -> int, str`.
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
 

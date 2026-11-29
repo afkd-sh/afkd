@@ -34,6 +34,6 @@ check :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   }
 }
 
-lint :: proc() -> (int, result[afkd.Process_Result, afkd.Process_Error]) {
+lint :: proc() -> int, result[afkd.Process_Result, afkd.Process_Error] {
   return 1, sh("exit 2 # cargo clippy -- -D warnings")
 }

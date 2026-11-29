@@ -31,7 +31,7 @@ missing_returns :: proc() -> int { // warning: missing_returns returns int, and 
 ///
 /// Parameters:
 ///   line : The line.
-split :: proc(line: str) -> (str, str) { // warning: split returns (str, str), and its description has no Returns paragraph
+split :: proc(line: str) -> str, str { // warning: split returns (str, str), and its description has no Returns paragraph
   return line, line
 }
 

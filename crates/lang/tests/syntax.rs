@@ -129,15 +129,41 @@ fn a_proc_with_a_block_parses_as_a_value_where_a_value_stands() {
         "[ proc() { f() }, proc() { g() } ]",
         "[<proc(); f()>, <proc(); g()>]",
     );
-    // Its parameters may leave their types out, and it may return several values.
+    // Its parameters may leave their types out, and on the right of `:=`, `=` or `return`
+    // it may return several values, written bare.
     assert_expr(
         "fn.filter(xs, proc(n) { n > 3 })",
         "fn.filter(xs, <proc(n); (n > 3)>)",
     );
-    assert_expr(
-        "f(proc(a, b: int) -> (int, str) { return 1, \"x\" })",
-        "f(<proc(a, b: int) -> (int, str); return 1, \"x\">)",
+    assert_body(
+        "return proc(a, b: int) -> int, str { return 1, \"x\" }",
+        "return <proc(a, b: int) -> int, str; return 1, \"x\">",
     );
+    assert_body(
+        "split := proc(a, b: int) -> int, str { return 1, \"x\" }",
+        "split := <proc(a, b: int) -> int, str; return 1, \"x\">",
+    );
+    // As an argument, a list item or a field it returns one type, and a list after it is
+    // one error, with the rest of the list and the block still read.
+    for src in [
+        "f(proc(a, b: int) -> int, str { return 1, \"x\" })",
+        "f(xs, proc(a, b: int) -> int, str { return 1, \"x\" })",
+        "[ proc(a, b: int) -> int, str { return 1, \"x\" } ]",
+        "Hook{ name: \"日本\", test: proc(a, b: int) -> int, str { return 1, \"x\" } }",
+    ] {
+        let found = support::parse_diagnostics(&format!("go :: proc() {{\n  _ = {src}\n}}\n"));
+        assert_eq!(found.matches("error:").count(), 1, "{src}: {found}");
+        assert!(
+            found.contains("an inline proc here returns at most one type"),
+            "{src}: {found}"
+        );
+        assert!(
+            found.contains(
+                "make it a local first, name := proc(a, b: int) -> int, str { … }, and pass name"
+            ),
+            "{src}: {found}"
+        );
+    }
     // It stands in a call among other arguments, and its block may span lines.
     assert_expr(
         "f(proc(n: str) -> bool {\n  m := n\n  m\n}, 2)",
@@ -706,14 +732,14 @@ p :: proc(run: afkd.Run) {
 #[test]
 fn several_return_values_and_destructurings() {
     assert_tree(
-        r#"split :: proc(s: str) -> (str, list[int]) {
+        r#"split :: proc(s: str) -> str, list[int] {
   head, _ := split(s)
   m.k, xs[i], _ = (split(s))
   _ = sh("cargo fmt --check")
   return "日本 x", [ 1, 2 ]
 }
 "#,
-        r#"split :: proc(s: str) -> (str, list[int])
+        r#"split :: proc(s: str) -> str, list[int]
   head, _ := split(s)
   m.k, xs[i], _ = (split(s))
   _ = sh("cargo fmt --check")
@@ -734,9 +760,90 @@ fn several_return_values_and_destructurings() {
     assert_eq!(paren.rets.len(), 1);
     assert_eq!(paren.rets[0].kind, bare.rets[0].kind);
     assert_tree(
-        "f :: proc() -> (\n  str,\n  int,\n) {\n  return \"\", 0\n}\n",
-        "f :: proc() -> (str, int)\n  return \"\", 0\n",
+        "f :: proc() -> str, int {\n  return \"\", 0\n}\n",
+        "f :: proc() -> str, int\n  return \"\", 0\n",
     );
+}
+
+#[test]
+fn a_return_list_is_bare_and_a_nested_proc_type_returns_one_type() {
+    // An alias of two return types, and a proc of three.
+    let src = "Pair_Source :: proc() -> int, str\n\n\
+               convert_all_webms_to_mp4 :: proc(root: str) -> int, list[str], Pair_Source {\n}\n";
+    assert_eq!(support::parse_diagnostics(src), "");
+    let parsed = parse(src, support::agents());
+    let [Item::Decl(alias), Item::Decl(convert)] = parsed.file.items.as_slice() else {
+        panic!("two declarations");
+    };
+    let DeclValue::Alias(alias) = &alias.value else {
+        panic!("an alias");
+    };
+    let TypeKind::Proc(sig) = &alias.ty.kind else {
+        panic!("a proc type");
+    };
+    assert_eq!(sig.rets.len(), 2);
+    let DeclValue::Proc(proc) = &convert.value else {
+        panic!("a proc");
+    };
+    assert_eq!(proc.rets.len(), 3);
+
+    // A proc type among the return types takes the one type after its own `->`; the
+    // rest of the list is the outer proc's.
+    let src = "f :: proc() -> int, list[str], proc() -> int, str {\n}\n";
+    assert_eq!(support::parse_diagnostics(src), "");
+    let parsed = parse(src, support::agents());
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    assert_eq!(proc.rets.len(), 4);
+    let TypeKind::Proc(inner) = &proc.rets[2].kind else {
+        panic!("a proc type, not {:?}", proc.rets[2].kind);
+    };
+    assert_eq!(inner.rets.len(), 1);
+    assert_eq!(proc.rets[3].kind, TypeKind::String);
+
+    // In a parameter list it ends at its one type, and the next parameter is the proc's.
+    let src = "g :: proc(f: proc(x: int) -> int, y: int) {\n}\n";
+    assert_eq!(support::parse_diagnostics(src), "");
+    let parsed = parse(src, support::agents());
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    let names: Vec<&str> = proc.params.iter().map(|p| p.name.name.as_str()).collect();
+    assert_eq!(names, ["f", "y"]);
+
+    // Each type takes its own `?`: only the last one is optional.
+    let src = "h :: proc() -> int, str? {\n}\n";
+    assert_eq!(support::parse_diagnostics(src), "");
+    let parsed = parse(src, support::agents());
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    assert_eq!(proc.rets[0].kind, TypeKind::Int);
+    assert!(matches!(proc.rets[1].kind, TypeKind::Optional(_)));
+    assert_eq!(proc.rets.len(), 2);
+
+    // Parentheses hold one type, so a list in them is the parenthesized type's own error.
+    for src in [
+        "f :: proc() -> (int, str) {\n}\n",
+        "P :: proc() -> (int, str)\n",
+    ] {
+        let found = support::parse_diagnostics(src);
+        assert!(
+            found.contains("expected `)`, found `,`"),
+            "{src:?}: {found}"
+        );
+        assert!(!found.contains("hint"), "{src:?}: {found}");
+    }
 }
 
 #[test]
@@ -963,14 +1070,14 @@ fn a_slot_s_parameter_takes_no_mut() {
 #[test]
 fn optional_types_and_nil() {
     assert_tree(
-        r#"check :: proc(path: str?, repos: list[str?]?, by: map[str, Repo?], ~hint: str? = nil) -> (int, Problem?) {
+        r#"check :: proc(path: str?, repos: list[str?]?, by: map[str, Repo?], ~hint: str? = nil) -> int, Problem? {
   if path != nil && by.x == nil {
     return 0, nil
   }
   return 1, Problem{ reason: path ?? "日本 missing", hint: nil }
 }
 "#,
-        r#"check :: proc(path: str?, repos: list[str?]?, by: map[str, Repo?], ~hint: str? = nil) -> (int, Problem?)
+        r#"check :: proc(path: str?, repos: list[str?]?, by: map[str, Repo?], ~hint: str? = nil) -> int, Problem?
   if ((path != nil) && (by.x == nil))
     return 0, nil
   return 1, Problem{reason: (path ?? "日本 missing"), hint: nil}
@@ -1512,7 +1619,7 @@ fn proc_types_and_their_optional_marks() {
     let src = r"Steps :: struct {
   run:    proc(dir: str) -> bool,
   hooks:  list[proc(name: str)],
-  by_key: map[str, proc() -> (int, str)],
+  by_key: map[str, proc() -> int],
 }
 
 make :: proc() -> proc(x: int) -> bool {
@@ -1525,7 +1632,7 @@ p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> (bo
 ";
     assert_tree(
         src,
-        r"Steps :: struct { run: proc(dir: str) -> bool, hooks: list[proc(name: str)], by_key: map[str, proc() -> (int, str)] }
+        r"Steps :: struct { run: proc(dir: str) -> bool, hooks: list[proc(name: str)], by_key: map[str, proc() -> int] }
 make :: proc() -> proc(x: int) -> bool
   return lint
 p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> bool?, e: int) -> (proc() -> bool)?
@@ -1655,14 +1762,13 @@ fn a_mark_after_a_parenthesized_optional_is_eaten() {
 }
 
 #[test]
-fn a_mark_after_several_return_types_is_eaten() {
-    // Several values are not one optional type: the `?` is reported
-    // (`conformance/syntax/several_return_values_optional.afk`), every mark eaten, and
-    // the list read unwrapped, so nothing after it cascades.
-    let src = "ship :: proc(pick: proc(repo: str) -> (int, str?)??) {\n}\n\nf :: proc() -> (int, list[str])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: struct {\n  on_done: proc() -> (int, str)?,\n}\n";
-    assert_eq!(
-        support::tree(src),
-        "ship :: proc(pick: proc(repo: str) -> (int, str?))\nf :: proc() -> (int, list[str])\n  return 1, [\"日本\"]\nTarget :: struct { on_done: proc() -> (int, str) }\n"
+fn a_mark_after_a_return_list_belongs_to_its_last_type() {
+    // Each return type takes its own `?`: `-> int, list[str]?` makes only the second one
+    // optional, and a nested proc type's mark is its one type's.
+    let src = "f :: proc() -> int, list[str]? {\n  return 1, nil\n}\n\nTarget :: struct {\n  on_done: proc() -> int?,\n}\n";
+    assert_tree(
+        src,
+        "f :: proc() -> int, list[str]?\n  return 1, nil\nTarget :: struct { on_done: proc() -> int? }\n",
     );
 }
 

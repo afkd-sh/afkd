@@ -4187,7 +4187,7 @@ impl<'a> Checker<'a> {
                 let hint = match (called, values.len()) {
                     (true, _) => "declare it in the field's proc type, as in name: proc() -> T",
                     (false, 1) => "declare one with -> T after the parameters",
-                    (false, _) => "declare them with -> (A, B) after the parameters",
+                    (false, _) => "declare them with -> A, B after the parameters",
                 };
                 self.push(
                     sc.file,

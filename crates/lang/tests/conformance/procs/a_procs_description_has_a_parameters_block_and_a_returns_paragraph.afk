@@ -50,7 +50,7 @@ convert_webm_to_mp4 :: proc(src: str, dst: str) -> result[nil, str] {
 ///          or one relative to the daemon's working directory.
 ///
 /// Returns how many were converted and what failed.
-convert_all_webms_to_mp4 :: proc(root: str) -> (int, list[str]) {
+convert_all_webms_to_mp4 :: proc(root: str) -> int, list[str] {
   return 1, [ root ]
 }
 

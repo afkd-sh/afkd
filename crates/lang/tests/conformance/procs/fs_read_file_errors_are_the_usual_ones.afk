@@ -10,7 +10,7 @@ NOTES :: "/srv/notes ünï"
 
 builder :: agent(claude)
 
-both :: proc(p: str) -> (str, fs.Error?) {
+both :: proc(p: str) -> str, fs.Error? {
   return fs.read_file(p) // error: return gives 1 value, but proc "both" returns 2 // hint: give one value per return type, comma-separated: (str, fs.Error?)
 }
 
@@ -43,6 +43,6 @@ go :: proc(p: str) {
   s, _ = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(_) => … }
 }
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }

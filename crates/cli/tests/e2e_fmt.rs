@@ -347,6 +347,27 @@ fn stdin_keeps_an_arm_value_on_the_line_after_its_arrow() {
 }
 
 #[test]
+fn stdin_keeps_a_bare_return_list_on_a_proc_an_alias_and_an_inline_proc() {
+    // Written by hand: the return types of a proc declaration, of a proc type alias and of an
+    // inline proc held in a local are a bare list, `-> int, str`, which `afkd fmt` spaces after
+    // each comma and never wraps in parentheses.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let messy = "Pair_Source :: proc()->int,str\n\n\
+                 convert_all_webms_to_mp4 :: proc(root: str)->int,list[str],Pair_Source {\n  \
+                 split:=proc(n: str)->int,str {\n    return len(n),n\n  }\n  \
+                 _ = split(root)\n  return 0,[ root ],Pair_Source\n}\n";
+    let canonical = "Pair_Source :: proc() -> int, str\n\n\
+                     convert_all_webms_to_mp4 :: proc(root: str) -> int, list[str], Pair_Source {\n  \
+                     split := proc(n: str) -> int, str {\n    return len(n), n\n  }\n  \
+                     _ = split(root)\n  return 0, [ root ], Pair_Source\n}\n";
+    let (code, out, err) = afkd_stdin(root, &["-"], messy);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), canonical, ""));
+    let (code, out, err) = afkd_stdin(root, &["--check", "-"], canonical);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+}
+
+#[test]
 fn fmt_writes_an_empty_block_and_map_as_empty_braces() {
     // Written by hand: `{ }` in a match arm, an `if` and a map is out of style, and `afkd
     // fmt` writes `{}` in its place, which `--check` then accepts.

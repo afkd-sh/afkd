@@ -19,7 +19,7 @@ find_webms :: proc(root: str) -> result[list[str], str] {
   Ok([ "a.webm", "ビデオ.webm" ])
 }
 
-scan :: proc(root: str) -> (int, list[str]) {
+scan :: proc(root: str) -> int, list[str] {
   webms := match find_webms(root) {
     Ok([ ]) => return 0, [ ]
     Ok(w) => w

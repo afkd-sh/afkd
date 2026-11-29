@@ -550,7 +550,7 @@ pub struct Proc {
     pub type_params: Vec<Ident>,
     /// The parameters, in order.
     pub params: Vec<Param>,
-    /// The `-> T` or `-> (A, B)` return types; empty returns nothing.
+    /// The `-> T` or the bare list `-> A, B` of return types; empty returns nothing.
     pub rets: Vec<Type>,
     /// The statements.
     pub body: Block,
@@ -645,7 +645,9 @@ pub enum TypeKind {
 pub struct ProcType {
     /// The parameters, in order; each is named and typed.
     pub params: Vec<TypeParam>,
-    /// The `-> T` or `-> (A, B)` return types; empty returns nothing.
+    /// The `-> T` return type, or the bare list `-> A, B` of a proc type alias's or a
+    /// plugin-declared slot's; a proc type written inside another type returns one. Empty
+    /// returns nothing.
     pub rets: Vec<Type>,
 }
 

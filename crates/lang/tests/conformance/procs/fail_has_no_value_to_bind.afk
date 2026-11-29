@@ -20,6 +20,6 @@ go :: proc(mut m: map[str, str], reason: str) {
   _t := time.sleep(1s) // error: time.sleep returns nothing, so it is a statement only // hint: call it on a line of its own
 }
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }

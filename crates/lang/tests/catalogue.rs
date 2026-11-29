@@ -586,9 +586,9 @@ fn cases() -> Vec<Case> {
             "ship :: proc(step: proc(cmd: str, tries: int = 3) -> bool) {\n  _ = step\n}\n",
         ),
         main_case(
-            "parser/optional_return_list",
-            "several return values are not optional together",
-            "ship :: proc(pick: proc(repo: str) -> (int, str)?) {\n  _ = pick\n}\n",
+            "parser/inline_proc_returns_a_list",
+            "an inline proc here returns at most one type",
+            "go :: proc() {\n  _ = [ proc(n: str) -> int, str {\n    return len(n), n\n  } ]\n}\n",
         ),
         main_case(
             "parser/agent_reply_brackets_hold_no_type",
@@ -723,7 +723,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/destructure_only_discards",
             "a destructuring of only _ keeps nothing",
-            "split :: proc(s: str) -> (str, str) {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  _, _ := split(\"a b\")\n}\n",
+            "split :: proc(s: str) -> str, str {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  _, _ := split(\"a b\")\n}\n",
         ),
         main_case(
             "parser/optional_twice",
@@ -2094,17 +2094,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/return_count",
             "return gives 1 value, but proc \"split\" returns 2",
-            "split :: proc(_s: str) -> (str, str) {\n  return \"日本 x\"\n}\n",
+            "split :: proc(_s: str) -> str, str {\n  return \"日本 x\"\n}\n",
         ),
         main_case(
             "check/destructure_count",
             "3 names, but split(\"a b\") gives 2 values",
-            "split :: proc(s: str) -> (str, str) {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  a, b, c := split(\"a b\")\n  $ echo #{a} #{b} #{c}\n}\n",
+            "split :: proc(s: str) -> str, str {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  a, b, c := split(\"a b\")\n  $ echo #{a} #{b} #{c}\n}\n",
         ),
         main_case(
             "check/multi_value_in_single_position",
             "split returns 2 values, where one value is expected",
-            "split :: proc(s: str) -> (str, str) {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  $ echo #{split(\"a b\")}\n}\n",
+            "split :: proc(s: str) -> str, str {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  $ echo #{split(\"a b\")}\n}\n",
         ),
         main_case(
             "check/a_result_as_a_condition",
@@ -2670,7 +2670,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/tool_returns_json_data",
             "tool split returns (str, str), which has no JSON form",
-            "import \"ai:claude\"\n\n/// Splits a line.\n///\n/// Parameters:\n///   line : The line — 行.\n///\n/// Returns its halves.\nsplit :: proc(line: str) -> (str, str) {\n  return line, line\n}\n\nfixer :: agent(claude) { tools split }\n",
+            "import \"ai:claude\"\n\n/// Splits a line.\n///\n/// Parameters:\n///   line : The line — 行.\n///\n/// Returns its halves.\nsplit :: proc(line: str) -> str, str {\n  return line, line\n}\n\nfixer :: agent(claude) { tools split }\n",
         ),
         main_case(
             "check/plugin_kind_takes_no_tools",

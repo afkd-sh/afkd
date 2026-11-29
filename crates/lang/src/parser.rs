@@ -444,15 +444,40 @@ enum ParamsOf {
     Inline,
 }
 
-/// Whose return types are read, which decides how a `?` after several is met.
+/// What a `proc(…)` type is read as.
+#[derive(Clone, Copy)]
+enum ProcTypeAt {
+    /// A type like any other (§5.1): a proc value's.
+    Type,
+    /// A proc type alias's whole value, `My_Proc :: proc() -> int, str`, whose return
+    /// list runs to the end of its line.
+    Alias,
+}
+
+/// Whose return types are read, which decides how far the list reaches: the whole of
+/// a bare, comma-separated list, or the one type after the `->`.
 #[derive(Clone, Copy)]
 enum RetsAt {
-    /// A proc declaration's.
+    /// A proc declaration's, the whole list to its `{`.
     Decl,
-    /// A proc type's, starting at its `proc`.
-    Type(usize),
-    /// A reply type's after an agent kind or a named type, where `->` is no proc's.
+    /// A proc type alias's, the whole list to the end of its line.
+    Alias,
+    /// A proc type's nested in another type, a parameter list, a return list or a
+    /// field: one type.
+    Type,
+    /// A reply type's after an agent kind or a named type, where `->` is no proc's: one
+    /// type.
     Reply,
+    /// An inline proc's where a list reads it, as an argument, a list item or a field:
+    /// one type, and a `,` after it is reported.
+    Inline,
+}
+
+impl RetsAt {
+    /// Whether the whole comma-separated list is read, not one type.
+    fn whole(self) -> bool {
+        matches!(self, Self::Decl | Self::Alias)
+    }
 }
 
 /// The bracketed, comma-separated lists, which share the §2.6 comma rules.
@@ -462,8 +487,6 @@ enum Noun {
     Map,
     Args,
     Params,
-    /// A proc's `-> (A, B)` return types.
-    Returns,
     /// A struct's fields, declared or set in a literal.
     Fields,
     /// An enum's members.
@@ -479,7 +502,7 @@ impl Noun {
         match self {
             Self::List => "[",
             Self::Map | Self::Fields | Self::Members => "{",
-            Self::Args | Self::Params | Self::Returns | Self::Values | Self::Places => "(",
+            Self::Args | Self::Params | Self::Values | Self::Places => "(",
         }
     }
 
@@ -487,9 +510,7 @@ impl Noun {
         match self {
             Self::List => TokenKind::RBracket,
             Self::Map | Self::Fields | Self::Members => TokenKind::RBrace,
-            Self::Args | Self::Params | Self::Returns | Self::Values | Self::Places => {
-                TokenKind::RParen
-            }
+            Self::Args | Self::Params | Self::Values | Self::Places => TokenKind::RParen,
         }
     }
 
@@ -497,7 +518,7 @@ impl Noun {
         match self {
             Self::List => "]",
             Self::Map | Self::Fields | Self::Members => "}",
-            Self::Args | Self::Params | Self::Returns | Self::Values | Self::Places => ")",
+            Self::Args | Self::Params | Self::Values | Self::Places => ")",
         }
     }
 
@@ -508,7 +529,6 @@ impl Noun {
             Self::Map => "map entries",
             Self::Args => "arguments",
             Self::Params => "parameters",
-            Self::Returns => "return types",
             Self::Fields => "fields",
             Self::Members => "members",
             Self::Values => "value types",
@@ -523,7 +543,6 @@ impl Noun {
             Self::Map => "map",
             Self::Args => "argument list",
             Self::Params => "parameter list",
-            Self::Returns => "return type list",
             Self::Fields => "field list",
             Self::Members => "member list",
             Self::Values => "value type list",
@@ -538,7 +557,7 @@ impl Noun {
             Self::List => starts_expr(kind),
             Self::Args => starts_expr(kind) || *kind == TokenKind::Tilde,
             Self::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
-            Self::Members | Self::Returns | Self::Values => matches!(kind, TokenKind::Ident(_)),
+            Self::Members | Self::Values => matches!(kind, TokenKind::Ident(_)),
             Self::Fields | Self::Places => {
                 matches!(kind, TokenKind::Ident(_) | TokenKind::Kw(Keyword::Mut))
             }
@@ -643,6 +662,10 @@ struct Parser<'s> {
     /// value type may be `_` there (§5.4). [`Parser::ty_inner`] takes it, and a nested type
     /// starts elsewhere, so none inherits it.
     discard_at: Option<usize>,
+    /// Where the `proc` on the right of a `:=`, `=` or `return` starts, while it is about
+    /// to be read: its return list is the whole list up to its `{`, where an inline proc
+    /// elsewhere reads one type. [`Parser::inline_proc`] takes it.
+    list_rets_at: Option<usize>,
     /// The agent kinds the load knows, whose types a hint names.
     agents: &'static [AgentDecl],
 }
@@ -675,6 +698,7 @@ impl<'s> Parser<'s> {
             in_head: false,
             in_interp,
             discard_at: None,
+            list_rets_at: None,
             agents,
         }
     }
@@ -1339,7 +1363,7 @@ impl<'s> Parser<'s> {
             // naming check judges (§5.12).
             TokenKind::Kw(Keyword::Proc) => DeclValue::Alias(AliasDecl {
                 type_params: Vec::new(),
-                ty: self.proc_type(Some(&name.name))?,
+                ty: self.proc_type(Some(&name.name), ProcTypeAt::Alias)?,
             }),
             TokenKind::Kw(Keyword::Struct) => DeclValue::Struct(self.struct_decl()?),
             TokenKind::Kw(Keyword::Enum) => DeclValue::Enum(self.enum_decl()?),
@@ -1584,7 +1608,7 @@ impl<'s> Parser<'s> {
     }
 
     /// The `-> T` of an agent declared as a definition or of a written type (§9.3), of the one
-    /// named `owner`, or none; of several, `-> (A, B)`, the first.
+    /// named `owner`, or none: the one type after the `->`, where no list is read.
     fn reply_type(&mut self, owner: Option<&str>) -> PResult<Option<Type>> {
         Ok(self.rets(owner, RetsAt::Reply)?.into_iter().next())
     }
@@ -1599,7 +1623,7 @@ impl<'s> Parser<'s> {
         Ok(QName { segments, span })
     }
 
-    /// `proc(params) -> T { body }` or `-> (A, B)` (§8, §7.6), declared as `name`.
+    /// `proc(params) -> T { body }` or `-> A, B { body }` (§8, §7.6), declared as `name`.
     fn proc(&mut self, name: &str) -> PResult<Proc> {
         let start = self.bump().start;
         let Some(open) = self.eat(&TokenKind::LParen) else {
@@ -1618,10 +1642,11 @@ impl<'s> Parser<'s> {
     }
 
     /// The return types after the parameters of a proc or a proc type, of the one named
-    /// `owner`, at `at`: `-> T`, `-> (A, B)`, or none. One type in parentheses is that
-    /// type, so `-> (T)?` returns a `T?`; a `?` after several is reported, every mark
-    /// eaten. A type in parentheses that fails to parse is skipped and an `Error` type
-    /// stands in, so the proc still returns as many values.
+    /// `owner`, at `at`: `-> T`, a bare list `-> A, B` where `at` reads the whole list, or
+    /// none. One type in parentheses is that type, so `-> (T)?` returns a `T?`; each item
+    /// takes its own `?`, so `-> A, B?` makes only `B` optional. An item that fails to
+    /// parse is skipped and an `Error` type stands in, so the proc still returns as many
+    /// values.
     fn rets(&mut self, owner: Option<&str>, at: RetsAt) -> PResult<Vec<Type>> {
         if self.eat(&TokenKind::Arrow).is_none() {
             return Ok(Vec::new());
@@ -1629,37 +1654,47 @@ impl<'s> Parser<'s> {
         self.ret_list(owner, at)
     }
 
-    /// The types [`rets`](Self::rets) reads after the `->`: `T`, `(A, B)`, or `!` alone
-    /// after a proc's or a proc type's.
+    /// The types [`rets`](Self::rets) reads after the `->`: `T`, a list `A, B` where `at`
+    /// reads the whole one, or `!` alone after a proc's or a proc type's.
     fn ret_list(&mut self, owner: Option<&str>, at: RetsAt) -> PResult<Vec<Type>> {
-        let start = self.peek().span.start;
-        if matches!(at, RetsAt::Decl | RetsAt::Type(_)) && self.at(&TokenKind::Bang) {
-            let span = self.bump();
-            self.never_optional(at);
-            return Ok(vec![Type {
-                kind: TypeKind::Never,
-                span,
-            }]);
-        }
-        let Some(open) = self.eat(&TokenKind::LParen) else {
-            return Ok(vec![self.ty(owner)?]);
-        };
-        if self.at(&TokenKind::RParen) {
+        if self.at(&TokenKind::LParen) && self.nth(1) == &TokenKind::RParen {
+            self.bump();
             let hint = "name the types it returns, or drop `-> ()` to return nothing";
             return Err(self.expected_hint("a return type", hint.to_owned()));
         }
-        let rets = self.comma_list(open, Noun::Returns, |p| {
-            p.item_ty(owner, &TokenKind::RParen)
-        });
-        Ok(match <[Type; 1]>::try_from(rets) {
-            Ok([one]) => vec![self.optional_suffix(start, one)],
-            Err(rets) => {
-                if self.at_optional_mark() {
-                    self.optional_return_list(at, &rets);
-                }
-                rets
-            }
-        })
+        if !at.whole() {
+            return Ok(vec![self.ret_item(owner, at, false)?]);
+        }
+        // A declaration's list ends at its `{`, an alias's at the end of its line.
+        let end = match at {
+            RetsAt::Alias => TokenKind::Newline,
+            _ => TokenKind::LBrace,
+        };
+        let mut rets = vec![self.item_part(&end, |p| p.ret_item(owner, at, true), error_type)?];
+        while self.eat(&TokenKind::Comma).is_some() {
+            rets.push(self.item_part(&end, |p| p.ty(owner), error_type)?);
+        }
+        Ok(rets)
+    }
+
+    /// The first type of a return list at `at`, `whole` if the list is read whole: `!` is
+    /// the type `Never` where a proc's or a proc type's list starts, and in a whole list
+    /// only if no `,` follows, since `!` stands alone.
+    fn ret_item(&mut self, owner: Option<&str>, at: RetsAt, whole: bool) -> PResult<Type> {
+        let alone = !whole || self.nth(1) != &TokenKind::Comma;
+        let reads_never = matches!(
+            at,
+            RetsAt::Decl | RetsAt::Alias | RetsAt::Type | RetsAt::Inline
+        );
+        if reads_never && alone && self.at(&TokenKind::Bang) {
+            let span = self.bump();
+            self.never_optional(at);
+            return Ok(Type {
+                kind: TypeKind::Never,
+                span,
+            });
+        }
+        self.ty(owner)
     }
 
     /// Reports a `?` or `??` after the `!` a proc or a proc type at `at` returns, once, and
@@ -1673,10 +1708,10 @@ impl<'s> Parser<'s> {
             self.bump();
         }
         let hint = match at {
-            RetsAt::Type(_) => {
+            RetsAt::Type | RetsAt::Alias => {
                 "drop the ?, or write (proc(…) -> !)? for a proc value that may be nil"
             }
-            RetsAt::Decl | RetsAt::Reply => "drop the ?",
+            RetsAt::Decl | RetsAt::Reply | RetsAt::Inline => "drop the ?",
         };
         self.diags
             .push(Diagnostic::error(mark, "`!` is never optional").hint(hint));
@@ -1688,42 +1723,6 @@ impl<'s> Parser<'s> {
             self.peek_kind(),
             TokenKind::Question | TokenKind::QuestionQuestion
         )
-    }
-
-    /// Reports the `?` after a parenthesized list of several return types `rets`, at
-    /// `at`: several values are not one optional type. Every mark is eaten, so the
-    /// type that holds the list reads no `?` either.
-    fn optional_return_list(&mut self, at: RetsAt, rets: &[Type]) {
-        let mark = self.bump();
-        while self.at_optional_mark() {
-            self.bump();
-        }
-        let optional: Vec<String> = rets
-            .iter()
-            .map(|ty| {
-                let text = &self.src[ty.span.start..ty.span.end];
-                if text.ends_with('?') {
-                    text.to_owned()
-                } else {
-                    format!("{text}?")
-                }
-            })
-            .collect();
-        let values = format!("`-> ({})` for values that may be nil", optional.join(", "));
-        let hint = match at {
-            RetsAt::Type(start) => {
-                let end = rets.last().map_or(mark.start, |ty| ty.span.end);
-                let close = self.src[end..mark.start]
-                    .find(')')
-                    .map_or(end, |i| end + i + 1);
-                let proc = &self.src[start..close];
-                format!("write `({proc})?` for a proc that may be nil, or {values}")
-            }
-            RetsAt::Decl | RetsAt::Reply => format!("write {values}"),
-        };
-        self.diags.push(
-            Diagnostic::error(mark, "several return values are not optional together").hint(hint),
-        );
     }
 
     /// `[mut] [~] name: T`, `[mut] [~] name := default` or `[mut] [~] name: T = default`
@@ -1903,9 +1902,10 @@ impl<'s> Parser<'s> {
     }
 
     /// `proc(name: T, …) -> R` (§5.1, §8.1), at `proc`, of the parameter, field or proc
-    /// named `owner`: a proc value's type. A parameter without a type is reported, and read
-    /// as untyped.
-    fn proc_type(&mut self, owner: Option<&str>) -> PResult<Type> {
+    /// named `owner`, at `at`: a proc value's type, whose return list is the one type
+    /// after the `->` except in an alias's. A parameter without a type is reported, and
+    /// read as untyped.
+    fn proc_type(&mut self, owner: Option<&str>, at: ProcTypeAt) -> PResult<Type> {
         let start = self.bump().start;
         let open = self.expect(&TokenKind::LParen, "`(` and the proc type's parameters")?;
         let params = self.comma_list(open, Noun::Params, |p| p.type_param(&TokenKind::RParen));
@@ -1920,7 +1920,11 @@ impl<'s> Parser<'s> {
             );
         }
         self.type_param_order(&params);
-        let rets = self.rets(owner, RetsAt::Type(start))?;
+        let rets_at = match at {
+            ProcTypeAt::Type => RetsAt::Type,
+            ProcTypeAt::Alias => RetsAt::Alias,
+        };
+        let rets = self.rets(owner, rets_at)?;
         Ok(Type {
             kind: TypeKind::Proc(Box::new(ProcType { params, rets })),
             span: self.since(start),
@@ -2151,7 +2155,7 @@ impl<'s> Parser<'s> {
                 let name = self.qname("a type")?;
                 self.named_type(owner, name)?
             }
-            TokenKind::Kw(Keyword::Proc) => self.proc_type(owner)?.kind,
+            TokenKind::Kw(Keyword::Proc) => self.proc_type(owner, ProcTypeAt::Type)?.kind,
             // `!` anywhere but alone after a proc's `->`, which `ret_list` reads.
             TokenKind::Bang => {
                 let span = self.bump();
@@ -2175,7 +2179,12 @@ impl<'s> Parser<'s> {
             TokenKind::LParen => {
                 self.bump();
                 let inner = self.ty(owner)?;
-                self.expect(&TokenKind::RParen, "`)`")?;
+                if self.expect(&TokenKind::RParen, "`)`").is_err() {
+                    // The parentheses hold one type: skip what is left of them, so a
+                    // list in them is one error.
+                    self.skip_to_closer(&TokenKind::RParen);
+                    return Err(Bail);
+                }
                 inner.kind
             }
             // `_` anywhere but as a result's value type in a parameter's type, which the
@@ -3138,13 +3147,18 @@ impl<'s> Parser<'s> {
     }
 
     /// The right side of a `:=`, `=` or `return`: a `$` command (§7.11), or an
-    /// expression.
+    /// expression, where a `proc` first takes the whole list of return types up to its `{`.
     fn assigned(&mut self) -> PResult<Expr> {
         if !matches!(
             self.peek_kind(),
             TokenKind::Shell(_) | TokenKind::ShellOptions(_)
         ) {
-            return self.expr();
+            if self.at_kw(Keyword::Proc) {
+                self.list_rets_at = Some(self.peek().span.start);
+            }
+            let expr = self.expr();
+            self.list_rets_at = None;
+            return expr;
         }
         let line = self.shell_line();
         let span = line.command.span;
@@ -4505,15 +4519,36 @@ impl<'s> Parser<'s> {
     }
 
     /// Whether the `proc` here opens a proc written as a value, `proc(…) -> T {`, rather than
-    /// a proc type: a `{` after the parameter list and the return type, found before a line
-    /// break, `;`, `}`, `,`, `)` or `]` outside brackets (a line break inside a map or struct
-    /// literal is no break). A bracket left open is read as a proc, whose parse reports it.
+    /// a proc type: a `{` after the parameter list and the return types, found before a
+    /// line break, `;`, `}`, `)` or `]` outside brackets (a line break inside a map or
+    /// struct literal is no break). A `,` ends the scan before the header's `->`, and after
+    /// it goes on to the next return type, until a `:`, `=` or `:=` shows that what follows
+    /// is another parameter or field, or a `{` right after a `,` that opens a map literal.
+    /// A bracket left open is read as a proc, whose parse reports it.
     fn proc_value_here(&self) -> bool {
         let mut i = self.index(0) + 1;
+        let mut arrow = false;
         while let Some(token) = self.tokens.get(i) {
             match token.kind {
                 TokenKind::LBrace => return true,
                 TokenKind::Newline if self.map_depth > 0 => i += 1,
+                TokenKind::Arrow => {
+                    arrow = true;
+                    i += 1;
+                }
+                // A return type never starts with a `{`, so one after the `,` is a map
+                // literal, the next argument.
+                TokenKind::Comma if arrow => {
+                    if self
+                        .tokens
+                        .get(i + 1)
+                        .is_some_and(|t| t.kind == TokenKind::LBrace)
+                    {
+                        return false;
+                    }
+                    i += 1;
+                }
+                TokenKind::Colon | TokenKind::Eq | TokenKind::ColonEq if arrow => return false,
                 TokenKind::Newline
                 | TokenKind::Semi
                 | TokenKind::RBrace
@@ -4532,14 +4567,23 @@ impl<'s> Parser<'s> {
     }
 
     /// `proc(params) -> T { body }` where a value stands (§6.4), at `proc`. A parameter may
-    /// leave its type out, which the checker reads off the proc type the value fits.
+    /// leave its type out, which the checker reads off the proc type the value fits. On the
+    /// right of a `:=`, `=` or `return` its return types are the whole list; elsewhere one
+    /// type, and a `,` after it is reported once, the rest of the list and the block still
+    /// read.
     fn inline_proc(&mut self) -> PResult<Expr> {
+        let list = self.list_rets_at.take() == Some(self.peek().span.start);
         let start = self.bump().start;
         let Some(open) = self.eat(&TokenKind::LParen) else {
             return Err(self.expected("`(` and the parameters"));
         };
         let params = self.comma_list(open, Noun::Params, |p| p.param(ParamsOf::Inline));
-        let rets = self.rets(None, RetsAt::Decl)?;
+        let at = if list { RetsAt::Decl } else { RetsAt::Inline };
+        let mut rets = self.rets(None, at)?;
+        if let (Some(first), true) = (rets.first(), self.at(&TokenKind::Comma)) {
+            let rest = self.extra_inline_rets(start, first.span.start)?;
+            rets.extend(rest);
+        }
         let body = self.block()?;
         let span = self.since(start);
         let proc = Proc {
@@ -4550,6 +4594,24 @@ impl<'s> Parser<'s> {
             span,
         };
         Ok(Expr::new(ExprKind::Proc(Box::new(proc)), span))
+    }
+
+    /// Reports the return types after the first, at `first`, of the inline proc that
+    /// starts at `start`, once, at the list's span, and gives them back as the types they
+    /// are, so the proc still returns as many values and the block reads without more
+    /// errors.
+    fn extra_inline_rets(&mut self, start: usize, first: usize) -> PResult<Vec<Type>> {
+        let mut rest = Vec::new();
+        while self.eat(&TokenKind::Comma).is_some() {
+            rest.push(self.item_part(&TokenKind::LBrace, |p| p.ty(None), error_type)?);
+        }
+        let list = self.since(first);
+        let header = &self.src[start..list.end];
+        let hint = format!("make it a local first, name := {header} {{ … }}, and pass name");
+        self.diags.push(
+            Diagnostic::error(list, "an inline proc here returns at most one type").hint(hint),
+        );
+        Ok(rest)
     }
 
     /// `.5` where an operand starts: a float missing its whole part, reported and
@@ -4849,6 +4911,11 @@ impl<'s> Parser<'s> {
         let before = self.mark();
         let expr = self.expr();
         if expr.is_ok() && self.diags.len() == before.diags && self.at_arg_end() {
+            return expr;
+        }
+        // A proc written inline is never a type, whatever its header or block reports: its
+        // `-> A, B {` is not a proc type then a struct literal.
+        if matches!(&expr, Ok(proc) if matches!(proc.kind, ExprKind::Proc(_))) {
             return expr;
         }
         // Read the same tokens as a type, and keep the expression's reading to go back to.

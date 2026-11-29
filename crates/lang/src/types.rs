@@ -926,16 +926,16 @@ impl PartialEq for ProcSig {
 impl Eq for ProcSig {}
 
 /// `proc(dir: str) -> bool`, `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`,
-/// `proc(a: int) -> (int, str)`, as the type is written.
+/// `proc(a: int) -> int, str`, as the type is written.
 impl fmt::Display for ProcSig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let params: Vec<String> = self.params.iter().map(ProcParam::to_string).collect();
         write!(f, "proc({})", params.join(", "))?;
-        match self.rets.as_slice() {
-            [] => Ok(()),
-            [ret] => write!(f, " -> {ret}"),
-            rets => write!(f, " -> {}", show_types(rets)),
+        if self.rets.is_empty() {
+            return Ok(());
         }
+        let rets: Vec<String> = self.rets.iter().map(Type::to_string).collect();
+        write!(f, " -> {}", rets.join(", "))
     }
 }
 
@@ -2530,7 +2530,6 @@ mod tests {
         for written in [
             "proc()",
             "proc(dir: str) -> bool",
-            "proc(a: int, names: list[str]) -> (int, str)",
             "proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool",
             "proc(~via: str) -> str",
             "proc() -> proc(x: int) -> bool",
@@ -2539,7 +2538,6 @@ mod tests {
             "(proc() -> bool)?",
             "proc() -> (proc() -> bool)?",
             "list[(proc(dir: str) -> bool)?]",
-            "map[str, proc() -> (proc()?, duration)]",
         ] {
             let src = format!("p :: proc(t: {written}) {{}}\n");
             assert_eq!(
@@ -2557,6 +2555,32 @@ mod tests {
             let ty = proc.params[0].ty.as_ref().expect("typed");
             assert_eq!(
                 Type::from_ast(ty, &|_, _| Type::Unknown).to_string(),
+                written
+            );
+        }
+        // A proc type that returns several values is written bare, and only as an alias's
+        // whole value: nested anywhere else it returns one type.
+        for written in [
+            "proc() -> int, str",
+            "proc(a: int, names: list[str]) -> int, str",
+            "proc() -> int, list[str], proc() -> int",
+            "proc() -> int, (proc() -> bool)?",
+        ] {
+            let src = format!("P :: {written}\n");
+            assert_eq!(
+                crate::format(&src, crate::agent::fixture()).as_deref(),
+                Ok(src.as_str()),
+                "fmt keeps {written}"
+            );
+            let parsed = crate::parse(&src, crate::agent::fixture());
+            let ast::Item::Decl(decl) = &parsed.file.items[0] else {
+                panic!("a declaration");
+            };
+            let ast::DeclValue::Alias(alias) = &decl.value else {
+                panic!("an alias");
+            };
+            assert_eq!(
+                Type::from_ast(&alias.ty, &|_, _| Type::Unknown).to_string(),
                 written
             );
         }

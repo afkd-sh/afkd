@@ -1,0 +1,9 @@
+// case: fail
+// spec: 2.7, 6.1
+// Return types are a bare list: parentheses hold one type, so a list in them is the
+// parenthesized type's own error, on a proc and on a proc type alias alike.
+f :: proc() -> (int, str) { // error: expected `)`, found `,`
+  fail("日本")
+}
+
+Pair :: proc() -> (int, str) // error: expected `)`, found `,`

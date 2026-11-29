@@ -22,7 +22,11 @@ wrapped :: proc() -> (!) { // error: `!` is written only after the `->` of a pro
   fail()
 }
 
-paired :: proc() -> (int, !) { // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+paired :: proc() -> int, ! { // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+  fail()
+}
+
+leading :: proc() -> !, int { // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
   fail()
 }
 

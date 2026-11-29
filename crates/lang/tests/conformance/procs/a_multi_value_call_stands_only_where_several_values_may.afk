@@ -28,6 +28,6 @@ go :: proc(x: str) {
   $ echo #{y} #{m} #{ok(r) ?? ""} #{xs[0]} #{p.head} #{z}
 }
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }

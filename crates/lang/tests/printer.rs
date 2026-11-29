@@ -228,12 +228,12 @@ fn fmt_keeps_a_structs_type_parameters_and_its_types_as_written() {
 fn fmt_keeps_type_parameters_and_a_calls_types_as_written() {
     // A proc's type parameters print in brackets on its name (§8.7), and a call's types in
     // its brackets, several ones among them, reading as types once more.
-    let before = "pair[ A,B ] :: proc(a: A, b: B) -> (B, A) {\n  return b, a\n}\n\n\
+    let before = "pair[ A,B ] :: proc(a: A, b: B) -> B,A {\n  return b, a\n}\n\n\
                   first[T] :: proc(xs: list[ T ]) -> T? {\n  for x in xs {\n    return x\n  }\n  \
                   nil\n}\n\n\
                   go :: proc() -> int {\n  n, word := pair[ str,int ](\"夜間\", 1)\n  \
                   n + (first[ int ]([ 1 ]) ?? 0)\n}\n";
-    let after = "pair[A, B] :: proc(a: A, b: B) -> (B, A) {\n  return b, a\n}\n\n\
+    let after = "pair[A, B] :: proc(a: A, b: B) -> B, A {\n  return b, a\n}\n\n\
                  first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  \
                  nil\n}\n\n\
                  go :: proc() -> int {\n  n, word := pair[str, int](\"夜間\", 1)\n  \
@@ -886,14 +886,14 @@ make :: proc() -> proc(x: int) -> bool {
   lint
 }
 
-pair :: proc() -> (str, proc(dir: str) -> bool) {
+pair :: proc() -> str, proc(dir: str) -> bool {
   return "テスト", lint
 }
 
 maybe :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: (proc())?, e: proc() -> (bool)?, g: (proc() -> bool?)?) -> (proc() -> bool)? {
   x: (int) = 1
   names: list[(str)] = [ "日本 🦀" ]
-  by_key: map[str, proc() -> (int, str)] = { }
+  by_key: map[str, proc() -> int] = { }
   f: proc(x: int) -> proc() -> bool = make
   nil
 }
@@ -912,7 +912,7 @@ make :: proc() -> proc(x: int) -> bool {
   lint
 }
 
-pair :: proc() -> (str, proc(dir: str) -> bool) {
+pair :: proc() -> str, proc(dir: str) -> bool {
   return "テスト", lint
 }
 
@@ -925,7 +925,7 @@ maybe :: proc(
 ) -> (proc() -> bool)? {
   x: int = 1
   names: list[str] = [ "日本 🦀" ]
-  by_key: map[str, proc() -> (int, str)] = {}
+  by_key: map[str, proc() -> int] = {}
   f: proc(x: int) -> proc() -> bool = make
   nil
 }
@@ -1481,7 +1481,7 @@ add :: proc(a: int, b: int) -> int {
 
 #[test]
 fn several_return_values_and_destructurings_get_one_space_after_each_comma() {
-    let before = r#"split::proc(s:str)->(str,str) {
+    let before = r#"split::proc(s:str)->str,str {
   return s,"日本 x"
 }
 
@@ -1489,10 +1489,7 @@ one::proc()->(int) {
   1
 }
 
-pair::proc()->(
-  str,
-  list[int],
-) {
+pair::proc()->str,list[int] {
   mut head,_:=split("it's")
   mut m:={k:""}
   head ,m.k=split(head)
@@ -1500,7 +1497,7 @@ pair::proc()->(
   return head,[one()]
 }
 "#;
-    let after = r#"split :: proc(s: str) -> (str, str) {
+    let after = r#"split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }
 
@@ -1508,7 +1505,7 @@ one :: proc() -> int {
   1
 }
 
-pair :: proc() -> (str, list[int]) {
+pair :: proc() -> str, list[int] {
   mut head, _ := split("it's")
   mut m := { k: "" }
   head, m.k = split(head)
@@ -1517,6 +1514,54 @@ pair :: proc() -> (str, list[int]) {
 }
 "#;
     assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_bare_return_list_is_kept_on_a_declaration_an_alias_and_an_inline_proc() {
+    // Several return types are a bare list after the `->`: on a proc declaration, a proc
+    // type alias, and an inline proc held in a local. One type in parentheses is the type
+    // itself, and an optional proc keeps its parentheses.
+    let before = r#"Pair_Source::proc()->int,str
+
+convert::proc(root:str)->int,list[str],Pair_Source {
+  split:=proc(n:str)->int,str {
+    return len(n),n
+  }
+  _=split
+  return 1,[ ],proc() {
+    return 1,"x"
+  }
+}
+
+one::proc()->(int) {
+  1
+}
+
+maybe::proc(a:(proc()->bool)?)->(proc()->bool)? {
+  a
+}
+"#;
+    let after = r#"Pair_Source :: proc() -> int, str
+
+convert :: proc(root: str) -> int, list[str], Pair_Source {
+  split := proc(n: str) -> int, str {
+    return len(n), n
+  }
+  _ = split
+  return 1, [ ], proc() {
+    return 1, "x"
+  }
+}
+
+one :: proc() -> int {
+  1
+}
+
+maybe :: proc(a: (proc() -> bool)?) -> (proc() -> bool)? {
+  a
+}
+"#;
+    assert_format(before, after);
 }
 
 #[test]
@@ -1672,7 +1717,7 @@ fn optional_types_print_their_mark_and_nil_keeps_its_annotation() {
     // default takes the type of its fallback.
     let before = r#"Problem::struct{reason:str,hint:str?}
 
-check::proc(path:str?,repos:list[str?]?,by:map[str, Problem?],~hint:str?=nil,~label:str=env.get("LABEL")??"日本")->(int,Problem?) {
+check::proc(path:str?,repos:list[str?]?,by:map[str, Problem?],~hint:str?=nil,~label:str=env.get("LABEL")??"日本")->int,Problem? {
   if path!=nil&&path!="" {
     return 1,nil
   }
@@ -1687,7 +1732,7 @@ check :: proc(
   by: map[str, Problem?],
   ~hint: str? = nil,
   ~label := env.get("LABEL") ?? "日本",
-) -> (int, Problem?) {
+) -> int, Problem? {
   if path != nil && path != "" {
     return 1, nil
   }
@@ -2429,7 +2474,7 @@ fn structs_and_their_constants_print_as_declarations_and_settings_bodies() {
     let before = r#"Target :: struct {host:str,retries:int=3, // how often
   notify: str?=nil,
   on_done: proc( ),
-  pick: proc(xs:list[str],n:int)->(str,int),
+  pick: proc(xs:list[str],n:int)->str,
 }
 Pair :: struct {a: int,b: proc(x: int)->str}
 
@@ -2441,7 +2486,7 @@ STAGING :: Target {
   }
   notify "ops"
   pick proc(xs: list[str], _: int) {
-    return xs[0], 1
+    return xs[0]
   }
 }
 PRODUCTION :: Target { host "example.com" }
@@ -2454,7 +2499,7 @@ LOCAL :: deploy.Target {
   retries: int = 3, // how often
   notify: str? = nil,
   on_done: proc(),
-  pick: proc(xs: list[str], n: int) -> (str, int),
+  pick: proc(xs: list[str], n: int) -> str,
 }
 Pair :: struct { a: int, b: proc(x: int) -> str }
 
@@ -2469,7 +2514,7 @@ STAGING :: Target {
   notify "ops"
 
   pick proc(xs: list[str], _: int) {
-    return xs[0], 1
+    return xs[0]
   }
 }
 PRODUCTION :: Target { host "example.com" }
@@ -3480,7 +3525,7 @@ version :: proc() -> str {
   }
 }
 
-pair :: proc() -> (int, str) {
+pair :: proc() -> int, str {
   return 1, "二"
 }
 
@@ -3568,7 +3613,7 @@ version :: proc() -> str {
   }
 }
 
-pair :: proc() -> (int, str) {
+pair :: proc() -> int, str {
   return 1, "二"
 }
 

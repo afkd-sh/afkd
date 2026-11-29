@@ -1,0 +1,22 @@
+// case: check
+// spec: 6.4, 2.7
+// On the right of `:=`, `=` or `return` an inline proc takes the whole list of return
+// types up to its `{`, so it is held in a local, destructured when called, and passed by
+// its name to a parameter typed by a proc type alias that returns several values.
+Splitter :: proc(s: str) -> int, str
+
+apply :: proc(f: Splitter, s: str) -> int, str {
+  count, text := f(s)
+  return count, text
+}
+
+go :: proc(prefix: str) -> int, str {
+  split := proc(n: str) -> int, str {
+    return len(n), "#{prefix}#{n}"
+  }
+  count, text := split("日本")
+  _ = count
+  _ = text
+  total, label := apply(split, "ok")
+  return total, label
+}

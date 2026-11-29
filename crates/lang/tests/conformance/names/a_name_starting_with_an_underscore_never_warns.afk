@@ -9,7 +9,7 @@ lookup :: proc(word: str) -> result[str, str] {
   Ok(word)
 }
 
-split :: proc(line: str) -> (str, str) {
+split :: proc(line: str) -> str, str {
   return line, line
 }
 

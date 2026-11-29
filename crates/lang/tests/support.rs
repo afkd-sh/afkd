@@ -278,8 +278,7 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
             let rets: Vec<String> = proc.rets.iter().map(ty).collect();
             let ret = match rets.as_slice() {
                 [] => String::new(),
-                [one] => format!(" -> {one}"),
-                _ => format!(" -> ({})", rets.join(", ")),
+                _ => format!(" -> {}", rets.join(", ")),
             };
             let types: Vec<&str> = decl.type_params().iter().map(|p| p.name.as_str()).collect();
             let types = if types.is_empty() {
@@ -617,8 +616,7 @@ fn ty(ty: &Type) -> String {
             let rets: Vec<String> = slot.rets.iter().map(self::ty).collect();
             let ret = match rets.as_slice() {
                 [] => String::new(),
-                [one] => format!(" -> {one}"),
-                _ => format!(" -> ({})", rets.join(", ")),
+                _ => format!(" -> {}", rets.join(", ")),
             };
             format!("proc({}){ret}", params.join(", "))
         }
@@ -724,8 +722,7 @@ fn expr(e: &Expr) -> String {
             let rets: Vec<String> = proc.rets.iter().map(ty).collect();
             let ret = match rets.as_slice() {
                 [] => String::new(),
-                [one] => format!(" -> {one}"),
-                _ => format!(" -> ({})", rets.join(", ")),
+                _ => format!(" -> {}", rets.join(", ")),
             };
             inline(|out| {
                 line(out, 0, &format!("proc({}){ret}", params.join(", ")));

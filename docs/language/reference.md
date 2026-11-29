@@ -859,7 +859,7 @@ Problem :: struct {
   hint: str?,
 }
 
-check :: proc(path: str) -> (int, Problem?) {
+check :: proc(path: str) -> int, Problem? {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "missing: #{path}", hint: nil }
   }
@@ -895,13 +895,12 @@ report :: proc(path: str, name: str?) {
 ### 2.7 Proc types
 
 ```text
-proc_type = 'proc' '(' [ param { ',' param } [ ',' ] ] ')' [ '->' returns ]
+proc_type = 'proc' '(' [ param { ',' param } [ ',' ] ] ')' [ '->' ( '!' | type ) ]
 param     = 'mut' identifier ':' type
           | [ '~' ] identifier ':' type [ '=' '_' ]
-returns   = '!' | type | '(' type { ',' type } ')'
 ```
 
-A proc type is the type of a proc value: a named proc used as a value, of the signature it declares. Declaring procs, and procs as values, is §6.4.
+A proc type is the type of a proc value: a named proc used as a value, of the signature it declares. Declaring procs, and procs as values, is §6.4. A proc type returns one type, or `!`; only a proc type alias, whose whole value it is, takes a list of them, `returns` in §2.14 and §6.1.
 
 - A proc type goes wherever a type does: a parameter, a return value, an annotated local, a struct field, a list or map item, a `T?`.
 - Its parameters are written as a declaration's are (§6.2), with `= _` where a declaration has a default: `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. `= _` says a call may leave the parameter out, not what it gets: the proc the value holds fills it with its own default. The `~` parameters come after the positional ones, and each required positional one before the defaulted ones.
@@ -911,7 +910,7 @@ A proc type is the type of a proc value: a named proc used as a value, of the si
 - A proc type's parameters follow §6.1's rule for a declaration's: `afkd fmt` breaks a proc type that does not fit on its line into one parameter per line, each ending in `,`, while an alias keeps its type on its line (§2.14).
 - A return arrow after a proc type belongs to it: `proc() -> proc(x: int) -> bool` returns a proc.
 - `?` binds to the nearest type: `proc() -> bool?` returns a `bool?`, `proc()?` is an optional proc that returns nothing, and an optional proc that returns something is written `(proc() -> bool)?`. A type in parentheses is the type itself, and `afkd fmt` drops parentheses that change nothing.
-- Several return values are not one optional type: `-> (A, B)?` is an error.
+- **A nested proc type returns at most one type.** Written inside another type, a parameter list, a return list or a field, it takes only the one type after its own `->`: in `-> int, list[str], proc() -> int, str` the proc returns four values, an `int`, a `list[str]`, a `proc() -> int` and a `str`, and in `f: proc(x: int) -> int, y: int` the parameter `y` follows `f`. A proc type that returns several values is named with an alias first, `Pair_Source :: proc() -> int, str` (§2.14), and written by that name. Each return type takes its own `?`: `-> int, list[str]?` makes only the second optional.
 - A proc type may return `!`, as a proc does that never returns (§6.1): `proc(msg: str) -> !` is the type of §6.1's `die` as a value, and a call through a value of it is a call typed `!`. `!` is never optional, so `proc() -> !?` is an error, and an optional proc that returns `!` is `(proc() -> !)?`.
 - A proc value is called as the proc it holds is, by position and by name (§3.7). It never compares and never interpolates; a `proc(…)?` compares with `nil` only.
 
@@ -964,7 +963,7 @@ note_all :: proc(dir: str, record: proc(mut notes: list[str], text: str)) {
 - `a proc type marks a default with _, not a value`, for `tries: int = 3` in a type. Hint: `write tries: int = _`.
 - `positional parameter cmd follows a named-only one`, in a type as in a declaration. Hint: `move cmd before the ~ parameters`.
 - `required parameter cmd follows a defaulted one`, in a type. Hint: `move cmd before the defaulted parameters, or mark it = _`.
-- `several return values are not optional together`. Hint: ``write `(proc(repo: str) -> (int, str?))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil``, with the types written out.
+- `` expected `)`, found `,` ``, for `-> (int, str)`: parentheses hold one type, so a list in them is no return list. No hint.
 - `a type is optional once`, for `(proc()?)?`. Hint: `` write `proc()?` ``.
 - `expected proc(dir: str) -> bool, found nil`. Hint: `make local x a (proc(dir: str) -> bool)? to hold nil`.
 - `proc(dir: str) -> bool values cannot be compared`. Hint: `a proc value is code, not data, so it never compares; a proc(…)? compares only with nil`.
@@ -1182,7 +1181,7 @@ note :: proc(card: kanban.Card, text: str) {
 - A constant takes the type of its value and is never annotated.
 - A local takes the type of its value, `name := value`, or carries an annotation, `name: T = value`, which its value must fit (§4.3). An annotation is how a local holds a type its value does not show: `hint: str? = nil`, `items: list[str] = [ ]`.
 - A parameter has a type, a default, or both: `tries: int`, `tries := 3`, `tries: int = 3`. An enum parameter's default and an optional parameter need the annotation: `target: Target = Staging`, `hint: str? = nil`.
-- A proc that returns a value declares `-> T`, or `-> (A, B)` for several (§6.1).
+- A proc that returns a value declares `-> T`, or `-> A, B` for several (§6.1).
 - An empty list or map literal takes its item type from where it stands (§2.3).
 - `afkd fmt` keeps a local's annotation as written.
 
@@ -1317,7 +1316,9 @@ check_files :: proc(dir: str) {
 ### 2.14 Aliases
 
 ```text
-alias = identifier [ '[' identifier { ',' identifier } ']' ] '::' type
+alias      = identifier [ '[' identifier { ',' identifier } ']' ] '::' ( type | proc_alias )
+proc_alias = 'proc' '(' [ param { ',' param } [ ',' ] ] ')' [ '->' returns ]
+returns    = '!' | type { ',' type }
 ```
 
 An alias is a second name for a type: `Name :: type` names exactly the type written, with no new word and no new type. A type written out in full in every parameter, field and list that holds one is written once. `Name[T] :: type` takes type parameters, and written with its types it names the type with them in place.
@@ -1359,7 +1360,7 @@ CHECKS :: [ Check{ name: "lint", step: retry } ]
 ```
 
 - **Which `::` declares one.** A name cased as a type (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.4). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: list[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.Approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: list[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
-- **A proc type with no block.** After `::`, `proc(…)` declares a proc when its block opens on the header's line (§6.1), and a type when the line ends first, whatever the name's case.
+- **A proc type with no block.** After `::`, `proc(…)` declares a proc when its block opens on the header's line (§6.1), and a type when the line ends first, whatever the name's case. An alias of a proc type is the one place a proc type returns a list: it runs to the end of the line, `Pair_Source :: proc() -> int, str` names a proc that returns an `int` and a `str` (§6.1). Written anywhere else, a proc type returns one type (§2.7), so a proc type of several values is named by an alias.
 - **What it names.** Any type a parameter takes: a primitive, a `list`, `map` or `result`, a `T?`, a proc type, a struct, an enum, an `afkd` or agent type such as `afkd.Run` or `claude.Agent[Verdict]`, a plugin's handle type, another package's type, `shared.Step`, or another alias. It is judged as the type written out: a handle type its plugin does not declare is the error a parameter's would be (§2.10), and `afkd.Scope`, valid only after `with`, cannot be aliased.
 - **The same type.** An alias is the type it names: a value of the one is a value of the other everywhere, in both directions. `retry` fits `Step` as it fits the type written out, and a `list[str]` fits `Paths`, a `Paths` a `list[str]`. An alias goes wherever a type is written: a parameter, a return, an annotated local, a struct field, a list or map item, a `T?`, a proc type, `json.decode`'s type, `json.decode[Paths](text)` (§14.10), and an agent's reply type, `claude.agent[Verdict](…)` (§7.4).
 - **Structs and enums.** An alias of a struct or an enum builds and names it as the type does: with `Job :: Check`, `Job{ name: "lint", step: retry }` builds a `Check`, and with `Mood :: Verdict`, `Mood.Approved` is `Verdict.Approved`.
@@ -1658,7 +1659,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   false
 }
 
-split :: proc(line: str) -> (str, str) {
+split :: proc(line: str) -> str, str {
   return line, "日本 ✓"
 }
 
@@ -2078,7 +2079,7 @@ return_stmt = 'return' [ value { ',' expr } ]
 - In a proc that declares `-> T`, the body's last expression is the value the proc returns (§4.1): a body that ends on an expression of type `T`, or on an `if … else`, a `match` or a `with` whose blocks give one, returns it. `return value` leaves the proc early with a value of type `T`. Every path through the body ends on its value, a `return` or a statement that is a call typed `!`, `fail(…)` or a call of a proc that returns `!` (§4.9). A `for` loop never counts as ending a path, since it may run zero times; a `with` block that ends its path does.
 - Only a value counts. A last line that gives no value, a call that returns nothing or a `$` line, is an error, and a `$` value is returned with `return $ cargo test`.
 - `afkd fmt` drops the `return` of a `return value` that ends a proc's body, and of each one that ends a block of a last `if … else`, `match` or `with`, so the repo writes one form. It keeps a bare `return`, `return a, b`, `return $ …`, a slot's `return`, and `return { … }`, whose map would read back as a block.
-- In a proc that declares `-> (A, B)`, `return a, b` gives exactly that many values, in order, each of its type, and the body still ends with one: its last expression is a statement, as in a proc without `-> T`. A multi-value call's values are not spread: `return f()` gives one value.
+- In a proc that declares `-> A, B`, `return a, b` gives exactly that many values, in order, each of its type, and the body still ends with one: its last expression is a statement, as in a proc without `-> T`. A multi-value call's values are not spread: `return f()` gives one value.
 - In a proc without `-> T`, `return` alone ends the proc early.
 - In a slot, `return` alone ends the slot early, with success. A slot returns no value.
 - A proc that declares `-> !` has no `return` at all, bare or with a value (§6.1).
@@ -2096,7 +2097,7 @@ decide :: proc(ok: bool) -> Decision {
   Stop
 }
 
-split :: proc(line: str) -> (str, str) {
+split :: proc(line: str) -> str, str {
   return line, "日本 ✓"
 }
 
@@ -2116,7 +2117,7 @@ version :: proc() -> str {
 - `proc "<name>" returns <type>, but its last line gives nothing`, at a last line that is a call returning nothing or a `$` line. Hint: `end the body on <a type>, or return one with return …`, as in `end the body on an int, or return one with return …`.
 - `return gives 1 value, but proc "<name>" returns 2`. Hint: `give one value per return type, comma-separated: (str, int)`.
 - `return needs 2 values: (str, int)`, for a bare `return`. Hint: `return them comma-separated: return …, …`.
-- `proc "<name>" declares no return type, so return takes no value`. Hint: `declare one with -> T after the parameters`, or, for several values, `declare them with -> (A, B) after the parameters`.
+- `proc "<name>" declares no return type, so return takes no value`. Hint: `declare one with -> T after the parameters`, or, for several values, `declare them with -> A, B after the parameters`.
 - `a slot returns no value`. Hint: ``a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)` ``.
 - `expected str, found int`, for a value of another type, a `return`'s or the body's last expression, with the note `<proc> returns str`.
 - `return cannot leave a parallel branch`. Hint: `return after the parallel`.
@@ -2498,7 +2499,7 @@ find_webms :: proc(root: str) -> result[list[str], str] {
   Ok([ ])
 }
 
-webms_of :: proc(root: str) -> (int, list[str]) {
+webms_of :: proc(root: str) -> int, list[str] {
   webms := match find_webms(root) {
     Ok([ ]) => return 0, [ ]
     Ok(w) => w
@@ -2971,12 +2972,14 @@ proc_decl = identifier '::' 'proc' '(' [ params ] ')' [ '->' returns ] block
 params    = param { ',' param } [ ',' ]
 param     = 'mut' identifier ':' type
           | [ '~' ] identifier ( ':' type [ '=' expr ] | ':=' expr )
-returns   = '!' | type | '(' type { ',' type } ')'
+returns   = '!' | type { ',' type }
 ```
 
 A proc is a named, typed sequence of statements that code calls: the language's function.
 
-- `name :: proc(params) -> T { body }` returns one value, and `-> (A, B)` several (§4.8). A proc that returns nothing leaves `-> T` out. `-> (T)` is `-> T`, and `afkd fmt` writes it so.
+- `name :: proc(params) -> T { body }` returns one value, and `-> A, B` several (§4.8): the return types are a bare, comma-separated list that runs to the `{`, and a proc type alias's runs to the end of its line (§2.14). A proc that returns nothing leaves `-> T` out. A type in parentheses is the type itself, so `-> (T)` is `-> T`, and `afkd fmt` writes it so; parentheses hold one type, and `-> (A, B)` is an error. Each type takes its own `?`: `-> int, list[str]?` makes only the second optional.
+- **A proc type among the return types** returns one type (§2.7): in `-> int, list[str], proc() -> int, str` the proc returns four values, the third a `proc() -> int`. A proc type of several values is named with an alias, as `Pair_Source` below is.
+- `!` stands alone after the `->`: `-> int, !` and `-> !, int` are the error below.
 - A proc that declares `-> T` returns its body's last expression, and leaves early with `return value`. Every path ends on its value, a `return` or a statement that is a call typed `!` (§4.8).
 - A proc that never returns declares `-> !`. Every path through its body ends in a statement that is a call typed `!`: a `fail(…)`, a call of another `-> !` proc by its name or through a proc value, or an `if … else`, a `match` or a `with` each of whose blocks ends so. A path that can reach the end of its body is an error at the body's end, and a `return`, bare or with a value, is an error on its line. A call of it is typed `!`, as `fail(…)` is (§4.9). `!` is written only alone after the `->` of a proc or a proc type (§2.7), and is an error anywhere else a type is written.
 - A proc's name is `lower_snake` (§1.5). It is declared at the top level of a package, or in a block of code as a local definition (§5.4).
@@ -3005,7 +3008,7 @@ gate :: proc(run: afkd.Run, phase: str) -> Verdict {
   Rejected
 }
 
-split :: proc(line: str) -> (str, str) {
+split :: proc(line: str) -> str, str {
   return line, "日本 ✓"
 }
 
@@ -3023,15 +3026,30 @@ die :: proc(msg: str) -> ! {
 }
 ```
 
+A proc that returns several values writes them bare. A proc type alias names a proc type of several values, and a return list names it as one of its types:
+
+<!-- validate: decl -->
+```afk
+Pair_Source :: proc() -> int, str
+
+current_pair :: proc() -> int, str {
+  return 1, "日本 ✓"
+}
+
+convert_all_webms_to_mp4 :: proc(root: str) -> int, list[str], Pair_Source {
+  return 0, [ root ], current_pair
+}
+```
+
 **Errors**
 
 - `` expected `(` and the parameters, found `<token>` ``, for `proc` with no parameter list.
 - `` expected a return type, found `)` ``, for `-> ()`. Hint: ``name the types it returns, or drop `-> ()` to return nothing``.
-- `several return values are not optional together` (§2.7).
+- `` expected `)`, found `,` ``, for `-> (A, B)`: parentheses hold one type (§2.7).
 - `proc "<name>" can reach its end without returning <type>`, and the other `return` errors (§4.8).
 - `proc "<name>" returns !, but can reach its end`, at the body's end. Hint: `end every path with fail(…) or a call to a proc that returns !`.
 - `proc "<name>" returns !, so it never returns`, at a `return` in it. Hint: `end this path with fail(…) or a call to a proc that returns !, not return`.
-- `` `!` is written only after the `->` of a proc or a proc type ``, for `!` anywhere else a type is written: `x: ! = fail()`, `list[!]`, `-> (int, !)`, a slot type's `-> !`. Hint: `a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }`.
+- `` `!` is written only after the `->` of a proc or a proc type ``, for `!` anywhere else a type is written: `x: ! = fail()`, `list[!]`, `-> int, !`, `-> !, int`, a slot type's `-> !`. Hint: `a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }`.
 - `` `!` is never optional ``, for `-> !?`. Hint: `drop the ?`, and for a proc type, `or write (proc(…) -> !)? for a proc value that may be nil`.
 - `` `fn` is not a keyword `` (§1.6).
 
@@ -3185,7 +3203,7 @@ inline_params = inline_param { ',' inline_param } [ ',' ]
 inline_param  = [ '~' ] identifier [ ':' type ]
 ```
 
-An inline proc is a `proc(…) { … }` with a block after its parameters and `->` type, where a value stands; with no block it is a proc type (§2.7). Its parameters are a declared proc's (§6.1) but for their types, which may be left out where the proc type it fits gives them, and a default, which none takes: a default is read at load, where no copy exists.
+An inline proc is a `proc(…) { … }` with a block after its parameters and `->` type, where a value stands; with no block it is a proc type (§2.7). Its `returns` is §6.1's whole list only on the right of `:=`, `=` or `return`; written as an argument, a list item or a field it is one type (see Written inline). Its parameters are a declared proc's (§6.1) but for their types, which may be left out where the proc type it fits gives them, and a default, which none takes: a default is read at load, where no copy exists.
 
 - A top-level proc, an imported one (`deploy.ship`) and a local proc in scope are values. A value is known at load, as the definition it names is.
 - `f := retry` gives `f` the proc's whole type, its `~` parameters and defaults included: `retry` of §6.2 is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. So every call that loads on `retry` loads on `f` and binds the same way, and every call that fails on one fails on the other with the same message.
@@ -3193,6 +3211,7 @@ An inline proc is a `proc(…) { … }` with a block after its parameters and `-
 - **Bound procs.** `fn.partial(p, name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `fn.partial(comment, card=card)` is a `proc(text: str) -> str`.
 - **Only procs.** Prelude and std functions, plugin actions and withables are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, compose two, or set some of one's parameters (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **Written inline.** `proc(params) -> T { body }` with no name is an expression wherever a proc value stands: an argument, the right side of `:=` or `=`, a `return`, a struct field, a list item. Its body is a block, and its last expression is its value as a block's is (§4.1). It is made each time the code around it runs, as `x := 1` is, where `X :: 1` and a `name :: proc(…)` are bound at load (§5.4). Only code makes one: a constant, a setting and a parameter's default hold a named proc, and one written inline there is an error.
+- **Return types of an inline proc.** On the right of `:=`, `=` or `return` it takes the whole list up to its `{`, so `split := proc(n: str) -> int, str { … }` is a proc of two values, destructured when called and passed by its name. As an argument, a list item or a field it reads the one type after its `->`, so a second one is an error, and `proc(…) -> A, B {` there is always an inline proc, never a proc type followed by a struct literal. Make it a local first, `name := proc(…) -> A, B { … }`, and pass `name`.
 - **Copies.** An inline proc may read the locals and parameters of the code around it: `keep := proc(n: str) -> bool { str.starts_with(n, prefix) }`. Each one it reads is copied into the proc value when the value is made, so a later change to the local is not seen, as every value is copied (§2.12), and the proc reads its own copy as a local. Its copies are the names it reads, in the order it first reads them. A proc written inside another copies for the outer one, too, what the inner reads of the code around the outer. Assigning to a copy inside the proc, through its name, a field of it or `map.delete`, is an error, whether the local is `mut` or not: `mut own := prefix` makes a local of the proc's own to change. Its own parameters and locals take no name of a local around it (§7.2), which keeps its copies unambiguous. It may read `self` in a service's slot and the type parameters of the proc around it, as that code does, which are not copies.
 - **Left-out types.** An inline proc's parameter and return types may be left out where the proc type it fits gives them, as `fn.filter(names, proc(n) { len(n) > 3 })` reads `n: str` and `-> bool` from `fn.filter` (§14.21): where a struct field, a declared return, a list item, a typed local, the place an `=` changes or a parameter of a proc has a proc type, too. Where the type leaves its return open, `fn.map`'s `U`, `fn.sort_by`'s `K` and `fn.compose`'s `C`, a left-out `->` is the type of the body's last expression, and a `return` with a value in the proc is an error, since it has no type to be checked against. Where no proc type is expected, as after `:=`, every parameter's type is written, and a proc that leaves out its `->` returns nothing, as a declared one does.
 - **A proc that reads nothing.** `name := proc(…) { … }` whose proc reads no local or parameter of the code around it, no `self` and no type parameter, runs as written and is the `proc-reads-no-locals` warning (§16.4): `name :: proc(…) { … }` declares the same proc at load. One passed straight as an argument, returned or put in a field is not reported.
@@ -3298,6 +3317,7 @@ titled :: proc(cards: list[str], min: int) -> list[str] {
 - `cannot tell the type of n`, for a parameter of an inline proc that leaves its type out where no proc type is expected, as after `:=`. Hint: `write it, proc(n: str) -> bool { … }`.
 - `cannot tell the type this proc returns`, for a `return` with a value in an inline proc whose type leaves its return open. Hint: `write it after ->, as in proc(n: str) -> int { … }`. A `return` with a value where the proc leaves out `->` and no proc type is expected is `this proc declares no return type, so return takes no value`.
 - `prefix is a copy the proc took when it was made, and cannot be assigned`, for an assignment to a local the inline proc reads of the code around it. Hint: `copy it into a local of the proc's own, as in mut own := prefix, and change that`.
+- `an inline proc here returns at most one type`, for `proc(n: str) -> int, str { … }` as an argument, a list item or a field, at the list of return types. Hint: `make it a local first, name := proc(n: str) -> int, str { … }, and pass name`, the header as written.
 - `a proc written inline takes no default`. Hint: `pass the value in, or declare the proc with ::`.
 - `a proc written inline is made when code runs, so a setting or a default cannot hold one`. Hint: `declare it with ::, name :: proc(…) { … }, and use its name`. In a constant it is `a constant must be known at load: a proc written inline is not` (§5.2).
 - `this proc returns bool, but its last line gives nothing`, and the mismatch of a last expression of another type, for an inline proc whose type, written or read, returns one value, as for a declared proc (§6.1).
@@ -3433,7 +3453,7 @@ first[T] :: proc(xs: list[T]) -> T? {
   nil
 }
 
-pair[A, B] :: proc(a: A, b: B) -> (B, A) {
+pair[A, B] :: proc(a: A, b: B) -> B, A {
   return b, a
 }
 

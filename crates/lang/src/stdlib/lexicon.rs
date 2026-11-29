@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use super::{agent_fns, StdFn, StdParam, StdTy, FUNCTIONS};
 use crate::agent::AgentDecl;
 use crate::collection::{self, PackageRef, TypeDoc};
-use crate::types::{show_types, ParamTy, Type};
+use crate::types::{ParamTy, Type};
 
 /// The page's title and its opening prose, which the site lifts into the page's frontmatter.
 const INTRO: &str = "# Standard library
@@ -367,7 +367,8 @@ fn written(f: &StdFn) -> String {
             let _ = write!(text, " -> result[T, {error}]");
         }
         rets => {
-            let _ = write!(text, " -> {}", show_types(rets));
+            let rets: Vec<String> = rets.iter().map(Type::to_string).collect();
+            let _ = write!(text, " -> {}", rets.join(", "));
         }
     }
     text

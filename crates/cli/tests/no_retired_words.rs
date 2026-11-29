@@ -50,6 +50,11 @@
 //! whose marker, or the `error-next:` marker above it, expects the error
 //! ([`compound_assignments`]).
 //!
+//! So is the parenthesized return list: no `.afk` file and no fenced example of the spec or
+//! the language pages writes `-> (A, B)`, which a bare `-> A, B` replaced (§6.1). A line is
+//! exempt as for the compound assignment, where its marker expects the refusal
+//! ([`parenthesized_return_lists`]).
+//!
 //! So is the dotted result member: no manual page and no `.afk` file writes `.Ok(` or `.Err(`
 //! where a `.` starts an operand, which a result's members written bare, `Ok(…)` and `Err(…)`,
 //! replaced (§2.13), the dotted form being removed with nothing left to remember it.
@@ -1205,6 +1210,115 @@ fn a_compound_assignment_is_found_in_code_and_exempt_only_where_its_error_is_mar
             (8, "k += 1\n".to_owned()),
             (11, "```\nj -= 1\n".to_owned()),
             (15, String::new()),
+        ]
+    );
+}
+
+/// The lines of the `.afk` code `text`, read from the file at `path`, that write a `->` and a
+/// `(` after it whose matching `)` on the line holds a `,` of its own, `-> (int, str)` or
+/// `-> (proc() -> int, str)`, as `path:line: text`. One type in parentheses, `-> (T)` or
+/// `-> (proc() -> bool)?`, is the type itself and no list. A line is exempt where its own
+/// `// error:` marker, or an `// error-next:` marker on the line above, expects the refusal:
+/// the cases that pin it.
+fn parenthesized_return_lists(path: &str, text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let expected = line.contains("// error:")
+            || index
+                .checked_sub(1)
+                .is_some_and(|above| lines[above].contains("// error-next:"));
+        if expected {
+            continue;
+        }
+        let mut rest = *line;
+        while let Some(at) = rest.find("->") {
+            rest = &rest[at + 2..];
+            let Some(inner) = rest.trim_start().strip_prefix('(') else {
+                continue;
+            };
+            let mut depth = 1usize;
+            let close = inner.bytes().position(|byte| {
+                match byte {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            });
+            if close.is_some_and(|close| has_top_level_comma(&inner[..close])) {
+                found.push(format!("{path}:{}: {}", index + 1, line.trim()));
+                break;
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn no_afk_file_or_language_example_writes_a_parenthesized_return_list() {
+    let root = Path::new(REPO_ROOT);
+    let (mut configs, mut fences, mut found) = (0, 0, Vec::new());
+    for path in tracked() {
+        let is_afk = Path::new(&path).extension().is_some_and(|ext| ext == "afk");
+        let is_page = path == SPEC
+            || (path.starts_with("docs/language/")
+                && Path::new(&path).extension().is_some_and(|ext| ext == "md"));
+        if !is_afk && !is_page {
+            continue;
+        }
+        let text = match std::fs::read_to_string(root.join(&path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        if is_afk {
+            configs += 1;
+            found.extend(parenthesized_return_lists(&path, &text));
+        } else {
+            for (before, body) in afk_fences(&text) {
+                fences += 1;
+                // Blank lines keep the fence's own line numbers.
+                let padded = format!("{}{body}", "\n".repeat(before));
+                found.extend(parenthesized_return_lists(&path, &padded));
+            }
+        }
+    }
+    assert!(
+        configs > 1000 && fences > 300,
+        "only {configs} .afk files and {fences} fences read — the walk is not reaching the tree"
+    );
+    assert!(
+        found.is_empty(),
+        "return types are a bare list: write `-> int, str`, not `-> (int, str)` (§6.1):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_parenthesized_return_list_is_found_in_code_and_exempt_only_where_its_error_is_marked() {
+    let text = "f :: proc() -> (int, str) {\n}\ng :: proc() -> (proc() -> int, str) {\n}\n\
+                h :: proc(a: (proc() -> bool)?) -> (proc() -> bool)? {\n}\n\
+                i :: proc() -> (T) {\n}\nj :: proc() -> int, str {\n}\n\
+                k :: proc() -> (int, str) { // error: expected `)`, found `,`\n}\n\
+                // error-next: expected `)`, found `,`\n\
+                l :: proc() -> (int, str) {\n}\nm :: proc() -> (list[(int, str)]) {\n}\n";
+    assert_eq!(
+        parenthesized_return_lists("x/y.afk", text),
+        [
+            "x/y.afk:1: f :: proc() -> (int, str) {",
+            "x/y.afk:3: g :: proc() -> (proc() -> int, str) {"
+        ]
+    );
+    // Only a line that is the marker's own, or the one under an `error-next:`, is exempt.
+    let text = "// error-next: no list\n// a comment\nn :: proc() -> (int, str) {\n}\n\
+                o :: proc() -> (int, str) { // hint: x\n}\n";
+    assert_eq!(
+        parenthesized_return_lists("x/y.afk", text),
+        [
+            "x/y.afk:3: n :: proc() -> (int, str) {",
+            "x/y.afk:5: o :: proc() -> (int, str) { // hint: x"
         ]
     );
 }

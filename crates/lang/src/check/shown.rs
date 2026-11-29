@@ -262,10 +262,10 @@ impl<'a> Checker<'a> {
                 format!("{tilde}{}: {ty}{default}", param.name.name)
             })
             .collect();
-        let rets = match rets.as_slice() {
-            [] => String::new(),
-            [ret] => format!(" -> {ret}"),
-            rets => format!(" -> ({})", rets.join(", ")),
+        let rets = if rets.is_empty() {
+            String::new()
+        } else {
+            format!(" -> {}", rets.join(", "))
         };
         Some(format!("proc({}){rets}", params.join(", ")))
     }

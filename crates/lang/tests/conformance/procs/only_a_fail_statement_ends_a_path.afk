@@ -13,6 +13,6 @@ second :: proc(x: str?) -> int {
   len(x) // error: expected a list, map or str, found str? // hint: x may be nil: check it first with if x != nil { … }, or give a fallback: x ?? …
 }
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }

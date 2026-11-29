@@ -9,11 +9,11 @@ import "afkd"; import "svc:manual"; import "std:map"
 Point :: struct { x: int, y: int }
 Box :: struct { name: str, at: Point }
 
-pair :: proc() -> (int, int) {
+pair :: proc() -> int, int {
   return 7, 8
 }
 
-flip :: proc(a: int, b: int) -> (int, int) {
+flip :: proc(a: int, b: int) -> int, int {
   return b, a
 }
 
@@ -21,7 +21,7 @@ lookup :: proc(word: str) -> result[int, str] {
   Ok(len(word))
 }
 
-wait :: proc(tries: int, ~pause := 5s) -> (int, duration) {
+wait :: proc(tries: int, ~pause := 5s) -> int, duration {
   mut t := tries
   mut p := pause
   t = t + 1

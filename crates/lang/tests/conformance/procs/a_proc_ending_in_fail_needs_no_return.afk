@@ -9,7 +9,7 @@ last :: proc(reason: str) -> int {
   fail(reason)
 }
 
-pick :: proc(ok: bool) -> (int, str) {
+pick :: proc(ok: bool) -> int, str {
   if ok {
     return 1, "日本 ✓"
   } else if !ok {
@@ -31,6 +31,6 @@ wrapped :: proc() -> int {
   (fail("in parentheses"))
 }
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }

@@ -8,7 +8,7 @@ import "std:map"
 
 Point :: struct { x: int, y: int }
 
-pair :: proc() -> (int, int) {
+pair :: proc() -> int, int {
   return 1, 2
 }
 

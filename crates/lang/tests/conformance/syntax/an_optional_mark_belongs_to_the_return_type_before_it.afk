@@ -1,0 +1,15 @@
+// case: check
+// spec: 2.6, 6.1
+// Each return type takes its own `?`: `-> int, list[str]?` makes only the second one
+// optional, so the first is a plain `int` and the second is narrowed before it is read.
+f :: proc() -> int, list[str]? {
+  return 1, nil
+}
+
+g :: proc() -> int {
+  n, rest := f()
+  if rest != nil {
+    return n + 1
+  }
+  n
+}

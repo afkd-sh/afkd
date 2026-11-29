@@ -35,6 +35,6 @@ go :: proc(state: map[str, str], ok: bool, n: int) {
   if list.contains(ys, fail()) || map.has_key(state, fail()) { }
 }
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }

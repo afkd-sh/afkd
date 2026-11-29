@@ -352,11 +352,11 @@ daemon.afk:1:48: error: a proc type marks a default with _, not a value
 ship :: proc(step: proc(cmd: str, tries: int = 3) -> bool) {
                                                ^
   hint: write tries: int = _
-== parser/optional_return_list ==
-daemon.afk:1:49: error: several return values are not optional together
-ship :: proc(pick: proc(repo: str) -> (int, str)?) {
-                                                ^
-  hint: write `(proc(repo: str) -> (int, str))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil
+== parser/inline_proc_returns_a_list ==
+daemon.afk:2:25: error: an inline proc here returns at most one type
+  _ = [ proc(n: str) -> int, str {
+                        ^^^^^^^^
+  hint: make it a local first, name := proc(n: str) -> int, str { … }, and pass name
 == parser/agent_reply_brackets_hold_no_type ==
 daemon.afk:4:26: error: the brackets after claude.agent hold its reply type
   finder := claude.agent[1 + 2](model="sonnet")

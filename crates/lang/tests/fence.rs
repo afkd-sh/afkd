@@ -955,7 +955,7 @@ fn a_proc_declared_with_type_parameters_is_framed_as_nothing() {
     // `first[T] ::` declares `first` as `first ::` does, so its calls, with brackets or
     // without, frame nothing; brackets that do not close before `::` declare nothing.
     let steps = "first[T] :: proc(xs: list[T]) -> T? {\n  nil\n}\n\
-                 pair[A, B] :: proc(a: A, b: B) -> (B, A) {\n  return b, a\n}\n\
+                 pair[A, B] :: proc(a: A, b: B) -> B, A {\n  return b, a\n}\n\
                  name := first([ \"夜間\", \"Zoë\" ]) ?? \"-\"\n\
                  n, s := pair[int, str](1, name)\n";
     assert_eq!(frame_definitions(steps, support::agents()), "");

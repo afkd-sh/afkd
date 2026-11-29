@@ -3,7 +3,7 @@
 
 Pair :: struct { head: str, tail: str }
 
-go :: proc(line: str) -> (int, list[str]) {
+go :: proc(line: str) -> int, list[str] {
   mut head, tail := split(line)
   mut head2, _ := split(line)
   _, tail2 := (split(line))
@@ -25,6 +25,6 @@ go :: proc(line: str) -> (int, list[str]) {
   return len(head), [ tail ]
 }
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }

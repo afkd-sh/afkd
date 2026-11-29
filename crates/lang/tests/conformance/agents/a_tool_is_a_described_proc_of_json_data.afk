@@ -60,7 +60,7 @@ helper :: proc() -> claude.Agent {
 ///   line : The line.
 ///
 /// Returns its two halves.
-split :: proc(line: str) -> (str, str) {
+split :: proc(line: str) -> str, str {
   return line, line
 }
 

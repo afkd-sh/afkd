@@ -383,8 +383,8 @@ fn a_field_or_return_type_that_does_not_read_keeps_its_place() {
             "S :: struct { host: <error>, port: int = <error>, run: <error>, n: int }\n",
         ),
         (
-            "f :: proc() -> (1 + , int) { return 1, 2 }\n",
-            "f :: proc() -> (<error>, int)\n  return 1, 2\n",
+            "f :: proc() -> 1 + , int { return 1, 2 }\n",
+            "f :: proc() -> <error>, int\n  return 1, 2\n",
         ),
     ] {
         assert_eq!(support::tree(src), tree, "{src}");

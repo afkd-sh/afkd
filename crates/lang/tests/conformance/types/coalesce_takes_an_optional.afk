@@ -17,7 +17,7 @@ chain :: proc(a: str?, b: str?, m: map[str, int], ~key: str) {
 
 Problem :: struct { reason: str, hint: str? }
 
-check :: proc(path: str) -> (int, Problem?) {
+check :: proc(path: str) -> int, Problem? {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "日本 missing", hint: nil }
   }

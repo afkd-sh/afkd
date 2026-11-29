@@ -21,7 +21,7 @@ check :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   }
 }
 
-fetch :: proc() -> (int, result[nil, fs.Error]) {
+fetch :: proc() -> int, result[nil, fs.Error] {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
 

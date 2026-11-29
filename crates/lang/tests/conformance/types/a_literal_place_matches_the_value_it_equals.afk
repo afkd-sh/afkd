@@ -20,7 +20,7 @@ find_webms :: proc(root: str) -> result[list[str], str] {
   Ok([ ])
 }
 
-early :: proc(root: str) -> (int, list[str]) {
+early :: proc(root: str) -> int, list[str] {
   webms := match find_webms(root) {
     Ok([ ]) => return 0, [ ]
     Ok(w) => w

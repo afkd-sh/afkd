@@ -31,7 +31,7 @@ pick :: proc(fast: bool) -> proc(dir: str) -> bool {
   run_tests
 }
 
-named :: proc() -> (str, proc(dir: str) -> bool) {
+named :: proc() -> str, proc(dir: str) -> bool {
   return "テスト 🦀", run_tests
 }
 

@@ -7,7 +7,7 @@ mut LIMIT :: 3 // error: `mut` marks only a local, an arm's binding or a paramet
 Repo :: struct { mut url: str } // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: a field changes through the mut name that holds its struct
 Target :: struct { mut host: str } // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: a field changes through the mut name that holds its struct
 
-pair :: proc() -> (int, int) {
+pair :: proc() -> int, int {
   return 1, 2
 }
 

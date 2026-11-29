@@ -1,7 +1,7 @@
 import "std:float" as real
 import "std:int" as whole
 
-halves :: proc(s: str) -> (int, real.Error?) {
+halves :: proc(s: str) -> int, real.Error? {
   n: int = ok(whole.from_str(s)) ?? 0
   match real.from_str(s) {
     Ok(x) => return n + int(x / 2.0), nil

@@ -13,6 +13,6 @@ go :: proc(x: str) {
   $ echo #{a}
 }
 
-split :: proc(s: str) -> (str, str) {
+split :: proc(s: str) -> str, str {
   return s, "日本 x"
 }
