@@ -17,7 +17,7 @@ pub(crate) trait ProcVisitor {
     fn proc(&mut self, _name: &Ident, _proc: &Proc) {}
 
     /// A code slot written in place under the key `key`. Its body is visited after it; its
-    /// parameters are its kind's or its schema's, so their types are not.
+    /// parameters are its kind's or its struct's, so their types are not.
     fn slot(&mut self, _key: &Ident, _slot: &Slot) {}
 
     /// A type written in the config, with the name it is the type of where it has one: a
@@ -60,13 +60,6 @@ fn decl_procs(visitor: &mut impl ProcVisitor, decl: &Decl) {
                 }
             }
         }
-        DeclValue::Schema(decl) => {
-            for field in &decl.fields {
-                if let Some(ty) = &field.ty {
-                    visitor.ty(ty, Some(&field.name));
-                }
-            }
-        }
         DeclValue::Def(def) => {
             if let Some(ret) = &def.ret {
                 visitor.ty(ret, None);
@@ -75,7 +68,7 @@ fn decl_procs(visitor: &mut impl ProcVisitor, decl: &Decl) {
                 body_procs(visitor, body);
             }
         }
-        DeclValue::Instance(decl) => body_procs(visitor, &decl.body),
+        DeclValue::StructBody(decl) => body_procs(visitor, &decl.body),
         DeclValue::Const(value) => expr_procs(visitor, value),
         DeclValue::Enum(_) => {}
     }

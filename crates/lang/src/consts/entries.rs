@@ -1,5 +1,4 @@
-//! [`Entries`]: a map's entries, or a struct's or an instance's fields, held as a sorted
-//! list.
+//! [`Entries`]: a map's entries, or a struct's fields, held as a sorted list.
 
 use std::fmt;
 use std::ops::Index;
@@ -18,7 +17,7 @@ type EntryRef<'a> = (&'a String, &'a Value);
 /// An iterator over an [`Entries`]' entries, in key order.
 type Iter<'a> = std::iter::Map<slice::Iter<'a, Entry>, fn(&'a Entry) -> EntryRef<'a>>;
 
-/// A map's entries, or a struct's or an instance's fields (§4.1, §5.8, §5.11): each key
+/// A map's entries, or a struct's fields (§4.1, §5.8): each key
 /// once, in byte-wise order, as a sorted list. A `BTreeMap` allocates a whole node of
 /// eleven slots for its first key, about 900 bytes, so a map nested 100 deep would hold
 /// that much at each level; this holds one slot an entry.

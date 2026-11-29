@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.5, 5.3, 5.5
+// spec: 2.5, 5.3
 // A struct constant's body (§5.3) is held to a constant's name and to the struct's fields:
 // a required field left out, a proc field with neither default nor `?` too, and the header
 // may not be a struct or alias whose types the body cannot give. A body is fixed at load.
@@ -46,7 +46,7 @@ PAIRED :: Pair { // error: type alias "Pair" takes type parameters, which a sett
   value 1
 }
 
-workspace :: tracker.Workspace { // error: "tracker.Workspace" is not a schema
+workspace :: tracker.Workspace { // error: "tracker.Workspace" is not a struct // hint: a settings body fills in a struct, declared with Name :: struct { field: type, … }
   api_key "lin_api_0123456789"
 }
 

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.6, 2.5
+// spec: 5.4, 2.5
 // Two procs' local structs of one name each read their own fields.
 
 import "apps"

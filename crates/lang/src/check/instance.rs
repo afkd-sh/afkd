@@ -14,8 +14,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::reply::{not_data_message, Misfit, JSON_DATA};
-use super::{and_list, key, Checker, FieldKind};
-use crate::ast::{self, DeclValue, SettingValue};
+use super::{and_list, key, Checker};
+use crate::ast::{self, DeclValue};
 use crate::consts::{BoundProc, Composed, Entries, ProcRef, Value};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
@@ -56,7 +56,7 @@ pub(crate) struct ProcInstances {
     /// The shape each `json.decode` in an instance's body reads its text as, by the instance
     /// and the callee's file and span.
     pub(crate) decodes: HashMap<(usize, FileId, Span), ReplyShape>,
-    /// Each constant's and schema instance's value that holds a generic proc, by its file and
+    /// Each constant's and struct constant's value that holds a generic proc, by its file and
     /// the start of its name, with each such proc named by its instance.
     pub(crate) values: HashMap<(FileId, usize), Value>,
     /// The same for the value of each call run at load that holds one, by the instance of the
@@ -147,7 +147,7 @@ struct Worklist<'a> {
 }
 
 /// Whether `value` holds a proc that `named` takes, as itself, a bound proc, a composition's
-/// or an instance's slot.
+/// or one a struct's field holds.
 pub(crate) fn names_proc(value: &Value, named: &dyn Fn(&str) -> bool) -> bool {
     match value {
         Value::Proc(ProcRef::Named(identity)) => named(identity),
@@ -164,13 +164,6 @@ pub(crate) fn names_proc(value: &Value, named: &dyn Fn(&str) -> bool) -> bool {
             fields: entries, ..
         } => entries.values().any(|value| names_proc(value, named)),
         Value::Member { values, .. } => values.iter().any(|value| names_proc(value, named)),
-        Value::Instance(instance) => {
-            instance.slots.values().any(|identity| named(identity))
-                || instance
-                    .fields
-                    .values()
-                    .any(|value| names_proc(value, named))
-        }
         _ => false,
     }
 }
@@ -499,10 +492,9 @@ impl<'a> Checker<'a> {
         self.push(first.file, diag);
     }
 
-    /// Rewrites each constant's and schema instance's value, and each call's run at load in
+    /// Rewrites each constant's and struct constant's value, and each call's run at load in
     /// no generic proc's default, that holds a proc with type parameters, to name its instance
-    /// (§8.7); a schema instance's slot written as such a proc's name takes the instance its
-    /// setting was read as.
+    /// (§8.7).
     fn name_load_values(&mut self, work: &mut Worklist<'a>, calls: &[LoadCall]) {
         let resolved = self.resolved;
         let mut values: Vec<(FileId, &'a ast::Decl, &Value)> = resolved
@@ -533,11 +525,9 @@ impl<'a> Checker<'a> {
                         .unwrap_or(Type::Unknown);
                     self.named_value(work, value, &ty, at)
                 }
-                DeclValue::Instance(instance) => {
-                    let ty = self.instance_type(decl, instance);
-                    let fields = self.named_value(work, value, &ty, at);
-                    self.named_slots(work, file, instance, fields.as_ref().unwrap_or(value))
-                        .or(fields)
+                DeclValue::StructBody(body) => {
+                    let ty = self.struct_body_type(decl, body);
+                    self.named_value(work, value, &ty, at)
                 }
                 _ => None,
             };
@@ -555,36 +545,6 @@ impl<'a> Checker<'a> {
                     .insert((None, file, span), renamed);
             }
         }
-    }
-
-    /// `value`, schema instance `instance`'s of `file`, with each slot written as the name of
-    /// a proc with type parameters named by the instance its setting was read as; `None` when
-    /// it writes none.
-    fn named_slots(
-        &self,
-        work: &Worklist<'a>,
-        file: FileId,
-        instance: &ast::InstanceDecl,
-        value: &Value,
-    ) -> Option<Value> {
-        let Value::Instance(given) = value else {
-            return None;
-        };
-        let mut renamed = None;
-        for setting in &instance.body.settings {
-            let SettingValue::Expr(expr) = &setting.value else {
-                continue;
-            };
-            let Some(&made) = self.proc_instances.uses.get(&(None, file, expr.span)) else {
-                continue;
-            };
-            if given.slots.contains_key(&setting.key.name) {
-                let held = renamed.get_or_insert_with(|| given.clone());
-                held.slots
-                    .insert(setting.key.name.clone(), work.identity(made));
-            }
-        }
-        renamed.map(Value::Instance)
     }
 
     /// `value`, of type `ty`, with each proc with type parameters it holds named by the
@@ -647,19 +607,6 @@ impl<'a> Checker<'a> {
                     name: name.clone(),
                     values,
                 })
-            }
-            (Value::Instance(instance), Type::Schema { .. }) => {
-                let fields = self.schema_fields(ty)?;
-                let type_of = |name: &str| {
-                    fields.iter().find_map(|field| match &field.kind {
-                        FieldKind::Value(ty) if field.field.name.name == name => Some(ty.clone()),
-                        _ => None,
-                    })
-                };
-                let renamed = self.named_entries(work, &instance.fields, type_of, at)?;
-                let mut instance = instance.clone();
-                instance.fields = renamed;
-                Some(Value::Instance(instance))
             }
             (Value::Bound(bound), _) => {
                 let params = self.bound_params(&bound.proc)?;

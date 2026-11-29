@@ -66,7 +66,7 @@ const FULL_RULES: &str = "Full rules:";
 
 /// The overview's sections that end on a `Full rules:` line; a floor, so a section added is
 /// read without a change here.
-const FULL_RULES_FLOOR: usize = 71;
+const FULL_RULES_FLOOR: usize = 70;
 
 /// What names the record on a line: its file as a link target or a path, its published address,
 /// or a citation of one of its sections.

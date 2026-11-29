@@ -1,5 +1,5 @@
 // case: run
-// spec: 2.4, 5.4, 14.10
+// spec: 2.4, 2.5, 14.10
 // A bare member is its name, whether a proc worked it out at load or the run did: a plain member
 // interpolates as its name, a member that carries values and a result built at load or in the
 // run encode as JSON, and each compares equal to the one the other side built.

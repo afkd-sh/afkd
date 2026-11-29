@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.5
+// spec: 5.3
 // A struct's map field keyed by an enum takes the enum's members as keys in a struct
 // constant's settings, bare or quoted as any key is, an optional one too, and a key that is
 // no member is the enum's own error, with its did-you-mean. Code reads the field keyed by a

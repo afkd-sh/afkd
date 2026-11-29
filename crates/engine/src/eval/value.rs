@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use afkd_lang::ast::{BinaryOp, UnaryOp};
-use afkd_lang::consts::{self, apply_binary, apply_unary, Instance, OpFault, ProcRef};
+use afkd_lang::consts::{self, apply_binary, apply_unary, OpFault, ProcRef};
 use afkd_lang::ir::DefRef;
 use afkd_lang::parser::{ERR_MEMBER, OK_MEMBER};
 use afkd_lang::{written_name, Agent, Entries, Float, Value};
@@ -111,8 +111,6 @@ pub(crate) enum Val {
     /// An agent a local's call made when its code ran (§9.1), with the settings and the
     /// tools it was made with: two are `==` when they are one agent made alike.
     Made(Arc<MadeVal>),
-    /// An instance of a schema (§5.11), fixed at load: copies are copies of one value.
-    Instance(Box<Instance>),
     /// A conversation with an agent (§9.5): copies name the same one.
     Session(Box<Session>),
     /// A daemon a daemon call reaches (§14.7): copies name the same one.
@@ -418,7 +416,6 @@ impl Val {
                     .map(|(k, v)| (k.clone(), Self::from_value(v)))
                     .collect(),
             })),
-            Value::Instance(instance) => Self::Instance(instance.clone()),
             Value::Proc(ProcRef::Named(identity)) => Self::Proc(identity.clone()),
             // The IR builder names every local proc, so this never runs; a call through
             // it is an unknown proc.
@@ -496,7 +493,6 @@ impl Val {
                     ("type".to_owned(), Value::Str(item.ty.clone())),
                 ])),
             },
-            Self::Instance(instance) => Value::Instance(instance.clone()),
             Self::Time(time) => match handle {
                 HandleAs::Sent => Value::Time {
                     unix: time.unix,
@@ -563,7 +559,6 @@ impl Val {
             Self::Ok(value) => format!("{OK_MEMBER}({})", value.written(mask)),
             Self::Err(value) => format!("{ERR_MEMBER}({})", value.written(mask)),
             Self::Def(def) => written_name(&def.identity).to_owned(),
-            Self::Instance(instance) => written_name(&instance.identity).to_owned(),
             Self::Proc(identity) => proc_written(identity),
             Self::Bound(bound) => proc_written(&bound.proc),
             Self::Composed(composed) => format!(
@@ -601,7 +596,6 @@ impl Val {
             Self::Handle(_) => "a handle",
             Self::Def(_) => "a definition",
             Self::Made(_) => "an agent",
-            Self::Instance(_) => "an instance",
             Self::Session(_) => "a session",
             Self::Daemon(_) => "a daemon",
             Self::Time(_) => "a time",
@@ -795,7 +789,7 @@ mod tests {
     }
 
     /// How many variants `Val` has: one fixture each.
-    const VARIANTS: usize = 25;
+    const VARIANTS: usize = 24;
 
     /// The place of `val`'s variant among the fixtures. The match names every variant, so a
     /// new one does not compile until it is given a place here, and a place no fixture holds
@@ -817,16 +811,15 @@ mod tests {
             Val::Handle(_) => 12,
             Val::Def(_) => 13,
             Val::Made(_) => 14,
-            Val::Instance(_) => 15,
-            Val::Session(_) => 16,
-            Val::Daemon(_) => 17,
-            Val::Time(_) => 18,
-            Val::Proc(_) => 19,
-            Val::Bound(_) => 20,
-            Val::Composed(_) => 21,
-            Val::Unit => 22,
-            Val::Nil => 23,
-            Val::Values(_) => 24,
+            Val::Session(_) => 15,
+            Val::Daemon(_) => 16,
+            Val::Time(_) => 17,
+            Val::Proc(_) => 18,
+            Val::Bound(_) => 19,
+            Val::Composed(_) => 20,
+            Val::Unit => 21,
+            Val::Nil => 22,
+            Val::Values(_) => 23,
         }
     }
 
@@ -895,15 +888,6 @@ mod tests {
                 identity: "reviewer".to_owned(),
             }),
             Val::Made(Arc::clone(&made)),
-            Val::Instance(Box::new(Instance {
-                schema: "deploy.Target".to_owned(),
-                identity: "deploy.staging".to_owned(),
-                fields: Entries::first_wins(vec![
-                    ("port".to_owned(), Value::Int(22)),
-                    ("host".to_owned(), Value::Str("a.example".to_owned())),
-                ]),
-                slots: BTreeMap::from([("on_done".to_owned(), "staging::on_done".to_owned())]),
-            })),
             Val::Session(Box::new(Session {
                 agent: "writer".to_owned(),
                 key: "run/session-1".to_owned(),

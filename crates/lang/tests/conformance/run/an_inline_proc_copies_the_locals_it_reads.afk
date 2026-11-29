@@ -1,5 +1,5 @@
 // case: run
-// spec: 6.4, 5.6, 14.21, 16.4
+// spec: 6.4, 5.4, 14.21, 16.4
 // A proc written inline is a value made when the code runs, and it copies in each local and
 // parameter of the code around it that it reads. Passed to `fn.filter` and `fn.map` it writes
 // every type or reads them from the type it fits; one is returned from a proc and one is held

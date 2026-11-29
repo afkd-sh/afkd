@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.5
+// spec: 5.3
 // A struct and its constants are exported like any definition: `deploy.Target` is a type
 // and a body header, `deploy.STAGING` a value and the receiver of a proc field call.
 import "afkd"; import "svc:manual"

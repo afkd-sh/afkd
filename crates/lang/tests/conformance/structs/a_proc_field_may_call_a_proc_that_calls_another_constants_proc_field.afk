@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.5, 6.3
+// spec: 5.3, 6.3
 // A proc field may call a proc that calls a proc field of the struct through a value, here
 // of another struct constant that writes none of its own.
 import "afkd"

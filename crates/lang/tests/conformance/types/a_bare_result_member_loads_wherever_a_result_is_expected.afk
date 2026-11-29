@@ -1,5 +1,5 @@
 // case: run
-// spec: 2.13, 5.4
+// spec: 2.13, 2.5
 // `Ok(…)` and `Err(…)` are written bare wherever a result is expected: a return, an argument by
 // position and by name, a typed local, a struct field, a list item, a map's value and a match
 // arm's pattern. A constant and a parameter's default hold a result through a proc they call at

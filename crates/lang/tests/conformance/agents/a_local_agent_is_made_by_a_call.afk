@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.1, 7.2, 7.4, 5.6
+// spec: 7.1, 7.2, 7.4, 5.4
 // A block is no local's form: `x := agent(kind) { … }` is an error whose hint writes the
 // call, its settings as named arguments, an enum's word as its member, a list as a list, a
 // `tools` of strings in `allow` and the reply type in brackets. The local is still the

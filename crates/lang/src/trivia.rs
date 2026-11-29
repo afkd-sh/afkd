@@ -6,7 +6,7 @@
 //! tokens around it: the one before it on its line, the one after it, or the closer it
 //! sits before. Attachment is total: every comment lands on exactly one node or `end`,
 //! the file's own if nothing else fits, so a broken file loses none either. Last, each
-//! declaration of any kind, struct field, schema field or slot, and enum member takes its
+//! declaration of any kind, struct field and enum member takes its
 //! description from the comments leading it, and the file takes its own from the `///`
 //! lines that open the comments leading its first import or declaration.
 
@@ -79,7 +79,7 @@ impl<'t> Described<'t> {
 }
 
 /// A node that carries trivia, and the description its leading comments fill, for a
-/// declaration of any kind, a struct field, a schema field or slot, or an enum member.
+/// declaration of any kind, a struct field or an enum member.
 struct Slot<'t> {
     span: Span,
     trivia: &'t mut Trivia,
@@ -161,7 +161,7 @@ impl<'t> Tree<'t> {
     }
 
     /// A declaration's parts, without the declaration itself: a local one's statement
-    /// is the node, at the same span (reference §5.6), and takes its description.
+    /// is the node, at the same span (reference §5.4), and takes its description.
     fn decl_parts(&mut self, value: &'t mut DeclValue) {
         match value {
             DeclValue::Const(value) => self.expr(value),
@@ -192,16 +192,7 @@ impl<'t> Tree<'t> {
                 }
                 self.end(decl.span, &mut decl.end);
             }
-            DeclValue::Schema(decl) => {
-                for field in &mut decl.fields {
-                    self.described(field.span, &mut field.trivia, &mut field.description);
-                    if let Some(default) = &mut field.default {
-                        self.expr(default);
-                    }
-                }
-                self.end(decl.span, &mut decl.end);
-            }
-            DeclValue::Instance(decl) => self.body(&mut decl.body),
+            DeclValue::StructBody(decl) => self.body(&mut decl.body),
             DeclValue::Alias(_) => {}
         }
     }

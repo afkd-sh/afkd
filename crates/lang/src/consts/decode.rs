@@ -83,7 +83,7 @@ fn optional(inner: Shape) -> Shape {
 impl<'p> Resolver<'p, '_> {
     /// The shape `json.decode` reads its text as for type `ty`, written in `file`, with each
     /// struct's identity; `None` where the checker has none, for it reports the type: a name
-    /// that names nothing, a duration, a schema, a plugin's struct, a `result`, or a map key
+    /// that names nothing, a duration, a plugin's struct, a `result`, or a map key
     /// that is neither `str` nor an enum, and for a type nested past [`MAX_DEPTH`].
     pub(super) fn decode_shape<'t>(&self, file: FileId, ty: &'t ast::Type) -> Option<Decoding>
     where

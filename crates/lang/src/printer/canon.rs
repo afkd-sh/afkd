@@ -140,15 +140,7 @@ impl Canon<'_> {
                     }
                 }
             }
-            DeclValue::Schema(decl) => {
-                let kept = self.kept(&decl.fields, &decl.end, |field| &field.trivia);
-                for (field, kept) in decl.fields.iter_mut().zip(kept) {
-                    if let (Some(default), false) = (&mut field.default, kept) {
-                        self.expr(default);
-                    }
-                }
-            }
-            DeclValue::Instance(decl) => self.body(&mut decl.body),
+            DeclValue::StructBody(decl) => self.body(&mut decl.body),
             DeclValue::Enum(_) | DeclValue::Alias(_) => {}
         }
     }
@@ -657,12 +649,7 @@ fn decl_binds(decl: &Decl, name: &str) -> bool {
             .iter()
             .filter_map(|field| field.default.as_ref())
             .any(|default| expr_binds(default, name)),
-        DeclValue::Schema(decl) => decl
-            .fields
-            .iter()
-            .filter_map(|field| field.default.as_ref())
-            .any(|default| expr_binds(default, name)),
-        DeclValue::Instance(decl) => body_binds(&decl.body, name),
+        DeclValue::StructBody(decl) => body_binds(&decl.body, name),
         DeclValue::Enum(_) | DeclValue::Alias(_) => false,
     }
 }

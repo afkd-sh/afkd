@@ -1752,11 +1752,10 @@ impl AgentDecls<'_> {
                 let params = proc.params.iter().map(|param| param.name.name.clone());
                 self.scoped(params, &mut proc.body);
             }
-            ast::DeclValue::Instance(instance) => self.body(&mut instance.body),
+            ast::DeclValue::StructBody(body) => self.body(&mut body.body),
             ast::DeclValue::Const(_)
             | ast::DeclValue::Struct(_)
             | ast::DeclValue::Enum(_)
-            | ast::DeclValue::Schema(_)
             | ast::DeclValue::Alias(_) => {}
         }
     }

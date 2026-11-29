@@ -1,5 +1,5 @@
 // case: check
-// spec: 2.4, 5.3, 5.5, 13.3
+// spec: 2.4, 5.3, 13.3
 // A setting of an enum takes its member as the bare word, `keep_runs On_Fail`, wherever the
 // enum comes from: afkd's words in a service and an agent block, a plugin's enum, and a
 // config's own enum in a struct constant. It takes any other value of the enum as code types

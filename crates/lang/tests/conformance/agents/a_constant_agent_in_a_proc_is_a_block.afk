@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.6, 7.1
+// spec: 5.4, 7.1
 // `::` declares an agent as a block in every block, a proc's, a slot's, a nested `if` and a
 // local proc's, as it does at the top level: one made by the call is an error whose hint
 // writes the block, with its reply type after `->` and each named argument as a setting. The

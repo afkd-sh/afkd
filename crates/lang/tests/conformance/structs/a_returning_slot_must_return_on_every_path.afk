@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.5
+// spec: 5.3
 // A returning proc field returns its type on every path, and a proc field with no return
 // type returns no value.
 import "afkd"
@@ -20,7 +20,7 @@ STAGING :: Target {
     }
   } // error: slot "pick" of "STAGING" can reach its end without returning str // hint: end every path with return or fail(…)
   on_done proc() {
-    return "done" // error: slot "on_done" declares no return type, so return takes no value // hint: declare it in the schema's slot type, as in name: proc() -> T
+    return "done" // error: slot "on_done" declares no return type, so return takes no value // hint: declare it in the field's proc type, as in name: proc() -> T
   }
 }
 

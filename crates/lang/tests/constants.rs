@@ -1528,7 +1528,7 @@ fn too_deep(line: usize, text: &str) -> String {
     let marks = "^".repeat(text.find(' ').expect("a space in the line"));
     format!(
         "daemon.afk:{line}:1: error: nesting deeper than 256\n{text}\n{marks}\n  \
-         hint: lists, maps, structs and instances nest at most 256 deep in a constant's value \
+         hint: lists, maps and structs nest at most 256 deep in a constant's value \
          and in its type\n"
     )
 }

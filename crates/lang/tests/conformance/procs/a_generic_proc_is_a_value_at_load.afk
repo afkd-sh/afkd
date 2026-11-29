@@ -1,5 +1,5 @@
 // case: check
-// spec: 6.7, 5.2, 6.4, 5.5
+// spec: 6.7, 5.2, 6.4, 5.3
 // A proc with type parameters named as a value read at load takes its types from the proc
 // type it fits, as it does in code: a struct field's value in a constant, as one type in one
 // constant and another in the next, a parameter's default, a setting of a struct constant,

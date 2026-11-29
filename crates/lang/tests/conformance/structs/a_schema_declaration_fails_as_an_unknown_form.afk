@@ -1,0 +1,5 @@
+// case: fail
+// spec: 5.1
+// `schema` is no word of the language: `Target :: schema { … }` fails as any other unknown
+// word after `::` does, here read as a struct literal of a type that does not exist.
+Target :: schema { host: str } // error: constant "Target" is not UPPER_SNAKE // note: an Ada_Case name declares a type alias, and schema { host: str } is not a type // hint: write TARGET :: schema { host: str } // error: unknown type "schema" // hint: the types are int, float, bool, str, duration, list[T], map[K, V], result[T, E], an enum, struct or type alias of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card // error: std namespace str is not a value // hint: name one of its members, as in str.<name> // error: str is not imported in this file // hint: add import "std:str" at the top of the file // note: a name from a std collection needs its import in each file that uses it

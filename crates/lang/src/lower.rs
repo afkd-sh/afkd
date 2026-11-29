@@ -404,8 +404,8 @@ impl Lowering {
             Value::Str(text) => text.clone(),
             Value::Int(_) | Value::Float(_) | Value::Bool(_) => value.interp_text()?,
             Value::Duration(_) => value.to_string(),
-            // No schema type admits an enum's member that carries values, a std error, an
-            // instance, a time or a proc, bound, composed or plain, so none reaches a setting; a
+            // No schema type admits an enum's member that carries values, a std error, a
+            // time or a proc, bound, composed or plain, so none reaches a setting; a
             // struct is a block of its own and a list of structs one block each.
             Value::Time { .. }
             | Value::List(_)
@@ -413,7 +413,6 @@ impl Lowering {
             | Value::Struct { .. }
             | Value::Member { .. }
             | Value::Error(_)
-            | Value::Instance(_)
             | Value::Proc(_)
             | Value::Bound(_)
             | Value::Composed(_) => {

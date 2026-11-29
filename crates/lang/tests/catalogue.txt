@@ -335,7 +335,7 @@ test "rejects #{1}" {
 daemon.afk:1:12: error: parameter `path` needs a type or a default
 go :: proc(path) {
            ^^^^
-  note: only a slot written in place takes its parameters' types from its kind or its schema
+  note: only a slot written in place takes its parameters' types from its kind or its struct
   hint: write `path: T`, `path := default` or `path: T = default`
 == parser/struct_without_fields ==
 daemon.afk:1:9: error: a struct declares at least one field
@@ -1424,7 +1424,7 @@ SHARE :: 100 / 0
 daemon.afk:2:1: error: nesting deeper than 256
 X :: [ DEEP ]
 ^
-  hint: lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type
+  hint: lists, maps and structs nest at most 256 deep in a constant's value and in its type
 == consts/value_too_large ==
 daemon.afk:5:1: error: value larger than 100000 values
 X :: [ D, D, D, D, D, D, D, D, D, D ]
@@ -1569,7 +1569,7 @@ daemon.afk:4:16: error: afkd.Process_Result has no field "ok"
 daemon.afk:1:22: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
 stamp :: proc(~at := fail("no stamp — 日本")) {
                      ^^^^^^^^^^^^^^^^^^^^^^^
-  hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body
+  hint: a default holds literals, constants, env.get(…), a named proc, and calls of top-level procs and of the std functions that run at load; compute anything else in the body
 == check/default_names_a_definition ==
 daemon.afk:4:35: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
 consult :: proc(a: claude.Agent = builder) {

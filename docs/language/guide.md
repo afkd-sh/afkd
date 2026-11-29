@@ -26,7 +26,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 
 11. [Packages](#11-packages): [more files, one package](#111-more-files-one-package), [a package of your own](#112-a-package-of-your-own), [what a package shares](#113-what-a-package-shares), [sharing between packages](#114-sharing-between-packages), [the whole config](#115-the-whole-config)
 12. [Plugins and a tracker pipeline](#12-plugins-and-a-tracker-pipeline): [installing a plugin](#121-installing-a-plugin), [importing it](#122-importing-it), [a tracker service](#123-a-tracker-service), [hooks and actions](#124-hooks-and-actions), [the pipeline](#125-the-pipeline), [the whole config](#126-the-whole-config)
-13. [Conventions and style](#13-conventions-and-style): [naming rules](#131-naming-rules-enforced), [naming procs and actions](#132-naming-procs-and-actions-style), [naming slots' parameters](#133-naming-slots-parameters), [laying out a package](#134-laying-out-a-package), [a struct, a map or a schema](#135-a-struct-a-map-or-a-schema), [`afkd fmt`](#136-afkd-fmt), [the whole config](#137-the-whole-config)
+13. [Conventions and style](#13-conventions-and-style): [naming rules](#131-naming-rules-enforced), [naming procs and actions](#132-naming-procs-and-actions-style), [naming slots' parameters](#133-naming-slots-parameters), [laying out a package](#134-laying-out-a-package), [a struct or a map](#135-a-struct-or-a-map), [`afkd fmt`](#136-afkd-fmt), [the whole config](#137-the-whole-config)
 14. [Scripts](#14-scripts): [writing a script](#141-writing-a-script), [running it](#142-running-it), [what a script holds](#143-what-a-script-holds), [its machine, text and data](#144-its-machine-text-and-data), [handing its services to the daemon](#145-handing-its-services-to-the-daemon)
 
 ## 1. A first service
@@ -861,7 +861,7 @@ nightly :: service(daily) {
 - A parameter is written `name: T`; `name := default`, which takes its type from the default; or `name: T = default`.
 - Arguments are passed by position. A parameter with a default may be left out, so those come after the ones without. The first call makes three tries, and the second five.
 - A `~` before the name makes a parameter named-only: a call passes it as `pause=2m`, without the `~`, never by position.
-- A default is fixed when the config loads: a literal, a constant, `env.get(…)`, a named proc, a schema instance, or a call of a top-level proc or of a std function that runs at load, never another call or a local.
+- A default is fixed when the config loads: a literal, a constant, `env.get(…)`, a named proc, or a call of a top-level proc or of a std function that runs at load, never another call or a local.
 - A parameter is a local of the proc's body, and it holds a copy of what it was given. To change it, copy it into a local, `mut t := tries`, and change that.
 - A parameter declared `mut`, `mut xs: list[str]`, is the caller's variable instead: the caller passes it with `mut`, `push(mut problems, "x")`, and sees what the proc did to it once the call returns. A `mut` parameter is positional, with no `~` and no default.
 
@@ -1449,9 +1449,9 @@ count_failures :: proc() -> int {
 
 - `CHECKS` is a `list[Check]`, and `for check in CHECKS` walks it in order.
 - `afkd fmt` keeps a literal on one line while it fits, and writes one field per line when it does not, as for the tests.
-- A struct is a value, with fields that may have defaults. A named object that an instance fills in a block, with settings of its own or code slots, is a schema, which the reference covers.
+- A struct is a value, with fields that may have defaults. A constant of one may also be written as a settings body, with code of its own in proc fields, as section 13.5 shows.
 
-Full rules: [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.md#46-for), [schemas](reference.md#54-schemas).
+Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.md#46-for), [settings bodies](reference.md#53-settings-bodies).
 
 ### 6.5 The whole config
 
@@ -3198,13 +3198,13 @@ Every name you declare is written in the case of what it names:
 
 | Case | For | Right | Wrong |
 | --- | --- | --- | --- |
-| Cased as a type | types: a `struct`, an `enum`, a `schema` or a type alias; and an enum's members | `Deploy_Target`, `DeployTarget`, `Http_request`, `HTTPRequest`, `Check`, `In_Review` | `deployTarget`, `DEPLOY_TARGET`, `in_review` |
+| Cased as a type | types: a `struct`, an `enum` or a type alias; and an enum's members | `Deploy_Target`, `DeployTarget`, `Http_request`, `HTTPRequest`, `Check`, `In_Review` | `deployTarget`, `DEPLOY_TARGET`, `in_review` |
 | `UPPER_SNAKE` | constants | `SITES`, `GIT_WRITES` | `sites`, `GitWrites` |
-| `lower_snake` | everything else: procs, agents, jails, queues, services, schema instances, parameters, locals, fields and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
+| `lower_snake` | everything else: procs, agents, jails, queues, services, parameters, locals, fields and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
 
 A type's or an enum member's name only has to tell it from a constant's, so it starts with a capital and holds a small letter, or is one capital such as `T`. `DeployTarget`, `Http_request`, `HTTP_request` and `HTTPRequest` load as written, with no warning, and work as `Deploy_Target` would. A name in capitals only, `DEPLOY_TARGET`, is a constant's case and an error, and so is one that starts with a small letter. `Ada_Case` is still the language's style, and the spelling a hint offers. A plugin's manifest names its types as a config does, but the members and words it declares are `Ada_Case`, and a manifest that spells one otherwise is refused.
 
-The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters: a list, a map and a result are `list[T]`, `map[K, V]` and `result[T, E]`, and `List`, `Map` or `Result` where a type goes is a load error whose hint writes the small letters, `write list`. As names `list`, `map` and `result` stay free, and no struct, enum, schema or alias may take one of them.
+The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters: a list, a map and a result are `list[T]`, `map[K, V]` and `result[T, E]`, and `List`, `Map` or `Result` where a type goes is a load error whose hint writes the small letters, `write list`. As names `list`, `map` and `result` stay free, and no struct, enum or alias may take one of them.
 
 A name out of case is an error, and its hint writes the name in case:
 
@@ -3329,7 +3329,7 @@ develop :: service(trello) {
 - The run is `run`, a tracker's item is named for what it is, `card` or `issue`, a webhook's request is `request` and an `fswatch` service's list is `changes`. A post-run hook's last parameter is `outcome`.
 - A parameter that a slot does not read keeps its name, or takes `_`: `on_fail proc(_, card, outcome)`.
 - `self` is the service whose slot is running, an `afkd.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `agent`, `jail`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
-- A schema's slot (section 13.5) is the same: the instance names the schema's parameters, their types left to the schema, and the names are its own.
+- A struct constant's proc field written in place (section 13.5) is the same: the body names the field type's parameters, their types left to the type, and the names are its own.
 
 Full rules: [slots](reference.md#103-slots), [`self` and service values](reference.md#107-self-and-service-values).
 
@@ -3351,23 +3351,25 @@ A test that compares a value writes it out with `inspect(value, want="…")`, wh
 
 Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages), [tests](reference.md#19-tests), [snapshots](reference.md#195-snapshots-and-example-tests).
 
-### 13.5 A struct, a map or a schema
+### 13.5 A struct or a map
 
-Three types hold several values under names. Pick by what the names are:
+Two types hold several values under names. Pick by what the names are:
 
-- **A struct** when the names are fixed, and known when you write the code. Each field has its own type, and a misspelt field is a load error. `Check` and `Site` are structs. A list of structs, such as `CHECKS`, holds records.
+- **A struct** when the names are fixed, and known when you write the code. Each field has its own type, and a misspelt field is a load error. `Check` and `Site` are structs. A list of structs, such as `CHECKS`, holds records. A struct constant may also be written as a settings body, as an agent is, with code of its own in its proc fields, below.
 - **A `map`** when the names are data. Its type names its key and its value: a key is a `str`, `map[str, int]`, or a member of an enum whose members carry no values, `map[Target, int]`, and every value has the value type. Reading a key gives a `V?`, since the key may be missing. `map.has_key` asks whether it holds a key, `map.delete(mut m, key)` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `map.keys` lists its keys in that order and `map.values` its values. `list.contains` asks the same of a `list` of plain values, and `list.sort`, `list.reverse`, `list.unique` and `list.slice` give a new list from one; `str.slice` cuts a string.
-- **A schema** when the config itself should declare records as settings bodies, each a named instance that afkd checks at load, and each with code of its own in slots:
+A struct constant written as a settings body is checked at load, and its proc fields hold code of their own:
 
 <!-- validate: decl -->
 ```afk
-Target :: schema {
+Target :: struct {
   host: str,
   retries: int = 3,
-  on_done: proc(),
+  on_done: proc() = quiet,
 }
 
-staging :: Target {
+quiet :: proc() {}
+
+STAGING :: Target {
   host "staging.example.com"
 
   on_done proc() {
@@ -3375,7 +3377,7 @@ staging :: Target {
   }
 }
 
-production :: Target {
+PRODUCTION :: Target {
   host    "example.com"
   retries 5
 }
@@ -3389,11 +3391,11 @@ deploy_target :: proc(t: Target) {
 }
 ```
 
-- A schema is a type, cased as one, and its instances are values, `lower_snake`, written as an agent is: a body of settings. `retries` takes its default where an instance leaves it out, and `production` leaves `on_done` out, so calling it does nothing.
-- A struct's values are built in code, `Check{ name: "lint", … }`. A schema's instances are declared at the top level, once, and never change.
+- A struct constant is a constant, `UPPER_SNAKE`, written as an agent is: a body of settings. `retries` takes its default where a body leaves it out, and `PRODUCTION` leaves `on_done` out, so it runs `quiet`.
+- A struct's values are built in code, `Check{ name: "lint", … }`, or declared at the top level, once, as a settings body, and never change.
 - The number types are `int` and `float`, and `int(x)` and `float(x)` convert between them. A yes-or-no is a `bool`.
 
-Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23-lists-and-maps), [schemas](reference.md#54-schemas), [schema instances](reference.md#55-schema-instances).
+Full rules: [structs](reference.md#25-structs), [settings bodies](reference.md#53-settings-bodies), [lists and maps](reference.md#23-lists-and-maps).
 
 ### 13.6 `afkd fmt`
 
@@ -3673,7 +3675,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 - A script is loaded alone. Other `.afk` files beside it are never read, so scripts kept in one folder never collide.
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
-- It declares constants, structs, enums, schemas, type aliases, procs, agents and jails. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
+- It declares constants, structs, enums, type aliases, procs, agents and jails. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
 - `afkd.reload()` asks your running daemon to reload its config, and gives an `Err` when none is running.
 - `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
 - `afkd.stop("lunchbox.develop", wait=true)`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.

@@ -154,10 +154,6 @@ impl Evaluator<'_, '_> {
                 },
                 Val::Def(def) if name == "name" => Val::Str(def.identity),
                 Val::Made(made) if name == "name" => Val::Str(made.agent.name.clone()),
-                Val::Instance(instance) => match instance.fields.get(name) {
-                    Some(value) => Val::from_value(value),
-                    None => return Err(frame.fault(missing_key(name))),
-                },
                 // What an agent's or a session's sends have spent this run.
                 other => {
                     let spent = match &other {
@@ -243,23 +239,6 @@ impl Evaluator<'_, '_> {
                 Callee::Plugin { install, action } => {
                     self.plugin_action(frame, install, action, args, ctx)?
                 }
-                Callee::Slot { instance, slot } => match self.eval(frame, instance, ctx)? {
-                    Val::Instance(instance) => {
-                        if let Some(identity) = instance.slots.get(slot) {
-                            self.call_proc(frame, identity, args, ctx)?
-                        } else {
-                            // A slot the instance leaves out does nothing (§5.11); its
-                            // arguments are still evaluated, as a call's are.
-                            for arg in args {
-                                self.eval(frame, &arg.value, ctx)?;
-                            }
-                            Val::Unit
-                        }
-                    }
-                    other => {
-                        return Err(frame.fault(format!("{} has no slot {slot}", other.describe())))
-                    }
-                },
                 // A value of a proc type (§8.1): the proc it holds runs as a static call
                 // of it would, its node under its own identity (§8.5).
                 Callee::Value(value) => match self.eval(frame, value, ctx)? {
@@ -446,7 +425,6 @@ fn constant(expr: &Expr) -> Option<&Value> {
             | Value::Struct {
                 fields: entries, ..
             } => entries.get(name),
-            Value::Instance(instance) => instance.fields.get(name),
             _ => None,
         },
         Expr::Index { base, index } => match (constant(base)?, constant(index)?) {

@@ -1,5 +1,5 @@
 // case: check
-// spec: 7.1, 7.2, 5.6
+// spec: 7.1, 7.2, 5.4
 // A local made by a call, `writer := claude.agent(…)`, is an agent whose arguments may be
 // any values of their types: a model the code picked, a `claude.Effort` a local or a field
 // holds, a duration a parameter passed, a plugin kind's settings alike. It is passed as a

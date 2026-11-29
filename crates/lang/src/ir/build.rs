@@ -575,7 +575,6 @@ impl<'a> Builder<'a> {
             DeclValue::Const(_)
             | DeclValue::Struct(_)
             | DeclValue::Enum(_)
-            | DeclValue::Schema(_)
             | DeclValue::Alias(_) => {}
             DeclValue::Proc(proc) if !decl.type_params().is_empty() => {
                 self.instances_of(file, decl, proc, &origin);
@@ -590,7 +589,7 @@ impl<'a> Builder<'a> {
                 });
             }
             DeclValue::Def(def) => self.definition(&mut cx, decl, def, origin),
-            DeclValue::Instance(instance) => self.instance_slots(&cx, instance, &origin),
+            DeclValue::StructBody(body) => self.struct_body_slots(&cx, body, &origin),
         }
     }
 
@@ -643,10 +642,10 @@ impl<'a> Builder<'a> {
             .unwrap_or_default()
     }
 
-    /// The procs the written slots of `instance`, declared as `origin`, are (§5.11): each
-    /// under its [`slot_identity`], at its key's line.
-    fn instance_slots(&mut self, cx: &Cx<'_>, instance: &ast::InstanceDecl, origin: &Origin) {
-        for setting in &instance.body.settings {
+    /// The procs the proc fields written in place in struct body `body`, declared as
+    /// `origin`, are (§5.3): each under its [`slot_identity`], at its key's line.
+    fn struct_body_slots(&mut self, cx: &Cx<'_>, body: &ast::StructBody, origin: &Origin) {
+        for setting in &body.body.settings {
             let ast::SettingValue::Slot(slot) = &setting.value else {
                 continue;
             };
@@ -668,8 +667,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A schema slot's code, as a proc's (§5.11): its parameters positional, a `_` kept so
-    /// the arguments after it keep their places.
+    /// A struct body's proc field's code, as a proc's (§5.3): its parameters positional, a
+    /// `_` kept so the arguments after it keep their places.
     fn slot_code(&mut self, cx: &mut Cx<'_>, slot: &ast::Slot, key: &str, line: usize) -> Code {
         let params = slot
             .params
@@ -1803,12 +1802,11 @@ impl<'a> Builder<'a> {
                     });
                 }
                 DeclValue::Def(def) => self.definition(&mut inner, decl, def, origin),
-                // A schema and an instance are never local, which the resolver reports.
+                // A settings body is never local, which the resolver reports.
                 DeclValue::Const(_)
                 | DeclValue::Struct(_)
                 | DeclValue::Enum(_)
-                | DeclValue::Schema(_)
-                | DeclValue::Instance(_)
+                | DeclValue::StructBody(_)
                 | DeclValue::Alias(_) => {}
             }
         }
@@ -2524,7 +2522,7 @@ impl<'a> Builder<'a> {
     }
 
     /// What `declared`, read as the text at `span` where `cx` is, is as a value: a
-    /// constant's or an instance's value, its procs with type parameters named by their
+    /// constant's or a struct constant's value, its procs with type parameters named by their
     /// instances, or a definition or proc by identity, one with type parameters by the
     /// instance the checker read there (§8.7). A value is copied whole, a read the checker
     /// counted against the load's read bound (§4.1), and each plugin struct's secret field
@@ -2532,7 +2530,7 @@ impl<'a> Builder<'a> {
     fn declared(&mut self, cx: &Cx<'_>, span: Span, declared: &Declared<'_>) -> Expr {
         let file = cx.file;
         match &declared.decl.value {
-            DeclValue::Const(_) | DeclValue::Instance(_) => {
+            DeclValue::Const(_) | DeclValue::StructBody(_) => {
                 let instances = self.instances;
                 let at = (declared.file, declared.decl.name.span.start);
                 match instances.values.get(&at).or(declared.value.as_ref()) {
@@ -2562,10 +2560,9 @@ impl<'a> Builder<'a> {
             DeclValue::Proc(_) => {
                 Expr::Value(Value::Proc(ProcRef::Named(declared.identity.clone())))
             }
-            DeclValue::Struct(_)
-            | DeclValue::Enum(_)
-            | DeclValue::Schema(_)
-            | DeclValue::Alias(_) => self.not_a_value(file, span),
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_) => {
+                self.not_a_value(file, span)
+            }
         }
     }
 
@@ -2652,8 +2649,7 @@ impl<'a> Builder<'a> {
             },
             DeclValue::Struct(_)
             | DeclValue::Enum(_)
-            | DeclValue::Schema(_)
-            | DeclValue::Instance(_)
+            | DeclValue::StructBody(_)
             | DeclValue::Alias(_) => self.not_a_value(cx.file, span),
         }
     }
@@ -2767,12 +2763,6 @@ impl<'a> Builder<'a> {
                     if constant && fields.contains_key(&name.name) =>
                 {
                     Expr::Value(fields.remove(&name.name).unwrap_or_else(poisoned))
-                }
-                // An instance is fixed at load, wherever it is read from.
-                (Member::Name(name), Expr::Value(Value::Instance(mut instance)))
-                    if instance.fields.contains_key(&name.name) =>
-                {
-                    Expr::Value(instance.fields.remove(&name.name).unwrap_or_else(poisoned))
                 }
                 (Member::Name(name), base) => Expr::Field {
                     base: Box::new(base),
@@ -2987,17 +2977,6 @@ impl<'a> Builder<'a> {
                     return found;
                 }
             }
-        }
-        // The checker admits any other field called only when it is a schema's slot.
-        if let ExprKind::Field {
-            base,
-            member: Member::Name(slot),
-        } = &callee.kind
-        {
-            return Callee::Slot {
-                instance: Box::new(self.expr(cx, base)),
-                slot: slot.name.clone(),
-            };
         }
         Callee::Value(Box::new(self.expr(cx, callee)))
     }
@@ -3255,7 +3234,7 @@ report :: proc() -> str {
 
     #[test]
     fn a_generic_procs_local_definitions_are_built_once() {
-        // reference §6.7, §5.6: a proc that takes type parameters, built for two types, builds
+        // reference §6.7, §5.4: a proc that takes type parameters, built for two types, builds
         // its local proc, its local agent and the agent a local makes once, under its own
         // identity, so no `#2` copy is made.
         let daemon = r##"import "ai:claude"; import "std:json"
@@ -3505,7 +3484,7 @@ site :: service(manual) {
 
     #[test]
     fn a_local_proc_inside_a_proc_written_inline_reads_its_own_parameter_and_copies_nothing() {
-        // reference §5.6, §6.4: the local `::` proc is hoisted under the inline proc, which reads
+        // reference §5.4, §6.4: the local `::` proc is hoisted under the inline proc, which reads
         // nothing of the code around it for it: no copy, and the helper's `x` is its own local.
         let src = r"go :: proc(words: list[str]) -> list[str] {
   fn.map(words, proc(w: str) -> str {
@@ -3534,8 +3513,8 @@ site :: service(manual) {
     #[test]
     fn value_calls_are_exactly_the_value_callees() {
         // The checker marks each call through a value of a proc type; the builder, which
-        // has no types, lowers exactly those to `Callee::Value`, and never one to a
-        // schema slot's call, which these programs have none of.
+        // has no types, lowers exactly those to `Callee::Value`, and nothing else is a
+        // call through a value.
         for src in [
             include_str!("../../tests/fixtures/proc_values/checks.afk"),
             include_str!("../../tests/fixtures/proc_values/positions.afk"),

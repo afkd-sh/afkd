@@ -41,8 +41,8 @@ use crate::re::{self, PatternErrorKind, SyntaxFault};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, named_in, reads, std_member_hint,
-    str_twin_hint, type_not_value, BodyHeader, Evaluation, Origin, Resolved, Target,
-    INSTANCE_FIXED, LITERALS, PRELUDE,
+    str_twin_hint, type_not_value, BodyHeader, Evaluation, Origin, Resolved, Target, LITERALS,
+    PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, StructSchema, ValueType, HANDLE_CORE,
@@ -86,7 +86,7 @@ pub struct Checked {
     /// Every error, ordered by file, then by where it starts.
     pub diagnostics: Vec<FileDiagnostic>,
     /// The callee of each call through a value of a proc type (§8.1), by file and span:
-    /// what tells the IR builder, which has no types, `c.run()` from a schema slot's call.
+    /// what tells the IR builder, which has no types, `c.run()` from a field's call.
     pub(crate) value_calls: HashSet<(FileId, Span)>,
     /// The callee of each call of an agent or a session with its prompt (§9.3), by file and
     /// span: what tells the IR builder, which has no types, `ask critic(p)` from a proc's call.
@@ -256,9 +256,6 @@ fn key(decl: &ast::Decl) -> DeclKey {
     decl
 }
 
-/// A schema field, by address, as [`DeclKey`] a declaration.
-type FieldKey = *const ast::SchemaField;
-
 /// A struct field, by address.
 type StructFieldKey = *const ast::FieldDecl;
 
@@ -299,8 +296,8 @@ enum WrittenName {
     Copy(String),
 }
 
-/// Code a call can reach, a node of the §8.2 call graph: a proc, or a slot an instance
-/// writes, by the instance and the setting's index in its body (§5.11).
+/// Code a call can reach, a node of the §8.2 call graph: a proc, or a proc field a struct
+/// constant writes in place, by the constant and the setting's index in its body (§5.3).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Node {
     Proc(DeclKey),
@@ -315,17 +312,11 @@ enum Owner {
     Code(Node),
 }
 
-/// What a call reaches: one node; through a value of a schema's type, the slot of that
-/// name of every instance of the schema that writes it (§5.11); or, through a value of a
-/// proc type, every proc of the type the program uses as a value (§8.2).
+/// What a call reaches: one node; or, through a value of a proc type, every proc of the type
+/// the program uses as a value (§8.2).
 #[derive(Clone, PartialEq, Eq)]
 enum To {
     Node(Node),
-    AnySlot {
-        /// The schema's package and name.
-        schema: (String, String),
-        slot: String,
-    },
     AnyProc(Arc<ProcSig>),
 }
 
@@ -365,11 +356,6 @@ struct Checker<'a> {
     /// The procs whose signatures are being built, so a default that names its own proc
     /// as a value ends.
     sig_building: HashSet<DeclKey>,
-    /// Each `name := default` schema field's type, its default's, once typed.
-    field_types: HashMap<FieldKey, Type>,
-    /// The `name := default` schema fields being typed, so a cycle, which the evaluator
-    /// reports, ends.
-    field_typing: HashSet<FieldKey>,
     /// Each `name := default` struct field's type, its default's, once typed.
     struct_field_types: HashMap<StructFieldKey, Type>,
     /// The `name := default` struct fields being typed, so a cycle, which the evaluator
@@ -440,18 +426,12 @@ struct Checker<'a> {
     partials: HashMap<(FileId, Span), bound::PartialOf<'a>>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
-    /// What each slot, proc or schema slot calls.
+    /// What each slot or proc calls.
     calls: Vec<(Owner, To)>,
-    /// Each schema's instances, by the schema's package and name, in walk order.
-    instances: HashMap<(String, String), Vec<DeclKey>>,
     /// Each proc field a struct constant's body writes in place (§5.3): the constant, the
     /// setting's index in its body, and the proc type of the field. A call through a value
     /// of that type may reach it.
     field_procs: Vec<(DeclKey, usize, Arc<ProcSig>)>,
-    /// A field callee is being typed, so a schema slot it reads is called, not read.
-    slot_call: bool,
-    /// The schema and signature of the slot such a callee named (§5.11).
-    slot_called: Option<((String, String), Rc<Signature>)>,
     /// Each plugin member read passed for an action parameter with a manifest
     /// `default`, by file and span: the parameter's name and its default as a config
     /// writes it, for the hint that a plugin exposes no values.
@@ -469,7 +449,7 @@ struct Checker<'a> {
     reads: consts::ReadBudget,
     /// The reads in code and settings already counted, by file and start.
     charged: HashSet<(FileId, usize)>,
-    /// An instance's fields are being typed, whose reads the evaluator counted.
+    /// A struct constant's fields are being typed, whose reads the evaluator counted.
     instance_fields: bool,
     /// Each sandbox's bound paths, once loaded (§10.1).
     binds: HashMap<DeclKey, Option<HashSet<String>>>,
@@ -568,8 +548,8 @@ enum Code<'a> {
     /// A test's body (§3.8): it returns nothing, and joins no call graph, since it adds
     /// nothing to the program.
     Test,
-    /// A slot an instance writes (§5.11): the instance, the setting's index in its body,
-    /// and the return types its schema gives the slot.
+    /// A proc field a struct constant writes in place (§5.3): the constant, the setting's
+    /// index in its body, and the return types its field's type gives.
     Called {
         instance: &'a ast::Decl,
         slot: usize,
@@ -934,12 +914,6 @@ enum Callee<'a> {
     Std(StdFn),
     /// A plugin action or withable its manifest declares, and its manifest's parameters.
     Action(Rc<Signature>, &'a CallSchema),
-    /// A schema's slot (§5.11), with what the call reaches: the slot of one instance, or
-    /// of every instance through a value; `None` for a slot the instance leaves out.
-    Slot {
-        sig: Rc<Signature>,
-        to: Option<To>,
-    },
     /// A value of a proc type (§8.1): every argument positional, as the type has no names
     /// that count.
     Value(Arc<ProcSig>),
@@ -1027,9 +1001,9 @@ const EMPTY_HINT: &str =
     "write it where its type is known, such as an argument or an assignment to a typed local";
 
 /// What a parameter's default holds, where it is refused something (§8.1).
-const DEFAULT_HINT: &str = "a default holds literals, constants, env.get(…), a named proc, a \
-     schema instance, and calls of top-level procs and of the std functions that run at load; \
-     compute anything else in the body";
+const DEFAULT_HINT: &str = "a default holds literals, constants, env.get(…), a named proc, \
+     and calls of top-level procs and of the std functions that run at load; compute \
+     anything else in the body";
 
 /// The hint for a default that names `what`, which is not known at load (§8.1).
 fn run_time_default_hint(what: &str) -> String {
@@ -1056,8 +1030,6 @@ impl<'a> Checker<'a> {
             typing: HashSet::new(),
             sigs: HashMap::new(),
             sig_building: HashSet::new(),
-            field_types: HashMap::new(),
-            field_typing: HashSet::new(),
             struct_field_types: HashMap::new(),
             struct_field_typing: HashSet::new(),
             proc_values: Vec::new(),
@@ -1087,10 +1059,7 @@ impl<'a> Checker<'a> {
             partials: HashMap::new(),
             slots: Vec::new(),
             calls: Vec::new(),
-            instances: HashMap::new(),
             field_procs: Vec::new(),
-            slot_call: false,
-            slot_called: None,
             defaulted_reads: HashMap::new(),
             agent_refs: Vec::new(),
             agent_per_item: HashMap::new(),
@@ -1618,39 +1587,10 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            DeclValue::Schema(schema) => self.schema_decl(sc, schema),
-            DeclValue::Instance(instance) => self.instance_settings(sc, decl, instance),
+            DeclValue::StructBody(body) => self.struct_body_settings(sc, decl, body),
             // Its names are the resolver's, but for a plugin's handle types and reply types,
             // judged here as where the type is written out.
             DeclValue::Alias(alias) => self.alias_decl_types(sc.file, decl, alias),
-        }
-    }
-
-    /// A schema's fields (§5.11): a plugin's handle types in their types, and each
-    /// default against its field's type, at load.
-    fn schema_decl(&mut self, sc: &mut Scope<'a>, schema: &'a ast::SchemaDecl) {
-        for field in &schema.fields {
-            let Some(ty) = &field.ty else {
-                self.field_type(sc.file, field);
-                continue;
-            };
-            match field.slot() {
-                Some(slot) => {
-                    let params = slot.params.iter().filter_map(|p| p.ty.as_ref());
-                    for ty in params.chain(&slot.rets) {
-                        self.written_type_faults(sc.file, ty);
-                    }
-                }
-                None => self.written_type_faults(sc.file, ty),
-            }
-            if let Some(default) = &field.default {
-                let want = self.written_type(sc.file, ty);
-                let why = Why::Declared {
-                    what: format!("field {}", field.name.name),
-                    at: (sc.file, ty.span),
-                };
-                self.expect(sc, default, &want, VALUE, why);
-            }
         }
     }
 
@@ -2034,8 +1974,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The node of the call graph `sc` is in: a proc's body or a schema slot's. A proc
-    /// written inline is part of the code that holds it.
+    /// The node of the call graph `sc` is in: a proc's body or a struct constant's proc
+    /// field's. A proc written inline is part of the code that holds it.
     fn node(sc: &Scope<'a>) -> Option<Node> {
         match sc.code.around() {
             Code::Proc { decl, .. } => Some(Node::Proc(key(decl))),
@@ -2044,9 +1984,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The nodes `to` reaches: itself, each instance's written slot of the name, or each
-    /// proc used as a value of a type that fits the one called through (§8.2), and what a
-    /// call through either proc of each `fn.compose` value of such a type reaches (§14.21).
+    /// The nodes `to` reaches: itself, or each proc used as a value of a type that fits
+    /// the one called through (§8.2), and what a call through either proc of each
+    /// `fn.compose` value of such a type reaches (§14.21).
     fn targets(&self, to: &To) -> Vec<Node> {
         match to {
             To::Node(node) => vec![*node],
@@ -2069,16 +2009,6 @@ impl<'a> Checker<'a> {
                 }
                 nodes
             }
-            To::AnySlot { schema, slot } => self
-                .instances
-                .get(schema)
-                .into_iter()
-                .flatten()
-                .filter_map(|&instance| {
-                    let index = written_slot(self.sites[&instance].decl, slot)?;
-                    Some(Node::Slot(instance, index))
-                })
-                .collect(),
         }
     }
 
@@ -2107,8 +2037,8 @@ impl<'a> Checker<'a> {
             );
             return Type::Unknown;
         }
-        // A constant's value and an instance's fields are the evaluator's to count.
-        if matches!(decl.value, DeclValue::Const(_) | DeclValue::Instance(_))
+        // A constant's value and a struct constant's fields are the evaluator's to count.
+        if matches!(decl.value, DeclValue::Const(_) | DeclValue::StructBody(_))
             && sc.site != Site::LoadTime
             && !self.instance_fields
         {
@@ -2133,21 +2063,15 @@ impl<'a> Checker<'a> {
             DeclValue::Def(def) => self.def_type(decl, def),
             // A proc is known at load, as a definition in scope is (§4.4, §8.1).
             DeclValue::Proc(_) => self.proc_value(decl),
-            // An instance is known at load (§5.11).
-            DeclValue::Instance(instance) => self.instance_type(decl, instance),
+            // A struct constant is known at load (§5.3).
+            DeclValue::StructBody(body) => self.struct_body_type(decl, body),
             // Reported by the evaluator.
-            DeclValue::Struct(_)
-            | DeclValue::Enum(_)
-            | DeclValue::Schema(_)
-            | DeclValue::Alias(_)
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_)
                 if sc.site == Site::LoadTime =>
             {
                 Type::Unknown
             }
-            DeclValue::Struct(_)
-            | DeclValue::Enum(_)
-            | DeclValue::Schema(_)
-            | DeclValue::Alias(_) => {
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_) => {
                 let shown = self.text(sc.file, span);
                 self.push(sc.file, type_not_value(span, shown, &decl.value));
                 Type::Unknown
@@ -2156,7 +2080,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the code `sc` is in belongs to one of the entry file's services: a service's
-    /// slot, or a proc or instance declared inside a service.
+    /// slot, or a proc or struct constant declared inside a service.
     fn in_a_service(&self, sc: &Scope<'a>) -> bool {
         let inner = match sc.code.around() {
             Code::Slot {
@@ -2182,7 +2106,7 @@ impl<'a> Checker<'a> {
             })
     }
 
-    /// A read at `span` of `file` of constant or instance `decl` in code or a setting,
+    /// A read at `span` of `file` of constant or struct constant `decl` in code or a setting,
     /// which the IR builder copies whole, counted against the load's reads (§4.1): the
     /// read that takes them past the bound is reported, and every read after it is
     /// not. Each read is counted once, however often it is typed.
@@ -2235,27 +2159,17 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The type of instance `instance`, declared as `decl`: its schema's, read in its
-    /// file, or the struct a settings body of a constant fills in (§5.3), with the types an
-    /// alias gives it; `Unknown` when the header names neither, or a struct whose types the
-    /// body cannot give, which the resolver reports.
-    fn instance_type(&self, decl: &'a ast::Decl, instance: &ast::InstanceDecl) -> Type {
+    /// The type of struct constant `body`, declared as `decl`: the struct a settings body
+    /// fills in (§5.3), read in its file, with the types an alias gives it; `Unknown` when
+    /// the header names no struct, or a struct whose types the body cannot give, which the
+    /// resolver reports.
+    fn struct_body_type(&self, decl: &'a ast::Decl, body: &ast::StructBody) -> Type {
         let Some(site) = self.sites.get(&key(decl)) else {
             return Type::Unknown;
         };
-        match self.named_type(site.file, &instance.schema) {
-            ty @ Type::Schema { .. } => {
-                // A header through an alias of a schema is refused by the resolver.
-                let declared = self
-                    .resolved
-                    .decl_named(self.program, site.file, &instance.schema);
-                match declared {
-                    Some((_, decl)) if matches!(decl.value, DeclValue::Schema(_)) => ty,
-                    _ => Type::Unknown,
-                }
-            }
+        match self.named_type(site.file, &body.header) {
             ty @ Type::Struct { .. } => {
-                let header = self.resolved.struct_body(self.program, site.file, instance);
+                let header = self.resolved.struct_body(self.program, site.file, body);
                 let given = match &ty {
                     Type::Struct { args, .. } => !args.contains(&Type::Unknown),
                     _ => false,
@@ -2742,7 +2656,7 @@ impl<'a> Checker<'a> {
         sig
     }
 
-    /// The type of `name := default`, a parameter's or a schema field's: its default's,
+    /// The type of `name := default`, a parameter's or a struct field's: its default's,
     /// typed in `sc`. A default that does not show its type, `nil`, `[ ]` or `{ }`, bare or in
     /// parentheses, is reported with the hint to write the type, and is `Unknown`; so is a
     /// member's name, `High` or `Failed(why)`, as any member is where no enum is expected,
@@ -2777,42 +2691,10 @@ impl<'a> Checker<'a> {
         Type::Unknown
     }
 
-    /// The type of schema field `field`, written `name := default` in `file`: its
-    /// default's, typed once at load (§5.4). A default of a proc type would give a slot a
-    /// default, which is reported, and leaves the field `Unknown`, as it is while it is
-    /// being typed, so a default that reads its own field ends.
-    fn field_type(&mut self, file: FileId, field: &'a ast::SchemaField) -> Type {
-        let key: FieldKey = field;
-        if let Some(ty) = self.field_types.get(&key) {
-            return ty.clone();
-        }
-        // A field with neither a type nor a default is the parser's error.
-        let Some(default) = &field.default else {
-            return Type::Unknown;
-        };
-        if !self.field_typing.insert(key) {
-            return Type::Unknown;
-        }
-        let mut sc = Scope::new(file, Site::LoadTime);
-        let mut ty = self.untyped_default(&mut sc, "field", &field.name, default);
-        if let Type::Proc(sig) = &ty {
-            let params: Vec<&str> = sig.params.iter().map(|param| param.name.as_str()).collect();
-            self.push(
-                file,
-                parser::slot_default(default.span, &field.name.name, &params.join(", ")),
-            );
-            ty = Type::Unknown;
-        }
-        self.field_typing.remove(&key);
-        self.field_types.insert(key, ty.clone());
-        ty
-    }
-
     /// The type of struct field `field` of `decl`, written `name := default`: its
-    /// default's, typed once at load, in the file `decl` is in. A struct's field is an
-    /// ordinary value field, so a default of a proc type is no slot's and is not reported.
-    /// The field is `Unknown` while it is being typed, so a default that reads its own
-    /// field ends.
+    /// default's, typed once at load, in the file `decl` is in. A default of a proc type is
+    /// a proc value, and is not reported. The field is `Unknown` while it is being typed,
+    /// so a default that reads its own field ends.
     fn struct_field_type(&mut self, decl: &'a ast::Decl, field: &'a ast::FieldDecl) -> Type {
         let key: StructFieldKey = field;
         if let Some(ty) = self.struct_field_types.get(&key) {
@@ -2869,7 +2751,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type `name` names in `file`: a struct, enum, schema or type alias of the file's
+    /// The type `name` names in `file`: a struct, enum or type alias of the file's
     /// package or of a package it imports, an alias as the type it names; a handle or error
     /// type, or a worker kind's agent or reply type, of a provider plugin the file imports;
     /// or a std package's type, as [`StdBindings::std_type`] reads it, staged spellings
@@ -2893,12 +2775,6 @@ impl<'a> Checker<'a> {
                     }
                 }
                 DeclValue::Enum(_) => return enum_type(pkg, decl, self.local_key(file, decl)),
-                DeclValue::Schema(_) => {
-                    return Type::Schema {
-                        pkg: pkg.to_owned(),
-                        name: decl.name.name.clone(),
-                    }
-                }
                 // One that takes type parameters, named with none, is its type with each
                 // `Unknown`, which its use reports (§5.12).
                 DeclValue::Alias(ref alias) => {
@@ -3199,114 +3075,6 @@ impl<'a> Checker<'a> {
             DeclValue::Enum(en) => Some((decl, en)),
             _ => None,
         }
-    }
-
-    /// The fields of schema type `ty` (§5.11), in declaration order, each typed in the
-    /// schema's file; `None` when `ty` is not a schema.
-    fn schema_fields(&mut self, ty: &Type) -> Option<Vec<SchemaFieldOf<'a>>> {
-        let Type::Schema { pkg, name } = ty else {
-            return None;
-        };
-        let declared = self.resolved.packages.get(pkg)?.names.get(name)?;
-        let DeclValue::Schema(schema) = &declared.decl.value else {
-            return None;
-        };
-        let file = declared.file;
-        let fields = schema
-            .fields
-            .iter()
-            .map(|field| {
-                let kind = match field.slot() {
-                    Some(slot) => FieldKind::Slot(Rc::new(self.slot_sig(file, field, slot))),
-                    None => FieldKind::Value(match &field.ty {
-                        Some(ty) => self.written_type(file, ty),
-                        None => self.field_type(file, field),
-                    }),
-                };
-                SchemaFieldOf { field, kind }
-            })
-            .collect();
-        Some(fields)
-    }
-
-    /// The signature of `field`'s slot type `slot`, written in `file` (§5.11): its
-    /// parameters positional and required, as a call binds them.
-    fn slot_sig(&self, file: FileId, field: &ast::SchemaField, slot: &ast::ProcType) -> Signature {
-        let params = slot
-            .params
-            .iter()
-            .map(|param| SigParam {
-                name: param.name.name.clone(),
-                ty: ParamTy::Is(
-                    param
-                        .ty
-                        .as_ref()
-                        .map_or(Type::Unknown, |ty| self.written_type(file, ty)),
-                ),
-                mutable: false,
-                named_only: false,
-                presence: Presence::Required,
-                at: Some((file, param.name.span)),
-                ty_at: param.ty.as_ref().map(|ty| ty.span),
-            })
-            .collect();
-        Signature {
-            params,
-            rets: slot
-                .rets
-                .iter()
-                .map(|ty| self.written_type(file, ty))
-                .collect(),
-            at: Some((file, field.name.span)),
-            other: None,
-            vars: Vec::new(),
-        }
-    }
-
-    /// The signature of slot `slot` of schema type `ty`, when it has one by that name.
-    fn schema_slot(&mut self, ty: &Type, slot: &str) -> Option<Rc<Signature>> {
-        self.schema_fields(ty)?
-            .into_iter()
-            .find(|f| f.field.name.name == slot)
-            .and_then(|f| match f.kind {
-                FieldKind::Slot(sig) => Some(sig),
-                FieldKind::Value(_) => None,
-            })
-    }
-
-    /// The instance `base`, the receiver of a slot call, names outright: `staging` or
-    /// `deploy.staging`; `None` for any other value of the schema's type.
-    fn instance_named(&self, sc: &Scope<'a>, base: &Expr) -> Option<&'a ast::Decl> {
-        let decl = match &strip_parens(base).kind {
-            ExprKind::Name(name) if sc.local(name).is_none() => {
-                match self.lookup(sc.file, name, base.span)? {
-                    Target::Decl { decl, .. } => decl,
-                    _ => return None,
-                }
-            }
-            ExprKind::Field {
-                base: root,
-                member: Member::Name(member),
-            } => {
-                let ExprKind::Name(name) = &root.kind else {
-                    return None;
-                };
-                if sc.local(name).is_some() {
-                    return None;
-                }
-                let Target::Package(pkg) = self.lookup(sc.file, name, root.span)? else {
-                    return None;
-                };
-                self.resolved
-                    .packages
-                    .get(pkg)?
-                    .names
-                    .get(&member.name)?
-                    .decl
-            }
-            _ => return None,
-        };
-        matches!(decl.value, DeclValue::Instance(_)).then_some(decl)
     }
 
     /// Whether `==` and `!=` take two values of `ty` (§6.3): a struct when every field's
@@ -4164,18 +3932,6 @@ impl<'a> Checker<'a> {
                     self.nil_member(sc, base.span, local, &ty, member, false);
                     return (Type::Unknown, root);
                 }
-                if let Type::Schema { .. } = ty {
-                    let shown = self.text(sc.file, base.span);
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(
-                            target.span,
-                            format!("cannot assign to a field of {shown}, an instance of {ty}"),
-                        )
-                        .hint(INSTANCE_FIXED),
-                    );
-                    return (Type::Unknown, root);
-                }
                 if let (Type::Map(..), Member::Name(name)) = (&ty, member) {
                     let key = written_key(&ty, &name.name);
                     dots.push((Span::new(base.span.end, name.span.end), key));
@@ -4332,8 +4088,8 @@ impl<'a> Checker<'a> {
             self.push(sc.file, diag);
             return;
         }
-        // What returns: a proc, or a schema's slot (§5.11), with its return types and
-        // where each is written.
+        // What returns: a proc, or a struct constant's proc field (§5.3), with its return
+        // types and where each is written.
         let (what, name, rets, ats) = match sc.code.clone() {
             Code::Proc { decl, rets } => {
                 let written = match &decl.value {
@@ -4351,7 +4107,7 @@ impl<'a> Checker<'a> {
                 slot,
                 rets,
             } => {
-                let Some(setting) = instance_setting(instance, slot) else {
+                let Some(setting) = body_setting(instance, slot) else {
                     return walk(self, sc);
                 };
                 let name = setting.key.name.as_str();
@@ -4429,7 +4185,7 @@ impl<'a> Checker<'a> {
             rets if rets.is_empty() && !values.is_empty() => {
                 walk(self, sc);
                 let hint = match (called, values.len()) {
-                    (true, _) => "declare it in the schema's slot type, as in name: proc() -> T",
+                    (true, _) => "declare it in the field's proc type, as in name: proc() -> T",
                     (false, 1) => "declare one with -> T after the parameters",
                     (false, _) => "declare them with -> (A, B) after the parameters",
                 };
@@ -4995,36 +4751,6 @@ impl<'a> Checker<'a> {
             ty = declared;
             reading = Some(read);
         }
-        if let Type::Schema { .. } = ty {
-            // An instance is a top-level settings body (§5.11).
-            let written: Vec<String> = fields
-                .iter()
-                .map(|f| {
-                    let value = snippet(self.text(sc.file, f.value.span));
-                    format!("{} {value}", f.name.name)
-                })
-                .collect();
-            let body = if written.is_empty() {
-                "…".to_owned()
-            } else {
-                written.join("; ")
-            };
-            let schema = self.text(sc.file, name.span);
-            self.push(
-                sc.file,
-                Diagnostic::error(
-                    expr.span,
-                    "a schema's instance is a settings body, not a literal",
-                )
-                .hint(format!(
-                    "declare it at the top level: name :: {schema} {{ {body} }}"
-                )),
-            );
-            for field in fields {
-                self.expr(sc, &field.value, None, VALUE);
-            }
-            return Type::Unknown;
-        }
         if let Type::PluginStruct { .. } = ty {
             return self.plugin_struct_lit(sc, name, fields, ty);
         }
@@ -5441,10 +5167,7 @@ impl<'a> Checker<'a> {
             None => true,
             Some(Target::Decl { decl, .. }) => matches!(
                 decl.value,
-                DeclValue::Struct(_)
-                    | DeclValue::Enum(_)
-                    | DeclValue::Schema(_)
-                    | DeclValue::Alias(_)
+                DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_)
             ),
             Some(_) => false,
         };
@@ -6711,7 +6434,6 @@ impl<'a> Checker<'a> {
     /// namespace's, then each field of the value. A map key is read with brackets, so a
     /// key read with a dot is noted for [`Checker::path`] to report.
     fn chain(&mut self, sc: &mut Scope<'a>, expr: &'a Expr) -> Type {
-        let slot_call = std::mem::take(&mut self.slot_call);
         let (root, members) = flatten(expr);
         let head = self.chain_head(sc, root, &members);
         // The bare local the first member is read off, for a nil check's hint.
@@ -6757,24 +6479,6 @@ impl<'a> Checker<'a> {
                 let fallback = !matches!(ty.non_nil(), Type::Error(_));
                 self.nil_member(sc, base, bare(i), &ty, member, fallback);
                 return Type::Unknown;
-            }
-            if let (Type::Schema { pkg, name: schema }, Member::Name(name)) = (&ty, member) {
-                if let Some(sig) = self.schema_slot(&ty, &name.name) {
-                    if slot_call && i + 1 == members.len() {
-                        self.slot_called = Some(((pkg.clone(), schema.clone()), sig));
-                        return Type::Unknown;
-                    }
-                    let (shown, slot) = (self.text(sc.file, base), &name.name);
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(
-                            name.span,
-                            format!("\"{slot}\" is a slot of {ty}, called rather than read"),
-                        )
-                        .hint(format!("call it: {shown}.{slot}(…)")),
-                    );
-                    return Type::Unknown;
-                }
             }
             let (mut next, key) = self.member(sc, &ty, member);
             // `o.error` under a check that it is not nil, of a local outcome `o`, whose
@@ -7036,25 +6740,6 @@ impl<'a> Checker<'a> {
                 return (Type::Unknown, false);
             }
             Type::Map(_, value) => return ((**value).clone(), true),
-            Type::Schema { .. } => {
-                let declared = self.schema_fields(ty).unwrap_or_default();
-                match declared.iter().find(|f| f.field.name.name == field) {
-                    Some(SchemaFieldOf {
-                        kind: FieldKind::Value(found),
-                        ..
-                    }) => return (found.clone(), false),
-                    // A slot, which the chain reports as read.
-                    Some(_) => return (Type::Unknown, false),
-                    None => {
-                        let names: Vec<&str> = declared
-                            .iter()
-                            .map(|f| f.field.name.name.as_str())
-                            .collect();
-                        self.push(sc.file, no_field(name.span, ty, field, &names));
-                        return (Type::Unknown, false);
-                    }
-                }
-            }
             Type::Struct { .. } => {
                 // A default is typed before it is read, whatever order the walk reached
                 // the two structs in.
@@ -7482,12 +7167,6 @@ impl<'a> Checker<'a> {
                 self.defaulted_reads(sc, schema, args);
                 (sig, None, Words::Action)
             }
-            Callee::Slot { sig, to } => {
-                if let Some(to) = to {
-                    self.called(sc, to);
-                }
-                (sig, None, Words::Resolver)
-            }
             Callee::Value(sig) => {
                 self.called(sc, To::AnyProc(Arc::clone(&sig)));
                 (Rc::new(value_sig(&sig)), None, Words::Resolver)
@@ -7857,9 +7536,9 @@ impl<'a> Checker<'a> {
                         (Some(declared), []) => {
                             return self.decl_callee(sc, declared.decl, callee);
                         }
-                        // A slot of the package's instance, typed below (§5.11).
+                        // A proc field of the package's struct constant, typed below (§5.3).
                         (Some(declared), [_])
-                            if matches!(declared.decl.value, DeclValue::Instance(_)) => {}
+                            if matches!(declared.decl.value, DeclValue::StructBody(_)) => {}
                         // Missing, which the resolver reports.
                         _ => return Callee::Open,
                     }
@@ -7884,20 +7563,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        // A schema's slot is the one field that is called (§5.11): the chain typing the
-        // callee hands it back rather than reporting it as read.
-        self.slot_call = matches!(
-            callee.kind,
-            ExprKind::Field {
-                member: Member::Name(_),
-                ..
-            }
-        );
         let ty = self.expr(sc, callee, None, VALUE);
-        self.slot_call = false;
-        if let Some((schema, sig)) = self.slot_called.take() {
-            return self.slot_callee(sc, callee, schema, sig);
-        }
         let shown = self.text(sc.file, callee.span);
         match ty {
             Type::Unknown | Type::Never => Callee::Open,
@@ -7929,35 +7595,6 @@ impl<'a> Checker<'a> {
                 self.not_callable(sc, callee.span, &what, hint)
             }
         }
-    }
-
-    /// The call of `callee`, a slot of schema `schema` whose signature is `sig` (§5.11):
-    /// through an instance named outright, it reaches that instance's written slot, or
-    /// nothing when the instance leaves the slot out; through any other value, every
-    /// instance's slot of the name.
-    fn slot_callee(
-        &self,
-        sc: &Scope<'a>,
-        callee: &'a Expr,
-        schema: (String, String),
-        sig: Rc<Signature>,
-    ) -> Callee<'a> {
-        let ExprKind::Field {
-            base,
-            member: Member::Name(slot),
-        } = &strip_parens(callee).kind
-        else {
-            return Callee::Open;
-        };
-        let to = match self.instance_named(sc, base) {
-            Some(instance) => written_slot(instance, &slot.name)
-                .map(|index| To::Node(Node::Slot(key(instance), index))),
-            None => Some(To::AnySlot {
-                schema,
-                slot: slot.name.clone(),
-            }),
-        };
-        Callee::Slot { sig, to }
     }
 
     /// The provider plugin `file` imports as `name`, when its manifest has a schema.
@@ -8461,32 +8098,22 @@ impl<'a> Checker<'a> {
                 &format!("struct \"{shown}\""),
                 format!("build one with a literal: {shown}{{ … }}"),
             ),
-            DeclValue::Schema(_) => self.not_callable(
-                sc,
-                callee.span,
-                &format!("schema \"{shown}\""),
-                format!("fill it in at the top level: name :: {shown} {{ … }}"),
-            ),
-            DeclValue::Instance(instance) => {
+            DeclValue::StructBody(body) => {
                 // A struct's body is a constant, as its literal makes; the header is read in
-                // the declaration's own file.
-                let body = self
+                // the declaration's own file. A header that names no struct is reported by
+                // the resolver, once.
+                let header = self
                     .sites
                     .get(&key(decl))
-                    .map(|site| self.resolved.struct_body(self.program, site.file, instance));
-                if body.is_some_and(|header| header != BodyHeader::Instance) {
+                    .map(|site| self.resolved.struct_body(self.program, site.file, body));
+                if header == Some(BodyHeader::NotStruct) {
+                    Callee::Open
+                } else {
                     self.not_callable(
                         sc,
                         callee.span,
                         &format!("constant \"{shown}\""),
                         format!("remove the ( ) to read it: {shown}"),
-                    )
-                } else {
-                    self.not_callable(
-                        sc,
-                        callee.span,
-                        &format!("instance \"{shown}\""),
-                        format!("call one of its slots: {shown}.<slot>(…)"),
                     )
                 }
             }
@@ -10000,35 +9627,12 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// One field of a schema (§5.11), as its instances fill it in.
-struct SchemaFieldOf<'a> {
-    field: &'a ast::SchemaField,
-    kind: FieldKind,
-}
-
-/// A schema field's type: a value's, or a code slot's signature.
-enum FieldKind {
-    Value(Type),
-    Slot(Rc<Signature>),
-}
-
-/// The setting at `index` of instance `decl`'s body.
-fn instance_setting(decl: &ast::Decl, index: usize) -> Option<&ast::Setting> {
+/// The setting at `index` of struct constant `decl`'s body.
+fn body_setting(decl: &ast::Decl, index: usize) -> Option<&ast::Setting> {
     match &decl.value {
-        DeclValue::Instance(instance) => instance.body.settings.get(index),
+        DeclValue::StructBody(body) => body.body.settings.get(index),
         _ => None,
     }
-}
-
-/// The index, in instance `decl`'s body, of the slot `slot` it writes, in place or as a
-/// proc's name, if it writes one.
-fn written_slot(decl: &ast::Decl, slot: &str) -> Option<usize> {
-    let DeclValue::Instance(instance) = &decl.value else {
-        return None;
-    };
-    instance.body.settings.iter().position(|s| {
-        s.key.name == slot && matches!(s.value, SettingValue::Slot(_) | SettingValue::Expr(_))
-    })
 }
 
 /// The hint under `expected {expected}, found {found}` for the value written `shown` at

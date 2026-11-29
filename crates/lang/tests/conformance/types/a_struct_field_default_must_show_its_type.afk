@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.5, 5.4
+// spec: 2.5
 // A struct field written `name := default` takes its default's type, so a default that
 // does not show one, `nil`, an empty list or map, or a member's word, is written with
 // its type, as on a parameter. A default that reads its own field is a cycle,

@@ -119,7 +119,7 @@ pub(super) struct Reach {
 pub(super) struct Scanned<'p> {
     /// What it reaches that does not only compute, if anything.
     reach: Option<Reach>,
-    /// The top-level constants and instances it reads, in source order.
+    /// The top-level constants and struct constants it reads, in source order.
     reads: Vec<Node<'p>>,
     /// The top-level procs it calls, in source order.
     calls: Vec<ProcAt<'p>>,
@@ -287,7 +287,7 @@ struct Scan<'r, 'p, 'o> {
     /// the whole proc tells them apart.
     locals: HashSet<&'p str>,
     events: Vec<Event<'p>>,
-    /// The top-level constants and instances it reads, in source order.
+    /// The top-level constants and struct constants it reads, in source order.
     reads: Vec<Node<'p>>,
 }
 
@@ -457,8 +457,8 @@ impl<'p> Scan<'_, 'p, '_> {
     }
 
     /// `name`, read at `span`, with `member` the first member read off it: a constant or
-    /// an instance, which the proc reads as a value, or a definition, or a package's, which
-    /// is not a value a proc computes (§5.2).
+    /// a struct constant, which the proc reads as a value, or a definition, or a package's,
+    /// which is not a value a proc computes (§5.2).
     fn read(&mut self, name: &str, member: Option<&Member>, span: Span) {
         if self.locals.contains(name) {
             return;
@@ -935,7 +935,7 @@ impl<'p> Resolver<'p, '_> {
                 DeclValue::Def(def) => {
                     Callee::Reaches(format!("{} \"{shown}\"", def.kind.as_str()))
                 }
-                DeclValue::Const(_) | DeclValue::Instance(_) => value(),
+                DeclValue::Const(_) | DeclValue::StructBody(_) => value(),
                 _ => Callee::Open,
             },
             (Some(Target::Package(pkg)), [member, rest @ ..]) => {
@@ -953,7 +953,7 @@ impl<'p> Resolver<'p, '_> {
                         def.kind.as_str(),
                         member_key(member)
                     )),
-                    (_, DeclValue::Const(_) | DeclValue::Instance(_)) => value(),
+                    (_, DeclValue::Const(_) | DeclValue::StructBody(_)) => value(),
                     _ => Callee::Open,
                 }
             }
@@ -1068,7 +1068,7 @@ impl<'p> Resolver<'p, '_> {
                 None => Callee::Open,
             },
             DeclValue::Def(def) => Callee::Reaches(format!("{} \"{shown}\"", def.kind.as_str())),
-            DeclValue::Const(_) | DeclValue::Instance(_) => value(),
+            DeclValue::Const(_) | DeclValue::StructBody(_) => value(),
             _ => Callee::Open,
         }
     }
@@ -1240,7 +1240,7 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The top-level constants and instances read by the procs `expr`, a top-level
+    /// The top-level constants and struct constants read by the procs `expr`, a top-level
     /// constant's value written in `file`, calls, each with the procs it is read through,
     /// the called one first: the reads of each called proc that only computes, and of every
     /// proc it calls, whatever branch would run, to [`MAX_DEPTH`] calls deep, past which no
@@ -1320,7 +1320,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// The events of `proc`'s parameter defaults and body, and the top-level constants and
-    /// instances they read, each in source order.
+    /// struct constants they read, each in source order.
     fn scan(&self, proc: ProcAt<'p>) -> (Vec<Event<'p>>, Vec<Node<'p>>) {
         let mut scan = Scan {
             resolver: self,
@@ -2092,9 +2092,10 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The value `name`, read at `span`, reads: a local's, then a constant's, an instance's or
-    /// a proc's; a word that names nothing, or only a type, and is spelled as a member is that
-    /// member's word, and one that names a value and a member is an error (§5.2).
+    /// The value `name`, read at `span`, reads: a local's, then a constant's, a struct
+    /// constant's or a proc's; a word that names nothing, or only a type, and is spelled as a
+    /// member is that member's word, and one that names a value and a member is an error
+    /// (§5.2).
     fn run_name(&mut self, frame: &Frame<'p>, span: Span, name: &str) -> Flow<Value> {
         if let Some(local) = frame.get(name) {
             self.pay(local.size)?;
@@ -2112,11 +2113,11 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The value of top-level `decl` of `pkg`, read in `file`: a constant's or an
-    /// instance's, read as a constant reads it and paid for, or a proc as a value.
+    /// The value of top-level `decl` of `pkg`, read in `file`: a constant's or a struct
+    /// constant's, read as a constant reads it and paid for, or a proc as a value.
     fn run_decl(&mut self, file: FileId, pkg: &'p str, decl: &'p ast::Decl) -> Flow<Value> {
         match &decl.value {
-            DeclValue::Const(_) | DeclValue::Instance(_) => {
+            DeclValue::Const(_) | DeclValue::StructBody(_) => {
                 let node = self.const_node(file, pkg, decl).ok_or(Stop::Stuck)?;
                 // One being evaluated is on a cycle, which evaluating the deps of the
                 // constant that called the proc reported.
@@ -2210,9 +2211,6 @@ impl<'p> Resolver<'p, '_> {
                 // A std error's field (§5.4) is read as a struct's.
                 Value::Struct { mut fields, .. } | Value::Error(mut fields) => {
                     fields.remove(&key).ok_or(Stop::Stuck)?
-                }
-                Value::Instance(instance) => {
-                    instance.fields.get(&key).cloned().ok_or(Stop::Stuck)?
                 }
                 _ => return Err(Stop::Stuck),
             };

@@ -160,8 +160,8 @@ pub enum ValueType {
     List(Box<Self>),
     /// A `map` of the type, keyed as the rule says.
     Map(Box<Self>, MapKeys),
-    /// `nil`, a value that may be `nil`, or a value the first type takes: a user
-    /// schema's `list[T]?`, `map[K, T]?` or enum `E?` field (§5.11), of the declared type.
+    /// `nil`, a value that may be `nil`, or a value the first type takes: a struct's
+    /// `list[T]?`, `map[K, T]?` or enum `E?` field (§5.3), of the declared type.
     Optional(Box<Self>, Type),
     /// A sandbox's name.
     Sandbox,
@@ -172,8 +172,8 @@ pub enum ValueType {
     Instances,
     /// A code slot: `(params) { statements }`, with its parameters and when it runs.
     Slot(SlotSig),
-    /// A value of a user schema's field (§5.11), of its written type: a constant, a
-    /// literal, `env.get(…)`, an instance by name, a struct literal, `nil` for a `T?`.
+    /// A value of a struct's field (§5.3), of its written type: a constant, a literal,
+    /// `env.get(…)`, a struct constant by name, a struct literal, `nil` for a `T?`.
     Typed(Type),
     /// A struct's `proc(…)` field (§5.3), of the proc type: a proc written in place, checked
     /// as a slot of the signature, or any value of the type, a proc's name, `fn.partial(…)`
@@ -182,7 +182,7 @@ pub enum ValueType {
     /// A non-empty `str`, or a literally written `nil` that binds unauthenticated (the
     /// daemon's, §17.1).
     Password,
-    /// A user schema's field whose written type did not read (§18.1), which is already
+    /// A struct's field whose written type did not read (§18.1), which is already
     /// reported: it takes whatever it is set to, walked for its own consistency only,
     /// and is never missing.
     Unread,
@@ -302,7 +302,7 @@ pub enum MapKeys {
     Any,
     /// Environment variable names, `[A-Za-z_][A-Za-z0-9_]*` (§12.1).
     EnvNames,
-    /// The members of an enum whose members carry no values (§5.2): a user schema's
+    /// The members of an enum whose members carry no values (§5.2): a struct's
     /// `map[Target, T]` field.
     Members(Arc<EnumType>),
 }
@@ -340,7 +340,7 @@ pub enum Timing {
     PreRun,
     /// A trigger hook run after it, such as `on_done`, which also gets the outcome.
     PostRun,
-    /// A user schema's slot (§5.11), run when code calls it.
+    /// A struct's proc field (§5.3), run when code calls it.
     Called,
 }
 
@@ -352,7 +352,7 @@ pub struct SlotSig {
     pub timing: Timing,
     /// What it is passed, in order; a slot names every one.
     pub params: Vec<SlotParam>,
-    /// What it returns: only a user schema's slot returns anything (§5.11).
+    /// What it returns: only a struct's proc field returns anything (§5.3).
     pub rets: Vec<Type>,
 }
 
@@ -658,7 +658,7 @@ impl fmt::Debug for Secrets {
 }
 
 /// Adds to `out` the text of each `secret` field of each plugin struct in `value`, a value
-/// known at load, walking its lists, maps, structs and instances; `schemas` says which fields
+/// known at load, walking its lists, maps and structs; `schemas` says which fields
 /// are secret.
 pub fn secrets_in(value: &Value, schemas: &dyn Schemas, out: &mut Secrets) {
     match value {
@@ -681,11 +681,6 @@ pub fn secrets_in(value: &Value, schemas: &dyn Schemas, out: &mut Secrets) {
         }
         Value::Map(entries) | Value::Error(entries) => {
             for value in entries.values() {
-                secrets_in(value, schemas, out);
-            }
-        }
-        Value::Instance(instance) => {
-            for value in instance.fields.values() {
                 secrets_in(value, schemas, out);
             }
         }

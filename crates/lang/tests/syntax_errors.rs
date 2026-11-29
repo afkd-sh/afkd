@@ -3,7 +3,7 @@
 //! which error, with its hint, is the conformance suite's (`conformance/syntax/`).
 
 use afkd_lang::ast::{DeclValue, SettingValue};
-use afkd_lang::{parse, parse_settings, Item, SourceFile};
+use afkd_lang::{parse, parse_settings, Item, LabelKind, Lint, Severity, SourceFile};
 
 use crate::support;
 
@@ -389,4 +389,40 @@ fn a_field_or_return_type_that_does_not_read_keeps_its_place() {
     ] {
         assert_eq!(support::tree(src), tree, "{src}");
     }
+}
+
+/// What a diagnostic says, without where: the severity, headline, lint, and each label's
+/// kind and text.
+type Said = (Severity, String, Option<Lint>, Vec<(LabelKind, String)>);
+
+/// The diagnostics of `src` loaded as `daemon.afk`, without their spans.
+fn said(src: &str) -> Vec<Said> {
+    let dir = support::config_dir(&[("daemon.afk", src)]);
+    support::load_diagnostics(dir.path())
+        .into_iter()
+        .map(|d| {
+            let labels = d.labels.into_iter().map(|l| (l.kind, l.message)).collect();
+            (d.severity, d.message, d.lint, labels)
+        })
+        .collect()
+}
+
+#[test]
+fn a_schema_declaration_fails_as_the_same_unknown_form_as_any_word() {
+    let schema = said("Target :: schema { host: str }\n");
+    let shape: Vec<Said> = said("Target :: shape { host: str }\n")
+        .into_iter()
+        .map(|(severity, message, lint, labels)| {
+            let labels = labels
+                .into_iter()
+                .map(|(kind, text)| (kind, text.replace("shape", "schema")))
+                .collect();
+            (severity, message.replace("shape", "schema"), lint, labels)
+        })
+        .collect();
+    assert!(
+        schema.iter().any(|d| d.0 == Severity::Error),
+        "`schema` loads clean: {schema:?}"
+    );
+    assert_eq!(schema, shape);
 }

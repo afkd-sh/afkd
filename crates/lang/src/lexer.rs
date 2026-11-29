@@ -167,8 +167,6 @@ pub enum Keyword {
     Struct,
     /// `enum`
     Enum,
-    /// `schema`
-    Schema,
     /// `true`
     True,
     /// `false`
@@ -185,7 +183,7 @@ pub enum Keyword {
 
 impl Keyword {
     /// Every keyword, in §2.5's order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 21] = [
         Self::Package,
         Self::Import,
         Self::Proc,
@@ -201,7 +199,6 @@ impl Keyword {
         Self::Parallel,
         Self::Struct,
         Self::Enum,
-        Self::Schema,
         Self::True,
         Self::False,
         Self::Nil,
@@ -229,7 +226,6 @@ impl Keyword {
             Self::Parallel => "parallel",
             Self::Struct => "struct",
             Self::Enum => "enum",
-            Self::Schema => "schema",
             Self::True => "true",
             Self::False => "false",
             Self::Nil => "nil",

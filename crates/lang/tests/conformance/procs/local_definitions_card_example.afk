@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.6
+// spec: 5.4
 // The §4.4 example, verbatim, with a service that calls it.
 import "afkd"
 import "svc:interval"

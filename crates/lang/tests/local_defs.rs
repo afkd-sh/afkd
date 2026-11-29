@@ -1,4 +1,4 @@
-//! Local `::` definitions (reference §5.6): constants, structs, enums, agents, jails
+//! Local `::` definitions (reference §5.4): constants, structs, enums, agents, jails
 //! and procs declared inside a proc's or slot's block, scoped to it, checked at load as
 //! a top-level one is, and hoisted by the IR builder under `<owner>::<name>`. What each
 //! loads and reports are cases in `conformance/procs/`; these tests pin the hoisting.
@@ -9,7 +9,7 @@ use afkd_lang::Value;
 
 use crate::support::{build_ir, case_source, config_dir};
 
-/// The reference §5.6 example, with a service that calls it: the case that checks it clean.
+/// The reference §5.4 example, with a service that calls it: the case that checks it clean.
 const EXAMPLE: &str = include_str!("conformance/procs/local_definitions_card_example.afk");
 
 /// The IR of a tree whose `daemon.afk` is `src`.

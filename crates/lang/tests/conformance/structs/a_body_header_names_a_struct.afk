@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.5
+// spec: 5.3
 // A body's header names a struct: not a struct that takes type parameters, an enum or a
 // plugin's type.
 import "afkd"
@@ -12,8 +12,8 @@ MAIN_BOX :: Box { // error: struct "Box" takes type parameters, which a settings
   value "/srv/リポ"
 }
 
-first :: Stage { // error: "Stage" is an enum, not a schema // hint: an enum's value is a member: NAME :: Stage.Canary
+first :: Stage { // error: "Stage" is an enum, not a struct // hint: an enum's value is a member: NAME :: Stage.Canary
 }
 
-run_data :: afkd.Run { // error: "afkd.Run" is not a schema // hint: an instance fills in a schema, declared with Name :: schema { field: type, … }
+run_data :: afkd.Run { // error: "afkd.Run" is not a struct // hint: a settings body fills in a struct, declared with Name :: struct { field: type, … }
 }

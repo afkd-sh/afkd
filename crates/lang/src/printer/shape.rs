@@ -128,24 +128,9 @@ fn decl(decl: &mut Decl) {
                 }
             }
         }
-        DeclValue::Schema(decl) => {
+        DeclValue::StructBody(decl) => {
             clear(&mut decl.span);
-            decl.end = Trivia::NONE;
-            for field in &mut decl.fields {
-                ident(&mut field.name);
-                clear(&mut field.span);
-                field.trivia = Trivia::NONE;
-                if let Some(t) = &mut field.ty {
-                    ty(t);
-                }
-                if let Some(default) = &mut field.default {
-                    expr(default);
-                }
-            }
-        }
-        DeclValue::Instance(decl) => {
-            clear(&mut decl.span);
-            qname(&mut decl.schema);
+            qname(&mut decl.header);
             body(&mut decl.body);
         }
         DeclValue::Alias(decl) => {

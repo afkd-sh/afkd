@@ -772,12 +772,7 @@ fn lits_in_decl(decl: &Decl, out: &mut Vec<StrLit>) {
             .iter()
             .filter_map(|f| f.default.as_ref())
             .for_each(|d| lits_in_expr(d, out)),
-        DeclValue::Schema(decl) => decl
-            .fields
-            .iter()
-            .filter_map(|f| f.default.as_ref())
-            .for_each(|d| lits_in_expr(d, out)),
-        DeclValue::Instance(decl) => lits_in_body(&decl.body, out),
+        DeclValue::StructBody(decl) => lits_in_body(&decl.body, out),
         DeclValue::Enum(_) | DeclValue::Alias(_) => {}
     }
 }

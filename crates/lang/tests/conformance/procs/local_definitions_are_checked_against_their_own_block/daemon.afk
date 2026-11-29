@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.6
+// spec: 5.4
 // A local definition is checked against its own block: a later one differing only in
 // case from several earlier ones is reported against the first, and an enclosing
 // block's is not the block's; a nested block reads a definition of every block it is

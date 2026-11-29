@@ -924,11 +924,7 @@ impl Expr {
                 inner.strip_lines();
             }
             Self::Call { callee, args } => {
-                if let Callee::Slot {
-                    instance: inner, ..
-                }
-                | Callee::Value(inner) = callee
-                {
+                if let Callee::Value(inner) = callee {
                     inner.strip_lines();
                 }
                 for arg in args {
@@ -1032,7 +1028,7 @@ pub struct Arg {
     pub value: Expr,
 }
 
-/// What a call calls.
+/// What a call calls: a proc, a std function, a plugin's action or a value of a proc type.
 ///
 /// It derives only `Serialize`: its `Deserialize` is written by hand below. A derived one
 /// cannot work, since `serde_derive` implicitly borrows the `&'static str` fields of
@@ -1057,14 +1053,6 @@ pub enum Callee {
         /// The action, its segments joined by `.`.
         action: String,
     },
-    /// A schema slot (§5.11), called through the instance `instance` evaluates to: the
-    /// proc its slot `slot` is, or nothing when the instance leaves it out.
-    Slot {
-        /// The instance.
-        instance: Box<Expr>,
-        /// The slot's name.
-        slot: String,
-    },
     /// A value of a proc type (§8.1), called through the proc it holds; or one the
     /// checker could not type, called when the run reaches it.
     Value(Box<Expr>),
@@ -1077,7 +1065,6 @@ enum CalleeMirror {
     Proc(String),
     Std { ns: Option<String>, name: String },
     Plugin { install: String, action: String },
-    Slot { instance: Box<Expr>, slot: String },
     Value(Box<Expr>),
 }
 
@@ -1090,7 +1077,6 @@ impl<'de> Deserialize<'de> for Callee {
                 name: crate::interned::str(&name),
             },
             CalleeMirror::Plugin { install, action } => Self::Plugin { install, action },
-            CalleeMirror::Slot { instance, slot } => Self::Slot { instance, slot },
             CalleeMirror::Value(value) => Self::Value(value),
         })
     }
@@ -1170,13 +1156,6 @@ mod tests {
                 Callee::Plugin {
                     install: "@afkd/kanban".to_owned(),
                     action: "move_to".to_owned(),
-                },
-                vec![],
-            ),
-            call(
-                Callee::Slot {
-                    instance: Box::new(local()),
-                    slot: "on_done".to_owned(),
                 },
                 vec![],
             ),

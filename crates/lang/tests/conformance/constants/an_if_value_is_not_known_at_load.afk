@@ -13,6 +13,6 @@ WORD :: match Level.Low { Low => "calm"; _ => "page" } // error: a constant must
 NOTES :: with fs.temp_dir() { "日本" } // error: a constant must be known at load: a `with` is not
 SEALED :: jailed cage { "日本" } // error: a constant must be known at load: a jailed block is not
 
-pick :: proc(n: int = if true { 1 } else { 2 }) -> int { // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body
+pick :: proc(n: int = if true { 1 } else { 2 }) -> int { // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: a default holds literals, constants, env.get(…), a named proc, and calls of top-level procs and of the std functions that run at load; compute anything else in the body
   n
 }

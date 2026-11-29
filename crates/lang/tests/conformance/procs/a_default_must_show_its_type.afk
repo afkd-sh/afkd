@@ -2,7 +2,7 @@
 // spec: 6.2
 // A parameter written `name := default` takes its default's type, so a default that
 // does not show one, `nil`, an empty list or map, or a member's word, is written with
-// its type, as on a schema field.
+// its type, as on a struct field.
 
 Stage :: enum { Canary, Stable }
 

@@ -15,8 +15,8 @@ use super::verbatim::{self, own_line, Markers, Reading};
 use crate::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumMember, Expr, ExprKind,
     FieldDecl, File, ForHead, ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, MatchArm,
-    MatchStmt, Member, ParallelBody, Param, PatternKind, PlaceKind, QName, SchemaField, Setting,
-    SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
+    MatchStmt, Member, ParallelBody, Param, PatternKind, PlaceKind, QName, Setting, SettingValue,
+    SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 use crate::lexer::{gap_lines, lex};
@@ -74,8 +74,7 @@ enum ItemKind {
     Const,
     Struct,
     Enum,
-    Schema,
-    Instance,
+    StructBody,
     Proc,
     Def(DefKind),
     Daemon,
@@ -89,8 +88,7 @@ fn item_kind(item: &Item) -> ItemKind {
             DeclValue::Const(_) | DeclValue::Alias(_) => ItemKind::Const,
             DeclValue::Struct(_) => ItemKind::Struct,
             DeclValue::Enum(_) => ItemKind::Enum,
-            DeclValue::Schema(_) => ItemKind::Schema,
-            DeclValue::Instance(_) => ItemKind::Instance,
+            DeclValue::StructBody(_) => ItemKind::StructBody,
             DeclValue::Proc(_) => ItemKind::Proc,
             DeclValue::Def(def) => ItemKind::Def(def.kind),
         },
@@ -602,19 +600,9 @@ impl<'s> Printer<'s> {
                 );
                 Code::new(Doc::Concat(vec![name, Doc::text(" :: enum "), members]))
             }
-            DeclValue::Schema(decl) => {
-                let fields = self.decl_items(
-                    decl.span,
-                    &decl.end,
-                    &decl.fields,
-                    |field| (field.span, &field.trivia),
-                    Self::schema_field,
-                );
-                Code::new(Doc::Concat(vec![name, Doc::text(" :: schema "), fields]))
-            }
-            DeclValue::Instance(decl) => Code::new(Doc::Concat(vec![
+            DeclValue::StructBody(decl) => Code::new(Doc::Concat(vec![
                 name,
-                Doc::text(format!(" :: {} ", qname(&decl.schema))),
+                Doc::text(format!(" :: {} ", qname(&decl.header))),
                 self.body(&decl.body),
             ])),
             // A type is one line, however long (§5.12).
@@ -631,7 +619,7 @@ impl<'s> Printer<'s> {
         }
     }
 
-    /// A struct's or schema's fields or an enum's members: on one line when written on a
+    /// A struct's fields or an enum's members: on one line when written on a
     /// quiet line, otherwise one `item,` per line, at the item's own trivia.
     fn decl_items<'t, T>(
         &mut self,
@@ -671,16 +659,6 @@ impl<'s> Printer<'s> {
     }
 
     fn struct_field(&mut self, field: &FieldDecl) -> Doc {
-        // A proc type too long for its line breaks its parameters (reference §2.7).
-        let mut docs = vec![self.typed_doc(&field.name, field.ty.as_ref())];
-        if let Some(default) = &field.default {
-            let sign = if field.ty.is_some() { " = " } else { " := " };
-            docs.extend([Doc::text(sign), self.expr(default)]);
-        }
-        Doc::Concat(docs)
-    }
-
-    fn schema_field(&mut self, field: &SchemaField) -> Doc {
         // A proc type too long for its line breaks its parameters (reference §2.7).
         let mut docs = vec![self.typed_doc(&field.name, field.ty.as_ref())];
         if let Some(default) = &field.default {

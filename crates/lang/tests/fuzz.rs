@@ -1195,7 +1195,6 @@ const PIECES: &[&str] = &[
     "timeout",
     "struct",
     "enum",
-    "schema",
     "::",
     ":=",
     "=",

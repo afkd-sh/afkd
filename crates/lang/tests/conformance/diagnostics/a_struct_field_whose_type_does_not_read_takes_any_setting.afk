@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.2, 5.5
+// spec: 16.2, 5.3
 // A struct field whose type does not read is already reported, so a struct constant takes
 // whatever it is set to — a value, a bare word, a jitter range, a proc body or a
 // `{ … }` block — and is not missing it when it leaves it out. A proc body for it is

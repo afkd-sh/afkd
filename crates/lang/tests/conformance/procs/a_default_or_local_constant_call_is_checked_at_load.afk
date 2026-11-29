@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.2, 5.6, 5.2, 6.3
+// spec: 6.2, 5.4, 5.2, 6.3
 // A parameter's default and a local constant call at load under a constant's rules: a proc
 // that reaches sh is one error at the call, a fail at load fails the load there, a default
 // that calls its own proc back nests without end, past the load's limit, and what the proc

@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.1, 5.6, 7.1, 7.2, 7.3, 7.6
+// spec: 5.1, 5.4, 7.1, 7.2, 7.3, 7.6
 // A constant agent is declared as a block with its kind in parentheses, as a service is: its
 // settings are written as any body's, a word bare, a list bare, and its
 // reply type follows `->`. Without a body every setting is its default. It is a block in a

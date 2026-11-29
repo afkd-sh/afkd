@@ -7,7 +7,7 @@
 //! `codex.session` calls.
 
 use afkd_lang::ast::DefKind;
-use afkd_lang::consts::{BoundProc, Instance, ProcRef};
+use afkd_lang::consts::{BoundProc, ProcRef};
 use afkd_lang::ir;
 use afkd_lang::{configuration_of, qualified, Config, Service, Value};
 
@@ -434,7 +434,6 @@ fn callee_refs(
 ) {
     match callee {
         ir::Callee::Proc(identity) => reach_workflow(identity, config, refs, seen_workflows),
-        ir::Callee::Slot { instance, slot: _ } => expr_refs(instance, config, refs, seen_workflows),
         ir::Callee::Value(value) => expr_refs(value, config, refs, seen_workflows),
         // A std function or a plugin action names no config definition.
         ir::Callee::Std { ns: _, name: _ }
@@ -511,20 +510,6 @@ fn value_refs(
         } => {
             for item in entries.values() {
                 value_refs(item, config, refs, seen_workflows);
-            }
-        }
-        Value::Instance(instance) => {
-            let Instance {
-                schema: _,
-                identity: _,
-                fields,
-                slots,
-            } = &**instance;
-            for item in fields.values() {
-                value_refs(item, config, refs, seen_workflows);
-            }
-            for identity in slots.values() {
-                reach_workflow(identity, config, refs, seen_workflows);
             }
         }
         Value::Bound(bound) => {

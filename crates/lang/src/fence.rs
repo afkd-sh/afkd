@@ -493,7 +493,7 @@ pub fn build_tree(
 }
 
 /// Checks a package tree's types as [`build_tree`] does, while running and evaluating none
-/// of it: no constant, setting value, default or schema instance is computed, no proc or
+/// of it: no constant, setting value or default is computed, no proc or
 /// std function is called, `env.get` and `os.hostname` included, no `fail(…)` fallback
 /// runs and nothing is built. Every error that needs no value is reported, each against
 /// the file it is about; one only a value can show is left to the machine that loads the

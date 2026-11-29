@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.3, 2.4, 5.5
+// spec: 5.3, 2.4
 // A field of a config's own enum written in full, `Stage.Canary`, is judged as code judges it: a
 // member the enum lacks, in full, is the enum's error, and a value of another type is the
 // mismatch any typed setting gives, in a list or a map too, hinted with the enum's members.

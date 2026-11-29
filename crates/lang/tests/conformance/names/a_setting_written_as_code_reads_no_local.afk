@@ -1,5 +1,5 @@
 // case: check
-// spec: 12.6, 5.3, 5.5, 16.4
+// spec: 12.6, 5.3, 16.4
 // A setting reads no local: the bare word `Canary` is a member, not a name, and
 // `Stage.Stable` and a constant are read where the setting stands, outside every proc
 // and slot. So a proc field of the same struct constant whose locals are named like the

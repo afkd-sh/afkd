@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.5, 6.3
+// spec: 5.3, 6.3
 // A cycle through proc fields may cross packages: this package's struct constant calls
 // another package's proc, which calls the proc field back through a value of its struct,
 // and that package's own constant calls back a proc of its package.

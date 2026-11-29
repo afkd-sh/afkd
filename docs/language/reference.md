@@ -42,7 +42,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 
 **Part 2: declarations and definitions**
 
-5. [Declarations and constants](#5-declarations-and-constants): [declarations](#51-declarations), [constants](#52-constants), [settings bodies](#53-settings-bodies), [schemas](#54-schemas), [schema instances](#55-schema-instances), [local definitions](#56-local-definitions)
+5. [Declarations and constants](#5-declarations-and-constants): [declarations](#51-declarations), [constants](#52-constants), [settings bodies](#53-settings-bodies), [local definitions](#54-local-definitions)
 6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing), [`fn.partial`](#66-fnpartial), [type parameters](#67-type-parameters)
 7. [Agents and replies](#7-agents-and-replies): [making an agent](#71-making-an-agent), [agent settings](#72-agent-settings), [calling an agent](#73-calling-an-agent), [results and spend](#74-results-and-spend), [sessions](#75-sessions), [procs as tools](#76-procs-as-tools)
 8. [Jails](#8-jails): [declaring a jail](#81-declaring-a-jail), [applying a jail](#82-applying-a-jail)
@@ -114,7 +114,7 @@ block_comment = '/*' { block_comment | any character } '*/'
 - `/* … */` is a block comment. Block comments nest, so commenting out code that already holds one works.
 - Neither is a comment inside a string, or on the part of a `$` line that belongs to the shell (§4.10). There, `//` and `/*` are the text the shell gets.
 - `#` does not start a comment. It appears only in `#{…}` interpolation (§1.8), in a first-line `#!` (§1.1), and as shell text on a `$` line.
-- `///` lines directly above any declaration are its description: a constant, a struct, an enum, a type alias, a schema, a schema instance, a queue, a jail, an agent, a service or a proc, top-level or local (§5.6). So are those above a struct field, a schema field or slot, and an enum's member. A typed agent's JSON schema carries a struct's, an enum's, a field's and a member's description (§7.4), and an alias's wherever the alias is written (§2.14). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
+- `///` lines directly above any declaration are its description: a constant, a struct, an enum, a type alias, a queue, a jail, an agent, a service or a proc, top-level or local (§5.4). So are those above a struct field and an enum's member. A typed agent's JSON schema carries a struct's, an enum's, a field's and a member's description (§7.4), and an alias's wherever the alias is written (§2.14). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
 - `///` lines directly above a proc, top-level or local, are read the same way and take one fixed plain-text form, in this order. The **summary** is one or more lines, up to the first blank `///` line, and is the proc's description. After a blank `///` line a line `Parameters:` opens the block of **items**, one for each parameter, indented two spaces and written `name : text`, with no bullet and no backticks: an item that wraps goes on in lines indented deeper than two spaces, and the lines join to the item's text with single spaces. When the proc returns a value, a blank `///` line and a last paragraph that starts with the word `Returns` say what it gives back, as it is written. A proc with no parameters has no `Parameters:` block, and one that returns nothing or `!` has no `Returns` paragraph. Any spaces before an item's colon are fine, so `name: text` reads as `name : text` does, and colons may be lined up by hand. A paragraph that is none of these is plain text. The checker holds every proc's items to its signature, below, and the `proc-description` lint (§16.4) asks every described proc for each part that applies. An agent is handed a proc in its `tools` with its summary, its `Returns` paragraph and each item's text (§7.6). No line is a Javadoc tag: a word after an `@` is plain text, in a proc's description as in any other.
 - A line in the block at exactly two spaces starts an item, so a wrapped line put there that itself starts with a word and a colon, such as `Default: 30 when nil.`, is an item of its own, and the checker reports `Default` as naming no parameter. Indented deeper it goes on with the item above it, colon and all.
 - `///` lines at the very top of a file, before its first import or declaration and with a blank line after them, are the file's description. It is read as a declaration's is, and takes no block: a `Parameters:` line is text. A run of `///` lines opens the comments that lead the file's first import or declaration, with no blank line inside it, and the blank line comes before the next comment or before that import or declaration. Without that blank line the lines read as they do otherwise: above a declaration they are its description, above an import a plain comment. A `//` line right after them, or a `////` line, means no description. `afkd fmt` keeps the block at the top with one blank line after it.
@@ -272,19 +272,19 @@ Every declared name is written in the case its kind takes:
 
 | Case | Example | Applies to |
 | --- | --- | --- |
-| Cased as a type | `Repo`, `Http_Request`, `HttpRequest`, `Http_request`, `HTTPRequest`, `In_Review` | types: structs, enums, schemas, type aliases and type parameters, and an enum's members, and a plugin's types: a name that starts with a capital and holds a small letter, or is `Ada_Case` without one, as `T` is |
+| Cased as a type | `Repo`, `Http_Request`, `HttpRequest`, `Http_request`, `HTTPRequest`, `In_Review` | types: structs, enums, type aliases and type parameters, and an enum's members, and a plugin's types: a name that starts with a capital and holds a small letter, or is `Ada_Case` without one, as `T` is |
 | `Ada_Case` | `Http_Request`, `In_Review` | the language's own style for a type, and a plugin's enum members and words, which `afkd install` refuses otherwise |
-| `UPPER_SNAKE` | `REPO`, `GIT_WRITES` | constants: every `name :: value`, top-level or in a block, that is not a definition, proc, struct, enum, schema, type alias or instance |
-| `lower_snake` | `run_tests`, `repo_jail` | everything else declared: procs, agents, jails, queues, services, schema instances, parameters, locals, loop variables, struct and schema fields, package directories and `as` names |
+| `UPPER_SNAKE` | `REPO`, `GIT_WRITES` | constants: every `name :: value`, top-level or in a block, that is not a definition, proc, struct, enum or type alias |
+| `lower_snake` | `run_tests`, `repo_jail` | everything else declared: procs, agents, jails, queues, services, parameters, locals, loop variables, struct fields, package directories and `as` names |
 
 - A name is split into words at each `_` and wherever its case changes: `myRepo` is `my` `Repo`, `HTTPRequest` is `HTTP` `Request`, and `SHA256SUM` and `v2` are one word each.
 - `lower_snake` writes every word in lower case, `UPPER_SNAKE` every word in upper case, and `Ada_Case` capitalises each word. The words are joined by one `_`, so a leading, trailing or doubled `_` is out of case.
-- One leading `_` is allowed on a name that binds a value: a local, a parameter, a loop variable and a name a `match` arm binds, as `_run`, `_changes` and `_x`. It marks the name unread on purpose (§4.3, §6.2), and the rest of the name is cased as before. A field, a proc, a schema slot's type and a type parameter take none.
+- One leading `_` is allowed on a name that binds a value: a local, a parameter, a loop variable and a name a `match` arm binds, as `_run`, `_changes` and `_x`. It marks the name unread on purpose (§4.3, §6.2), and the rest of the name is cased as before. A field, a proc and a type parameter take none.
 - A name out of case is an error whose hint writes it in case: `myRepo` to `my_repo`, `sites` to `SITES`, a struct `repo_info` to `Repo_Info`, an enum member `in_review` to `In_Review`.
 - A type's or an enum member's name starts with a capital and holds a small letter, or is `Ada_Case` without one, as `T` and `T2` are. It only has to tell a type from a constant, whose `name :: value` is otherwise written the same, so `Repo`, `Http_Request`, `HttpRequest`, `Http_request`, `HTTP_request` and `HTTPRequest` all load as written, with no warning, mean the same as any other name of their kind, and are written as declared wherever a config uses them. A name in capitals only, `HTTP_REQUEST` or `HTTPREQUEST`, is a constant's case and is an error whose hint names the rule: `a type's name starts with a capital and holds a small letter: rename it to "Http_Request"`. So is a name that starts with a small letter, `deployTarget` or `in_review`. `Ada_Case` stays the language's own style, how the docs and std write their types, and the spelling the hint offers. A plugin's enum members and words stay `Ada_Case`.
 - An enum's members are checked as a type's name is, wherever the enum is declared: a member named `result`, `list` or `map` is out of case like any other lower-case member, and a member named `Ok` or `Err` is `Ada_Case` and subject to §2.4's rule for them. A member that differs only in case from an earlier one is left to the duplicate check (§2.4), and a reserved word or `_` is not a member name at all (§1.6).
 - Map keys are data and are not checked, and neither are kind names and the names a plugin gives its actions and fields. The members and words that afkd and plugins declare, `On_Fail`, `High`, `Bypass_Permissions`, are `Ada_Case` themselves: a plugin's manifest that declares one in another case, a member of an `[[enum]]`, a `values` word of an `enum` parameter, field or setting, is refused at install (§13.3).
-- The eight global built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters (§2.1). Every declared or package type is cased as a type, and a declared struct, enum, schema or type alias cannot take a global type's name, nor `List`, `Map` or `Result`, which a written type reads as the global one.
+- The eight global built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters (§2.1). Every declared or package type is cased as a type, and a declared struct, enum or type alias cannot take a global type's name, nor `List`, `Map` or `Result`, which a written type reads as the global one.
 
 ```afk
 Method :: enum { Get, Post }
@@ -306,18 +306,18 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 **Errors**
 
 - `<kind> "<name>" is not <case>`, where `<kind>` is what the name declares: `constant "sites" is not UPPER_SNAKE`, `parameter "phaseName" is not lower_snake`. Hint: `rename it to "<name in case>"`.
-- `<kind> "<name>" is not cased as a type`, for a struct, enum, schema, type alias, type parameter or enum member whose name is in the constants' case or starts with a small letter: `struct "HTTP_REQUEST" is not cased as a type`, `type alias "repo_info" is not cased as a type`, `enum member "in_review" is not cased as a type`. Hint: `a type's name starts with a capital and holds a small letter: rename it to "Http_Request"`, naming an enum member's rule as `an enum member's name starts with a capital and holds a small letter: …`. The name offered is the `Ada_Case` one, which always passes.
+- `<kind> "<name>" is not cased as a type`, for a struct, enum, type alias, type parameter or enum member whose name is in the constants' case or starts with a small letter: `struct "HTTP_REQUEST" is not cased as a type`, `type alias "repo_info" is not cased as a type`, `enum member "in_review" is not cased as a type`. Hint: `a type's name starts with a capital and holds a small letter: rename it to "Http_Request"`, naming an enum member's rule as `an enum member's name starts with a capital and holds a small letter: …`. The name offered is the `Ada_Case` one, which always passes.
 - For a name that no case can spell, such as `_1`, the hint is `start it with a letter`, after the rule for a type's name.
 - `constant "Again" is not UPPER_SNAKE`, for an `Ada_Case` name with a value after `::`, which would declare a type alias were the value a type (§2.14), with the note `an Ada_Case name declares a type alias, and retry is not a type`. Hint: `write AGAIN :: retry`. A `PascalCase` name, `DeployStep :: retry`, gets the note `a PascalCase name declares a type alias, and retry is not a type`. A value longer than 40 bytes or over more than one line is not quoted: the note reads `an Ada_Case name declares a type alias, and its value is not a type`, and the hint `write DEFAULTS :: …`.
 - `proc "step" has no block`, for a `lower_snake` or `UPPER_SNAKE` name with a proc type and no block after `::`. Hint: `a proc needs a block, and a type alias is Ada_Case: Step :: proc(…)`, the name in `Ada_Case`.
-- `"list" is a global type and cannot be declared`, and the same for `map` and `result`, at a struct, an enum, a schema or a type alias declared under one of those names, top-level or in a block. One declared as `List`, `Map` or `Result` is `"List" is read as the global type list and cannot be declared`, and the same for the other two. Hint: `pick another name`.
+- `"list" is a global type and cannot be declared`, and the same for `map` and `result`, at a struct, an enum or a type alias declared under one of those names, top-level or in a block. One declared as `List`, `Map` or `Result` is `"List" is read as the global type list and cannot be declared`, and the same for the other two. Hint: `pick another name`.
 - `directory "<path>/" cannot be a package: "<dir>" is not a lower_snake name`, where `<dir>` is the path's last directory, as in `directory "clients/Acme-Corp/" cannot be a package: "Acme-Corp" is not a lower_snake name`. Hint: `rename the directory to "<name in case>"`, or `rename the directory to a lower_snake name` where no such name can be made, as for `05-jobs`.
 
 ### 1.6 Reserved words
 
 | Group | Words |
 | --- | --- |
-| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `jailed` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `ask` `test` |
+| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `jailed` `parallel` `struct` `enum` `true` `false` `nil` `self` `mut` `ask` `test` |
 | Definition kinds | `agent` `jail` `queue` `service` |
 | Prelude | `sh` `exec` `unqueue` `len` `int` `float` `fail` `inspect` `ok` |
 
@@ -330,7 +330,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 **Errors**
 
 - `"<word>" is a reserved word and cannot be a name`. Hint: `pick another name`. `test` is refused as every reserved word is, as a constant, a proc, a parameter, a local, an `import … as` name and a package directory's name, so `test :: proc() { … }` is `"test" is a reserved word and cannot be a name`.
-- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` anywhere else: before a `::` declaration, a loop variable, a struct or schema field or `_`, or before an assignment or an expression statement (§4.3). Its hint says what to write without it, as ``drop the mut: what :: declares never changes``.
+- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` anywhere else: before a `::` declaration, a loop variable, a struct field or `_`, or before an assignment or an expression statement (§4.3). Its hint says what to write without it, as ``drop the mut: what :: declares never changes``.
 - Where the grammar wants a name and finds a keyword, the error is the parser's, as in `` expected a parameter name, found `if` ``. Hint: `` `if` is a reserved word; pick another name ``.
 - `directory "<path>/" cannot be a package: "<dir>" is a reserved word`. Hint: `rename the directory`.
 
@@ -529,7 +529,6 @@ The language is statically typed: every expression's type is known at load, befo
 | agent types | an agent of one kind, and its session | `claude.Agent`, `claude.Session`, `claude.Agent[list[Bad_File]]` | §2.8 |
 | error types | why a call failed | `fs.Error`, `kanban.Error` | §2.9 |
 | handle types | items a plugin hands over | `kanban.Card` | §2.10 |
-| schema types | settings types a config declares | `Target`, and its instances | §5.4 |
 | type aliases | the values of the type it names | `Paths`, for `list[str]` | §2.14 |
 
 ```text
@@ -543,7 +542,7 @@ base           = 'int' | 'float' | 'bool' | 'str' | 'duration'
 qualified_name = identifier [ '.' identifier ]
 ```
 
-- Only the primitives, `list`, `map` and `result` are global, and all eight are written in small letters (§1.5). Every other type lives in a namespace: the runtime's in `afkd`, an agent kind's in its `ai` package (`claude.Agent`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums, schemas and type aliases in the package that declares them, read from another package as `shared.Repo`.
+- Only the primitives, `list`, `map` and `result` are global, and all eight are written in small letters (§1.5). Every other type lives in a namespace: the runtime's in `afkd`, an agent kind's in its `ai` package (`claude.Agent`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums and type aliases in the package that declares them, read from another package as `shared.Repo`.
 - A std type is written under the name the file imports its package as, so a file that writes `afkd.Run` imports `"afkd"`.
 - There is no subtyping between any two types, and nothing converts implicitly.
 - A claude or codex agent or session type names its reply's type in brackets, `claude.Agent[list[Bad_File]]` (§2.8), as a list names its item's, and a struct that takes type parameters its types, `Pair[int, str]` (§2.5). A `?` inside the brackets is the reply type's, `claude.Agent[Report?]`, and one after them makes the agent optional, `claude.Agent[list[Bad_File]]?`.
@@ -551,7 +550,7 @@ qualified_name = identifier [ '.' identifier ]
 
 **Errors**
 
-- `unknown type "<name>"`. Its hint names the nearest type, as in `did you mean "str"?` for `strng`, or else lists what a type can be: `the types are int, float, bool, str, duration, list[T], map[K, V], result[T, E], an enum, struct, schema or type alias of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card`.
+- `unknown type "<name>"`. Its hint names the nearest type, as in `did you mean "str"?` for `strng`, or else lists what a type can be: `the types are int, float, bool, str, duration, list[T], map[K, V], result[T, E], an enum, struct or type alias of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card`.
 - `unknown type "string"`, for `string` where a type is written. Hint: `write str` (§2.2).
 - `unknown type "List"`, `unknown type "Map"` and `unknown type "Result"`, for `List`, `Map` or `Result` where a type is written, a type alias's included. Hint: `write list`, `write map` or `write result`. Each word is reported once, nested ones too, and the file is checked on as if it said `list`, `map` or `result`.
 - `unknown type "queue"`, and the same for `jail`, `scope` and `service`. Hint: ``built-in types live in afkd: write `afkd.Queue` ``. For `agent` the hint names the kind's own type, ``an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent` ``.
@@ -636,14 +635,14 @@ enum_val  = identifier | qualified_name '.' identifier         (Staging, Target.
 member_build = enum_val '(' expr { ',' expr } [ ',' ] ')'      (Failed("red", 101), Build.Failed("red", 101))
 ```
 
-An enum is a closed set of names, declared at the top level of a package or in a block (§5.1, §5.6). A member may carry values, each member its own.
+An enum is a closed set of names, declared at the top level of a package or in a block (§5.1, §5.4). A member may carry values, each member its own.
 
 - The enum's name and its members are cased as a type (§1.5), `Target` and `In_Review`, or `In_review` and `InReview`, which load as written. It has at least one member, no member twice, and no two members that differ only in case.
 - **`Member`**, written bare, is a value wherever the expected enum is known: an argument by position or by name, a return value, a parameter's or a field's default, a typed local, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `list.contains` over a list of it, a key or a value of a map of it, `counts[Staging]` and `map.has_key(counts, Staging)`, an item of a list whose item type is known, a setting, and a match arm's pattern (§4.14). There the bare word is that enum's member before any other name of its spelling, a local, a constant or a type's included: with a struct `Staging` beside `Target`, `t: Target = Staging` is the member. Elsewhere the value is written in full, `Target.Staging`, or `shared.Target.Staging` for another package's enum, and a bare member's name where no enum is expected is an unknown name (below).
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
-- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=Bottom`, and so does the call that makes an agent, `effort=High` (§7.2). A setting in a body takes the bare word, `keep_runs On_Fail` (§5.3), and a member of a config's own enum in a schema instance's settings is written as code writes it (§5.5).
+- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=Bottom`, and so does the call that makes an agent, `effort=High` (§7.2). A setting in a body takes the bare word, `keep_runs On_Fail` (§5.3), and a member of a config's own enum in a struct constant's settings is written as code writes it (§5.3).
 - **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above, its members `Ada_Case` as a config's own are and a manifest that spells one otherwise refused (§13.3): `Urgent` where its type is known and `desk.Priority.Urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority High`, or the member in full or a constant of it, `min_priority desk.Priority.High`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.Urgent` beside `Prio :: desk.Priority` (§2.14).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
@@ -655,7 +654,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - **Comparing.** Two values compare with `==` and `!=`, member and values both, when every place's type compares, as a struct's fields do (§2.5). A member that carries nothing is unequal to one that carries values.
 - **Text and keys.** An enum with a member that carries values does not interpolate and keys no map; match it first and use what an arm reads. It is still a list item.
 - **Descriptions.** `///` lines above a member describe it (§1.2), which is where it says what its places mean. A typed reply's schema carries them (§7.4).
-- **Settings.** An enum is set in a schema instance's settings bare, `stage Canary`, or as `stage Stage.Canary` or a constant of it (§5.5). One with a member that carries values is set as code writes it, `stage Running(2)` or `state Queued`, in full, `Build.Running(2)`, or as a constant of it.
+- **Settings.** An enum is set in a struct constant's settings bare, `stage Canary`, or as `stage Stage.Canary` or a constant of it (§5.3). One with a member that carries values is set as code writes it, `stage Running(2)` or `state Queued`, in full, `Build.Running(2)`, or as a constant of it.
 - **`Ok` and `Err`.** A member named `Ok` or `Err` carries no values: `Ok(…)` and `Err(…)` build a result (§2.13), wherever they stand. A plain `Ok` member, as in `Verdict :: enum { Ok, No }`, is an ordinary member, and `Ok` where a `Verdict` is expected is that member, not a result.
 
 <!-- validate: decl -->
@@ -765,17 +764,16 @@ init        = identifier [ ':' expr ]
 ```
 
 - A struct is a record type: `Name :: struct { field: type, … }`, with at least one field. Its name is cased as a type (§1.5), its fields `lower_snake`, and its fields follow the comma rules of lists (§1.7).
-- A literal is `Name{ field: value, … }`. A field may carry a default, under the rules §5.4 gives a schema field's: `retries := 3`, whose type is the default's, or `stage: Stage = Canary`, a load-time value of the field's type, written with its type where it does not show one (an enum member written `Member`, an empty list or map, or `nil`). A literal may leave a defaulted field out, and the field then holds its default. A field whose written type is `T?` may be left out too, and is then `nil`; it may still be written `nil`. Every other field is required. `afkd fmt` keeps each field in the spelling it is written in.
-- **A proc field** is an ordinary value field, with none of §5.4's slot rules: `on_done: proc() = notify_done` or `on_done := notify_done` gives it a named proc as its default, which a literal that leaves it out holds and `job.on_done()` runs; `on_fail: proc()?` may be left out, is then `nil`, and is called after a nil check, as any `proc()?` is (§2.7). A proc field with neither a default nor `?` is required.
-- **A field alone** is filled from the name in scope: `path` is `path: path`, the local or parameter `path`, typed as any field value is. Bare and written fields mix in any order, `Repo{ path, branch: MASTER, checks }`. Only a plain name has the short form, so `Repo{ cfg.path }` and `Repo{ pick() }` are errors. A constant is `UPPER_SNAKE` and a field `lower_snake` (§1.5), so a field alone never names a constant. A `{` opens a literal whose first field is written alone only after a type's name, a capital first and a lower-case letter in it, as `Repo` or `Http_Request`, so a struct named `T` writes its first field as `field: value`. `afkd fmt` writes `path: path` as `path`, and keeps every other `field: value` as written. A map's keys and a schema instance's body keep their forms (§2.3, §5.5).
+- A literal is `Name{ field: value, … }`. A field may carry a default, a load-time value as a constant's is (§5.2): `retries := 3`, whose type is the default's, or `stage: Stage = Canary`, a value of the field's type. As on a parameter (§6.2), a default that does not show its type, an enum member written `Member`, an empty list or map, or `nil`, is written with it: `notify: str? = nil`, not `notify := nil`. A literal may leave a defaulted field out, and the field then holds its default. A field whose written type is `T?` may be left out too, and is then `nil`; it may still be written `nil`. Every other field is required. `afkd fmt` keeps each field in the spelling it is written in.
+- **A proc field** is an ordinary value field: `on_done: proc() = notify_done` or `on_done := notify_done` gives it a named proc as its default, which a literal that leaves it out holds and `job.on_done()` runs; `on_fail: proc()?` may be left out, is then `nil`, and is called after a nil check, as any `proc()?` is (§2.7). A proc field with neither a default nor `?` is required.
+- **A field alone** is filled from the name in scope: `path` is `path: path`, the local or parameter `path`, typed as any field value is. Bare and written fields mix in any order, `Repo{ path, branch: MASTER, checks }`. Only a plain name has the short form, so `Repo{ cfg.path }` and `Repo{ pick() }` are errors. A constant is `UPPER_SNAKE` and a field `lower_snake` (§1.5), so a field alone never names a constant. A `{` opens a literal whose first field is written alone only after a type's name, a capital first and a lower-case letter in it, as `Repo` or `Http_Request`, so a struct named `T` writes its first field as `field: value`. `afkd fmt` writes `path: path` as `path`, and keeps every other `field: value` as written. A map's keys and a struct constant's body keep their forms (§2.3, §5.3).
 - A struct type goes wherever a type does: a parameter, a return value, a list or map item, another struct's field, a `T?`.
 - `repo.path` reads a field. On a local or a parameter, `repo.branch = "main"` changes that copy only (§2.12). A constant of a struct type is immutable.
 - `==` and `!=` compare every field. A struct compares only when all its fields do, so one holding a proc value, an `afkd.Process_Result` or an `afkd.Run` does not compare. An enum whose members carry values compares the same way, member and values, only when every place's type does (§2.4).
 - A struct does not interpolate; interpolate a field. There are no methods or embedding.
-- **Type parameters.** A struct takes them in brackets on its name, `Box[T] :: struct { value: T, seen: list[T] }`, as a proc does (§6.7), and is then written with its types wherever a type is written, `Box[int]`, `list[Box[str]]`: a parameter, a field, a schema field, an agent's reply type, `json.decode[Box[int]]`, whose JSON shape is the struct's with its types written in. A literal reads its types from the brackets after its name, `Bag[int]{ items: [ ] }`, then from the type expected where it stands, such as the annotated local it goes to, then from its fields' values, an empty `[ ]` or `{}` and a `nil` checked last. Its types are matched exactly, so a `Box[int]` does not stand where a `Box[int?]` is wanted. A struct holds itself only with its own type parameters, `Tree[T] :: struct { value: T, kids: list[Tree[T]] }`, and one with type parameters is declared at the top level.
+- **Type parameters.** A struct takes them in brackets on its name, `Box[T] :: struct { value: T, seen: list[T] }`, as a proc does (§6.7), and is then written with its types wherever a type is written, `Box[int]`, `list[Box[str]]`: a parameter, a field, an agent's reply type, `json.decode[Box[int]]`, whose JSON shape is the struct's with its types written in. A literal reads its types from the brackets after its name, `Bag[int]{ items: [ ] }`, then from the type expected where it stands, such as the annotated local it goes to, then from its fields' values, an empty `[ ]` or `{}` and a `nil` checked last. Its types are matched exactly, so a `Box[int]` does not stand where a `Box[int?]` is wanted. A struct holds itself only with its own type parameters, `Tree[T] :: struct { value: T, kids: list[Tree[T]] }`, and one with type parameters is declared at the top level.
 - **A plugin's own struct.** A plugin's manifest may declare structs of its own (§13.3), typed `<leaf>.<Struct>`, `helpdesk.Account`, built, read, copied and compared as a config's own struct is, with the defaults the manifest gives: a literal may leave a defaulted field out, `helpdesk.Account{ token: KEY }`, the value then holding the default, and a field with none is required unless it is `T?`. A field the manifest marks `secret` holds a credential that afkd shows as `***` wherever it prints it (§13.3). An alias of it builds it as its own name does, defaults and secret included, `Acct{ token: KEY }` beside `Acct :: helpdesk.Account` (§2.14).
 - **Written as a body.** A top-level constant of a struct type may be written as a settings body (§5.3) in place of the literal: `DEV_TEAM :: Team { key "DEV"  labels "基盤" }`. It is the constant the literal of the same fields makes, the same value, immutable and compared as the struct is, and read as `DEV_TEAM`, or `team.DEV_TEAM` from another package. Its name is `UPPER_SNAKE` (§1.5), as any constant's. A proc field written in place, `on_done proc() { … }`, runs as the proc `<CONSTANT>::<field>`, `DEV_TEAM::on_done`, a node of the call graph that a call through a value of the struct's type, `team.on_done()`, reaches in every constant of it. The header names a struct of this package or of an imported one, itself or through a type alias that takes no type parameters, `IntBox :: Box[int]`, which gives `BOXED :: IntBox { value 7 }` its types. A struct that takes type parameters, named by itself or through an alias that takes them, is written as a literal with its types instead.
-- A named settings object that code slots fill is a schema instance instead (§5.4).
 
 <!-- validate: decl -->
 ```afk
@@ -825,7 +823,7 @@ local_repo :: proc(path: str) -> Repo {
 - `a struct with type parameters is declared at the top level`, for one in a block. Hint: `move Inner to the top level of the file`.
 - `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
 - `Repo is missing field "checks"`, or `fields "branch" and "checks"`, for a literal that leaves out a field with no default whose type is not `T?`, a proc field included. Hint: `add checks: … to the literal`, the same for a plugin's own struct.
-- `nil has no type of its own`, `cannot infer the item type of an empty list` and `cannot infer the value type of an empty map`, for a field default `notify := nil`, `tags := [ ]` or `labels := {}`, and `unknown name "Canary"` for `stage := Canary`, as on a schema's field (§5.4). Hint: ``write `notify: T = default` ``, or `did you mean Stage.Canary?`.
+- `nil has no type of its own`, `cannot infer the item type of an empty list` and `cannot infer the value type of an empty map`, for a field default `notify := nil`, `tags := [ ]` or `labels := {}`, and `unknown name "Canary"` for `stage := Canary`. Hint: ``write `notify: T = default` ``, or `did you mean Stage.Canary?`.
 - `Repo has no field "<field>"`. Hint: `did you mean "path"?`, or `its fields are path, branch and checks`.
 - `field "<field>" is set twice`, with a note at the first. Hint: `remove one of them`.
 - `a field alone takes a plain name`, for `Repo{ cfg.path }` or `Repo{ pick() }`. Hint: `write path: cfg.path`, or `write name: pick()`. A value with no name of its own, `pick()`, fills no field, so the literal is also missing one.
@@ -836,7 +834,7 @@ local_repo :: proc(path: str) -> Repo {
 - `cannot assign to constant "AFKD_REPO"`, for a struct written as a literal or as a body. Hint: `constants are immutable; copy it into a local with mut copy := <name>, and change that`.
 - `missing required setting "path" for Repo`, for a body that leaves out a field with no default whose type is not `T?`, a proc field included, at the constant's name. Hint: `add path "…"`, or `add on_done proc() { … }` for a proc field.
 - `struct "Box" takes type parameters, which a settings body cannot give`, for a body whose header is a struct that takes type parameters, and `type alias "Pair" takes type parameters, which a settings body cannot give` for an alias that takes them. Hint: `write it as a literal with its types: NAME :: Box[…]{ … }`. A body's name is held to a constant's, `constant "ing_team" is not UPPER_SNAKE`.
-- `a settings body is written at the top level only`, for `Team{ key "DEV" }` in a proc, a slot or any other expression, and for a local `NAME :: Team { … }` in a proc. Hint: `` write `Team{ key: "DEV", … }` ``, which names the struct as written, gives its first setting as a field, has `, …` only when more settings follow, and is `Team{ … }` when the first setting is not a single value. A schema's instance in a proc keeps `an instance is declared at the top level, not inside a proc or slot`.
+- `a settings body is written at the top level only`, for `Team{ key "DEV" }` in a proc, a slot or any other expression, and for a local `NAME :: Team { … }` in a proc. Hint: `` write `Team{ key: "DEV", … }` ``, which names the struct as written, gives its first setting as a field, has `, …` only when more settings follow, and is `Team{ … }` when the first setting is not a single value. A local body whose header names no struct is that header's error instead, `"Stage" is an enum, not a struct` (§5.3).
 - `cannot compare Repo with Other`. Hint: `compare values of one type`. A struct with a field that does not compare gives `Job values cannot be compared`, hint `compare their fields one by one`.
 - `` trailing `,` in a one-line field list `` and `` missing trailing `,` in a multi-line field list ``, as for lists.
 
@@ -907,14 +905,14 @@ A proc type is the type of a proc value: a named proc used as a value, of the si
 
 - A proc type goes wherever a type does: a parameter, a return value, an annotated local, a struct field, a list or map item, a `T?`.
 - Its parameters are written as a declaration's are (§6.2), with `= _` where a declaration has a default: `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. `= _` says a call may leave the parameter out, not what it gets: the proc the value holds fills it with its own default. The `~` parameters come after the positional ones, and each required positional one before the defaulted ones.
-- **A `mut` parameter** is the caller's variable (§6.2), and a proc type writes it as a declaration does, `mut` before the name: `proc(mut xs: list[str])`. It is positional and takes no `= _`. A call through a value of the type passes it a variable with `mut`, `record(mut notes, "x")` (§3.7), so the mark is part of the type: `proc(mut xs: list[str])` and `proc(xs: list[str])` are two types, and neither fits where the other is wanted. A schema's slot type takes no `mut` (§10.3).
+- **A `mut` parameter** is the caller's variable (§6.2), and a proc type writes it as a declaration does, `mut` before the name: `proc(mut xs: list[str])`. It is positional and takes no `= _`. A call through a value of the type passes it a variable with `mut`, `record(mut notes, "x")` (§3.7), so the mark is part of the type: `proc(mut xs: list[str])` and `proc(xs: list[str])` are two types, and neither fits where the other is wanted.
 - A positional parameter's name does not count, and a `~` one's does: `proc(dir: str) -> bool` and `proc(d: str) -> bool` are one type, and `proc(~pause: duration)` and `proc(~pace: duration)` are two. Two proc types are the same when their positional parameter types, in order, their `~` parameters, by name and type in any order, their `mut` and `= _` marks and their return types are.
 - **What fits.** A proc fits a proc type when it is of the type but for its `= _` marks, and has a default for every parameter the type marks `= _`. A default the type does not mark is no misfit, since every call through the type passes that argument. So `retry` fits `proc(cmd: str, tries: int) -> bool` as well, and a value of a type that marks more fits a type that marks less. A proc or value without a default the type marks does not fit, nor does one with a parameter the type lacks, defaulted or not. A list of procs that mark different defaults is of the type that marks only what all of them do.
 - A proc type's parameters follow §6.1's rule for a declaration's: `afkd fmt` breaks a proc type that does not fit on its line into one parameter per line, each ending in `,`, while an alias keeps its type on its line (§2.14).
 - A return arrow after a proc type belongs to it: `proc() -> proc(x: int) -> bool` returns a proc.
 - `?` binds to the nearest type: `proc() -> bool?` returns a `bool?`, `proc()?` is an optional proc that returns nothing, and an optional proc that returns something is written `(proc() -> bool)?`. A type in parentheses is the type itself, and `afkd fmt` drops parentheses that change nothing.
 - Several return values are not one optional type: `-> (A, B)?` is an error.
-- A proc type may return `!`, as a proc does that never returns (§6.1): `proc(msg: str) -> !` is the type of §6.1's `die` as a value, and a call through a value of it is a call typed `!`. `!` is never optional, so `proc() -> !?` is an error, and an optional proc that returns `!` is `(proc() -> !)?`. A schema's slot type never returns `!`, since afkd waits on a slot to return.
+- A proc type may return `!`, as a proc does that never returns (§6.1): `proc(msg: str) -> !` is the type of §6.1's `die` as a value, and a call through a value of it is a call typed `!`. `!` is never optional, so `proc() -> !?` is an error, and an optional proc that returns `!` is `(proc() -> !)?`.
 - A proc value is called as the proc it holds is, by position and by name (§3.7). It never compares and never interpolates; a `proc(…)?` compares with `nil` only.
 
 ```afk
@@ -1205,7 +1203,7 @@ $ echo #{tries} #{ratio} #{len(items)} #{len(seen)} #{maybe ?? "none"}
 
 **Errors**
 
-- `parameter <name> needs a type or a default`, as in ``parameter `a` needs a type or a default``, with the note `only a slot written in place takes its parameters' types from its kind or its schema` (§10.3). Hint: ``write `a: T`, `a := default` or `a: T = default` ``.
+- `parameter <name> needs a type or a default`, as in ``parameter `a` needs a type or a default``, with the note `only a slot written in place takes its parameters' types from its kind or its struct` (§10.3). Hint: ``write `a: T`, `a := default` or `a: T = default` ``.
 - `expected float, found int`, with a note at the local's declaration. Hint: `write 1.0`.
 - `` expected `=` and the local's value, found a line break ``, for `name: T` alone. Hint: ``a local needs a value: write `name: T = value` ``.
 - `cannot infer the item type of an empty list` (§2.3).
@@ -1360,18 +1358,18 @@ run_all :: proc(checks: list[Check], dirs: Paths) {
 CHECKS :: [ Check{ name: "lint", step: retry } ]
 ```
 
-- **Which `::` declares one.** A name cased as a type (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.6). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: list[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.Approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: list[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
+- **Which `::` declares one.** A name cased as a type (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.4). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: list[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.Approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: list[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
 - **A proc type with no block.** After `::`, `proc(…)` declares a proc when its block opens on the header's line (§6.1), and a type when the line ends first, whatever the name's case.
-- **What it names.** Any type a parameter takes: a primitive, a `list`, `map` or `result`, a `T?`, a proc type, a struct, an enum, a schema, an `afkd` or agent type such as `afkd.Run` or `claude.Agent[Verdict]`, a plugin's handle type, another package's type, `shared.Step`, or another alias. It is judged as the type written out: a handle type its plugin does not declare is the error a parameter's would be (§2.10), and `afkd.Scope`, valid only after `with`, cannot be aliased.
-- **The same type.** An alias is the type it names: a value of the one is a value of the other everywhere, in both directions. `retry` fits `Step` as it fits the type written out, and a `list[str]` fits `Paths`, a `Paths` a `list[str]`. An alias goes wherever a type is written: a parameter, a return, an annotated local, a struct or schema field, a list or map item, a `T?`, a proc type, `json.decode`'s type, `json.decode[Paths](text)` (§14.10), and an agent's reply type, `claude.agent[Verdict](…)` (§7.4).
+- **What it names.** Any type a parameter takes: a primitive, a `list`, `map` or `result`, a `T?`, a proc type, a struct, an enum, an `afkd` or agent type such as `afkd.Run` or `claude.Agent[Verdict]`, a plugin's handle type, another package's type, `shared.Step`, or another alias. It is judged as the type written out: a handle type its plugin does not declare is the error a parameter's would be (§2.10), and `afkd.Scope`, valid only after `with`, cannot be aliased.
+- **The same type.** An alias is the type it names: a value of the one is a value of the other everywhere, in both directions. `retry` fits `Step` as it fits the type written out, and a `list[str]` fits `Paths`, a `Paths` a `list[str]`. An alias goes wherever a type is written: a parameter, a return, an annotated local, a struct field, a list or map item, a `T?`, a proc type, `json.decode`'s type, `json.decode[Paths](text)` (§14.10), and an agent's reply type, `claude.agent[Verdict](…)` (§7.4).
 - **Structs and enums.** An alias of a struct or an enum builds and names it as the type does: with `Job :: Check`, `Job{ name: "lint", step: retry }` builds a `Check`, and with `Mood :: Verdict`, `Mood.Approved` is `Verdict.Approved`.
-- **A schema field.** A schema field typed by an alias of a proc type holds a proc value, as a struct field does. A code slot is written `name: proc(…)` (§5.4).
+- **A proc field.** A struct field typed by an alias of a proc type holds a proc value, as a field written `name: proc(…)` does (§2.5).
 - **Type parameters.** An alias takes them in brackets on its name, `Slot[T] :: Box[T]`, as a struct does (§2.5), each named as a type is and used anywhere in its type, and is then written with its types wherever a type is written: `Slot[int]` is `Box[int]`, `Swap[A, B] :: Pair[B, A]` reorders a struct's types and `Parsed[T] :: result[T, json.Error]` fills in one of `result`'s. An alias with no brackets on its name names one whole type, so a generic struct in it is written with all its types, `Ints :: Box[int]`, and brackets after it hold no types, but for an alias of an agent or session type, whose brackets hold its reply type, `Bot[Verdict]` with `Bot :: claude.Agent`. A literal through an alias of a generic struct builds the struct: `Ints{ value: 1, seen: [ ] }` with the types the alias names, and `Slot{ … }` reading the alias's own types from brackets after its name, then the type expected, then the struct's fields, so with `Dup[T] :: Pair[T, T]`, `Dup{ first: 1, second: 2 }` is a `Pair[int, int]`. `Id[T] :: T` names its type parameter alone. One with type parameters is declared at the top level.
 - **Bounded.** An alias's type, and the type an alias with type parameters makes with the types it is given, is made of at most 256 types (§6.7), so a chain of aliases whose type doubles at each step is an error once, where it first passes that, and every alias that names it is unknown. A deep type written through an alias loads as it does written out.
 - **Not a value.** An alias is a type, so it is never read as a value, called or assigned.
 - **Messages.** A mismatch names the type its place wants the way the code wrote it, the alias where an alias was written: a parameter's, a return's, a struct field's, an annotated local's or a parameter default's, `expected Step`, `expected list[Step]` or `expected proc(dir: Paths) -> bool`. Under the note that says where the place is declared comes one note for each alias the type names, in the order written, that writes out the type it stands for and where it is declared. The found type is the value's, which names no alias. A struct literal and an enum member written through an alias name it the same way, with its note: `Pal is missing field "x"`, `Mood has no member "Maybe"`, `Mood.Failed takes 1 value`. An alias with type parameters is named as written, `expected Slot[int]`, with the note `Slot[T] is Box[T] (daemon.afk:4)`.
 - **Descriptions.** `///` lines above an alias are its description (§1.2). A typed agent's schema carries it at each place written as the alias, or as the alias with its types: the reply type itself, a struct field's type, a list's or map's item, and under `?` (§7.4).
-- **No cycles.** An alias that reaches itself through the aliases its type names, `A :: list[A]`, or `Left :: Right` with `Right :: Left`, is an error. A struct, an enum or a schema ends the chain, so a struct may hold itself through an alias: `Tree :: struct { kids: Kids }` with `Kids :: list[Tree]` loads.
+- **No cycles.** An alias that reaches itself through the aliases its type names, `A :: list[A]`, or `Left :: Right` with `Right :: Left`, is an error. A struct or an enum ends the chain, so a struct may hold itself through an alias: `Tree :: struct { kids: Kids }` with `Kids :: list[Tree]` loads.
 - **Packages.** An alias is a top-level name of its package, reached from another as `shared.Step`, as a struct is (§12.6).
 - **Formatting.** `afkd fmt` keeps an alias on its line, however long, and lines up the `::` of consecutive aliases and constants, counting an alias's brackets.
 
@@ -1497,7 +1495,7 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 - Two values of different types never compare, an int and a float included: convert one.
 - A `T?` compares with `nil`, with a `T` and with another `T?`. `nil` equals only `nil`.
 - Some values never compare: proc values, an `afkd.Process_Result`, an `afkd.Run`, errors (only with `nil`), and a struct with such a field.
-- There is no membership operator. `list.contains(xs, x)` (§14.24) tests whether an item of a list equals `x`, and `map.has_key(m, key)` (§14.25) whether a map holds a key. `x` is typed as the list's item, so a `Member` takes the list's enum. Both are calls, and both run at load, as `len` does (§5.2): a constant, top-level or local (§5.6), a setting (§5.3) and a parameter's default (§6.2) may call either. A schema field's default (§5.4), a schema instance's field (§5.5) and the arguments of an agent declared with `::` (§7.1) call no function but `env.get(…)`, so they call neither.
+- There is no membership operator. `list.contains(xs, x)` (§14.24) tests whether an item of a list equals `x`, and `map.has_key(m, key)` (§14.25) whether a map holds a key. `x` is typed as the list's item, so a `Member` takes the list's enum. Both are calls, and both run at load, as `len` does (§5.2): a constant, top-level or local (§5.4), a setting (§5.3) and a parameter's default (§6.2) may call either. A field's default (§2.5) and the arguments of an agent declared with `::` (§7.1) call no function but `env.get(…)`, so they call neither.
 
 <!-- validate: steps -->
 ```afk
@@ -1520,7 +1518,7 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 - `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call under the names the file binds the packages to: `write map.has_key(counts, t)`, `write list.contains(TARGETS, Staging)`, or, for `!(x in xs)`, `write !list.contains(xs, x)`. When the right side's type is not known it names both: `write map.has_key(m, x) over a map, or list.contains(m, x) over a list`. Where the file lacks the import, the hint ends `, and add import "std:list" at the top of the file`, or `"std:map"`, or both: `, and add import "std:map" and import "std:list" at the top of the file`.
 - `cannot compare int with str`, for a `list.contains` item of another type. Hint: `the second argument of list.contains is one item of the list`.
 - `expected a list, found str`, for `list.contains` given a string, with §14.24's hint toward `str.contains`; `expected a map, found list[str]`, for `map.has_key`.
-- `a constant must be known at load: a call is not`, for a call of any std function but `env.get(…)`, `len` among them, in a schema field's default (§5.4), a schema instance's field (§5.5) or the arguments of an agent declared with `::` (§7.1). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
+- `a constant must be known at load: a call is not`, for a call of any std function but `env.get(…)`, `len` among them, in a field's default (§2.5) or the arguments of an agent declared with `::` (§7.1). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
 - The `nil` comparisons' errors are §2.6's.
 
 ### 3.4 Conditions and logical operators
@@ -1585,7 +1583,7 @@ field = postfix '.' identifier
 index = postfix '[' expr ']'
 ```
 
-- `a.b` reads a field of a struct, a schema instance, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (§10.6).
+- `a.b` reads a field of a struct, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (§10.6).
 - `m[key]` reads a map's key, any key of its key type: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`, and `counts[Staging]` for a map keyed by an enum. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
 - A key read is a `T?` (§2.6), off a constant too. A path of literal keys off a constant, `SITES["blog"]`, is checked at load besides: a key the constant does not have is a load error, on the left of `??` too. A read past a key, `SITES["blog"]["dir"]`, indexes a `T?`, which is an error: read the key into a local or give it a fallback first.
 - `xs[i]` indexes a list from `0`. A negative or out-of-range index fails the run, and in a constant it is a load error.
@@ -1744,7 +1742,7 @@ Statements stand in proc bodies and in code slots, and run in order. The top lev
 ```text
 statement = local | assignment | expr_stmt | if_stmt | match_stmt | for_stmt | 'break' | 'continue'
           | return_stmt | shell_line | parallel_stmt | with_stmt | jailed_stmt (§8.2) | block
-          | local_declaration                              (§5.6)
+          | local_declaration                              (§5.4)
 ```
 
 ### 4.1 Blocks
@@ -1755,7 +1753,7 @@ block = '{' { statement } '}'
 
 - `{ … }` groups statements and opens a scope. A local declared in a block is visible from its declaration to the block's end, and nowhere else.
 - A bare block is a statement of its own, and gives nothing, unless it is a branch of a `parallel` whose value is used, which gives its last expression (§4.11). Its main use is grouping several statements into one `parallel` branch (§4.11).
-- A block may also hold `::` declarations, which are visible in the whole block (§5.6).
+- A block may also hold `::` declarations, which are visible in the whole block (§5.4).
 - A block whose value is used gives the value of its last statement when that statement is an expression, and no value otherwise. Such a block is the body of a proc that declares one return type, `-> T`, which returns that value (§4.8), and a branch of an `if … else` (§4.5), an arm of a `match` written `=> { … }` (§4.14), the block of a `with` (§4.12), the block of a `jailed` (§8.2) or a bare block that is a branch of a `parallel` (§4.11) whose value is used: where a value stands, or as the last statement of a block whose value is used. The statements above the last run first, in the block's scope.
 - An `if … else`, a `match`, a `with` or a `jailed` as that last statement gives the value its blocks give. When none of its blocks gives a value, each ending on a statement or on `return`, `break`, `continue` or `fail(…)`, it is a statement, and the block gives nothing.
 - A bare `{ … }` where a value stands is a map literal (§2.3), never a block.
@@ -1844,7 +1842,7 @@ $ echo #{verdict} #{attempts} #{ok(reply) ?? "no answer"} #{len(plan)} #{len(rea
 **Errors**
 
 - `"<name>" is already declared in this block`, with a note at the first. Hint: ``use `=` to reassign`` when the first is `mut`, and otherwise ``declare the first mut, mut <name> := …, and assign it with `=` ``.
-- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before a `::` declaration, a loop variable, a struct or schema field or `_`, or before an assignment or an expression. Hint: ``drop the mut: what :: declares never changes`` before a `::` declaration, ``drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>`` for a loop variable, ``drop the mut: a field changes through the mut name that holds its struct`` for a field, ``drop the mut: _ binds nothing`` before `_`, and ``write mut before a name := declares: mut <name> := …`` before an assignment or an expression.
+- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before a `::` declaration, a loop variable, a struct field or `_`, or before an assignment or an expression. Hint: ``drop the mut: what :: declares never changes`` before a `::` declaration, ``drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>`` for a loop variable, ``drop the mut: a field changes through the mut name that holds its struct`` for a field, ``drop the mut: _ binds nothing`` before `_`, and ``write mut before a name := declares: mut <name> := …`` before an assignment or an expression.
 - Warning: `` `<name>` is mut but never changed ``, for a name declared `mut` that nothing changes (§18.3's `unused-mut`). Hint: `drop the mut`.
 - Warning: `` local `<name>` is never read ``, for a local, a typed local, each name of a destructuring and a name a `match` arm binds that nothing reads, and `` loop variable `<name>` is never read `` for a `for`'s (§16.4's `unused-variable`). An assignment is no read. Hint: `rename it _<name> if it is unread on purpose`. A name that starts with `_` is never reported.
 - `"<name>" is already declared`, for a name a local, parameter, loop variable or local definition around it already holds, with a note saying which. Hint: `a local cannot reuse the name of a local, parameter or local definition around it; pick another name`.
@@ -2223,7 +2221,7 @@ deploy :: service(manual) {
 - `` unterminated `$(` ``, at the `$(`, for options not closed on the `$`'s line. Hint: ``close the options with `)` on the `$`'s line, as in `$(timeout=1h) make`; a command that starts with a subshell is written `$ (…)`, with a blank ``.
 - `` `$()` sets no option ``. Hint: ``write `$ …`, or name an option, as in `$(timeout=1h) make` ``.
 - An option is checked as an `sh` call's named argument is (§3.7): `timeout is named-only` for `$(10m)`, with the hint `pass it by name: timeout=10m`; `$ has no parameter "timout"`, with the hint `did you mean "timeout"?`; and `detached=true cannot take a timeout`.
-- `` expected an expression, found a `$` line ``, in a struct or schema field's default or a call's argument. Hint: ``the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` ``. At the top level of a file it is `` expected a declaration, found a `$` line ``.
+- `` expected an expression, found a `$` line ``, in a struct field's default or a call's argument. Hint: ``the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` ``. At the top level of a file it is `` expected a declaration, found a `$` line ``.
 - `$ ls gives one result[afkd.Process_Result, afkd.Process_Error], not 2 values`, for `out, err := $ ls`. Hint: `give it one name and match that: r := $ ls, then match r { Ok(out) => …; Err(err) => … }`.
 - `expected str, found result[afkd.Process_Result, afkd.Process_Error]`, for a `$` value where another type goes.
 - `` a `$` line cannot tell how to quote #{x} <where> ``, at the `#{…}`, for one where a quoted value could still run. Each `<where>` has its hint, `#{x}` in it being the `#{…}` as written:
@@ -2586,7 +2584,7 @@ decl       = identifier '::' definition
 definition = expr                                         (a constant, §5.2)
            | proc_decl                                    (§6.1)
            | struct_decl | enum_decl                      (§2.5, §2.4)
-           | schema_decl | instance                       (§5.4, §5.5)
+           | qualified_name body                          (a struct constant, §5.3)
            | type                                         (a type alias, §2.14)
            | 'queue' [ body ]                             (§9.1)
            | 'jail' [ body ]                              (§8.1)
@@ -2601,8 +2599,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 | `NAME :: value` | a constant | §5.2 |
 | `name :: proc(params) -> T { … }` | a proc | §6.1 |
 | `Name :: struct { … }`, `Name :: enum { … }` | a struct or an enum type | §2.5, §2.4 |
-| `Name :: schema { … }` | a schema: a settings type of the config's own | §5.4 |
-| `name :: Schema { … }` | an instance of a schema | §5.5 |
+| `NAME :: Struct { … }` | a struct constant, written as a settings body | §5.3 |
 | `Name :: type` | a type alias: a second name for the type | §2.14 |
 | `name :: agent(claude) { … }` | an agent of a worker kind, declared as a block, at the top level and in a proc's block alike; a local made by a call is `name := claude.agent(…)` | §7.1 |
 | `name :: jail { … }` | a jail policy | §8.1 |
@@ -2613,10 +2610,10 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 - **Order-independent.** A declaration may use a name declared later in the file, or in another file of the package.
 - **Unique per package.** A name is declared once across all the files of its package, except that each file of package main may declare a `main` proc of its own (§12.1), and two names that differ only in case are an error (§1.4). The same name in two packages is two declarations, `shared.develop` and `apps.develop`.
 - **The kind is fixed.** The kind before an agent's call, `claude` in `claude.agent(…)`, and in parentheses after `service` is a name written in the source, never computed: a compiled-in kind, under the name its import binds, or a plugin's.
-- **Named in its case** (§1.5): `UPPER_SNAKE` constants, types, schemas and type aliases cased as a type, `lower_snake` for the rest.
+- **Named in its case** (§1.5): `UPPER_SNAKE` constants, types and type aliases cased as a type, `lower_snake` for the rest.
 - **The `daemon { … }` block** is the daemon's own settings, not a declaration: one per config, in package main (§15.1).
 - **No top-level code.** Statements stand only in procs and slots (§4). A `for` at the top level is an error: there is no templated declaration, so each definition is written out, and the code they share goes in a proc they call.
-- A constant, struct, enum, type alias, agent, jail or proc may also be declared inside a block of code (§5.6).
+- A constant, struct, enum, type alias, agent, jail or proc may also be declared inside a block of code (§5.4).
 
 ```afk
 import "afkd"
@@ -2666,7 +2663,7 @@ constant = identifier '::' expr
 
 A constant names a value that is known at load.
 
-- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5), and so is a struct written as a settings body, `DEV_TEAM :: Team { key "DEV" }`, which is the value its literal makes (§5.3). Four kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); and an `fn.partial` of load-time values (§6.6). An agent is no call: `reviewer :: agent(claude) { … }` is a block whose settings are load-time values in turn (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
+- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc is a value too (§6.4), and so is a struct written as a settings body, `DEV_TEAM :: Team { key "DEV" }`, which is the value its literal makes (§5.3). Four kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); and an `fn.partial` of load-time values (§6.6). An agent is no call: `reviewer :: agent(claude) { … }` is a block whose settings are load-time values in turn (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `str?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `str`.
 - **A fallback that fails the load.** A `fail(…)` may stand as the right side of a `??` anywhere in the value: `GH_TOKEN :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")` is a `str`. It runs only when the left side is `nil`, as an `ok(…)` of a result's `Err` is, and then fails the load at the `fail` with its message, as a `fail` a proc reaches at load fails it at the call. Its reason is evaluated with the rest of the value, so a name in it is checked whether or not it runs. Both sides of every other `??` in the value are evaluated too, so a fallback inside another `??`'s right side runs whenever its own left side is `nil`: chain the reads instead, `env.get("A") ?? env.get("B") ?? fail("A and B are unset")`. This is how a config requires a variable it has nothing to fall back on, such as a secret. Any other `fail(…)` in a constant is refused, since the value is evaluated whole and it would always fail the load.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
@@ -2675,22 +2672,22 @@ A constant names a value that is known at load.
 - **Faults are load errors.** A division by zero, an overflow, an index out of range and a missing key of a literal key path (§3.6) fail the load where code would fail the run.
 - **Descriptions.** `///` lines directly above a constant, top-level or local, are its description (§1.2).
 
-**Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
+**Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.4), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
-- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `Ok(…)` and `Err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, the `time` calculators (§14.8), and the `fn` functions, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name; the `time` calculators read the zone of the process that loads, as a run's do.
+- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, named procs, `Ok(…)` and `Err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, the `time` calculators (§14.8), and the `fn` functions, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name; the `time` calculators read the zone of the process that loads, as a run's do.
 - **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec`, `list.push` and `map.delete`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, an `fn` function's proc held in a constant, a local or a parameter, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its result, which `match` reads and `ok(…) ??` takes a fallback over, and a fault fails the load as `fail` does. An empty list's `math.sum` is `0` or `0.0` by the item type its list is written with, as in a run: a parameter's or a local's type, `xs: list[float] = [ ]`, or the return type of the proc whose call gives the list, followed through untyped locals, constants and type aliases. An empty list written with no type, such as a `for` variable's, is refused.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil`, which an `ok(…)` of an `Err(…)` is, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
 - **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep, and a proc that calls itself at load, as `fact` does for `FACTORIAL :: fact(5)`, runs under that bound (§6.3).
-- **Where a call runs.** A top-level or local constant, a struct constant's body, a setting of a queue, a jail, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's setting or argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load. A `fail(…)` fallback fails the load in a constant, in a setting and in the arguments of a call either makes; a field default, an instance's field, an agent's setting or argument and a parameter's default take none, since a default stands in only for an argument a call leaves out.
+- **Where a call runs.** A top-level or local constant, a struct constant's body, a setting of a queue, a jail, a service or the `daemon` block, and a parameter's default call at load; a field default and an agent's setting or argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load. A `fail(…)` fallback fails the load in a constant, in a setting and in the arguments of a call either makes; a field default, an agent's setting or argument and a parameter's default take none, since a default stands in only for an argument a call leaves out.
 
 The limits on a constant's value:
 
 | Limit | Bound | What counts |
 | --- | --- | --- |
-| Nesting | 256 deep | lists, maps, structs and instances inside one another, the innermost value a level, so `[ [ 1 ] ]` is 3 deep; the type the value is inferred counts too |
-| Values | 100,000 per constant | each scalar, `nil` and proc counts one, and each list, map, struct and instance one beside what it holds, so `[ 1, 2 ]` is 3 |
+| Nesting | 256 deep | lists, maps and structs inside one another, the innermost value a level, so `[ [ 1 ] ]` is 3 deep; the type the value is inferred counts too |
+| Values | 100,000 per constant | each scalar, `nil` and proc counts one, and each list, map and struct one beside what it holds, so `[ 1, 2 ]` is 3 |
 | Text | 4 MiB per constant | the UTF-8 bytes of every string the value owns, its map keys and its struct and field names included |
 | Reads | 400,000 values and 16 MiB of text per load | every read of a constant counts the constant whole, before it is copied: a constant's value reading another, and each read in code or in a setting |
 | Steps | 1,000,000 per load | each statement, expression and loop step of the procs a load calls is a step, and each value they read, bind, assign, pass or return a step more for each value it holds and for each 64 bytes of its text |
@@ -2748,8 +2745,8 @@ repo_jail :: jail {
 
 **Errors**
 
-- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, for an agent call, a member build such as `Ok(3)`, a local proc, a call through a proc value and a `fail(…)` anywhere but the right side of `??`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load`. For that `fail(…)` the hint is `in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil: env.get("TOKEN") ?? fail("TOKEN is unset")`. In a field default, an instance's field or an agent's setting or argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`, a `fail(…)` fallback's included.
-- `"A" could be the constant A or the member Grade.A`, at a word a load reads that names a value, a constant, an instance or a proc, and is also spelled as a member of an enum the file sees (§2.4): a load guesses neither. `A` is both an `UPPER_SNAKE` constant's spelling and an `Ada_Case` member's. Hint: `write Grade.A for the member, or rename the constant`. A word that names nothing, or only a type, is the member's word, and the checker judges its place.
+- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, for an agent call, a member build such as `Ok(3)`, a local proc, a call through a proc value and a `fail(…)` anywhere but the right side of `??`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load`. For that `fail(…)` the hint is `in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil: env.get("TOKEN") ?? fail("TOKEN is unset")`. In a field default or an agent's setting or argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`, a `fail(…)` fallback's included.
+- `"A" could be the constant A or the member Grade.A`, at a word a load reads that names a value, a constant or a proc, and is also spelled as a member of an enum the file sees (§2.4): a load guesses neither. `A` is both an `UPPER_SNAKE` constant's spelling and an `Ada_Case` member's. Hint: `write Grade.A for the member, or rename the constant`. A word that names nothing, or only a type, is the member's word, and the checker judges its place.
 - `failed at load: GH_TOKEN is unset`, at the `fail(…)` on the right of `??` that ran, in a constant, a setting or a plugin config file (§13.9), with its message, `failed` for a bare `fail()`. Hint: `the fail(…) after ?? runs when the left side is nil at load; set what the left side reads, or give ?? a value to fall back on`.
 - `constant cycle: ROOT -> HOME -> ROOT`, at the first constant of the chain. Hint: `a constant cannot depend on itself`. A proc a read goes through is named between the constants: `constant cycle: ROOTS -> repo_dirs -> ROOTS`.
 - `repo_dirs() cannot run at load: it reaches sh at daemon.afk:12, through repo_dirs -> probe`, at the call, for what a proc reaches that does not only compute. The chain is left out when the called proc holds it itself. Hint: `a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot`, naming what it reaches, or, for a local definition, `a proc called at load declares no local definitions: move WIDTH to the top level`.
@@ -2761,7 +2758,7 @@ repo_jail :: jail {
 - `repo_dirs() nests deeper than 256 at load`. Hint: `a proc called at load, with the procs it calls, nests calls, statements and expressions at most 256 deep`.
 - `unknown name "run"`, for run data in a constant or a setting. Hint: `settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR`.
 - `cannot assign to constant "<name>"` (§4.4).
-- `nesting deeper than 256`, at the constant's name, or at the call for a value a proc builds at load. Hint: `lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type`.
+- `nesting deeper than 256`, at the constant's name, or at the call for a value a proc builds at load. Hint: `lists, maps and structs nest at most 256 deep in a constant's value and in its type`.
 - `value larger than 100000 values` and `value larger than 4 MiB of text`, at the constant's name, or at the call for a value a proc builds at load. Hint: `a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole`.
 - `constants read more than 400000 values in all` and `constants read more than 16 MiB of text in all`. Hint: `the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole`.
 - `division by zero`, `integer overflow`, `float overflow` and `duration overflow` (§3.2), `index 5 is out of range for a list of 3 items` and `constant map ROOTS has no key "blgo"` (§3.6), each at the value.
@@ -2777,11 +2774,11 @@ slot       = 'proc' '(' [ slot_param { ',' slot_param } [ ',' ] ] ')' block
 slot_param = name ':' type
 ```
 
-The bodies of a queue, a jail, a service, an agent, a schema instance and a struct constant are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3). A local agent, made by a call as the value of a `:=` local, takes its settings as the call's arguments instead (§7.2).
+The bodies of a queue, a jail, a service, an agent and a struct constant are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3). A local agent, made by a call as the value of a `:=` local, takes its settings as the call's arguments instead (§7.2).
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
-- **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a jail, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
-- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member in full, `Stage.Canary`, or as its bare word where the key takes one (below), the name of a definition where the key takes one, such as `jail repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
+- **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a jail, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the struct's fields for a struct constant.
+- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member in full, `Stage.Canary`, or as its bare word where the key takes one (below), the name of a definition where the key takes one, such as `jail repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value.
 - **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs On_Fail`, and only so. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage Canary`, and any other value of the enum code writes: the member in full, `Stage.Canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day Mon` is `time.Weekday.Mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values is set as code writes it, `stage Running(2)` or `state Queued`, the bare member with its values (§2.4).
 - **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day Mon, Wed, Fri`, `events Create, Modify`.
   - One item is a list of one: `match "**/*.md"`.
@@ -2793,7 +2790,7 @@ The bodies of a queue, a jail, a service, an agent, a schema instance and a stru
 - **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, as a bare word, `{ web: canary }`, the member in full or a constant.
 - **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run) { … }`. Or it takes the name of a proc of its type: `on_run build` (§10.3).
 - **Each key once.** An unknown key, and a key written twice, are errors. A required key left out is an error at the definition's name.
-- **A struct constant's body.** At the top level, `NAME :: Header { key value … }` is a constant of a struct (§2.5) when the header names one: a struct of this package or an imported one, `flow_linear.Team`, itself or through a type alias that takes no type parameters, `IntBox :: Box[int]`, whose types the alias gives in full. Its keys are the struct's fields, typed as the struct writes them, a generic struct's with the types the alias gives put in. Each takes the value its type takes in a body: an enum member bare, a lone item as a list of one, `{ }` as an empty map, and any value a literal takes at the top level, under a top-level constant's load rules (§5.2), so `fn.partial(…)` and a call of a top-level proc run at load and a nested struct literal is built. A proc field takes `on_done proc() { … }`, written in place, or any value of its proc type, a proc's name, an `fn.partial(…)` or a constant, as a literal's field does. A defaulted field and a `T?` field may be left out, holding their default and `nil`; every other field is required, a proc field with neither default nor `?` included, and is `missing required setting` where it is left out. The constant is the value the literal of the same fields builds, so `NAME` and `pkg.NAME` read, compare and pass as that struct, and its name is `UPPER_SNAKE`. A struct or an alias that takes type parameters is refused as a header, since a body cannot give its types: write the literal, `NAME :: Box[int]{ value: 7 }`. A plugin's struct is no schema and no header either (§5.5).
+- **A struct constant's body.** At the top level, `NAME :: Header { key value … }` is a constant of a struct (§2.5) when the header names one: a struct of this package or an imported one, `flow_linear.Team`, itself or through a type alias that takes no type parameters, `IntBox :: Box[int]`, whose types the alias gives in full. Its keys are the struct's fields, typed as the struct writes them, a generic struct's with the types the alias gives put in. Each takes the value its type takes in a body: an enum member bare, a lone item as a list of one, `{ }` as an empty map, and any value a literal takes at the top level, under a top-level constant's load rules (§5.2), so `fn.partial(…)` and a call of a top-level proc run at load and a nested struct literal is built. A proc field takes `on_done proc() { … }`, written in place, or any value of its proc type, a proc's name, an `fn.partial(…)` or a constant, as a literal's field does. A defaulted field and a `T?` field may be left out, holding their default and `nil`; every other field is required, a proc field with neither default nor `?` included, and is `missing required setting` where it is left out. The constant is the value the literal of the same fields builds, so `NAME` and `pkg.NAME` read, compare and pass as that struct, and its name is `UPPER_SNAKE`. A struct or an alias that takes type parameters is refused as a header, since a body cannot give its types: write the literal, `NAME :: Box[int]{ value: 7 }`. A plugin's struct is no header either, since a config declares no fields for it.
 - `afkd fmt` lines up the values of consecutive one-line settings, and sets each slot apart with a blank line.
 
 ```afk
@@ -2822,21 +2819,18 @@ docs :: service(fswatch) {
 }
 ```
 
-A word is written bare, and a schema's enum field takes a member in full or a constant of it too, each loading to what the bare word does:
+A word is written bare, and a struct's enum field takes a member in full or a constant of it too, each loading to what the bare word does:
 
 ```afk
 import "svc:fswatch"
 
 Stage :: enum { Canary, Stable }
 
-Target :: schema {
-  stage: Stage,
-  order: list[Stage],
-}
+Target :: struct { stage: Stage, order: list[Stage] }
 
 LIVE :: Stage.Canary
 
-staging :: Target {
+STAGING :: Target {
   stage Canary
   order Stage.Stable, LIVE
 }
@@ -2850,7 +2844,7 @@ docs :: service(fswatch) {
   keep_runs Always
 
   on_run proc(_run, changes) {
-    $ ./build-docs.sh #{len(changes)} #{staging.stage}
+    $ ./build-docs.sh #{len(changes)} #{STAGING.stage}
   }
 }
 ```
@@ -2884,7 +2878,9 @@ repo_jail :: jail {
 
 **Errors**
 
-- `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `queue`, `jail` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near.
+- `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `queue`, `jail` or `Target`, the struct a body fills in. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near.
+- `"Stage" is an enum, not a struct`, for a header that names an enum. Hint: `an enum's value is a member: NAME :: Stage.Canary`.
+- `"Id" is a type alias, not a struct`, for an alias of no struct, and `"afkd.Run" is not a struct`, for another type, a plugin's struct among them. Hint: `a settings body fills in a struct, declared with Name :: struct { field: type, … }`. The one error is the header's: its name is not judged.
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`. A value of another type where a declared enum's member goes is the same error, `expected Stage, found Rollout`, with the note `setting "stage" takes a Stage` and, where the two types call for no other hint, the hint `write one of Canary or Stable`.
@@ -2906,168 +2902,16 @@ repo_jail :: jail {
 - `jail cycle: repo_jail -> repo_dirs -> repo_jail`, at the call, for a setting whose proc reads back the definition the setting is of, naming each proc the read goes through; `service cycle: …` and `queue cycle: …` for the others. Hint: `a jail cannot depend on itself`. A call's other errors are §5.2's, each at the call: what the proc reaches that does not only compute, a `fail(…)` or fault it runs into, the load's steps, and how deep it nests.
 - `failed at load: GH_TOKEN is unset`, at a `fail(…)` on the right of `??` that ran, in the value or in the arguments of a call it makes (§5.2). A setting's own is reported once the load has no other error.
 
-### 5.4 Schemas
-
-```text
-schema_decl  = identifier '::' 'schema' '{' schema_field { ',' schema_field } [ ',' ] '}'
-schema_field = identifier ':' type [ '=' expr ]
-             | identifier ':=' expr
-             | identifier ':' proc_type                   (a slot)
-```
-
-A schema is a settings type of the config's own: an agent or a service is a body afkd's schemas check, and an instance is a body a config's schema checks.
-
-- `Name :: schema { field: type, … }`, at the top level only. The schema's name is cased as a type (§1.5), its fields are `lower_snake` (§1.5), and its fields follow the comma rules of lists (§1.7). A schema declares at least one field.
-- **Defaults.** A field may carry a default, `retries := 3`, whose type is the default's, or `stage: Stage = Canary`. Either is a load-time value of the field's type, as a constant's value is (§5.2), and an instance sets the field as its type takes it: a bare word of an enum, a lone item of a list (§5.5). As on a parameter (§6.2), a default that does not show its type, an enum member written `Member`, an empty list or map, or `nil`, is written with it. `afkd fmt` keeps each field in the spelling it is written in.
-- **Optional fields.** A field typed `T?` may be left out of an instance, and is then `nil` (§2.6).
-- **Slots.** A field whose whole type is a proc type, `on_done: proc()` or `pick: proc(xs: list[str]) -> str`, is a code slot, with each parameter written `name: T`. A slot field has no default, in either spelling, and is never optional.
-- **Proc values.** A value field may hold proc values inside a list or a map, `checks: list[proc(dir: str) -> bool]`, which an instance fills by name (§6.4).
-- A field may be of any type a struct field may: a primitive, a list or map, an enum, a struct, another schema, and a `T?` of any of them.
-- **Descriptions.** `///` lines directly above a schema, or above one of its fields or slots, are its description (§1.2).
-
-<!-- validate: decl -->
-```afk
-Stage :: enum { Canary, Stable }
-
-Target :: schema {
-  host: str,
-  retries := 3,
-  stage: Stage = Canary,
-  notify: str?,
-  checks: list[proc(dir: str) -> bool],
-  on_done: proc(),
-  pick: proc(hosts: list[str]) -> str,
-}
-```
-
-**Errors**
-
-- `a schema declares at least one field`. Hint: ``write its fields: `Name :: schema { field: type, … }` ``.
-- `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
-- `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<Member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `retries: T = default` ``, with the field's name.
-- `a slot field has no default`, for a slot written with a default or a `:=` default that is a proc. Hint: ``leave it out of an instance to do nothing, or write it there: `on_done proc(note) { … }` ``, with the slot's parameters.
-- `a slot field is never optional`. Hint: `a slot that returns nothing may be left out of an instance already`.
-- ``parameter `<name>` of a slot type needs a type``. Hint: ``write `xs: T` ``.
-- `a schema is declared at the top level, not inside a proc or slot`. Hint: `move "Target" to the top level of the file`.
-- `a constant must be known at load: a call is not`, for a default that is not a load-time value (§5.2).
-- `schema "<name>" is not cased as a type` (§1.5).
-
-### 5.5 Schema instances
-
-```text
-instance = identifier '::' qualified_name body
-```
-
-An instance fills in a schema with a settings body, as an agent or a service fills in afkd's.
-
-**Filling one in.**
-
-- `name :: Schema { … }`, at the top level only. An instance's name is `lower_snake`. The schema is one of the file's package, `Target`, or of a package it imports, `deploy.Target`.
-- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member as the bare word, `stage Stable`, or as `Stage.Stable` or a constant of it, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) takes its member bare too, `stage Running(2)` or `state Queued`, as code does.
-- A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
-- A slot is written as a service's slot is (§10.3), naming the schema's parameters: `on_done proc() { … }`, `pick proc(hosts) { … }`. Every parameter is named in order, the names are free, and `_` skips one. A parameter's type may be left out, and is then the schema's; one that is written must be the schema's. The return type is the schema's and is not written again.
-- Or a slot names a proc of the slot's whole type, its return type included: `pick first_host`, with `first_host :: proc(hosts: list[str]) -> str`. The parameter names are free, as in §10.3.
-- A slot that returns nothing may be left out, and calling it then does nothing. A slot that returns a value must be written, and returns one on every path.
-
-**Using one.**
-
-- An instance is a value of its schema's type: a parameter `t: Target` takes one, `staging.host` reads a field, and `staging.on_done()` calls a slot. A slot runs in its caller's context, as a proc does (§6.5).
-- A constant list may hold instances by name: `TARGETS :: [ staging, production ]` is a `list[Target]`.
-- Instances are fixed at load. Assigning a field, through the instance or through a parameter or local that holds it, is an error.
-- A schema's value is never compared with `==` or `!=`, looked for with `list.contains` or interpolated: interpolate a field. A slot is called, never read as a value.
-- Schemas and instances are exported across packages: `deploy.Target`, `deploy.staging`, `deploy.staging.on_done()`.
-- A written slot runs as a proc named `<instance>::<slot>`, such as `staging::on_done`, which is its identity; the node a run's tree shows is `on_done()`, its key and the arguments it was called with (§17.7). A call of it is a proc call, which counts toward the depth limit (§6.3), so a slot may call back into the proc that called it. It is a node of the call graph, and a call through a value of the schema's type, `t.on_done()`, reaches the slot of that name in every instance.
-- A slot that names a proc runs as that proc, under the proc's own name, so a run's tree shows `first_host`. The slot still has its node in the call graph, with an edge to the proc (§6.3).
-- An instance runs nothing by itself: it has no trigger and no lifecycle, and only code calls its slots.
-- **Descriptions.** `///` lines directly above an instance are its description (§1.2).
-
-```afk
-import "svc:manual"
-
-Stage :: enum { Canary, Stable }
-
-Target :: schema {
-  host: str,
-  retries: int = 3,
-  stage: Stage = Canary,
-  notify: str?,
-  on_done: proc(),
-  pick: proc(hosts: list[str]) -> str,
-}
-
-staging :: Target {
-  host  "staging.example.com"
-  stage Canary
-
-  on_done proc() {
-    $ ./notify.sh "staging is live — ステージング"
-  }
-
-  pick proc(hosts) {
-    if len(hosts) == 0 { fail("no staging host") }
-    return hosts[0]
-  }
-}
-
-production :: Target {
-  host    "example.com"
-  retries 5
-  stage   Stable
-  notify  "#ops"
-
-  pick proc(_) {
-    return "example.com"
-  }
-}
-
-TARGETS :: [ staging, production ]
-
-deploy :: service(manual) {
-  on_run proc(_run) {
-    for t in TARGETS {
-      host := t.pick([ t.host ])
-      match exec([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], timeout=30m) {
-        Ok(_) => {}
-        Err(r) => fail("#{t.host}: #{r.message}")
-      }
-      t.on_done()
-      $ echo #{t.notify ?? "no channel"}
-    }
-  }
-}
-```
-
-`production` leaves `on_done` out, so `t.on_done()` does nothing for it.
-
-**Errors**
-
-- `missing required setting "<field>" for instance of <Schema>`, at the instance's name. Hint: `add host "…"`, or for a slot that returns a value `add pick proc(xs) { … }`.
-- `unknown setting "<key>" for instance of <Schema>`. Hint: `did you mean "retries"?`.
-- `pick is missing parameter "xs"`, `parameter "xs" of pick is list[str], not map[str, str]` and `too many parameters: on_done takes none`, for a slot written with another signature. Hint: `write pick proc(xs)`, or `write on_done proc()`.
-- `pick is proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int`, for a proc of another type named in a slot, with the note `first_len is declared here (daemon.afk:22)`. Hint: `write pick proc(xs)`.
-- `slot "<slot>" needs proc and its parameters`. Hint: `write pick proc(xs) { … }`.
-- `<slot> is a code slot`, for a value that is not a proc's name where a slot goes. Hint: `write on_done proc() { statements }`.
-- `slot "<slot>" of "<instance>" can reach its end without returning <type>`. Hint: `end every path with return or fail(…)`.
-- `slot "<slot>" declares no return type, so return takes no value`. Hint: `declare it in the schema's slot type, as in name: proc() -> T`.
-- `"Stage" is an enum, not a schema`. Hint: `an enum's value is a member: NAME :: Stage.Canary`. For another type, a plugin's struct among them, it is `"afkd.Run" is not a schema`, hint `an instance fills in a schema, declared with Name :: schema { field: type, … }`. A config's own struct is no mistake: its body is a constant (§5.3), and a struct or alias that takes type parameters is `struct "Box" takes type parameters, which a settings body cannot give`, hint `write it as a literal with its types: NAME :: Box[…]{ … }`.
-- `a schema's instance is a settings body, not a literal`, for `Target{ host: "x" }`. Hint: `declare it at the top level: name :: Target { host "staging.example.com"; retries 5 }`, with the fields written.
-- `an instance is declared at the top level, not inside a proc or slot`. Hint: `move "staging" to the top level of the file`.
-- `cannot assign to instance "<name>"`, and `cannot assign to a field of t, an instance of Target`. Hint: `an instance is fixed at load; copy the field into a local with mut name := …`.
-- `"on_done" is a slot of Target, called rather than read`. Hint: `call it: t.on_done(…)`.
-- `Target values cannot be compared`. Hint: `compare their fields one by one`.
-- `cannot interpolate a Target`. Hint: `#{…} takes a str, int, float, duration, bool, time.Time or enum value`.
-- `instance "staging" is not callable`, with the note `only procs, agents, sessions, prelude functions, std functions and plugin actions are called`. Hint: `call one of its slots: staging.<slot>(…)`. A schema called is `schema "Target" is not callable`, hint `fill it in at the top level: name :: Target { … }`.
-
-### 5.6 Local definitions
+### 5.4 Local definitions
 
 A constant, struct, enum, type alias, agent, jail or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level. An agent there is its block, `critic :: agent(claude) { … }`, as at the top level; `::` declares an agent only as a block, and the call that makes one, `critic :: claude.agent(…)`, is an error (§7.1). It belongs to that block. An agent made with `:=` instead is a local, made by the call alone, whose arguments are read when its code runs (§7.1).
 
-- **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
+- **What stays top level.** A service, a queue and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there.
 - **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's settings, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or jail (§6.2). A constant's value, a setting and a parameter default may call a top-level proc or a std function that runs at load, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
 - **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
 - **No shadowing.** A local definition whose name is already in scope is an error: a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports, so unlike a local (§4.3) it never shadows a top-level or imported name. So is a local declared later in the block with its name, and so are two of one name in a block.
 - **Local procs are bound at load with `::`.** A local proc, declared `name :: proc(…) { … }`, is bound at load as a top-level one is, when no local or parameter exists. It sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4). A proc that reads those is written inline, `name := proc(…) { … }`, a value made when the code runs, which copies in what it reads (§6.4).
-- **Descriptions.** `///` lines directly above a local definition of any kind are its description, as above a top-level one (§1.2). The parser reads them on a service, queue, schema or instance too, though §5.6 refuses those declared here.
+- **Descriptions.** `///` lines directly above a local definition of any kind are its description, as above a top-level one (§1.2). The parser reads them on a service or queue too, though §5.4 refuses those declared here.
 - **Identity.** A local agent, jail or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity is what a worker's task and a local agent's conversations (§7.5) carry; a run's tree shows the written name, without the owner or `#n` (§17.7). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them. A proc written inline (§6.4) has no name: it is loaded under `<holder>::proc@<line>`, where the holder is the identity of the proc whose code writes it, or `<service>::<slot>` for a service's slot, and the line is where `proc` stands: `review::proc@12`, `selfdev.develop::on_run::proc@30`. A second on one line gets `#2`. A run's tree shows it as the holder's last name and the line (§17.7).
 
 ```afk
@@ -3111,7 +2955,6 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 **Errors**
 
 - `a service is declared at the top level, not inside a proc or slot`, and `a queue is declared …`. Hint: `move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there`.
-- `a schema is declared at the top level, not inside a proc or slot` (§5.4), and `an instance is declared at the top level, not inside a proc or slot` (§5.5).
 - `the daemon block is declared at the top level, not inside a proc or slot`. Hint: `move it to the top level of a file of package main: the daemon finds its block only there`.
 - `parameter "<name>" cannot be read in a local definition`, and `local "<name>"` or `loop variable "<name>"`, with the note `"GREETING" is evaluated at load, before any run, as a top-level definition is`. Hint: `use a literal, a constant or env.get(…)`.
 - `helper is bound at load with ::, so it cannot read the parameter diff`, and `the local <name>` or `the loop variable <name>`, at the read, for a local proc that reads one. Hint: `make it a value made when the code runs: helper := proc(…) { … }`.
@@ -3136,7 +2979,7 @@ A proc is a named, typed sequence of statements that code calls: the language's 
 - `name :: proc(params) -> T { body }` returns one value, and `-> (A, B)` several (§4.8). A proc that returns nothing leaves `-> T` out. `-> (T)` is `-> T`, and `afkd fmt` writes it so.
 - A proc that declares `-> T` returns its body's last expression, and leaves early with `return value`. Every path ends on its value, a `return` or a statement that is a call typed `!` (§4.8).
 - A proc that never returns declares `-> !`. Every path through its body ends in a statement that is a call typed `!`: a `fail(…)`, a call of another `-> !` proc by its name or through a proc value, or an `if … else`, a `match` or a `with` each of whose blocks ends so. A path that can reach the end of its body is an error at the body's end, and a `return`, bare or with a value, is an error on its line. A call of it is typed `!`, as `fail(…)` is (§4.9). `!` is written only alone after the `->` of a proc or a proc type (§2.7), and is an error anywhere else a type is written.
-- A proc's name is `lower_snake` (§1.5). It is declared at the top level of a package, or in a block of code as a local definition (§5.6).
+- A proc's name is `lower_snake` (§1.5). It is declared at the top level of a package, or in a block of code as a local definition (§5.4).
 - A parameter list over several lines follows the comma rules of lists (§1.7). `afkd fmt` breaks one that does not fit on a line into one parameter per line.
 
 <!-- validate: decl -->
@@ -3199,7 +3042,7 @@ die :: proc(msg: str) -> ! {
 - **Defaults last.** Among the positional parameters, those with a default come after those without.
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `pause=1s`, without the `~`, never by position (§3.7). Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
 - **The proc's type** writes each parameter as the proc declares it, a default as `= _` (§2.7): `retry` below is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`.
-- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), an `fn.partial` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a jail, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
+- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a struct constant (§5.3), an `fn.partial` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a jail, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = Staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body, and holds a copy of its argument. It is immutable unless it is declared `mut`, which makes it the caller's variable, as the next item says. A proc changes a copy of what it is given in a local of its own, `mut t := tries`, and changes that.
 - **`mut` parameters.** `mut xs: list[str]` is the variable its caller passes with `mut`, `push(mut problems, "x")` (§3.7): an assignment to it, or to one of its fields or items at any depth, is made to that variable, and the caller sees it once the call returns (§2.12). It is positional and has no default, so `mut` stands first and takes no `~`: `mut ~xs: list[str]` and `mut xs: list[str] = [ ]` are errors. The proc's type marks it (§2.7), `fn.partial` cannot set it (§6.6), and neither a slot's parameter (§10.3), a tool's proc (§7.6) nor a script's `main` (§18.2) has one. A `mut` parameter that nothing changes is the `unused-mut` warning (§16.4), though passing it on with `mut` is a change.
@@ -3251,7 +3094,7 @@ nightly :: proc() {
 - `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<Member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `tries: T = default` ``, with the parameter's name.
 - `required parameter cmd follows a defaulted one`. Hint: `move cmd before the defaulted parameters, or give it a default`.
 - `positional parameter target follows a named-only one`. Hint: `move target before the ~ parameters`.
-- `a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load`. Hint: `a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body`. For a default that names a definition, the hint names it: `agent "builder" is not known at load; drop the default and pass it, or name it in the body`.
+- `a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load`. Hint: `a default holds literals, constants, env.get(…), a named proc, and calls of top-level procs and of the std functions that run at load; compute anything else in the body`. For a default that names a definition, the hint names it: `agent "builder" is not known at load; drop the default and pass it, or name it in the body`.
 - `sh() cannot run at load`, at the call, for a default that calls a std function that does not run at load (§5.2), as in `~stamp := sh("date")`. Hint: `a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call sh in a slot`.
 - `near() cannot run at load: a proc called at load is a top-level one, and near is local`, at the call, for a default that calls a local proc, directly or inside another call. Hint: `move near to the top level of the file`.
 - `expected float, found int`, for `ratio: float = 1`, with a note at the parameter. Hint: `write 1.0`.
@@ -3267,9 +3110,9 @@ nightly :: proc() {
 
 - `name(args)` calls a proc of the same package, `pkg.name(args)` one of another package. Arguments bind as §3.7 says.
 - A call is an expression wherever its value fits: `if !retry("cargo test") { … }`. A proc that returns nothing is called as a statement only, and a proc that returns several values only on the right of a destructuring (§3.7).
-- **Recursion.** A proc may call itself, directly or through other procs, and through a proc value (§6.4), a schema instance's slot (§5.5) or a proc of another package. At most 256 proc calls are open at once on a run's path, the call being made included, so a call a slot or `main` makes is 1 deep. Every proc call counts, whether it recurses or not: a call by name, through a value, of an instance's slot, or of the proc an `fn` function calls (§14.21). A `parallel` branch (§4.11) and a tool call (§7.6) count on from the calls open where they start.
+- **Recursion.** A proc may call itself, directly or through other procs, and through a proc value (§6.4), a struct constant's proc field (§5.3) or a proc of another package. At most 256 proc calls are open at once on a run's path, the call being made included, so a call a slot or `main` makes is 1 deep. Every proc call counts, whether it recurses or not: a call by name, through a value, of a proc field written in place, or of the proc an `fn` function calls (§14.21). A `parallel` branch (§4.11) and a tool call (§7.6) count on from the calls open where they start.
 - **Past the limit.** The call that would be the 257th open one is a fault, at the call and before the proc runs: `is_even() nests 257 calls deep, past the limit of 256`, naming the proc as the run's tree does (§6.5). It fails the run as any fault does (§4.13), and no `match` or `ok(…) ??` catches it. 256 is the depth every other nesting reaches (§1.1, §5.2), so a proc that calls itself once for each level walks any value afkd holds, a `json.decode` document being at most 128 deep (§14.10). A list is walked with `for` (§4.6).
-- **The call graph.** Whether a service or a script's `main` uses an agent (§7.5) follows every call its code may make: each named call, a parameter default's included, each slot that names a proc (§10.3), each call through a schema instance's slot (§5.5), and each call through a proc value to every proc used as a value that fits its type (§6.4). A cycle in the graph is no error.
+- **The call graph.** Whether a service or a script's `main` uses an agent (§7.5) follows every call its code may make: each named call, a parameter default's included, each slot that names a proc (§10.3), each proc field a struct constant writes in place (§5.3), and each call through a proc value to every proc used as a value that fits its type (§6.4). A cycle in the graph is no error.
 - **Failure.** A proc whose body fails fails its caller, and the run: the caller cannot catch it (§4.13). A failed result it returns, such as a program's, is the caller's to read.
 - **At load.** A constant, a setting or a parameter's default may call a proc, which then runs at load, on the machine that loads the config (§5.2). It and every proc it calls only compute: no command, no std function but those that run at load (§14), no agent, and no local definition in its body. A proc called there may call itself, under the load's own bound on nesting (§5.2).
 
@@ -3334,7 +3177,7 @@ Called from a slot, `is_even(255)` opens 256 calls and gives `false`, and `is_ev
 
 ### 6.4 Procs as values
 
-A named proc is a value of its whole proc type (§2.7) wherever a value of that type is expected: an argument, a return value, an assignment, a list or map item, a struct field, a constant, a parameter's default, and a schema instance's value field, which names it bare. A proc written inline, with no name, is a value too, made when the code around it runs, which copies in the locals it reads.
+A named proc is a value of its whole proc type (§2.7) wherever a value of that type is expected: an argument, a return value, an assignment, a list or map item, a struct field, a constant, a parameter's default, and a struct constant's proc field, which names it bare. A proc written inline, with no name, is a value too, made when the code around it runs, which copies in the locals it reads.
 
 ```text
 inline_proc   = 'proc' '(' [ inline_params ] ')' [ '->' returns ] block
@@ -3348,13 +3191,13 @@ An inline proc is a `proc(…) { … }` with a block after its parameters and `-
 - `f := retry` gives `f` the proc's whole type, its `~` parameters and defaults included: `retry` of §6.2 is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. So every call that loads on `retry` loads on `f` and binds the same way, and every call that fails on one fails on the other with the same message.
 - **Where a type is written,** a proc fits it by §2.7: the same parameters and returns, and a default for every parameter the type marks `= _`. `retry` fits `proc(cmd: str, tries: int) -> bool` too, whose calls always pass `tries`, and a proc with no default for `tries` does not fit `proc(cmd: str, tries: int = _) -> bool`.
 - **Bound procs.** `fn.partial(p, name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `fn.partial(comment, card=card)` is a `proc(text: str) -> str`.
-- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, compose two, or set some of one's parameters (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
-- **Written inline.** `proc(params) -> T { body }` with no name is an expression wherever a proc value stands: an argument, the right side of `:=` or `=`, a `return`, a struct field, a list item. Its body is a block, and its last expression is its value as a block's is (§4.1). It is made each time the code around it runs, as `x := 1` is, where `X :: 1` and a `name :: proc(…)` are bound at load (§5.6). Only code makes one: a constant, a setting and a parameter's default hold a named proc, and one written inline there is an error.
+- **Only procs.** Prelude and std functions, plugin actions and withables are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, compose two, or set some of one's parameters (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
+- **Written inline.** `proc(params) -> T { body }` with no name is an expression wherever a proc value stands: an argument, the right side of `:=` or `=`, a `return`, a struct field, a list item. Its body is a block, and its last expression is its value as a block's is (§4.1). It is made each time the code around it runs, as `x := 1` is, where `X :: 1` and a `name :: proc(…)` are bound at load (§5.4). Only code makes one: a constant, a setting and a parameter's default hold a named proc, and one written inline there is an error.
 - **Copies.** An inline proc may read the locals and parameters of the code around it: `keep := proc(n: str) -> bool { str.starts_with(n, prefix) }`. Each one it reads is copied into the proc value when the value is made, so a later change to the local is not seen, as every value is copied (§2.12), and the proc reads its own copy as a local. Its copies are the names it reads, in the order it first reads them. A proc written inside another copies for the outer one, too, what the inner reads of the code around the outer. Assigning to a copy inside the proc, through its name, a field of it or `map.delete`, is an error, whether the local is `mut` or not: `mut own := prefix` makes a local of the proc's own to change. Its own parameters and locals take no name of a local around it (§7.2), which keeps its copies unambiguous. It may read `self` in a service's slot and the type parameters of the proc around it, as that code does, which are not copies.
 - **Left-out types.** An inline proc's parameter and return types may be left out where the proc type it fits gives them, as `fn.filter(names, proc(n) { len(n) > 3 })` reads `n: str` and `-> bool` from `fn.filter` (§14.21): where a struct field, a declared return, a list item, a typed local, the place an `=` changes or a parameter of a proc has a proc type, too. Where the type leaves its return open, `fn.map`'s `U`, `fn.sort_by`'s `K` and `fn.compose`'s `C`, a left-out `->` is the type of the body's last expression, and a `return` with a value in the proc is an error, since it has no type to be checked against. Where no proc type is expected, as after `:=`, every parameter's type is written, and a proc that leaves out its `->` returns nothing, as a declared one does.
 - **A proc that reads nothing.** `name := proc(…) { … }` whose proc reads no local or parameter of the code around it, no `self` and no type parameter, runs as written and is the `proc-reads-no-locals` warning (§16.4): `name :: proc(…) { … }` declares the same proc at load. One passed straight as an argument, returned or put in a field is not reported.
-- **Identity and tracing.** The proc is loaded under `<holder>::proc@<line>` (§5.6), and a call through its value is a node of the run's tree named so (§17.7). An agent's `~tools` takes its procs by name (§9.8), so an inline proc there is refused, as a bound one is (§6.6).
-- **No closures over variables.** A proc declared with `::` captures nothing (§5.6), so its value carries no state of the code around it. An inline proc carries copies of the values it read when it was made, and a bound proc the values bound (§6.6): neither shares a variable with the code around it.
+- **Identity and tracing.** The proc is loaded under `<holder>::proc@<line>` (§5.4), and a call through its value is a node of the run's tree named so (§17.7). An agent's `~tools` takes its procs by name (§9.8), so an inline proc there is refused, as a bound one is (§6.6).
+- **No closures over variables.** A proc declared with `::` captures nothing (§5.4), so its value carries no state of the code around it. An inline proc carries copies of the values it read when it was made, and a bound proc the values bound (§6.6): neither shares a variable with the code around it.
 - **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), its arguments bound as a direct call's are (§3.7). A parameter the value's type marks `= _` may be left out, and the proc the value holds fills it with its own default, so two procs of one type with different defaults each use their own. For the call graph (§6.3), it reaches every proc that the program uses as a value anywhere, in any package, whose type fits the value's.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
 
@@ -3464,7 +3307,6 @@ titled :: proc(cards: list[str], min: int) -> list[str] {
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`. Hint: `call it: sh(…)`.
 - `kanban.comment is an action of plugin kanban, not a value`. Hint: `call it: kanban.comment(…)`.
 - `expected proc(x: str) -> result[str, claude.Error], found claude.Agent`, for an agent where a proc value goes.
-- `"on_done" is a slot of Target, called rather than read` (§5.5).
 - `cannot call on_fail, a proc(name: str)?, which may be nil`. Hint: `on_fail may be nil: check it first with if on_fail != nil { … }, or give a fallback: on_fail ?? …`.
 - `proc(dir: str) -> bool values cannot be compared` (§2.7).
 
@@ -3475,7 +3317,7 @@ A proc has no context of its own: it runs in the one its caller set up.
 - **Its caller's scopes.** A proc runs in the service's `work_dir`, `env` and `jail` (§10.2), inside every `with` scope and `jailed` block its call stands in (§4.12, §8.2), and in the current directory a `with git.worktree(…)` moved to. So a service's jail confines every proc it calls, and every agent those procs call.
 - **No `self`.** `self` is lexical to a service's own slots (§10.7). A proc that needs the service takes it as a parameter, `s: afkd.Service`, and a proc that needs run data takes `run: afkd.Run`.
 - **No run by itself.** A proc that takes an `afkd.Run` is called from a slot that has one (§10.3).
-- **Tracing.** Each call is a node of the run's tree, labelled with the proc's name, `pkg.proc`, or the plain name in package main, and the arguments the call was given, `add(1, 10)`, with its duration and outcome (§17.7). A local proc's node carries the name it was written under (§5.6), a proc written inline's the name of what holds it and its line (§6.4), a schema slot's its key (§5.5), and a call through a proc value the name of the proc it holds and the arguments that call wrote.
+- **Tracing.** Each call is a node of the run's tree, labelled with the proc's name, `pkg.proc`, or the plain name in package main, and the arguments the call was given, `add(1, 10)`, with its duration and outcome (§17.7). A local proc's node carries the name it was written under (§5.4), a proc written inline's the name of what holds it and its line (§6.4), a struct constant's proc field its key (§5.3), and a call through a proc value the name of the proc it holds and the arguments that call wrote.
 - **A tool call is its caller's.** A proc an agent calls as a tool (§7.6) runs in the context of the call that sent to the agent: its work dir, env, jail and scopes, and its node is under the agent's.
 
 <!-- validate: decl -->
@@ -3505,7 +3347,7 @@ publish :: proc(dir: str) {
 
 `fn.partial(p, name=value, …)`, of `import "std:fn"` (§14.21), sets some of proc `p`'s parameters and gives a proc value of the rest. With `comment :: proc(card: Card, text: str) -> str`, `f := fn.partial(comment, card=card)` is a `proc(text: str) -> str`, and `f("hello")` calls `comment(card, "hello")`.
 
-- **`p` is a proc, by its name.** A top-level proc, an imported one (`deploy.ship`) or a local proc in scope (§5.6). `fn.partial` sets parameters by the names `p`'s declaration writes, and a proc type keeps no positional parameter's name (§2.7), so a value of a proc type, a parameter, a local or a field, is refused, and so is anything that is no proc.
+- **`p` is a proc, by its name.** A top-level proc, an imported one (`deploy.ship`) or a local proc in scope (§5.4). `fn.partial` sets parameters by the names `p`'s declaration writes, and a proc type keeps no positional parameter's name (§2.7), so a value of a proc type, a parameter, a local or a field, is refused, and so is anything that is no proc.
 - **Each parameter by name.** Every other argument sets one of `p`'s parameters, positional or named-only, by name, to a value of its type: `text="hi"`, or `card=card` for the `card` in scope (§3.7). Each is set once, in any order.
 - **The rest is the value's type.** The value is a `proc(…)` of the parameters left unset, in order, each as `p`'s type writes it, and of `p`'s return types: `fn.partial(notify, text="hi")` is a `proc(~via: str, ~loud: bool = _) -> str`. A default counts, as it does for `p` itself (§6.4), and `fn.partial(p)`, which sets nothing, is `p`'s value.
 - **Copies, not variables.** The values are evaluated when `fn.partial` runs, left to right, and copied (§2.12): a later assignment to `card` does not reach `f`. A bound proc carries the values bound and nothing else, so a proc value is still no closure (§6.4).
@@ -3573,7 +3415,7 @@ tagged :: proc() -> int {
 
 A proc takes type parameters in brackets after its name, so one proc works over any type, as `list[T]` (§2.3), `claude.agent[T]` (§7.4) and `json.decode[T]` (§14.10) do: `first[T] :: proc(xs: list[T]) -> T?`. The brackets go on the name, not after `proc`, since the type parameters hold for the whole of what `::` binds.
 
-- **Declaring them.** Each is named as a type is (§1.5), `T`, `Item`, `Key`, and the brackets hold one or more, `pair[A, B] :: proc(…)`. Only a top-level proc with a block takes them. A local definition inside the proc reads none of them, as it captures nothing (§5.6).
+- **Declaring them.** Each is named as a type is (§1.5), `T`, `Item`, `Key`, and the brackets hold one or more, `pair[A, B] :: proc(…)`. Only a top-level proc with a block takes them. A local definition inside the proc reads none of them, as it captures nothing (§5.4).
 - **Inside the proc** a type parameter goes wherever a type is written: a parameter, a return, a local's annotation, `list[T]`, `map[str, T]`, `T?`, `result[T, E]`, a proc type. Its name there is the type parameter, before any type of that name. It is no map's key: `map[T, int]` is `T cannot key a map` (§2.3).
 - **What a `T` allows.** The body may do with a `T` only what every type allows: pass it, store it, return it, put it in a list or a map. A `T` fits only a `T`, so `1` returned under `-> T` is a mismatch. Arithmetic, a comparison, a field, interpolation, and what needs JSON data, `json.encode` and an agent's reply type, are load errors at the proc, whether or not anything calls it.
 - **Calling it.** A call writes the types in brackets before its arguments, `first[int](nums)`, `pair[int, str](1, "Zoë")`: one for each type parameter, in the order the proc declares them. It may leave them out where they can be read. One in a parameter's type is read off the argument passed for it, and a later argument is checked against the type read. One that only the return types name is read from the type the call's value is expected to have, wherever that type is known: an annotated local, `blank: list[str] = empty()`, an assignment to a local or a field of a known type, a `return` or the last value under the proc's declared return, an argument for a parameter of a known type, a field in a struct literal, and an item of a list or a value of a map of a known type. Through `??` into an annotated local, and through `ok(…) ??`, it is read as `json.decode`'s is (§14.10): `fallback: str = none() ?? "nobody"`. The arguments are read first, so when they and the expected type disagree, the error is the usual mismatch at the call, `expected list[str], found list[int]`. Where nothing gives the type, `rows := empty()`, it is the error below.
@@ -3642,13 +3484,13 @@ agent_call = identifier '.' agent_member [ '[' type ']' ] '(' [ named_args ] ')'
 agent_member = 'agent' | identifier '_agent'
 ```
 
-An agent is a named, pre-tuned AI worker with a deadline. Code asks it with a prompt, `ask critic(prompt)`, and reads the result: its reply, or why it failed (§7.3). `::` declares an agent as a block, `name :: agent(claude) -> T { … }`, its kind in parentheses and its settings its lines, at the top level and in any block alike (§5.6); a local is made by the call alone, `name := claude.agent(…)`.
+An agent is a named, pre-tuned AI worker with a deadline. Code asks it with a prompt, `ask critic(prompt)`, and reads the result: its reply, or why it failed (§7.3). `::` declares an agent as a block, `name :: agent(claude) -> T { … }`, its kind in parentheses and its settings its lines, at the top level and in any block alike (§5.4); a local is made by the call alone, `name := claude.agent(…)`.
 
 - `name :: agent(claude) { model "opus" }`. The block names the worker kind in parentheses, and its lines are the agent's settings (§5.3). A block with none makes an agent of every default: `reviewer :: agent(claude)`.
 - `name :: agent(claude) -> T { … }` declares the type of the agent's reply, which a call returns in its `Ok` (§7.4). Without it the agent replies with text, as `-> str` does.
 - `name := claude.agent(model="opus")`. The call names the worker kind, and its named arguments are the local's settings (§7.2). A call with none makes an agent of every default: `reviewer := claude.agent()`. `name := claude.agent[T](…)` declares the type of its reply, as a block's `-> T` does.
-- **A constant.** Declared with `::`, an agent is a constant (§5.2), at the top level or in a block (§5.6). Its settings are known at load, and it keeps its identity, such as `review::critic`, that the run tree and its conversations are keyed by (§5.6, §7.5). It is a block everywhere: `critic :: claude.agent(…)` is an error, at the top level and in a proc's block alike.
-- **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `Fresh`, and a session made on it takes no key (§7.5).
+- **A constant.** Declared with `::`, an agent is a constant (§5.2), at the top level or in a block (§5.4). Its settings are known at load, and it keeps its identity, such as `review::critic`, that the run tree and its conversations are keyed by (§5.4, §7.5). It is a block everywhere: `critic :: claude.agent(…)` is an error, at the top level and in a proc's block alike.
+- **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.4), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `Fresh`, and a session made on it takes no key (§7.5).
 - **Only as the value of a `:=` local.** The call makes an agent only as the whole value of a `:=` local, since an agent is known by its name: passed, returned, assigned or listed, it is an error, and so is `name :: claude.agent(…)`, which is a block's to write.
 - **Compiled-in kinds.** `claude.agent(…)` comes from `import "ai:claude"` and `codex.agent(…)` from `import "ai:codex"`. A file writes the call under the name its import binds, so one that imports `"ai:claude" as claude_agent` writes `claude_agent.agent(…)`. Neither name is reserved.
 - **Plugin kinds.** A plugin that provides worker kinds makes agents of them in the files that import it: `echoer.agent(…)` for the kind its manifest marks main, and `echoer.deep_agent(…)` for any other. How a manifest declares a kind is §13.4's.
@@ -3696,7 +3538,7 @@ pick :: proc(model: str) -> str {
 - `an agent declared with :: is a block: agent(claude) { … }`, for an agent declared with `::` and made by its call, at the top level or in a proc's block, `critic :: claude.agent[Verdict](model="opus", effort=High)`, on the callee and its brackets. Hint: `write critic :: agent(claude) -> Verdict { model "opus"; effort High }`, the block on one line with each argument a setting: a member as its word, a list as its items, and a value over several lines as `…`. A kind the file does not import, or one not found, is that error alone.
 - `a local agent is made by a call: claude.agent(…)`, for an agent's block written as a local's value, `finder := agent(claude) -> list[Bad_File] { … }`. Hint: `write finder := claude.agent[list[Bad_File]](model="sonnet", effort=High)`, the call with each setting an argument: a word as its member, a list in brackets, a `tools` of strings in `allow`, and a value over several lines as `…`.
 - `the brackets after claude.agent hold its reply type`, for brackets that hold no type. Hint: `write a type, as in claude.agent[list[Bad_File]](…)`.
-- `a constant must be known at load: a call is not`, for an argument such as `ok(fs.read_file("model.txt")) ?? "opus"` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.6). A local made with `:=` takes either.
+- `a constant must be known at load: a call is not`, for an argument such as `ok(fs.read_file("model.txt")) ?? "opus"` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.4). A local made with `:=` takes either.
 - `claude.agent(…) makes an agent only as the value of a := local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
 - `a local agent cannot keep a conversation`, at a local's `session` other than `Fresh`. Hint, the local declared as a constant, the block with the local's settings: `declare it with ::, as in writer :: agent(claude) { model "opus"; session Shared }`, written as the block hint above writes it.
 - Fails the run, for a local's argument known only when the call runs: `timeout must be longer than 0s`, and the refusals of `allow` and `deny` in §7.2, without their hints, a plugin kind named by its install name and kind, as in `@local/echoer.deep takes no rules in deny`.
@@ -4099,7 +3941,7 @@ fix_ci :: service(manual) {
 }
 ```
 
-- **What it takes.** `tools` is any expression of a list of procs, in a call and in an agent's definition: a list written in place, a local, a parameter, a field such as `project.tools`, a constant or a call's result. So a config lets each project name its own tools, as `tools=project.tools` below does. A proc value carries its tool wherever it goes, through locals, parameters, fields, lists, maps and returns, so a tool's name, description and parameters are its proc's declaration's, however the list was made. In a list written in place each item is a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.6), an `fn.partial` of one (§6.6), or a name that holds one: a constant, top-level, a local definition or a package's (§5.2), or a local nothing assigns again after it is declared (§4.3, §4.4), whose value is such a proc, `fn.partial` or name. With `add_one := fn.partial(add, x=1)`, `tools=[ add_one ]` is the tool `tools=[ fn.partial(add, x=1) ]` is. Any other item of a proc type in a list written in place, a parameter, a loop variable, a name a `match` arm binds, a local assigned again, a field or a list or map item read off one of them, or a call's result, holds a proc the load does not know, and so does a list given as a value. A proc with a named-only parameter is taken as any proc value is (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `tools` is that setting, of the manifest's type, as any other it declares (§7.2).
+- **What it takes.** `tools` is any expression of a list of procs, in a call and in an agent's definition: a list written in place, a local, a parameter, a field such as `project.tools`, a constant or a call's result. So a config lets each project name its own tools, as `tools=project.tools` below does. A proc value carries its tool wherever it goes, through locals, parameters, fields, lists, maps and returns, so a tool's name, description and parameters are its proc's declaration's, however the list was made. In a list written in place each item is a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.4), an `fn.partial` of one (§6.6), or a name that holds one: a constant, top-level, a local definition or a package's (§5.2), or a local nothing assigns again after it is declared (§4.3, §4.4), whose value is such a proc, `fn.partial` or name. With `add_one := fn.partial(add, x=1)`, `tools=[ add_one ]` is the tool `tools=[ fn.partial(add, x=1) ]` is. Any other item of a proc type in a list written in place, a parameter, a loop variable, a name a `match` arm binds, a local assigned again, a field or a list or map item read off one of them, or a call's result, holds a proc the load does not know, and so does a list given as a value. A proc with a named-only parameter is taken as any proc value is (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `tools` is that setting, of the manifest's type, as any other it declares (§7.2).
 - **A tool's name** is its proc's, as declared: `run_check`, and `ship` for `deploy.ship`. Two tools of one name in one list are an error.
 - **Its description** is the proc's summary (§1.2), then, for a proc that returns a value, a blank line and its `Returns` paragraph as it is written. The summary and the paragraph keep their line breaks, and no other paragraph is part of it.
 - **Its input** is a JSON object of the proc's parameters, in order, but those an `fn.partial` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its item's text of the `Parameters:` block, wrapped lines joined by single spaces, and joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
@@ -4256,7 +4098,7 @@ A jail is a named confinement policy for the commands and agents that run inside
 - The run's scratch directory is bound read-write in every jail, so it is never listed. The bind does not count as naming a path: a jail that lists no `read_only` or `read_write` path of its own names none (§8.2).
 - For a jailed body the daemon starts a plugin's children under that jail and binds the plugin's state directory, read-write, for them, whatever the jail lists: a child for one action call, a scope's child and a plugin worker (§13.5). The jail's own process does not see it, and nothing else of afkd's state is added.
 - A `read_write` path at or under `/dev` is bound as a device, and a `read_only` one as a plain file.
-- A jail is a value of type `afkd.Jail` (§2.8). Its name is `lower_snake`, and it may be declared in a block of code as a local definition (§5.6).
+- A jail is a value of type `afkd.Jail` (§2.8). Its name is `lower_snake`, and it may be declared in a block of code as a local definition (§5.4).
 - **Descriptions.** `///` lines directly above a jail, top-level or local, are its description (§1.2).
 
 The network:
@@ -4436,7 +4278,7 @@ frozen :: queue { capacity 0 }
 - `unknown setting "<key>" for queue`. Hint: `its settings are capacity`.
 - `unknown setting "slots" for queue`, for a queue's `slots`. Hint: `write capacity`, not the list of its settings.
 - Warning: `queue "<name>" is paused at capacity 0`, with the note `every run on it waits until the lane gets capacity`. Hint: `give it capacity, or open it at run time with afkd.set_capacity`.
-- `a queue is declared at the top level, not inside a proc or slot` (§5.6).
+- `a queue is declared at the top level, not inside a proc or slot` (§5.4).
 
 ### 9.2 Joining a queue
 
@@ -4715,7 +4557,7 @@ The rules:
 - **A proc always.** Every slot is a setting whose value is a proc. One written in place is `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
 - **Every parameter, its type left to the kind.** A slot names every parameter its kind passes, in the kind's order. The names are free and `_` skips one, so a slot still names every parameter, and one it does not read is written `_name`, as `on_run proc(_run)`: the `unused-parameter` warning (§16.4) asks for it. A parameter's type may be left out, and is then the one the kind passes there: `on_run proc(run, changes)` is checked exactly as `run: afkd.Run, changes: list[str]` written out would be, and its body gets the same errors. A type that is written must be the kind's, and a head may mix the two. A missing or extra parameter, or a written type other than the kind's, is an error whose hint writes the head, each parameter's name without its type. Only a slot written in place takes its types from its place: a declared proc writes every parameter's type (§6.2).
 - **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must fit the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's jail, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A `~` parameter is part of a proc's type, so a proc with one, even with a default, is no slot's code, and neither is a proc with a `mut` parameter, which the type marks (§2.7).
-- **No `mut` parameter.** The daemon passes a slot copies, and no caller holds a variable for the slot to change, so a slot's parameter takes no `mut`, written in place or in a schema's slot type (§5.4). To change what it is passed, copy it into a local, `mut copy := card`, and change that.
+- **No `mut` parameter.** The daemon passes a slot copies, and no caller holds a variable for the slot to change, so a slot's parameter takes no `mut`, written in place. To change what it is passed, copy it into a local, `mut copy := card`, and change that.
 - **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, an `afkd.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. `run.machine` is the machine's name in the organization it joined on app.afkd.sh, or its hostname while it has joined none. `run.service` is the service as `afkd trace` takes it before the slash, its run directory's segment: `lunchbox.develop.1` for a copy, `develop/builder.0` in a joined configuration. `run.instance` is the copy's string, a `str`, as `$AFKD_INSTANCE` holds it: the copy's string under `each(LIST)`, its index under `n(N)`, and `"0"` for a service that is not copied. So `afkd trace <service>/<id>`, written from the two, finds the run. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
 - **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes an `afkd.Run` from them, or naming one as their code, is an error.
 - **Commands see the run too.** Every command a run slot starts has `$AFKD_SCRATCH_DIR` in its environment, and every jail binds that directory (§8.1).
@@ -4780,7 +4622,7 @@ daemon.afk:7:29: error: parameter "changes" of on_run is list[str] under service
 - `proc "<name>" takes an afkd.Run, and on_start has no run`, for a proc called or named in `on_start`, with the note `on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (reference §10.3)`. Hint: `call it from a run slot, such as on_run`.
 - `unknown name "run"`, in a slot that has no `run` parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run`.
 - `a slot returns no value` (§4.8).
-- `a slot's parameter takes no mut`, for `on_run proc(mut run, card)` or a schema's `pick: proc(mut xs: list[str])`. The `mut` is read past. Hint: `copy it into a local with mut copy := run, and change that`, and in a slot type `drop the mut: a slot is passed copies`.
+- `a slot's parameter takes no mut`, for `on_run proc(mut run, card)`. The `mut` is read past. Hint: `copy it into a local with mut copy := run, and change that`.
 - `` `<name>` is not mut ``, for a change to a slot's parameter. Hint: `copy it into a local with mut copy := <name>, and change that`, and for a `mut` argument, `pass that`.
 - `unknown setting "on_tick" for service(interval)`, for a slot the kind does not have (§10.1).
 
@@ -5665,12 +5507,12 @@ triage :: service(hook) {
 A name that is not dotted resolves to the first of these that has it:
 
 1. a local or a parameter of the enclosing proc or slot (§4.3, §6.2);
-2. a local definition of an enclosing block, innermost first (§5.6);
+2. a local definition of an enclosing block, innermost first (§5.4);
 3. a top-level name of the file's package;
 4. a package, plugin or std package the file imports, under its default or `as` name;
 5. the prelude (§14.2).
 
-- **Shadowing.** A local or a parameter never reuses a name of levels 1 and 2 in its proc or slot (§4.3). It may take a top-level name, a name the file imports or a prelude function's name, levels 3 to 5, and shadows it in its scope: there the name means the local, as a value, a callee and a dotted name's first segment, while a written type still reads the package or the import, and a primitive type's word the type. `afkd lint` warns at each read of the shadowed name in the same top-level proc or slot, its local procs included (`shadowed-name`, §16.4). A local definition reuses no name of levels 1 to 5 (§5.6).
+- **Shadowing.** A local or a parameter never reuses a name of levels 1 and 2 in its proc or slot (§4.3). It may take a top-level name, a name the file imports or a prelude function's name, levels 3 to 5, and shadows it in its scope: there the name means the local, as a value, a callee and a dotted name's first segment, while a written type still reads the package or the import, and a primitive type's word the type. `afkd lint` warns at each read of the shadowed name in the same top-level proc or slot, its local procs included (`shadowed-name`, §16.4). A local definition reuses no name of levels 1 to 5 (§5.4).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` or the type `shared.Step` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
 - **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn` or `list`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
@@ -5687,7 +5529,7 @@ A name that is not dotted resolves to the first of these that has it:
 
 ### 12.7 Qualified identity
 
-Every definition has a qualified identity: `<package>.<name>`, where `<package>` is the package's directory name, or a conf pack's leaf (§13.10), or the plain `<name>` in package main. A local definition's identity is hidden, `<owner>::<name>` (§5.6), and an instance copy adds its index, `develop.0` (§10.6).
+Every definition has a qualified identity: `<package>.<name>`, where `<package>` is the package's directory name, or a conf pack's leaf (§13.10), or the plain `<name>` in package main. A local definition's identity is hidden, `<owner>::<name>` (§5.4), and an instance copy adds its index, `develop.0` (§10.6).
 
 | Use | Form | Example |
 | --- | --- | --- |
@@ -6837,7 +6679,7 @@ match int.from_str(count) {
 - **`bool.parse_str` reads a flag as people write one.** After trimming, the whole string is one of `true`, `t`, `yes`, `y`, `on` and `1`, which are `true`, or `false`, `f`, `no`, `n`, `off` and `0`, which are `false`, in any ASCII case: `"True"`, `"tRue"`, `" ON\n"` and `"No"` all read. Any other text is `nil`: `""`, `"2"`, `"01"`, `"enabled"`, `"yes please"`, and full-width `"ｔｒｕｅ"`.
 - **`bool.parse_str` returns a `bool?`, not a result**, since a text that holds no flag has no reason worth giving. Its `nil` says no flag is there (§5.7). Read it with `??`, as in `bool.parse_str(s) ?? false`, or compare it with `nil`. `match` takes no `bool?`.
 - **`bool.to_str(b)` is the text `"#{b}"` gives**, `true` or `false`, and it is a value of type `proc(b: bool) -> str`, as `int.to_str` is one. `bool.from_str` and `bool.parse_str` are only called.
-- **A local or a parameter named `bool` shadows `std:bool`** in a file that imports it (§4.3, §12.6), as with `str` (§14.19): in its scope `bool.…` reads the local, while `bool` where a type is written stays the type, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `bool` is still `"bool" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:bool" as flag`.
+- **A local or a parameter named `bool` shadows `std:bool`** in a file that imports it (§4.3, §12.6), as with `str` (§14.19): in its scope `bool.…` reads the local, while `bool` where a type is written stays the type, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `bool` is still `"bool" is already declared` (§5.4). To keep both names, import the package `as` another name, `import "std:bool" as flag`.
 
 | Text | `bool.from_str` | `bool.parse_str` |
 | --- | --- | --- |
@@ -6888,7 +6730,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 
 - **`T` is a type**, written as §2.1 writes one, in brackets before the call's one argument, the text (§3.7): `Row`, `list[Row]`, `map[str, int]`, `list[Row?]`, `shared.Repo`. A word there is a type whatever local of that name is in scope, and brackets that spell no type are an error.
 - **Without brackets, `T` is the local's type.** A call that is the operand of an `ok(…)` on the left of a `??` in a typed local's value reads that local's type (§4.3), so `rows: list[Row] = ok(json.decode(raw)) ?? [ ]` decodes a `list[Row]` and `row: Row? = ok(json.decode(raw))` a `Row?`; in a chain `a ?? b ?? c` every operand but the last does, however it is parenthesized. A call with neither is an error: one assigned to a local already declared, returned, passed, or bound by `:=` or with no `ok(…) ??`.
-- **`T` is JSON data**, the set a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, a struct holding a list of itself included. Anything else is a load error. A schema (§5.4) is a settings type, so it is not one.
+- **`T` is JSON data**, the set a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, a struct holding a list of itself included. Anything else is a load error.
 - **The value is a `T`**, the `Ok` of a `result[T, json.Error]`, and where it falls short of `T` the call is an `Err`. For a `T` that is optional, as `Row?`, `null` gives `Ok(nil)`.
 - **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct takes each of its fields and skips any other key, at any depth, so a struct that names only what a config needs reads a large answer; a typed reply and a tool call's arguments still refuse such a key (§7.4, §7.6). A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, with no fraction or exponent: `0.25`, `1.0` and `1e2` are errors. A `float` takes any number. An enum is a string that names one of its members. A member that carries values is read as a typed reply's is (§7.4): an object of its one key, holding its one value, or an object keyed `"0"`, `"1"` and on for several.
 - **A root `null`** gives `Ok(nil)` when `T` is optional, and an `Err` otherwise.
@@ -6899,7 +6741,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 
 **Encoding.** `json.encode(value)` writes a value as JSON text, so a job that posts to an API passes `json.encode(row)` rather than quoting and escaping each field itself.
 
-- **`value` is JSON data**, the set `json.decode` reads and a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. Anything else, a duration, a proc, an agent, a handle, an `afkd` value, a `time.Time` or a schema's instance, is a load error at the value. A `nil`, `[ ]` or `{}` written as the value has no type to write, so it is an error, as anywhere no type is expected (§2.11).
+- **`value` is JSON data**, the set `json.decode` reads and a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. Anything else, a duration, a proc, an agent, a handle, an `afkd` value, or a `time.Time`, is a load error at the value. A `nil`, `[ ]` or `{}` written as the value has no type to write, so it is an error, as anywhere no type is expected (§2.11).
 - **It cannot fail**, so it returns one value and no error (§14.1).
 - **A struct** is an object of its fields in declaration order, a field that holds `nil` written `null`, never left out. **A map** is an object with its keys in byte-wise order, as `map.keys` gives them. **An enum** is its member's name as a string, and a member that carries values an object of its one key, holding its one value or an object keyed `"0"`, `"1"` and on for several, as a typed reply's (§7.4). **`nil`** is `null`.
 - **An `int`** is written whole. **A `float`** is written in the shortest form that reads back as the same number, always with a fraction or an exponent: `690.0`, `0.1`, `1e+21`.
@@ -7467,7 +7309,7 @@ main :: proc() {
 - **`path.abs` joins `p` onto the current directory** (§17.3), as `path.join` does: the service's `work_dir`, the worktree inside `with git.worktree(…)`, or afkd's own working directory when the service sets none, made absolute as a command's is. So `path.abs("x")` is the `$(pwd)/x` a `$` line in the same place prints. An absolute `p` comes back as written, and a `..` in it is kept.
 - **`path.home` reads `HOME`**, or `USERPROFILE` on Windows, from the environment of the process the code runs in, as `env.get` reads it (§14.5): the daemon's, and in a jailed block the jail's, so there it is `nil` unless the jail's `env` lists `HOME`. It is `nil` when the variable is unset or empty, and when its value is not UTF-8, as `os.which` gives `nil` for absence (§14.12).
 - **None of the six can fail**, so none returns an error and there is no `path.Error`. They open no node in the run tree.
-- **A local or a parameter named `path` shadows `std:path`** in a file that imports it (§4.3, §12.6): in its scope `path.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `path` is still `"path" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:path" as paths`, and call `paths.join(…)`.
+- **A local or a parameter named `path` shadows `std:path`** in a file that imports it (§4.3, §12.6): in its scope `path.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `path` is still `"path" is already declared` (§5.4). To keep both names, import the package `as` another name, `import "std:path" as paths`, and call `paths.join(…)`.
 
 ```afk
 import "std:path"
@@ -7522,7 +7364,7 @@ main :: proc() {
 - **`str.slice` takes the characters of `s`** as `len` counts them, not its bytes, from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `""`. Nothing counts from the end. `str.slice("naïve — 素朴", 0, to=5)` is `"naïve"`, and `str.slice("naïve — 素朴", 8)` is `"素朴"`. `list.slice` is the same cut of a list (§14.24).
 - **`str.sha256`** gives the checksum of the string's UTF-8 bytes (§14.13).
 - **None of the fourteen can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
-- **A local or a parameter named `str` shadows `std:str`** in a file that imports it (§4.3, §12.6): in its scope `str.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `str` is still `"str" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
+- **A local or a parameter named `str` shadows `std:str`** in a file that imports it (§4.3, §12.6): in its scope `str.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `str` is still `"str" is already declared` (§5.4). To keep both names, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
 
 ```afk
 import "std:str"
@@ -7570,7 +7412,7 @@ main :: proc() {
 - **`rnd.uuid_v4` is RFC 9562's version 4**: 122 random bits, its version digit `4` and its variant digit one of `8`, `9`, `a` or `b`, written as 36 lowercase characters in groups of 8, 4, 4, 4 and 12 hex digits, such as `9b2c4f1e-3a7d-4c58-8e21-6f0d4b7a1c93`.
 - **None runs at load** (§5.2): a random value is only known at run time, so a constant, a setting or a parameter's default that calls one is an error, and so is a proc it calls that reaches one.
 - **None returns an error**, and there is no `rnd.Error`: a source that cannot be read fails the run, `rnd.float: the random source failed: <why>`. They open no node in the run tree.
-- **A local or a parameter named `rnd` shadows `std:rnd`** in a file that imports it (§4.3, §12.6): in its scope `rnd.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `rnd` is still `"rnd" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:rnd" as chance`, and call `chance.int(…)`.
+- **A local or a parameter named `rnd` shadows `std:rnd`** in a file that imports it (§4.3, §12.6): in its scope `rnd.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `rnd` is still `"rnd" is already declared` (§5.4). To keep both names, import the package `as` another name, `import "std:rnd" as chance`, and call `chance.int(…)`.
 
 ```afk
 import "std:rnd"
@@ -7618,7 +7460,7 @@ main :: proc() {
 - **`compose` calls nothing.** Its value carries `f` and `g` and nothing else, so it is no closure (§6.4). A call through it, `h(x)`, runs `f(x)`, then `g` on what `f` returned, each its own node. In the call graph, a call through a value of its type reaches what a call through `f` and through `g` reach (§6.3).
 - **The proc's failure is the caller's.** A `fail` in the proc, or a fault, fails the run as at a direct call (§4.13), with the proc's own reason.
 - **At load** (§5.2), each runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc an `fn` function calls at load is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). So is a proc written inline, which is made when code runs. `compose` calls nothing, so a constant may hold `fn.compose(build, ship)` whatever `build` does.
-- **A local or a parameter named `fn` shadows `std:fn`** in a file that imports it (§4.3, §12.6): in its scope `fn.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `fn` is still `"fn" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:fn" as each`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
+- **A local or a parameter named `fn` shadows `std:fn`** in a file that imports it (§4.3, §12.6): in its scope `fn.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `fn` is still `"fn" is already declared` (§5.4). To keep both names, import the package `as` another name, `import "std:fn" as each`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
 
 ```afk
 import "std:fn"
@@ -7940,7 +7782,7 @@ daemon {
 
 - `` a `daemon` block belongs in package main ``, outside it. Hint: `move it into a file of the entry file's directory`.
 - `` only one `daemon` block ``, with the note `the first is here (daemon.afk:1)`. Hint: `merge their settings into one block`.
-- `the daemon block is declared at the top level, not inside a proc or slot` (§5.6).
+- `the daemon block is declared at the top level, not inside a proc or slot` (§5.4).
 - `listen needs a password`. Hint: `set password, or password nil to bind unauthenticated`.
 - `password takes a str or nil, not none`, with the note `password nil binds the TCP endpoint unauthenticated, and a quoted "none" is a literal password`. Hint: `write nil`.
 - `a computed password cannot be nil`, with the note `only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint`. Hint: `set the variable the password reads and drop the ?? nil, or write password nil to bind unauthenticated`.
@@ -7976,7 +7818,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 
 - **The headline** is `file:line:col: error: message`, or, from `afkd lint`, `warning: <rule>: message`, the file shown by its path from the config root. The source line follows, then a caret under the code at fault, then any `hint:` and `note:` lines. A label that points at another place says where, `(file:line)`.
 - **Every finding, in one pass.** A load reports all its errors, not only the first, and errors in one package do not hide those in another.
-- **One mistake, one error.** A value that already failed is not reported again; a constant or a local of the wrong type is reported at its first use, once per type it is used as; a misspelt field, setting or argument is not also reported missing; and a schema field whose type did not read takes whatever an instance sets it to.
+- **One mistake, one error.** A value that already failed is not reported again; a constant or a local of the wrong type is reported at its first use, once per type it is used as; a misspelt field, setting or argument is not also reported missing; and a struct field whose type did not read takes whatever a settings body sets it to.
 - **In order.** The findings print sorted by file, then by position.
 - **Capped per file.** Past 200 errors in one file, the rest are one line, `... and <n> more in <file>`, in `afkd validate` and `afkd fmt` alike.
 - **The verdict** follows the findings: `✓ <path>: valid`, or `✗ <path>: invalid — <n> errors`.
@@ -7999,12 +7841,12 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | --- | --- | --- |
 | Lexical | UTF-8 and the 4 MiB cap; nesting deeper than 256; comments; separators and continuations; identifiers; numbers, durations and jitter ranges; strings, escapes, backtick strings and interpolation; commas in lists, maps and argument lists | §1 |
 | Packages | an entry file missing or not named `.afk`; a `package` line; import paths; directories that are no package; directory names; two packages of one name; cycles; depth past 64; `main`; unknown collections and std packages; plugins not installed, companions imported, manifests older than proto 2; conf packs | §12.1 to §12.5, §13.1, §13.10 |
-| Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and recognised misspellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.6, §12.4 to §12.6 |
-| Types | every expression, argument, return value and setting value; enums and `Member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
+| Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and recognised misspellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.4, §12.4 to §12.6 |
+| Types | every expression, argument, return value and setting value; enums and `Member`; conditions; `T?` and `nil`; `??`; interpolation; struct literals; handles; proc values; comparison and ordering | §2, §3, §5.3 |
 | Constants | values not known at load; cycles; faults while evaluating; size and nesting bounds | §5.2 |
 | Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; expression statements | §4.2, §4.3, §4.8, §6 |
 | Statements | assignment; `if`, `for`, `break`, `continue` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
-| Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
+| Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §10.2, §10.3 |
 | Agents | an agent declared as a definition; arguments of another kind; `timeout`; `session=Per_Item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Jails and queues | a jail that sets nothing; relative paths; capacity; a `priority` setting on a service; a queue weight outside 1 to 1000 | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances` and `description`; `self` | §10, §11 |
@@ -8185,7 +8027,7 @@ Each run records a tree of what it did, one node per the steps below, each label
 
 | Node | Labelled |
 | --- | --- |
-| proc call, schema slot or call through a proc value | the proc's name and its arguments: `add(1, 10)`, `tidy()`, `lib.tidy()`, `on_done()` (a slot by its key); a proc passed as an argument by its name, `retry_with(lint, "/srv/app")` (§6.5); a proc written inline (§6.4) by the last name of what holds it and the line it is written on, `review::proc@12("api")`, `on_run::proc@30("web")`, the copies it holds not shown |
+| proc call, a struct constant's proc field or call through a proc value | the proc's name and its arguments: `add(1, 10)`, `tidy()`, `lib.tidy()`, `on_done()` (a proc field written in place by its key); a proc passed as an argument by its name, `retry_with(lint, "/srv/app")` (§6.5); a proc written inline (§6.4) by the last name of what holds it and the line it is written on, `review::proc@12("api")`, `on_run::proc@30("web")`, the copies it holds not shown |
 | `$` line, `sh(…)` and `exec(…)` | the command, an `exec` list's items shell-quoted where they need it; an `exec` node's detail is `exec` |
 | every `git` call but `git.worktree` | a `🔌` call node, `git.fetch("origin", "master")`, with the command it ran beneath it |
 | a plugin's action | a `🔌` call node, `kanban.move_to("card-7", at="Top")`, its name the plugin's own, opened once the call has returned |
@@ -8259,7 +8101,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - `afkd --install FILE` copies a file into the daemon's config folder, beside `daemon.afk`, validates the config with it there, and reloads a running daemon. It then starts the file's services, those written `autostart false` aside. It copies nothing when the config does not validate with the file or a file of that name is already there. The file joins package main, where each file's `main` is local to it, so any number of installed files may each declare one, and no other file can name it (§12.1).
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afk` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
-- It declares constants, structs, enums, schemas, type aliases, procs, agents and jails. A queue or a `daemon` block is an error. A service is skipped, as above.
+- It declares constants, structs, enums, type aliases, procs, agents and jails. A queue or a `daemon` block is an error. A service is skipped, as above.
 - A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=Per_Item` (§7.5). Write `session=Shared`, or make a session with the kind's `session`, `claude.session(…)`.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
@@ -8387,7 +8229,7 @@ test_block = 'test' string_lit block
 
 **Errors**
 
-- `a test file declares only tests, procs and constants`, at the name of each other declaration of a test file, or at `daemon` for a `daemon` block: a service, an agent, a queue, a jail, a struct, an enum, a schema, a type alias, an instance or `main`. Hint: `move <name> into a file of the package`, or for `main`, `a test file's procs help its tests; rename main`; for `daemon`, `move it into a file of the package`.
+- `a test file declares only tests, procs and constants`, at the name of each other declaration of a test file, or at `daemon` for a `daemon` block: a service, an agent, a queue, a jail, a struct, an enum, a type alias, a struct constant or `main`. Hint: `move <name> into a file of the package`, or for `main`, `a test file's procs help its tests; rename main`; for `daemon`, `move it into a file of the package`.
 
 ### 19.3 What a test may do
 

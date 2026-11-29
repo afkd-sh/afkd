@@ -295,10 +295,10 @@ impl Resolved<'_> {
         &self,
         program: &Program,
         file: FileId,
-        instance: &ast::InstanceDecl,
+        body: &ast::StructBody,
     ) -> BodyHeader {
-        let Some((pkg, decl)) = self.decl_named(program, file, &instance.schema) else {
-            return BodyHeader::Instance;
+        let Some((pkg, decl)) = self.decl_named(program, file, &body.header) else {
+            return BodyHeader::NotStruct;
         };
         let end = literal_end(
             (pkg, decl),

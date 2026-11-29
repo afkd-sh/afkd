@@ -5,12 +5,12 @@
 //!   holds a small letter, `Repo`, `Http_Request`, `HttpRequest`, `Http_request` or
 //!   `HTTPRequest`, or is `Ada_Case` with none, `T`. It only has to tell a type from a
 //!   constant, `HTTP_REQUEST`, so [`is_type_cased`] asks no more. A type is a struct, an
-//!   enum, a schema or a type alias here, and a plugin's handle type where the app reads its
+//!   enum or a type alias here, and a plugin's handle type where the app reads its
 //!   manifest. `Ada_Case` is still the language's own style, and the spelling a hint offers.
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`.
 //! - **Everything else declared is `lower_snake`:** procs, definitions (local ones
-//!   too), schema instances, parameters, locals, loop variables, struct and schema
-//!   fields and every import's `as` name. A package's name is its directory's, which
+//!   too), parameters, locals, loop variables, struct fields and every import's `as`
+//!   name. A package's name is its directory's, which
 //!   the loader checks with [`is_package_name`]. A name that binds a value, a parameter, a
 //!   local, a loop variable or an arm's binding, may start with one `_`, which says it is
 //!   unread on purpose, `_card`; see [`binding_misnaming`].
@@ -229,18 +229,9 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
                 body_names(names, body);
             }
         }
-        DeclValue::Schema(decl) => {
-            type_named(names, ident, "schema");
-            for field in &decl.fields {
-                misnamed(names, &field.name, "field", Case::Lower);
-                for param in field.slot().iter().flat_map(|slot| &slot.params) {
-                    misnamed(names, &param.name, "parameter", Case::Lower);
-                }
-            }
-        }
-        // The name's case is the resolver's: a struct's body is a constant, a schema's an
-        // instance, which only the header says.
-        DeclValue::Instance(decl) => body_names(names, &decl.body),
+        // The name's case is the resolver's: a struct's body is a constant, which only the
+        // header says.
+        DeclValue::StructBody(decl) => body_names(names, &decl.body),
         DeclValue::Alias(alias) => {
             if is_type_cased(&ident.name) {
                 type_named(names, ident, "type alias");

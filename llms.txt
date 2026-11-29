@@ -316,7 +316,7 @@ path, for an agent in a checkout, and by its web address, for one with network:
 - **The language reference**, `docs/language/reference.md`, web
   `https://afkd.sh/docs/reference`, describes every construct and quotes every error message.
   By topic: names, literals and comments are its chapter 1; types, 2; expressions, 3;
-  statements, `$` lines and the failure rules, 4; declarations, constants and schemas, 5;
+  statements, `$` lines and the failure rules, 4; declarations, constants and settings bodies, 5;
   procs, 6; packages, imports and qualified identity, 12; the standard library and the
   prelude, 14; scripts, 18.
 - **The language overview**, `docs/language/overview.md`, web `https://afkd.sh/docs/overview`,
@@ -1492,16 +1492,15 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
   holds no `.afk` file, a directory name that is not a package name, two loaded packages
   with one name, an import of `main`, a cycle.
 - **names**: undefined, duplicated, case-only duplicates, not in their case, reserved,
-  shadowing, assigning a constant, a definition, a loop variable or an instance's field, a
-  schema or an instance inside a proc, an instance of something that is not a schema, a
-  struct, enum or schema named `list`, `map` or `result`, or `List`, `Map` or `Result`.
+  shadowing, assigning a constant, a definition or a loop variable, a settings body whose
+  header names no struct, a struct, enum or type alias named `list`, `map` or `result`, or
+  `List`, `Map` or `Result`.
 - **types**: every expression, argument, return and setting value; a member outside its
   enum, a member word with no enum expected, a string where an enum is expected; a non-`bool`
   condition; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted,
   `x := nil`; `??` on a left side that is never `nil` or is a result; untyped empty literals;
   `List`, `Map` or `Result` written with a capital, which no global type is; a map key
-  read or written with a dot; interpolating a list, map, struct, schema instance,
-  result or handle; an instance written as a struct literal, a slot read as a value; a
+  read or written with a dot; interpolating a list, map, struct, result or handle; a
   proc value compared or interpolated, a proc short of a default its type marks `= _`, a
   built-in used as a value, a `proc(…)?` called unchecked.
 - **procs and calls**: a path missing its `return`, an expression statement that is not

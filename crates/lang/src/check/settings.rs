@@ -8,9 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    and_list, key, lane_of, mismatch_hint, param_local, takes_no_tools, Checker, Code, FieldKind,
-    Local, Node, Owner, PerItem, SchemaFieldOf, Scope, Site, Slot, StructField, To, Why, Words,
-    AGENT_TOOLS_MOVED, VALUE,
+    and_list, key, lane_of, mismatch_hint, param_local, takes_no_tools, Checker, Code, Local, Node,
+    Owner, PerItem, Scope, Site, Slot, StructField, To, Why, Words, AGENT_TOOLS_MOVED, VALUE,
 };
 use crate::agent::{self, AgentDecl};
 use crate::ast::{
@@ -88,12 +87,13 @@ struct AgentBlock<'c> {
     shown: &'c str,
 }
 
-/// [`SettingsCx`] for a definition's, an instance's or the `daemon` block's body.
+/// [`SettingsCx`] for a definition's, a struct constant's or the `daemon` block's body.
 struct CheckerCx<'c, 'a> {
     checker: &'c mut Checker<'a>,
     sc: &'c mut Scope<'a>,
     service: Option<Service<'a>>,
-    /// The instance whose body it is (§5.11), whose slots are code of their own.
+    /// The struct constant whose body it is (§5.3), whose proc fields written in place are
+    /// code of their own.
     instance: Option<&'a ast::Decl>,
     /// The agent whose block it is.
     agent: Option<AgentBlock<'c>>,
@@ -101,7 +101,7 @@ struct CheckerCx<'c, 'a> {
 
 impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
     fn ty(&mut self, expr: &'a Expr, expected: Option<&Type>) -> Type {
-        // An instance's fields are its value, whose reads the evaluator counted (§4.1).
+        // A struct constant's fields are its value, whose reads the evaluator counted (§4.1).
         let fields = std::mem::replace(&mut self.checker.instance_fields, self.instance.is_some());
         let ty = self
             .checker
@@ -447,7 +447,7 @@ impl<'a> CheckerCx<'_, 'a> {
         matches!(decl.value, ast::DeclValue::Proc(_)).then_some(decl)
     }
 
-    /// Slot `key`'s statements `block`, of a service of trigger `kind` or an instance,
+    /// Slot `key`'s statements `block`, of a service of trigger `kind` or a struct constant,
     /// walked as `code` with the parameters `written` names, or none when it is missing
     /// its parentheses, which is reported.
     fn walk_slot(
@@ -473,9 +473,10 @@ impl<'a> CheckerCx<'_, 'a> {
         });
     }
 
-    /// Schema slot `key` of `instance`, its statements `block`, written as `written`, or
-    /// without its parentheses, which is reported (§5.11): walked as a proc's body is,
-    /// with the parameters its schema gives, and when it returns a value, on every path.
+    /// Proc field `key` of struct constant `instance`, its statements `block`, written as
+    /// `written`, or without its parentheses, which is reported (§5.3): walked as a proc's
+    /// body is, with the parameters its field's type gives, and when it returns a value, on
+    /// every path.
     fn called(
         &mut self,
         instance: &'a ast::Decl,
@@ -529,13 +530,12 @@ impl<'a> CheckerCx<'_, 'a> {
     }
 }
 
-/// The index, in instance `decl`'s body, of the setting whose value `holds`.
+/// The index, in struct constant `decl`'s body, of the setting whose value `holds`.
 fn setting_index(decl: &ast::Decl, holds: impl Fn(&SettingValue) -> bool) -> Option<usize> {
-    let ast::DeclValue::Instance(instance) = &decl.value else {
+    let ast::DeclValue::StructBody(body) = &decl.value else {
         return None;
     };
-    instance
-        .body
+    body.body
         .settings
         .iter()
         .position(|setting| holds(&setting.value))
@@ -564,50 +564,6 @@ fn expr_of<'a>(set: &HashMap<&'a str, &'a Setting>, key: &str) -> Option<&'a Exp
         SettingValue::Expr(expr) => Some(expr),
         _ => None,
     }
-}
-
-/// The settings schema an instance of a schema with `fields` is checked against
-/// (§5.11): a value field required when it has no default and is not a `T?`, a slot
-/// required when it returns a value, and a field whose type did not read neither
-/// required nor typed (§18.1). Defaults are the evaluator's, not the check's.
-fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
-    let keys = fields
-        .iter()
-        .map(|f| {
-            let (ty, required) = match &f.kind {
-                FieldKind::Slot(sig) => {
-                    let params = sig
-                        .params
-                        .iter()
-                        .map(|p| match &p.ty {
-                            ParamTy::Is(ty) => SlotParam::new(&p.name, ty.clone()),
-                            _ => SlotParam::new(&p.name, Type::Unknown),
-                        })
-                        .collect();
-                    let required = !sig.rets.is_empty();
-                    let sig = SlotSig {
-                        timing: Timing::Called,
-                        params,
-                        rets: sig.rets.clone(),
-                    };
-                    (ValueType::Slot(sig), required)
-                }
-                FieldKind::Value(_) if unread(f.field.ty.as_ref()) => (ValueType::Unread, false),
-                FieldKind::Value(ty) => (
-                    field_value_type(ty),
-                    f.field.default.is_none() && !ty.is_optional(),
-                ),
-            };
-            Key {
-                name: f.field.name.name.clone(),
-                ty,
-                required,
-                jitter: false,
-                default: None,
-            }
-        })
-        .collect();
-    Schema::new(keys)
 }
 
 /// The settings schema a struct constant's body is checked against (§5.3): one key for each
@@ -671,13 +627,13 @@ fn unread(ty: Option<&ast::Type>) -> bool {
     }
 }
 
-/// What a schema field of type `ty` takes in an instance's body: a list's items as
+/// What a struct field of type `ty` takes in a struct constant's body: a list's items as
 /// their type takes them, an enum's members as bare words when none carries values, the
 /// enum keeping its type so the member in full or a constant of it is typed as code types
 /// it, and a carrying enum is typed as code types it too, so `stage Running(2)` and
 /// `state Queued` are written bare (§4.3, §5.2, §5.3), a map keyed by such an enum its
 /// members as keys, a `list[T]?`, `map[K, T]?` or enum `E?` as nil or what the non-optional
-/// type takes (§5.11), anything else as a value of the type.
+/// type takes (§5.3), anything else as a value of the type.
 fn field_value_type(ty: &Type) -> ValueType {
     match ty {
         Type::List(item) => ValueType::list(field_value_type(item)),
@@ -929,62 +885,36 @@ impl<'a> Checker<'a> {
         check_body(&mut cx, body, schema, site)
     }
 
-    /// An instance's body against its schema (§5.11): a value field as its type takes
-    /// it, a slot as code, and every rule of a settings body.
-    pub(super) fn instance_settings(
+    /// A struct constant's settings body (§5.3), checked against the struct's fields: a
+    /// value field as its type takes it, a proc field as code, and every rule of a settings
+    /// body. Its calls run at load as a constant's do.
+    pub(super) fn struct_body_settings(
         &mut self,
         sc: &mut Scope<'a>,
         decl: &'a ast::Decl,
-        instance: &'a ast::InstanceDecl,
+        body: &'a ast::StructBody,
     ) {
-        let ty = self.instance_type(decl, instance);
-        // A struct's body, the value of a constant (§5.3): checked against the struct's
-        // fields, its calls run at load as a constant's do, and nothing is recorded as an
-        // instance of a schema.
-        if let Type::Struct { .. } = &ty {
-            let (Some(fields), Some((_, declared))) =
-                (self.struct_fields(&ty), self.struct_decl(&ty))
-            else {
-                return self.untyped_body(sc, &instance.body, None);
-            };
-            let schema = struct_schema(&fields, declared);
-            let site = BodySite {
-                what: kind_text(&instance.schema),
-                span: decl.name.span,
-            };
-            let load_calls = std::mem::replace(&mut sc.load_calls, true);
-            let mut cx = CheckerCx {
-                checker: self,
-                sc: &mut *sc,
-                service: None,
-                instance: Some(decl),
-                agent: None,
-            };
-            check_body(&mut cx, &instance.body, &schema, &site);
-            sc.load_calls = load_calls;
-            return;
-        }
-        let (Some(fields), Type::Schema { pkg, name }) = (self.schema_fields(&ty), &ty) else {
-            // A header naming no schema, which the resolver reports.
-            return self.untyped_body(sc, &instance.body, None);
+        let ty = self.struct_body_type(decl, body);
+        let (Some(fields), Some((_, declared))) = (self.struct_fields(&ty), self.struct_decl(&ty))
+        else {
+            // A header naming no struct, which the resolver reports.
+            return self.untyped_body(sc, &body.body, None);
         };
-        self.instances
-            .entry((pkg.clone(), name.clone()))
-            .or_default()
-            .push(key(decl));
-        let schema = user_schema(&fields);
+        let schema = struct_schema(&fields, declared);
         let site = BodySite {
-            what: format!("instance of {}", kind_text(&instance.schema)),
+            what: kind_text(&body.header),
             span: decl.name.span,
         };
+        let load_calls = std::mem::replace(&mut sc.load_calls, true);
         let mut cx = CheckerCx {
             checker: self,
-            sc,
+            sc: &mut *sc,
             service: None,
             instance: Some(decl),
             agent: None,
         };
-        check_body(&mut cx, &instance.body, &schema, &site);
+        check_body(&mut cx, &body.body, &schema, &site);
+        sc.load_calls = load_calls;
     }
 
     /// Types every setting of `body` for its own consistency only: its schema is not
@@ -2312,7 +2242,7 @@ impl<'a> Checker<'a> {
                         )
                         .note("on_start and on_stop are not part of a run")
                     } else {
-                        // A schema's slot takes what its callers pass (§5.11).
+                        // A struct's proc field takes what its callers pass (§5.3).
                         let verb = match sig.timing {
                             Timing::Called => "takes",
                             _ => "gives",
@@ -2366,7 +2296,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Proc `decl`, named at `expr` of `file` as the code of slot `key`, against `sig`, the
-    /// signature trigger kind `kind` or an instance's schema gives the slot (§12.6, §5.11):
+    /// signature trigger kind `kind` or a struct constant's field type gives it (§12.6, §5.3):
     /// its type must fit the slot's, the same parameter types in order, none named-only, and
     /// the same returns, the names free.
     pub(super) fn named_slot(

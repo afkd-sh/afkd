@@ -778,7 +778,7 @@ fn package_identities_name_the_model() {
 
 #[test]
 fn local_definitions_lower_under_their_hidden_identities() {
-    // A local agent, sandbox and proc (reference §5.6) are ordinary items of the model,
+    // A local agent, sandbox and proc (reference §5.4) are ordinary items of the model,
     // named `<owner>::<name>` in the owner's namespace; the daemon's services are only
     // the top-level one.
     let dir = tempfile::tempdir().expect("a temp dir");

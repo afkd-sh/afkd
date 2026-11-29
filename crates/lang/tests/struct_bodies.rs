@@ -17,8 +17,8 @@ use crate::support::{
     tree, with_env,
 };
 
-/// The reference §5.4 example with a proc that ships every struct constant: the case that
-/// checks it clean.
+/// The reference §2.5 and §5.3 example with a proc that ships every struct constant: the
+/// case that checks it clean.
 const EXAMPLE: &str = include_str!("conformance/structs/the_card_example_validates.afk");
 
 /// The IR of a tree of `files`, which must build clean.

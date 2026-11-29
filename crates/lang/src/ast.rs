@@ -155,10 +155,9 @@ pub enum DeclValue {
     Struct(StructDecl),
     /// An enum type: `enum { member, … }` (reference §2.4).
     Enum(EnumDecl),
-    /// A schema: `schema { field: type, … }` (reference §5.4).
-    Schema(SchemaDecl),
-    /// An instance of a schema: `Target { key value … }` (reference §5.5).
-    Instance(InstanceDecl),
+    /// A struct constant written as a settings body: `Target { key value … }` (reference
+    /// §5.3).
+    StructBody(StructBody),
     /// A type alias: `Paths :: list[str]`, a second name for the type written (reference
     /// §2.14).
     Alias(AliasDecl),
@@ -189,8 +188,7 @@ impl DeclValue {
             Self::Proc(proc) => proc.span,
             Self::Struct(decl) => decl.span,
             Self::Enum(decl) => decl.span,
-            Self::Schema(decl) => decl.span,
-            Self::Instance(decl) => decl.span,
+            Self::StructBody(decl) => decl.span,
             Self::Alias(decl) => decl.ty.span,
         }
     }
@@ -452,7 +450,7 @@ pub struct FieldDecl {
     /// The field's name.
     pub name: Ident,
     /// Its type; `None` only for `name := default`, whose type is its default's
-    /// (reference §5.4). A type that does not read is an `Error` type, not `None`.
+    /// (reference §2.5). A type that does not read is an `Error` type, not `None`.
     pub ty: Option<Type>,
     /// Its default, a load-time value a literal that leaves the field out holds.
     pub default: Option<Expr>,
@@ -532,54 +530,15 @@ pub fn built_member(name: &str, values: usize) -> String {
     format!("{name}({})", vec!["…"; values].join(", "))
 }
 
-/// `schema { field: type, … }` (reference §5.4).
+/// `Target { key value … }`, a struct constant written as a settings body (reference §5.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemaDecl {
-    /// The fields, in order; the parser reports an empty list.
-    pub fields: Vec<SchemaField>,
-    /// From `schema` to the closing `}`.
-    pub span: Span,
-    /// The comments and blank lines before its closing `}`.
-    pub end: Trivia,
-}
-
-/// One field of a schema: `name: type`, `name: type = default`, `name := default`, or a
-/// code slot `name: proc(params)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemaField {
-    /// The field's name.
-    pub name: Ident,
-    /// Its type; `None` for `name := default`, whose type is its default's (§5.4).
-    pub ty: Option<Type>,
-    /// Its default, a load-time value; a slot field never has one.
-    pub default: Option<Expr>,
-    /// From the name to the end of the type or default.
-    pub span: Span,
-    /// Its comments and the blank lines before it.
-    pub trivia: Trivia,
-    /// The text of the `///` lines directly above it (reference §1.2).
-    pub description: Option<String>,
-}
-
-impl SchemaField {
-    /// The slot's signature, when the field is a code slot.
-    #[must_use]
-    pub fn slot(&self) -> Option<&ProcType> {
-        match &self.ty.as_ref()?.kind {
-            TypeKind::Proc(sig) => Some(sig),
-            _ => None,
-        }
-    }
-}
-
-/// `Target { key value … }`, an instance of a schema (reference §5.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstanceDecl {
-    /// The schema: `Target`, `deploy.Target`.
-    pub schema: QName,
+pub struct StructBody {
+    /// The header, the name the body fills in: `Target`, `deploy.Target`. The resolver
+    /// judges that it names a struct.
+    pub header: QName,
     /// The settings.
     pub body: Body,
-    /// From the schema's name to the body's `}`.
+    /// From the header's name to the body's `}`.
     pub span: Span,
 }
 
@@ -651,7 +610,7 @@ pub enum TypeKind {
     /// `T?`, a `T` or `nil` (reference §2.6).
     Optional(Box<Type>),
     /// A named type: a std type such as `afkd.Run` or `claude.Agent`, a plugin's
-    /// handle type such as `kanban.Card`, or a user struct, enum, schema or type alias,
+    /// handle type such as `kanban.Card`, or a user struct, enum or type alias,
     /// bare (`Repo`) or of another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
     /// A named type with types in brackets: an agent, session or reply type and the type of
@@ -664,8 +623,8 @@ pub enum TypeKind {
         /// The types in the brackets, in order: at least one.
         args: Vec<Type>,
     },
-    /// `proc(params) -> T`: a proc value's type (reference §2.7), or a code slot's signature
-    /// as the whole type of a schema's field (reference §5.4). Boxed, so no type grows.
+    /// `proc(params) -> T`: a proc value's type (reference §2.7), also the type of a
+    /// struct's proc field (reference §2.5). Boxed, so no type grows.
     Proc(Box<ProcType>),
     /// `!`: the return type of a proc that never returns (reference §6.1), written only alone
     /// after the `->` of a proc or a proc type.
@@ -680,9 +639,8 @@ pub enum TypeKind {
     Error,
 }
 
-/// `proc(name: T, ~name: T = _, …) -> R`: a proc value's type (reference §2.7), or the
-/// signature of a schema's code slot (reference §5.4), whose parameters are positional and
-/// required.
+/// `proc(name: T, ~name: T = _, …) -> R`: a proc value's type (reference §2.7), also the
+/// type of a struct's proc field (reference §2.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcType {
     /// The parameters, in order; each is named and typed.
@@ -804,7 +762,7 @@ pub enum SettingValue {
     },
     /// Statements in braces with no parameter list. Empty braces `{ }` read as an empty
     /// block too, so the checker takes an empty `Block` for an empty map or body where
-    /// its schema wants one; a code slot written this way lacks its proc.
+    /// its type wants one; a code slot written this way lacks its proc.
     Block(Block),
     /// A code slot: `on_run proc(run, card) { … }` (reference §10.3).
     Slot(Slot),
@@ -1077,7 +1035,7 @@ pub enum StmtKind {
     Expr(Expr),
     /// A `$` line run as a statement (reference §4.10).
     Shell(ShellLine),
-    /// A local `name :: value` (reference §5.6). Boxed, so no statement grows; its
+    /// A local `name :: value` (reference §5.4). Boxed, so no statement grows; its
     /// trivia is the statement's, and the inner [`Decl::trivia`] stays empty.
     Decl(Box<Decl>),
 }
@@ -2005,8 +1963,8 @@ pub(crate) fn join_doc(run: &[Comment]) -> Option<String> {
 /// - anything else, such as a comment before an operator, trails the innermost node
 ///   it sits in.
 ///
-/// The last run of `///` lines leading a declaration of any kind, a struct field, a
-/// schema field or slot, or an enum member, with no blank line inside it or after it, is
+/// The last run of `///` lines leading a declaration of any kind, a struct field or an
+/// enum member, with no blank line inside it or after it, is
 /// also that node's description ([`Trivia::description`]; a proc's stops at its first tag).
 /// The run of `///` lines opening the leading comments of the file's first import or
 /// declaration, with no blank line inside it and one after it, is the file's description

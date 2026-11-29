@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.4, 5.5
+// spec: 2.5, 5.3
 // A proc field is called in the caller's context with its struct's signature, through a
 // struct constant named outright or any value of the struct's type, and returns its value;
 // one no constant writes is called after a nil check.

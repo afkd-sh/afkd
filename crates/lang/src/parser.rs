@@ -9,12 +9,11 @@ use crate::agent::AgentDecl;
 use crate::ast::{
     self, agent_callee, AliasDecl, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue,
     DefKind, Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File,
-    ForHead, ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, JailedExpr,
-    LetName, MapEntry, MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody,
-    ParallelExpr, Param, Pattern, PatternKind, PatternPlace, PlaceKind, Proc, ProcType, QName,
-    SchemaDecl, SchemaField, Setting, SettingValue, ShellLine, Slot, SlotParam, Stmt, StmtKind,
-    StrKind, StrLit, StrPart, StructDecl, Test, Trivia, Type, TypeKind, TypeParam, UnaryOp,
-    WithExpr,
+    ForHead, ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, Item, JailedExpr, LetName,
+    MapEntry, MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody, ParallelExpr, Param,
+    Pattern, PatternKind, PatternPlace, PlaceKind, Proc, ProcType, QName, Setting, SettingValue,
+    ShellLine, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructBody, StructDecl,
+    Test, Trivia, Type, TypeKind, TypeParam, UnaryOp, WithExpr,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -263,16 +262,6 @@ pub(crate) fn nesting_too_deep(span: Span) -> Diagnostic {
     ))
 }
 
-/// "a slot field has no default" at `span`, for the slot field `field` whose
-/// parameters' names are `params`, which the hint writes as an instance's head does, the
-/// types left to the schema. The checker reports it too, for a `field := default` whose
-/// default is a proc.
-pub(crate) fn slot_default(span: Span, field: &str, params: &str) -> Diagnostic {
-    Diagnostic::error(span, "a slot field has no default").hint(format!(
-        "leave it out of an instance to do nothing, or write it there: `{field} proc({params}) {{ … }}`"
-    ))
-}
-
 /// "positional parameter `name` follows a named-only one" at `span`, in a proc's parameters
 /// or a proc type's (§8.1, §5.1).
 pub(crate) fn positional_after_named(span: Span, name: &str) -> Diagnostic {
@@ -455,15 +444,6 @@ enum ParamsOf {
     Inline,
 }
 
-/// What a `proc(…)` type is read as.
-#[derive(Clone, Copy)]
-enum ProcTypeAt {
-    /// A type like any other (§5.1): a proc value's.
-    Type,
-    /// A schema field's whole type: a code slot's signature (§5.11).
-    Slot,
-}
-
 /// Whose return types are read, which decides how a `?` after several is met.
 #[derive(Clone, Copy)]
 enum RetsAt {
@@ -471,8 +451,6 @@ enum RetsAt {
     Decl,
     /// A proc type's, starting at its `proc`.
     Type(usize),
-    /// A schema slot's, which reports any `?` after it itself.
-    Slot,
     /// A reply type's after an agent kind or a named type, where `->` is no proc's.
     Reply,
 }
@@ -1361,11 +1339,10 @@ impl<'s> Parser<'s> {
             // naming check judges (§5.12).
             TokenKind::Kw(Keyword::Proc) => DeclValue::Alias(AliasDecl {
                 type_params: Vec::new(),
-                ty: self.proc_type(Some(&name.name), ProcTypeAt::Type)?,
+                ty: self.proc_type(Some(&name.name))?,
             }),
             TokenKind::Kw(Keyword::Struct) => DeclValue::Struct(self.struct_decl()?),
             TokenKind::Kw(Keyword::Enum) => DeclValue::Enum(self.enum_decl()?),
-            TokenKind::Kw(Keyword::Schema) => DeclValue::Schema(self.schema_decl()?),
             _ => match self.alias_type(&name.name, type_params.as_ref().map_or(&[], |(p, _)| p)) {
                 Some(ty) => DeclValue::Alias(AliasDecl {
                     type_params: Vec::new(),
@@ -1430,13 +1407,13 @@ impl<'s> Parser<'s> {
         Ok((params, span))
     }
 
-    /// What the declaration of `name` declares when it names no type: a definition, an
-    /// instance, a constant or an agent.
+    /// What the declaration of `name` declares when it names no type: a definition, a
+    /// struct body, a constant or an agent.
     fn value_decl(&mut self, name: &str) -> PResult<DeclValue> {
         match self.peek_kind() {
             TokenKind::Ident(word) => match self.def_kind(word) {
                 Some(kind) => Ok(DeclValue::Def(self.definition(name, kind)?)),
-                None if self.at_instance() => Ok(DeclValue::Instance(self.instance()?)),
+                None if self.at_struct_body() => Ok(DeclValue::StructBody(self.struct_body()?)),
                 None => self.const_or_agent(),
             },
             _ => self.const_or_agent(),
@@ -1640,12 +1617,11 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// The return types after the parameters of a proc, a proc type or a slot type, of
-    /// the one named `owner`, at `at`: `-> T`, `-> (A, B)`, or none. One type in
-    /// parentheses is that type, so `-> (T)?` returns a `T?`; a `?` after several is
-    /// reported, every mark eaten, except in a slot field, whose own rule reports it. A
-    /// type in parentheses that fails to parse is skipped and an `Error` type stands in,
-    /// so the proc still returns as many values.
+    /// The return types after the parameters of a proc or a proc type, of the one named
+    /// `owner`, at `at`: `-> T`, `-> (A, B)`, or none. One type in parentheses is that
+    /// type, so `-> (T)?` returns a `T?`; a `?` after several is reported, every mark
+    /// eaten. A type in parentheses that fails to parse is skipped and an `Error` type
+    /// stands in, so the proc still returns as many values.
     fn rets(&mut self, owner: Option<&str>, at: RetsAt) -> PResult<Vec<Type>> {
         if self.eat(&TokenKind::Arrow).is_none() {
             return Ok(Vec::new());
@@ -1678,7 +1654,7 @@ impl<'s> Parser<'s> {
         Ok(match <[Type; 1]>::try_from(rets) {
             Ok([one]) => vec![self.optional_suffix(start, one)],
             Err(rets) => {
-                if !matches!(at, RetsAt::Slot) && self.at_optional_mark() {
+                if self.at_optional_mark() {
                     self.optional_return_list(at, &rets);
                 }
                 rets
@@ -1700,7 +1676,7 @@ impl<'s> Parser<'s> {
             RetsAt::Type(_) => {
                 "drop the ?, or write (proc(…) -> !)? for a proc value that may be nil"
             }
-            RetsAt::Decl | RetsAt::Slot | RetsAt::Reply => "drop the ?",
+            RetsAt::Decl | RetsAt::Reply => "drop the ?",
         };
         self.diags
             .push(Diagnostic::error(mark, "`!` is never optional").hint(hint));
@@ -1743,7 +1719,7 @@ impl<'s> Parser<'s> {
                 let proc = &self.src[start..close];
                 format!("write `({proc})?` for a proc that may be nil, or {values}")
             }
-            RetsAt::Decl | RetsAt::Slot | RetsAt::Reply => format!("write {values}"),
+            RetsAt::Decl | RetsAt::Reply => format!("write {values}"),
         };
         self.diags.push(
             Diagnostic::error(mark, "several return values are not optional together").hint(hint),
@@ -1827,7 +1803,7 @@ impl<'s> Parser<'s> {
                 )
                 .note(
                     "only a slot written in place takes its parameters' types from its kind or \
-                     its schema",
+                     its struct",
                 )
                 .hint(format!(
                     "write `{0}: T`, `{0} := default` or `{0}: T = default`",
@@ -1856,7 +1832,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// The braced items of a `struct`, `schema` or `enum` declaration, at its keyword
+    /// The braced items of a `struct` or `enum` declaration, at its keyword
     /// `kw`, read by `item` with line breaks insignificant as in a map literal, and the
     /// declaration's span; an empty one is reported.
     fn decl_items<T>(
@@ -1926,144 +1902,37 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `schema { field: type, … }` (§5.11), at `schema`. Newlines inside the braces are
-    /// insignificant, as in a struct's.
-    fn schema_decl(&mut self) -> PResult<SchemaDecl> {
-        let (fields, span) = self.decl_items("schema", Noun::Fields, Self::schema_field)?;
-        Ok(SchemaDecl {
-            fields,
-            span,
-            end: Trivia::NONE,
-        })
-    }
-
-    /// `name: type`, `name: type = default`, `name := default` or a slot
-    /// `name: proc(params) -> T`. A slot's default and an optional slot are reported and
-    /// read past, so the fields after them still parse. A `:`, type or default that
-    /// fails to parse is skipped and an `Error` stands in for it, so the field keeps its
-    /// place and an instance setting it is not also an unknown setting.
-    fn schema_field(&mut self) -> PResult<SchemaField> {
-        let mutable = self.eat_mut();
-        self.stray_mut(mutable, MUT_ON_FIELD);
-        let name = self.ident("a field name")?;
-        if self.eat(&TokenKind::ColonEq).is_some() {
-            let default = self.item_expr(&TokenKind::RBrace)?;
-            return Ok(SchemaField {
-                span: self.since(name.span.start),
-                name,
-                ty: None,
-                default: Some(default),
-                trivia: Trivia::NONE,
-                description: None,
-            });
-        }
-        let ty = self.item_part(
-            &TokenKind::RBrace,
-            |p| p.schema_field_type(&name),
-            error_type,
-        )?;
-        let mut default = match self.eat(&TokenKind::Eq) {
-            Some(_) => Some(self.item_expr(&TokenKind::RBrace)?),
-            None => None,
-        };
-        if let (TypeKind::Proc(slot), Some(value)) = (&ty.kind, &default) {
-            let params: Vec<&str> = slot.params.iter().map(|p| p.name.name.as_str()).collect();
-            self.diags
-                .push(slot_default(value.span, &name.name, &params.join(", ")));
-            default = None;
-        }
-        Ok(SchemaField {
-            span: self.since(name.span.start),
-            name,
-            ty: Some(ty),
-            default,
-            trivia: Trivia::NONE,
-            description: None,
-        })
-    }
-
-    /// `: type` or `: proc(params) -> T` after a schema field's `name`, reporting an
-    /// optional slot.
-    fn schema_field_type(&mut self, name: &Ident) -> PResult<Type> {
-        self.expect(&TokenKind::Colon, "`:` and the field's type")?;
-        Ok(if self.at_kw(Keyword::Proc) {
-            let ty = self.proc_type(Some(&name.name), ProcTypeAt::Slot)?;
-            if let Some(mark) = self.eat(&TokenKind::Question) {
-                self.optional_slot(mark);
-            }
-            ty
-        } else {
-            let ty = self.ty(Some(&name.name))?;
-            // `(proc() -> T)?`: a proc value field would be a slot filled by name.
-            if let TypeKind::Optional(inner) = &ty.kind {
-                if matches!(inner.kind, TypeKind::Proc(_)) {
-                    self.optional_slot(Span::new(ty.span.end - 1, ty.span.end));
-                }
-            }
-            ty
-        })
-    }
-
-    /// Reports the `?` at `mark` that makes a schema's slot field optional.
-    fn optional_slot(&mut self, mark: Span) {
-        self.diags.push(
-            Diagnostic::error(mark, "a slot field is never optional")
-                .hint("a slot that returns nothing may be left out of an instance already"),
-        );
-    }
-
     /// `proc(name: T, …) -> R` (§5.1, §8.1), at `proc`, of the parameter, field or proc
-    /// named `owner`, at `at`: a proc value's type, or a schema slot's signature as a
-    /// field's whole type (§5.11). A parameter without a type is reported, and read as
-    /// untyped.
-    fn proc_type(&mut self, owner: Option<&str>, at: ProcTypeAt) -> PResult<Type> {
+    /// named `owner`: a proc value's type. A parameter without a type is reported, and read
+    /// as untyped.
+    fn proc_type(&mut self, owner: Option<&str>) -> PResult<Type> {
         let start = self.bump().start;
-        let (noun, expected) = match at {
-            ProcTypeAt::Type => ("proc type", "`(` and the proc type's parameters"),
-            ProcTypeAt::Slot => ("slot type", "`(` and the slot's parameters"),
-        };
-        let open = self.expect(&TokenKind::LParen, expected)?;
-        let params = self.comma_list(open, Noun::Params, |p| p.type_param(&TokenKind::RParen, at));
+        let open = self.expect(&TokenKind::LParen, "`(` and the proc type's parameters")?;
+        let params = self.comma_list(open, Noun::Params, |p| p.type_param(&TokenKind::RParen));
         for param in params.iter().filter(|p| p.ty.is_none()) {
             let name = &param.name.name;
             self.diags.push(
                 Diagnostic::error(
                     param.span,
-                    format!("parameter `{name}` of a {noun} needs a type"),
+                    format!("parameter `{name}` of a proc type needs a type"),
                 )
                 .hint(format!("write `{name}: T`")),
             );
         }
-        let rets_at = match at {
-            ProcTypeAt::Type => {
-                self.type_param_order(&params);
-                RetsAt::Type(start)
-            }
-            ProcTypeAt::Slot => RetsAt::Slot,
-        };
-        let rets = self.rets(owner, rets_at)?;
+        self.type_param_order(&params);
+        let rets = self.rets(owner, RetsAt::Type(start))?;
         Ok(Type {
             kind: TypeKind::Proc(Box::new(ProcType { params, rets })),
             span: self.since(start),
         })
     }
 
-    /// `[mut] [~] name: T [= _]` in a proc type's parameter list closed by `close` (§5.1),
-    /// or `name: T` in a slot type's (§5.11), as `at` says. A value written in place of
-    /// the `_` is reported and read as one. A `mut` in a slot type is reported and
-    /// dropped.
-    fn type_param(&mut self, close: &TokenKind, at: ProcTypeAt) -> PResult<TypeParam> {
+    /// `[mut] [~] name: T [= _]` in a proc type's parameter list closed by `close` (§5.1).
+    /// A value written in place of the `_` is reported and read as one.
+    fn type_param(&mut self, close: &TokenKind) -> PResult<TypeParam> {
         let start = self.peek().span.start;
-        let mut mutable = self.eat_mut();
-        if matches!(at, ProcTypeAt::Slot) {
-            if let Some(span) = mutable.take() {
-                self.mut_slot_param(span, "drop the mut: a slot is passed copies");
-            }
-        }
-        let named_only = match at {
-            ProcTypeAt::Type => self.eat(&TokenKind::Tilde),
-            ProcTypeAt::Slot => None,
-        };
+        let mutable = self.eat_mut();
+        let named_only = self.eat(&TokenKind::Tilde);
         if let (Some(_), Some(tilde)) = (mutable, named_only) {
             self.diags
                 .push(Diagnostic::error(tilde, MUT_PARAM_POSITIONAL).hint("drop the ~"));
@@ -2073,23 +1942,22 @@ impl<'s> Parser<'s> {
             Some(_) => Some(self.item_ty(Some(&name.name), close)?),
             None => None,
         };
-        let default = match at {
-            ProcTypeAt::Type if self.at(&TokenKind::Eq) => {
-                let written = self.src[start..self.last_end].to_owned();
-                self.bump();
-                let value = self.item_expr(close)?;
-                if !matches!(&value.kind, ExprKind::Name(name) if name == "_") {
-                    self.diags.push(
-                        Diagnostic::error(
-                            value.span,
-                            "a proc type marks a default with _, not a value",
-                        )
-                        .hint(format!("write {written} = _")),
-                    );
-                }
-                Some(value.span)
+        let default = if self.at(&TokenKind::Eq) {
+            let written = self.src[start..self.last_end].to_owned();
+            self.bump();
+            let value = self.item_expr(close)?;
+            if !matches!(&value.kind, ExprKind::Name(name) if name == "_") {
+                self.diags.push(
+                    Diagnostic::error(
+                        value.span,
+                        "a proc type marks a default with _, not a value",
+                    )
+                    .hint(format!("write {written} = _")),
+                );
             }
-            _ => None,
+            Some(value.span)
+        } else {
+            None
         };
         if let (Some(_), Some(default)) = (mutable, default) {
             self.mut_param_default(default, &name, ty.as_ref());
@@ -2124,10 +1992,10 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// Whether `name :: QName {` here, after the `::`, declares an instance of a schema:
-    /// the `{` on the qualified name's line, and not a struct literal's (see the module
-    /// docs).
-    fn at_instance(&self) -> bool {
+    /// Whether `name :: QName {` here, after the `::`, declares a struct constant as a
+    /// settings body: the `{` on the qualified name's line, and not a struct literal's (see
+    /// the module docs).
+    fn at_struct_body(&self) -> bool {
         let mut i = self.index(0);
         loop {
             if !matches!(self.tokens[i].kind, TokenKind::Ident(_)) {
@@ -2148,13 +2016,14 @@ impl<'s> Parser<'s> {
             && !self.struct_lit_at(brace, name_end, last)
     }
 
-    /// `QName { body }`, an instance of a schema (§5.11), at the schema's name.
-    fn instance(&mut self) -> PResult<InstanceDecl> {
-        let schema = self.qname("a schema")?;
+    /// `QName { body }`, a struct constant as a settings body (§5.3), at the header's name.
+    /// The resolver judges that the header names a struct.
+    fn struct_body(&mut self) -> PResult<StructBody> {
+        let header = self.qname("a struct")?;
         let body = self.body()?;
-        Ok(InstanceDecl {
-            span: self.since(schema.span.start),
-            schema,
+        Ok(StructBody {
+            span: self.since(header.span.start),
+            header,
             body,
         })
     }
@@ -2282,7 +2151,7 @@ impl<'s> Parser<'s> {
                 let name = self.qname("a type")?;
                 self.named_type(owner, name)?
             }
-            TokenKind::Kw(Keyword::Proc) => self.proc_type(owner, ProcTypeAt::Type)?.kind,
+            TokenKind::Kw(Keyword::Proc) => self.proc_type(owner)?.kind,
             // `!` anywhere but alone after a proc's `->`, which `ret_list` reads.
             TokenKind::Bang => {
                 let span = self.bump();

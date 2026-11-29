@@ -336,32 +336,11 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                 &format!("{name} :: enum {{ {} }}{doc}", members.join(", ")),
             );
         }
-        DeclValue::Schema(decl) => {
-            let fields: Vec<String> = decl
-                .fields
-                .iter()
-                .map(|field| {
-                    let t = field.ty.as_ref().map_or_else(|| "<none>".into(), ty);
-                    let doc = described(field.description.as_deref());
-                    match &field.default {
-                        Some(default) => {
-                            format!("{}: {t} = {}{doc}", field.name.name, expr(default))
-                        }
-                        None => format!("{}: {t}{doc}", field.name.name),
-                    }
-                })
-                .collect();
+        DeclValue::StructBody(decl) => {
             line(
                 out,
                 depth,
-                &format!("{name} :: schema {{ {} }}{doc}", fields.join(", ")),
-            );
-        }
-        DeclValue::Instance(decl) => {
-            line(
-                out,
-                depth,
-                &format!("{name} :: {}{doc}", qname(&decl.schema)),
+                &format!("{name} :: {}{doc}", qname(&decl.header)),
             );
             dump_settings(&decl.body, depth + 1, out);
         }
@@ -1043,16 +1022,7 @@ fn hold_decl<'a>(decl: &'a Decl, out: &mut Vec<Holder<'a>>) {
             }
             hold(out, decl.span, Held::End, &decl.end);
         }
-        DeclValue::Schema(decl) => {
-            for field in &decl.fields {
-                hold(out, field.span, Held::Node, &field.trivia);
-                if let Some(default) = &field.default {
-                    hold_expr(default, out);
-                }
-            }
-            hold(out, decl.span, Held::End, &decl.end);
-        }
-        DeclValue::Instance(decl) => hold_body(&decl.body, out),
+        DeclValue::StructBody(decl) => hold_body(&decl.body, out),
         DeclValue::Alias(_) => {}
     }
 }
@@ -1779,6 +1749,30 @@ pub(crate) fn check_diagnostics(dir: &Path) -> Vec<afkd_lang::Diagnostic> {
         .diagnostics
         .into_iter()
         .map(|d| d.diagnostic)
+        .collect()
+}
+
+/// The loader's diagnostics for `dir`'s `daemon.afk`, then the resolver's, then the
+/// checker's, as [`typecheck`] gathers them but not rendered, with no plugins installed
+/// and an empty environment.
+pub(crate) fn load_diagnostics(dir: &Path) -> Vec<afkd_lang::Diagnostic> {
+    let program = load_dir(dir, &[]);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&[], &env));
+    let schemas = TestSchemas::new();
+    let opts = CheckOptions {
+        installed: &[],
+        schemas: &schemas,
+        env: &env,
+        evaluation: Evaluation::Load,
+    };
+    let checked = afkd_lang::check(&program, &resolved, &opts);
+    program
+        .diagnostics
+        .iter()
+        .chain(&resolved.diagnostics)
+        .chain(&checked.diagnostics)
+        .map(|d| d.diagnostic.clone())
         .collect()
 }
 

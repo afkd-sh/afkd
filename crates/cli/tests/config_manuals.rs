@@ -1921,7 +1921,7 @@ fn declares_an_agent_by_call(line: &str) -> bool {
 #[test]
 fn no_doc_or_afk_file_declares_an_agent_by_call() {
     // An agent declared with `::` is its block, `name :: agent(claude) { … }`, at the top level
-    // and in a proc's block alike (reference §5.6, §7.1, lang-v2 decision 279): no page, manual
+    // and in a proc's block alike (reference §5.4, §7.1, lang-v2 decision 279): no page, manual
     // or config file in the tree, untracked ones included, declares one by its call; the call
     // is for a `:=` local. A text scan, so lang-v2's bare fences and a file no fence test
     // parses are read too. A conformance line that pins an error is the error's case. The one
@@ -1990,7 +1990,7 @@ fn no_doc_or_afk_file_declares_an_agent_by_call() {
     assert!(
         calls.is_empty(),
         "{} agent(s) declared with :: and made by a call: write name :: agent(<kind>) -> T {{ … }} \
-         (reference §5.6, §7.1, lang-v2 decision 279), or a := local for a call:\n{}",
+         (reference §5.4, §7.1, lang-v2 decision 279), or a := local for a call:\n{}",
         calls.len(),
         calls.join("\n")
     );

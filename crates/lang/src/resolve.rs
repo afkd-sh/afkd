@@ -53,11 +53,11 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 37] = [
+const RESERVED: [&str; 36] = [
     "package", "import", "proc", "if", "else", "match", "for", "in", "return", "break", "continue",
-    "with", "jailed", "parallel", "struct", "enum", "schema", "true", "false", "nil", "self",
-    "mut", "ask", "test", "agent", "jail", "queue", "unqueue", "service", "sh", "exec", "len",
-    "int", "float", "fail", "inspect", "ok",
+    "with", "jailed", "parallel", "struct", "enum", "true", "false", "nil", "self", "mut", "ask",
+    "test", "agent", "jail", "queue", "unqueue", "service", "sh", "exec", "len", "int", "float",
+    "fail", "inspect", "ok",
 ];
 
 /// Whether a bare word in a type position names a primitive type (§5.1).
@@ -67,13 +67,9 @@ fn is_primitive(word: &str) -> bool {
         .any(|(primitive, _)| *primitive == word)
 }
 
-/// What an instance's header names, for a hint where it names something else (§5.11).
-const SCHEMA_HINT: &str =
-    "an instance fills in a schema, declared with Name :: schema { field: type, … }";
-
-/// Why an instance's fields are not assigned (§5.11).
-pub(crate) const INSTANCE_FIXED: &str =
-    "an instance is fixed at load; copy the field into a local with mut name := …";
+/// What a settings body's header names, for a hint where it names something else (§5.3).
+const STRUCT_HINT: &str =
+    "a settings body fills in a struct, declared with Name :: struct { field: type, … }";
 
 /// Why a local, parameter or loop variable cannot take a name (§7.2).
 const BLOCK_SHADOW_HINT: &str =
@@ -565,8 +561,9 @@ pub(crate) enum TypeUse {
     /// The name of a struct literal, `Name{ … }`: what is not a struct the checker
     /// reports as not built from a literal.
     Literal,
-    /// The schema an instance fills in, `name :: Target { … }` (§5.11): only a schema.
-    Instance,
+    /// The header of a settings body that names no struct, `NAME :: Target { … }` (§5.3):
+    /// the name is judged and reported as not a struct.
+    Header,
     /// The struct a top-level constant's settings body fills in, `NAME :: Team { … }`
     /// (§5.3): a struct, itself or through an alias.
     Constant,
@@ -576,7 +573,7 @@ pub(crate) enum TypeUse {
     Alias,
 }
 
-/// What the header of a top-level `NAME :: Header { … }` names (§5.3, §5.11).
+/// What the header of a top-level `NAME :: Header { … }` names (§5.3).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BodyHeader {
     /// A struct with no type parameters to give, itself or through an alias: the body
@@ -584,8 +581,9 @@ pub(crate) enum BodyHeader {
     Constant,
     /// A struct or alias that takes type parameters, which a body cannot give.
     Refused,
-    /// Anything else: a schema, which the body is an instance of, or what is no type.
-    Instance,
+    /// Anything else, which names no struct: an enum, an alias of no struct, another type
+    /// or no type.
+    NotStruct,
 }
 
 /// [`BodyHeader`] of `decl`, a header's declaration after its bare-name aliases, where
@@ -593,7 +591,7 @@ pub(crate) enum BodyHeader {
 /// builds.
 fn body_header(decl: &ast::Decl, ends_at_struct: bool) -> BodyHeader {
     match (ends_at_struct, decl.type_params().is_empty()) {
-        (false, _) => BodyHeader::Instance,
+        (false, _) => BodyHeader::NotStruct,
         (true, true) => BodyHeader::Constant,
         (true, false) => BodyHeader::Refused,
     }
@@ -790,8 +788,8 @@ enum BodyOf<'p> {
     LocalAgent,
     /// The `daemon` block's: a call runs at load.
     Daemon,
-    /// A schema instance's, whose values the constant evaluator reads (§5.5).
-    Instance,
+    /// A struct constant's settings body, whose values the constant evaluator reads (§5.3).
+    StructBody,
 }
 
 /// Where the code walk is: the file, its package, the scope stack and what it is in.
@@ -1076,7 +1074,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
         );
     }
 
-    /// Reports `decl` when it declares a struct, enum, schema or type alias under a global
+    /// Reports `decl` when it declares a struct, enum or type alias under a global
     /// type's name, `list :: struct { … }` (§5.1), or under a capitalised word the parser
     /// recognises as one, `List :: struct { … }`, which every written type reads as the
     /// global one. Returns
@@ -1086,7 +1084,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
         let name = ident.name.as_str();
         let declares_type = matches!(
             decl.value,
-            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) | DeclValue::Alias(_)
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_)
         );
         if !declares_type {
             return false;
@@ -2193,27 +2191,23 @@ impl<'p> Resolver<'p, '_> {
                 self.type_params = outer;
             }
             DeclValue::Enum(decl) => self.walk_enum(w.file, decl),
-            DeclValue::Schema(decl) => self.walk_schema(w.file, decl),
-            // A schema's slots are called from code, as procs are (§5.11).
-            DeclValue::Instance(instance) => {
-                let header = self.struct_body(w.file, instance);
-                match header {
+            // A struct field that is a proc is called from code, as a proc is (§2.5).
+            DeclValue::StructBody(body) => {
+                match self.struct_body(w.file, body) {
                     BodyHeader::Constant => {
-                        self.check_type_name(w.file, &instance.schema, TypeUse::Constant);
+                        self.check_type_name(w.file, &body.header, TypeUse::Constant);
+                        self.misnamed_constant(w.file, decl);
                     }
-                    BodyHeader::Refused => self.generic_header(w.file, &instance.schema),
-                    BodyHeader::Instance => {
-                        self.check_type_name(w.file, &instance.schema, TypeUse::Instance);
+                    BodyHeader::Refused => {
+                        self.generic_header(w.file, &body.header);
+                        self.misnamed_constant(w.file, decl);
+                    }
+                    // Its one error is the header's, so the name is not judged.
+                    BodyHeader::NotStruct => {
+                        self.check_type_name(w.file, &body.header, TypeUse::Header);
                     }
                 }
-                let (noun, case) = match header {
-                    BodyHeader::Instance => ("instance", Case::Lower),
-                    BodyHeader::Constant | BodyHeader::Refused => ("constant", Case::Upper),
-                };
-                if let Some(diag) = naming::misnaming(&decl.name, noun, case) {
-                    self.push(w.file, diag);
-                }
-                self.walk_body(w, &instance.body, None, In::Proc, BodyOf::Instance);
+                self.walk_body(w, &body.body, None, In::Proc, BodyOf::StructBody);
             }
             // Its type parameters are read wherever its type writes one (§5.12).
             DeclValue::Alias(alias) => {
@@ -2247,25 +2241,12 @@ impl<'p> Resolver<'p, '_> {
         type_vars(file, decl)
     }
 
-    /// A schema declaration's fields: each type, a slot's parameter and return types,
-    /// and each name declared once. A default is resolved as it is evaluated.
-    fn walk_schema(&mut self, file: FileId, decl: &'p ast::SchemaDecl) {
-        for field in &decl.fields {
-            match field.ty.as_ref().map(|ty| &ty.kind) {
-                Some(TypeKind::Proc(slot)) => {
-                    let params = slot.params.iter().filter_map(|p| p.ty.as_ref());
-                    for ty in params.chain(&slot.rets) {
-                        self.walk_type(file, ty, TypeUse::Signature);
-                    }
-                }
-                Some(_) => {
-                    let ty = field.ty.as_ref().expect("matched above");
-                    self.walk_type(file, ty, TypeUse::Field);
-                }
-                None => {}
-            }
+    /// Reports the name of `decl`, a struct constant written as a settings body, when it is
+    /// not spelled as a constant's (§5.3).
+    fn misnamed_constant(&mut self, file: FileId, decl: &ast::Decl) {
+        if let Some(diag) = naming::misnaming(&decl.name, "constant", Case::Upper) {
+            self.push(file, diag);
         }
-        self.fields_once(file, decl.fields.iter().map(|f| &f.name));
     }
 
     /// A struct declaration's fields: each type, and each name declared once.
@@ -2393,17 +2374,14 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The names of the structs, enums, schemas and type aliases of package `pkg`.
+    /// The names of the structs, enums and type aliases of package `pkg`.
     fn type_names(&self, pkg: &str) -> Vec<&'p str> {
         self.tables[pkg]
             .iter()
             .filter(|(_, top)| {
                 matches!(
                     top.decl.value,
-                    DeclValue::Struct(_)
-                        | DeclValue::Enum(_)
-                        | DeclValue::Schema(_)
-                        | DeclValue::Alias(_)
+                    DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_)
                 )
             })
             .map(|(name, _)| *name)
@@ -2428,8 +2406,8 @@ impl<'p> Resolver<'p, '_> {
         found
     }
 
-    /// Checks a named type (§5.1, §5.2, §5.4, §5.8), written for `used`: a struct, enum,
-    /// schema or type alias of the file's package or of a package it imports; a handle
+    /// Checks a named type (§5.1, §5.2, §5.4, §5.8), written for `used`: a struct, enum
+    /// or type alias of the file's package or of a package it imports; a handle
     /// type of a plugin the file imports, whose names the plugin's manifest gives, its
     /// `<leaf>.Error`, or a worker kind's agent or reply type, which the checker judges;
     /// or a std package's type, `afkd.Run`, `fs.Error` or `claude.Session`, refused as a
@@ -2474,15 +2452,13 @@ impl<'p> Resolver<'p, '_> {
         if let [ty, ..] = name.segments.as_slice() {
             self.record_use(file, &ty.name, ty.span);
         }
-        match self.decl_named(file, name).map(|(_, decl)| &decl.value) {
-            Some(DeclValue::Schema(_)) => return,
-            Some(value @ (DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_))) => {
-                if used == TypeUse::Instance {
-                    self.not_a_schema(file, name, Some(value));
-                }
-                return;
+        if let Some(value @ (DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_))) =
+            self.decl_named(file, name).map(|(_, decl)| &decl.value)
+        {
+            if used == TypeUse::Header {
+                self.not_a_struct(file, name, Some(value));
             }
-            _ => {}
+            return;
         }
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
         let package = match segments.as_slice() {
@@ -2517,8 +2493,8 @@ impl<'p> Resolver<'p, '_> {
                     Some(fix) => self.std_fix(file, name.span, fix),
                     None => {}
                 }
-                if used == TypeUse::Instance {
-                    return self.not_a_schema(file, name, None);
+                if used == TypeUse::Header {
+                    return self.not_a_struct(file, name, None);
                 }
                 if ty != Type::Scope {
                     return;
@@ -2529,10 +2505,9 @@ impl<'p> Resolver<'p, '_> {
                     TypeUse::Field => format!("{written} cannot be a struct field's type"),
                     TypeUse::Alias => format!("{written} cannot be named by a type alias"),
                     // Building one, or decoding one, is the checker's to report.
-                    TypeUse::Literal
-                    | TypeUse::Instance
-                    | TypeUse::Constant
-                    | TypeUse::Argument => return,
+                    TypeUse::Literal | TypeUse::Header | TypeUse::Constant | TypeUse::Argument => {
+                        return
+                    }
                 };
                 self.push(
                     file,
@@ -2546,13 +2521,11 @@ impl<'p> Resolver<'p, '_> {
             (StdType::Unknown(hint), ..) => hint,
             (StdType::NotStd, [_, ty], Some(pkg)) => match nearest(ty, &self.type_names(pkg)) {
                 Some(near) => format!("did you mean \"{pkg}.{near}\"?"),
-                None => format!(
-                    "package {pkg} declares no enum, struct, schema or type alias named {ty}"
-                ),
+                None => format!("package {pkg} declares no enum, struct or type alias named {ty}"),
             },
             (_, [plugin, _], _) if self.names[&file].plugins.contains_key(plugin) => {
-                if used == TypeUse::Instance {
-                    self.not_a_schema(file, name, None);
+                if used == TypeUse::Header {
+                    self.not_a_struct(file, name, None);
                 }
                 return;
             }
@@ -2575,7 +2548,7 @@ impl<'p> Resolver<'p, '_> {
                 candidates.extend(self.type_names(pkg));
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
-                    None if used == TypeUse::Instance => SCHEMA_HINT.to_owned(),
+                    None if used == TypeUse::Header => STRUCT_HINT.to_owned(),
                     None => {
                         let agent = self
                             .program
@@ -2584,7 +2557,7 @@ impl<'p> Resolver<'p, '_> {
                             .map_or_else(String::new, |d| format!("{}.Agent and ", d.kind));
                         format!(
                             "the types are int, float, bool, str, duration, list[T], map[K, V], \
-                             result[T, E], an enum, struct, schema or type alias of this \
+                             result[T, E], an enum, struct or type alias of this \
                              package or an imported one, and qualified types: a std \
                              package's types such as {agent}fs.Error, and a plugin's \
                              handle types such as kanban.Card"
@@ -2605,7 +2578,7 @@ impl<'p> Resolver<'p, '_> {
                 if installs.is_empty() {
                     "a qualified type is a std package's type such as afkd.Run or fs.Error, a \
                      handle type of a plugin this file imports, such as kanban.Card, or an \
-                     enum, struct, schema or type alias of a package it imports, such as \
+                     enum, struct or type alias of a package it imports, such as \
                      shared.Repo"
                         .to_owned()
                 } else {
@@ -2618,14 +2591,14 @@ impl<'p> Resolver<'p, '_> {
         self.push(file, unknown_type(name.span, &written, hint));
     }
 
-    /// What the header of a top-level `NAME :: Header { … }` in `file` names (§5.3, §5.11):
-    /// a struct without type parameters, itself or through an alias that has none and ends
-    /// at a struct, which the body fills in as a constant; a struct or alias with type
-    /// parameters, whose types a body cannot give; or anything else, a schema's instance.
-    pub(crate) fn struct_body(&self, file: FileId, instance: &ast::InstanceDecl) -> BodyHeader {
-        match self.decl_named(file, &instance.schema) {
+    /// What the header of a top-level `NAME :: Header { … }` in `file` names (§5.3): a
+    /// struct without type parameters, itself or through an alias that has none and ends at
+    /// a struct, which the body fills in as a constant; a struct or alias with type
+    /// parameters, whose types a body cannot give; or anything else, which names no struct.
+    pub(crate) fn struct_body(&self, file: FileId, body: &ast::StructBody) -> BodyHeader {
+        match self.decl_named(file, &body.header) {
             Some((pkg, decl)) => body_header(decl, self.literal_end(file, pkg, decl).is_some()),
-            None => BodyHeader::Instance,
+            None => BodyHeader::NotStruct,
         }
     }
 
@@ -2658,9 +2631,9 @@ impl<'p> Resolver<'p, '_> {
         );
     }
 
-    /// Reports `name`, the schema of an instance (§5.11), as naming a type that is not
-    /// one: an enum declared as `decl`, an alias of no struct, or another type.
-    fn not_a_schema(&mut self, file: FileId, name: &QName, decl: Option<&DeclValue>) {
+    /// Reports `name`, the header of a settings body (§5.3), as naming no struct: an enum
+    /// declared as `decl`, an alias of no struct, or another type.
+    fn not_a_struct(&mut self, file: FileId, name: &QName, decl: Option<&DeclValue>) {
         let written = self.text(file, name.span);
         let (message, hint) = match decl {
             Some(DeclValue::Enum(e)) => {
@@ -2669,17 +2642,17 @@ impl<'p> Resolver<'p, '_> {
                     .first()
                     .map_or_else(|| "member".to_owned(), ast::EnumMember::built);
                 (
-                    format!("\"{written}\" is an enum, not a schema"),
+                    format!("\"{written}\" is an enum, not a struct"),
                     format!("an enum's value is a member: NAME :: {written}.{first}"),
                 )
             }
             Some(DeclValue::Alias(_)) => (
-                format!("\"{written}\" is a type alias, not a schema"),
-                SCHEMA_HINT.to_owned(),
+                format!("\"{written}\" is a type alias, not a struct"),
+                STRUCT_HINT.to_owned(),
             ),
             _ => (
-                format!("\"{written}\" is not a schema"),
-                SCHEMA_HINT.to_owned(),
+                format!("\"{written}\" is not a struct"),
+                STRUCT_HINT.to_owned(),
             ),
         };
         self.push(file, Diagnostic::error(name.span, message).hint(hint));
@@ -2698,10 +2671,9 @@ impl<'p> Resolver<'p, '_> {
         );
     }
 
-    /// A definition's, an instance's or the `daemon` block's settings, `def` being the
-    /// definition's kind, its code slots walked in `slot_at`: a service's own slots, or
-    /// an instance's, which are called as procs are (§5.11). The calls a definition's or the
-    /// `daemon` block's values make run at load (§5.3).
+    /// A definition's, a struct constant's or the `daemon` block's settings, `def` being
+    /// the definition's kind, its code slots walked in `slot_at`. The calls a definition's
+    /// or the `daemon` block's values make run at load (§5.3).
     fn walk_body(
         &mut self,
         w: &mut Walk<'p>,
@@ -2712,7 +2684,7 @@ impl<'p> Resolver<'p, '_> {
     ) {
         let site = LoadSite::Setting(match of {
             BodyOf::Def(decl) => Some(decl),
-            BodyOf::Agent { .. } | BodyOf::LocalAgent | BodyOf::Daemon | BodyOf::Instance => None,
+            BodyOf::Agent { .. } | BodyOf::LocalAgent | BodyOf::Daemon | BodyOf::StructBody => None,
         });
         let at_load = matches!(of, BodyOf::Def(_) | BodyOf::Daemon);
         for setting in &body.settings {
@@ -2927,36 +2899,23 @@ impl<'p> Resolver<'p, '_> {
             );
             return;
         }
-        if let DeclValue::Instance(instance) = &decl.value {
-            if self.struct_body(file, instance) != BodyHeader::Instance {
-                if let [ty, ..] = instance.schema.segments.as_slice() {
-                    self.record_use(file, &ty.name, ty.span);
-                }
-                let hint = struct_literal_hint(
-                    self.text(file, instance.schema.span),
-                    &instance.body,
-                    self.program.source(file).text(),
-                );
-                self.push(
-                    file,
-                    Diagnostic::error(instance.schema.span, BODY_AT_TOP_LEVEL).hint(hint),
-                );
+        if let DeclValue::StructBody(body) = &decl.value {
+            // A header that names no struct has its one error, the header's.
+            if self.struct_body(file, body) == BodyHeader::NotStruct {
+                self.check_type_name(file, &body.header, TypeUse::Header);
                 return;
             }
-        }
-        let top = match &decl.value {
-            DeclValue::Schema(_) => Some("a schema"),
-            DeclValue::Instance(_) => Some("an instance"),
-            _ => None,
-        };
-        if let Some(what) = top {
+            if let [ty, ..] = body.header.segments.as_slice() {
+                self.record_use(file, &ty.name, ty.span);
+            }
+            let hint = struct_literal_hint(
+                self.text(file, body.header.span),
+                &body.body,
+                self.program.source(file).text(),
+            );
             self.push(
                 file,
-                Diagnostic::error(
-                    ident.span,
-                    format!("{what} is declared at the top level, not inside a proc or slot"),
-                )
-                .hint(format!("move \"{name}\" to the top level of the file")),
+                Diagnostic::error(body.header.span, BODY_AT_TOP_LEVEL).hint(hint),
             );
             return;
         }
@@ -4116,20 +4075,9 @@ impl<'p> Resolver<'p, '_> {
                     return;
                 }
                 Some(Target::Unknown) => return,
-                Some(Target::Decl { pkg, decl }) => match &decl.value {
-                    // A struct's body is a constant of it, a schema's an instance, which the
-                    // header in the declaration's own file says.
-                    DeclValue::Instance(instance)
-                        if self
-                            .top_file(pkg, decl)
-                            .is_some_and(|top| self.struct_body(top, instance) != BodyHeader::Instance) =>
-                    {
-                        (
-                            format!("cannot assign to constant \"{name}\""),
-                            "constants are immutable; copy it into a local with mut copy := <name>, and change that",
-                        )
-                    }
-                    DeclValue::Const(_) => (
+                Some(Target::Decl { decl, .. }) => match &decl.value {
+                    // A struct's body is a constant of it.
+                    DeclValue::StructBody(_) | DeclValue::Const(_) => (
                         format!("cannot assign to constant \"{name}\""),
                         "constants are immutable; copy it into a local with mut copy := <name>, and change that",
                     ),
@@ -4146,17 +4094,9 @@ impl<'p> Resolver<'p, '_> {
                         format!("cannot assign to enum \"{name}\""),
                         "an enum is a type",
                     ),
-                    DeclValue::Schema(_) => (
-                        format!("cannot assign to schema \"{name}\""),
-                        "a schema is a type",
-                    ),
                     DeclValue::Alias(_) => (
                         format!("cannot assign to type alias \"{name}\""),
                         "a type alias is a type",
-                    ),
-                    DeclValue::Instance(_) => (
-                        format!("cannot assign to instance \"{name}\""),
-                        INSTANCE_FIXED,
                     ),
                 },
                 Some(Target::Package(pkg)) => (
@@ -4867,7 +4807,6 @@ pub(crate) fn type_not_value(span: Span, shown: &str, decl: &DeclValue) -> Diagn
             Some(first) => format!("write one of its members: {shown}.{}", first.built()),
             None => "an enum value is one of its members".to_owned(),
         },
-        DeclValue::Schema(_) => format!("fill it in at the top level: name :: {shown} {{ … }}"),
         DeclValue::Alias(_) => "write a value of the type it names".to_owned(),
         _ => format!("build one with {shown}{{ … }}"),
     };
@@ -4875,12 +4814,11 @@ pub(crate) fn type_not_value(span: Span, shown: &str, decl: &DeclValue) -> Diagn
     Diagnostic::error(span, format!("{noun} \"{shown}\" is a type, not a value")).hint(hint)
 }
 
-/// What a message calls a type declared as `decl`: `enum`, `schema`, `type alias`, and
-/// `struct` for any other.
+/// What a message calls a type declared as `decl`: `enum`, `type alias`, and `struct` for
+/// any other.
 fn type_noun(decl: &DeclValue) -> &'static str {
     match decl {
         DeclValue::Enum(_) => "enum",
-        DeclValue::Schema(_) => "schema",
         DeclValue::Alias(_) => "type alias",
         _ => "struct",
     }
@@ -4925,17 +4863,19 @@ fn main_identity(n: usize) -> String {
     }
 }
 
-/// The identity of slot `slot` of the instance whose identity is `instance` (§5.11):
-/// `staging::on_done`, `deploy.staging::on_done`, the proc a written slot is.
-pub(crate) fn slot_identity(instance: &str, slot: &str) -> String {
-    format!("{instance}::{slot}")
+/// The identity of proc field `field` of the struct constant whose identity is `constant`
+/// (§5.3): `staging::on_done`, `deploy.staging::on_done`, the proc a field written in place
+/// is.
+pub(crate) fn slot_identity(constant: &str, field: &str) -> String {
+    format!("{constant}::{field}")
 }
 
 /// The name an identity was written under: the text after its last `::` (a local's
-/// `<parent>::` and a slot's instance) without a trailing `#<n>`. A package prefix and a
-/// `[…]` type suffix stay: `add::ag#2` is `ag`, `shared.reviewer` is itself. A proc written
-/// inline (§6.4) has no name of its own, so it keeps what holds it, before its `proc@<line>`:
-/// `review::proc@12#2` is `review::proc@12`, `develop::on_start::proc@4` is `on_start::proc@4`.
+/// `<parent>::` and a struct constant's proc field) without a trailing `#<n>`. A package
+/// prefix and a `[…]` type suffix stay: `add::ag#2` is `ag`, `shared.reviewer` is itself. A proc
+/// written inline (§6.4) has no name of its own, so it keeps what holds it, before its
+/// `proc@<line>`: `review::proc@12#2` is `review::proc@12`, `develop::on_start::proc@4` is
+/// `on_start::proc@4`.
 #[must_use]
 pub fn written_name(identity: &str) -> &str {
     let named = without_count(identity);

@@ -168,7 +168,6 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
             | Keyword::Parallel
             | Keyword::Struct
             | Keyword::Enum
-            | Keyword::Schema
             | Keyword::SelfKw
             | Keyword::Mut
             | Keyword::Ask,
@@ -728,9 +727,9 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The grammar's `instance-header`: a `lower_snake` word first on its line, `::`, then
-    /// a name whose last segment starts upper-case, `Target` or `deploy.Target`, and a `{`
-    /// on the line, paints the schema's whole name as a name, as a definition's kind is.
+    /// The grammar's `instance-header`: a constant's name first on its line, `::`, then a
+    /// name whose last segment starts upper-case, `Target` or `deploy.Target`, and a `{` on
+    /// the line, paints the struct's whole name as a name, as a definition's kind is.
     fn instance_header(&mut self, tokens: &[Token], index: usize) {
         let first = |word: &str, upper: bool| {
             word.starts_with(|c: char| {
@@ -751,7 +750,7 @@ impl<'a> Painter<'a> {
         let line_start = self.src[..tokens[index].span.start]
             .rfind('\n')
             .map_or(0, |at| at + 1);
-        if !first(name, false)
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             || !self.blank(line_start, tokens[index].span.start)
             || !self.next_on_line(tokens, index, &TokenKind::ColonColon)
             || !self.blank(
@@ -761,7 +760,7 @@ impl<'a> Painter<'a> {
         {
             return;
         }
-        // `pkg.` touching the schema's name, then the name itself.
+        // `pkg.` touching the struct's name, then the name itself.
         let start = index + 2;
         let touching = |at: usize| tokens[at].span.end == tokens[at + 1].span.start;
         let last = match (
@@ -777,7 +776,7 @@ impl<'a> Painter<'a> {
             _ => start,
         };
         match word(last) {
-            Some(schema) if first(schema, true) => {}
+            Some(name) if first(name, true) => {}
             _ => return,
         }
         if self.next_on_line(tokens, last, &TokenKind::LBrace) {

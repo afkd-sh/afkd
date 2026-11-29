@@ -1,5 +1,5 @@
 // case: check
-// spec: 7.6, 6.6, 4.3, 5.6
+// spec: 7.6, 6.6, 4.3, 5.4
 // An item of `tools` may be a name that holds a proc known at load: a constant, another
 // package's constant or a local definition holding an `fn.partial`, a constant holding such
 // a constant, and a local, typed or not, holding an `fn.partial`, a proc by name or another

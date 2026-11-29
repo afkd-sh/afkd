@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.3, 5.5
+// spec: 5.3
 // env: HOME=/home/ünï
 // A value is written as in any settings body: an enum field's bare word, a list field's
 // lone item, a struct constant by name, `nil`, a struct literal, a constant and `env.get(…)`.

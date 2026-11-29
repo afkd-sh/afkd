@@ -5814,7 +5814,7 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     assert_eq!(h.commands.seen(), ["echo worked"]);
 }
 
-/// The reference §5.6 example: `review` declares its agent and its bound locally.
+/// The reference §5.4 example: `review` declares its agent and its bound locally.
 const REVIEW: &str = r#"
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: agent(claude) {

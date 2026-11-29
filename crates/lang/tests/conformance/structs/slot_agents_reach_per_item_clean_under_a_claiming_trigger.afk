@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.5, 7.5
+// spec: 5.3, 7.5
 // Under a claiming trigger only, an agent a struct constant's proc field calls is clean
 // (§9.4).
 import "afkd"; import "svc:daily"; import "ai:claude"

@@ -1200,7 +1200,7 @@ impl Evaluator<'_, '_> {
                     )
                 }
             };
-            // A schema slot's `_` takes its argument and binds nothing (§5.11).
+            // A proc field's `_` takes its argument and binds nothing (§5.3).
             if param.name != "_" {
                 callee.declare(&param.name, value);
             }

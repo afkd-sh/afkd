@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.5, 2.6
+// spec: 5.3, 2.6
 // `nil` may be written for a `T?` field, a `list[T]?` or `map[str, T]?` one included, which
 // is then `nil`; a `list[T]` field never holds it.
 Target :: struct {

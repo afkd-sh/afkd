@@ -22,4 +22,4 @@ wrapped :: proc() -> Link? {
 }
 
 WIDE :: doubled() // error: value larger than 100000 values // hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole
-DEEP :: wrapped() // error: nesting deeper than 256 // hint: lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type
+DEEP :: wrapped() // error: nesting deeper than 256 // hint: lists, maps and structs nest at most 256 deep in a constant's value and in its type

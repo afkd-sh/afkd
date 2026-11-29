@@ -12,7 +12,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Comments](#comments)
    - [Literals](#literals): [strings and interpolation](#strings-and-interpolation), [backtick strings](#backtick-strings), [integers and durations](#integers-and-durations), [booleans](#booleans), [lists and maps](#lists-and-maps)
    - [Locals and constants](#locals-and-constants): [inference and annotation](#inference-and-annotation), [value semantics](#value-semantics)
-   - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [schemas](#schemas), [nil and optional types](#nil-and-optional-types), [handle types](#handle-types), [the runtime types](#the-runtime-types)
+   - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [nil and optional types](#nil-and-optional-types), [handle types](#handle-types), [the runtime types](#the-runtime-types)
 2. **Control flow and procs**
    - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`continue`](#continue), [`return`](#return), [`match`](#match)
    - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values), [results](#results), [procs as values](#procs-as-values), [type aliases](#type-aliases)
@@ -532,7 +532,7 @@ nightly :: service(daily) {
 
 `APP` still reads `main` afterwards: `release` is a copy. A field filled from a local or parameter of its own name is written alone, as `nightly_repo` writes `Repo{ path, branch, checks: … }`.
 
-A top-level constant of a struct may also be written as a settings body, the way an instance of a schema is: the same constant, with the same value, read as `DEV_TEAM`. A field left out holds its default or `nil`, a lone item is a list of one, and a proc field is written in place, as the proc `DEV_TEAM::on_done`.
+A top-level constant of a struct may also be written as a settings body, the way an agent or a service is: the same constant, with the same value, read as `DEV_TEAM`. A field left out holds its default or `nil`, a lone item is a list of one, and a proc field is written in place, as the proc `DEV_TEAM::on_done`.
 
 <!-- validate: decl -->
 ```afk
@@ -554,52 +554,7 @@ DEV_TEAM :: Team {
 }
 ```
 
-Full rules: [structs](reference.md#25-structs).
-
-### Schemas
-
-A schema is a settings type you declare yourself, with `Name :: schema { ... }`, and fill in at the top level with a settings body, as you fill in an agent or a service. A field may have a default, may be optional, `str?`, or may be a code slot, typed `proc()`. Each filled-in schema is an instance, a value of the schema's type: a proc takes it as a parameter, `.` reads its fields, and its slots are called like procs.
-
-```afk
-import "svc:manual"
-
-Target :: schema {
-  host: str,
-  retries: int = 3,
-  notify: str?,
-  on_done: proc(),
-}
-
-staging :: Target {
-  host "staging.example.com"
-
-  on_done proc() {
-    $ ./notify.sh staging
-  }
-}
-
-production :: Target {
-  host    "example.com"
-  retries 5
-}
-
-deploy :: proc(t: Target) {
-  $ ./deploy.sh #{t.host} --retries #{t.retries}
-  t.on_done()
-}
-
-ship :: service(manual) {
-  on_run proc(_run) {
-    for t in [ staging, production ] {
-      deploy(t)
-    }
-  }
-}
-```
-
-`staging` takes the default of 3 retries, and its notify script runs after its deploy. `production` leaves its slot out, so calling it does nothing. An instance is fixed at load: no code can change its fields.
-
-Full rules: [schemas](reference.md#54-schemas), [schema instances](reference.md#55-schema-instances).
+Full rules: [structs](reference.md#25-structs), [settings bodies](reference.md#53-settings-bodies).
 
 ### Nil and optional types
 

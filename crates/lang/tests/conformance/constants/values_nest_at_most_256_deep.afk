@@ -6,8 +6,8 @@
 // nil, a computed key's, but its type nests past the bound, which is the same error.
 DEEP  :: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[ 1 ]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
 INNER :: DEEP[0]
-LIST  :: [ DEEP ] // error: nesting deeper than 256 // hint: lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type
-MAP   :: { k: DEEP, "日本 ✓": [ INNER ] } // error: nesting deeper than 256 // hint: lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type
+LIST  :: [ DEEP ] // error: nesting deeper than 256 // hint: lists, maps and structs nest at most 256 deep in a constant's value and in its type
+MAP   :: { k: DEEP, "日本 ✓": [ INNER ] } // error: nesting deeper than 256 // hint: lists, maps and structs nest at most 256 deep in a constant's value and in its type
 K     :: "b"
-NIL   :: { a: [ DEEP ] }[K] // error: nesting deeper than 256 // hint: lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type
+NIL   :: { a: [ DEEP ] }[K] // error: nesting deeper than 256 // hint: lists, maps and structs nest at most 256 deep in a constant's value and in its type
 READ  :: [ LIST, LIST ]

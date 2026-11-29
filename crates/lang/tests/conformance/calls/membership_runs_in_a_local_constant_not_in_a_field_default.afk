@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.2, 14.24, 14.25, 5.6, 5.4, 7.1
+// spec: 14.2, 14.24, 14.25, 5.4, 2.5, 7.1
 // A constant, top-level or local, calls `len`, `list.contains` and `map.has_key` at load. A
 // struct field's default and the arguments of an agent declared with `::`,
 // top-level or in a block, call nothing but env.get(…), so each such call is an error.

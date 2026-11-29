@@ -2,7 +2,7 @@
 //! is richer than the written type: it also has `afkd.Scope`, which only `with` takes,
 //! [`Type::Unknown`] for whatever is already reported, which fits everywhere so it only
 //! silences, and [`Type::Never`], `!`, for `fail(…)` and a proc that never returns. Enums,
-//! structs and schemas are nominal, procs structural, collections covariant since values
+//! structs are nominal, procs structural, collections covariant since values
 //! are copied, and a `T` fits a `T?` but never the reverse.
 
 use std::fmt;
@@ -94,14 +94,6 @@ pub enum Type {
         /// The types of its type parameters, by their place, `Box[int]`'s `int`; none for
         /// a struct that takes none.
         args: Vec<Self>,
-    },
-    /// A schema (§5.11), declared as `Name :: schema { … }` in package `pkg`: the type
-    /// of its instances.
-    Schema {
-        /// The declaring package.
-        pkg: String,
-        /// The schema's name: `Target`.
-        name: String,
     },
     /// A package's error type (§5.4): what the `Err` of a fallible call holds, and an
     /// outcome's `error`, an optional that is `nil` when the run worked.
@@ -397,7 +389,6 @@ impl Type {
             | Self::WebhookRequest
             | Self::HttpResponse
             | Self::FsStat
-            | Self::Schema { .. }
             | Self::Proc(_)
             | Self::Var(_) => false,
             Self::List(item) | Self::Optional(item) => item.comparable(),
@@ -1164,7 +1155,7 @@ impl fmt::Display for Type {
                 let args: Vec<String> = args.iter().map(ToString::to_string).collect();
                 write!(f, "{name}[{}]", args.join(", "))
             }
-            Self::Struct { name, .. } | Self::Schema { name, .. } => f.write_str(name),
+            Self::Struct { name, .. } => f.write_str(name),
             Self::Error(ErrorOf::Process) => f.write_str("afkd.Process_Error"),
             Self::Error(ErrorOf::Daemon) => f.write_str("afkd.Daemon_Error"),
             Self::Error(ErrorOf::Http) => f.write_str("net.Http_Error"),

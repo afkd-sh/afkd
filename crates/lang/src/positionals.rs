@@ -3,7 +3,7 @@
 //! them (§6.2). A `~` parameter is never counted, and a defaulted positional one is. A proc
 //! type is counted as a proc is, so a proc that fits a proc type fits the rule too.
 //!
-//! A slot written in place is its kind's or its schema's, which sets its signature, so its
+//! A slot written in place is its kind's or its struct's, which sets its signature, so its
 //! parameters are not counted. A named proc a slot names is the config's own, and is.
 
 use crate::ast::{File, Ident, Proc, Type, TypeKind};

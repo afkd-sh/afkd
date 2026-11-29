@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.6
+// spec: 5.4
 // env: REGION=eu-west-1
 // A local definition is evaluated at load, so it reads no parameter, local or loop
 // variable, and a local proc captures none; a constant and `env.get(…)` are fine.

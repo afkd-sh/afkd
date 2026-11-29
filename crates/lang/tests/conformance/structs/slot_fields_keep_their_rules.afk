@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.4, 2.7
+// spec: 2.5, 2.7
 // A proc type goes wherever a type goes (§5.1): a struct's field, a parameter, a list's
 // item. A parameter of a proc type needs a type, and a struct declares at least one field.
 

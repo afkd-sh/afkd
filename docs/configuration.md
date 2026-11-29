@@ -51,7 +51,7 @@ This page documents afkd's features. The language they are written in has pages 
   - [statements](language/reference.md#4-statements), with `$` lines and the
     [failure rules](language/reference.md#413-failure-rules);
   - [declarations and constants](language/reference.md#5-declarations-and-constants),
-    settings bodies and schemas included;
+    settings bodies included;
   - [procs](language/reference.md#6-procs);
   - [packages and imports](language/reference.md#12-packages-and-imports), with
     [std imports](language/reference.md#125-std-imports) and qualified identity;
@@ -1830,7 +1830,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 |------|--------|
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afk` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
-| names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable, a struct, enum or schema named `list`, `map` or `result`, or `List`, `Map` or `Result` |
+| names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable, a struct, enum or type alias named `list`, `map` or `result`, or `List`, `Map` or `Result` |
 | types | every expression, argument, return and setting value; a member outside its enum, a member's name with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil` or on a result, and `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; `List`, `Map` or `Result` written with a capital, which no global type is; an `if` used as a value without `else`, branches of a value of two types, or one that gives nothing; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, an expression statement that is not a call |

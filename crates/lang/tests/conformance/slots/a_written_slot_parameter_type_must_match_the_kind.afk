@@ -31,5 +31,5 @@ typo :: service(manual) {
 }
 
 elsewhere :: service(manual) {
-  on_run proc(_run: board.Card) { } // error: unknown type "board.Card" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo
+  on_run proc(_run: board.Card) { } // error: unknown type "board.Card" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct or type alias of a package it imports, such as shared.Repo
 }
