@@ -493,6 +493,8 @@ pub(crate) struct Machine {
     faults: BTreeMap<String, Fault>,
     /// Whether the last frame said the organization is not paid for.
     unpaid: bool,
+    /// Whether the last frame said the machine is in no pool.
+    unpooled: bool,
     /// The plugins installed for the configurations whose removal was refused since the
     /// organization last turned unpaid: not tried again until it is paid for and turns unpaid
     /// anew.
@@ -557,6 +559,7 @@ impl Machine {
             tickets: 0,
             faults: BTreeMap::new(),
             unpaid: false,
+            unpooled: false,
             kept: BTreeSet::new(),
         }
     }
@@ -568,8 +571,9 @@ impl Machine {
 
     /// What `status.json`'s `cloud` block says of the machine: its link, the configurations it
     /// runs and how many live machines each has, whether it was sent any, why the configurations
-    /// it was sent do not run, what it installs for them and whether the organization is paid
-    /// for. The configurations an install waits for are named in one line, joined by `, `.
+    /// it was sent do not run, what it installs for them, whether the organization is paid for
+    /// and whether the machine is in no pool. The configurations an install waits for are named
+    /// in one line, joined by `, `.
     pub(crate) fn status(&self) -> CloudStatus {
         CloudStatus {
             server: self.membership.server.clone(),
@@ -596,6 +600,7 @@ impl Machine {
                     plugins: waiting.plugins.clone(),
                 }),
             unpaid: self.unpaid,
+            unpooled: self.unpooled,
             // The runs' output stays out of the status file; the server is sent it.
             problems: self
                 .feed
@@ -731,9 +736,11 @@ impl Machine {
                     "cloud: {server} refused this machine's credential; it runs nothing"
                 ));
                 self.link_to(LinkState::Refused, None);
-                // A refused credential says nothing of whether the organization is paid for.
+                // A refused credential says nothing of whether the organization is paid for or
+                // whether the machine is in a pool.
                 let frame = Assignment {
                     unpaid: self.unpaid,
+                    unpooled: self.unpooled,
                     ..no_configuration()
                 };
                 self.take(frame, &|_| false, daemon);
@@ -1296,15 +1303,17 @@ impl Machine {
     /// stops its live services, each run finishing first, and goes once they settled; every
     /// other one runs on unread. One that imports a plugin not installed waits for its install,
     /// running what it ran. A frame of an organization not paid for is one of no configuration,
-    /// and once nothing of the configurations runs, the plugins installed for them go.
+    /// and once nothing of the configurations runs, the plugins installed for them go. A frame
+    /// of a machine in no pool is one of no configuration too, but leaves the plugins be.
     fn take(
         &mut self,
         mut frame: Assignment,
         force: &dyn Fn(&str) -> bool,
         daemon: &mut dyn Daemon,
     ) {
-        // An organization not paid for runs nothing, whatever the frame's configurations hold.
-        if frame.unpaid {
+        // An organization not paid for, or a machine in no pool, runs nothing, whatever the
+        // frame's configurations hold.
+        if frame.unpaid || frame.unpooled {
             frame.configurations.clear();
         }
         // A copy the server asked for lives with its configuration: one that left the frame, as
@@ -1312,6 +1321,7 @@ impl Machine {
         self.asked
             .retain(|name, _| frame.configurations.contains_key(name));
         self.paid_to(frame.unpaid, daemon);
+        self.pooled_to(frame.unpooled, daemon);
         // A save or a move tries each plugin again; the same files, as a reconnect resends them
         // or as a machine coming or going sends them with its copies placed anew, do not.
         let changed = self.held.as_ref().is_none_or(|held| {
@@ -1482,6 +1492,27 @@ impl Machine {
         } else {
             format!("cloud: {organization} is paid for again")
         });
+    }
+
+    /// Records whether the machine is in no pool, as `unpooled` says, and says so when it turns
+    /// so, naming where a machine is added to one. It says nothing when the machine is added to
+    /// a pool: the configurations that pool holds run through the take.
+    fn pooled_to(&mut self, unpooled: bool, daemon: &dyn Daemon) {
+        if self.unpooled == unpooled {
+            return;
+        }
+        self.unpooled = unpooled;
+        if unpooled {
+            let Membership {
+                server,
+                organization,
+                machine,
+                ..
+            } = &self.membership;
+            daemon.note(&format!(
+                "cloud: {machine} is in no pool of {organization}; it runs nothing until it is added to one on {server}"
+            ));
+        }
     }
 
     /// Removes each plugin installed for the organization's configurations, whichever daemon
@@ -1956,6 +1987,7 @@ fn no_configuration() -> Assignment {
     Assignment {
         configurations: BTreeMap::new(),
         unpaid: false,
+        unpooled: false,
     }
 }
 
@@ -1989,6 +2021,7 @@ mod tests {
                 })
                 .collect(),
             unpaid: false,
+            unpooled: false,
         }
     }
 
@@ -4007,6 +4040,68 @@ mod tests {
         assert_eq!(machine.status().configurations, ["develop"]);
     }
 
+    /// The frame of a machine in no pool, as the server sends it.
+    fn unpooled() -> Assignment {
+        Assignment {
+            unpooled: true,
+            ..no_configuration()
+        }
+    }
+
+    /// The note of a machine that turned out of every pool.
+    const NO_POOL: &str = "cloud: orbit-日本 is in no pool of acme; it runs nothing until it is added to one on https://app.afkd.sh";
+
+    #[test]
+    fn an_unpooled_frame_says_so_once_runs_nothing_and_a_pooled_one_runs_silently() {
+        let mut daemon = ticking();
+        let mut machine = machine();
+        machine.on_event(3, LinkEvent::Assignment(unpooled()), &mut daemon);
+        assert_eq!(daemon.notes(), [NO_POOL]);
+        assert!(machine.status().unpooled);
+        assert!(!machine.status().unpaid);
+
+        // The same frame again, as a reconnect resends it, and a reapply say nothing.
+        daemon.calls();
+        machine.on_event(3, LinkEvent::Assignment(unpooled()), &mut daemon);
+        machine.reapply(&mut daemon);
+        assert_eq!(daemon.notes(), Vec::<String>::new());
+        assert!(machine.status().unpooled);
+
+        // Added to a pool: its configuration runs, with no note.
+        daemon.calls();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[("develop", "a")])),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration develop Some(\"a\")",
+                "start develop/ticker"
+            ]
+        );
+        assert_eq!(daemon.notes(), Vec::<String>::new());
+        assert!(!machine.status().unpooled);
+        assert_eq!(machine.status().configurations, ["develop"]);
+
+        // Taken out of its last pool: it stops, the line comes again, and no plugin goes.
+        daemon.live = live(&["develop/ticker"]);
+        machine.on_event(3, LinkEvent::Assignment(unpooled()), &mut daemon);
+        assert_eq!(daemon.calls(), ["stop develop/ticker", "reload nothing"]);
+        assert_eq!(daemon.notes(), [NO_POOL]);
+        assert!(machine.status().unpooled);
+        assert_eq!(machine.status().configurations, Vec::<String>::new());
+
+        // A refused credential says nothing of pools: the flag stays, and the line is not said.
+        machine.on_event(3, LinkEvent::Refused, &mut daemon);
+        assert!(machine.status().unpooled);
+        assert_eq!(
+            daemon.notes(),
+            ["cloud: https://app.afkd.sh refused this machine's credential; it runs nothing"]
+        );
+    }
+
     #[test]
     fn an_install_that_ends_while_unpaid_removes_what_it_placed() {
         let mut daemon = importing();
@@ -4172,6 +4267,7 @@ mod tests {
                 fault: None,
                 installing: None,
                 unpaid: false,
+                unpooled: false,
                 problems: Vec::new(),
             }
         );

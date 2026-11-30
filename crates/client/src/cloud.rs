@@ -548,10 +548,16 @@ fn show_block(identity: &Identity, server: &str, daemon: &str) -> String {
 
 /// The `Daemon` row: whether a daemon runs, and, joined, how its link stands and what it runs,
 /// each configuration named with the count of its live machines, from `status.json`'s `cloud`
-/// block, or that `organization` is not paid for, then the plugins it installs for a
-/// configuration and why the configuration it was sent does not run. A running daemon with no
-/// block runs this machine's own files, since it has not reloaded since the join.
-fn daemon_row(running: bool, cloud: Option<&CloudStatus>, organization: &str) -> String {
+/// block, or that `organization` is not paid for, or that `machine` is in none of its pools,
+/// then the plugins it installs for a configuration and why the configuration it was sent does
+/// not run. A running daemon with no block runs this machine's own files, since it has not
+/// reloaded since the join.
+fn daemon_row(
+    running: bool,
+    cloud: Option<&CloudStatus>,
+    organization: &str,
+    machine: &str,
+) -> String {
     if !running {
         return "not running".to_owned();
     }
@@ -581,6 +587,9 @@ fn daemon_row(running: bool, cloud: Option<&CloudStatus>, organization: &str) ->
         (LinkState::Connected, None, true) if cloud.unpaid => {
             format!("{organization} is not paid for: it runs nothing until an owner pays for it")
         }
+        (LinkState::Connected, None, true) if cloud.unpooled => format!(
+            "{machine} is in no pool of {organization}: it runs nothing until it is added to one on {server}"
+        ),
         (LinkState::Connected, None, true) => match (installing.take(), &cloud.fault) {
             (Some(install), _) => format!(
                 "in {}, installing {} first: it runs nothing yet",
@@ -696,7 +705,7 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
         credential,
     } = &membership;
     let (running, block) = daemon_now();
-    let daemon = daemon_row(running, block.as_ref(), organization);
+    let daemon = daemon_row(running, block.as_ref(), organization, machine);
     let problems = problems_block(block.as_ref());
     warn_plain(server);
     Ok(match Api::new(server).machine(credential) {
@@ -1374,6 +1383,7 @@ mod tests {
             fault: None,
             installing: None,
             unpaid: false,
+            unpooled: false,
             problems: Vec::new(),
         };
         let refused = "Connection refused (os error 111)";
@@ -1460,7 +1470,7 @@ mod tests {
         ];
         for (running, cloud, want) in cases {
             assert_eq!(
-                daemon_row(running, cloud.as_ref(), "acme"),
+                daemon_row(running, cloud.as_ref(), "acme", "orbit"),
                 want,
                 "{cloud:?}"
             );
@@ -1504,7 +1514,11 @@ mod tests {
             ),
         ];
         for (cloud, want) in cases {
-            assert_eq!(daemon_row(true, Some(&cloud), "acme"), want, "{cloud:?}");
+            assert_eq!(
+                daemon_row(true, Some(&cloud), "acme", "orbit"),
+                want,
+                "{cloud:?}"
+            );
         }
 
         // While a configuration's plugins install, and once one could not be.
@@ -1568,7 +1582,11 @@ mod tests {
             ),
         ];
         for (cloud, want) in cases {
-            assert_eq!(daemon_row(true, Some(&cloud), "acme"), want, "{cloud:?}");
+            assert_eq!(
+                daemon_row(true, Some(&cloud), "acme", "orbit"),
+                want,
+                "{cloud:?}"
+            );
         }
 
         // An organization not paid for: the daemon runs nothing, whatever its link last said.
@@ -1588,7 +1606,37 @@ mod tests {
         ];
         for (cloud, want) in cases {
             assert_eq!(
-                daemon_row(true, Some(&cloud), "媒体-team"),
+                daemon_row(true, Some(&cloud), "媒体-team", "orbit"),
+                want,
+                "{cloud:?}"
+            );
+        }
+
+        // A machine in no pool: the daemon runs nothing, whatever its link last said, and an
+        // organization not paid for says so first.
+        let unpooled = |link: LinkState, unpaid: bool| CloudStatus {
+            unpaid,
+            unpooled: true,
+            ..block(link, &[], true, None)
+        };
+        let cases = [
+            (
+                unpooled(LinkState::Connected, false),
+                "orbit is in no pool of 媒体-team: it runs nothing until it is added to one on \
+                 https://app.afkd.sh",
+            ),
+            (
+                unpooled(LinkState::Refused, false),
+                "refused by https://app.afkd.sh: it runs nothing",
+            ),
+            (
+                unpooled(LinkState::Connected, true),
+                "媒体-team is not paid for: it runs nothing until an owner pays for it",
+            ),
+        ];
+        for (cloud, want) in cases {
+            assert_eq!(
+                daemon_row(true, Some(&cloud), "媒体-team", "orbit"),
                 want,
                 "{cloud:?}"
             );
@@ -1608,6 +1656,7 @@ mod tests {
             fault: None,
             installing: None,
             unpaid: false,
+            unpooled: false,
             problems,
         };
         let problem = |kind, at_ms, what: &str, lines: &[&str]| Problem {

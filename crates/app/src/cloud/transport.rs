@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_wire::cloud::{READS_HEADER, READ_FRAMES, REFUSED_CLOSE};
+use afkd_wire::cloud::{READS_HEADER, READ_NAMES, REFUSED_CLOSE};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use tungstenite::client::IntoClientRequest as _;
@@ -132,9 +132,10 @@ impl Connect for Tungstenite {
         let bearer = HeaderValue::from_str(&format!("Bearer {credential}"))
             .map_err(|_| unreachable("the credential is not a header value".to_owned()))?;
         request.headers_mut().insert(AUTHORIZATION, bearer);
-        // Name the frames this daemon reads, so the server sends it no other.
-        let reads = HeaderValue::from_str(&READ_FRAMES.join(", "))
-            .map_err(|_| unreachable("the frames read are not a header value".to_owned()))?;
+        // Name the frames and assignment keys this daemon reads, so the server sends it no other.
+        let reads = HeaderValue::from_str(&READ_NAMES.join(", ")).map_err(|_| {
+            unreachable("the frames and keys read are not a header value".to_owned())
+        })?;
         request
             .headers_mut()
             .insert(HeaderName::from_static(READS_HEADER), reads);
@@ -379,7 +380,7 @@ mod tests {
         );
         assert_eq!(
             seen.recv_timeout(Duration::from_secs(5)).unwrap(),
-            "afkd-reads: service, queue_capacity, plugin_update",
+            "afkd-reads: service, queue_capacity, plugin_update, unpooled",
             "the upgrade names the frames this afkd reads"
         );
         let mut quiet = 0;

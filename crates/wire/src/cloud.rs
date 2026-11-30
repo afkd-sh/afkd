@@ -9,8 +9,8 @@
 //! [`Line`], each run's [`TraceFrame`]s, the [`PluginsFrame`] of the version of each plugin its
 //! configurations import, the [`CapacitiesFrame`] of the capacity each of their queues admits
 //! now, and its [`AnswerFrame`] to each call, with the capacity a queue's lane holds now or the
-//! versions a plugin moved between. The link's upgrade names the frames the
-//! daemon reads ([`READS_HEADER`]).
+//! versions a plugin moved between. The link's upgrade names the frames and the assignment keys
+//! the daemon reads ([`READS_HEADER`]), and the server sends a key only to a link that names it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -73,9 +73,10 @@ pub const CLOUD_URL_ENV: &str = "AFKD_CLOUD_URL";
 /// The close code the server ends a link with when its credential no longer names a machine.
 pub const REFUSED_CLOSE: u16 = 4401;
 
-/// The header of the link's upgrade request that names the frames the daemon reads beside its
-/// [`Assignment`], [`READ_FRAMES`] joined by `", "`. The server sends a link only the frames it
-/// named, and a link that names none, as an afkd before these frames, its assignment alone.
+/// The header of the link's upgrade request that names the frames and the assignment keys the
+/// daemon reads beside its [`Assignment`]'s `configurations`, [`READ_NAMES`] joined by `", "`. The
+/// server sends a link only the frames and keys it named, and a link that names none, as an afkd
+/// before these frames, its assignment of `configurations` alone.
 pub const READS_HEADER: &str = "afkd-reads";
 
 /// The name of the [`ServiceFrame`], the frame's one key and its name in [`READS_HEADER`].
@@ -87,10 +88,20 @@ pub const QUEUE_CAPACITY_FRAME: &str = "queue_capacity";
 /// The name of the [`PluginUpdateFrame`], the frame's one key and its name in [`READS_HEADER`].
 pub const PLUGIN_UPDATE_FRAME: &str = "plugin_update";
 
-/// The frames this afkd reads beside its [`Assignment`], by the names [`READS_HEADER`] gives
-/// them. A frame named here is parsed with `deny_unknown_fields`, so a field added to one later
-/// needs a frame of a new name, which an afkd that does not read it never names.
-pub const READ_FRAMES: &[&str] = &[SERVICE_FRAME, QUEUE_CAPACITY_FRAME, PLUGIN_UPDATE_FRAME];
+/// The name of the [`Assignment`]'s `unpooled` key, its name in [`READS_HEADER`]: sent only to a
+/// link that named it.
+pub const UNPOOLED_KEY: &str = "unpooled";
+
+/// The frames and assignment keys this afkd reads beside its [`Assignment`]'s `configurations`,
+/// by the names [`READS_HEADER`] gives them. A frame named here is parsed with
+/// `deny_unknown_fields`, so a field added to one later needs a frame or key of a new name, which
+/// an afkd that does not read it never names.
+pub const READ_NAMES: &[&str] = &[
+    SERVICE_FRAME,
+    QUEUE_CAPACITY_FRAME,
+    PLUGIN_UPDATE_FRAME,
+    UNPOOLED_KEY,
+];
 
 /// The server asking a machine to start, stop or restart a service of a configuration, as one
 /// text frame carries it: `{"service":{…}}`. Sent only to a link whose [`READS_HEADER`] named
@@ -278,6 +289,12 @@ pub struct Assignment {
     /// while it is paid for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpaid: bool,
+    /// The machine is in none of the organization's pools, so it runs nothing until it is added
+    /// to one: a frame that says so is read as one of no configuration, whatever its
+    /// configurations hold. Absent while it is in a pool. Sent only to a link whose
+    /// [`READS_HEADER`] named [`UNPOOLED_KEY`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpooled: bool,
 }
 
 /// One configuration as a machine's frame carries it: its files, this machine's id, the ids of
@@ -510,6 +527,10 @@ pub struct CloudStatus {
     /// The organization is not paid for, so the machine runs nothing until it is.
     #[serde(default)]
     pub unpaid: bool,
+    /// The machine is in none of the organization's pools, so it runs nothing until it is added
+    /// to one.
+    #[serde(default)]
+    pub unpooled: bool,
     /// What is wrong on the machine now, newest first, as its last [`Report`] holds it, each
     /// without its run's output.
     #[serde(default)]
@@ -845,6 +866,7 @@ mod tests {
             Assignment {
                 configurations: BTreeMap::new(),
                 unpaid: false,
+                unpooled: false,
             }
         );
         assert!(
@@ -920,6 +942,7 @@ mod tests {
             Assignment {
                 configurations: BTreeMap::new(),
                 unpaid: true,
+                unpooled: false,
             }
         );
         assert_eq!(
@@ -949,10 +972,46 @@ mod tests {
         };
         let text = serde_json::to_string(&unpaid).unwrap();
         assert!(
-            text.ends_with(r#""installing":null,"unpaid":true,"problems":[]}"#),
+            text.ends_with(r#""installing":null,"unpaid":true,"unpooled":false,"problems":[]}"#),
             "{text}"
         );
         assert_eq!(serde_json::from_str::<CloudStatus>(&text).unwrap(), unpaid);
+    }
+
+    /// The frame the server sends a machine in none of its organization's pools.
+    const UNPOOLED: &str = r#"{"configurations":{},"unpooled":true}"#;
+
+    #[test]
+    fn an_unpooled_frame_is_no_configuration_and_the_flag_is_absent_while_pooled() {
+        let unpooled: Assignment = serde_json::from_str(UNPOOLED).unwrap();
+        assert_eq!(
+            unpooled,
+            Assignment {
+                configurations: BTreeMap::new(),
+                unpaid: false,
+                unpooled: true,
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&unpooled).unwrap(),
+            UNPOOLED,
+            "the frame round-trips as the server sends it"
+        );
+
+        // A pooled frame carries no key, and reads as pooled.
+        let pooled: Assignment = serde_json::from_str(FRAME).unwrap();
+        assert!(!pooled.unpooled);
+        assert!(
+            !serde_json::to_string(&pooled).unwrap().contains("unpooled"),
+            "a pooled frame says nothing of it"
+        );
+
+        // A block written before a daemon had it to say reads as pooled.
+        let block: CloudStatus = serde_json::from_str(
+            r#"{"server":"https://app.afkd.sh","link":"connected","configurations":[],"assigned":true,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null,"unpaid":false}"#,
+        )
+        .unwrap();
+        assert!(!block.unpooled);
     }
 
     #[test]
@@ -1273,11 +1332,12 @@ mod tests {
     #[test]
     fn a_service_frame_and_its_answers_are_the_links_literals() {
         assert_eq!(
-            READ_FRAMES.join(", "),
-            "service, queue_capacity, plugin_update",
-            "the upgrade's header names the service, queue capacity and plugin update frames"
+            READ_NAMES.join(", "),
+            "service, queue_capacity, plugin_update, unpooled",
+            "the upgrade's header names the service, queue capacity and plugin update frames and the unpooled key"
         );
         assert_eq!(READS_HEADER, "afkd-reads");
+        assert_eq!(UNPOOLED_KEY, "unpooled");
         for (word, verb) in [
             ("start", ServiceVerb::Start),
             ("stop", ServiceVerb::Stop),
@@ -1381,7 +1441,7 @@ mod tests {
     #[test]
     fn a_queue_capacity_frame_and_its_answers_are_the_links_literals() {
         assert!(
-            READ_FRAMES.contains(&QUEUE_CAPACITY_FRAME),
+            READ_NAMES.contains(&QUEUE_CAPACITY_FRAME),
             "the upgrade's header names the queue capacity frame"
         );
         assert_eq!(QUEUE_CAPACITY_FRAME, "queue_capacity");
@@ -1499,7 +1559,7 @@ mod tests {
     #[test]
     fn a_plugin_update_frame_its_answers_and_the_plugins_frame_are_the_links_literals() {
         assert!(
-            READ_FRAMES.contains(&PLUGIN_UPDATE_FRAME),
+            READ_NAMES.contains(&PLUGIN_UPDATE_FRAME),
             "the upgrade's header names the plugin update frame"
         );
         assert_eq!(PLUGIN_UPDATE_FRAME, "plugin_update");

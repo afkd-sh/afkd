@@ -754,6 +754,7 @@ mod tests {
             ),
             installing: None,
             unpaid: false,
+            unpooled: false,
             problems: vec![afkd_wire::cloud::Problem {
                 kind: afkd_wire::cloud::ProblemKind::Plugin,
                 at_ms: 1_762_900_000_500,
@@ -784,6 +785,7 @@ mod tests {
                           before: plugin `@acme/jobs` could not be installed: it is not listed",
                 "installing": null,
                 "unpaid": false,
+                "unpooled": false,
                 "problems": [{
                     "kind": "plugin",
                     "at_ms": 1_762_900_000_500_u64,

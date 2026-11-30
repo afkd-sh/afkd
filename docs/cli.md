@@ -1769,15 +1769,17 @@ Daemon          runs develop  2 machines live, ops  1 machine live
 `Configurations` is what the server says the machine is in, `none: it runs nothing until it is put
 in one` when it is in none. Both rows give each configuration by its URL, the last part of its
 address on app.afkd.sh, as `develop`, and not by the name it is shown under there. `Daemon` is what
-this machine's daemon runs and how its link stands:
-`not running`; `connecting to` the server; `linked to` the server with `no configuration sent yet`;
-`runs develop  2 machines live, ops  1 machine live`, naming each configuration it runs with the
-count of its live machines, this one among them; `in no configuration: it runs nothing`; `acme is
-not paid for: it runs nothing until an owner pays for it`, naming the organization; `waiting for`
-the server, with the reason, while it `runs nothing` or `still runs` the configuration it was sent;
-`refused by` the server; or, on a daemon not reloaded since the join, `runs this machine's own
-files: afkd reload links it`. While a configuration's plugins install, the row adds `installing`
-them `for` that configuration, and once the configuration it was sent does not run, it adds why.
+this machine's daemon runs and how its link stands: `not running`; `connecting to` the server;
+`linked to` the server with `no configuration sent yet`; `runs develop  2 machines live, ops  1
+machine live`, naming each configuration it runs with the count of its live machines, this one
+among them; `in no configuration: it runs nothing`; `acme is not paid for: it runs nothing until an
+owner pays for it`, naming the organization; `orbit is in no pool of acme: it runs nothing until it
+is added to one on https://app.afkd.sh`, naming the machine, the organization and the server;
+`waiting for` the server, with the reason, while it `runs nothing` or `still runs` the configuration
+it was sent; `refused by` the server; or, on a daemon not reloaded since the join, `runs this
+machine's own files: afkd reload links it`. While a configuration's plugins install, the row adds
+`installing` them `for` that configuration, and once the configuration it was sent does not run, it
+adds why.
 
 On its own, it prints `This machine is in no organization: afkd runs its own files,` and the
 path of the config it runs.
@@ -1970,6 +1972,24 @@ The configurations, their files and the machines in them stay on the server, so 
 pays, the machine is sent its configurations again, installs their plugins anew and runs them,
 with nothing to set up again.
 
+**A machine in no pool.** A machine joined to an organization but in none of its pools is sent no
+configuration, since a pool is what places a configuration's services on a machine, and the server
+says why. The daemon says so once the link is up, so a machine that runs nothing is not taken for
+a daemon that failed to load its configurations:
+
+```text
+cloud: orbit is in no pool of acme; it runs nothing until it is added to one on https://app.afkd.sh
+```
+
+The line comes once after the link, and again only when the machine is taken out of its last pool;
+a link that reopens and sends the same word adds none. Adding the machine to a pool on
+app.afkd.sh runs that pool's configurations at once, with no restart and no new line. `afkd cloud`
+says so:
+
+```text
+Daemon          orbit is in no pool of acme: it runs nothing until it is added to one on https://app.afkd.sh
+```
+
 **Runs at once.** A joined machine runs as much at once as its configurations'
 [queues](configuration.md#queues) let it, as a daemon running its own files does: each
 configuration's queues hold within it, and nothing holds one configuration's runs against
@@ -2096,11 +2116,11 @@ cloud: updated @acme/jobs 1.2.0 → 1.3.0
 cloud: @acme/jobs could not be updated: 1.4.0 does not load develop: /home/you/.config/afkd/plugins/@acme/jobs/jobs.afk:4:1: error: expected the kind, found the end of the file
 ```
 
-As its link opens, the daemon names the frames it reads besides its configurations, with the
-header `afkd-reads: service, queue_capacity, plugin_update`, so the server sends an afkd only the
-frames it names, and none to an afkd older than these frames. A frame of a kind the daemon does
-not read is passed over, and the daemon log says so, while the link and everything the machine
-runs carry on.
+As its link opens, the daemon names the frames it reads besides its configurations and the
+assignment keys it reads, with the header `afkd-reads: service, queue_capacity, plugin_update,
+unpooled`, so the server sends an afkd only the frames and keys it names, and none to an afkd older
+than these. A frame of a kind the daemon does not read is passed over, and the daemon log says so,
+while the link and everything the machine runs carry on.
 
 A link that drops is opened again after a pause that grows from one second to a minute, and
 the machine is sent its configuration anew once it is back; the services it runs keep running
@@ -2125,8 +2145,8 @@ URLs, `[]` until it is sent one, `assigned`, whether it has taken an assignment 
 the server's or none once refused or reloaded first, the `reason` it waits for, `since_ms`, when the
 link came to that state, the `fault` that says why the configuration it was last sent does not run,
 what it is `installing`: the `configuration` and its `plugins`, `unpaid`, `true` while the
-organization is not paid for, and its `problems`, each without its run's output. A daemon that
-runs its own files has no `cloud` block.
+organization is not paid for, `unpooled`, `true` while the machine is in no pool, and its
+`problems`, each without its run's output. A daemon that runs its own files has no `cloud` block.
 
 Started bare, `afkd` names the organization; given a config path, it is refused until you
 leave. When its config directory still holds a `daemon.afk`, the daemon also warns once as it

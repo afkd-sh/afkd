@@ -18,7 +18,7 @@ use afkd_engine::sync::StopToken;
 use afkd_wire::cloud::{
     link_url, Assignment, Membership, PluginUpdateCall, PluginUpdateFrame, QueueCapacityCall,
     QueueCapacityFrame, Report, ServiceCall, ServiceFrame, PLUGIN_UPDATE_FRAME,
-    QUEUE_CAPACITY_FRAME, SERVICE_FRAME,
+    QUEUE_CAPACITY_FRAME, SERVICE_FRAME, UNPOOLED_KEY,
 };
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 
@@ -246,16 +246,16 @@ fn read(
 }
 
 /// What the server's text frame `text` tells the daemon, told apart by the keys it holds: an
-/// assignment for either of its keys, `configurations` or `unpaid`, a call for [`SERVICE_FRAME`],
-/// [`QUEUE_CAPACITY_FRAME`] or [`PLUGIN_UPDATE_FRAME`], and a frame passed over for any other, or
-/// for a call that does not parse, which leaves the server's ask unanswered and the link open. A
-/// frame that is not a JSON object, or an assignment that does not parse, is the link's fault, why
-/// it ends: the machine cannot know what to run.
+/// assignment for any of its keys, `configurations`, `unpaid` or [`UNPOOLED_KEY`], a call for
+/// [`SERVICE_FRAME`], [`QUEUE_CAPACITY_FRAME`] or [`PLUGIN_UPDATE_FRAME`], and a frame passed over
+/// for any other, or for a call that does not parse, which leaves the server's ask unanswered and
+/// the link open. A frame that is not a JSON object, or an assignment that does not parse, is the
+/// link's fault, why it ends: the machine cannot know what to run.
 fn frame_event(text: &str) -> Result<LinkEvent, String> {
     let unparsed =
         |err: serde_json::Error| format!("the server sent a frame that does not parse: {err}");
     let Keys(keys) = serde_json::from_str(text).map_err(unparsed)?;
-    if keys.contains("configurations") || keys.contains("unpaid") {
+    if keys.contains("configurations") || keys.contains("unpaid") || keys.contains(UNPOOLED_KEY) {
         return serde_json::from_str::<Assignment>(text)
             .map(LinkEvent::Assignment)
             .map_err(unparsed);
@@ -519,6 +519,7 @@ mod tests {
         Assignment {
             configurations: BTreeMap::from([(configuration.to_owned(), sent)]),
             unpaid: false,
+            unpooled: false,
         }
     }
 
@@ -673,6 +674,7 @@ mod tests {
             r#""elsewhere":[],"share":{"index":0,"of":1}"#,
         );
         let unpaid_alone = r#"{"unpaid":true}"#;
+        let unpooled_alone = r#"{"unpooled":true}"#;
         let connect = Scripted::new(
             [
                 beside.as_str(),
@@ -681,14 +683,15 @@ mod tests {
                 no_elsewhere.as_str(),
                 shared.as_str(),
                 unpaid_alone,
+                unpooled_alone,
             ]
             .map(|text| Opened::Session(vec![Ok(Received::Frame(text.to_owned()))])),
         );
-        let clock = Arc::new(FakeClock::new([Tick::Elapsed; 5]));
+        let clock = Arc::new(FakeClock::new([Tick::Elapsed; 6]));
         let (link, recorded) = started(&connect, &clock);
-        let events = after_pauses(&clock, 6, &recorded);
+        let events = after_pauses(&clock, 7, &recorded);
         link.stop();
-        let [LinkEvent::Connected, LinkEvent::Lost(beside), LinkEvent::Connected, LinkEvent::Lost(no_machine), LinkEvent::Connected, LinkEvent::Lost(no_machines), LinkEvent::Connected, LinkEvent::Lost(no_elsewhere), LinkEvent::Connected, LinkEvent::Lost(shared), LinkEvent::Connected, LinkEvent::Lost(unpaid)] =
+        let [LinkEvent::Connected, LinkEvent::Lost(beside), LinkEvent::Connected, LinkEvent::Lost(no_machine), LinkEvent::Connected, LinkEvent::Lost(no_machines), LinkEvent::Connected, LinkEvent::Lost(no_elsewhere), LinkEvent::Connected, LinkEvent::Lost(shared), LinkEvent::Connected, LinkEvent::Lost(unpaid), LinkEvent::Connected, LinkEvent::Lost(unpooled)] =
             events.as_slice()
         else {
             panic!("{events:?}");
@@ -700,6 +703,7 @@ mod tests {
             no_elsewhere,
             shared,
             unpaid,
+            unpooled,
         ] {
             assert!(
                 why.starts_with("the server sent a frame that does not parse: "),
@@ -712,12 +716,13 @@ mod tests {
         assert!(no_elsewhere.contains("`elsewhere`"), "{no_elsewhere}");
         assert!(shared.contains("`share`"), "{shared}");
         assert!(unpaid.contains("configurations"), "{unpaid}");
+        assert!(unpooled.contains("configurations"), "{unpooled}");
         assert_eq!(
             secs(&clock.waits()),
-            [1, 2, 4, 8, 16, 32],
-            "a link that ended so delivered nothing, so the pauses grow"
+            [1, 2, 4, 8, 16, 32, 60],
+            "a link that ended so delivered nothing, so the pauses grow to their cap"
         );
-        assert_eq!(connect.credentials.lock().unwrap().len(), 6);
+        assert_eq!(connect.credentials.lock().unwrap().len(), 7);
     }
 
     /// A frame of a kind this daemon does not read, as a later server might send one: the tail of

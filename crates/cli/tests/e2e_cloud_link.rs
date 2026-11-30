@@ -189,6 +189,10 @@ const NO_CONFIGURATION: &str = r#"{"configurations":{}}"#;
 /// The frame of a machine whose organization is not paid for, as the server sends it.
 const UNPAID: &str = r#"{"configurations":{},"unpaid":true}"#;
 
+/// The frame of a machine in none of its organization's pools, as the server sends it to a link
+/// that named the `unpooled` key.
+const UNPOOLED: &str = r#"{"configurations":{},"unpooled":true}"#;
+
 /// Where a configuration's copies run, as a frame says it to one machine: the machine's id, the
 /// ids of the configuration's live machines, and the copies its other machines run now.
 type Placing<'a> = (&'a str, &'a [&'a str], &'a [&'a str]);
@@ -749,6 +753,73 @@ fn an_unpaid_organization_lets_its_run_finish_then_runs_nothing_until_it_is_paid
         cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
     });
     assert_eq!(cloud_block(home.path())["unpaid"], false);
+    drain(daemon);
+}
+
+#[test]
+fn a_machine_in_no_pool_says_so_once_runs_its_pool_once_added_and_says_so_again_once_taken_out() {
+    let server = CloudLink::start(CREDENTIAL, UNPOOLED);
+    let home = joined_home(server.base_url());
+    let said = format!(
+        "cloud: orbit is in no pool of acme; it runs nothing until it is added to one on {}",
+        server.base_url()
+    );
+    let said_times = || log(home.path()).matches(&said).count();
+    let daemon = start_daemon(home.path());
+    let started = daemon.id();
+    eventually_logged(home.path(), "the daemon says it is in no pool", || {
+        said_times() == 1
+    });
+    let row = format!(
+        "\nDaemon        orbit is in no pool of acme: it runs nothing until it is added to one on {}\n",
+        server.base_url()
+    );
+    eventually_logged(home.path(), "afkd cloud says it is in no pool", || {
+        cloud_rows(home.path()).contains(&row) && cloud_block(home.path())["unpooled"] == true
+    });
+
+    // The link drops and reopens with the same frame: no new line.
+    let upgrades = server.upgrades();
+    server.drop_links();
+    eventually_logged(home.path(), "the link opens again", || {
+        server.upgrades() > upgrades
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(said_times(), 1, "{}", log(home.path()));
+
+    // Added to a pool: its configuration runs, with no restart and no new line.
+    server.set(&frame(
+        home.path(),
+        &[(
+            "develop",
+            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
+        )],
+    ));
+    eventually("the pool's configuration runs", || {
+        !lines(home.path(), "cloud-ticks").is_empty()
+    });
+    assert_eq!(said_times(), 1, "{}", log(home.path()));
+    eventually_logged(home.path(), "afkd cloud names the configuration", || {
+        cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
+    });
+    eventually_logged(home.path(), "the machine is pooled", || {
+        cloud_block(home.path())["unpooled"] == false
+    });
+    assert_eq!(daemon.id(), started, "the daemon restarted");
+
+    // Taken out of its last pool: it stops, and says so again.
+    server.set(UNPOOLED);
+    eventually_logged(
+        home.path(),
+        "the daemon says it is in no pool again",
+        || said_times() == 2,
+    );
+    eventually("the service is gone", || {
+        status_names(home.path()).is_empty()
+    });
+    eventually_logged(home.path(), "status says it is in no pool", || {
+        cloud_block(home.path())["unpooled"] == true
+    });
     drain(daemon);
 }
 
@@ -4327,7 +4398,9 @@ fn the_server_stops_starts_and_restarts_one_configurations_service_alone() {
     });
     assert_eq!(
         server.reads(),
-        [Some("service, queue_capacity, plugin_update".to_owned())],
+        [Some(
+            "service, queue_capacity, plugin_update, unpooled".to_owned()
+        )],
         "the upgrade names the frames this afkd reads"
     );
     assert_eq!(lines(home, "develop-starts"), ["起動"]);
@@ -4524,7 +4597,9 @@ fn the_server_sets_one_configurations_queue_capacity_and_no_other() {
     });
     assert_eq!(
         server.reads(),
-        [Some("service, queue_capacity, plugin_update".to_owned())],
+        [Some(
+            "service, queue_capacity, plugin_update, unpooled".to_owned()
+        )],
         "the upgrade names the frames this afkd reads"
     );
     let lane_table = |rows: &[(&str, &str)]| {
@@ -4922,7 +4997,9 @@ fn the_server_updates_a_configurations_plugin_and_a_running_build_finishes() {
     assert_eq!(lines(home, "ops-starts"), ["起動"]);
     assert_eq!(
         server.reads(),
-        [Some("service, queue_capacity, plugin_update".to_owned())],
+        [Some(
+            "service, queue_capacity, plugin_update, unpooled".to_owned()
+        )],
         "the upgrade names the frames this afkd reads"
     );
     let versions = |version: &str| serde_json::json!({"plugins": {"develop": {"@acme/jobs": version}, "ops": {}}});
