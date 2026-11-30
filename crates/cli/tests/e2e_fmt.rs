@@ -33,6 +33,7 @@ build :: service(interval) {
   every 1h
 
   work_dir "/srv/媒体"
+  jail unconfined
   env {
     DEPLOY_ENV: "staging",
     LABEL:      "媒体 ✓ ingest",

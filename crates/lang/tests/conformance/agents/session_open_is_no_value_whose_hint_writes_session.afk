@@ -13,6 +13,7 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 reviewer :: agent(cx) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     chat := claude.session_open(finder) // error: std package claude has no value "session_open" // hint: write claude.session(finder)
     notes := claude.session_open(finder, "#{run.id}/notes — メモ ✓") // error: std package claude has no value "session_open" // hint: write claude.session(finder, key="#{run.id}/notes — メモ ✓")

@@ -27,6 +27,7 @@ consult :: proc(_run: afkd.Run) {
 }
 
 nightly :: service(daily) {
+  jail unconfined
   at [ "09:00" ]
   on_run consult
 }

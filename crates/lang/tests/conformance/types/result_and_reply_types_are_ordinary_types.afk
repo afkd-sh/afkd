@@ -55,6 +55,7 @@ tally :: proc(runs: list[Ran], made: map[str, result[nil, fs.Error]]) -> int {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     passed := check(sh("cargo test", timeout=30m))
     n, r := fetch()

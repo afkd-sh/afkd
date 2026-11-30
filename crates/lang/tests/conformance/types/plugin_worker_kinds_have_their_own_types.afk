@@ -22,6 +22,7 @@ ponder :: proc(a: scribe.Deep_Agent) -> bool {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     notes: scribe.Reply = ok(draft(writer, run.id)) ?? fail("no notes")
     _ = ponder(thinker)

@@ -35,6 +35,7 @@ careful :: agent(claude) {
 }
 
 nightly :: service(manual) {
+  jail unconfined
   keep_runs On_Fail
   on_run proc(_run: afkd.Run) {
     $ echo "#{ok(ask reviewer("review")) ?? ""} #{ok(ask careful("review")) ?? ""}"

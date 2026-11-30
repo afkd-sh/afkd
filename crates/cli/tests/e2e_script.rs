@@ -1051,6 +1051,33 @@ fn a_map_type_without_its_key_fails_to_load_with_its_fix() {
 }
 
 #[test]
+fn an_agent_called_with_no_jail_fails_to_load_with_its_fix() {
+    // A script's `main` calls an agent only where the config says so: one that sends with no
+    // jail in force never runs, and the script route and `afkd validate` print the same card,
+    // its one error at the call with the fix that puts the call in a jail. No agent is
+    // installed, since the load refuses the script before it runs.
+    let place = Place::new();
+    let path = place.write(
+        "review.afk",
+        "import \"ai:claude\"\n\nreviewer :: agent(claude)\n\nmain :: proc(args: list[str]) {\n  \
+         r := ask reviewer(\"go — 行く\")\n  $ echo said #{ok(r) ?? \"nothing\"}\n}\n",
+    );
+    let path = path.to_str().unwrap();
+    let run = place.run(&[path]);
+    let validate = place.run(&["validate", path]);
+    let card = the_card_validate_prints(&run, &validate, "review.afk");
+    assert!(
+        card.contains("error: an agent runs unconfined only when the config says so"),
+        "{card}"
+    );
+    assert!(
+        card.contains("hint: put `jailed unconfined { … }`, or another jail, around the call"),
+        "{card}"
+    );
+    assert!(!card.contains("said"), "the script never ran: {card}");
+}
+
+#[test]
 fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
     // A name changes only when it is declared `mut`: a script that changes a local or a
     // parameter without it never runs, and the script route and `afkd validate` print the
@@ -1215,7 +1242,7 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
     );
     let script = place.write(
         "review.afk",
-        "import \"ai:claude\"\n\nreviewer :: agent(claude)\n\nmain :: proc(args: list[str]) {\n  r := ask reviewer(\"go\")\n  $ echo said #{ok(r) ?? \"nothing\"}\n}\n",
+        "import \"ai:claude\"\n\nreviewer :: agent(claude)\n\nmain :: proc(args: list[str]) {\n  jailed unconfined {\n    r := ask reviewer(\"go\")\n    $ echo said #{ok(r) ?? \"nothing\"}\n  }\n}\n",
     );
     let path = format!(
         "{}:{}",
@@ -1262,7 +1289,7 @@ fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let script = place.write(
         "ask.afk",
         &format!(
-            "import \"ai:{kind}\"\n\nbot :: agent({kind})\n\nmain :: proc(args: list[str]) {{\n  match ask bot(\"List the first three primes.\") {{\n    Ok(_) => $ echo finished\n    Err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
+            "import \"ai:{kind}\"\n\nbot :: agent({kind})\n\nmain :: proc(args: list[str]) {{\n  jailed unconfined {{\n    match ask bot(\"List the first three primes.\") {{\n      Ok(_) => $ echo finished\n      Err(e) => $ echo #{{e.message}}\n    }}\n  }}\n}}\n"
         ),
     );
     let path = format!(
@@ -1355,9 +1382,11 @@ import "std:io"
 adder :: agent(claude) -> int {{ timeout {timeout} }}
 
 main :: proc() {{
-  match ask adder("What is 5 + 6? — 合計") {{
-    Ok(sum) => io.println("#{{sum}}")
-    Err(e) => fail("no sum: #{{e.message}}")
+  jailed unconfined {{
+    match ask adder("What is 5 + 6? — 合計") {{
+      Ok(sum) => io.println("#{{sum}}")
+      Err(e) => fail("no sum: #{{e.message}}")
+    }}
   }}
 }}
 "##
@@ -1473,7 +1502,9 @@ add :: proc(a: int, b: int) -> int {
 }
 
 main :: proc() {
-  io.println("#{add(1, 10)}")
+  jailed unconfined {
+    io.println("#{add(1, 10)}")
+  }
 }
 "##,
     );
@@ -4409,7 +4440,7 @@ fn a_scripts_per_item_agent_is_refused_before_it_runs() {
     let place = Place::new();
     let file = place.write(
         "kiwi.afk",
-        "import \"ai:claude\"\nimport \"std:io\"\n\ncoder :: agent(claude) {\n  model   \"haiku\"\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  a := ask coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{ok(a) ?? \"\"}\")\n  b := ask coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{ok(b) ?? \"\"}\")\n}\n",
+        "import \"ai:claude\"\nimport \"std:io\"\n\ncoder :: agent(claude) {\n  model   \"haiku\"\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  jailed unconfined {\n    a := ask coder(\"remember the word kiwi and answer only ok\")\n    io.println(\"1: #{ok(a) ?? \"\"}\")\n    b := ask coder(\"what word did i ask you to remember? answer with the word only, or none\")\n    io.println(\"2: #{ok(b) ?? \"\"}\")\n  }\n}\n",
     );
     let path = file.to_str().unwrap();
     for argv in [vec![path], vec!["validate", path]] {

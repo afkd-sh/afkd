@@ -3633,6 +3633,7 @@ label :: proc(n: str) -> str {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     n := ok(ask coder("count ✓")) ?? ""
     local :: agent(claude) { model "haiku" }
@@ -3664,9 +3665,9 @@ site :: service(manual) {
         // The one call that sets its own settings carries them, its effort as a word.
         assert!(
             lowered.contains(
-                "settings: [MadeArg { key: \"model\", line: 35, \
+                "settings: [MadeArg { key: \"model\", line: 36, \
                  value: Value(Str(\"claude-opus-5\")), word: false }, \
-                 MadeArg { key: \"effort\", line: 35, value: Value(Str(\"High\")), word: true }]"
+                 MadeArg { key: \"effort\", line: 36, value: Value(Str(\"High\")), word: true }]"
             ),
             "{lowered}"
         );

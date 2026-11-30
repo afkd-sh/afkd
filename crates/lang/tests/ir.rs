@@ -3423,6 +3423,7 @@ run_check :: proc(name: str) -> bool {{
 EFFORT :: claude.Effort.High
 
 site :: service(manual) {{
+  jail unconfined
   on_run proc(run: afkd.Run) {{
 {inner}
     match ask critic("review the diff — 差分") {{

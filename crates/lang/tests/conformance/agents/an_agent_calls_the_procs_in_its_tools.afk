@@ -102,6 +102,7 @@ greeter :: agent(codex) { tools fn.partial(say, text=GREETING) }
 bare :: agent(claude) { tools [ ] }
 
 ci :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     /// Lists what a directory holds.
     ///
@@ -124,6 +125,7 @@ ci :: service(manual) {
 }
 
 cards :: service(kanban) {
+  jail unconfined
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(_run: afkd.Run, card: kanban.Card) {
     creator := claude.agent(allow=[ "Read" ])

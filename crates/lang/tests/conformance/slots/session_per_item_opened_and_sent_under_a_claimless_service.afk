@@ -8,6 +8,7 @@ groomer :: agent(claude) {
 }
 
 nightly :: service(daily) {
+  jail unconfined
   at [ "09:00" ]
   on_run proc(_run: afkd.Run) {
     chat := claude.session(groomer)

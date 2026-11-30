@@ -916,7 +916,7 @@ mod tests {
         std::fs::write(
             &entry,
             "import \"afkd\"; import \"svc:manual\"; import \"ai:claude\"\n\n\
-             go :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
+             go :: service(manual) {\n  jail unconfined\n  on_run proc(run: afkd.Run) {\n    \
              writer := claude.agent(effort=High, permission_mode=Bypass_Permissions)\n    \
              _ = ask writer(\"ship it\")\n  }\n}\n",
         )

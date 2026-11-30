@@ -139,7 +139,7 @@ fn failing_steps(port: u16) -> String {
 fn adding_script() -> String {
     format!(
         "import \"ai:claude\"\nimport \"std:fs\"\nimport \"std:io\"\n\n{BODY}\n\
-         main :: proc() {{\n  io.println(\"#{{add(1, 10)}}\")\n}}\n"
+         main :: proc() {{\n  jailed unconfined {{\n    io.println(\"#{{add(1, 10)}}\")\n  }}\n}}\n"
     )
 }
 
@@ -161,6 +161,7 @@ fn package(port: u16) -> String {
 {CHECK}
 narrated :: service(manual) {{
   keep_runs Always
+  jail      unconfined
 
   on_run proc(run: afkd.Run) {{
     io.println("#{{add(1, 10)}}")

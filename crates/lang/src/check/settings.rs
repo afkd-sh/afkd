@@ -8,8 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    and_list, key, lane_of, mismatch_hint, param_local, takes_no_tools, Checker, Code, Local, Node,
-    Owner, PerItem, Scope, Site, Slot, StructField, To, Why, Words, AGENT_TOOLS_MOVED, VALUE,
+    and_list, key, lane_of, mismatch_hint, param_local, takes_no_tools, AgentSend, Checker, Code,
+    Edge, Local, Node, Owner, PerItem, Scope, Site, Slot, StructField, To, Why, Words,
+    AGENT_TOOLS_MOVED, VALUE,
 };
 use crate::agent::{self, AgentDecl};
 use crate::ast::{
@@ -68,13 +69,13 @@ struct Service<'a> {
     claims: bool,
 }
 
-/// Code that runs with no claimed item, where a `session Per_Item` agent has no
-/// conversation to key (§7.5).
+/// Where a reach starts: code that runs with no claimed item, where a `session Per_Item`
+/// agent has no conversation to key (§7.5), or with no jail of its own (§8.2).
 #[derive(Clone, Copy)]
-enum Claimless<'s> {
+enum Root<'s> {
     /// A script's `main`, declared in the entry file.
     Main { file: FileId, decl: &'s ast::Decl },
-    /// A service's code slot whose trigger claims nothing.
+    /// A service's code slot.
     Slot(&'s Slot<'s>),
 }
 
@@ -548,7 +549,7 @@ fn bound_arg<'a>(sig: &Signature, args: &[Option<&'a ast::Arg>], name: &str) -> 
 }
 
 /// The first setting `key` of definition `decl`'s body.
-fn setting_of<'a>(decl: &'a ast::Decl, key: &str) -> Option<&'a Setting> {
+pub(super) fn setting_of<'a>(decl: &'a ast::Decl, key: &str) -> Option<&'a Setting> {
     let ast::DeclValue::Def(def) = &decl.value else {
         return None;
     };
@@ -2447,7 +2448,7 @@ impl<'a> Checker<'a> {
     /// `main` first, then the first such service.
     pub(super) fn reach(&mut self) {
         let mut graph: HashMap<Owner, Vec<Node>> = HashMap::new();
-        for (from, to) in &self.calls {
+        for Edge { from, to, .. } in &self.calls {
             let targets = self.targets(to);
             graph.entry(*from).or_default().extend(targets);
         }
@@ -2458,7 +2459,7 @@ impl<'a> Checker<'a> {
                 let root = Owner::Code(Node::Proc(key(decl)));
                 (
                     root,
-                    Claimless::Main {
+                    Root::Main {
                         file: entry.id,
                         decl,
                     },
@@ -2469,7 +2470,7 @@ impl<'a> Checker<'a> {
             .iter()
             .enumerate()
             .filter(|(_, slot)| !slot.claims)
-            .map(|(i, slot)| (Owner::Slot(i), Claimless::Slot(slot)));
+            .map(|(i, slot)| (Owner::Slot(i), Root::Slot(slot)));
         let mut reported: HashSet<(FileId, usize)> = HashSet::new();
         let mut diags = Vec::new();
         for (root, claimless) in main.into_iter().chain(slots) {
@@ -2494,7 +2495,7 @@ impl<'a> Checker<'a> {
                 }
                 let agent_name = &self.sites[agent].decl.name.name;
                 let (note, hint) = match claimless {
-                    Claimless::Main { file, decl } => (
+                    Root::Main { file, decl } => (
                         format!(
                             "agent \"{agent_name}\" is used by the script's main {}, and a script claims nothing",
                             self.at(file, decl.name.span)
@@ -2506,7 +2507,7 @@ impl<'a> Checker<'a> {
                             None => "write session=Shared".to_owned(),
                         },
                     ),
-                    Claimless::Slot(slot) => (
+                    Root::Slot(slot) => (
                         format!(
                             "agent \"{agent_name}\" is used by service \"{}\" {}, and service({}) claims nothing",
                             slot.service.name.name,
@@ -2524,6 +2525,92 @@ impl<'a> Checker<'a> {
                 .note(note)
                 .hint(hint);
                 diags.push((per_item.file, diag));
+            }
+        }
+        for (file, diag) in diags {
+            self.push(file, diag);
+        }
+    }
+
+    /// §8.2: an agent or session call that a slot of a service with no `jail`, or a script's
+    /// `main`, reaches with no jail in force, directly or through procs, is refused: an agent
+    /// runs unconfined only when the config says so (`jail unconfined`, `jailed unconfined`).
+    /// Only the calls of a proc by name are followed, and only those made outside a `jailed`
+    /// block. Not judged at load: an inline proc's body, which may run inside a `jailed`
+    /// through a proc value; a call through a proc value, which is not followed; and a
+    /// struct constant's proc field, which only a proc value reaches. Each call is reported
+    /// once, noting the script's `main` first, then the first slot that reaches it.
+    pub(super) fn unconfined_agents(&mut self) {
+        let mut graph: HashMap<Owner, Vec<Node>> = HashMap::new();
+        for Edge { from, to, jailed } in &self.calls {
+            if let (false, To::Node(node)) = (jailed, to) {
+                graph.entry(*from).or_default().push(*node);
+            }
+        }
+        let main = self
+            .entry_main()
+            .filter(|_| self.program.script)
+            .map(|(entry, decl)| {
+                let root = Owner::Code(Node::Proc(key(decl)));
+                (
+                    root,
+                    Root::Main {
+                        file: entry.id,
+                        decl,
+                    },
+                )
+            });
+        let slots = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| setting_of(slot.service, "jail").is_none())
+            .map(|(i, slot)| (Owner::Slot(i), Root::Slot(slot)));
+        let mut reported: HashSet<(FileId, usize)> = HashSet::new();
+        let mut diags = Vec::new();
+        for (root, from) in main.into_iter().chain(slots) {
+            let mut owners: HashSet<Owner> = HashSet::from([root]);
+            let mut queue = vec![root];
+            while let Some(owner) = queue.pop() {
+                for &to in graph.get(&owner).into_iter().flatten() {
+                    if owners.insert(Owner::Code(to)) {
+                        queue.push(Owner::Code(to));
+                    }
+                }
+            }
+            let sends = self
+                .agent_sends
+                .iter()
+                .filter(|send| !send.jailed && owners.contains(&send.owner));
+            for AgentSend { file, span, .. } in sends {
+                if !reported.insert((*file, span.start)) {
+                    continue;
+                }
+                let (note, hint) = match from {
+                    Root::Main { file, decl } => (
+                        format!(
+                            "reached from the script's main {}",
+                            self.at(file, decl.name.span)
+                        ),
+                        "put `jailed unconfined { … }`, or another jail, around the call",
+                    ),
+                    Root::Slot(slot) => (
+                        format!(
+                            "reached from slot \"{}\" of service \"{}\" {}",
+                            slot.key,
+                            slot.service.name.name,
+                            self.at(slot.file, slot.service.name.span)
+                        ),
+                        "`jail unconfined`, or `jailed …` around the call",
+                    ),
+                };
+                let diag = Diagnostic::error(
+                    *span,
+                    "an agent runs unconfined only when the config says so",
+                )
+                .note(note)
+                .hint(hint);
+                diags.push((*file, diag));
             }
         }
         for (file, diag) in diags {

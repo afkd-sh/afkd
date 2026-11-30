@@ -12,6 +12,7 @@ consult :: proc(a: codex.Agent) -> float {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     _ = ask builder("build it")
     $ echo "#{builder.cost} #{builder.turns} #{consult(reviewer)}"

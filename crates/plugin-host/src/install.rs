@@ -2096,6 +2096,7 @@ deep :: proc(run: afkd.Run) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/42/看板"
+  jail  unconfined
 
   on_run proc(run: afkd.Run, card: kanban.Card) {
     deep(run)
@@ -2103,6 +2104,7 @@ cards :: service(kanban) {
 }
 
 quiet :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     ask scribe("記録: note it")
   }
@@ -2118,6 +2120,7 @@ scribe :: agent(claude) {
 }
 
 quiet :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     ask scribe("記録: note it")
   }

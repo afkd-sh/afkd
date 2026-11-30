@@ -14,6 +14,7 @@ implement :: proc(a: claude.Agent, task: str) -> bool {
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 nightly :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     task := `
       Implement the next item in TODO.md — 次の項目を実装する.

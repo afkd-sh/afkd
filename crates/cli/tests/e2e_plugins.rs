@@ -172,7 +172,7 @@ fn hook_config(hook: &str) -> String {
     format!(
         "import \"afkd\"; import \"ai:claude\"\n\nimport \"@local/linear\"\n\n\
          coder :: agent(claude)\n\n\
-         cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
+         cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n  jail    unconfined\n\n  \
          on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    ask coder(\"triage #{{issue.key}}\")\n  }}\n\n  \
          on_done proc(run: afkd.Run, issue: linear.Issue, outcome: afkd.Outcome) {{\n    {hook}\n  }}\n}}\n"
     )
@@ -379,6 +379,7 @@ import "@test/echoer"
 cards :: service(interval) {{
   work_dir "{root}"
   every    200ms
+  jail     unconfined
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f ran.marker") {{
@@ -412,7 +413,7 @@ cards :: service(interval) {{
     let shown = format!("{out}{err}");
     assert_eq!(code, Some(1), "an undeclared reply field: {shown}");
     assert!(
-        shown.contains("daemon.afk:25:")
+        shown.contains("daemon.afk:26:")
             && shown.contains("echoer.Reply has no field \"verdikt\"")
             && shown.contains("did you mean \"verdict\"?"),
         "the read is refused where it is written, with the declared field as its hint:\n{shown}"

@@ -431,7 +431,8 @@ fn service(body: &str, rest: &str) -> String {
         let _ = writeln!(out, "    {line}");
         out
     });
-    format!("{imports}\n\nsite :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n{rest}")
+    // `jail unconfined` shares `on_run`'s line, so no line a test names moves.
+    format!("{imports}\n\nsite :: service(manual) {{\n  jail unconfined; on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n{rest}")
 }
 
 /// The text of the conformance suite's run case `run/<name>.afk`, whose output the
@@ -6237,6 +6238,7 @@ coder :: agent(claude) {
 }
 
 site :: service(kanban) {
+  jail unconfined
   on_claim proc(card: kanban.Card) {
     chat := claude.session(coder)                 // a new conversation
     ask chat("read task/README.md and plan the change")
@@ -13906,8 +13908,11 @@ fn a_service_in_the_built_in_jail_runs_in_place() {
     let (_, parent, kind) = jailed.node("unconfined");
     assert_eq!((parent, kind), (None, NodeKind::Sandbox));
 
-    // The same slot with no jail at all gives its shell and its task the same environment.
-    let bare = Harness::files(&[("daemon.afk", &built_in_jail_service(None, IN_PLACE_SLOT))]);
+    // The same slot in a `jailed unconfined` block, in a service with no jail, gives its
+    // shell and its task the same environment: an agent call has no jail-free form to
+    // compare with.
+    let blocked = format!("jailed unconfined {{\n{IN_PLACE_SLOT}\n}}");
+    let bare = Harness::files(&[("daemon.afk", &built_in_jail_service(None, &blocked))]);
     bare.worker.push(RunOutcome::finished());
     assert_eq!(run_counting_jails(&bare).0, Signal::Proceed);
     assert_eq!(environments(&jailed), environments(&bare));
@@ -13937,7 +13942,12 @@ fn a_jailed_unconfined_block_runs_in_place() {
         ]
     );
 
-    let bare = Harness::files(&[("daemon.afk", &built_in_jail_service(None, IN_PLACE_SLOT))]);
+    // The block gives what the built-in jail as the service's own gives: no jail-free form
+    // of an agent call remains to compare with.
+    let bare = Harness::files(&[(
+        "daemon.afk",
+        &built_in_jail_service(Some("unconfined"), IN_PLACE_SLOT),
+    )]);
     bare.worker.push(RunOutcome::finished());
     assert_eq!(run_counting_jails(&bare).0, Signal::Proceed);
     assert_eq!(environments(&h), environments(&bare));

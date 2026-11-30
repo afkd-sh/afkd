@@ -23,6 +23,7 @@ stopped :: proc() -> afkd.Daemon_Error? {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     // error-next: expected result[str, codex.Error], found result[str, claude.Error] // note: parameter r of said is declared here (daemon.afk:9)
     $ echo #{said(ask builder("plan the release"))}

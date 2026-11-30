@@ -135,10 +135,13 @@ notes :: agent(claude) {
 }
 
 main :: proc(args: list[str]) {
-  _ = ask notes("summarise «#{args[0]}» 日本")
+  jailed unconfined {
+    _ = ask notes("summarise «#{args[0]}» 日本")
+  }
 }
 
 cards :: service(kanban) {
+  jail unconfined
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(_run: afkd.Run, card: kanban.Card) {
     _ = ask coder("groom «#{card.title}» 日本")
@@ -148,7 +151,7 @@ cards :: service(kanban) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r"daemon.afk:16:1: warning: cards is a service and is skipped when the file runs as a script
+        r"daemon.afk:18:1: warning: cards is a service and is skipped when the file runs as a script
 cards :: service(kanban) {
 ^^^^^
 ",
@@ -169,10 +172,13 @@ consult :: proc(what: str) {
 }
 
 main :: proc() {
-  consult("kiwi")
+  jailed unconfined {
+    consult("kiwi")
+  }
 }
 
 nightly :: service(daily) {
+  jail unconfined
   at [ "09:00" ]
   on_run proc(_run: afkd.Run) {
     consult("日本")
@@ -187,7 +193,7 @@ nightly :: service(daily) {
           ^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afk:11), and a script claims nothing
   hint: write session=Shared, or make a session with claude.session(…)
-daemon.afk:15:1: warning: nightly is a service and is skipped when the file runs as a script
+daemon.afk:17:1: warning: nightly is a service and is skipped when the file runs as a script
 nightly :: service(daily) {
 ^^^^^^^
 "#,
@@ -204,7 +210,9 @@ writer :: agent(scribe) {
 }
 
 main :: proc(args: list[str]) {
-  _ = ask writer("write «#{args[0]}» in 日本語")
+  jailed unconfined {
+    _ = ask writer("write «#{args[0]}» in 日本語")
+  }
 }
 "#,
     );

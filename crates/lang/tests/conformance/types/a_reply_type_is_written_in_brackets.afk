@@ -19,6 +19,7 @@ tally :: proc() -> codex.Session -> int? { // error: a reply type is written in 
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     first := files(finder)
     again := tally()

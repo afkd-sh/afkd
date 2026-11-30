@@ -37,6 +37,7 @@ pick :: proc(model: str, t: duration, plan: Plan) -> str {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     $ echo "#{pick("claude-sonnet-5 — 日本", 5m, Plan{ effort: Low })}"
   }

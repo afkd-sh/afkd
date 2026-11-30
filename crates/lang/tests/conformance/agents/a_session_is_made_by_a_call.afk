@@ -16,6 +16,7 @@ notes :: proc(card: str) -> claude.Session[list[Bad_File]] {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     fresh: claude.Session[list[Bad_File]] = claude.session(finder)
     kept := notes("card — カード ✓")

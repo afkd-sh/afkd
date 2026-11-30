@@ -27,6 +27,7 @@ writer :: agent(claude) {
 }
 
 go :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     nothing := NOTHING
     listed := LISTED

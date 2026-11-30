@@ -34,6 +34,7 @@ pick :: proc(name: str, tries := TRIES, target: Target = Staging, ~hint: str? = 
 }
 
 pick_one :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     chosen := pick("Zoë", 2, Production, hint="ヒント")
     found := $ test -n #{chosen}

@@ -152,6 +152,7 @@ steps :: proc(jobs: list[Job], moods: map[str, Mood], held: list[Card_Of], ~plac
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     dirs: Paths = [ "a", "Zoë" ]
     n := count_dirs(dirs)

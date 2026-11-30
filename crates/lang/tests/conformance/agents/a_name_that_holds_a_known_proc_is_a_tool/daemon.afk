@@ -49,6 +49,7 @@ adder :: agent(claude) { tools ADD_ONE, kit.LABEL_BUILD }
 keeper :: agent(codex) { tools KEPT }
 
 daily :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     TENFOLD :: fn.partial(scale, by=10)
     add_two := fn.partial(add, x=2)

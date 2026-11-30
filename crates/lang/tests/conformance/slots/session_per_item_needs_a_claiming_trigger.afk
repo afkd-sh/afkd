@@ -24,6 +24,7 @@ consult :: proc() {
 }
 
 nightly :: service(daily) {
+  jail unconfined
   at [ "09:00" ]
   on_run proc(_run: afkd.Run) {
     consult()
@@ -33,6 +34,7 @@ nightly :: service(daily) {
 }
 
 chime :: service(hourly) {
+  jail unconfined
   at [ ":15" ]
   on_run proc(_run: afkd.Run) {
     ask groomer("again") // warning: the result[str, claude.Error] that ask groomer(…) returns is never used // hint: match it, as in match ask groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask groomer(…)
@@ -40,6 +42,7 @@ chime :: service(hourly) {
 }
 
 cards :: service(kanban) {
+  jail unconfined
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(_run: afkd.Run, _card: kanban.Card) {
     consult()

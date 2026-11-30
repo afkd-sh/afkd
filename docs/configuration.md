@@ -768,7 +768,7 @@ plugin's, may declare one:
 | `on_stop`      | slot                                     | empty                    | once when it stops, always; no parameters |
 | `on_fail`      | slot                                     | empty                    | once after each run that faults; passed `run` and `outcome` |
 | `work_dir`     | `str`, absolute                          | afkd's working directory | a relative one is an error, even `"."` |
-| `jail`         | a jail's name                            | unconfined               | wraps every slot, hooks included ([Jails](#jails)) |
+| `jail`         | a jail's name                            | none: an agent needs one | wraps every slot, hooks included ([Jails](#jails)) |
 | `queue`        | a lane, or `heavy(priority=…, weight=…)` | no lane                  | [Queues](#queues) |
 | `env`          | `map[str, str]`                          | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
 | `autostart`    | `bool`                                   | `true`                   | `false` keeps the service stopped at boot |

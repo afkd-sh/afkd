@@ -3164,7 +3164,8 @@ mod tests {
             format!(
                 "import \"afkd\"; import \"svc:interval\"; import \"ai:{kind}\"\n\n\
                  coder :: agent({kind}){settings}\n\n\
-                 tick :: service(interval) {{\n  every 1s\n  on_run proc(run: afkd.Run) {{\n    \
+                 tick :: service(interval) {{\n  every 1s\n  jail unconfined\n  \
+                 on_run proc(run: afkd.Run) {{\n    \
                  ask coder(\"hi\")\n  }}\n}}\n"
             )
         };
@@ -3290,6 +3291,7 @@ mod tests {
             s :: service(interval) {{
               every    1s
               work_dir "{}"
+              jail     unconfined
               on_run proc(run: afkd.Run) {{
                 ask a("x")
               }}
@@ -3391,6 +3393,7 @@ mod tests {
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
+             \x20 jail     unconfined\n\
              \x20 on_run proc(run: afkd.Run) {{\n\
              \x20   ask bot(\"x\")\n\
              \x20 }}\n\
@@ -3490,6 +3493,7 @@ mod tests {
             s :: service(interval) {{
               every    1s
               work_dir "{}"
+              jail     unconfined
               on_run proc(run: afkd.Run) {{
                 ask a("x")
               }}
@@ -4533,7 +4537,7 @@ role = "worker"
         let src = format!(
             "{}; import \"ai:claude\"\n\n\
              groomer :: agent(claude) {{ session Per_Item }}\n\n\
-             nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
+             nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  jail unconfined\n  \
              on_run proc(run: afkd.Run) {{\n    \
              chat := claude.session(groomer)\n    \
              _ = ask chat(\"groom the board — 日本\")\n    \

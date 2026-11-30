@@ -25,6 +25,7 @@ critique :: proc(s: codex.Session) -> result[str, codex.Error] {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     chat := claude.session(coder)
     keyed := open(coder, "card-#{run.id}")

@@ -10,6 +10,7 @@ writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier Large }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     r := ok(ask writer(`
       Draft the release notes for #{run.id} — リリースノート ✓

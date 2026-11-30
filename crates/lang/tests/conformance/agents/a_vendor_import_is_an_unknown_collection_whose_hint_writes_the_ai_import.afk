@@ -18,6 +18,7 @@ count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     notes := claude.session(finder, key="files")
     review: result[str, cx.Error] = ask reviewer("review #{count(finder)} files")

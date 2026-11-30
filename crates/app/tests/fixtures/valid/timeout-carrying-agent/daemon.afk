@@ -19,6 +19,7 @@ deadline_job :: service(interval) {
   every 8h
 
   work_dir "/home/user/Projects/acme"
+  jail     unconfined
 
   on_run proc(_run: afkd.Run) {
     sh("./scripts/long-build.sh", timeout=20m)

@@ -32,9 +32,11 @@ main :: proc(args: list[str]) {
   check :: proc(path: str) {
     _ = ask checker("check «#{path}» for 日本語 typos")
   }
-  for arg in args {
-    consult(arg)
-    check(arg)
-    grade(arg)
+  jailed unconfined {
+    for arg in args {
+      consult(arg)
+      check(arg)
+      grade(arg)
+    }
   }
 }

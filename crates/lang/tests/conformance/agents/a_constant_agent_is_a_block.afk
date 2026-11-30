@@ -60,6 +60,7 @@ scribe_agent :: agent(scribe) { model "scribe-2" }
 fast :: agent(kanban.fast) { tier Large }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     critic :: agent(claude) { model "opus" }
     judge :: agent(claude) -> Bad_File? { model "opus"; effort High }

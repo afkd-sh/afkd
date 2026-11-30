@@ -29,6 +29,7 @@ build_and_critique :: service(interval) {
   every 4h
 
   work_dir "/home/user/Projects/acme"
+  jail     unconfined
 
   on_run proc(_run: afkd.Run) {
     ask builder("Implement the next item in TODO.md. Keep changes minimal and tested.")

@@ -866,7 +866,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
             NEUTRAL_CONFIG.replacen("\n\n", "\n\nimport \"ops\"\n\n", 1),
             Some(
                 "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\n\n\
-                 standup :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
+                 standup :: service(manual) {\n  jail unconfined\n  on_run proc(run: afkd.Run) {\n    \
                  ask notes.scribe(\"write up the standup\")\n  }\n}\n",
             ),
             package.as_path(),

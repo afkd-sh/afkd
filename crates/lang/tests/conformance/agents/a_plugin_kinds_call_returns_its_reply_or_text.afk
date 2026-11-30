@@ -13,6 +13,7 @@ kept :: proc(r: scribe.Reply) -> str {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     r: result[scribe.Reply, scribe.Error] = ask writer(`
       Draft the release notes for #{run.id} — リリースノート ✓

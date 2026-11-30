@@ -7,6 +7,7 @@ import "afkd"; import "svc:manual"; import "ai:claude"
 critic :: agent(claude) { model "opus" }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     // error-next: result[str, claude.Error] has no field "value" // hint: read the value with match: match ask critic("x — 日本") { Ok(v) => …; Err(e) => … }, or drop the error where it shows: ok(ask critic("x — 日本")) ?? …
     $ echo "#{ask critic("x — 日本").value}"

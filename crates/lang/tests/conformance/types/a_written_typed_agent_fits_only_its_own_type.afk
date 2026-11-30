@@ -51,6 +51,7 @@ text_reply :: proc(r: result[str, codex.Error]) -> bool { (ok(r) ?? "") != "" }
 numbers :: proc(a: claude.Agent[int]) -> bool { a == a }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     a: claude.Agent[list[Bad_File]] = number // error: expected claude.Agent[list[Bad_File]], found claude.Agent[int]
     b: claude.Agent[list[Bad_File]] = plain // error: expected claude.Agent[list[Bad_File]], found claude.Agent

@@ -4281,6 +4281,7 @@ jail_name   = identifier [ '.' identifier ]
 - **No way out.** `return`, `break` and `continue` do not leave a `jailed` block, as they do not leave a `parallel` branch (§4.11): the block ends at its last line. A `for` inside the block takes its own `break` and `continue`, and a proc written inline in it its own `return`. Where `parallel` and `jailed` nest, the inner one decides.
 - **Nesting tightens.** Nested jails compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, a variable passes only where every `env` names it, and the memory and swap ceilings are the lower of the two. An inner jail never widens the outer one, and an inner jail that sets no network takes the outer one's, and one that names no path takes the outer one's paths, as one that sets no `env` takes the outer one's names.
 - **Into calls.** The confinement reaches every proc called inside it and every agent called, calls on a session included (§6.5).
+- **An agent needs a jail.** An agent runs unconfined only when the config says so. A call of an agent or a session, `ask reviewer(…)` or a call on `claude.session(…)`, is refused at load where no jail is in force: a slot of a service with no `jail` setting, and the code it reaches by calling a proc by name, outside every `jailed` block. Write `jail unconfined` (§8.3) on the service, or a `jailed` around the call. A script's `main` is the same (§18.1). A service that runs only `$` lines calls no agent and needs none. Three places are not judged at load: the body of a proc written inline (§6.4), which may be called inside a `jailed` through a proc value; a call through a proc value, which names no proc; and a struct constant's proc field (§5.3), which only a proc value reaches. Each call is reported once, noting the first slot of a service, or the script's `main`, that reaches it.
 - **Everything in the block runs in the jail.** The block's statements and every std call in them, `fs`, `net`, `os`, `path`, `env` and `time` among them, run inside the jail's own process, so the operating system confines each of them as it confines a command. A jail that cannot be started, for want of a confinement backend on the host, fails the whole block before its first statement runs. Three things reach outside that process, and no others:
   1. A plugin trigger's own actions and scopes go to the trigger child the daemon runs for the service.
   2. A cgroup leaf for each command or agent the block starts is made by the daemon, and a request can only lower the jail's own ceilings.
@@ -4345,6 +4346,7 @@ $ echo #{report}
 - Warning: `work_dir "/srv/api" is not under a path the jail binds`, with the note `jail "work_jail" is declared here (daemon.afk:2)`. Hint: `bind work_dir in read_write or read_only, or move it under a bound path`.
 - `every slot of service "<name>" runs inside the same jailed <jail>` (§4.12).
 - `a constant must be known at load: a jailed block is not`, as for a `with` (§4.1).
+- `an agent runs unconfined only when the config says so`, at the agent's name in a call of an agent or a session that a slot of a service with no `jail` setting reaches, or a script's `main`, with no jail in force. Note: `reached from slot "on_run" of service "site" (daemon.afk:6)`, or `reached from the script's main (daemon.afk:12)`. Hint: `` `jail unconfined`, or `jailed …` around the call ``, and for a script's `main`, `` put `jailed unconfined { … }`, or another jail, around the call ``.
 
 ### 8.3 The built-in jail unconfined
 
@@ -4354,7 +4356,7 @@ $ echo #{report}
 - **Inside another jail, that jail holds.** `jailed unconfined` adds no jail and lifts none: in `jailed repo_jail { jailed unconfined { … } }`, and in a `jailed unconfined` of a service whose `jail` is `repo_jail`, the code runs in `repo_jail` as before.
 - **No backend.** A service whose only jail is `unconfined` needs no confinement backend, so it starts on a host that has none.
 - **No work_dir warning.** The warning for a `work_dir` not under a path the jail binds (§8.2) does not apply, since there is no policy to bind.
-- **A service with no `jail` setting** is unchanged: it runs as it did.
+- **A service with no `jail` setting** runs its code outside every jail, so an agent it calls must be jailed: write `jail unconfined`, or a `jailed` around the call (§8.2). Unconfined is the choice the config makes, never the default.
 - **A taken name.** No declaration, local, parameter, loop variable or binding is named `unconfined` (§12.6). It is not a constant: read where a constant must be known at load, it is not known there, as a declared jail is not.
 
 ```afk
@@ -4658,7 +4660,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `on_start` | slot | empty | once when the service starts; passed nothing |
 | `on_stop` | slot | empty | once when it stops; passed nothing |
 | `work_dir` | `str`, an absolute path | afkd's working directory | where each run starts; a relative path is an error, `"."` included |
-| `jail` | a jail | unconfined | confines every slot (§8.2) |
+| `jail` | a jail | none: an agent needs one | confines every slot (§8.2) |
 | `queue` | a queue, or a call of one, `heavy(priority=High, weight=99)` | no lane | the lane the service's runs take turns on, and their place among its waiting runs (§9.2) |
 | `env` | `map[str, str]` | `{ }` | environment variables for the commands and agents of every slot; each key a name of letters, digits and `_`, not starting with a digit |
 | `autostart` | `bool` | `true` | `false` boots the service stopped, waiting to be started |
@@ -8288,6 +8290,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
 - It declares constants, structs, enums, type aliases, procs, agents and jails. A queue or a `daemon` block is an error. A service is skipped, as above.
 - A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=Per_Item` (§7.5). Write `session=Shared`, or make a session with the kind's `session`, `claude.session(…)`.
+- A script's `main` calls an agent only inside a jail, as a slot of a service does (§8.2): a call of an agent or a session that `main` reaches, directly or through procs it calls by name, outside every `jailed` block, is a load error, `an agent runs unconfined only when the config says so`. Put the call in `jailed unconfined { … }`, or in another jail. A script that calls no agent needs none.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
 ### 18.2 `main`
@@ -8306,7 +8309,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - **Input.** `io.read_line` reads a line the user types, or one piped in, after showing its prompt on stderr (§14.11). In a service run, which has no user, it is `nil`.
 - **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, all of them on stderr, the verdict line too, and exits 1. So do words after the path of a script whose `main` takes nothing, which print `afkd: <file> takes no arguments, given <n>` (§18.2).
 - **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script. An interrupt cancels the run rather than draining it: `afkd.is_stopping()` is `false` until it, and the run ends at its next statement (§14.7).
-- **Confinement.** None, unless the script opens a `jailed` block (§8.2). The jail binds the scratch directory, as everywhere.
+- **Confinement.** None, unless the script opens a `jailed` block (§8.2); an agent call needs one, `jailed unconfined { … }` at the least (§18.1). The jail binds the scratch directory, as everywhere.
 
 A script run with no argument fails at its first statement:
 

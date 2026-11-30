@@ -275,7 +275,13 @@ fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
         "webhook" => "on_run proc(_run: afkd.Run, _request: webhook.Request)",
         _ => "on_run proc(_run: afkd.Run)",
     };
-    format!("{name} :: service({kind}) {{\n{settings}\n  {on_run} {{\n{body}  }}\n}}\n")
+    // An agent call needs a jail: `jail unconfined` unless the settings name one.
+    let jail = if body.contains("ask ") && !settings.contains("jail") {
+        "  jail unconfined\n"
+    } else {
+        ""
+    };
+    format!("{name} :: service({kind}) {{\n{jail}{settings}\n  {on_run} {{\n{body}  }}\n}}\n")
 }
 
 /// A `daemon.afk` holding `rest`, with the std imports `rest` uses on its first line.

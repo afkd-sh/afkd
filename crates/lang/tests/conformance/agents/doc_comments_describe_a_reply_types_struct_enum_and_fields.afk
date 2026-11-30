@@ -57,6 +57,7 @@ read :: proc(text: str) -> int {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     match ask auditor(ASK) {
       Ok(found) => {

@@ -40,6 +40,7 @@ audit :: proc(card: str) -> claude.Session[list[Bad_File]] {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     critic := claude.agent[Level](effort=Low, model="haiku")
     level: Level = ok(ask critic("how bad is it?")) ?? Low

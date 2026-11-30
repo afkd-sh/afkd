@@ -109,6 +109,7 @@ develop :: service(kanban) {{
   every        100ms
   max_attempts 1
   work_dir     "{repo}"
+  jail         unconfined
 
   on_run proc(run: afkd.Run, card: kanban.Card) {{
     with git.worktree("HEAD") {{

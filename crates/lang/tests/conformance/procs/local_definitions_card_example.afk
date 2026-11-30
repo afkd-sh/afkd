@@ -17,6 +17,7 @@ review :: proc(_run: afkd.Run, diff: str) -> bool {
 }
 
 site :: service(interval) {
+  jail unconfined
   every 30m
   on_run proc(run: afkd.Run) {
     safe := review(run, "rename ünï — 日本")

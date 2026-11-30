@@ -12,6 +12,7 @@ check :: proc(a: claude.Agent) {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     _ = ask critic() // error: missing argument prompt of critic
     _ = ask critic("a", "b") // error: model is named-only // hint: pass it by name: model="b"

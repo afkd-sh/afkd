@@ -22,6 +22,7 @@ summarize_logs :: service(fswatch) {
   debounce 3s
 
   work_dir "/home/user/Projects/acme"
+  jail     unconfined
 
   on_run proc(_run: afkd.Run, _changes: list[str]) {
     ask summarizer("Summarize the new log entries and flag any errors or warnings.")

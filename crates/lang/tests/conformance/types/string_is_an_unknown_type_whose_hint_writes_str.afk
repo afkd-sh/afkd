@@ -33,6 +33,7 @@ consult :: proc(a: claude.Agent[string]) -> str { // error: unknown type "string
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     raw := "[\"夜間\", \"Zoë 🦀\"]"
     one := ok(json.decode[string](raw)) ?? "" // error: unknown type "string" // hint: write str

@@ -5,6 +5,7 @@ import "afkd"; import "ai:claude"
 import "@test/kanban"
 
 cards :: service(kanban) {
+  jail unconfined
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, _card: kanban.Card) {
     groomer :: agent(claude) {

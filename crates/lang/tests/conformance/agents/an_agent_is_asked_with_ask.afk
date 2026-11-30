@@ -60,6 +60,7 @@ verdict :: proc(p: str) -> str {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     p := "review the diff of #{run.id} — 差分 ✓"
     said := ok(ask critic(p)) ?? ""

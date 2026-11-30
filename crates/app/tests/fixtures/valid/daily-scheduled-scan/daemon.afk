@@ -20,6 +20,7 @@ scheduled_scan :: service(daily) {
   timezone "UTC"
 
   work_dir "/home/user/Projects/acme"
+  jail     unconfined
 
   on_run proc(_run: afkd.Run) {
     $ ./scripts/refresh-rules.sh

@@ -3361,6 +3361,18 @@ daemon.afk:3:11: error: session=Per_Item needs a trigger that claims work
           ^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afk:6), and a script claims nothing
   hint: write session=Shared, or make a session with claude.session(…)
+== settings/an_agent_with_no_jail ==
+daemon.afk:8:13: error: an agent runs unconfined only when the config says so
+    _ = ask coder("review the diff — 差分")
+            ^^^^^
+  note: reached from slot "on_run" of service "site" (daemon.afk:6)
+  hint: `jail unconfined`, or `jailed …` around the call
+== settings/an_agent_with_no_jail_in_a_script ==
+daemon.afk:7:11: error: an agent runs unconfined only when the config says so
+  _ = ask coder("remember the word «kiwi» — 覚えて")
+          ^^^^^
+  note: reached from the script's main (daemon.afk:6)
+  hint: put `jailed unconfined { … }`, or another jail, around the call
 == settings/plugin_setting_without_a_file ==
 daemon.afk:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
 LABEL :: "日本"

@@ -31,6 +31,7 @@ noted :: proc(outcome: afkd.Outcome) -> afkd.Error? {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     mut build: afkd.Process_Error? = nil
     match sh("cargo build — 日本 ✓") {

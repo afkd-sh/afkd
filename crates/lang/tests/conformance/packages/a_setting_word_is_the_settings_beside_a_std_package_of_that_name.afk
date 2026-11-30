@@ -18,6 +18,7 @@ confused :: agent(claude) {
 }
 
 deploy :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     r := ask careful("デプロイを確認 — check the deploy ✓")
     s := ask confused("again")

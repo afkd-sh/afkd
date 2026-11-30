@@ -17,6 +17,7 @@ keep :: proc(files: list[Bad_File]) -> int {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     r := ask finder("find them")
     s := ask reviewer("review it")

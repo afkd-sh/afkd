@@ -15,6 +15,7 @@ through :: proc(a: claude.Agent) -> int {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     prompt := `
       Straight to the definition — 定義へ直接.

@@ -3661,12 +3661,22 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/session_per_item",
             "session=Per_Item needs a trigger that claims work",
-            "import \"afkd\"; import \"svc:daily\"; import \"ai:claude\"\ngroomer :: agent(claude) {\n  session Per_Item\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = ask groomer(\"groom the backlog — 整理\")\n    _ = run\n  }\n}\n",
+            "import \"afkd\"; import \"svc:daily\"; import \"ai:claude\"\ngroomer :: agent(claude) {\n  session Per_Item\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  jail unconfined\n  on_run proc(run: afkd.Run) {\n    _ = ask groomer(\"groom the backlog — 整理\")\n    _ = run\n  }\n}\n",
         ),
         main_case(
             "settings/session_per_item_in_a_script",
             "session=Per_Item needs a trigger that claims work",
-            "import \"ai:claude\"\ncoder :: agent(claude) {\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  _ = ask coder(\"remember the word «kiwi» — 覚えて\")\n  _ = args\n}\n",
+            "import \"ai:claude\"\ncoder :: agent(claude) {\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  jailed unconfined {\n    _ = ask coder(\"remember the word «kiwi» — 覚えて\")\n  }\n  _ = args\n}\n",
+        ),
+        main_case(
+            "settings/an_agent_with_no_jail",
+            "an agent runs unconfined only when the config says so",
+            "import \"afkd\"; import \"svc:manual\"; import \"ai:claude\"\ncoder :: agent(claude) {\n  session Shared\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = ask coder(\"review the diff — 差分\")\n    _ = run\n  }\n}\n",
+        ),
+        main_case(
+            "settings/an_agent_with_no_jail_in_a_script",
+            "an agent runs unconfined only when the config says so",
+            "import \"ai:claude\"\ncoder :: agent(claude) {\n  session Shared\n}\n\nmain :: proc(args: list[str]) {\n  _ = ask coder(\"remember the word «kiwi» — 覚えて\")\n  _ = args\n}\n",
         ),
         main_case(
             "settings/plugin_setting_without_a_file",
@@ -4232,7 +4242,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 529;
+const SITES: usize = 530;
 
 #[test]
 fn the_catalogue_covers_every_site() {

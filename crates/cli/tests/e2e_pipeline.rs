@@ -65,6 +65,7 @@ poster :: agent(claude) {{ timeout 5m; skills "@afkd/telegram/telegram" }}
 worker :: service(interval) {{
   every    100ms
   work_dir "{root}"
+  jail     unconfined
 
   on_run proc(run: afkd.Run) {{
 {body}  }}

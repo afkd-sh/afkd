@@ -354,7 +354,7 @@ mod tests {
              picked :: agent(claude) {{ model \"haiku\" }}\n\n\
              relay :: proc(a: claude.Agent) {{\n  _ = ask a(\"relay «this» — 日本\")\n}}\n\n\
              pick :: proc(a: claude.Agent) -> claude.Agent {{\n  return a\n}}\n\n\
-             nightly :: service(interval) {{\n  every 1h\n  \
+             nightly :: service(interval) {{\n  every 1h\n  jail unconfined\n  \
              on_run proc(run: afkd.Run) {{\n    \
              o := claude.session(opened)\n    _ = ask o(\"hi\")\n    \
              k := claude.session(opened, key=\"board ✓\")\n    _ = ask k(\"hi\")\n    \
@@ -389,7 +389,7 @@ mod tests {
     fn a_local_agent_is_reached_and_used_under_its_identity() {
         let config = load_src(&format!(
             "{}; import \"ai:claude\"\n\n\
-             nightly :: service(interval) {{\n  every 1h\n  \
+             nightly :: service(interval) {{\n  every 1h\n  jail unconfined\n  \
              on_run proc(run: afkd.Run) {{\n    \
              model := \"claude-sonnet-5 — 日本\"\n    \
              writer := claude.agent(model=model)\n    \
@@ -434,7 +434,7 @@ mod tests {
              say :: proc(card: str, word: str) {{\n  io.println(\"#{{card}}#{{word}}\")\n}}\n\n\
              unused :: proc() {{\n  io.println(\"never\")\n}}\n\n\
              coder :: agent(claude) {{ tools lint }}\n\n\
-             nightly :: service(interval) {{\n  every 1h\n  \
+             nightly :: service(interval) {{\n  every 1h\n  jail unconfined\n  \
              on_run proc(run: afkd.Run) {{\n    \
              _ = ask coder(\"one line\")\n    \
              local := claude.agent(tools=[ verify ])\n    \
@@ -456,7 +456,7 @@ mod tests {
              coder :: agent(claude) {{ model \"haiku\" }}\n\n\
              pick :: proc() -> str {{\n  return \"claude-sonnet-5 — 日本\"\n}}\n\n\
              slow :: proc() -> duration {{\n  return 2h\n}}\n\n\
-             nightly :: service(interval) {{\n  every 1h\n  \
+             nightly :: service(interval) {{\n  every 1h\n  jail unconfined\n  \
              on_run proc(run: afkd.Run) {{\n    \
              _ = ask coder(\"one line\", model=pick(), timeout=slow())\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")

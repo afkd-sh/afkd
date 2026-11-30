@@ -23,6 +23,7 @@ reviewer :: agent(codex) {
 }
 
 develop :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     match ask builder("implement task/README.md — 日本 ✓") {
       Ok(_) => { }

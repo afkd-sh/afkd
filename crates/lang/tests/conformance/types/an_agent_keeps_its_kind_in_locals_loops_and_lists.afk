@@ -7,6 +7,7 @@ critic :: agent(claude) { model "sonnet" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     a := builder
     r := ask a(`

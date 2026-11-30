@@ -25,12 +25,14 @@ pick :: proc(a: claude.Agent) -> claude.Agent {
 }
 
 main :: proc() {
-  t := claude.session(talker)
-  _ = ask t("first, in the session")
-  _ = ask talker("then plainly ✓")
-  r := claude.session(relayed, key="relay")
-  _ = ask r("hi")
-  relay(relayed)
-  p := claude.session(pick(picked))
-  _ = ask p("picked\nover two lines")
+  jailed unconfined {
+    t := claude.session(talker)
+    _ = ask t("first, in the session")
+    _ = ask talker("then plainly ✓")
+    r := claude.session(relayed, key="relay")
+    _ = ask r("hi")
+    relay(relayed)
+    p := claude.session(pick(picked))
+    _ = ask p("picked\nover two lines")
+  }
 }

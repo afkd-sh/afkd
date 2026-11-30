@@ -35,6 +35,7 @@ worker :: service(interval) {{
   every     100ms
   work_dir  "{work}"
   keep_runs Always
+  jail      unconfined
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{

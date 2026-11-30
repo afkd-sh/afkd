@@ -472,6 +472,7 @@ fixer :: agent(claude)
 demo :: service(interval) {
   every     150ms
   keep_runs Always
+  jail      unconfined
 
   on_run proc(run: afkd.Run) {
     ask fixer("fix the bug")

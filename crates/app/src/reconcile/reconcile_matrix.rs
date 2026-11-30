@@ -154,6 +154,7 @@ consult :: proc(a: claude.Agent) {
 }
 
 reacher :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     wa()
     l := al
@@ -209,6 +210,7 @@ nightly :: service(manual) {
 }
 
 other :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     _ = ask o("x")
   }
@@ -240,6 +242,7 @@ deployer :: service(manual) {
 }
 
 other :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     _ = ask o("x")
   }
@@ -354,11 +357,13 @@ STAGING :: Target {
 
 ship :: service(manual) {
   work_dir "/srv/app"
+  jail     unconfined
   on_run   build
 }
 
 ship_staging :: service(manual) {
   work_dir "/srv/app-staging"
+  jail     unconfined
   on_run   build
 }
 
@@ -429,6 +434,7 @@ q :: proc(n: int) {
 }
 
 reacher :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     p(2)
   }

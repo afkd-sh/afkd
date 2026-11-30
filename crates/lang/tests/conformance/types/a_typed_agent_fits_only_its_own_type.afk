@@ -23,6 +23,7 @@ worked :: proc(r: result[str, claude.Error]) -> bool {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     a := consult(plain)
     b := consult(finder) // error: expected claude.Agent, found claude.Agent[list[Bad_File]]

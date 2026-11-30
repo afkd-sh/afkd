@@ -97,9 +97,15 @@ fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     format!("{name} :: service({kind}) {{\n{settings}  {on_run} {{\n{body}  }}\n}}\n")
 }
 
-/// A `manual` service whose `on_run` runs `body`.
+/// A `manual` service whose `on_run` runs `body`, in no jail unless `body` calls an agent,
+/// which needs one.
 fn manual(body: &str) -> String {
-    service("notes", "manual", "", body)
+    let jail = if body.contains("ask ") {
+        "  jail unconfined\n"
+    } else {
+        ""
+    };
+    service("notes", "manual", jail, body)
 }
 
 /// One row of the rule table: a tree that breaks `rule` and nothing else, and the headline of

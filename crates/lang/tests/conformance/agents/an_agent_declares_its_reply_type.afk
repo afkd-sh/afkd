@@ -28,6 +28,7 @@ mapper :: agent(codex) -> Tree
 deep :: agent(claude) -> map[str, list[Bad_File?]]
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     label: str = ok(ask plain("hi ✓")) ?? ""
     same: str = ok(ask writer("hi")) ?? ""

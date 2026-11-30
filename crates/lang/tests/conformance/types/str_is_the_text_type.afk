@@ -54,6 +54,7 @@ consult :: proc(a: claude.Agent[str]) -> str {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     label: str = greet("Zoë 🦀", nil)
     labels: map[str, str] = { en: "build", ja: "ビルド" }

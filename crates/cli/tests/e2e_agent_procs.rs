@@ -354,20 +354,30 @@ fn indented(body: &str, depth: usize) -> String {
     })
 }
 
-/// A script whose `main` runs `body`, with `decls` beside it.
+/// A script whose `main` runs `body`, with `decls` beside it: in a `jailed unconfined`
+/// block unless `body` names a jail of its own, since an agent call needs a jail.
 fn script(decls: &str, body: &str) -> String {
+    let main = if body.contains("jailed ") {
+        indented(body, 1)
+    } else {
+        format!("  jailed unconfined {{\n{}  }}\n", indented(body, 2))
+    };
     format!(
         "import \"afkd\"; import \"ai:claude\"; import \"std:io\"; import \"std:env\"; \
-         import \"std:fn\"\n{decls}\nmain :: proc() {{\n{}}}\n",
-        indented(body, 1)
+         import \"std:fn\"\n{decls}\nmain :: proc() {{\n{main}}}\n"
     )
 }
 
 /// A service named `name` that runs `body` once in the work dir, then writes its marker,
-/// with `settings` among its own.
+/// with `settings` among its own: `jail unconfined` too unless `settings` names a jail.
 fn service(name: &str, settings: &str, body: &str) -> String {
+    let jail = if settings.contains("jail") {
+        ""
+    } else {
+        "  jail      unconfined\n"
+    };
     format!(
-        "{name} :: service(interval) {{\n  every     100ms\n  work_dir  \"@WORK@\"\n  keep_runs Always\n{settings}\n  on_run proc(run: afkd.Run) {{\n    match sh(\"test ! -f {name}.{DONE}\") {{\n      Ok(_) => {{\n{}        $ touch {name}.{DONE}\n      }}\n      Err(_) => {{ }}\n    }}\n  }}\n}}\n",
+        "{name} :: service(interval) {{\n  every     100ms\n  work_dir  \"@WORK@\"\n  keep_runs Always\n{jail}{settings}\n  on_run proc(run: afkd.Run) {{\n    match sh(\"test ! -f {name}.{DONE}\") {{\n      Ok(_) => {{\n{}        $ touch {name}.{DONE}\n      }}\n      Err(_) => {{ }}\n    }}\n  }}\n}}\n",
         indented(body, 3)
     )
 }

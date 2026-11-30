@@ -684,6 +684,7 @@ bot :: agent(claude) {
 
 s :: service(interval) {
   every 1s
+  jail unconfined
   on_run proc(run: afkd.Run) {
     _ = ask bot("x")
   }
@@ -999,6 +1000,7 @@ bot :: agent(claude) {{ skills [ {skills} ] }}
 discuss :: service(interval) {{
   every    1s
   work_dir "{root}"
+  jail     unconfined
 
   on_run proc(_run: afkd.Run) {{
     _ = ask bot("x")

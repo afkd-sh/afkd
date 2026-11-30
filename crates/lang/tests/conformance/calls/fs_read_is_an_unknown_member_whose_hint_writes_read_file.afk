@@ -8,6 +8,7 @@ import "afkd"; import "svc:daily"; import "ai:claude"; import "std:fs"
 builder :: agent(claude)
 
 nightly :: service(daily) {
+  jail unconfined
   at [ "02:00" ]
 
   on_run proc(run: afkd.Run) {

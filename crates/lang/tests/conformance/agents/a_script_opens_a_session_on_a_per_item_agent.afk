@@ -11,7 +11,9 @@ coder :: agent(claude) {
 }
 
 main :: proc() {
-  s := claude.session(coder)
-  a := ask s("hi")
-  io.println(ok(a) ?? "")
+  jailed unconfined {
+    s := claude.session(coder)
+    a := ask s("hi")
+    io.println(ok(a) ?? "")
+  }
 }

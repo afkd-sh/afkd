@@ -1,0 +1,80 @@
+// case: check
+// spec: 8.2, 8.3
+// An agent call needs a jail in force: a service's `jail` setting, `jail unconfined`, or a
+// `jailed` around the call, including one around a proc's call that sends. A service that runs
+// only `$` lines calls no agent. The load does not judge an inline proc's body, a call through
+// a proc value, or a struct constant's proc field, since a `jailed` may hold each.
+import "afkd"; import "svc:manual"; import "ai:claude"
+
+coder :: agent(claude) { session Shared }
+
+work_jail :: jail { network [ ] }
+
+review :: proc(text: str) {
+  _ = ask coder("review «#{text}» 日本")
+}
+
+Wiring :: struct {
+  on_done: proc(),
+}
+
+WIRED :: Wiring {
+  on_done proc() {
+    _ = ask coder("done ✓")
+  }
+}
+
+send_through :: proc(h: Wiring) {
+  h.on_done()
+}
+
+through_a_value :: proc(f: proc(text: str)) {
+  f("a")
+}
+
+jailed_service :: service(manual) {
+  jail work_jail
+  on_run proc(_run: afkd.Run) {
+    _ = ask coder("hello")
+    review("a")
+  }
+}
+
+unconfined_service :: service(manual) {
+  jail unconfined
+  on_run proc(_run: afkd.Run) {
+    review("b")
+  }
+}
+
+jailed_call :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    jailed work_jail {
+      _ = ask coder("hi")
+    }
+    jailed work_jail {
+      review("c")
+    }
+    r := jailed unconfined {
+      _ = ask coder("value")
+      "ok"
+    }
+    _ = r
+  }
+}
+
+shell_only :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ make
+  }
+}
+
+exclusions :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    through_a_value(proc(text: str) {
+      _ = ask coder("inline «#{text}»")
+    })
+    through_a_value(review)
+    send_through(WIRED)
+  }
+}

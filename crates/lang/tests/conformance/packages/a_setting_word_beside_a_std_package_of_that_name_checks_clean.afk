@@ -11,6 +11,7 @@ careful :: agent(claude) {
 }
 
 deploy :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     _ = ask careful("デプロイを確認 — check the deploy ✓")
   }

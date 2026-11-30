@@ -35,6 +35,7 @@ review :: proc(diff: str, deep: bool) -> str {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     slotted :: claude.agent[Verdict](model="sonnet") // error: an agent declared with :: is a block: agent(claude) { … } // hint: write slotted :: agent(claude) -> Verdict { model "sonnet" }
     verdict: Verdict = ok(ask slotted("review")) ?? Verdict{ pass: false, notes: "" }

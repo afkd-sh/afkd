@@ -20,6 +20,7 @@ review :: proc(a: claude.Agent, p: str) -> str {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     p := "review the diff — 差分 ✓"
     a := critic(p) // error: critic is an agent, call it with ask // hint: ask critic(p)

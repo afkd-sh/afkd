@@ -20,6 +20,7 @@ consult :: proc(names: list[str]) -> str {
 }
 
 survey :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     local := shadow.agent(tools=[ "web" ])
     _ = ask local("Map the coast.")

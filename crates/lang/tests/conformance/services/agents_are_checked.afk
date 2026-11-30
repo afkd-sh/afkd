@@ -56,6 +56,7 @@ report :: proc(outcome: afkd.Outcome) {
 }
 
 ticker :: service(interval) {
+  jail unconfined
   every 1s
   on_run proc(run: afkd.Run) {
     consult()
@@ -65,6 +66,7 @@ ticker :: service(interval) {
 }
 
 cards :: service(kanban) {
+  jail unconfined
   board     "b"
   api_key   "k"
   token     "t"

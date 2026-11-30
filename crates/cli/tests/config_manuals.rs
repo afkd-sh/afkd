@@ -6517,7 +6517,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     let needs_a_worker = dir_with_config(
         "import \"afkd\"\nimport \"svc:interval\"\nimport \"ai:claude\"\n\n\
          reviewer :: agent(claude) { model \"opus\" }\n\n\
-         review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
+         review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n  jail     unconfined\n\n  \
          on_run proc(run: afkd.Run) {\n    ask reviewer(\"review\")\n  }\n}\n",
     );
     let empty_path = tempfile::TempDir::new().expect("tempdir");

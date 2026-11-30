@@ -20,6 +20,7 @@ ponder :: proc(a: scribe.Deep_Agent) -> bool {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     notes := ok(draft(thinker, run.id)) ?? fail("no notes") // error: expected scribe.Agent, found scribe.Deep_Agent // note: parameter a of draft is declared here (daemon.afk:9)
     $ echo "#{notes.value} #{notes.score}"

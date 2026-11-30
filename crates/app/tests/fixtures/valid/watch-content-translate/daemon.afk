@@ -22,6 +22,7 @@ translate_content :: service(fswatch) {
   debounce 2s
 
   work_dir "/home/user/Projects/site"
+  jail     unconfined
 
   on_run proc(_run: afkd.Run, _changes: list[str]) {
     ask translator("Translate the newly added article into the configured locales.")

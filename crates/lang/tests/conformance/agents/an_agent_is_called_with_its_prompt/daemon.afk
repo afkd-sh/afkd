@@ -23,6 +23,7 @@ consult :: proc(a: claude.Agent, chat: claude.Session, prompt: str) -> str {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(run: afkd.Run) {
     match ask coder("Plan #{run.id} — 計画") {
       Ok(plan) => $ echo "#{plan}"

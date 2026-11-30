@@ -13,6 +13,7 @@ notify :: proc(_message: str, ~via := "slack", ~retries := 2) { }
 ping :: proc(~at := 0) { }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     _fast := claude.agent("opus") // error: model is named-only // hint: pass it by name: model="opus"
     _ = ask reviewer("x", "opus") // error: model is named-only // hint: pass it by name: model="opus"

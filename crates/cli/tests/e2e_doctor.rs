@@ -47,6 +47,7 @@ poster :: agent(claude) {
 
 develop :: service(interval) {
   every 1h
+  jail  unconfined
 
   on_run proc(run: afkd.Run) {
     ask poster("post it")

@@ -192,6 +192,7 @@ pub fn check<'p>(
     checker.instantiate();
     checker.script_rules();
     checker.reach();
+    checker.unconfined_agents();
     checker.plugin_configs();
     checker.finish()
 }
@@ -322,6 +323,24 @@ enum To {
     AnyProc(Arc<ProcSig>),
 }
 
+/// A call that reaches `to` from code `from`, and whether a jail is in force at the call
+/// (§8.2).
+struct Edge {
+    from: Owner,
+    to: To,
+    jailed: bool,
+}
+
+/// A call of an agent or a session in code `owner`, at `span` in `file`: the callee's
+/// span, and whether a jail is in force there (§8.2). An agent and a session are judged
+/// alike.
+struct AgentSend {
+    owner: Owner,
+    file: FileId,
+    span: Span,
+    jailed: bool,
+}
+
 /// A service's code slot, for the agents it reaches (§9.4).
 struct Slot<'a> {
     service: &'a ast::Decl,
@@ -429,7 +448,10 @@ struct Checker<'a> {
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
     /// What each slot or proc calls.
-    calls: Vec<(Owner, To)>,
+    calls: Vec<Edge>,
+    /// Each call of an agent or a session in a slot or proc, for the load rule that an
+    /// agent runs unconfined only when the config says so (§8.2).
+    agent_sends: Vec<AgentSend>,
     /// Each proc field a struct constant's body writes in place (§5.3): the constant, the
     /// setting's index in its body, and the proc type of the field. A call through a value
     /// of that type may reach it.
@@ -663,6 +685,10 @@ struct Scope<'a> {
     /// The code body the walk is in: the first block it entered since [`Checker::in_code`],
     /// whose assignments an `sh` call that runs a local looks through (§18.3).
     body: Option<&'a Block>,
+    /// Whether a jail is in force where the walk is: a service with a `jail` setting, or a
+    /// `jailed` block (§8.2). Also set in an inline proc's body, which may run inside a
+    /// `jailed` through a proc value, so the load does not judge it.
+    jailed: bool,
 }
 
 impl<'a> Scope<'a> {
@@ -679,6 +705,7 @@ impl<'a> Scope<'a> {
             narrowed: Vec::new(),
             key_dots: None,
             body: None,
+            jailed: false,
         }
     }
 
@@ -1062,6 +1089,7 @@ impl<'a> Checker<'a> {
             partials: HashMap::new(),
             slots: Vec::new(),
             calls: Vec::new(),
+            agent_sends: Vec::new(),
             field_procs: Vec::new(),
             defaulted_reads: HashMap::new(),
             agent_refs: Vec::new(),
@@ -1606,6 +1634,17 @@ impl<'a> Checker<'a> {
         f: impl FnOnce(&mut Self, &mut Scope<'a>) -> R,
     ) -> R {
         let site = std::mem::replace(&mut sc.site, site);
+        // Where a jail is in force at the start: a service with a `jail` setting, or an
+        // inline proc's body, which the load does not judge.
+        let jailed = match &code {
+            Code::Slot {
+                service: Some(service),
+                ..
+            } => settings::setting_of(service, "jail").is_some(),
+            Code::Inline { .. } => true,
+            _ => false,
+        };
+        let jailed = std::mem::replace(&mut sc.jailed, jailed);
         let code = std::mem::replace(&mut sc.code, code);
         let branch = std::mem::take(&mut sc.branch);
         let barrier = sc.barrier.take();
@@ -1616,6 +1655,7 @@ impl<'a> Checker<'a> {
         let out = f(self, sc);
         sc.site = site;
         sc.code = code;
+        sc.jailed = jailed;
         sc.branch = branch;
         sc.barrier = barrier;
         sc.loops = loops;
@@ -4100,9 +4140,11 @@ impl<'a> Checker<'a> {
         f: impl FnOnce(&mut Self, &mut Scope<'a>) -> R,
     ) -> R {
         let outer = sc.barrier.replace(Barrier::Jailed);
+        let was_jailed = std::mem::replace(&mut sc.jailed, true);
         sc.loops.push(0);
         let out = f(self, sc);
         sc.loops.pop();
+        sc.jailed = was_jailed;
         sc.barrier = outer;
         out
     }
@@ -7206,6 +7248,17 @@ impl<'a> Checker<'a> {
             }
             Callee::Agent(sig, found, _) => {
                 self.agent_calls.insert((sc.file, callee.span));
+                // A call with no `ask` is the one error already: it never runs, so it
+                // is not judged for a jail.
+                let asked = self.asked.contains(&(sc.file, expr.span));
+                if let Some(owner) = Self::owner(sc).filter(|_| asked) {
+                    self.agent_sends.push(AgentSend {
+                        owner,
+                        file: sc.file,
+                        span: callee.span,
+                        jailed: sc.jailed,
+                    });
+                }
                 agent = found;
                 (sig, None, Words::Send)
             }
@@ -7519,7 +7572,11 @@ impl<'a> Checker<'a> {
     /// Records a call that reaches `to`, for the agents the code it is in reaches (§9.4).
     fn called(&mut self, sc: &Scope<'a>, to: To) {
         if let Some(owner) = Self::owner(sc) {
-            self.calls.push((owner, to));
+            self.calls.push(Edge {
+                from: owner,
+                to,
+                jailed: sc.jailed,
+            });
         }
     }
 

@@ -532,6 +532,7 @@ docs :: service(fswatch) {
 // — prose with a dash and 漢字, as a real comment has.
 s :: service(interval) {
   every 1m
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     _ = ask agents.critic("x")
     _ = ask agents.reviewer("y")

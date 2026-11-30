@@ -24,6 +24,7 @@ likes :: proc() {
 }
 
 nightly :: service(daily) {
+  jail unconfined
   at [ "09:00" ]
   on_run proc(_run: afkd.Run) {
     groomer :: agent(claude) {

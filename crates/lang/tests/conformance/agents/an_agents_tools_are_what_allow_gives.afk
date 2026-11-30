@@ -32,6 +32,7 @@ asking :: agent(claude) {
 none :: agent(claude) { allow [ ] }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     writer := claude.agent(allow=[ "Edit", "Bash(make *)" ], deny=[ "Bash(make deploy)" ])
     for a in [ named, ruled, both, denied, denied_rules, bypassed, bounded, asking, none ] {

@@ -1,0 +1,50 @@
+// case: fail
+// spec: 8.2, 8.3
+// An agent or session call that a slot of a service with no `jail` reaches with no jail in force,
+// straight or through procs, is refused: an agent runs unconfined only when the config says so.
+// Each call is reported once, for the first slot that reaches it, whatever the agent's kind.
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "@test/scribe"
+
+coder :: agent(claude) { session Shared }
+checker :: agent(codex) { session Shared }
+writer :: agent(scribe) { model "scribe-2" }
+
+outer :: proc(text: str) {
+  inner(text)
+}
+
+inner :: proc(text: str) {
+  _ = ask coder("review «#{text}» 日本") // error: an agent runs unconfined only when the config says so // note: reached from slot "on_run" of service "two_procs" (daemon.afk:26) // hint: `jail unconfined`, or `jailed …` around the call
+}
+
+straight :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    _ = ask coder("hello ✓") // error: an agent runs unconfined only when the config says so // note: reached from slot "on_run" of service "straight" (daemon.afk:20) // hint: `jail unconfined`, or `jailed …` around the call
+  }
+}
+
+two_procs :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    outer("a")
+  }
+}
+
+another :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    outer("b")
+  }
+}
+
+kinds :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    _ = ask checker("check it") // error: an agent runs unconfined only when the config says so // note: reached from slot "on_run" of service "kinds" (daemon.afk:38) // hint: `jail unconfined`, or `jailed …` around the call
+    _ = ask writer("write it") // error: an agent runs unconfined only when the config says so // note: reached from slot "on_run" of service "kinds" (daemon.afk:38) // hint: `jail unconfined`, or `jailed …` around the call
+  }
+}
+
+sessions :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    s := claude.session(coder)
+    _ = ask s("hi") // error: an agent runs unconfined only when the config says so // note: reached from slot "on_run" of service "sessions" (daemon.afk:45) // hint: `jail unconfined`, or `jailed …` around the call
+  }
+}

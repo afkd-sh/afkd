@@ -1,0 +1,25 @@
+// case: fail
+// spec: 18.1, 8.2
+// A script's `main` runs no agent unconfined unless it says so: a call it reaches through a proc
+// with no jail in force is refused, once however many paths reach it, and one in a `jailed` is not.
+import "ai:claude"
+
+reviewer :: agent(claude) { session Shared }
+
+consult :: proc(diff: str) {
+  _ = ask reviewer("review «#{diff}» 日本") // error: an agent runs unconfined only when the config says so // note: reached from the script's main (daemon.afk:17) // hint: put `jailed unconfined { … }`, or another jail, around the call
+}
+
+audit :: proc(diff: str) {
+  consult(diff)
+}
+
+main :: proc(args: list[str]) {
+  for arg in args {
+    consult(arg)
+    audit(arg)
+  }
+  jailed unconfined {
+    _ = ask reviewer("done ✓")
+  }
+}

@@ -11,6 +11,7 @@ coder :: agent(claude) {
 }
 
 develop :: service(kanban) {
+  jail unconfined
   board     "b"
   api_key   "k"
   token     "t"

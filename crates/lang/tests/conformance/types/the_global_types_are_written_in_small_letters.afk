@@ -63,6 +63,7 @@ count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     repo := Repo{ path: "/srv/日本", checks: [ "lint" ], owners: { "Zoë": 1 }, lanes: nil, spare: nil }
     names: list[str] = owners_of(repo)

@@ -273,7 +273,7 @@ mod tests {
         std::fs::write(
             &entry,
             "import \"afkd\"; import \"svc:manual\"; import \"ai:codex\"\n\n\
-             go :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
+             go :: service(manual) {\n  jail unconfined\n  on_run proc(run: afkd.Run) {\n    \
              writer := codex.agent(effort=High)\n    \
              _ = ask writer(\"ship it\")\n  }\n}\n",
         )

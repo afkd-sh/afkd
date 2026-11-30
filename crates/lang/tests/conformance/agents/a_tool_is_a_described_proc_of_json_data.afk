@@ -123,6 +123,7 @@ twice :: agent(claude) { tools run_check, run_check } // error: tools holds two 
 mutates :: agent(claude) { tools sums } // error: a tool's proc takes no mut parameter, and sums has a // hint: drop the mut, and return what the proc changes
 
 ci :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     _listed := claude.agent(tools=TOOLS) // error: an agent's own tools go in allow // hint: write allow=TOOLS
     _counted := claude.agent(tools=5) // error: tools is a list of procs, and 5 is an int // hint: write tools=[ run_check, … ]

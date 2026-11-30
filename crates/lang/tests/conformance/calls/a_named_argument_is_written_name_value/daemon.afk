@@ -41,6 +41,7 @@ pick :: proc(model: str) -> int {
 }
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     name :="café — カフェ"
     notes := [ "first ✓", "二番目" ]

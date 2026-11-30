@@ -39,6 +39,7 @@ writer :: claude.agent( // error: an agent declared with :: is a block: agent(cl
 )
 
 site :: service(manual) {
+  jail unconfined
   on_run proc(_run: afkd.Run) {
     verdict: Verdict = ok(ask critic("review this")) ?? Verdict{ pass: false, notes: "" }
     $ echo "#{verdict.pass} #{ok(ask reader("r")) ?? ""} #{ok(ask checker("c")) ?? ""} #{ok(ask quick("q")) ?? ""}"
