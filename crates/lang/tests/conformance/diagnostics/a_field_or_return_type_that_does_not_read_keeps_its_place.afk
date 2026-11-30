@@ -7,22 +7,22 @@
 W :: struct { a: int }
 W2 :: struct { a: int, b: int }
 
-X :: W{a: 1 + } // error: expected an expression, found `}`
-X2 :: W2{a: 1 + , b: 2} // error: expected an expression, found `,`
-X3 :: W2{a: 1, b 2} // error: expected `:` after the field name, found `2`
+X :: W{a: 1 + } // error: expected an expression, found `}` // warning: write X as a settings body
+X2 :: W2{a: 1 + , b: 2} // error: expected an expression, found `,` // warning: write X2 as a settings body
+X3 :: W2{a: 1, b 2} // error: expected `:` after the field name, found `2` // warning: write X3 as a settings body
 
 Repo :: struct { path: str, branch: str }
-R :: Repo{
+R :: Repo{ // warning: write R as a settings body
   path: "/srv/日本" + , // error: expected an expression, found `,`
   branch: "main",
 }
 
 V :: struct { a: in t, b: int } // error: expected a type, found `in`
-Y :: V{a: 1, b: 2}
+Y :: V{a: 1, b: 2} // warning: write Y as a settings body
 U :: struct { a int, b: int } // error: expected `:` and the field's type, found `int`
-Y2 :: U{a: 1, b: 2}
+Y2 :: U{a: 1, b: 2} // warning: write Y2 as a settings body
 T :: struct { a: int = 1 + , b: int } // error: expected an expression, found `,`
-Y3 :: T{a: 1, b: 2}
+Y3 :: T{a: 1, b: 2} // warning: write Y3 as a settings body
 
 f :: proc() -> int, 1 + { return 1, 2 } // error: expected a type, found `1`
 g :: proc() -> 1 + , str { return 1, "a" } // error: expected a type, found `1`
@@ -32,5 +32,5 @@ h :: proc() -> int {
   a
 }
 
-Z :: W2{a: 1 + } // error: expected an expression, found `}` // error: W2 is missing field "b"
-Q :: W2{a: 1} // error: W2 is missing field "b"
+Z :: W2{a: 1 + } // error: expected an expression, found `}` // error: W2 is missing field "b" // warning: write Z as a settings body
+Q :: W2{a: 1} // error: W2 is missing field "b" // warning: write Q as a settings body

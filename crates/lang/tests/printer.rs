@@ -1884,8 +1884,8 @@ B :: {lang:"ja"}
 C :: []
 D :: {}
 E :: max( a, b )
-F :: Repo{path:"."}
-G :: Repo{}
+F :: [Repo{path:"."}]
+G :: [Repo{}]
 H :: (  1 + 2  ) * 3
 I :: xs[ 0 ]
 "#;
@@ -1894,8 +1894,8 @@ B :: { lang: "ja" }
 C :: []
 D :: {}
 E :: max(a, b)
-F :: Repo{ path: "." }
-G :: Repo{}
+F :: [Repo{ path: "." }]
+G :: [Repo{}]
 H :: (1 + 2) * 3
 I :: xs[0]
 "#;
@@ -2256,15 +2256,15 @@ fn an_empty_container_holding_a_comment_keeps_it_inside() {
 M :: {
   // none yet 🚀
 }
-R :: Repo{
-  // later
-}
 X :: f(
   // a
   // b
 )
 
 f :: proc() {
+  r := Repo{
+    // later
+  }
   g(
     // why 媒体
   )
@@ -2281,15 +2281,15 @@ f :: proc() {
 M :: {
   // none yet 🚀
 }
-R :: Repo{
-  // later
-}
 X :: f(
   // a
   // b
 )
 
 f :: proc() {
+  r := Repo{
+    // later
+  }
   g(
     // why 媒体
   )
@@ -2328,11 +2328,11 @@ fn an_empty_container_without_comments_keeps_its_one_line_form() {
     // A comment after the closer is not inside the container, and stays after it.
     let text = r"A :: []
 B :: {}
-C :: Repo{}
 D :: now()
 Z :: [] // after
 
 f :: proc() {
+  c := Repo{}
   g() // after
 }
 ";
@@ -2347,7 +2347,10 @@ fn arguments_maps_struct_literals_and_params_wrap() {
 }
 
 ENV :: { HOME: "/home/user", PATH: "/usr/local/bin:/usr/bin", LANG: "ja_JP.UTF-8", TZ: "Asia/Tokyo" }
-MAIN :: Repo{ path: "/home/user/Projects/webshop", branch: "master", remote: "git@github.com:afkd-sh/afkd" }
+
+main_repo :: proc() -> Repo {
+  Repo{ path: "/home/user/Projects/shop-flow", branch: "master", remote: "git@github.com:acme-co/shop-flow" }
+}
 "##;
     let after = r##"gate :: proc(
   run: afkd.Run,
@@ -2371,10 +2374,13 @@ ENV :: {
   LANG: "ja_JP.UTF-8",
   TZ: "Asia/Tokyo",
 }
-MAIN :: Repo{
-  path: "/home/user/Projects/webshop",
-  branch: "master",
-  remote: "git@github.com:afkd-sh/afkd",
+
+main_repo :: proc() -> Repo {
+  Repo{
+    path: "/home/user/Projects/shop-flow",
+    branch: "master",
+    remote: "git@github.com:acme-co/shop-flow",
+  }
 }
 "##;
     assert_format_keeps_values(before, after);
@@ -4424,22 +4430,27 @@ fn fenced_map_and_struct_literal_values() {
     `
   ,
 }
-MAIN :: Repo{
-  script: `
+main :: proc() -> Repo {
+  Repo{
+    script: `
     make all
     `
   ,
-  n: 1,
+    n: 1,
+  }
 }
 ";
     let after = "HOOKS :: { run: `
   make all
   `
 }
-MAIN :: Repo{ script: `
+
+main :: proc() -> Repo {
+  Repo{ script: `
   make all
   `
-, n: 1 }
+  , n: 1 }
+}
 ";
     assert_format_keeps_values(before, after);
 }
@@ -5390,4 +5401,301 @@ fn a_match_arm_with_a_block_comment_on_its_arrow_formats_to_what_reparses() {
 }
 ";
     assert_format_keeps_values(before, after);
+}
+
+/// The structs, the alias and the import the struct-constant goldens share.
+const BODY_DECLS: &str = r#"import "team"
+
+Remote :: struct {
+  name: str,
+  url: str,
+}
+
+Team :: struct {
+  key: str,
+  remote: Remote,
+  labels: list[str],
+  more: list[str],
+  limits: map[str, int],
+  none: map[str, int],
+  hook: proc(x: int) -> int,
+  note: str?,
+  tier: int = 2,
+}
+
+Box[T] :: struct { value: T }
+
+IntBox :: Box[int]
+"#;
+
+#[test]
+fn a_top_level_struct_literal_constant_is_written_as_a_settings_body() {
+    let before = [
+        BODY_DECLS,
+        r#"
+BOXED :: IntBox{ value: 7 }
+
+/// The ingest team.
+// Owned by platform.
+DEV_TEAM :: Team{
+  // the key
+  key: "DEV",
+  remote: Remote{ name: "origin", url: "git@example.com:ing.git" },
+  labels: [ "基盤" ],
+  more: [ "a", "b", "c" ],
+  limits: { "wide key": 1, small: 2 },
+  none: {},
+  hook: fn.partial(scale, by=4),
+  note: nil, // nothing yet
+  tier: tier,
+  // closing remark
+}
+
+OPS :: team.Team{ key: "OPS" }
+"#,
+    ]
+    .concat();
+    let after = [
+        BODY_DECLS,
+        r#"
+BOXED :: IntBox { value 7 }
+
+/// The ingest team.
+// Owned by platform.
+DEV_TEAM :: Team {
+  // the key
+  key    "DEV"
+  remote Remote{ name: "origin", url: "git@example.com:ing.git" }
+  labels "基盤"
+  more   "a", "b", "c"
+  limits { "wide key": 1, small: 2 }
+  none {}
+  hook fn.partial(scale, by=4)
+  note nil // nothing yet
+  tier tier
+  // closing remark
+}
+
+OPS :: team.Team{ key: "OPS" }
+"#,
+    ]
+    .concat();
+    // The file alone does not say what package `team` declares, so OPS stays a literal.
+    assert_format(&before, &after);
+}
+
+#[test]
+fn a_struct_literal_constant_keeps_its_comments_and_odd_values_in_the_body() {
+    let before = r#"Team :: struct {
+  key: str,
+  n: int,
+  m: int,
+}
+
+E :: Team{
+  // later
+}
+
+F :: Team{ key: "a" } // trailing
+
+G :: Team{
+  key: `
+    text
+    `
+  ,
+
+  // before n
+  n: 1, // after n
+
+  m: 2 /* block */,
+}
+
+H :: Team{ key: "k", // note
+  n: 1,
+}
+
+J :: Team{ key: "a very long string that cannot fit on the line with its key and the braces around it ok" }
+"#;
+    let after = r#"Team :: struct {
+  key: str,
+  n: int,
+  m: int,
+}
+
+E :: Team {
+  // later
+}
+
+F :: Team { key "a" } // trailing
+
+G :: Team {
+  key `
+    text
+    `
+
+  // before n
+  n 1 // after n
+
+  m 2 /* block */
+}
+
+H :: Team {
+  key "k" // note
+  n   1
+}
+
+J :: Team {
+  key "a very long string that cannot fit on the line with its key and the braces around it ok"
+}
+"#;
+    assert_format(before, after);
+}
+
+#[test]
+fn a_literal_is_rewritten_through_the_aliases_its_file_declares_and_only_so() {
+    // An alias chain to a struct the file declares is a body; a name the file does not
+    // declare or an alias that leaves it, a package's qualified name, a cycle, an alias of a
+    // plugin's type through another alias, of a name that is no struct, an unimported
+    // qualifier and a generic alias keep the literal: the file alone does not place them.
+    let before = r#"import "@local/helpdesk"
+import "team" as squad
+
+Team :: struct { key: str }
+Mid :: Team
+Top :: Mid
+Acct :: helpdesk.Account
+Twice :: Acct
+P :: Q
+Q :: P
+Gen[T] :: Team
+ToProc :: make
+Out :: elsewhere.Thing
+Away :: Elsewhere
+
+make :: proc() -> Team {
+  Team{ key: "p" }
+}
+
+CHAIN :: Top{ key: "a" }
+UNKNOWN :: Elsewhere{ key: "b" }
+PACKAGE :: squad.Team{ key: "c" }
+LEFT :: Away{ key: "d" }
+CYCLE :: P{ key: "e" }
+PLUGIN :: Twice{ key: "g" }
+NOT_A_STRUCT :: ToProc{ key: "h" }
+UNBOUND :: other.Team{ key: "i" }
+GENERIC :: Gen{ key: "j" }
+OUT :: Out{ key: "k" }
+"#;
+    let formatted = format(before, support::agents()).expect("it formats");
+    let lines: Vec<&str> = formatted.lines().collect();
+    let body = "CHAIN :: Top { key \"a\" }";
+    assert!(lines.contains(&body), "{body}\n{formatted}");
+    for (name, header, key) in [
+        ("UNKNOWN", "Elsewhere", "b"),
+        ("PACKAGE", "squad.Team", "c"),
+        ("LEFT", "Away", "d"),
+        ("CYCLE", "P", "e"),
+        ("PLUGIN", "Twice", "g"),
+        ("NOT_A_STRUCT", "ToProc", "h"),
+        ("UNBOUND", "other.Team", "i"),
+        ("GENERIC", "Gen", "j"),
+        ("OUT", "Out", "k"),
+    ] {
+        let literal = format!("{header}{{ key: \"{key}\" }}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(name) && line.ends_with(&literal)),
+            "{name} :: {literal}\n{formatted}"
+        );
+    }
+    assert_format(&formatted, &formatted);
+}
+
+#[test]
+fn a_struct_literal_a_settings_body_cannot_name_stays_as_written() {
+    // What the file's text says a body may not name, and what is no top-level constant's
+    // whole value: all as written, and a second pass changes nothing.
+    let src = r#"import "afkd"
+
+import "@local/helpdesk"
+
+Team :: struct {
+  key: str,
+  labels: list[str],
+}
+
+Box[T] :: struct { value: T }
+
+Slot[T] :: Box[T]
+
+Acct :: helpdesk.Account
+
+GENERIC :: Box{ value: 7 }
+
+TYPED :: Box[int]{ value: 7 }
+
+THROUGH_ALIAS :: Slot{ value: 7 }
+
+ACCOUNT :: Acct{ id: "a" }
+
+PLUGIN :: helpdesk.Account{ id: "a" }
+
+RUN :: afkd.Run{ id: "r" }
+
+INSIDE :: Team{
+  key: "k",
+  // fmt: off
+  labels: ["x", "y"],
+}
+
+TEAMS :: [Team{ key: "a", labels: [] }, Team{ key: "b", labels: [] }]
+
+KEY :: Team{ key: "k", labels: [] }.key
+
+make :: proc() -> Team {
+  Team{ key: "p", labels: [] }
+}
+
+test "a literal in a test" {
+  t := Team{ key: "t", labels: [] }
+  print(t.key)
+}
+"#;
+    assert_format(src, src);
+}
+
+#[test]
+fn a_struct_literal_with_a_code_field_value_stays_as_written() {
+    // A field value that is an inline proc or an `if` is code, which a settings body
+    // cannot hold as a setting's value, so these keep their literals, while the plain one
+    // beside them is written as a body. (A `match` field does not format at all, and a `$` line
+    // is no field value: the parser refuses one. The lint skips both, as the test in
+    // `lint_fmt.rs` shows.)
+    let src = r#"Team :: struct {
+  key: str,
+  hook: proc(x: int) -> int,
+}
+
+INLINE :: Team{ key: "a", hook: proc(x: int) -> int { return x } }
+
+BRANCH :: Team{
+  key: if true {
+    "a"
+  } else {
+    "b"
+  },
+  hook: id,
+}
+
+PLAIN :: Team{ key: "a", hook: id }
+"#;
+    let formatted = format(src, support::agents()).expect("it formats");
+    for name in ["INLINE", "BRANCH"] {
+        let literal = format!("{name} :: Team{{");
+        assert!(formatted.contains(&literal), "{literal}\n{formatted}");
+    }
+    assert!(formatted.contains("PLAIN :: Team {"), "{formatted}");
+    assert_format(&formatted, &formatted);
 }

@@ -30,6 +30,7 @@ use crate::package::{
 };
 use crate::parser::{self, LIST_TYPE, MAP_TYPE, PRIMITIVE_TYPES};
 use crate::positionals;
+use crate::printer;
 use crate::proc_lines;
 use crate::schema::{listed_scratch, PluginSchema, Schemas, StructSchema, TRIGGER_KINDS};
 use crate::stdlib;
@@ -38,8 +39,7 @@ use crate::suggest::{
 };
 use crate::types::{type_vars, EnumType, Type, TypeVar};
 
-pub(crate) use alias::named_in;
-use alias::AliasEnds;
+pub(crate) use alias::{header_read, named_in, AliasEnds};
 
 mod alias;
 mod named;
@@ -935,6 +935,8 @@ pub(crate) struct Resolver<'p, 'o> {
     /// The test files (§3.8), whose declarations only their package's test files and its tests
     /// see.
     test_files: HashSet<FileId>,
+    /// What `afkd fmt` reads of each file whose struct constants the walk judged, by file.
+    body_rewrites: HashMap<FileId, printer::BodyRewrites>,
     /// The package of the test the walk or the run is in, which sees the names of that
     /// package's test files and no other package's.
     pub(crate) in_test: Option<&'p str>,
@@ -1006,6 +1008,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 .filter(|file| file.test)
                 .map(|file| file.id)
                 .collect(),
+            body_rewrites: HashMap::new(),
             in_test: None,
             tests: Vec::new(),
             snapshots: Vec::new(),
@@ -2170,8 +2173,9 @@ impl<'p> Resolver<'p, '_> {
     /// A declaration, top-level or local (§4.4).
     fn walk_decl(&mut self, w: &mut Walk<'p>, decl: &'p ast::Decl) {
         match &decl.value {
-            // A constant is resolved as it is evaluated.
-            DeclValue::Const(_) => {}
+            // A constant is resolved as it is evaluated; only a top-level one reaches here,
+            // a local one going through `walk_local`.
+            DeclValue::Const(value) => self.struct_constant_body(w.file, decl, value),
             DeclValue::Def(def) => {
                 if let Some(kind) = &def.arg {
                     self.check_kind(w.file, def.kind, KindForm::of(def), kind);
@@ -2658,10 +2662,81 @@ impl<'p> Resolver<'p, '_> {
     /// a struct, which the body fills in as a constant; a struct or alias with type
     /// parameters, whose types a body cannot give; or anything else, which names no struct.
     pub(crate) fn struct_body(&self, file: FileId, body: &ast::StructBody) -> BodyHeader {
-        match self.decl_named(file, &body.header) {
+        self.header_of(file, &body.header)
+    }
+
+    /// [`BodyHeader`] of the declaration `name` names in `file`: [`BodyHeader::NotStruct`]
+    /// when it names none.
+    fn header_of(&self, file: FileId, name: &QName) -> BodyHeader {
+        match self.decl_named(file, name) {
             Some((pkg, decl)) => body_header(decl, self.literal_end(file, pkg, decl).is_some()),
             None => BodyHeader::NotStruct,
         }
+    }
+
+    /// Warns that top-level constant `decl`, whose whole `value` is a struct literal with no
+    /// types in brackets of a struct a settings body may name, is not written as one. Only a
+    /// constant `afkd fmt` rewrites is reported (§16.4): never one of a test file, which may
+    /// hold no settings body (§3.8), one with a code field value, one holding or inside a
+    /// `// fmt: off`, or one whose struct a conf pack declares, which `afkd fmt` cannot see.
+    fn struct_constant_body(&mut self, file: FileId, decl: &ast::Decl, value: &Expr) {
+        if self.test_files.contains(&file) {
+            return;
+        }
+        let ExprKind::StructLit { name, types, .. } = &value.kind else {
+            return;
+        };
+        if !types.is_empty() || self.header_of(file, name) != BodyHeader::Constant {
+            return;
+        }
+        if self.of_a_conf_pack(file, name) || !self.fmt_rewrites(file, decl) {
+            return;
+        }
+        self.push(
+            file,
+            Diagnostic::warning(
+                Lint::StructConstantBody,
+                decl.name.span,
+                format!("write {} as a settings body", decl.name.name),
+            )
+            .hint("afkd fmt writes it so"),
+        );
+    }
+
+    /// Whether the declaration `name` names in `file`, or the struct a literal of it builds,
+    /// is a conf pack's (§16.6), which `afkd fmt` does not read.
+    fn of_a_conf_pack(&self, file: FileId, name: &QName) -> bool {
+        let conf_pack = |pkg: &str| {
+            let package = self.program.packages.get(pkg);
+            package.is_some_and(|p| matches!(p.origin, PackageOrigin::ConfPack { .. }))
+        };
+        let Some((pkg, decl)) = self.decl_written(file, name) else {
+            return false;
+        };
+        let end = self.alias_end(file, pkg, decl);
+        conf_pack(pkg)
+            || conf_pack(end.0)
+            || self
+                .literal_end(file, end.0, end.1)
+                .is_some_and(|(pkg, _)| conf_pack(pkg))
+    }
+
+    /// Whether `afkd fmt` rewrites top-level constant `decl` of `file` as a settings body, were
+    /// the struct its literal names one a body may name: [`printer::BodyRewrites::rewrites`].
+    fn fmt_rewrites(&mut self, file: FileId, decl: &ast::Decl) -> bool {
+        let program = self.program;
+        let Some(loaded) = self
+            .file_pkg
+            .get(&file)
+            .and_then(|pkg| program.packages.get(*pkg))
+            .and_then(|package| package.files.iter().find(|f| f.id == file))
+        else {
+            return false;
+        };
+        let reads = self.body_rewrites.entry(file).or_insert_with(|| {
+            printer::BodyRewrites::new(&loaded.ast, program.source(file).text())
+        });
+        reads.rewrites(&loaded.ast, decl)
     }
 
     /// Reports `name`, the header of a settings body, as a struct or alias that takes type

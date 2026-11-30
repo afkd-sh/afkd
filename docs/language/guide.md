@@ -1168,7 +1168,10 @@ build :: proc(worktree_dir: str) -> Build_Run {
   Build_Run{ target: worktree_dir, ok: true }
 }
 
-DEMO :: Project{ name: "demo — デモ", tools: [build] }
+DEMO :: Project {
+  name  "demo — デモ"
+  tools build
+}
 
 implement :: proc(chat: claude.Session, p: str, project: Project) {
   match ask chat(p, tools=project.tools) {
@@ -1311,6 +1314,36 @@ Full rules: [structs](reference.md#25-structs), [naming conventions](reference.m
 
 ### 6.2 Building and reading one
 
+A constant of a struct is written as a settings body, with the struct's fields as its keys, as a service's settings are. `afkd lint` asks for the body wherever a top-level constant is only a literal, `Team{ key: "DEV", … }`, and `afkd fmt` writes it:
+
+<!-- validate: decl -->
+```afk
+Team :: struct {
+  key: str,
+  labels: list[str],
+  tier := 2,
+  note: str?,
+  on_done: proc(),
+}
+
+DEV_TEAM :: Team {
+  key    "DEV"
+  labels "基盤"
+
+  on_done proc() {
+    $ echo "DEV is done — 完了"
+  }
+}
+```
+
+- It is the same constant the literal `Team{ key: "DEV", labels: [ "基盤" ], on_done: … }` makes, and `DEV_TEAM` is read, passed and compared as that struct is. Its name is `UPPER_SNAKE`, as any constant's.
+- `tier` and `note` are left out, so they hold `2` and `nil`. A field with no default that is not `T?`, `key` and `on_done` here included, must be written, or the body is `missing required setting`.
+- `labels "基盤"` is a list of one, and an enum's member is written bare, `stage Canary`.
+- A proc field is written in place, `on_done proc() { … }`, and runs as the proc `DEV_TEAM::on_done`. A call through a `Team`, `team.on_done()`, may reach it, as it may any proc of that type.
+- The header may name the struct through an alias that gives its types, `IntBox :: Box[int]` and then `BOXED :: IntBox { value 7 }`. A struct that takes type parameters is written as a literal with its types, `Box[int]{ value: 7 }`, which a body cannot give, and so is a plugin's struct.
+
+The nightly build's `TESTS` is such a constant, and the procs around it read it, copy it and build another struct in code:
+
 <!-- validate: decl -->
 ```afk
 Check :: struct {
@@ -1319,7 +1352,11 @@ Check :: struct {
   timeout: duration,
 }
 
-TESTS :: Check{ name: "tests", cmd: "cargo test --workspace", timeout: 30m }
+TESTS :: Check {
+  name    "tests"
+  cmd     "cargo test --workspace"
+  timeout 30m
+}
 
 run_check :: proc(check: Check) -> bool {
   r := sh(check.cmd, timeout=check.timeout)
@@ -1352,7 +1389,7 @@ nightly :: service(daily) {
 }
 ```
 
-- `Check{ field: value, … }` builds one. A field with no default and not written `T?` must be set; a field with a default, `retries := 3`, or a `T?` field may be left out, and then holds its default or `nil`.
+- `Check{ field: value, … }` builds one in code, as `quick` does. A field with no default and not written `T?` must be set; a field with a default, `retries := 3`, or a `T?` field may be left out, and then holds its default or `nil`.
 - `Check{ name, cmd, timeout: 5m }` fills `name` and `cmd` from the parameters of those names: a field alone is `name: name`, and `afkd fmt` writes it so.
 - `check.cmd` reads a field.
 - A struct is a type like any other: a parameter, a return value, a list item.
@@ -1361,34 +1398,6 @@ nightly :: service(daily) {
 - Assigning a struct copies it. `with_more_time` changes its own copy, `longer`, and `TESTS` stays as it was. A constant never changes at all.
 
 On a busy night the tests may need longer, so `nightly` gives them a second try with 15 more minutes. `&&` runs that try only if the first one failed.
-
-A constant of a struct may be written as a settings body instead of a literal, with the struct's fields as its keys:
-
-<!-- validate: decl -->
-```afk
-Team :: struct {
-  key: str,
-  labels: list[str],
-  tier := 2,
-  note: str?,
-  on_done: proc(),
-}
-
-DEV_TEAM :: Team {
-  key    "DEV"
-  labels "基盤"
-
-  on_done proc() {
-    $ echo "DEV is done — 完了"
-  }
-}
-```
-
-- It is the same constant the literal `Team{ key: "DEV", labels: [ "基盤" ], on_done: … }` makes, and `DEV_TEAM` is read, passed and compared as that struct is. Its name is `UPPER_SNAKE`, as any constant's.
-- `tier` and `note` are left out, so they hold `2` and `nil`. A field with no default that is not `T?`, `key` and `on_done` here included, must be written, or the body is `missing required setting`.
-- `labels "基盤"` is a list of one, and an enum's member is written bare, `stage Canary`.
-- A proc field is written in place, `on_done proc() { … }`, and runs as the proc `DEV_TEAM::on_done`. A call through a `Team`, `team.on_done()`, may reach it, as it may any proc of that type.
-- The header may name the struct through an alias that gives its types, `IntBox :: Box[int]` and then `BOXED :: IntBox { value 7 }`. A struct that takes type parameters is written as a literal with its types, `Box[int]{ value: 7 }`.
 
 Full rules: [structs](reference.md#25-structs), [settings bodies](reference.md#53-settings-bodies), [value semantics](reference.md#212-value-semantics).
 
@@ -1405,11 +1414,11 @@ Check :: struct {
   hint: str?,
 }
 
-LINT :: Check{
-  name: "lint",
-  cmd: "cargo clippy --workspace -- -D warnings",
-  timeout: 20m,
-  hint: nil,
+LINT :: Check {
+  name    "lint"
+  cmd     "cargo clippy --workspace -- -D warnings"
+  timeout 20m
+  hint    nil
 }
 
 advice :: proc(check: Check) -> str {
@@ -1421,7 +1430,7 @@ advice :: proc(check: Check) -> str {
 }
 ```
 
-- A literal still sets the field, `hint: nil`.
+- The body still sets the field, `hint nil`.
 - A `str?` is not a `str`. Interpolating it, or passing it where a `str` goes, is a load error until it is checked. After `if hint == nil { return … }`, and inside `if hint != nil { … }`, `hint` is a plain `str`.
 - Only a local or a parameter is narrowed by the check, not a field, so `advice` copies `check.hint` into a local first.
 - `??` gives a fallback instead: `check.hint ?? ""` is the hint, or an empty string when there is none.
@@ -2365,7 +2374,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 32 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).

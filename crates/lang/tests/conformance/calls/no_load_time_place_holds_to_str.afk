@@ -15,7 +15,7 @@ L :: [ int.to_str ] // error: a constant must be known at load: int.to_str is no
 
 M :: { "a — 日本": float.to_str } // error: a constant must be known at load: float.to_str is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 
-S :: Label{ name: "比率", show: float.to_str } // error: a constant must be known at load: float.to_str is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+S :: Label{ name: "比率", show: float.to_str } // error: a constant must be known at load: float.to_str is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals // warning: write S as a settings body
 
 Report :: struct {
   checks: list[proc(n: int) -> str] = [ int.to_str ], // error: a constant must be known at load: int.to_str is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals

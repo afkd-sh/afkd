@@ -25,7 +25,7 @@ Job :: struct {
   hook:  proc()?,
 }
 
-ONE :: Job{ tries: 1 } // error: Job is missing fields "name" and "run" // hint: add name: …, run: … to the literal
+ONE :: Job{ tries: 1 } // error: Job is missing fields "name" and "run" // hint: add name: …, run: … to the literal // warning: write ONE as a settings body
 
 first :: proc() -> str {
   Outer{ }.inner.n // error: expected str, found int
@@ -47,7 +47,7 @@ S :: struct {
   after := notify_done,
 }
 
-LABELLED :: Label{ text: "日本", note: nil }
+LABELLED :: Label{ text: "日本", note: nil } // warning: write LABELLED as a settings body
 
 Label :: struct {
   text: str,

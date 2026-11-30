@@ -1,7 +1,7 @@
 
 import "shared"
 
-AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main", checks: [ ] }
+AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main", checks: [ ] } // warning: write AFKD_REPO as a settings body
 LABEL :: "repo #{AFKD_REPO}" // error: cannot interpolate a Repo // hint: interpolate one of its fields: #{AFKD_REPO.<field>}
 PATH  :: "#{AFKD_REPO.path}/target"
 

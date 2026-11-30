@@ -1,0 +1,2 @@
+
+Team :: struct { key: str, labels: list[str] }

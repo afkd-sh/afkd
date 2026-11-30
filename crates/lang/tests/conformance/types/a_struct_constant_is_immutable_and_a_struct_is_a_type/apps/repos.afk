@@ -1,7 +1,7 @@
 
 import "shared"
 
-AFKD_REPO :: Repo{ path: "/srv", branch: "main", checks: [ ] }
+AFKD_REPO :: Repo{ path: "/srv", branch: "main", checks: [ ] } // warning: write AFKD_REPO as a settings body
 TYPE :: Repo // error: struct "Repo" is a type, not a value // hint: build one with Repo{ … }
 
 touch :: proc(mut repo: Repo) {

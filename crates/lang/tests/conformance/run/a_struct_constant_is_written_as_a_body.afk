@@ -34,7 +34,7 @@ ING_SQUAD :: Squad {
   labels "基盤"
 }
 
-SQUAD_LITERAL :: Squad{
+SQUAD_LITERAL :: Squad{ // warning: write SQUAD_LITERAL as a settings body
   stage:  Stage.Canary,
   key:    "DEV",
   labels: ["基盤"],
@@ -56,7 +56,7 @@ DEV_TEAM :: Team {
   }
 }
 
-LITERAL :: Team{
+LITERAL :: Team{ // warning: write LITERAL as a settings body
   key:     "DEV",
   labels:  ["基盤"],
   on_done: DEV_TEAM.on_done,

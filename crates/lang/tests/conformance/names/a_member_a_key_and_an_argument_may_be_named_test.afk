@@ -4,7 +4,7 @@
 // (reference §19.1): a struct field, a map key and a member after a dot may be named `test`.
 Row :: struct { test: int }
 
-SAMPLE :: Row{ test: 1 }
+SAMPLE :: Row { test 1 }
 
 KEYS :: { test: 2 }
 

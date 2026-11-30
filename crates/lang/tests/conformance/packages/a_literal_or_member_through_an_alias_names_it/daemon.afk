@@ -14,8 +14,8 @@ Pt :: struct { x: int }
 Pal :: Pt
 Buddy :: Pal
 
-ORIGIN :: Pal{ y: 1 } // error: Pal is missing field "x" // note: Pal is Pt (daemon.afk:14) // hint: add x: … to the literal // error: Pal has no field "y" // note: Pal is Pt (daemon.afk:14) // hint: its fields are x
-CORNER :: shared.Place{} // error: shared.Place is missing field "x" // note: shared.Place is Spot (shared/shared.afk:5) // hint: add x: … to the literal
+ORIGIN :: Pal{ y: 1 } // error: Pal is missing field "x" // note: Pal is Pt (daemon.afk:14) // hint: add x: … to the literal // error: Pal has no field "y" // note: Pal is Pt (daemon.afk:14) // hint: its fields are x // warning: write ORIGIN as a settings body
+CORNER :: shared.Place{} // error: shared.Place is missing field "x" // note: shared.Place is Spot (shared/shared.afk:5) // hint: add x: … to the literal // warning: write CORNER as a settings body
 FIRST :: Mood.Maybe // error: Mood has no member "Maybe" // note: Mood is Verdict (daemon.afk:11) // hint: its members are Mood.Yes, Mood.No and Mood.Failed
 
 site :: service(manual) {

@@ -309,7 +309,7 @@ fn test_is_reserved_as_a_name_and_free_as_a_member_or_a_key() {
 
     let dir = config_dir(&[(
         "daemon.afk",
-        "KEYS :: { test: 1 }\n\nRow :: struct { test: int }\n\nPAIR :: Row{ test: 2 }\n\nSUM :: (KEYS[\"test\"] ?? 0) + PAIR.test\n",
+        "KEYS :: { test: 1 }\n\nRow :: struct { test: int }\n\nPAIR :: Row { test 2 }\n\nSUM :: (KEYS[\"test\"] ?? 0) + PAIR.test\n",
     )]);
     assert_typecheck(dir.path(), &[], &[], "");
 }

@@ -29,7 +29,7 @@ mailer :: proc(via: str) -> proc(text: str) -> str {
   fn.partial(notify, via=via, loud=false)
 }
 
-THE_CARD :: Card{ id: "c-1", title: "naïve — 素朴" }
+THE_CARD :: Card{ id: "c-1", title: "naïve — 素朴" } // warning: write THE_CARD as a settings body
 GREETING :: fn.partial(comment, card=THE_CARD)
 MAIL :: mailer("mail")
 

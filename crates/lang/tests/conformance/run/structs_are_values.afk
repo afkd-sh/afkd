@@ -25,7 +25,7 @@ Repo :: struct {
   checks: list[str],
 }
 
-AFKD_REPO :: Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
+AFKD_REPO :: Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] } // warning: write AFKD_REPO as a settings body
 
 rename :: proc(repo: Repo) {
   mut copy := repo

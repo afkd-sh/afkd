@@ -1,7 +1,8 @@
-// case: check
+// case: fail
 // spec: 2.5
 // A struct literal builds a value: constants hold one and read its fields, compare
-// it, list it and build another package's, and a local copy changes field by field.
+// it, list it and build another package's, and a local copy changes field by field. A
+// constant that is the whole literal is asked for as a settings body.
 import "afkd"; import "svc:daily"; import "std:list"
 import "shared"
 
@@ -13,10 +14,10 @@ Repo :: struct {
   checks: list[str],
 }
 
-AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test" ] }
+AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test" ] } // warning: write AFKD_REPO as a settings body
 PATH      :: AFKD_REPO.path
 CHECK     :: AFKD_REPO.checks[0]
-ORIGIN    :: shared.Remote{ name: "origin", url: "https://git.example/#{AFKD_REPO.branch}" }
+ORIGIN    :: shared.Remote{ name: "origin", url: "https://git.example/#{AFKD_REPO.branch}" } // warning: write ORIGIN as a settings body
 SAME      :: AFKD_REPO == Repo{ path: PATH, branch: "master", checks: [ CHECK ] }
 REPOS     :: [ AFKD_REPO, Repo{ path: "/srv/mirror \"β\"", branch: "main", checks: [ ] } ]
 

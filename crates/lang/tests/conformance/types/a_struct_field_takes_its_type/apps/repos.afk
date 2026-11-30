@@ -3,7 +3,7 @@ import "shared"
 
 import "afkd"; import "svc:daily"
 MASTER :: "master"
-BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" } // error: expected str, found int // note: field path of Repo is declared here (apps/repos.afk:21) // hint: write "42" // error: expected list[str], found str // note: field checks of Repo is declared here (apps/repos.afk:23) // hint: write [ "cargo test" ]
+BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" } // error: expected str, found int // note: field path of Repo is declared here (apps/repos.afk:21) // hint: write "42" // error: expected list[str], found str // note: field checks of Repo is declared here (apps/repos.afk:23) // hint: write [ "cargo test" ] // warning: write BAD as a settings body
 
 build :: proc(repo: Repo) {
   $ echo #{repo.path}

@@ -774,7 +774,7 @@ init        = identifier [ ':' expr ]
 - A struct does not interpolate; interpolate a field. There are no methods or embedding.
 - **Type parameters.** A struct takes them in brackets on its name, `Box[T] :: struct { value: T, seen: list[T] }`, as a proc does (§6.7), and is then written with its types wherever a type is written, `Box[int]`, `list[Box[str]]`: a parameter, a field, an agent's reply type, `json.decode[Box[int]]`, whose JSON shape is the struct's with its types written in. A literal reads its types from the brackets after its name, `Bag[int]{ items: [ ] }`, then from the type expected where it stands, such as the annotated local it goes to, then from its fields' values, an empty `[ ]` or `{}` and a `nil` checked last. Its types are matched exactly, so a `Box[int]` does not stand where a `Box[int?]` is wanted. A struct holds itself only with its own type parameters, `Tree[T] :: struct { value: T, kids: list[Tree[T]] }`, and one with type parameters is declared at the top level.
 - **A plugin's own struct.** A plugin's manifest may declare structs of its own (§13.3), typed `<leaf>.<Struct>`, `helpdesk.Account`, built, read, copied and compared as a config's own struct is, with the defaults the manifest gives: a literal may leave a defaulted field out, `helpdesk.Account{ token: KEY }`, the value then holding the default, and a field with none is required unless it is `T?`. A field the manifest marks `secret` holds a credential that afkd shows as `***` wherever it prints it (§13.3). An alias of it builds it as its own name does, defaults and secret included, `Acct{ token: KEY }` beside `Acct :: helpdesk.Account` (§2.14).
-- **Written as a body.** A top-level constant of a struct type may be written as a settings body (§5.3) in place of the literal: `DEV_TEAM :: Team { key "DEV"  labels "基盤" }`. It is the constant the literal of the same fields makes, the same value, immutable and compared as the struct is, and read as `DEV_TEAM`, or `team.DEV_TEAM` from another package. Its name is `UPPER_SNAKE` (§1.5), as any constant's. A proc field written in place, `on_done proc() { … }`, runs as the proc `<CONSTANT>::<field>`, `DEV_TEAM::on_done`, a node of the call graph that a call through a value of the struct's type, `team.on_done()`, reaches in every constant of it. The header names a struct of this package or of an imported one, itself or through a type alias that takes no type parameters, `IntBox :: Box[int]`, which gives `BOXED :: IntBox { value 7 }` its types. A struct that takes type parameters, named by itself or through an alias that takes them, is written as a literal with its types instead.
+- **Written as a body.** A top-level constant of a struct type may be written as a settings body (§5.3) in place of the literal: `DEV_TEAM :: Team { key "DEV"  labels "基盤" }`. It is the constant the literal of the same fields makes, the same value, immutable and compared as the struct is, and read as `DEV_TEAM`, or `team.DEV_TEAM` from another package. Its name is `UPPER_SNAKE` (§1.5), as any constant's. A proc field written in place, `on_done proc() { … }`, runs as the proc `<CONSTANT>::<field>`, `DEV_TEAM::on_done`, a node of the call graph that a call through a value of the struct's type, `team.on_done()`, reaches in every constant of it. The header names a struct of this package or of an imported one, itself or through a type alias that takes no type parameters, `IntBox :: Box[int]`, which gives `BOXED :: IntBox { value 7 }` its types. A struct that takes type parameters, named by itself or through an alias that takes them, is written as a literal with its types instead. `afkd lint` asks for the body of a top-level constant whose whole value is a literal of a struct a body may name, the `struct-constant-body` rule (§16.4), and `afkd fmt` writes it, reading the packages of the tree it formats: a literal with no types in brackets, of a struct or alias that takes no type parameters, which those declarations place, is written as a body; a literal whose struct they do not place, a plugin's or conf pack's struct, a literal in code, a list or an expression, one with a code value (`if`, `match`, `with`, `jailed`, `parallel`, an inline proc, a `$` command) for a field, and one holding or inside a `// fmt: off` are left as written. A constant of a `_test.afk` file (§19.2), which may hold no settings body, is neither reported nor rewritten.
 
 <!-- validate: decl -->
 ```afk
@@ -786,8 +786,13 @@ Repo :: struct {
   note: str?,
 }
 
-MASTER    :: "master"
-AFKD_REPO :: Repo{ path: "/srv/afkd", branch: MASTER, checks: ["cargo test --workspace"] }
+MASTER :: "master"
+
+AFKD_REPO :: Repo {
+  path   "/srv/afkd"
+  branch MASTER
+  checks "cargo test --workspace"
+}
 
 nightly :: proc(repo: Repo) {
   match git.fetch("origin", repo.branch) {
@@ -1807,7 +1812,7 @@ daemon.afk:11:5: warning: unused-value: the result[str, claude.Error] that ask r
     ask reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match ask reviewer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 32 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
 ```
 
 **Errors**
@@ -2837,7 +2842,7 @@ The bodies of a queue, a jail, a service, an agent and a struct constant are set
 - **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, as a bare word, `{ web: canary }`, the member in full or a constant.
 - **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run) { … }`. Or it takes the name of a proc of its type: `on_run build` (§10.3).
 - **Each key once.** An unknown key, and a key written twice, are errors. A required key left out is an error at the definition's name.
-- **A struct constant's body.** At the top level, `NAME :: Header { key value … }` is a constant of a struct (§2.5) when the header names one: a struct of this package or an imported one, `flow_linear.Team`, itself or through a type alias that takes no type parameters, `IntBox :: Box[int]`, whose types the alias gives in full. Its keys are the struct's fields, typed as the struct writes them, a generic struct's with the types the alias gives put in. Each takes the value its type takes in a body: an enum member bare, a lone item as a list of one, `{ }` as an empty map, and any value a literal takes at the top level, under a top-level constant's load rules (§5.2), so `fn.partial(…)` and a call of a top-level proc run at load and a nested struct literal is built. A proc field takes `on_done proc() { … }`, written in place, or any value of its proc type, a proc's name, an `fn.partial(…)` or a constant, as a literal's field does. A defaulted field and a `T?` field may be left out, holding their default and `nil`; every other field is required, a proc field with neither default nor `?` included, and is `missing required setting` where it is left out. The constant is the value the literal of the same fields builds, so `NAME` and `pkg.NAME` read, compare and pass as that struct, and its name is `UPPER_SNAKE`. A struct or an alias that takes type parameters is refused as a header, since a body cannot give its types: write the literal, `NAME :: Box[int]{ value: 7 }`. A plugin's struct is no header either, since a config declares no fields for it.
+- **A struct constant's body.** At the top level, `NAME :: Header { key value … }` is a constant of a struct (§2.5) when the header names one: a struct of this package or an imported one, `flow_linear.Team`, itself or through a type alias that takes no type parameters, `IntBox :: Box[int]`, whose types the alias gives in full. Its keys are the struct's fields, typed as the struct writes them, a generic struct's with the types the alias gives put in. Each takes the value its type takes in a body: an enum member bare, a lone item as a list of one, `{ }` as an empty map, and any value a literal takes at the top level, under a top-level constant's load rules (§5.2), so `fn.partial(…)` and a call of a top-level proc run at load and a nested struct literal is built. A proc field takes `on_done proc() { … }`, written in place, or any value of its proc type, a proc's name, an `fn.partial(…)` or a constant, as a literal's field does. A defaulted field and a `T?` field may be left out, holding their default and `nil`; every other field is required, a proc field with neither default nor `?` included, and is `missing required setting` where it is left out. The constant is the value the literal of the same fields builds, so `NAME` and `pkg.NAME` read, compare and pass as that struct, and its name is `UPPER_SNAKE`. A struct or an alias that takes type parameters is refused as a header, since a body cannot give its types: write the literal, `NAME :: Box[int]{ value: 7 }`. A plugin's struct is no header either, since a config declares no fields for it. `afkd lint` asks for this form where a top-level constant is written as a literal of a struct a body may name, the `struct-constant-body` rule (§16.4), and `afkd fmt` writes it, each `field: value` a `field value` setting, where the declarations of the tree it formats say a body may name the header, as a load reads it; a literal whose struct they do not place stays as written, and a file read alone, as standard input is, places only the structs it declares. A constant of a `_test.afk` file (§19.2), which may hold no settings body, is neither reported nor rewritten.
 - `afkd fmt` lines up the values of consecutive one-line settings, and sets each slot apart with a blank line.
 
 ```afk
@@ -4091,7 +4096,10 @@ lint :: proc(target: str, _worktree_dir: str) -> Build_Run {
   Build_Run{ target, ok: true }
 }
 
-WEB :: Project{ name: "web — ウェブ", tools: [build, fn.partial(lint, target="style")] }
+WEB :: Project {
+  name  "web — ウェブ"
+  tools build, fn.partial(lint, target="style")
+}
 
 coder :: agent(claude) {
   model "opus"
@@ -7954,6 +7962,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | Rule | Warning | Section |
 | --- | --- | --- |
 | `digit-grouping` | `<number> has no _ between its thousands`, at an integer or a float's whole part of five or more digits with no `_`, with the hint `write 20_000`, the digits grouped in threes from the right; a number with any `_` is never reported | §1.7 |
+| `struct-constant-body` | `write <NAME> as a settings body`, at the name of a top-level constant whose whole value is a literal of a struct a body may name, with the hint `afkd fmt writes it so`; a literal with types in brackets, of a generic struct or an alias that takes type parameters, of a plugin's struct, or in code, a list or an expression is not reported, and neither is a literal with a code value for a field (`if`, `match`, `with`, `jailed`, `parallel`, an inline proc, a `$` command, or an empty map holding a comment), one holding or inside a `// fmt: off`, a conf pack's struct, or a constant of a `_test.afk` file (§19.2), which may hold no settings body: only a constant `afkd fmt` rewrites is reported | §2.5, §5.3 |
 | `unused-value` | `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
 | `never-runs` | `code after fail(…) never runs`, and the same after a call of a `-> !` proc (`code after die(…) never runs`), `return`, `break`, `continue` and `if/else` | §4.7 to §4.9, §4.5, §6.1 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |

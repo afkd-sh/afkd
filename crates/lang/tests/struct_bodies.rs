@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 
 use afkd_lang::ir::Program;
-use afkd_lang::{format, resolve, Value};
+use afkd_lang::{format, resolve, InstalledPlugin, Lint, PluginShape, Value};
 
 use crate::support::{
     self, assert_text, build_ir, case_source, check_diagnostics, config_dir, env_of, load_dir,
@@ -369,6 +369,40 @@ THREE :: Target { host = "three", label = "café — カフェ", labels = { a: "
 TWO :: Target { host = "two", label = "café — カフェ", labels = { }, mode = "Fast", mode2 = "Fast", mode3 = "Fast", mode4 = "Fast", mode5 = "Fast", mode6 = "Fast", names = [ "日本" ], pause = 5s, retries = 5, tags = [ "Canary", "Stable" ] }
 "#,
     );
+}
+
+#[test]
+fn a_conf_packs_struct_literal_is_not_asked_for_a_body() {
+    // `afkd fmt` does not read a conf pack's package, so it would not write the literal of a
+    // struct the pack declares as a body, and the rule does not report it; the literal of the
+    // config's own struct beside it is reported.
+    let dir = config_dir(&[
+        (
+            "daemon.afk",
+            "import \"@test/notes\"\n\nTeam :: struct {\n  key: str,\n}\n\n\
+             MINE :: Team{ key: \"a\" }\n\nPACKED :: notes.Team{ key: \"b\" }\n",
+        ),
+        (
+            "plugins/@test/notes/notes.afk",
+            "Team :: struct {\n  key: str,\n}\n",
+        ),
+    ]);
+    let installed = [InstalledPlugin {
+        name: "@test/notes".into(),
+        dir: dir.path().join("plugins/@test/notes"),
+        shape: PluginShape::ConfPack,
+    }];
+    let program = load_dir(dir.path(), &installed);
+    assert!(!program.has_errors(), "{}", program.render_diagnostics());
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&installed, &env));
+    let flagged: Vec<&str> = resolved
+        .diagnostics
+        .iter()
+        .filter(|d| d.diagnostic.lint == Some(Lint::StructConstantBody))
+        .map(|d| d.diagnostic.message.as_str())
+        .collect();
+    assert_eq!(flagged, ["write MINE as a settings body"]);
 }
 
 #[test]

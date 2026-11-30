@@ -30,7 +30,11 @@ pick :: proc(card: Card) -> proc(text: str) -> str {
   fn.partial(comment, card=card)
 }
 
-THE_CARD :: Card{ id: "c-1", title: "naïve — 素朴" }
+THE_CARD :: Card {
+  id    "c-1"
+  title "naïve — 素朴"
+}
+
 GREETING :: fn.partial(comment, card=THE_CARD)
 PAGER :: fn.partial(notify, via="pager", loud=true)
 HOOKS :: [ Hook{ name: "pager", run: PAGER }, Hook{ name: "web", run: fn.partial(deploy.ship, target="web") } ]

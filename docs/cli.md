@@ -396,6 +396,7 @@ config.
 | `line-length` | No line is longer than 100 characters. |
 | `fmt-marker` | Every `// fmt: off` and `// fmt: on` sits where `afkd fmt` reads it, and each `// fmt: on` ends a `// fmt: off`. |
 | `digit-grouping` | A number of five or more digits before any `.` groups them with `_`, as in `20_000`. |
+| `struct-constant-body` | A top-level constant of a struct is written as a settings body, not a struct literal. |
 | `unused-value` | A call's value is used, or dropped on purpose with `_ =`. |
 | `never-runs` | No statement follows one that ends every path. |
 | `sh-duplicates-std` | No `sh` or `exec` command does what a std call does. |
@@ -469,10 +470,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 32 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 32
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 33
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not
@@ -1695,6 +1696,25 @@ my_dir/broken.afk:3:3: error: expected `,` or `]`, found `::`
 A :: 1
   ^^
 ```
+
+A top-level constant whose whole value is a struct literal, `DEV_TEAM :: Team{ key: "DEV", … }`,
+is rewritten as a settings body, `DEV_TEAM :: Team { key "DEV" … }`, one `field value` setting
+for each `field: value`, laid out as a service's settings are, with its comments and `///`
+description in place. A value that is a list, a map, a call or a nested literal keeps its form
+in the setting. `afkd fmt` reads the packages of the tree it is given, the directory argument
+or `.` as the config root, or a file argument's own directory with the packages its files
+import, and rewrites only a literal whose struct those declarations say a body may name: a
+struct, or an alias that takes no type parameters and ends at one, of the file's package or of
+an imported one. It leaves the rest as it is written: a literal whose struct it cannot place,
+with types in brackets, of a struct or alias that takes type parameters, of a plugin's, std or
+conf pack's type, written in code, in a list or inside an expression, with a code value
+(`if`, `match`, `with`, `jailed`, `parallel`, an inline proc, a `$` command, or an empty map
+holding a comment) for a field, or holding a
+`// fmt: off` or `// fmt: on`, or inside a `// fmt: off` stretch. A file read alone, as `-`
+reads standard input, places only the structs it declares itself. A constant of a `_test.afk`
+file ([test files](language/reference.md#192-test-files)), which may hold no settings body, is
+neither reported nor rewritten. The `afkd lint` rule `struct-constant-body` reports each
+constant `afkd fmt` would rewrite when it is run on the config's directory.
 
 With `-`, the formatted text goes to stdout even when nothing changed, so an editor can
 always replace its buffer with it; `--check` writes no text and prints `<stdin>` when the

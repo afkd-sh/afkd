@@ -44,7 +44,10 @@ STEP :: retry
 
 SAY :: notify
 
-DEPLOY_HOOKS :: Hooks{ step: retry, say: notify }
+DEPLOY_HOOKS :: Hooks {
+  step retry
+  say  notify
+}
 
 by_name :: proc() {
   _ = retry("cargo build")

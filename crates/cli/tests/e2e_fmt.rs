@@ -205,11 +205,15 @@ fn a_test_file_formats_as_any_afk_file_does() {
     // up as it does every `.afk` file, and the printer writes by its own rules.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let commits = "check_commit :: proc(message: str) -> bool {\n  message != \"\"\n}\n";
-    let messy = "// 検査\ntest   \"rejects a full stop 日本\"   {\n\n  _ = check_commit(\"fix: 日本.\")    // ✓\n\n\n  _ = check_commit(\"\")\n}\n";
-    let canonical = "// 検査\ntest \"rejects a full stop 日本\" {\n  _ = check_commit(\"fix: 日本.\") // ✓\n\n  _ = check_commit(\"\")\n}\n";
+    // A test file may hold no settings body, so its struct literal constant stays a literal.
+    let commits = "Commit :: struct { subject: str, body: str }\n\ncheck_commit :: proc(message: str) -> bool {\n  message != \"\"\n}\n";
+    let fixture = "FIXTURE :: Commit{ subject: \"fix: 日本\", body: \"\" }\n\n";
+    let messy = format!("{fixture}// 検査\ntest   \"rejects a full stop 日本\"   {{\n\n  _ = check_commit(\"fix: 日本.\")    // ✓\n\n\n  _ = check_commit(FIXTURE.subject)\n}}\n");
+    let canonical = format!("{fixture}// 検査\ntest \"rejects a full stop 日本\" {{\n  _ = check_commit(\"fix: 日本.\") // ✓\n\n  _ = check_commit(FIXTURE.subject)\n}}\n");
+    let daemon = "import \"afkd\"\nimport \"svc:manual\"\nimport \"shared\"\n\nsite :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    if shared.check_commit(\"x\") {\n      $ echo ok\n    }\n  }\n}\n";
     write(root, "shared/commits.afk", commits);
-    write(root, "shared/commits_test.afk", messy);
+    write(root, "shared/commits_test.afk", &messy);
+    write(root, "daemon.afk", daemon);
 
     let (code, out, err) = afkd(root, &["fmt", "--check", "shared"]);
     assert_eq!(
@@ -221,8 +225,211 @@ fn a_test_file_formats_as_any_afk_file_does() {
         (code, out.as_str(), err.as_str()),
         (Some(0), "shared/commits_test.afk\n", "")
     );
-    assert_eq!(read(root, "shared/commits_test.afk"), canonical);
+    let formatted = read(root, "shared/commits_test.afk");
+    assert_eq!(formatted, canonical);
+    assert!(formatted.contains(fixture.trim_end()), "{formatted}");
     assert_eq!(read(root, "shared/commits.afk"), commits);
+
+    // The literal is no finding of the rule, and the tree still validates.
+    let (_, _, err) = afkd(root, &["lint", "daemon.afk"]);
+    assert!(!err.contains("struct-constant-body"), "{err}");
+    let (code, out, err) = afkd(root, &["validate", "daemon.afk"]);
+    assert_eq!(code, Some(0), "stdout=\n{out}stderr=\n{err}");
+}
+
+/// A config whose one constant is a struct literal holding a nested literal, a list, a map and
+/// an `fn.partial` call, with comments in and around it.
+const LITERAL_CONSTANT: &str = r#"import "afkd"
+import "std:fn"
+import "svc:manual"
+
+Remote :: struct { name: str, url: str }
+
+Team :: struct {
+  key: str,
+  remote: Remote,
+  labels: list[str],
+  limits: map[str, int],
+  hook: proc(x: int) -> int,
+}
+
+scale :: proc(x: int, ~by: int) -> int {
+  x * by
+}
+
+// The ingest team 日本.
+DEV_TEAM :: Team{
+  key: "DEV", // the key
+  remote: Remote{ name: "origin", url: "git@example.com:ing.git" },
+  labels: [ "基盤", "夜間" ],
+  limits: { small: 1, "wide key": 2 },
+  hook: fn.partial(scale, by=4),
+  // done
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo #{DEV_TEAM.key} #{DEV_TEAM.hook(2)}
+  }
+}
+"#;
+
+/// [`LITERAL_CONSTANT`]'s constant as `afkd fmt` must write it, by hand.
+const LITERAL_CONSTANT_BODY: &str = r#"// The ingest team 日本.
+DEV_TEAM :: Team {
+  key    "DEV" // the key
+  remote Remote{ name: "origin", url: "git@example.com:ing.git" }
+  labels "基盤", "夜間"
+  limits { small: 1, "wide key": 2 }
+  hook   fn.partial(scale, by=4)
+  // done
+}
+"#;
+
+#[test]
+fn a_struct_literal_constant_is_rewritten_as_a_body_that_lints_clean_and_validates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "daemon.afk", LITERAL_CONSTANT);
+
+    // Before: the lint asks for the body, and the file still loads.
+    let (code, _, err) = afkd(root, &["lint", "daemon.afk"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains(
+            "daemon.afk:20:1: warning: struct-constant-body: write DEV_TEAM as a settings body"
+        ),
+        "{err}"
+    );
+    let (code, out, err) = afkd(root, &["fmt", "--check", "daemon.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(1), "daemon.afk\n", "")
+    );
+
+    let (code, out, err) = afkd(root, &["fmt", "daemon.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "daemon.afk\n", "")
+    );
+    let formatted = read(root, "daemon.afk");
+    let literal = LITERAL_CONSTANT.find("// The ingest").expect("the comment")
+        ..LITERAL_CONSTANT.find("\nsite ::").expect("the service");
+    let mut expected = LITERAL_CONSTANT.to_owned();
+    expected.replace_range(literal, LITERAL_CONSTANT_BODY);
+    assert_eq!(formatted, expected);
+
+    // After: nothing left to format, no finding of the rule, and the config validates.
+    let (code, out, err) = afkd(root, &["fmt", "--check", "daemon.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+    let (_, _, err) = afkd(root, &["lint", "daemon.afk"]);
+    assert!(!err.contains("struct-constant-body"), "{err}");
+    let (code, out, err) = afkd(root, &["validate", "daemon.afk"]);
+    assert_eq!(code, Some(0), "stdout=\n{out}stderr=\n{err}");
+}
+
+/// The entry file of a tree whose literals only some of the structs' declarations place: a
+/// generic `Box` of the package and of `team`, and a plain `Team` of each.
+const TREE_DAEMON: &str = r#"import "afkd"
+import "svc:manual"
+
+import "team"
+
+G :: Box{ value: 7 }
+
+H :: team.Box{ value: 7 }
+
+DEV :: Team{ key: "DEV" }
+
+OPS :: team.Team{ key: "OPS" }
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo #{G.value} #{H.value} #{DEV.key} #{OPS.key}
+  }
+}
+"#;
+
+/// The structs of the entry file's package, a generic alias and a literal through it.
+const TREE_TYPES: &str = r"Box[T] :: struct {
+  value: T,
+}
+
+Team :: struct {
+  key: str,
+}
+
+Slot[T] :: Box[T]
+
+S :: Slot{ value: 1 }
+";
+
+/// Package `team`: its own generic `Box` and plain `Team`.
+const TREE_TEAM: &str = r"Box[T] :: struct {
+  value: T,
+}
+
+Team :: struct {
+  key: str,
+}
+";
+
+#[test]
+fn a_file_argument_rewrites_only_the_literals_the_trees_declarations_place() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "daemon.afk", TREE_DAEMON);
+    write(root, "types.afk", TREE_TYPES);
+    write(root, "team/team.afk", TREE_TEAM);
+
+    // The lint asks for the two bodies a load reads, and not for a generic struct's literal.
+    let (_, _, err) = afkd(root, &["lint", "daemon.afk"]);
+    let asked: Vec<&str> = err
+        .lines()
+        .filter(|line| line.contains("struct-constant-body"))
+        .collect();
+    assert_eq!(asked.len(), 2, "{err}");
+    assert!(asked[0].contains("write DEV as a settings body"), "{err}");
+    assert!(asked[1].contains("write OPS as a settings body"), "{err}");
+
+    let (code, out, err) = afkd(root, &["fmt", "daemon.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "daemon.afk\n", "")
+    );
+    let expected = TREE_DAEMON
+        .replace("DEV :: Team{ key: \"DEV\" }", "DEV :: Team { key \"DEV\" }")
+        .replace(
+            "OPS :: team.Team{ key: \"OPS\" }",
+            "OPS :: team.Team { key \"OPS\" }",
+        );
+    assert_eq!(read(root, "daemon.afk"), expected);
+    assert_eq!(read(root, "types.afk"), TREE_TYPES);
+    assert_eq!(read(root, "team/team.afk"), TREE_TEAM);
+
+    // The rewritten tree validates, formats to itself and no longer draws the rule.
+    let (code, out, err) = afkd(root, &["validate", "daemon.afk"]);
+    assert_eq!(code, Some(0), "stdout=\n{out}stderr=\n{err}");
+    for args in [
+        &["fmt", "--check", "daemon.afk"][..],
+        &["fmt", "--check"][..],
+    ] {
+        let (code, out, err) = afkd(root, args);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (Some(0), "", ""),
+            "{args:?}"
+        );
+    }
+    let (_, _, err) = afkd(root, &["lint", "daemon.afk"]);
+    assert!(!err.contains("struct-constant-body"), "{err}");
+
+    // Standard input is read alone: it declares no struct, so all four literals stay.
+    let (code, out, err) = afkd_stdin(root, &["-"], TREE_DAEMON);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), TREE_DAEMON, "")
+    );
 }
 
 #[test]

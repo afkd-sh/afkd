@@ -14,7 +14,7 @@ X :: SITES.blog.dir // error: a map key is read with brackets // hint: write SIT
 
 Cfg :: struct { name: str, ports: map[str, int] }
 
-WEB :: Cfg{ name: "web", ports: { web: 8080 } }
+WEB :: Cfg{ name: "web", ports: { web: 8080 } } // warning: write WEB as a settings body
 
 Target :: struct { dir: str = SITES.blog.dir } // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
 

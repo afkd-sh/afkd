@@ -51,7 +51,7 @@ Job :: struct { name: str, step: proc(n: int) -> int }
 Pick :: enum { None, One(proc(n: int) -> int) }
 
 ADD_ONE :: fn.partial(add, x=1)
-NIGHTLY :: Job{ name: "nightly — 夜", step: fn.partial(scale, by=4) }
+NIGHTLY :: Job{ name: "nightly — 夜", step: fn.partial(scale, by=4) } // warning: write NIGHTLY as a settings body
 TABLE :: { double: fn.partial(scale, by=2) }
 
 pick_two :: proc() -> proc(n: int) -> int, proc(n: int) -> int {

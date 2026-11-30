@@ -11,7 +11,7 @@ Check :: struct { name: str, ok: bool, log: str }
 
 Run_Result :: struct { name: str, code: int }
 
-X :: Check{ name, ok: true, log: "" } // error: "name" is not declared // hint: give it a value: name: …
+X :: Check{ name, ok: true, log: "" } // error: "name" is not declared // hint: give it a value: name: … // warning: write X as a settings body
 
 pick :: proc() -> str {
   "café — カフェ"

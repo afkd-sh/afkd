@@ -140,6 +140,16 @@ fn cases() -> Vec<Case> {
                        thousands",
         },
         Case {
+            rule: "struct-constant-body",
+            tree: entry(main(&format!(
+                "Team :: struct {{\n  key: str,\n  labels: list[str],\n}}\n\n\
+                 DEV_TEAM :: Team{{ key: \"DEV\", labels: [ \"基盤\" ] }}\n\n{}",
+                manual("    $ echo \"#{DEV_TEAM.key} — 日本\"\n")
+            ))),
+            headline: "daemon.afk:8:1: warning: struct-constant-body: write DEV_TEAM as a \
+                       settings body",
+        },
+        Case {
             rule: "unused-value",
             tree: entry(main(&manual("    sh(\"echo 日本\")\n"))),
             headline: "daemon.afk:5:5: warning: unused-value: the result[afkd.Process_Result, \
@@ -893,11 +903,12 @@ fn the_newest_claude_models_lint_clean() {
 fn every_example_lints_clean() {
     // Each gallery lesson, the tour and the seeded default config, linted by its entry file
     // under the docs' check environment, has no `proc-description`, no `push-loop`, no
-    // `rebuilt-arm`, no `split-duplicates-lines`, no `unused-declaration` and no `unused-import`
-    // finding: a described proc in an example has an item for each parameter and a `Returns`
-    // paragraph when it returns a value, no example builds a list with `list.push` where
-    // `list.map` or `list.filter` gives it, no `match` arm in one takes a value apart only to
-    // build it again, no example cuts a text at a line end with `str.split`, and every
+    // `rebuilt-arm`, no `split-duplicates-lines`, no `struct-constant-body`, no
+    // `unused-declaration` and no `unused-import` finding: a described proc in an example has
+    // an item for each parameter and a `Returns` paragraph when it returns a value, no example
+    // builds a list with `list.push` where `list.map` or `list.filter` gives it, no `match`
+    // arm in one takes a value apart only to build it again, no example cuts a text at a line
+    // end with `str.split`, a struct constant is written as a settings body, and every
     // declaration and import an example makes is named by it. The tour's `agents/agents.afk`
     // keeps one finding of another rule, a skill no plugin of this test installs, so the
     // assertion holds to these rules alone.
@@ -931,6 +942,7 @@ fn every_example_lints_clean() {
                     "push-loop",
                     "rebuilt-arm",
                     "split-duplicates-lines",
+                    "struct-constant-body",
                     "unused-declaration",
                     "unused-import",
                 ]
@@ -946,8 +958,9 @@ fn every_example_lints_clean() {
         failures.is_empty(),
         "a shipped example's description is not complete, it builds a list by push where \
          list.map or list.filter gives it, it rebuilds a match arm where a last name => name \
-         arm gives it back, it splits a text at a line end instead of calling str.lines, or it \
-         declares or imports what nothing names:\n{}",
+         arm gives it back, it splits a text at a line end instead of calling str.lines, it \
+         writes a struct constant as a literal, or it declares or imports what nothing \
+         names:\n{}",
         failures.join("\n")
     );
 }

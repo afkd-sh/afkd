@@ -13,7 +13,7 @@ KEY    :: "blog"
 
 Checkout :: struct { path: str, labels: map[str, str] }
 
-REPO :: Checkout{ path: "/srv/repo", labels: { "bug 🐞": "triage" } }
+REPO :: Checkout{ path: "/srv/repo", labels: { "bug 🐞": "triage" } } // warning: write REPO as a settings body
 
 Target :: struct {
   dir:    str,

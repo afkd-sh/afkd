@@ -619,12 +619,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/nil_written_as_a_type",
             "`nil` is a type only as a result's value type",
-            "Kept :: struct {\n  last: nil,\n  name: str,\n}\n\nX :: Kept{ last: nil, name: \"日本 ✓\" }\n",
+            "Kept :: struct {\n  last: nil,\n  name: str,\n}\n\nX :: [ Kept{ last: nil, name: \"日本 ✓\" } ]\n",
         ),
         main_case(
             "parser/discard_written_as_a_type",
             "`_` stands only for a result's value in a parameter's type",
-            "Kept :: struct {\n  last: _,\n  name: str,\n}\n\nX :: Kept{ last: 1, name: \"日本 ✓\" }\n",
+            "Kept :: struct {\n  last: _,\n  name: str,\n}\n\nX :: [ Kept{ last: 1, name: \"日本 ✓\" } ]\n",
         ),
         main_case(
             "parser/bang_made_optional",
@@ -2197,12 +2197,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/field_set_twice",
             "is set twice",
-            "Repo :: struct { url: str, branch: str }\n\nMAIN_REPO :: Repo{ url: \"/srv/a\", url: \"/srv/リポ\", branch: \"main\" }\n",
+            "Repo :: struct { url: str, branch: str }\n\nMAIN_REPOS :: [ Repo{ url: \"/srv/a\", url: \"/srv/リポ\", branch: \"main\" } ]\n",
         ),
         main_case(
             "check/missing_field",
             "is missing field \"branch\"",
-            "Repo :: struct { url: str, branch: str }\n\nMAIN_REPO :: Repo{\n  url: \"/srv/リポ\",\n}\n",
+            "Repo :: struct { url: str, branch: str }\n\nMAIN_REPOS :: [ Repo{\n  url: \"/srv/リポ\",\n} ]\n",
         ),
         main_case(
             "check/plugin_struct_field_set_twice",
@@ -2219,7 +2219,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/no_field",
             "has no field \"zzz\"",
-            "Repo :: struct { url: str, branch: str }\n\nMAIN_REPO :: Repo{ url: \"/srv/リポ\", branch: \"main\", zzz: 1 }\n",
+            "Repo :: struct { url: str, branch: str }\n\nMAIN_REPOS :: [ Repo{ url: \"/srv/リポ\", branch: \"main\", zzz: 1 } ]\n",
         ),
         main_case(
             "check/no_builtin_field",
@@ -3738,6 +3738,11 @@ fn cases() -> Vec<Case> {
             "daemon {\n  listen   \"0.0.0.0:8788\"\n  password nil\n}\n",
         ),
         main_case(
+            "warn/struct_constant_body",
+            "write DEV_TEAM as a settings body",
+            "Team :: struct {\n  key: str,\n  labels: list[str],\n}\n\nDEV_TEAM :: Team{ key: \"DEV\", labels: [ \"基盤\" ] }\n",
+        ),
+        main_case(
             "warn/unused_value",
             "is never used",
             "import \"std:git\"\ngo :: proc() {\n  git.fetch(\"origin\", \"日本/master\")\n}\n",
@@ -4199,7 +4204,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 529;
+const SITES: usize = 530;
 
 #[test]
 fn the_catalogue_covers_every_site() {

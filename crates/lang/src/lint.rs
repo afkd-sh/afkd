@@ -112,6 +112,10 @@ pub const LINT_RULES: &[LintRule] = &[
         check: Check::Text(digit_grouping),
     },
     load_rule(
+        Lint::StructConstantBody,
+        "A top-level constant of a struct is written as a settings body, not a struct literal.",
+    ),
+    load_rule(
         Lint::UnusedValue,
         "A call's value is used, or dropped on purpose with `_ =`.",
     ),
@@ -640,15 +644,15 @@ mod tests {
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afk", 0, 1),
-            "✓ /h/daemon.afk: no findings — 32 rules over 1 file"
+            "✓ /h/daemon.afk: no findings — 33 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afk", 1, 3),
-            "✗ /h/daemon.afk: 1 finding — 32 rules over 3 files"
+            "✗ /h/daemon.afk: 1 finding — 33 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afk", 2, 2),
-            "✗ daemon.afk: 2 findings — 32 rules over 2 files"
+            "✗ daemon.afk: 2 findings — 33 rules over 2 files"
         );
     }
 

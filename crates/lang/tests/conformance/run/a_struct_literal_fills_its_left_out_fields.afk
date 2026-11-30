@@ -33,7 +33,7 @@ make :: proc() -> Job {
   Job{ name: "made" }
 }
 
-LOADED :: Job{ name: "日本" }
+LOADED :: Job{ name: "日本" } // warning: write LOADED as a settings body
 MADE :: make()
 
 show :: proc(job: Job) {

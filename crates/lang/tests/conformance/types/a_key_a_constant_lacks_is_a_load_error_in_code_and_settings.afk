@@ -10,7 +10,7 @@ SITES :: { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
 
 Checkout :: struct { path: str, ports: map[str, int] }
 
-REPO :: Checkout{ path: "/srv/repo", ports: { web: 8080 } }
+REPO :: Checkout{ path: "/srv/repo", ports: { web: 8080 } } // warning: write REPO as a settings body
 
 need :: proc(s: str) {
   $ echo #{s}

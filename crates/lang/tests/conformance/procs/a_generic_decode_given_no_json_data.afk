@@ -20,7 +20,7 @@ again[T] :: proc(text: str) -> result[T, json.Error] {
   parse[T](text)
 }
 
-CHECK :: Run_Check{ read: parse } // error: json.decode in parse reads JSON data, not an afkd.Run // note: here T of parse is afkd.Run // hint: give parse a type that is JSON data
+CHECK :: Run_Check{ read: parse } // error: json.decode in parse reads JSON data, not an afkd.Run // note: here T of parse is afkd.Run // hint: give parse a type that is JSON data // warning: write CHECK as a settings body
 
 deep[T] :: proc(x: T) {
   deep([ x ]) // error: deep is given a type that nests deeper than 32 levels // note: each call of deep from here // hint: pass deep a value of a type that does not grow

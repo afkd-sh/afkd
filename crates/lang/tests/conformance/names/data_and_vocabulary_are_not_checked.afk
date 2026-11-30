@@ -13,7 +13,7 @@ hooks :: service(manual) {
   }
 }
 Repo :: struct { path: str }
-FIRST :: Repo{ path: KEYS["myKey"] ?? "." }
+FIRST :: Repo { path KEYS["myKey"] ?? "." }
 
 b :: agent(claude) {
   effort          High

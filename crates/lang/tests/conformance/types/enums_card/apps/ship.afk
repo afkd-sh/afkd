@@ -18,8 +18,12 @@ Locale :: enum {
 
 Release :: struct { target: Target, locale: Locale }
 
-FIRST :: Release{ target: Staging, locale: Locale.Ja_Jp }
-PROD  :: Target.Production
+FIRST :: Release {
+  target Staging
+  locale Locale.Ja_Jp
+}
+
+PROD :: Target.Production
 
 PORTS :: { Staging: 8080, Production: 443 }
 

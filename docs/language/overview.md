@@ -503,7 +503,11 @@ Repo :: struct {
   checks: list[str],
 }
 
-APP :: Repo{ path: "/srv/app", branch: "main", checks: ["cargo test"] }
+APP :: Repo {
+  path   "/srv/app"
+  branch "main"
+  checks "cargo test"
+}
 
 verify :: proc(repo: Repo) {
   $ git -C #{repo.path} checkout #{repo.branch}
@@ -533,7 +537,7 @@ nightly :: service(daily) {
 
 `APP` still reads `main` afterwards: `release` is a copy. A field filled from a local or parameter of its own name is written alone, as `nightly_repo` writes `Repo{ path, branch, checks: … }`.
 
-A top-level constant of a struct may also be written as a settings body, the way an agent or a service is: the same constant, with the same value, read as `DEV_TEAM`. A field left out holds its default or `nil`, a lone item is a list of one, and a proc field is written in place, as the proc `DEV_TEAM::on_done`.
+A top-level constant of a struct is written as a settings body, the way an agent or a service is: the same constant, with the same value, read as `DEV_TEAM`, and `afkd lint` asks for it where a literal stands (`afkd fmt` writes it). A field left out holds its default or `nil`, a lone item is a list of one, and a proc field is written in place, as the proc `DEV_TEAM::on_done`.
 
 <!-- validate: decl -->
 ```afk

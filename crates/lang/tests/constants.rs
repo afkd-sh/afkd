@@ -1061,7 +1061,10 @@ Target :: struct {
 LIVE     :: Stage.Canary
 LANES    :: [ Stage.Canary, Stage.Stable ]
 BY       :: { web: Stage.Canary, "docs — 日本": Stage.Stable }
-WEB_REPO :: Repo{ name: "web — ウェブ", stage: Canary }
+WEB_REPO :: Repo {
+  name  "web — ウェブ"
+  stage Canary
+}
 NOTE     :: "note — 日本"
 RETRIES  :: 3
 WAIT     :: 5m
@@ -1501,7 +1504,7 @@ fn a_chain_of_constants_through_procs_loads_in_constant_stack() {
 
 /// A chain of constants `C0` to `C{n}` that wrap one another in `form`, one per line
 /// from line 1: each link is the next one wrapped (`[ C1 ]`, `{ k: C1 }`,
-/// `Repo{ next: C1 }`, `{ a: [ C1 ] }[K]`), and the last is `leaf`. The struct and key
+/// `Repo { next C1 }`, `{ a: [ C1 ] }[K]`), and the last is `leaf`. The struct and key
 /// the forms need are declared after it.
 fn wrapping(form: &str, n: usize, leaf: &str) -> String {
     let mut text: String = (0..n).fold(String::new(), |mut out, i| {
@@ -1509,7 +1512,7 @@ fn wrapping(form: &str, n: usize, leaf: &str) -> String {
         let wrapped = match form {
             "list" => format!("[ {next} ]"),
             "map" => format!("{{ k: {next} }}"),
-            "struct" => format!("Repo{{ next: {next} }}"),
+            "struct" => format!("Repo {{ next {next} }}"),
             "nil" => format!("{{ a: [ {next} ] }}[K]"),
             _ => unreachable!("no form {form}"),
         };
@@ -1541,8 +1544,8 @@ fn a_chain_that_wraps_255_deep_loads_and_one_more_is_the_bound() {
     let forms = [
         ("list", "1", "[ ", "1", " ]"),
         ("map", "1", "{ k: ", "1", " }"),
-        // `Repo{ next: nil }` is 2 deep itself.
-        ("struct", "Repo{ next: nil }", "Repo{ next: ", "nil", " }"),
+        // `Repo{ next: nil }` is 2 deep itself, written as a settings body.
+        ("struct", "Repo { next nil }", "Repo{ next: ", "nil", " }"),
     ];
     for (form, leaf, open, inner, close) in forms {
         let leaf_depth = if form == "struct" { 2 } else { 1 };
@@ -1562,7 +1565,7 @@ fn a_chain_that_wraps_255_deep_loads_and_one_more_is_the_bound() {
         let first = match form {
             "list" => "C0 :: [ C1 ]",
             "map" => "C0 :: { k: C1 }",
-            _ => "C0 :: Repo{ next: C1 }",
+            _ => "C0 :: Repo { next C1 }",
         };
         assert_text(&diagnostics, &too_deep(1, first));
         let line = |name: &str| {
@@ -1615,7 +1618,7 @@ fn a_wrapping_chain_of_10000_is_one_error_on_a_2_mib_thread() {
     for (form, leaf, wrapped) in [
         ("list", "1", "[ C{} ]"),
         ("map", "1", "{ k: C{} }"),
-        ("struct", "Repo{ next: nil }", "Repo{ next: C{} }"),
+        ("struct", "Repo { next nil }", "Repo { next C{} }"),
     ] {
         let (diagnostics, values) =
             on_a_2_mib_thread(vec![("daemon.afk".into(), wrapping(form, 9_999, leaf))]);
@@ -2136,7 +2139,10 @@ FIRST :: M["z"]["b"]
 DEEP  :: {deep}
 COPY  :: DEEP
 LEAF  :: DEEP{}
-S     :: W{{ n: 1, a: W{{ a: nil, n: 2 }} }}
+S :: W {{
+  n 1
+  a W{{ a: nil, n: 2 }}
+}}
 SA    :: S.a
 "#,
         r#"["a"]"#.repeat(100)

@@ -6,6 +6,16 @@
 //! its proc or slot is named `sh` (§12.6), a setting's list of one
 //! becomes its item, a struct field `x: x` becomes `x`, and a `return` that ends a proc's
 //! body becomes the value it returns, each only where the result reads back the same.
+//! A top-level constant whose whole value is a struct literal, `NAME :: Team{ … }`, becomes a
+//! settings body, `NAME :: Team { … }` with a `field value` setting for each `field: value`
+//! (§5.3), where the declarations the caller can see say a body may name the struct: the
+//! caller's `body_may_name` answers for the name, as the resolver reads a header, so a
+//! literal is rewritten only where the load reads the body back as the same constant. A
+//! literal with types in brackets, one `body_may_name` refuses or cannot place, one written
+//! in code or inside an expression, and one [`literal_reads_as_body`] refuses, with a
+//! `// fmt: off` or `// fmt: on` inside it or a field value that is code, stays as written,
+//! and so does every constant of a test file, a `_test.afk` file, which may hold no settings
+//! body (§3.8).
 //! Nothing between a `// fmt: off` and its `// fmt: on` is touched: it prints as written.
 
 use std::cell::{Cell, RefCell};
@@ -13,12 +23,12 @@ use std::collections::HashMap;
 use std::mem;
 
 use super::shape;
-use super::verbatim::{self, Markers};
+use super::verbatim::{self, own_line, Markers};
 use crate::ast::{
     AssignOp, BinaryOp, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter,
     ForStmt, Ident, IfStmt, Import, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, Proc,
-    QName, SettingValue, ShellLine, Slot, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type,
-    TypeKind, UnaryOp,
+    QName, Setting, SettingValue, ShellLine, Slot, Stmt, StmtKind, StrKind, StrLit, StrPart,
+    StructBody, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
 use crate::diag::Span;
@@ -37,9 +47,17 @@ pub(super) fn import_section(kind: ImportKind) -> u8 {
 
 /// Sorts the imports into their sections, std packages, plugins, then the config's own
 /// packages, each by path with `import "afkd"` first among the std ones, and settles every
-/// spelling in a package file outside the lines `markers` keep. Returns where each
-/// `return` it dropped was written.
-pub(super) fn apply(file: &mut File, markers: &Markers) -> Vec<Span> {
+/// spelling in a package file `src` outside the lines `markers` keep. A test file, when
+/// `test`, keeps its constants as written. A top-level constant's struct literal becomes a
+/// settings body when `body_may_name` says its struct's name may head one. Returns where
+/// each `return` it dropped was written.
+pub(super) fn apply(
+    file: &mut File,
+    src: &str,
+    markers: &Markers,
+    test: bool,
+    body_may_name: &dyn Fn(&QName) -> bool,
+) -> Vec<Span> {
     fn key(import: &Import) -> (u8, bool, &str) {
         (
             import_section(import.kind),
@@ -61,7 +79,10 @@ pub(super) fn apply(file: &mut File, markers: &Markers) -> Vec<Span> {
         .collect();
     let canon = Canon {
         consts,
+        body_may_name,
+        src,
         markers,
+        test,
         dropped: RefCell::default(),
         sh_bound: Cell::new(false),
     };
@@ -77,18 +98,67 @@ pub(super) fn apply(file: &mut File, markers: &Markers) -> Vec<Span> {
 pub(super) fn apply_settings(body: &mut Body, markers: &Markers) {
     let canon = Canon {
         consts: HashMap::new(),
+        body_may_name: &|_| false,
+        src: "",
         markers,
+        test: false,
         dropped: RefCell::default(),
         sh_bound: Cell::new(false),
     };
     canon.body(body);
 }
 
+/// Whether `value`, a top-level constant's whole value, is a struct literal that reads back
+/// as the settings body of its fields (§5.3): none of its field values is code, an `if`,
+/// `match`, `with`, `jailed`, `parallel`, inline proc or `$` expression, or an empty map that
+/// holds a comment, which a settings body cannot hold as a setting's value, and no
+/// `// fmt: off` or `// fmt: on` of `markers` is inside it. Which struct it names is
+/// another question.
+pub(super) fn literal_reads_as_body(value: &Expr, markers: &Markers) -> bool {
+    let ExprKind::StructLit { fields, .. } = &value.kind else {
+        return false;
+    };
+    let inside = |at: usize| value.span.start <= at && at < value.span.end;
+    let code = |field: &crate::ast::FieldInit| match &field.value.kind {
+        ExprKind::If(_)
+        | ExprKind::Match(_)
+        | ExprKind::With(_)
+        | ExprKind::Jailed(_)
+        | ExprKind::Parallel(_)
+        | ExprKind::Proc(_)
+        | ExprKind::Shell(_) => true,
+        // An empty map with a comment in it cannot be an empty block, which holds none.
+        ExprKind::Map(entries) => entries.is_empty() && !field.value.trivia.is_empty(),
+        _ => false,
+    };
+    !markers.iter().any(|(at, _)| inside(at)) && !fields.iter().any(code)
+}
+
+/// Whether each top-level item of `file` lies between a `// fmt: off` of `markers` and its
+/// `// fmt: on`, which leaves it as written, as [`apply`] reads them.
+pub(super) fn kept_items(file: &File, markers: &Markers) -> Vec<bool> {
+    let slots: Vec<&[Comment]> = file
+        .items
+        .iter()
+        .map(|item| item_trivia(item).leading())
+        .chain([file.end.leading()])
+        .collect();
+    let scan = markers.scan(&slots);
+    (0..file.items.len()).map(|item| scan.kept(item)).collect()
+}
+
 struct Canon<'m> {
     /// The file's top-level constants, by name.
     consts: HashMap<String, Expr>,
+    /// Whether the declarations the caller can see say a settings body may name the struct
+    /// a literal's name stands for (§5.3).
+    body_may_name: &'m dyn Fn(&QName) -> bool,
+    /// The file's text, which the comments' places are read from; empty for a settings file.
+    src: &'m str,
     /// The file's `// fmt: off` and `// fmt: on` comments.
     markers: &'m Markers,
+    /// Whether the file is a test file, whose constants stay as written.
+    test: bool,
     /// Where each `return` dropped so far was written.
     dropped: RefCell<Vec<Span>>,
     /// Whether the proc or slot being settled binds `sh`, as a local or a parameter
@@ -122,7 +192,12 @@ impl Canon<'_> {
 
     fn item(&self, item: &mut Item) {
         match item {
-            Item::Decl(decl) => self.decl(decl),
+            Item::Decl(decl) => {
+                if !self.test {
+                    self.as_body(decl);
+                }
+                self.decl(decl);
+            }
             Item::Daemon(daemon) => self.body(&mut daemon.body),
             Item::Test(test) => {
                 let outer = self.bind_sh(block_binds(&test.body, SH));
@@ -130,6 +205,86 @@ impl Canon<'_> {
                 self.sh_bound.set(outer);
             }
         }
+    }
+
+    /// Rewrites top-level constant `decl`, whose whole value is a struct literal that
+    /// [`literal_reads_as_body`] passes and whose struct [`Self::body_may_name`] says a
+    /// settings body may name, as the settings body of the same fields (§5.3): each
+    /// `field: value` is a `field value` setting, with its comments.
+    fn as_body(&self, decl: &mut Decl) {
+        let DeclValue::Const(value) = &decl.value else {
+            return;
+        };
+        let ExprKind::StructLit { name, types, .. } = &value.kind else {
+            return;
+        };
+        // Types in brackets are the literal's own, which a body cannot give.
+        if !types.is_empty()
+            || !literal_reads_as_body(value, self.markers)
+            || !(self.body_may_name)(name)
+        {
+            return;
+        }
+        let Expr {
+            kind: ExprKind::StructLit { name, fields, .. },
+            span,
+            mut trivia,
+        } = value.clone()
+        else {
+            return;
+        };
+        let mut settings: Vec<Setting> = fields
+            .into_iter()
+            .map(|field| {
+                let empty_map = matches!(&field.value.kind, ExprKind::Map(e) if e.is_empty());
+                let value = if empty_map {
+                    SettingValue::Block(Block {
+                        stmts: Vec::new(),
+                        span: field.value.span,
+                        closed: true,
+                        end: Trivia::NONE,
+                    })
+                } else {
+                    SettingValue::Expr(field.value)
+                };
+                Setting {
+                    key: field.name,
+                    value,
+                    span: field.span,
+                    trivia: field.trivia,
+                }
+            })
+            .collect();
+        // A comment on a line of its own before the literal's `}` trails its last field, and
+        // leads the body's end.
+        let mut end = Trivia::NONE;
+        if let Some(last) = settings.last_mut() {
+            let (own, rest): (Vec<Comment>, Vec<Comment>) = last
+                .trivia
+                .take_trailing()
+                .into_iter()
+                .partition(|comment| own_line(self.src, comment.span));
+            last.trivia.extend_trailing(rest.into_iter());
+            end.extend_leading(own.into_iter());
+        }
+        // What the literal holds of its own: inside an empty one, its comments are the end's.
+        let mut rest = trivia.take_leading();
+        rest.extend(trivia.take_trailing());
+        if settings.is_empty() {
+            end.extend_leading(rest.into_iter());
+        } else {
+            decl.trivia.extend_trailing(rest.into_iter());
+        }
+        let (header_start, header_end) = (name.span.start, name.span.end);
+        decl.value = DeclValue::StructBody(StructBody {
+            header: *name,
+            body: Body {
+                settings,
+                span: Span::new(header_end, span.end),
+                end,
+            },
+            span: Span::new(header_start, span.end),
+        });
     }
 
     /// A declaration, top-level or local (§4.4). A local constant is not in

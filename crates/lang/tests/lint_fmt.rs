@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use afkd_lang::fence::{build_tree, Found, Plugins};
 use afkd_lang::fmt::{format_tree, FmtFault, FmtOutcome};
 use afkd_lang::lint::lint_tree;
-use afkd_lang::{format, format_settings, LabelKind, Lint, Severity};
+use afkd_lang::{format, format_settings, resolve, LabelKind, Lint, Severity, Tests, Value};
 
 use crate::support;
 
@@ -854,4 +854,441 @@ fn format_tree_formats_each_file_by_its_printer() {
             ("jobs/broken.afk", broken),
         ])
     );
+}
+
+/// The package `team`: the structs, a generic box and an alias that gives its type, and two
+/// constants written as literals.
+const TEAM_PACKAGE: &str = r#"import "std:fn"
+
+Remote :: struct { name: str, url: str }
+
+Team :: struct {
+  key: str,
+  remote: Remote,
+  labels: list[str],
+  more: list[str],
+  limits: map[str, int],
+  none: map[str, int],
+  hook: proc(x: int) -> int,
+  note: str?,
+  tier: int = 2,
+}
+
+scale :: proc(x: int, ~by: int) -> int {
+  x * by
+}
+
+Box[T] :: struct { value: T }
+
+IntBox :: Box[int]
+
+/// The ingest team.
+// Owned by platform.
+DEV_TEAM :: Team{
+  // the key
+  key: "DEV",
+  remote: Remote{ name: "origin", url: "git@example.com:ing.git" },
+  labels: [ "基盤" ],
+  more: [ "a", "b", "c" ],
+  limits: { "wide key": 1, small: 2 },
+  none: {},
+  hook: fn.partial(scale, by=4),
+  note: nil, // nothing yet
+  tier: 3,
+  // closing remark
+}
+
+BOXED :: IntBox{ value: 7 }
+"#;
+
+/// The entry file: a literal of `team`'s struct, and one of its own box.
+const TEAM_DAEMON: &str = r#"import "std:fn"
+import "team"
+
+OPS :: team.Team{
+  key: "OPS 夜間",
+  remote: team.Remote{ name: "up", url: "u" },
+  labels: [ "a" ],
+  more: [],
+  limits: {},
+  none: {},
+  hook: fn.partial(team.scale, by=2),
+}
+"#;
+
+/// The test file of package `team`, which may hold no settings body (§3.8): a constant
+/// written as a literal that fmt leaves so, and a test that reads it.
+const TEAM_TESTS: &str = r#"import "std:fn"
+
+// The team the tests run against.
+FIXTURE :: Team{
+  key: "FIX",
+  remote: Remote{ name: "origin", url: "u" },
+  labels: ["a", "b"],
+  limits: { "wide key": 1, small: 2 }, // two limits
+  hook: fn.partial(scale, by=3),
+  more: [],
+  none: {},
+}
+
+test "the fixture's key" {
+  if FIXTURE.key != "FIX" {
+    fail("the key is #{FIXTURE.key}")
+  }
+}
+"#;
+
+/// The value of each `(package, constant)` of the tree `files`, loaded from disk.
+#[track_caller]
+fn values(files: &[(String, String)], names: &[(&str, &str)]) -> Vec<Value> {
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let dir = support::config_dir(&files);
+    let program = support::load_dir(dir.path(), &[]);
+    let env = support::env_of(&[]);
+    let resolved = resolve(&program, &support::with_env(&[], &env));
+    names
+        .iter()
+        .map(|(pkg, name)| {
+            resolved.packages[*pkg].names[*name]
+                .value
+                .clone()
+                .unwrap_or_else(|| panic!("{pkg}.{name} has no value"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_struct_constant_is_flagged_rewritten_as_a_body_and_holds_the_same_value() {
+    let files = tree(&[
+        ("daemon.afk", TEAM_DAEMON),
+        ("team/teams.afk", TEAM_PACKAGE),
+        ("team/teams_test.afk", TEAM_TESTS),
+    ]);
+    let names = [("main", "OPS"), ("team", "DEV_TEAM"), ("team", "BOXED")];
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let before = values(&files, &names);
+
+    // One finding per constant, in each package file; the test file's constant has none.
+    let found: Vec<Found> = lint(&borrowed)
+        .into_iter()
+        .filter(|f| f.diagnostic.lint == Some(Lint::StructConstantBody))
+        .collect();
+    assert_eq!(
+        placed(&found),
+        [
+            ("struct-constant-body", "daemon.afk", 4),
+            ("struct-constant-body", "team/teams.afk", 27),
+            ("struct-constant-body", "team/teams.afk", 41),
+        ],
+        "{found:#?}"
+    );
+    let words: Vec<(String, Vec<String>)> = found
+        .iter()
+        .map(|f| {
+            let finding = f.diagnostic.clone().named();
+            let hints = finding.labels.iter().map(|l| l.message.clone()).collect();
+            (finding.message, hints)
+        })
+        .collect();
+    for (word, name) in words.iter().zip(["OPS", "DEV_TEAM", "BOXED"]) {
+        assert_eq!(
+            word,
+            &(
+                format!("struct-constant-body: write {name} as a settings body"),
+                vec!["afkd fmt writes it so".to_owned()]
+            )
+        );
+    }
+
+    // fmt changes both package files and leaves the test file byte for byte, and the
+    // constants hold what they held.
+    let formatted = format_tree(&files, support::agents());
+    let outcomes: Vec<&FmtOutcome> = formatted.report.files.iter().map(|f| &f.outcome).collect();
+    assert_eq!(
+        outcomes,
+        [
+            &FmtOutcome::Changed,
+            &FmtOutcome::Changed,
+            &FmtOutcome::Unchanged
+        ],
+        "{outcomes:#?}"
+    );
+    assert_ne!(formatted.files, files);
+    assert_eq!(formatted.files[2], files[2]);
+    assert_eq!(formatted.files[2].1, TEAM_TESTS);
+    assert_eq!(values(&formatted.files, &names), before);
+
+    // The formatted tree loads, test file included, with no diagnostic.
+    let loaded: Vec<(&str, &str)> = formatted
+        .files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let dir = support::config_dir(&loaded);
+    let (report, _) = support::typecheck_tests(dir.path(), Tests::Check);
+    assert_eq!(report, "");
+
+    // A second pass changes nothing, and the result lints clean of the rule.
+    let again = format_tree(&formatted.files, support::agents());
+    let outcomes: Vec<&FmtOutcome> = again.report.files.iter().map(|f| &f.outcome).collect();
+    assert_eq!(
+        outcomes,
+        [
+            &FmtOutcome::Unchanged,
+            &FmtOutcome::Unchanged,
+            &FmtOutcome::Unchanged
+        ],
+        "{outcomes:#?}"
+    );
+    assert_eq!(again.files, formatted.files);
+    let borrowed: Vec<(&str, &str)> = formatted
+        .files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let left: Vec<Found> = lint(&borrowed)
+        .into_iter()
+        .filter(|f| f.diagnostic.lint == Some(Lint::StructConstantBody))
+        .collect();
+    assert!(left.is_empty(), "{left:#?}");
+}
+
+/// The entry file of the tree the structs below are declared in: a literal of a struct of the
+/// package, of one another file declares, of a generic one and one of an imported package.
+const KIND_DAEMON: &str = r#"import "team"
+
+G :: Box{ value: 7 }
+
+H :: team.Box{ value: 7 }
+
+DEV :: Team{ key: "DEV" }
+
+OPS :: team.Team{ key: "OPS" }
+"#;
+
+/// The structs of the entry file's package, a generic alias and a literal through it.
+const KIND_TYPES: &str = r"Box[T] :: struct {
+  value: T,
+}
+
+Team :: struct {
+  key: str,
+}
+
+Slot[T] :: Box[T]
+
+S :: Slot{ value: 1 }
+";
+
+/// Package `team`, which declares a generic `Box` and a plain `Team` of its own.
+const KIND_TEAM: &str = r"Box[T] :: struct {
+  value: T,
+}
+
+Team :: struct {
+  key: str,
+}
+";
+
+/// The names of `files`' constants written as a settings body.
+fn bodies(files: &[(String, String)]) -> Vec<String> {
+    let mut names = Vec::new();
+    // Every file of these trees is a package file.
+    for (_, text) in files {
+        let parsed = afkd_lang::parse(text, support::agents());
+        for item in &parsed.file.items {
+            if let afkd_lang::Item::Decl(decl) = item {
+                if matches!(decl.value, afkd_lang::DeclValue::StructBody(_)) {
+                    names.push(decl.name.name.clone());
+                }
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+/// The constants `afkd lint` asks a settings body for in `files`, loaded from disk with the
+/// provider `plugin` installed, if one, by name.
+fn asked_for(files: &[(String, String)], plugin: Option<&str>) -> Vec<String> {
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let dir = support::config_dir(&borrowed);
+    let installed: Vec<_> = plugin
+        .map(|name| support::provider(dir.path(), name))
+        .into_iter()
+        .collect();
+    let program = support::load_dir(dir.path(), &installed);
+    let env = support::env_of(&[]);
+    let resolved = resolve(&program, &support::with_env(&installed, &env));
+    let mut names: Vec<String> = resolved
+        .diagnostics
+        .iter()
+        .filter(|d| d.diagnostic.lint == Some(Lint::StructConstantBody))
+        .map(|d| {
+            let message = &d.diagnostic.message;
+            let name = message
+                .strip_prefix("write ")
+                .and_then(|m| m.strip_suffix(" as a settings body"));
+            name.unwrap_or_else(|| panic!("{message}")).to_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn only_the_literals_a_load_reads_as_a_body_are_flagged_and_rewritten() {
+    let files = tree(&[
+        ("daemon.afk", KIND_DAEMON),
+        ("types.afk", KIND_TYPES),
+        ("team/team.afk", KIND_TEAM),
+    ]);
+    let names = [
+        ("main", "G"),
+        ("main", "H"),
+        ("main", "DEV"),
+        ("main", "OPS"),
+        ("main", "S"),
+    ];
+    let before = values(&files, &names);
+
+    // A generic struct's literal, whichever file or package declares it, and one through an
+    // alias that takes a type, are no body's header; the others are.
+    assert_eq!(asked_for(&files, None), ["DEV", "OPS"]);
+
+    let formatted = format_tree(&files, support::agents());
+    assert_eq!(bodies(&formatted.files), ["DEV", "OPS"]);
+    let daemon = &formatted.files[0].1;
+    for kept in ["G :: Box{ value: 7 }", "H :: team.Box{ value: 7 }"] {
+        assert!(daemon.contains(kept), "{daemon}");
+    }
+    assert!(daemon.contains("DEV :: Team {"), "{daemon}");
+    assert!(daemon.contains("OPS :: team.Team {"), "{daemon}");
+    assert_eq!(formatted.files[1], files[1], "S stays as written");
+    assert_eq!(formatted.files[2], files[2]);
+
+    // The formatted tree loads with the values it held.
+    let loaded: Vec<(&str, &str)> = formatted
+        .files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let dir = support::config_dir(&loaded);
+    let (report, _) = support::typecheck_tests(dir.path(), Tests::Check);
+    assert_eq!(report, "");
+    assert_eq!(values(&formatted.files, &names), before);
+
+    // A second pass changes nothing.
+    let again = format_tree(&formatted.files, support::agents());
+    assert_eq!(again.files, formatted.files);
+    assert!(!again.report.changed(), "{again:?}");
+    assert_eq!(asked_for(&formatted.files, None), Vec::<String>::new());
+}
+
+/// The entry file of the parity fixture: every kind of literal the rule and `afkd fmt` judge.
+const PARITY_DAEMON: &str = r#"import "team"
+
+PLAIN :: Team{ key: "a" }
+
+QUALIFIED :: team.Team{ key: "b" }
+
+GENERIC :: Box{ value: 7 }
+
+QUALIFIED_GENERIC :: team.Box{ value: 7 }
+
+THROUGH_ALIAS :: Slot{ value: 1 }
+
+PLUGGED :: Acct{ api_key: "lin_api_x" }
+
+UNDECLARED :: Nowhere{ key: "n" }
+
+INLINE_PROC :: Hooked{ hook: proc(x: int) -> int { return x } }
+
+IF_FIELD :: Team{
+  key: if true {
+    "a"
+  } else {
+    "b"
+  },
+}
+
+MARKER_INSIDE :: Team{
+  key: "m",
+  // fmt: off
+}
+
+// fmt: off
+KEPT :: Team{ key: "k" }
+// fmt: on
+
+AFTER :: Team{ key: "z" }
+"#;
+
+/// The `types.afk` of the parity fixture, in the entry's package: plain and generic structs,
+/// an alias that gives a plugin's struct and one with a proc field.
+const PARITY_TYPES: &str = r#"import "@test/tracker"
+
+Box[T] :: struct {
+  value: T,
+}
+
+Team :: struct {
+  key: str,
+}
+
+Hooked :: struct {
+  hook: proc(x: int) -> int,
+}
+
+Slot[T] :: Box[T]
+
+Acct :: tracker.Workspace
+"#;
+
+#[test]
+fn the_lint_skips_a_literal_with_a_match_field() {
+    // A `match` is code, which a settings body cannot hold. `afkd fmt` cannot lay one out in
+    // a literal's braces, so it never reaches a rewrite, and the lint must not ask for one.
+    // (A `$` line is no field value: the parser refuses one.)
+    let files = tree(&[(
+        "daemon.afk",
+        r#"Team :: struct {
+  key: str,
+}
+
+MATCHED :: Team{
+  key: match r {
+    Ok(v) => v;
+    Err(_) => "y"
+  },
+}
+
+PLAIN :: Team{ key: "a" }
+"#,
+    )]);
+    assert_eq!(asked_for(&files, None), ["PLAIN"]);
+}
+
+#[test]
+fn the_lint_flags_exactly_the_constants_fmt_rewrites() {
+    let files = tree(&[
+        ("daemon.afk", PARITY_DAEMON),
+        ("types.afk", PARITY_TYPES),
+        ("team/team.afk", KIND_TEAM),
+    ]);
+    let flagged = asked_for(&files, Some("@test/tracker"));
+    let formatted = format_tree(&files, support::agents());
+    assert!(!formatted.report.faulted(), "{:?}", formatted.report);
+    let rewritten = bodies(&formatted.files);
+    assert_eq!(flagged, rewritten, "the lint and fmt disagree");
+    assert_eq!(flagged, ["AFTER", "PLAIN", "QUALIFIED"]);
 }

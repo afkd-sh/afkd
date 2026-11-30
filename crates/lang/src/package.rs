@@ -121,11 +121,16 @@ pub enum Tests<'a> {
 )]
 pub struct FileId(usize);
 
-#[cfg(test)]
 impl FileId {
-    /// The file at `index` of a program's sources, for a unit test that needs one.
+    /// The file at `index` of a file list, which need not be a program's sources: a unit
+    /// test's, or the index `afkd fmt` reads a tree's declarations from.
     pub(crate) fn at(index: usize) -> Self {
         Self(index)
+    }
+
+    /// The index [`Self::at`] made it from.
+    pub(crate) fn index(self) -> usize {
+        self.0
     }
 }
 
@@ -506,7 +511,7 @@ pub fn load_from(files: Tree<'_>, entry: &Path, opts: &LoadOptions<'_>) -> Progr
 
 /// Whether `file`, read as an entry file, is a script (§3.7): its own top-level
 /// declarations hold a `main` proc, and, unless it runs `by_hand`, no service.
-fn is_script_file(file: &ast::File, by_hand: bool) -> bool {
+pub(crate) fn is_script_file(file: &ast::File, by_hand: bool) -> bool {
     let mut decls = top_decls(file);
     decls.clone().any(is_main) && (by_hand || !decls.any(is_service))
 }
@@ -661,6 +666,14 @@ impl Entry {
             .as_encoded_bytes()
             .ends_with(TEST_SUFFIX.as_bytes())
     }
+}
+
+/// Whether `name`, a file's path with `/` between its components, names a test file: its
+/// last component ends in `_test.afk` (§3.8).
+pub(crate) fn is_test_name(name: &str) -> bool {
+    name.rsplit('/')
+        .next()
+        .is_some_and(|last| last.ends_with(TEST_SUFFIX))
 }
 
 /// Why [`Tree::read`] has no text.
@@ -1973,7 +1986,7 @@ impl AgentDecls<'_> {
 
 /// Why `path`, a non-empty package import path, cannot name a directory under the
 /// config root (§3.4): an error at `span`, or `None` when it is well formed.
-fn check_path(path: &str, span: Span) -> Option<Diagnostic> {
+pub(crate) fn check_path(path: &str, span: Span) -> Option<Diagnostic> {
     let segments: Vec<&str> = path.split('/').collect();
     if segments.contains(&"..") {
         return Some(

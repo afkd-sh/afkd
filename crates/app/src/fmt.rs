@@ -8,19 +8,34 @@
 //! when it changes, keeping the inode, mode and any symlink, and one faulting file never stops
 //! the rest.
 //!
+//! Whether a struct literal constant becomes a settings body depends on the struct, which the
+//! tree's declarations say, so each argument has a config root whose packages are read: with
+//! no argument, `.`; a directory argument is its own root, and the files it walks are the
+//! index; a file argument's own directory is the root, and fmt reads that directory's `.afk`
+//! files and, transitively, every package directory their imports name, each once. A literal
+//! whose struct those declarations do not place is left as written.
+//!
 //! The printer driver and the report are `afkd_lang::fmt`'s; this module walks the disk, reads
 //! and writes.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use afkd_lang::fmt::{FmtFault, FmtFile, FmtOutcome, FmtReport};
+use afkd_lang::fmt::{FmtFault, FmtFile, FmtOutcome, FmtReport, TreeDecls};
 
 /// The name stdin's diagnostics carry, and the line `fmt --check -` prints when it would change.
 pub const STDIN_NAME: &str = "<stdin>";
 
 /// `src`'s canonical text through the settings or the package printer, with afkd's agent
 /// kinds; a syntax error comes back rendered against `name`.
+///
+/// `name` also says whether a package file is a test file, by the file name it ends in: the
+/// constants of a `_test.afk` file stay struct literals, as it may hold no settings body.
+///
+/// `src` is read alone, as standard input is: a struct literal constant becomes a settings
+/// body only where the struct is declared in `src` itself.
 ///
 /// # Errors
 ///
@@ -30,44 +45,163 @@ pub fn format_text(name: &str, settings: bool, src: &str) -> Result<String, FmtF
     afkd_lang::fmt::format_text(name, settings, src, crate::agents())
 }
 
+/// One argument's files to format, and the declarations of its config root they are
+/// formatted against.
+struct Group {
+    decls: Rc<TreeDecls>,
+    targets: Vec<Target>,
+}
+
+/// One file to format.
+struct Target {
+    /// Where it is read from and written to.
+    path: PathBuf,
+    /// The name it is shown and diagnosed as.
+    shown: String,
+    /// Its path relative to its config root, which its declarations are indexed by.
+    rel: String,
+}
+
 /// Formats every file `args` names, `.` when empty, writing each change unless `check`.
 #[must_use]
 pub fn format_paths(args: &[String], check: bool) -> FmtReport {
-    let mut targets = Vec::new();
+    let mut groups = Vec::new();
     let mut report = FmtReport::default();
+    // The declarations read from a file argument's directory, once per directory.
+    let mut gathered: HashMap<PathBuf, Rc<TreeDecls>> = HashMap::new();
     if args.is_empty() {
         // Paths relative to the cwd, with no `./` in front.
+        let mut targets = Vec::new();
         walk(Path::new("."), Path::new(""), &mut targets, &mut report);
+        groups.push(walked(targets, Path::new("")));
     }
     for arg in args {
         let path = Path::new(arg);
         match fs::metadata(path) {
-            Ok(meta) if meta.is_dir() => walk(path, path, &mut targets, &mut report),
-            Ok(_) => targets.push((path.to_path_buf(), arg.clone())),
+            Ok(meta) if meta.is_dir() => {
+                let mut targets = Vec::new();
+                walk(path, path, &mut targets, &mut report);
+                groups.push(walked(targets, path));
+            }
+            Ok(_) => groups.push(named(path, arg, &mut gathered)),
             Err(err) => report.files.push(FmtFile {
                 path: arg.clone(),
                 outcome: FmtOutcome::Faulted(FmtFault::Io(err.to_string())),
             }),
         }
     }
-    for (path, shown) in targets {
-        let outcome = format_file(&path, &shown, check);
-        report.files.push(FmtFile {
-            path: shown,
-            outcome,
-        });
+    for Group { decls, targets } in groups {
+        for target in targets {
+            let outcome = format_file(&target, &decls, check);
+            report.files.push(FmtFile {
+                path: target.shown,
+                outcome,
+            });
+        }
     }
     report
 }
 
-/// Formats one file, read from `path` and named `shown` in its diagnostics.
-fn format_file(path: &Path, shown: &str, check: bool) -> FmtOutcome {
+/// The group of the files a walk of the root `prefix` found, `(path, shown)`: the root's
+/// declarations are those of the files, read once more here.
+fn walked(targets: Vec<(PathBuf, String)>, prefix: &Path) -> Group {
+    let mut files = Vec::new();
+    let mut found = Vec::new();
+    for (path, shown) in targets {
+        let rel = Path::new(&shown)
+            .strip_prefix(prefix)
+            .map_or_else(|_| shown.clone(), |rel| rel.display().to_string());
+        if !is_settings_file(&path) {
+            if let Ok(src) = fs::read_to_string(&path) {
+                files.push((rel.clone(), src));
+            }
+        }
+        found.push(Target { path, shown, rel });
+    }
+    Group {
+        decls: Rc::new(TreeDecls::new(&files)),
+        targets: found,
+    }
+}
+
+/// The group of file `path`, named `shown`: its own directory is the config root, and its
+/// declarations are those of that directory's package files and of every package they import.
+/// A settings file reads none.
+fn named(path: &Path, shown: &str, gathered: &mut HashMap<PathBuf, Rc<TreeDecls>>) -> Group {
+    let root = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let decls = if is_settings_file(path) {
+        Rc::new(TreeDecls::default())
+    } else {
+        let gather = || Rc::new(TreeDecls::gather(&[""], |dir| read_package_dir(root, dir)));
+        Rc::clone(gathered.entry(root.to_path_buf()).or_insert_with(gather))
+    };
+    let rel = path.file_name().map_or_else(
+        || shown.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    Group {
+        decls,
+        targets: vec![Target {
+            path: path.to_path_buf(),
+            shown: shown.to_owned(),
+            rel,
+        }],
+    }
+}
+
+/// The package files directly in `dir`, relative to the config root `root`, as `(path, text)`
+/// with each path relative to the root: the visible regular `.afk` files, a symlink to a file
+/// included and a directory skipped, in name order. A file it cannot read as UTF-8 is left
+/// out, and so is a directory it cannot list.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "a config file ends in `.afk` exactly; `.AFK` is not one"
+)]
+fn read_package_dir(root: &Path, dir: &str) -> Vec<(String, String)> {
+    let Ok(listed) = fs::read_dir(root.join(dir)).and_then(Iterator::collect::<Result<Vec<_>, _>>)
+    else {
+        return Vec::new();
+    };
+    let mut entries = listed;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    let mut files = Vec::new();
+    for entry in entries {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with('.') || !name.ends_with(".afk") {
+            continue;
+        }
+        // `fs::metadata` follows a link: one is kept only when it leads to a file.
+        if !fs::metadata(entry.path()).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
+        if let Ok(src) = fs::read_to_string(entry.path()) {
+            let path = if dir.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{dir}/{name}")
+            };
+            files.push((path, src));
+        }
+    }
+    files
+}
+
+/// Formats one file, read from its path and named as it is shown in its diagnostics, against
+/// `decls`, the declarations of its config root.
+fn format_file(target: &Target, decls: &TreeDecls, check: bool) -> FmtOutcome {
+    let Target { path, shown, rel } = target;
     let io = |err: std::io::Error| FmtOutcome::Faulted(FmtFault::Io(err.to_string()));
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
         Err(err) => return io(err),
     };
-    let out = match format_text(shown, is_settings_file(path), &src) {
+    let settings = is_settings_file(path);
+    let agents = crate::agents();
+    let out = match afkd_lang::fmt::format_text_in(shown, settings, &src, decls, rel, agents) {
         Ok(out) => out,
         Err(fault) => return FmtOutcome::Faulted(fault),
     };
@@ -205,6 +339,30 @@ mod tests {
         let found: Vec<&str> = targets.iter().map(|(_, shown)| shown.as_str()).collect();
         assert_eq!(found, ["d/a.afk", "d/m.afk", "d/sub/b.afk", "d/z.afk"]);
         assert!(report.files.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn a_file_argument_reads_its_directory_and_the_packages_it_imports() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(
+            root,
+            "daemon.afk",
+            "import \"team\"\n\nG :: Box{ value: 7 }\n\nOPS :: team.Team{ key: \"OPS\" }\n",
+        );
+        write(root, "types.afk", "Box[T] :: struct {\n  value: T,\n}\n");
+        write(root, "team/team.afk", "Team :: struct {\n  key: str,\n}\n");
+        let args = [root.join("daemon.afk").display().to_string()];
+
+        let report = format_paths(&args, false);
+        assert_eq!(shown(&report), [args[0].as_str()]);
+        assert!(report.changed(), "{report:?}");
+        let read = fs::read_to_string(root.join("daemon.afk")).expect("read");
+        // `Box` takes a type, so its literal stays; the imported `Team` takes none.
+        assert!(read.contains("G :: Box{ value: 7 }"), "{read}");
+        assert!(read.contains("OPS :: team.Team {"), "{read}");
+        assert!(!read.contains("team.Team{"), "{read}");
+        assert!(!format_paths(&args, true).changed());
     }
 
     #[test]

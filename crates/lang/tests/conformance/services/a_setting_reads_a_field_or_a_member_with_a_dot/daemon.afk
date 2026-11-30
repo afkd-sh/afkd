@@ -8,7 +8,10 @@ import "shared"
 
 Checkout :: struct { path: str, labels: map[str, str] }
 
-REPO :: Checkout{ path: "/srv/日本 repo", labels: { "bug 🐞": "triage" } }
+REPO :: Checkout {
+  path   "/srv/日本 repo"
+  labels { "bug 🐞": "triage" }
+}
 
 Target :: struct { dir: str }
 

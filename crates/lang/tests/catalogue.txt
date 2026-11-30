@@ -1905,15 +1905,15 @@ daemon.afk:3:8: error: an afkd.Run cannot be built from a literal
        ^^^^^^^^^^^^^^^^^^^
   hint: built-in values come from slot parameters and calls
 == check/field_set_twice ==
-daemon.afk:3:35: error: field "url" is set twice
-MAIN_REPO :: Repo{ url: "/srv/a", url: "/srv/リポ", branch: "main" }
-                                  ^^^
+daemon.afk:3:38: error: field "url" is set twice
+MAIN_REPOS :: [ Repo{ url: "/srv/a", url: "/srv/リポ", branch: "main" } ]
+                                     ^^^
   note: the first is here (daemon.afk:3)
   hint: remove one of them
 == check/missing_field ==
-daemon.afk:3:14: error: Repo is missing field "branch"
-MAIN_REPO :: Repo{
-             ^^^^
+daemon.afk:3:17: error: Repo is missing field "branch"
+MAIN_REPOS :: [ Repo{
+                ^^^^
   hint: add branch: … to the literal
 == check/plugin_struct_field_set_twice ==
 daemon.afk:3:48: error: field "api_key" is set twice
@@ -1927,9 +1927,9 @@ WS :: tracker.Workspace{
       ^^^^^^^^^^^^^^^^^
   hint: add api_key: … to the literal
 == check/no_field ==
-daemon.afk:3:52: error: Repo has no field "zzz"
-MAIN_REPO :: Repo{ url: "/srv/リポ", branch: "main", zzz: 1 }
-                                                     ^^^
+daemon.afk:3:55: error: Repo has no field "zzz"
+MAIN_REPOS :: [ Repo{ url: "/srv/リポ", branch: "main", zzz: 1 } ]
+                                                        ^^^
   hint: its fields are url and branch
 == check/no_builtin_field ==
 daemon.afk:3:16: error: afkd.Run has no field "cost"
@@ -3431,6 +3431,11 @@ daemon.afk:3:12: warning: password nil binds the TCP endpoint unauthenticated
            ^^^
   note: anyone who reaches the listen address controls afkd
   hint: restrict listen to a trusted address, or set a password
+== warn/struct_constant_body ==
+daemon.afk:6:1: warning: write DEV_TEAM as a settings body
+DEV_TEAM :: Team{ key: "DEV", labels: [ "基盤" ] }
+^^^^^^^^
+  hint: afkd fmt writes it so
 == warn/unused_value ==
 daemon.afk:3:3: warning: the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used
   git.fetch("origin", "日本/master")

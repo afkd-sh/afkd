@@ -1,4 +1,4 @@
 
 Repo :: struct { url: str, branch: str }
 
-MAIN_REPO :: Repo{ url: "/srv/リポ", brnch: "main" } // error: Repo has no field "brnch" // hint: did you mean "branch"?
+MAIN_REPO :: Repo{ url: "/srv/リポ", brnch: "main" } // error: Repo has no field "brnch" // hint: did you mean "branch"? // warning: write MAIN_REPO as a settings body

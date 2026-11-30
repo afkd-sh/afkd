@@ -1,11 +1,11 @@
 
 import "shared"
 
-ONE  :: Repo{ path: "/srv/日本", branch: "main" } // error: Repo is missing field "checks" // hint: add checks: … to the literal
-TWO  :: Repo{ // error: Repo is missing fields "branch" and "checks" // hint: add branch: …, checks: … to the literal
+ONE  :: Repo{ path: "/srv/日本", branch: "main" } // error: Repo is missing field "checks" // hint: add checks: … to the literal // warning: write ONE as a settings body
+TWO  :: Repo{ // error: Repo is missing fields "branch" and "checks" // hint: add branch: …, checks: … to the literal // warning: write TWO as a settings body
   path: "/srv",
 }
-NONE :: Repo{} // error: Repo is missing fields "path", "branch" and "checks" // hint: add path: …, branch: …, checks: … to the literal
+NONE :: Repo{} // error: Repo is missing fields "path", "branch" and "checks" // hint: add path: …, branch: …, checks: … to the literal // warning: write NONE as a settings body
 
 remote :: proc() -> shared.Remote {
   shared.Remote{ name: "origin" } // error: Remote is missing field "url" // hint: add url: … to the literal

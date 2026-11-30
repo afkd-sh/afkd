@@ -1,0 +1,50 @@
+// case: fail
+// spec: 2.5, 5.3, 16.4
+// A top-level constant whose whole value is a struct literal with no types in brackets, of a
+// struct a settings body may name, is asked for as a body: `NAME :: Team{ … }`, `NAME ::
+// team.Team{ … }` and a literal of a struct through an alias that gives its types. A body, a
+// literal in a proc, a call, a list of literals, a literal inside an expression, a generic
+// struct's literal and a plugin's struct are not.
+import "afkd"; import "svc:manual"
+import "@test/tracker"
+import "team"
+
+Team :: struct { key: str, labels: list[str] }
+
+Box[T] :: struct { value: T }
+
+IntBox :: Box[int]
+
+DEV_TEAM :: Team{ key: "DEV", labels: [ "基盤" ] } // warning: write DEV_TEAM as a settings body // hint: afkd fmt writes it so
+
+OPS_TEAM :: team.Team{ key: "OPS", labels: [] } // warning: write OPS_TEAM as a settings body // hint: afkd fmt writes it so
+
+BOXED :: IntBox{ value: 7 } // warning: write BOXED as a settings body // hint: afkd fmt writes it so
+
+SETTLED :: Team {
+  key    "SET"
+  labels "日本"
+}
+
+make_team :: proc(key: str) -> Team {
+  Team{ key: key, labels: [] }
+}
+
+MADE :: make_team("x")
+
+TEAMS :: [ Team{ key: "A", labels: [] }, Team{ key: "B", labels: [] } ]
+
+KEY :: Team{ key: "K", labels: [] }.key
+
+GENERIC :: Box{ value: 7 }
+
+BOX_OF_INT :: Box[int]{ value: 7 }
+
+WS :: tracker.Workspace{ api_key: "lin_api_0123456789" }
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    t := Team{ key: "RUN", labels: [] }
+    $ echo #{t.key} #{MADE.key} #{KEY} #{GENERIC.value} #{BOX_OF_INT.value} #{TEAMS[0].key} #{SETTLED.key}
+  }
+}

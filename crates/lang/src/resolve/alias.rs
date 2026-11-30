@@ -297,16 +297,13 @@ impl Resolved<'_> {
         file: FileId,
         body: &ast::StructBody,
     ) -> BodyHeader {
-        let Some((pkg, decl)) = self.decl_named(program, file, &body.header) else {
-            return BodyHeader::NotStruct;
-        };
-        let end = literal_end(
-            (pkg, decl),
+        header_read(
             file,
+            &body.header,
+            &self.alias_ends,
             |file, name| self.decl_written(program, file, name),
             |pkg, decl| self.top_file(pkg, decl),
-        );
-        body_header(decl, end.is_some())
+        )
     }
 
     /// [`Resolver::plugin_alias`] read off the finished tables.
@@ -384,6 +381,28 @@ fn alias_path<'r>(
         path,
         cycle_from,
     }
+}
+
+/// What the header `name` of a settings body written in `file` names (§5.3), read as
+/// `Resolver::header_of` reads it: the declaration `named` finds for it, the end
+/// of the aliases it leads through by [`alias_path`], the struct a literal of that builds by
+/// [`literal_end`], and what [`body_header`] makes of the two. `known`, `named` and `top_file`
+/// are [`alias_path`]'s: a finished load passes the alias ends it indexed, so a chain is walked
+/// once, not once per body, and a reader with no index passes an empty one. A name `named`
+/// finds no declaration for names no struct.
+pub(crate) fn header_read<'r>(
+    file: FileId,
+    name: &QName,
+    known: &AliasEnds<'r>,
+    named: impl Fn(FileId, &QName) -> Option<(&'r str, &'r ast::Decl)>,
+    top_file: impl Fn(&str, &ast::Decl) -> Option<FileId>,
+) -> BodyHeader {
+    let Some(written) = named(file, name) else {
+        return BodyHeader::NotStruct;
+    };
+    let end = alias_path(written, file, known, &named, &top_file).end;
+    let builds = literal_end(end, file, &named, &top_file).is_some();
+    body_header(end.1, builds)
 }
 
 /// The plugin type `<leaf>.<Name>` that `end`, the declaration an alias chain found from

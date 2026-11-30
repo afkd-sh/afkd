@@ -2080,6 +2080,38 @@ impl Trivia {
         extend(&mut self.data().trailing, comments);
     }
 
+    /// Takes the trailing comments out, for a node `afkd fmt` rewrites into one that holds
+    /// them elsewhere.
+    pub(crate) fn take_trailing(&mut self) -> Vec<Comment> {
+        let taken = self
+            .0
+            .as_deref_mut()
+            .map_or_default(|data| mem::take(&mut data.trailing));
+        self.settle();
+        taken
+    }
+
+    /// Takes the leading comments out, as [`Self::take_trailing`] takes the trailing ones.
+    pub(crate) fn take_leading(&mut self) -> Vec<Comment> {
+        let taken = self
+            .0
+            .as_deref_mut()
+            .map_or_default(|data| mem::take(&mut data.leading));
+        self.settle();
+        taken
+    }
+
+    /// Holds nothing at all again once every comment and blank line is gone, so it reads as
+    /// the empty trivia of a node that never had any.
+    fn settle(&mut self) {
+        let empty = self.0.as_deref().is_some_and(|data| {
+            data.leading.is_empty() && data.trailing.is_empty() && data.blank_lines == 0
+        });
+        if empty {
+            self.0 = None;
+        }
+    }
+
     pub(crate) fn set_blank_lines(&mut self, blank_lines: u32) {
         if blank_lines > 0 || self.0.is_some() {
             self.data().blank_lines = blank_lines;
