@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the twenty-seven sources, so a new one cannot land without its case.
+//! diagnostic sites in the twenty-eight sources, so a new one cannot land without its case.
 //! The reference's error lists quote the hints of a call at load that fails and of a computed
 //! password that is nil as these cases render them.
 
@@ -17,8 +17,8 @@ use std::path::Path;
 
 use afkd_lang::package::{MAX_FILE_BYTES, MAX_IMPORT_DEPTH};
 use afkd_lang::{
-    check, ir, load, resolve, unused_findings, CheckOptions, Diagnostic, Evaluation,
-    InstalledPlugin, LabelKind, LoadOptions, PluginShape, Severity,
+    check, ir, load, needless_return_findings, resolve, unused_findings, CheckOptions, Diagnostic,
+    Evaluation, InstalledPlugin, LabelKind, LoadOptions, PluginShape, Severity,
 };
 
 use crate::support::{self, config_dir, env_of, rendered, with_env, TestSchemas};
@@ -194,9 +194,11 @@ impl Case {
             None
         }
         .unwrap_or_default();
-        // What nothing names, which only `afkd lint` reads.
+        // What nothing names, and each `return` fmt takes out, which only `afkd lint` reads.
         let unused = if self.linted {
-            unused_findings(&program, &resolved)
+            let mut found = unused_findings(&program, &resolved);
+            found.extend(needless_return_findings(&program));
+            found
         } else {
             Vec::new()
         };
@@ -3851,7 +3853,13 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/a_declaration_nothing_names",
             "list_phase_names is declared but never used",
-            "// 夜間ビルド — 段階の名前\nlist_phase_names :: proc() -> list[str] {\n  return [\"準備\", \"実行\"]\n}\n",
+            "// 夜間ビルド — 段階の名前\nlist_phase_names :: proc() -> list[str] {\n  [\"準備\", \"実行\"]\n}\n",
+        )
+        .linted(),
+        main_case(
+            "warn/a_needless_return",
+            "this return is the body's last value",
+            "import \"std:io\"\n\nphase_names :: proc() -> list[str] {\n  return [\"準備\", \"実行\"]\n}\n\nmain :: proc() {\n  for name in phase_names() {\n    io.println(name)\n  }\n}\n",
         )
         .linted(),
         main_case(
@@ -4204,7 +4212,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 530;
+const SITES: usize = 531;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -4236,6 +4244,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/check/value.rs"),
         include_str!("../src/schema.rs"),
         include_str!("../src/unused.rs"),
+        include_str!("../src/needless_return.rs"),
     ];
     let sites: usize = sources
         .iter()

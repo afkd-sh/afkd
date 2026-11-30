@@ -29,6 +29,8 @@ site :: service(manual) {
   }
 }
 
+// The `return` is the exit under test, so afkd fmt leaves it.
+// fmt: off
 leave :: proc(scratch: str) {
   with fs.temp_dir() {
     $ test -d #{path.join([ scratch, "temp-1" ])} && echo leaving temp-1

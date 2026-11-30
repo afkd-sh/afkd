@@ -4,8 +4,8 @@
 use afkd_lang::fence::{build_tree, Found, Plugins};
 use afkd_lang::lint::lint_tree;
 use afkd_lang::{
-    resolve, unused_findings, InstalledPlugin, LabelKind, Lint, PackageOrigin, PluginShape,
-    Severity,
+    needless_return_findings, resolve, unused_findings, InstalledPlugin, LabelKind, Lint,
+    PackageOrigin, PluginShape, Severity,
 };
 
 use crate::conformance_cases::shared;
@@ -517,6 +517,34 @@ fn a_conf_packs_declarations_and_service_import_are_not_findings() {
         ["unused-import: notes is imported but never used"],
         "a pack nothing names"
     );
+}
+
+#[test]
+fn a_conf_packs_needless_return_is_not_a_finding() {
+    // The pack's procs end on a `return`, a value's and a bare one, which its user cannot
+    // edit; the config's own proc does too, and that one is a finding.
+    let (dir, installed) = with_pack(
+        "import \"svc:manual\"\nimport \"@local/notes\"\n\nlabel :: proc(n: int) -> str {\n  \
+         return \"#{n} 件\"\n}\n\nnightly :: service(manual) {\n  on_run proc(_run) {\n    \
+         notes.keep()\n    $ echo #{notes.name(1)} #{label(2)}\n  }\n}\n",
+        "// 共有ジョブ\nname :: proc(n: int) -> str {\n  return \"夜間 #{n} ✓\"\n}\n\n\
+         keep :: proc() {\n  $ echo 保持 ✓\n  return // 済み\n}\n",
+    );
+    let program = support::load_dir(dir.path(), &installed);
+    assert!(!program.has_errors(), "{}", program.render_diagnostics());
+    let found = needless_return_findings(&program);
+    let files: Vec<(&str, usize)> = found
+        .iter()
+        .map(|d| {
+            let source = program.source(d.file);
+            (source.path(), source.position(d.diagnostic.span.start).line)
+        })
+        .collect();
+    assert_eq!(files, [("daemon.afk", 5)], "{found:#?}");
+    assert!(program
+        .packages
+        .values()
+        .any(|p| matches!(&p.origin, PackageOrigin::ConfPack { .. })));
 }
 
 /// The `unused-import` findings alone in the tree `files`, with `plugins` installed, after

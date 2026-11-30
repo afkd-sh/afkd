@@ -77,6 +77,7 @@ pub use model::{
 };
 pub use namespace::{fold_name, name_segment, qualified, unqualified, CONFIGURATION_SEPARATOR};
 pub use naming::Case;
+pub use needless_return::needless_return_findings;
 pub use network::{
     is_loopback, parse_network_entry, Destination, EntryHost, EntryPort, NetworkEntry,
     NetworkEntryError,
@@ -185,6 +186,8 @@ mod lower;
 mod model;
 #[cfg_attr(not(test), deny(clippy::expect_used))]
 mod namespace;
+#[cfg_attr(not(test), deny(clippy::expect_used))]
+mod needless_return;
 #[cfg_attr(not(test), deny(clippy::expect_used))]
 mod network;
 #[cfg_attr(not(test), deny(clippy::expect_used))]

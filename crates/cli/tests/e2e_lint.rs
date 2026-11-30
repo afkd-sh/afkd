@@ -163,6 +163,16 @@ fn cases() -> Vec<Case> {
             headline: "daemon.afk:6:5: warning: never-runs: code after fail(…) never runs",
         },
         Case {
+            rule: "needless-return",
+            // A proc that ends on a `return` of its value, which a service calls.
+            tree: entry(main(&format!(
+                "label :: proc(n: int) -> str {{\n  return \"#{{n}} 件 — 日本\"\n}}\n\n{}",
+                manual("    $ echo \"#{label(7)}\"\n")
+            ))),
+            headline: "daemon.afk:4:3: warning: needless-return: this return is the body's last \
+                       value; write the value alone",
+        },
+        Case {
             rule: "sh-duplicates-std",
             tree: entry(main(&manual("    _ = sh(\"git fetch origin master\")\n"))),
             headline: "daemon.afk:5:12: warning: sh-duplicates-std: this sh command duplicates \
@@ -297,7 +307,7 @@ fn cases() -> Vec<Case> {
             rule: "unused-declaration",
             // A proc that nothing calls, beside a service that runs.
             tree: entry(main(&format!(
-                "list_phase_names :: proc() -> list[str] {{\n  return [ \"準備\", \"実行\" ]\n}}\n\n{}",
+                "list_phase_names :: proc() -> list[str] {{\n  [ \"準備\", \"実行\" ]\n}}\n\n{}",
                 manual("    $ echo \"夜間 — 日本 ✓\"\n")
             ))),
             headline: "daemon.afk:3:1: warning: unused-declaration: list_phase_names is declared \
@@ -904,12 +914,13 @@ fn every_example_lints_clean() {
     // Each gallery lesson, the tour and the seeded default config, linted by its entry file
     // under the docs' check environment, has no `proc-description`, no `push-loop`, no
     // `rebuilt-arm`, no `split-duplicates-lines`, no `struct-constant-body`, no
-    // `unused-declaration` and no `unused-import` finding: a described proc in an example has
-    // an item for each parameter and a `Returns` paragraph when it returns a value, no example
-    // builds a list with `list.push` where `list.map` or `list.filter` gives it, no `match`
-    // arm in one takes a value apart only to build it again, no example cuts a text at a line
-    // end with `str.split`, a struct constant is written as a settings body, and every
-    // declaration and import an example makes is named by it. The tour's `agents/agents.afk`
+    // `needless-return`, no `unused-declaration` and no `unused-import` finding: a described
+    // proc in an example has an item for each parameter and a `Returns` paragraph when it
+    // returns a value, no example builds a list with `list.push` where `list.map` or
+    // `list.filter` gives it, no `match` arm in one takes a value apart only to build it
+    // again, no example cuts a text at a line end with `str.split`, a struct constant is
+    // written as a settings body, no proc of one ends on a `return` `afkd fmt` takes out, and
+    // every declaration and import an example makes is named by it. The tour's `agents/agents.afk`
     // keeps one finding of another rule, a skill no plugin of this test installs, so the
     // assertion holds to these rules alone.
     let mut entries: Vec<std::path::PathBuf> =
@@ -943,6 +954,7 @@ fn every_example_lints_clean() {
                     "rebuilt-arm",
                     "split-duplicates-lines",
                     "struct-constant-body",
+                    "needless-return",
                     "unused-declaration",
                     "unused-import",
                 ]
@@ -959,8 +971,8 @@ fn every_example_lints_clean() {
         "a shipped example's description is not complete, it builds a list by push where \
          list.map or list.filter gives it, it rebuilds a match arm where a last name => name \
          arm gives it back, it splits a text at a line end instead of calling str.lines, it \
-         writes a struct constant as a literal, or it declares or imports what nothing \
-         names:\n{}",
+         writes a struct constant as a literal, it ends a proc on a return fmt takes out, or \
+         it declares or imports what nothing names:\n{}",
         failures.join("\n")
     );
 }

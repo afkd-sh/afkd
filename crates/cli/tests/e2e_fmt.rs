@@ -328,6 +328,109 @@ fn a_struct_literal_constant_is_rewritten_as_a_body_that_lints_clean_and_validat
     assert_eq!(code, Some(0), "stdout=\n{out}stderr=\n{err}");
 }
 
+/// A config with two returns `afkd fmt` takes out: a block arm's of a tail `match`, and the
+/// bare one that ends a proc returning nothing, with a comment on its line.
+const NEEDLESS_RETURNS: &str = r#"import "afkd"
+import "svc:manual"
+
+parse_port :: proc(s: str) -> result[int, str] {
+  Ok(len(s))
+}
+
+port :: proc(s: str) -> int {
+  match parse_port(s) {
+    Ok(v) => v
+    Err(e) => {
+      note(e)
+      return -1
+    }
+  }
+}
+
+note :: proc(lane: str) {
+  $ echo "レーン #{lane}"
+  return // 済み
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    n := port("80")
+    $ echo "ポート #{n}"
+  }
+}
+"#;
+
+/// [`NEEDLESS_RETURNS`] as `afkd fmt` must write it, by hand: the value alone, and the comment
+/// on a line of its own.
+const NEEDLESS_RETURNS_TAKEN_OUT: &str = r#"import "afkd"
+import "svc:manual"
+
+parse_port :: proc(s: str) -> result[int, str] {
+  Ok(len(s))
+}
+
+port :: proc(s: str) -> int {
+  match parse_port(s) {
+    Ok(v) => v
+    Err(e) => {
+      note(e)
+      -1
+    }
+  }
+}
+
+note :: proc(lane: str) {
+  $ echo "レーン #{lane}"
+  // 済み
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    n := port("80")
+    $ echo "ポート #{n}"
+  }
+}
+"#;
+
+#[test]
+fn a_needless_return_is_flagged_taken_out_by_fmt_and_the_config_validates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "daemon.afk", NEEDLESS_RETURNS);
+
+    // Before: the lint finds both returns, and the file still loads.
+    let (code, _, err) = afkd(root, &["lint", "daemon.afk"]);
+    assert_eq!(code, Some(1), "{err}");
+    for headline in [
+        "daemon.afk:13:7: warning: needless-return: this return is the body's last value; write \
+         the value alone",
+        "daemon.afk:20:3: warning: needless-return: this return is the body's last value; write \
+         the value alone",
+    ] {
+        assert!(err.contains(headline), "{err}");
+    }
+    let (code, out, err) = afkd(root, &["fmt", "--check", "daemon.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(1), "daemon.afk\n", "")
+    );
+
+    let (code, out, err) = afkd(root, &["fmt", "daemon.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "daemon.afk\n", "")
+    );
+    assert_eq!(read(root, "daemon.afk"), NEEDLESS_RETURNS_TAKEN_OUT);
+
+    // After: nothing left to format, no finding of the rule, and the config validates.
+    let (code, out, err) = afkd(root, &["fmt", "--check", "daemon.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+    let (_, _, err) = afkd(root, &["lint", "daemon.afk"]);
+    assert!(!err.contains("needless-return"), "{err}");
+    let (code, out, err) = afkd(root, &["validate", "daemon.afk"]);
+    assert_eq!(code, Some(0), "stdout=\n{out}stderr=\n{err}");
+}
+
 /// The entry file of a tree whose literals only some of the structs' declarations place: a
 /// generic `Box` of the package and of `team`, and a plain `Team` of each.
 const TREE_DAEMON: &str = r#"import "afkd"

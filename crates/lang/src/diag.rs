@@ -73,6 +73,9 @@ pub enum Lint {
     UnusedValue,
     /// A statement after one that ends every path.
     NeverRuns,
+    /// A `return` that ends a proc's body, or the branch or arm that ends it, which `afkd fmt`
+    /// takes out.
+    NeedlessReturn,
     /// An `sh` or `exec` command that does what a std call does.
     ShDuplicatesStd,
     /// A `str.split` on the literal line end `"\n"` or `"\r\n"`, which `str.lines` covers.
@@ -136,13 +139,14 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::DigitGrouping,
         Self::StructConstantBody,
         Self::UnusedValue,
         Self::NeverRuns,
+        Self::NeedlessReturn,
         Self::ShDuplicatesStd,
         Self::SplitDuplicatesLines,
         Self::PushLoop,
@@ -182,6 +186,7 @@ impl Lint {
             Self::StructConstantBody => "struct-constant-body",
             Self::UnusedValue => "unused-value",
             Self::NeverRuns => "never-runs",
+            Self::NeedlessReturn => "needless-return",
             Self::ShDuplicatesStd => "sh-duplicates-std",
             Self::SplitDuplicatesLines => "split-duplicates-lines",
             Self::PushLoop => "push-loop",

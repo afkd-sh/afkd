@@ -16,12 +16,11 @@ after_fail :: proc(reason: str) {
   fail(reason)
   // warning-next: code after fail(…) never runs // note: fail(…) ends the run here (daemon.afk:16)
   $ echo never
-  return
 }
 
 after_parens :: proc() {
   (fail())
-  // warning-next: code after fail(…) never runs // note: fail(…) ends the run here (daemon.afk:23)
+  // warning-next: code after fail(…) never runs // note: fail(…) ends the run here (daemon.afk:22)
   $ echo never
 }
 
@@ -33,7 +32,7 @@ after_if :: proc(ok: bool) -> int {
   } else {
     return 2
   }
-  // warning-next: code after if/else never runs // note: each branch of this if/else returns, breaks, continues or fails (daemon.afk:29)
+  // warning-next: code after if/else never runs // note: each branch of this if/else returns, breaks, continues or fails (daemon.afk:28)
   $ echo never
 }
 
@@ -41,7 +40,7 @@ after_with :: proc(rev: str) -> int {
   with git.worktree(rev) {
     return 1
   }
-  // warning-next: code after return never runs // note: return ends the proc here (daemon.afk:42)
+  // warning-next: code after return never runs // note: return ends the proc here (daemon.afk:41)
   $ echo never
 }
 
@@ -49,14 +48,14 @@ after_block :: proc() {
   {
     fail()
   }
-  // warning-next: code after fail(…) never runs // note: fail(…) ends the run here (daemon.afk:50)
+  // warning-next: code after fail(…) never runs // note: fail(…) ends the run here (daemon.afk:49)
   $ echo never
 }
 
 in_a_loop :: proc(xs: list[str]) {
   for x in xs {
     break
-    // warning-next: code after break never runs // note: break leaves the loop here (daemon.afk:58)
+    // warning-next: code after break never runs // note: break leaves the loop here (daemon.afk:57)
     $ echo "#{x}"
   }
 }
@@ -65,7 +64,7 @@ plain :: service(manual) {
   on_run proc(run: afkd.Run) {
     if run.id == "" {
       return
-      // warning-next: code after return never runs // note: return ends the slot here (daemon.afk:67)
+      // warning-next: code after return never runs // note: return ends the slot here (daemon.afk:66)
       $ echo never
     }
   }
@@ -91,7 +90,7 @@ split :: proc(s: str) -> str, str {
 skip_in_a_loop :: proc(xs: list[str]) {
   for x in xs {
     continue
-    // warning-next: code after continue never runs // note: continue goes on with the next iteration here (daemon.afk:93)
+    // warning-next: code after continue never runs // note: continue goes on with the next iteration here (daemon.afk:92)
     $ echo "#{x} — 日本"
   }
 }

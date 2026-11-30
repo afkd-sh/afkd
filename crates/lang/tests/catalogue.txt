@@ -3537,6 +3537,11 @@ daemon.afk:2:1: warning: list_phase_names is declared but never used
 list_phase_names :: proc() -> list[str] {
 ^^^^^^^^^^^^^^^^
   hint: remove it, or name it where it is meant to be used
+== warn/a_needless_return ==
+daemon.afk:4:3: warning: this return is the body's last value; write the value alone
+  return ["準備", "実行"]
+  ^^^^^^
+  hint: afkd fmt takes it out
 == warn/an_import_nothing_names ==
 daemon.afk:2:8: warning: fs is imported but never used
 import "std:fs"

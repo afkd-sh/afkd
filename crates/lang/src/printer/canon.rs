@@ -5,7 +5,10 @@
 //! whole becomes the `$` value that runs the same command, where no local or parameter of
 //! its proc or slot is named `sh` (§12.6), a setting's list of one
 //! becomes its item, a struct field `x: x` becomes `x`, and a `return` that ends a proc's
-//! body becomes the value it returns, each only where the result reads back the same.
+//! body becomes the value it returns, each only where the result reads back the same. That
+//! `return` is the one of a proc that writes its one `-> T`, a value, or the bare one of a
+//! declared proc, `name :: proc`, that returns nothing, which goes with its comments kept;
+//! it ends the body, or a block, `match` arm or branch that ends it.
 //! A top-level constant whose whole value is a struct literal, `NAME :: Team{ … }`, becomes a
 //! settings body, `NAME :: Team { … }` with a `field value` setting for each `field: value`
 //! (§5.3), where the declarations the caller can see say a body may name the struct: the
@@ -145,6 +148,15 @@ pub(super) fn kept_items(file: &File, markers: &Markers) -> Vec<bool> {
         .collect();
     let scan = markers.scan(&slots);
     (0..file.items.len()).map(|item| scan.kept(item)).collect()
+}
+
+/// What the `return` that ends a proc's body gives up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    /// A proc of one return type: `return value` is the value alone.
+    Value,
+    /// A declared proc that returns nothing: a `return` with no value goes.
+    Bare,
 }
 
 struct Canon<'m> {
@@ -300,7 +312,7 @@ impl Canon<'_> {
                     self.body(body);
                 }
             }
-            DeclValue::Proc(proc) => self.proc(proc),
+            DeclValue::Proc(proc) => self.proc(proc, true),
             DeclValue::Struct(decl) => {
                 let kept = self.kept(&decl.fields, &decl.end, |field| &field.trivia);
                 for (field, kept) in decl.fields.iter_mut().zip(kept) {
@@ -314,8 +326,8 @@ impl Canon<'_> {
         }
     }
 
-    /// A proc, declared or written inline (§6.4).
-    fn proc(&self, proc: &mut Proc) {
+    /// A proc, `declared` as `name :: proc` or written inline (§6.4).
+    fn proc(&self, proc: &mut Proc, declared: bool) {
         let outer = self.bind_sh(proc_binds(proc, SH));
         for param in &mut proc.params {
             self.param(param);
@@ -323,27 +335,62 @@ impl Canon<'_> {
         self.block(&mut proc.body);
         // A proc of one return type returns its last expression; one of several
         // ends on `return a, b`. One that writes none, an inline proc whose type the type it
-        // fits gives, keeps its `return`.
-        if proc.rets.len() == 1 {
-            self.drop_return(&mut proc.body);
+        // fits gives, keeps its `return`; a declared one returns nothing, and its bare
+        // `return` ends no more than its body does.
+        let tail = match proc.rets.len() {
+            1 => Some(Tail::Value),
+            0 if declared => Some(Tail::Bare),
+            _ => None,
+        };
+        if let Some(tail) = tail {
+            self.drop_return(&mut proc.body, tail);
         }
         self.sh_bound.set(outer);
     }
 
     /// Drops the `return` that ends `block`, the body of a proc of one return type or a
     /// block whose value that body returns, unless that statement is kept as written.
-    fn drop_return(&self, block: &mut Block) {
+    fn drop_return(&self, block: &mut Block, tail: Tail) {
         let kept = self.kept(&block.stmts, &block.end, |stmt| &stmt.trivia);
-        if let (Some(stmt), Some(false)) = (block.stmts.last_mut(), kept.last()) {
-            self.drop_tail(stmt);
+        let (Some(last), Some(false)) = (block.stmts.last(), kept.last()) else {
+            return;
+        };
+        let bare = matches!(&last.kind, StmtKind::Return(values) if values.is_empty());
+        if tail == Tail::Bare && bare {
+            // The statement goes; the comments it held stay, ahead of the block's own.
+            if let Some(mut stmt) = block.stmts.pop() {
+                self.dropped.borrow_mut().push(stmt.span);
+                stmt.trivia.lead_trailing();
+                block.end.prepend_leading(stmt.trivia.take_leading());
+            }
+        } else if let Some(stmt) = block.stmts.last_mut() {
+            self.drop_tail(stmt, tail);
         }
     }
 
     /// Drops `stmt`'s `return`, `stmt` being the last statement of a block whose value a
     /// proc returns: a `return value` is left as the value, and an `if`/`else` chain, a
-    /// `match` or a `with` has the `return` that ends each of its blocks dropped.
-    fn drop_tail(&self, stmt: &mut Stmt) {
+    /// `match` or a `with` has the `return` that ends each of its blocks dropped. In
+    /// [`Tail::Bare`] a `match` arm's `return` with no value becomes an empty block that
+    /// holds its comments.
+    fn drop_tail(&self, stmt: &mut Stmt, tail: Tail) {
         match &mut stmt.kind {
+            StmtKind::Return(values) if tail == Tail::Bare => {
+                if !values.is_empty() {
+                    return;
+                }
+                let mut end = Trivia::NONE;
+                let mut trivia = mem::take(&mut stmt.trivia);
+                trivia.lead_trailing();
+                end.prepend_leading(trivia.take_leading());
+                stmt.kind = StmtKind::Block(Block {
+                    stmts: Vec::new(),
+                    span: stmt.span,
+                    closed: true,
+                    end,
+                });
+                self.dropped.borrow_mut().push(stmt.span);
+            }
             StmtKind::Return(values) => {
                 let [value] = values.as_mut_slice() else {
                     return;
@@ -370,10 +417,10 @@ impl Canon<'_> {
             StmtKind::If(first) if first.ends_in_else() => {
                 let mut at = first;
                 loop {
-                    self.drop_return(&mut at.then);
+                    self.drop_return(&mut at.then, tail);
                     match &mut at.else_ {
                         Some(Else::If(next)) => at = next,
-                        Some(Else::Block(block)) => break self.drop_return(block),
+                        Some(Else::Block(block)) => break self.drop_return(block, tail),
                         None => break,
                     }
                 }
@@ -382,12 +429,14 @@ impl Canon<'_> {
                 let kept = self.kept(&stmt.arms, &stmt.end, |arm| &arm.trivia);
                 for (arm, _) in stmt.arms.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
                     match &mut arm.body.kind {
-                        StmtKind::Block(block) => self.drop_return(block),
-                        _ => self.drop_tail(&mut arm.body),
+                        StmtKind::Block(block) => self.drop_return(block, tail),
+                        _ => self.drop_tail(&mut arm.body, tail),
                     }
                 }
             }
-            StmtKind::With { body, .. } | StmtKind::Jailed { body, .. } => self.drop_return(body),
+            StmtKind::With { body, .. } | StmtKind::Jailed { body, .. } => {
+                self.drop_return(body, tail);
+            }
             _ => {}
         }
     }
@@ -595,7 +644,7 @@ impl Canon<'_> {
             ExprKind::Parallel(parallel) => {
                 self.parallel(parallel.max.as_mut(), &mut parallel.body);
             }
-            ExprKind::Proc(proc) => self.proc(proc),
+            ExprKind::Proc(proc) => self.proc(proc, false),
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Duration { .. }

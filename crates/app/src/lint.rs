@@ -292,7 +292,7 @@ mod tests {
             ),
             (
                 "shared/commits.afk",
-                "check :: proc(message: str) -> bool {\n  return message != \"\"\n}\n".to_owned(),
+                "check :: proc(message: str) -> bool {\n  message != \"\"\n}\n".to_owned(),
             ),
             (
                 "shared/commits_test.afk",
@@ -600,9 +600,10 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
         // One tree with a finding of each kind of source, in two packages and a plugin config
         // file no load reads, written to disk and held in memory: a line of wide glyphs past
         // the margin, a stray `// fmt: on`, an ungrouped long number, an unused value, a
-        // redundant `as`, a proc nothing names, an import nothing names, a service beside
-        // `main`, and that unread file. Each file also holds a PascalCase type that its code
-        // names, which is cased as a type and gives no finding.
+        // redundant `as`, a proc nothing names that ends on a `return` `afkd fmt` takes out,
+        // an import nothing names, a service beside `main`, and that unread file. Each file
+        // also holds a PascalCase type that its code names, which is cased as a type and gives
+        // no finding.
         let wide = format!("// 夜間ビルド {}", "日".repeat(92));
         let tree = [
             (
@@ -668,6 +669,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                 "unused-value",
                 "skipped-service",
                 "line-length",
+                "needless-return",
                 "redundant-as",
                 "unused-declaration",
                 "unused-import",

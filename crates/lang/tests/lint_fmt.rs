@@ -1292,3 +1292,370 @@ fn the_lint_flags_exactly_the_constants_fmt_rewrites() {
     assert_eq!(flagged, rewritten, "the lint and fmt disagree");
     assert_eq!(flagged, ["AFTER", "PLAIN", "QUALIFIED"]);
 }
+
+/// The entry file of the `needless-return` tree: a nil proc that ends on a `return`, called
+/// from a service, and the package `jobs`, which the service reads.
+const NEEDLESS_DAEMON_BEFORE: &str = r#"import "afkd"
+import "std:io"
+import "svc:manual"
+
+import "jobs"
+
+Lane :: enum { Fast, Slow }
+
+note :: proc(lane: Lane) {
+  io.println("レーン — #{lane}")
+  return // 済み
+}
+
+build :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    note(Fast)
+    io.println(jobs.outer("ε"))
+    io.println(jobs.shown(5))
+  }
+}
+"#;
+
+/// The package `jobs` of the `needless-return` tree: each tail shape the rule flags, and the
+/// shapes it leaves, which a constant calls at load.
+const NEEDLESS_JOBS_BEFORE: &str = r##"parse_port :: proc(s: str) -> result[int, str] {
+  if s == "" {
+    return Err("空 — empty")
+  }
+  Ok(len(s))
+}
+
+label :: proc(n: int) -> str {
+  return "#{n} 件 — 日本"
+}
+
+sign :: proc(n: int) -> str {
+  if n < 0 {
+    return "負"
+  } else if n == 0 {
+    return "零" // 正
+  } else {
+    return "正"
+  }
+}
+
+route :: proc(s: str) -> int {
+  match parse_port(s) {
+    Ok(v) => return v
+    Err(e) => {
+      msg := "✗ #{e}"
+      return -len(msg)
+    }
+  }
+}
+
+outer :: proc(s: str) -> str {
+  inner :: proc(t: str) -> str {
+    return "内 #{t}"
+  }
+  inner(s)
+}
+
+apply :: proc(n: int, f: proc(n: int) -> str) -> str {
+  f(n)
+}
+
+shown :: proc(n: int) -> str {
+  apply(
+    n,
+    proc(m: int) -> str {
+      return "#{m} ✓"
+    },
+  )
+}
+
+first_word :: proc(s: str) -> str {
+  if s == "" {
+    return "—"
+  }
+  s
+}
+
+find :: proc(xs: list[str], want: str) -> bool {
+  for x in xs {
+    if x == want {
+      return true
+    }
+  }
+  false
+}
+
+size :: proc(s: str) -> int {
+  match parse_port(s) {
+    Ok(v) => _ = v
+    Err(_) => return 0
+  }
+  len(s)
+}
+
+count :: proc(s: str) -> int {
+  n := match parse_port(s) {
+    Ok(v) => v
+    Err(_) => return 0
+  }
+  n + 1
+}
+
+// fmt: off
+kept :: proc() -> int {
+  return 7
+}
+// fmt: on
+
+TEXT   :: label(7)
+SIGNS  :: [sign(-1), sign(0), sign(1)]
+ROUTES :: [route("80"), route("")]
+FIRSTS :: [first_word(""), first_word("x")]
+FOUND  :: find(["a"], "a")
+SIZES  :: [size(""), size("abc")]
+COUNTS :: [count(""), count("ab")]
+HELD   :: kept()
+"##;
+
+/// What `afkd fmt` writes of [`NEEDLESS_DAEMON_BEFORE`], by hand: the `return` gone, its
+/// comment kept on a line of its own.
+const NEEDLESS_DAEMON_AFTER: &str = r#"import "afkd"
+import "std:io"
+import "svc:manual"
+
+import "jobs"
+
+Lane :: enum { Fast, Slow }
+
+note :: proc(lane: Lane) {
+  io.println("レーン — #{lane}")
+  // 済み
+}
+
+build :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    note(Fast)
+    io.println(jobs.outer("ε"))
+    io.println(jobs.shown(5))
+  }
+}
+"#;
+
+/// What `afkd fmt` writes of [`NEEDLESS_JOBS_BEFORE`], by hand: each flagged `return` is its
+/// value alone, with the comment on the line kept, and the rest is as it was.
+const NEEDLESS_JOBS_AFTER: &str = r##"parse_port :: proc(s: str) -> result[int, str] {
+  if s == "" {
+    return Err("空 — empty")
+  }
+  Ok(len(s))
+}
+
+label :: proc(n: int) -> str {
+  "#{n} 件 — 日本"
+}
+
+sign :: proc(n: int) -> str {
+  if n < 0 {
+    "負"
+  } else if n == 0 {
+    "零" // 正
+  } else {
+    "正"
+  }
+}
+
+route :: proc(s: str) -> int {
+  match parse_port(s) {
+    Ok(v) => v
+    Err(e) => {
+      msg := "✗ #{e}"
+      -len(msg)
+    }
+  }
+}
+
+outer :: proc(s: str) -> str {
+  inner :: proc(t: str) -> str {
+    "内 #{t}"
+  }
+  inner(s)
+}
+
+apply :: proc(n: int, f: proc(n: int) -> str) -> str {
+  f(n)
+}
+
+shown :: proc(n: int) -> str {
+  apply(
+    n,
+    proc(m: int) -> str {
+      "#{m} ✓"
+    },
+  )
+}
+
+first_word :: proc(s: str) -> str {
+  if s == "" {
+    return "—"
+  }
+  s
+}
+
+find :: proc(xs: list[str], want: str) -> bool {
+  for x in xs {
+    if x == want {
+      return true
+    }
+  }
+  false
+}
+
+size :: proc(s: str) -> int {
+  match parse_port(s) {
+    Ok(v) => _ = v
+    Err(_) => return 0
+  }
+  len(s)
+}
+
+count :: proc(s: str) -> int {
+  n := match parse_port(s) {
+    Ok(v) => v
+    Err(_) => return 0
+  }
+  n + 1
+}
+
+// fmt: off
+kept :: proc() -> int {
+  return 7
+}
+// fmt: on
+
+TEXT   :: label(7)
+SIGNS  :: [sign(-1), sign(0), sign(1)]
+ROUTES :: [route("80"), route("")]
+FIRSTS :: [first_word(""), first_word("x")]
+FOUND  :: find(["a"], "a")
+SIZES  :: [size(""), size("abc")]
+COUNTS :: [count(""), count("ab")]
+HELD   :: kept()
+"##;
+
+/// The constants of the `needless-return` tree, which call each of its procs a load can run;
+/// `outer` and `shown`, which it cannot, the service calls.
+const NEEDLESS_NAMES: [(&str, &str); 8] = [
+    ("jobs", "TEXT"),
+    ("jobs", "SIGNS"),
+    ("jobs", "ROUTES"),
+    ("jobs", "FIRSTS"),
+    ("jobs", "FOUND"),
+    ("jobs", "SIZES"),
+    ("jobs", "COUNTS"),
+    ("jobs", "HELD"),
+];
+
+/// The `needless-return` findings of `files`.
+fn needless_returns(files: &[(String, String)]) -> Vec<Found> {
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    lint(&borrowed)
+        .into_iter()
+        .filter(|f| f.diagnostic.lint == Some(Lint::NeedlessReturn))
+        .collect()
+}
+
+#[test]
+fn needless_return_is_flagged_where_fmt_takes_it_out_and_nowhere_else() {
+    let files = tree(&[
+        ("daemon.afk", NEEDLESS_DAEMON_BEFORE),
+        ("jobs/jobs.afk", NEEDLESS_JOBS_BEFORE),
+    ]);
+    let after = tree(&[
+        ("daemon.afk", NEEDLESS_DAEMON_AFTER),
+        ("jobs/jobs.afk", NEEDLESS_JOBS_AFTER),
+    ]);
+
+    // Every shape loads as written, with nothing to report, and each constant holds a value.
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let dir = support::config_dir(&borrowed);
+    let (report, _) = support::typecheck_tests(dir.path(), Tests::Check);
+    assert_eq!(report, "");
+    let before = values(&files, &NEEDLESS_NAMES);
+
+    // The flagged `return`s are the ones that end a body, a branch or an arm of a tail `if` or
+    // `match`, a nested or inline proc's, and a nil proc's bare one; no early one is.
+    let found = needless_returns(&files);
+    assert_eq!(
+        placed(&found),
+        [
+            ("needless-return", "daemon.afk", 11),
+            ("needless-return", "jobs/jobs.afk", 9),
+            ("needless-return", "jobs/jobs.afk", 14),
+            ("needless-return", "jobs/jobs.afk", 16),
+            ("needless-return", "jobs/jobs.afk", 18),
+            ("needless-return", "jobs/jobs.afk", 24),
+            ("needless-return", "jobs/jobs.afk", 27),
+            ("needless-return", "jobs/jobs.afk", 34),
+            ("needless-return", "jobs/jobs.afk", 47),
+        ],
+        "{found:#?}"
+    );
+
+    // One finding's whole render: the caret under `return`, and the hint.
+    let first = &found[1];
+    assert_eq!(
+        first.diagnostic.clone().named().render(&first.file),
+        "jobs/jobs.afk:9:3: warning: needless-return: this return is the body's last value; \
+         write the value alone\n  return \"#{n} 件 — 日本\"\n  ^^^^^^\n  hint: afkd fmt takes it out\n"
+    );
+
+    // The lint and fmt read one judgement: each file's findings start where
+    // `droppable_returns` says a `return` goes.
+    for (path, text) in &files {
+        let mut starts: Vec<usize> = afkd_lang::droppable_returns(text)
+            .iter()
+            .map(|span| span.start)
+            .collect();
+        starts.sort_unstable();
+        let flagged: Vec<usize> = found
+            .iter()
+            .filter(|f| f.file.path() == path)
+            .map(|f| f.diagnostic.span.start)
+            .collect();
+        assert_eq!(flagged, starts, "{path}");
+    }
+
+    // fmt writes the hand-written text, comments kept, and the values are the same.
+    let formatted = format_tree(&files, support::agents());
+    assert!(!formatted.report.faulted(), "{:?}", formatted.report);
+    assert_eq!(formatted.files, after);
+    assert_eq!(values(&formatted.files, &NEEDLESS_NAMES), before);
+    assert_eq!(values(&after, &NEEDLESS_NAMES), before);
+
+    // The formatted tree loads clean, a second pass changes nothing, and nothing is flagged.
+    let loaded: Vec<(&str, &str)> = formatted
+        .files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let dir = support::config_dir(&loaded);
+    let (report, _) = support::typecheck_tests(dir.path(), Tests::Check);
+    assert_eq!(report, "");
+    let again = format_tree(&formatted.files, support::agents());
+    let outcomes: Vec<&FmtOutcome> = again.report.files.iter().map(|f| &f.outcome).collect();
+    assert_eq!(
+        outcomes,
+        [&FmtOutcome::Unchanged, &FmtOutcome::Unchanged],
+        "{outcomes:#?}"
+    );
+    assert_eq!(again.files, formatted.files);
+    let left = needless_returns(&formatted.files);
+    assert!(left.is_empty(), "{left:#?}");
+}

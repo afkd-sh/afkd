@@ -2075,6 +2075,14 @@ impl Trivia {
         extend(&mut self.data().leading, comments);
     }
 
+    /// Puts a run of leading comments before the ones here, for the comments of a node
+    /// `afkd fmt` takes out, which what comes next in its container now leads.
+    pub(crate) fn prepend_leading(&mut self, comments: Vec<Comment>) {
+        if !comments.is_empty() {
+            self.data().leading.splice(0..0, comments);
+        }
+    }
+
     /// Appends a run of trailing comments, growing the list once.
     pub(crate) fn extend_trailing(&mut self, comments: impl ExactSizeIterator<Item = Comment>) {
         extend(&mut self.data().trailing, comments);

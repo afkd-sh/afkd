@@ -1004,7 +1004,7 @@ type Ended<'a> = (&'a str, &'a str, Option<(&'a str, usize, &'a str)>);
 /// package main, over [`MAIN`] and [`TOOLS`].
 const TESTED: [(&str, &str); 5] = [
     ("daemon.afk", "import \"afkd\"; import \"svc:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"main holds\" {\n  _ = len(\"日本\")\n}\n"),
-    ("tools/tools.afk", "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(_run: afkd.Run) {\n    $ echo #{shout(\"beat\")}\n  }\n}\n\nshout :: proc(word: str) -> str {\n  return \"#{word}!\"\n}\n"),
+    ("tools/tools.afk", "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(_run: afkd.Run) {\n    $ echo #{shout(\"beat\")}\n  }\n}\n\nshout :: proc(word: str) -> str {\n  \"#{word}!\"\n}\n"),
     ("tools/tools_test.afk", "import \"std:str\"\n\ntest \"shouts\" {\n  if str.lower(shout(\"HEY 日本\")) != \"hey 日本!\" {\n    fail(\"the word is not shouted\")\n  }\n}\n\ntest \"fails\" {\n  fail(\"こう言った\\nsecond line\")\n}\n"),
     ("tools/more_test.afk", "test \"also\" {\n  _ = shout(\"x\")\n}\n"),
     ("daemon_test.afk", "test \"in main's test file\" {\n  _ = len(\"\")\n}\n"),

@@ -16,6 +16,11 @@
 //! `// fmt: on`, an `if`, `match`, `with`, `jailed`, `parallel`, inline proc or `$` field
 //! value, is left as written, and so is every constant of a test file (`_test.afk`), which
 //! may hold no settings body. [`BodyRewrites`] tells `afkd lint` the same constants.
+//!
+//! A `return` that ends a proc's body, or a block, `match` arm or branch that ends it, is
+//! written as the value alone in a proc that writes its one `-> T`, and taken out in a
+//! declared proc that returns nothing (§4.8). [`droppable_returns`] and `needless_returns`
+//! tell where, which is what `afkd lint`'s `needless-return` reports.
 
 use std::fmt;
 
@@ -142,13 +147,21 @@ pub(crate) fn format_stmt(src: &str, at: Span, agents: &'static [AgentDecl]) -> 
 }
 
 /// Where each `return` [`fn@format`] drops from package file `src` is written: one that
-/// ends the body of a proc of one return type, whose value the body returns without it
-/// (reference §4.8). A file that does not parse, which `format` refuses, is read off the
-/// tree the parser recovers, so its procs are found all the same.
+/// ends the body of a proc of one return type, whose value the body returns without it, or
+/// a bare one that ends a declared proc that returns nothing (reference §4.8). A file that
+/// does not parse, which `format` refuses, is read off the tree the parser recovers, so its
+/// procs are found all the same.
 #[must_use]
 pub fn droppable_returns(src: &str) -> Vec<Span> {
     // Only the tree is read, and the agent kinds feed only a syntax error's hint.
-    let mut file = parse(src, &[]).file;
+    needless_returns(&parse(src, &[]).file, src)
+}
+
+/// What [`droppable_returns`] reports, for `file`, the tree of package file `src`: where
+/// each `return` [`fn@format`] drops is written. `file` is left as it is; the printer's
+/// own pass runs on a copy.
+pub(crate) fn needless_returns(file: &ast::File, src: &str) -> Vec<Span> {
+    let mut file = file.clone();
     canon::apply(&mut file, src, &Markers::new(src), false, &|_| false)
 }
 

@@ -2374,7 +2374,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 34 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -3489,7 +3489,7 @@ publish :: service(manual) {
 - It puts each of the `;`-separated settings on a line of its own, and aligns the values of consecutive settings.
 - It drops a setting's list brackets, and writes a map key that is a name, `ops`, without quotes. `"web-ui"` is not a name, so it keeps them.
 - It writes `sh("…")` with one plain string after `:=` as the `$` line that runs the same command. A bare `sh("…")` statement stays, since a `$` line would fail the run where `sh` does not.
-- It drops the `return` of a `return value` that ends a proc's body, since a proc returns its last value. An early `return` stays, and so do `return a, b` and `return $ …`.
+- It drops the `return` of a `return value` that ends a proc's body, since a proc returns its last value, and the bare `return` that ends a proc that returns nothing, keeping its comment. An early `return` stays, and so do `return a, b` and `return $ …`. `afkd lint` flags each one it drops as `needless-return`.
 - A list or parameter list that does not fit in 100 columns breaks into one item per line, as `agent_jail`'s `read_only` does in chapter 12.
 - A short block written on one line, such as the `if`, stays on one line.
 

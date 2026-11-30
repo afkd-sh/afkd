@@ -21,7 +21,10 @@ use crate::consts::Zone;
 use crate::diag::{Diagnostic, Lint, Severity, SourceFile, Span};
 use crate::highlight::highlight;
 use crate::ir::{self, build};
-use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, Tests, Tree};
+use crate::needless_return::needless_return_findings;
+use crate::package::{
+    load_from, settle, FileDiagnostic, FileId, LoadOptions, Program, Tests, Tree,
+};
 use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, Evaluation, ResolveOptions};
 use crate::schema::Schemas;
@@ -545,8 +548,8 @@ fn tree_found(program: &Program, diagnostics: Vec<FileDiagnostic>) -> Vec<Found>
 /// environment and `zone` the zone of the `time` calculators, and builds it when that is
 /// clean, as `afkd validate` does: the program, every diagnostic, ordered by file, then by
 /// where it starts, the `unused-import` findings of a tree with no error among them, the IR
-/// when it built, and the `unused-declaration` findings of such a tree, which only `afkd lint`
-/// reads. `by_hand` loads the entry
+/// when it built, and the `unused-declaration` and `needless-return` findings of such a tree,
+/// which only `afkd lint` reads. `by_hand` loads the entry
 /// file as `afkd FILE` runs it (reference §18). Under [`Evaluation::TypesOnly`] nothing is
 /// evaluated and nothing is built. `tests` says what the load does with test files and test
 /// blocks (§3.8).
@@ -608,7 +611,10 @@ pub(crate) fn run(
         // An unused import is the checker's, as an unused value is; an unused declaration
         // is lint's alone.
         diagnostics.extend(unused_import_findings(&program, &resolved));
-        unused_declaration_findings(&program, &resolved)
+        let mut found = unused_declaration_findings(&program, &resolved);
+        found.extend(needless_return_findings(&program));
+        settle(&mut found);
+        found
     } else {
         Vec::new()
     };

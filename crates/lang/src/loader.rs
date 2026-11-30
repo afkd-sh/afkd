@@ -185,9 +185,13 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         program: &program,
     };
     // An unused import is the checker's too, like `unused-value`; a declaration nothing names
-    // is lint's alone. Only a config that loads names everything.
+    // and a `return` `afkd fmt` takes out are lint's alone. Only a config that loads names
+    // everything.
     let unused = if errors.is_empty() {
-        crate::unused_findings(&program, &resolved)
+        let mut found = crate::unused_findings(&program, &resolved);
+        found.extend(crate::needless_return_findings(&program));
+        crate::package::settle(&mut found);
+        found
     } else {
         Vec::new()
     };

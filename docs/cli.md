@@ -399,6 +399,7 @@ config.
 | `struct-constant-body` | A top-level constant of a struct is written as a settings body, not a struct literal. |
 | `unused-value` | A call's value is used, or dropped on purpose with `_ =`. |
 | `never-runs` | No statement follows one that ends every path. |
+| `needless-return` | No proc ends its body, or a branch or arm that ends it, on a return that afkd fmt takes out. |
 | `sh-duplicates-std` | No `sh` or `exec` command does what a std call does. |
 | `split-duplicates-lines` | No `str.split` cuts a text at a literal `"\n"` or `"\r\n"`, which `str.lines` does. |
 | `push-loop` | No list is built by `list.push` in a `for` where one `list.map` or `list.filter` call gives it. |
@@ -470,10 +471,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 34 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 33
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 34
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not

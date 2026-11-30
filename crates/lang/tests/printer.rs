@@ -138,19 +138,30 @@ fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
         }
     }
     assert!(sources.len() > 500, "the walk found the cases");
-    // Each fenced block of the spec, and each `afk` one of a manual, with the line of the
-    // page it starts on.
+    // Each fenced block of the spec, each `afk` one of a manual, and each `afk` or `conf` one
+    // of the pages that show configs, with the line of the page it starts on.
     for page in [
         "docs/lang-v2.md",
         "docs/cli.md",
         "docs/language/guide.md",
         "docs/language/overview.md",
         "docs/language/reference.md",
+        "README.md",
+        "llms.txt",
+        "docs/configuration.md",
+        "docs/concepts.md",
+        "docs/plugins.md",
+        "docs/getting-started.md",
+        "docs/glossary.md",
     ] {
         let text = fs::read_to_string(root.join(page)).unwrap();
+        let shows_configs = !page.starts_with("docs/language/")
+            && !matches!(page, "docs/lang-v2.md" | "docs/cli.md");
         let opens = |line: &str| {
             let info = line.trim_start().strip_prefix("```");
-            info.is_some_and(|info| page == "docs/lang-v2.md" || info == "afk")
+            info.is_some_and(|info| {
+                page == "docs/lang-v2.md" || info == "afk" || (shows_configs && info == "conf")
+            })
         };
         let mut fence: Option<(usize, String)> = None;
         for (i, line) in text.lines().enumerate() {
@@ -2981,15 +2992,9 @@ fn param_defaults_drop_a_type_their_value_gives() {
     let before = r#"TRIES :: 3
 LOOP_A :: LOOP_B
 LOOP_B :: LOOP_A
-retry :: proc(tries: int = 3, ratio: float = 0.5, name: str = "nightly", verbose: bool = !false, tags: list[str] = [ "a", "b" ], repo: Repo = Repo{ path: "." }, limit: int = TRIES, labels: map[str, str] = { lang: "ja" }, total: int = (2 + 3) * 4, late: bool = 1 < 2, home: str = env.get("HOME") ?? "/root", ~pause: duration = -5s) {
-  return
-}
-open :: proc(mode: Mode = Fast, stage: Mode = Mode.Full, none: list[str] = [ ], empty: map[str, int] = { }, ratio: float = 1, mixed: list[float] = [ 1, 2.5 ], loop: int = LOOP_A, other: int = shared.TRIES, home: str? = env.get("HOME")) {
-  return
-}
-poll :: proc(cmd: str, limit := shared.TRIES, home := env.get("HOME"), tries := 3) {
-  return
-}
+retry :: proc(tries: int = 3, ratio: float = 0.5, name: str = "nightly", verbose: bool = !false, tags: list[str] = [ "a", "b" ], repo: Repo = Repo{ path: "." }, limit: int = TRIES, labels: map[str, str] = { lang: "ja" }, total: int = (2 + 3) * 4, late: bool = 1 < 2, home: str = env.get("HOME") ?? "/root", ~pause: duration = -5s) {}
+open :: proc(mode: Mode = Fast, stage: Mode = Mode.Full, none: list[str] = [ ], empty: map[str, int] = { }, ratio: float = 1, mixed: list[float] = [ 1, 2.5 ], loop: int = LOOP_A, other: int = shared.TRIES, home: str? = env.get("HOME")) {}
+poll :: proc(cmd: str, limit := shared.TRIES, home := env.get("HOME"), tries := 3) {}
 "#;
     // An annotation stays where it says more than the value: an enum value, an empty list
     // or map, an int under float, items of two types, or a type only the checker
@@ -3011,9 +3016,7 @@ retry :: proc(
   late := 1 < 2,
   home := env.get("HOME") ?? "/root",
   ~pause := -5s,
-) {
-  return
-}
+) {}
 open :: proc(
   mode: Mode = Fast,
   stage: Mode = Mode.Full,
@@ -3024,12 +3027,8 @@ open :: proc(
   loop: int = LOOP_A,
   other: int = shared.TRIES,
   home: str? = env.get("HOME"),
-) {
-  return
-}
-poll :: proc(cmd: str, limit := shared.TRIES, home := env.get("HOME"), tries := 3) {
-  return
-}
+) {}
+poll :: proc(cmd: str, limit := shared.TRIES, home := env.get("HOME"), tries := 3) {}
 "#;
     assert_format(before, after);
 }
@@ -3075,8 +3074,8 @@ count :: proc(state: map[str, str]) -> int {
     // Among list items a `fail(…)` takes the others' type, so a default's annotation
     // drops as the checker would type it; alone it gives no type, so its own stays.
     assert_format(
-        "retry :: proc(tries: list[int] = [ 1, fail() ], limit: int = fail()) {\n  return\n}\n",
-        "retry :: proc(tries := [1, fail()], limit: int = fail()) {\n  return\n}\n",
+        "retry :: proc(tries: list[int] = [ 1, fail() ], limit: int = fail()) {}\n",
+        "retry :: proc(tries := [1, fail()], limit: int = fail()) {}\n",
     );
 }
 
@@ -3501,7 +3500,7 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
   }   else if verdict == "rejected" {
     fail("plan not approved within retries")
   }else{
-    return
+    fail("no verdict")
   }
 }
 "#;
@@ -3511,7 +3510,7 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
   } else if verdict == "rejected" {
     fail("plan not approved within retries")
   } else {
-    return
+    fail("no verdict")
   }
 }
 "#;
@@ -3558,7 +3557,6 @@ watch :: proc(name: str) {
       // leading the err arm
       Err(e)=>{ // after its brace
         $ echo #{e}
-        return
       }   // trailing the err arm
       // before the close
   }
@@ -3588,7 +3586,6 @@ watch :: proc(name: str) {
     Err(e) => {
       // after its brace
       $ echo #{e}
-      return
     } // trailing the err arm
     // before the close
   }
@@ -3913,6 +3910,122 @@ STAGING :: Target {
         let dir = config_dir(&[MAIN, ("apps/ship.afk", src)]);
         assert_eq!(typecheck(dir.path(), &[], &[]), "", "{src}");
     }
+}
+
+#[test]
+fn fmt_drops_a_bare_return_that_ends_a_proc_that_returns_nothing() {
+    let before = r##"import "std:io"
+
+Lane :: enum { Fast, Slow }
+
+note :: proc(lane: Lane) {
+  io.println("レーン #{lane}")
+  return // 済み
+}
+
+outer :: proc() {
+  inner :: proc(n: int) {
+    io.println("内 #{n}")
+    // 終わり
+    return // 済み
+  }
+  inner(1)
+}
+
+pick :: proc(n: int) {
+  if n > 0 {
+    io.println("正")
+    return // 済み
+  } else {
+    io.println("負")
+  }
+}
+
+on :: proc(lane: Lane) {
+  match lane {
+    Fast => io.println("速")
+    Slow => return // 済み
+  }
+}
+
+early :: proc(n: int) {
+  if n < 0 {
+    return
+  }
+  io.println("#{n}")
+}
+
+inline :: proc() {
+  f := proc() {
+    io.println("中")
+    return
+  }
+  f()
+}
+
+stop :: proc() -> ! {
+  return
+}
+"##;
+    let after = r##"import "std:io"
+
+Lane :: enum { Fast, Slow }
+
+note :: proc(lane: Lane) {
+  io.println("レーン #{lane}")
+  // 済み
+}
+
+outer :: proc() {
+  inner :: proc(n: int) {
+    io.println("内 #{n}")
+    // 終わり
+    // 済み
+  }
+  inner(1)
+}
+
+pick :: proc(n: int) {
+  if n > 0 {
+    io.println("正")
+    // 済み
+  } else {
+    io.println("負")
+  }
+}
+
+on :: proc(lane: Lane) {
+  match lane {
+    Fast => io.println("速")
+    Slow => {} // 済み
+  }
+}
+
+early :: proc(n: int) {
+  if n < 0 {
+    return
+  }
+  io.println("#{n}")
+}
+
+inline :: proc() {
+  f := proc() {
+    io.println("中")
+    return
+  }
+  f()
+}
+
+stop :: proc() -> ! {
+  return
+}
+"##;
+    // The statement goes, so the two trees differ by it alone, and the comments stay.
+    assert_format(before, after);
+    // The four that end a declared proc, one of them nested, in a branch and in an arm:
+    // `note`, `inner`, `pick` and `on`.
+    assert_eq!(afkd_lang::droppable_returns(before).len(), 4, "{before}");
+    assert_eq!(afkd_lang::droppable_returns(after), [], "{after}");
 }
 
 #[test]
