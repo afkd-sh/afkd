@@ -13,6 +13,7 @@ mod core_names_no_vendor;
 mod dead_code_allows;
 mod docs_link_the_reference;
 mod docs_write_untyped_slots;
+mod e2e_agent_mcp;
 mod e2e_agent_procs;
 mod e2e_agent_spend;
 mod e2e_agent_tools;

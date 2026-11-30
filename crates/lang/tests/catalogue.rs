@@ -3271,6 +3271,11 @@ fn cases() -> Vec<Case> {
             "import \"ai:claude\"\n\nbuilder :: agent(claude) {\n  permission_mode Bypass_Permissions\n  allow           \"Read\", \"Bash(make — 日本 *)\"\n}\n",
         ),
         main_case(
+            "settings/mcp_tool_under_bypass",
+            "gives every tool of its server",
+            "import \"ai:claude\"\n\nbuilder :: agent(claude) {\n  permission_mode Bypass_Permissions\n  allow           \"Read\", \"mcp__jïra_日本__create_issue\"\n}\n",
+        ),
+        main_case(
             "settings/deny_takes_away_an_allowed_tool",
             "deny takes away Bash",
             "import \"ai:claude\"\n\nbuilder :: agent(claude) {\n  allow \"Bash(make *)\", \"Read\", \"Bash(git diff *)\"\n  deny  \"Bash\"\n}\n",

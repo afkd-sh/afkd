@@ -70,10 +70,6 @@ const RECORD_READS: &[(&str, &str)] = &[
     ),
     (
         "crates/cli/tests/config_manuals.rs",
-        "says the bound and the way to take MCP tools away",
-    ),
-    (
-        "crates/cli/tests/config_manuals.rs",
         "spec keep the history they describe",
     ),
     (

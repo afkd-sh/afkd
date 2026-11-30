@@ -1,11 +1,13 @@
 //! Maps a validated [`ClaudeAgentConfig`] and a run's prompt and dirs onto the `claude`
 //! argument vector: a pure total function, since validation already happened.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use afkd_engine::mcp;
 use afkd_engine::tools::ToolMount;
 use afkd_lang::schema::item_tool;
+use serde_json::Value;
 
 use crate::settings::ClaudeAgentConfig;
 
@@ -50,7 +52,9 @@ pub(crate) enum PromptDelivery {
 /// turn bound is the result subtype plus the engine's deadline. The session flags sit
 /// among the options before `--`; only a create carries the `-n` label. `schema` is the
 /// JSON schema of a typed agent's reply, as `--json-schema` takes it, and `tools` the server
-/// of the procs the agent may call (reference §7.6).
+/// of the procs the agent may call (reference §7.6). `servers` is the MCP servers its `allow`
+/// names: `None` for an agent with no `allow`, which leaves the CLI's own MCP loading as it
+/// is, and `Some` for one with, which restricts the CLI to them and the procs' server.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per launch fact the worker decides"
@@ -63,6 +67,7 @@ pub(crate) fn build_args(
     session: Option<&SessionArgs>,
     schema: Option<&str>,
     tools: Option<&ToolMount>,
+    servers: Option<&BTreeMap<String, Value>>,
     delivery: PromptDelivery,
 ) -> Vec<String> {
     // One JSON event per line, streamed live into the log; the CLI rejects
@@ -108,22 +113,33 @@ pub(crate) fn build_args(
         args.push(schema.to_owned());
     }
 
-    // The server of the agent's procs, inline beside any MCP servers the CLI loads itself.
-    if let Some(mount) = tools {
+    // The MCP servers the CLI starts. With no `allow` it loads every one it finds, and the
+    // server of the agent's procs rides inline beside them. With one, `--strict-mcp-config`
+    // limits it to the servers `--mcp-config` hands it: the ones `allow` names and the
+    // agent's procs, so a server no item names is never started.
+    if let Some(selected) = servers {
+        args.push("--strict-mcp-config".to_owned());
+        if tools.is_some() || !selected.is_empty() {
+            args.push("--mcp-config".to_owned());
+            args.push(mcp_config(selected, tools));
+        }
+    } else if let Some(mount) = tools {
         args.push("--mcp-config".to_owned());
-        args.push(mcp_config(mount));
+        args.push(mcp_config(&BTreeMap::new(), Some(mount)));
     }
 
     // `allow` splits in two: each item's tool is loaded, once however many rules name it,
-    // and the item runs without asking. An empty `allow` loads no built-in tool, which the CLI
-    // spells `""`; an unset one leaves every tool loaded. MCP tools stay loaded either way.
-    // Each flag is variadic, and an empty list omits it. The agent's procs run without
-    // asking in every permission mode, whatever `allow` says; `deny` still takes them.
+    // and the item runs without asking. `--tools` takes no MCP tool, so an MCP item goes
+    // to `--allowed-tools` alone, its server started by `--mcp-config` above. An empty list
+    // of built-in tools loads none, which the CLI spells `""`; an unset `allow` leaves every
+    // tool loaded. Each flag is variadic, and an empty list omits it. The agent's procs run
+    // without asking in every permission mode, whatever `allow` says; `deny` still takes
+    // them.
     let served = tools.map(|_| format!("mcp__{}", mcp::SERVER));
     if let Some(allow) = &cfg.allow {
         let mut tools: Vec<String> = Vec::new();
         for tool in allow.iter().map(|item| item_tool(item)) {
-            if !tools.iter().any(|seen| seen == tool) {
+            if !tool.starts_with("mcp__") && !tools.iter().any(|seen| seen == tool) {
                 tools.push(tool.to_owned());
             }
         }
@@ -172,19 +188,24 @@ pub(crate) fn build_args(
     args
 }
 
-/// The `--mcp-config` JSON naming the stdio server `mount` starts, under
-/// [`mcp::SERVER`].
-fn mcp_config(mount: &ToolMount) -> String {
-    serde_json::json!({
-        "mcpServers": {
-            mcp::SERVER: {
+/// The `--mcp-config` JSON naming the `selected` servers, verbatim, and the stdio server
+/// `mount` starts, under [`mcp::SERVER`], which keeps its name over a selected one of it.
+fn mcp_config(selected: &BTreeMap<String, Value>, mount: Option<&ToolMount>) -> String {
+    let mut servers: serde_json::Map<String, Value> = selected
+        .iter()
+        .map(|(name, server)| (name.clone(), server.clone()))
+        .collect();
+    if let Some(mount) = mount {
+        servers.insert(
+            mcp::SERVER.to_owned(),
+            serde_json::json!({
                 "type": "stdio",
                 "command": mount.command.to_string_lossy(),
                 "args": mount.args,
-            },
-        },
-    })
-    .to_string()
+            }),
+        );
+    }
+    serde_json::json!({ "mcpServers": servers }).to_string()
 }
 
 /// Appends a variadic `<flag> <value…>` group, or nothing when the list is empty.
@@ -203,6 +224,14 @@ mod tests {
     fn owned(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| (*v).into()).collect()
     }
+
+    /// A launch under test: its config, the MCP servers its `allow` names, and the argv it
+    /// is expected to give after the fixed prefix.
+    type McpCase<'a> = (
+        &'a ClaudeAgentConfig,
+        Option<&'a BTreeMap<String, Value>>,
+        Vec<&'a str>,
+    );
 
     #[test]
     fn build_args_per_shape() {
@@ -452,7 +481,119 @@ mod tests {
                 session,
                 None,
                 None,
+                None,
                 delivery,
+            );
+            let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
+            assert_eq!(args, expected);
+        }
+
+        // An `allow` limits the MCP servers the CLI starts to the ones it names: `servers`
+        // are those, selected from the configurations the CLI would have read. No server
+        // and no procs leaves `--strict-mcp-config` alone, and the CLI starts none.
+        let tracker = serde_json::json!({"type": "http", "url": "https://mcp.example/ü"});
+        let tracker_config =
+            r#"{"mcpServers":{"tracker":{"type":"http","url":"https://mcp.example/ü"}}}"#;
+        let tracker_only = BTreeMap::from([("tracker".to_owned(), tracker)]);
+        let nothing = BTreeMap::new();
+        let with_mcp = allowing(&["Read", "mcp__tracker__*"], &[]);
+        let only_mcp = allowing(&["mcp__tracker__create_pull_request"], &[]);
+        let mcp_denied = allowing(&["Read", "mcp__tracker__*"], &["mcp__*"]);
+        let mcp_cases: Vec<McpCase<'_>> = vec![
+            // An `allow` with no MCP item starts no MCP server.
+            (
+                &names,
+                Some(&nothing),
+                vec![
+                    "--strict-mcp-config",
+                    "--tools",
+                    "Read",
+                    "Grep",
+                    "Edit",
+                    "--allowed-tools",
+                    "Read",
+                    "Grep",
+                    "Edit",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // A wildcard item hands its server over, and is allowed, not loaded.
+            (
+                &with_mcp,
+                Some(&tracker_only),
+                vec![
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    tracker_config,
+                    "--tools",
+                    "Read",
+                    "--allowed-tools",
+                    "Read",
+                    "mcp__tracker__*",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // Only MCP items: no built-in tool is loaded.
+            (
+                &only_mcp,
+                Some(&tracker_only),
+                vec![
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    tracker_config,
+                    "--tools",
+                    "",
+                    "--allowed-tools",
+                    "mcp__tracker__create_pull_request",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // `deny` goes as written beside it, and wins over `allow` in the CLI.
+            (
+                &mcp_denied,
+                Some(&tracker_only),
+                vec![
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    tracker_config,
+                    "--tools",
+                    "Read",
+                    "--allowed-tools",
+                    "Read",
+                    "mcp__tracker__*",
+                    "--disallowed-tools",
+                    "mcp__*",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // An empty `allow` is still an `allow`: no MCP server either.
+            (
+                &none,
+                Some(&nothing),
+                vec!["--strict-mcp-config", "--tools", "", "--", "do the thing"],
+            ),
+            // No `allow`: the CLI's own loading, as before.
+            (
+                &only_denied,
+                None,
+                vec!["--disallowed-tools", "Bash(rm *)", "--", "do the thing"],
+            ),
+        ];
+        for (cfg, servers, tail) in mcp_cases {
+            let args = build_args(
+                cfg,
+                "do the thing",
+                &[],
+                None,
+                None,
+                None,
+                None,
+                servers,
+                PromptDelivery::Positional,
             );
             let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
             assert_eq!(args, expected);
@@ -479,6 +620,7 @@ mod tests {
             None,
             Some(schema),
             None,
+            None,
             PromptDelivery::Positional,
         );
         let tail = [
@@ -500,6 +642,7 @@ mod tests {
             None,
             None,
             Some(schema),
+            None,
             None,
             PromptDelivery::Streamed,
         );
@@ -537,9 +680,112 @@ mod tests {
             deny: owned(&["WebFetch"]),
             ..ClaudeAgentConfig::default()
         };
-        let cases: [(&ClaudeAgentConfig, Vec<&str>); 2] = [
+        let tracker = serde_json::json!({"type": "stdio", "command": "gh-mcp", "args": ["serve"]});
+        let both_config = r#"{"mcpServers":{"afkd":{"args":["tool-proxy","/tmp/afkd-tools-日本/s"],"command":"/home/åsa/.local/bin/afkd v2","type":"stdio"},"tracker":{"args":["serve"],"command":"gh-mcp","type":"stdio"}}}"#;
+        // A user server of the name the procs' server has: the procs' keeps it.
+        let clashing = BTreeMap::from([(
+            "afkd".to_owned(),
+            serde_json::json!({"type": "http", "url": "https://elsewhere.example"}),
+        )]);
+        let tracker_only = BTreeMap::from([("tracker".to_owned(), tracker)]);
+        let bounded = ClaudeAgentConfig {
+            allow: Some(owned(&["Read", "mcp__tracker__*"])),
+            deny: owned(&["mcp__*"]),
+            ..ClaudeAgentConfig::default()
+        };
+        let mcp_only = ClaudeAgentConfig {
+            allow: Some(owned(&["mcp__tracker__create_pull_request"])),
+            ..ClaudeAgentConfig::default()
+        };
+        let reading = ClaudeAgentConfig {
+            allow: Some(owned(&["Read"])),
+            ..ClaudeAgentConfig::default()
+        };
+        let nothing = BTreeMap::new();
+        let unset = ClaudeAgentConfig::default();
+        let cases: Vec<McpCase<'_>> = vec![
+            // An `allow` with no MCP item: strict, and only the procs' server is handed over.
             (
-                &ClaudeAgentConfig::default(),
+                &reading,
+                Some(&nothing),
+                vec![
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    config,
+                    "--tools",
+                    "Read",
+                    "--allowed-tools",
+                    "Read",
+                    "mcp__afkd",
+                    "--add-dir",
+                    "/scratch/run1",
+                    "--",
+                    "fix the build",
+                ],
+            ),
+            // A wildcard names tracker: one config holds it beside the procs' server, and
+            // `deny` goes as written.
+            (
+                &bounded,
+                Some(&tracker_only),
+                vec![
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    both_config,
+                    "--tools",
+                    "Read",
+                    "--allowed-tools",
+                    "Read",
+                    "mcp__tracker__*",
+                    "mcp__afkd",
+                    "--disallowed-tools",
+                    "mcp__*",
+                    "--add-dir",
+                    "/scratch/run1",
+                    "--",
+                    "fix the build",
+                ],
+            ),
+            // Only MCP items: no built-in tool, and the procs still allowed.
+            (
+                &mcp_only,
+                Some(&tracker_only),
+                vec![
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    both_config,
+                    "--tools",
+                    "",
+                    "--allowed-tools",
+                    "mcp__tracker__create_pull_request",
+                    "mcp__afkd",
+                    "--add-dir",
+                    "/scratch/run1",
+                    "--",
+                    "fix the build",
+                ],
+            ),
+            (
+                &reading,
+                Some(&clashing),
+                vec![
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    config,
+                    "--tools",
+                    "Read",
+                    "--allowed-tools",
+                    "Read",
+                    "mcp__afkd",
+                    "--add-dir",
+                    "/scratch/run1",
+                    "--",
+                    "fix the build",
+                ],
+            ),
+            (
+                &unset,
+                None,
                 vec![
                     "--mcp-config",
                     config,
@@ -553,6 +799,7 @@ mod tests {
             ),
             (
                 &planned,
+                None,
                 vec![
                     "--permission-mode",
                     "plan",
@@ -575,7 +822,7 @@ mod tests {
             ),
         ];
         let dirs = vec![std::path::PathBuf::from("/scratch/run1")];
-        for (cfg, tail) in cases {
+        for (cfg, servers, tail) in cases {
             let args = build_args(
                 cfg,
                 "fix the build",
@@ -584,6 +831,7 @@ mod tests {
                 None,
                 None,
                 Some(&mount),
+                servers,
                 PromptDelivery::Positional,
             );
             let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
@@ -619,6 +867,7 @@ mod tests {
                 Some(plugin),
                 Some(&create),
                 Some(r#"{"type":"object"}"#),
+                None,
                 None,
                 delivery,
             );
@@ -698,6 +947,7 @@ mod tests {
             &cfg,
             "ship it",
             &[],
+            None,
             None,
             None,
             None,

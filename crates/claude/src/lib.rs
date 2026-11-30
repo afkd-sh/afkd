@@ -21,6 +21,7 @@ pub use settings::{is_known_model, suggest_model, ClaudeAgentConfig, DURATION_KE
 pub use worker::ClaudeWorker;
 
 pub mod args;
+pub(crate) mod mcp_scope;
 pub mod plugin;
 pub(crate) mod projects;
 pub(crate) mod pump;

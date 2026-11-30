@@ -98,7 +98,7 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 | `effort`          | claude         | `claude.Effort`: `Low`, `Medium`, `High`, `Xhigh`, `Max` | the vendor's    |
 | `effort`          | codex          | `codex.Effort`: `Minimal`, `Low`, `Medium`, `High`, `Xhigh` | the vendor's |
 | `permission_mode` | claude         | `Accept_Edits`, `Auto`, `Bypass_Permissions`, `Dont_Ask`, `Manual`, `Plan` | none emitted |
-| `allow`           | claude         | `list[str]`: built-in tools and rules it has and may use | every tool           |
+| `allow`           | claude         | `list[str]`: built-in and MCP tools and rules it has and may use | every tool |
 | `deny`            | claude         | `list[str]`: tool names and rules it may never use    | none emitted            |
 | `tools`           | claude, codex  | any expression of a list of procs: the agent's tools  | none                    |
 
@@ -122,16 +122,24 @@ its name.
 An agent's own tools are what `allow` gives and `deny` takes away. Each item is a tool's
 name, `"Edit"`, or a Claude permission rule such as `"Bash(git *)"`, whose tool is the text
 before its `(`; afkd never parses the rest of the rule grammar. afkd splits `allow` into
-claude's two flags: each item's tool goes to `--tools`, once however many rules name it, so
-a built-in tool no item names is never loaded, and the item as written goes to
+claude's two flags: each built-in item's tool goes to `--tools`, once however many rules
+name it, so a built-in tool no item names is never loaded, and every item as written goes to
 `--allowed-tools`, so `[ "Read", "Bash(make *)" ]` gives a Bash that runs make and nothing
-else. `--tools` bounds claude's built-in tools alone: an MCP tool, one a `.mcp.json` in the
-work dir configures, stays loaded whatever `allow` names. Under a mode that refuses, a call
-to one no `allow` item gives is refused like any other; under `Bypass_Permissions` the
-agent may call it. `deny` goes to `--disallowed-tools` as written, and wins over `allow` in
-every mode, `Bypass_Permissions` included: `allow=[ "Bash" ], deny=[ "Bash(glab *)" ]`
-runs every command but glab, and `deny=[ "mcp__*" ]` takes every MCP tool away. With no
-`allow` the agent has every tool; `allow=[ ]` gives it no built-in tool.
+else. `allow` bounds MCP tools too: an item names one by its full name,
+`"mcp__github__create_pull_request"`, or all of a server's by `"mcp__<server>__*"`, and only
+the servers the items name are started (`--strict-mcp-config`), in every mode,
+`Bypass_Permissions` included, taken from the MCP configurations claude would otherwise
+read (a `.mcp.json` in the work dir and the user's `.claude.json`). A full name bounds that
+one tool only under a mode that refuses; under `Bypass_Permissions`, which ignores `allow`,
+it would give its server's every tool, so it is a load error there
+(`under Bypass_Permissions the MCP tool "…" gives every tool of its server`), and
+`"mcp__<server>__*"` is written instead. An item that names a
+server no configuration sets up stops the agent from starting, naming it. The procs of
+`tools=` are never bounded by `allow`. `deny` goes to `--disallowed-tools` as written, and
+wins over `allow` in every mode, `Bypass_Permissions` included:
+`allow=[ "Bash" ], deny=[ "Bash(glab *)" ]` runs every command but glab, and
+`deny=[ "mcp__*" ]` takes every MCP tool away. With no `allow` the agent has every tool and
+every MCP server; `allow=[ ]` gives it no built-in tool and no MCP server.
 
 An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in
 every mode but `Bypass_Permissions`, which runs anything. A rule in `allow` beside

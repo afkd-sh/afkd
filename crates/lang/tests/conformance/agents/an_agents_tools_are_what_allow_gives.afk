@@ -3,7 +3,9 @@
 // An agent's own tools are what `allow` gives and `deny` takes away: each list holds tool
 // names, rules in Claude's grammar, or both. A rule in `deny` takes a part of a tool `allow`
 // gives, in every mode, `Bypass_Permissions` included; a rule in `allow` bounds its tool
-// under a mode that refuses a call no rule allows.
+// under a mode that refuses a call no rule allows. An MCP tool's full name bounds that one
+// tool under a mode that refuses (`both`), but not under `Bypass_Permissions`, where it is an
+// error; a wildcard on an MCP server's tools, or a bare server, is no error there.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git commit *)" ]
@@ -15,7 +17,7 @@ denied :: agent(claude) { deny "WebFetch", "WebSearch" }
 denied_rules :: agent(claude) { deny GIT_WRITES }
 bypassed :: agent(claude) {
   permission_mode Bypass_Permissions
-  allow           "Read", "Edit", "Bash"
+  allow           "Read", "Edit", "Bash", "mcp__github__*", "mcp__linear"
   deny            "Bash(glab *)", "Bash(git push *)", "WebFetch"
 }
 bounded :: agent(claude) {

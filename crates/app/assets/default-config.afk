@@ -110,7 +110,9 @@ welcome :: service(interval) {
 //   // Unattended, nobody answers a prompt, so a call no item allows is refused, in
 //   // every mode but Bypass_Permissions, which takes no rule in `allow`. With no `allow` the
 //   // agent has every tool. `deny` is what it may never do, in every mode.
-//   // MCP tools stay loaded whatever `allow` names; `deny` "mcp__*" takes them away.
+//   // `allow` bounds MCP tools too: "mcp__github__*" gives a server's tools, and a server
+//   // no item names is never started. `deny` "mcp__*" takes them all away.
+//   // A full name like "mcp__github__create_issue" gives one tool, not under Bypass_Permissions.
 //   allow           "Read", "Edit", "Grep", "Glob", "Bash(git *)", "Bash(cargo *)"
 //   deny            "Bash(rm *)", "WebFetch"
 // }

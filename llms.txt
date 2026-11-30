@@ -484,18 +484,22 @@ has sessions yet, so `acme.session(…)` is a load error.
 **Permissions are not the boundary.** An agent's own tools are what `allow` gives and
 `deny` takes away, each item a tool's name, `"Edit"`, or a Claude permission rule such as
 `"Bash(git *)"`, whose tool is the text before its `(`; afkd never parses the rest. Each
-`allow` item's tool is loaded (`--tools`) and the item runs without asking
+built-in `allow` item's tool is loaded (`--tools`) and every item runs without asking
 (`--allowed-tools`), so `[ "Read", "Bash(make *)" ]` gives a Bash that runs make alone, and
-`deny` (`--disallowed-tools`) wins in every mode. `--tools` bounds claude's built-in tools
-alone: an MCP tool stays loaded whatever `allow` names, is refused unasked only under a mode
-that refuses, and `deny=[ "mcp__*" ]` takes them all away. A rule in `allow` beside
-`Bypass_Permissions` is a load error, since that mode runs anything. They shape what the
-agent *intends*; the jail (§5) bounds what it can *reach*, and
-`permission_mode=Bypass_Permissions` widens nothing about a jail. Unset, afkd emits no
-permission flag at all and the vendor CLI's own default stands — afkd sets no floor of
-its own. A codex agent has no permission keys (codex has no per-tool rule grammar), and
-its own sandbox and approval switches are fixed open so that OS confinement is the one
-boundary.
+`deny` (`--disallowed-tools`) wins in every mode. `allow` bounds MCP tools too, by a tool's
+full name or `mcp__<server>__*`: only the servers its items name are started
+(`--strict-mcp-config`), in every mode, taken from the MCP configurations claude would
+otherwise read; a server no configuration sets up is an error naming it, the procs of
+`tools=` are never bounded, and `deny=[ "mcp__*" ]` still takes every MCP tool away. A full
+name bounds one tool only under a mode that refuses; under `Bypass_Permissions` it would
+give its server's every tool, so it is a load error there, and `mcp__<server>__*` is
+written instead. A rule in `allow` beside `Bypass_Permissions` is a load error too, since
+that mode runs anything. They shape what the agent *intends*; the jail (§5) bounds what
+it can *reach*, and `permission_mode=Bypass_Permissions` widens nothing about a jail.
+Unset, afkd emits no permission flag at all and the vendor CLI's own default stands —
+afkd sets no floor of its own. A codex agent has no permission keys (codex has no per-tool
+rule grammar), and its own sandbox and approval switches are fixed open so that OS
+confinement is the one boundary.
 
 afkd starts claude with its background tasks off and its Bash command ceiling at one
 hour, in the child's environment: a headless run cannot be woken after its final result,

@@ -895,6 +895,19 @@ pub fn item_tool(item: &str) -> &str {
     rule_tool(item).unwrap_or(item)
 }
 
+/// The server of the MCP tool a bare item of an agent's `allow` names by its full name,
+/// `mcp__<server>__<tool>`: `jira` of `"mcp__jira__create_issue"`, the text between `mcp__`
+/// and the next `__`. `None` for a rule, a server's wildcard `mcp__<server>__*`, a bare
+/// `mcp__<server>`, `mcp__*` and a name that is not an MCP tool's (§9.1).
+#[must_use]
+pub fn mcp_tool_server(item: &str) -> Option<&str> {
+    if rule_tool(item).is_some() {
+        return None;
+    }
+    let (server, tool) = item.strip_prefix("mcp__")?.split_once("__")?;
+    (!tool.is_empty() && tool != "*").then_some(server)
+}
+
 /// What a `tools` given a list of strings is refused with, where `~allow` takes the list
 /// (§9.1): `~tools` takes procs (§9.8).
 pub(crate) const TOOLS_GO_IN_ALLOW: &str = "an agent's own tools go in allow";
@@ -913,9 +926,10 @@ pub(crate) struct ToolFault<T> {
 /// The refusals of an agent's own tools (§9.1): `allow` and `deny` each item at its place,
 /// as far as they are known. A kind that takes no rules, `rules` false, refuses a rule in
 /// either list, named `kind` as written; an allow rule under `bypass`, the kind's bypass word
-/// when the agent sets it, refuses nothing; and a bare name in `deny` takes away a tool
-/// `allow` gives. A rule in `deny` takes away a part of a tool, whatever `allow` says. A
-/// hint writes a setting as form `form` does.
+/// when the agent sets it, refuses nothing; an MCP tool's full name in `allow` under `bypass`
+/// gives its server's every tool, as the mode ignores `allow`; and a bare name in `deny`
+/// takes away a tool `allow` gives. A rule in `deny` takes away a part of a tool, whatever
+/// `allow` says. A hint writes a setting as form `form` does.
 pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
     kind: &str,
     rules: bool,
@@ -925,10 +939,28 @@ pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
     form: KindForm,
 ) -> Vec<ToolFault<T>> {
     let mut faults = Vec::new();
+    // The bypass word, and how a hint writes the agent setting it.
+    let bypassed = bypass.map(|Bypass { setting, word }| {
+        let set = match form {
+            KindForm::Call => format!("{setting}={word}"),
+            KindForm::Definition => format!("{setting} {word}"),
+        };
+        (word, set)
+    });
     for (list, items) in [("allow", allow), ("deny", deny)] {
+        let bypassed = bypassed.as_ref().filter(|_| list == "allow");
         for (at, item) in items {
             let (at, item) = (*at, item.as_ref());
             let Some(tool) = rule_tool(item) else {
+                if let (Some((word, set)), Some(server)) = (bypassed, mcp_tool_server(item)) {
+                    faults.push(ToolFault {
+                        at,
+                        message: format!(
+                            "under {word} the MCP tool \"{item}\" gives every tool of its server"
+                        ),
+                        hint: format!("write \"mcp__{server}__*\", or drop {set}"),
+                    });
+                }
                 continue;
             };
             if !rules {
@@ -937,11 +969,7 @@ pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
                     message: format!("{kind} takes no rules in {list}"),
                     hint: format!("write the tool's name alone: \"{tool}\""),
                 });
-            } else if let Some(Bypass { setting, word }) = bypass.filter(|_| list == "allow") {
-                let set = match form {
-                    KindForm::Call => format!("{setting}={word}"),
-                    KindForm::Definition => format!("{setting} {word}"),
-                };
+            } else if let Some((word, set)) = bypassed {
                 faults.push(ToolFault {
                     at,
                     message: format!("under {word} the rule \"{item}\" refuses nothing"),
@@ -3069,19 +3097,50 @@ mod tests {
 
     #[test]
     fn an_agents_tool_item_names_its_tool() {
-        for (item, rule, tool) in [
-            ("Edit", None, "Edit"),
-            ("Bash(make *)", Some("Bash"), "Bash"),
-            ("Bash(echo \"a (b)\")", Some("Bash"), "Bash"),
-            ("mcp__linear__get_issue", None, "mcp__linear__get_issue"),
+        for (item, rule, tool, server) in [
+            ("Edit", None, "Edit", None),
+            ("Read", None, "Read", None),
+            ("Bash(make *)", Some("Bash"), "Bash", None),
+            ("Bash(echo \"a (b)\")", Some("Bash"), "Bash", None),
+            (
+                "mcp__linear__get_issue",
+                None,
+                "mcp__linear__get_issue",
+                Some("linear"),
+            ),
+            (
+                "mcp__jira_cloud__create_issue",
+                None,
+                "mcp__jira_cloud__create_issue",
+                Some("jira_cloud"),
+            ),
+            ("mcp__a__b__t", None, "mcp__a__b__t", Some("a")),
+            (
+                "mcp__jïra_日本__create_issue",
+                None,
+                "mcp__jïra_日本__create_issue",
+                Some("jïra_日本"),
+            ),
+            ("mcp__linear__*", None, "mcp__linear__*", None),
+            ("mcp__linear__", None, "mcp__linear__", None),
+            ("mcp__linear", None, "mcp__linear", None),
+            ("mcp__*", None, "mcp__*", None),
+            (
+                "mcp__linear__get_issue(x)",
+                Some("mcp__linear__get_issue"),
+                "mcp__linear__get_issue",
+                None,
+            ),
             (
                 "WebFetch(domain:日本.example)",
                 Some("WebFetch"),
                 "WebFetch",
+                None,
             ),
         ] {
             assert_eq!(rule_tool(item), rule, "{item}");
             assert_eq!(item_tool(item), tool, "{item}");
+            assert_eq!(mcp_tool_server(item), server, "{item}");
         }
     }
 

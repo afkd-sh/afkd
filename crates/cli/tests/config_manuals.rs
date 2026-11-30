@@ -4381,60 +4381,38 @@ fn no_doc_writes_string_as_a_type() {
     );
 }
 
-/// The phrases that say a tool no `allow` item names is not there at all, matched
-/// case-insensitively.
-const UNNAMED_TOOL_PROMISES: &[&str] = &[
-    "never loaded",
-    "never seen",
-    "gives it none",
-    "loads no tool",
-    "no tools at all",
-];
+/// The phrases that say `allow` bounds built-in tools alone, as the pages once did, matched
+/// case-insensitively over a text with its lines run together.
+const BUILT_IN_ONLY: &[&str] = &["built-in tools only", "built-in tools alone"];
 
-/// What ties a passage to an agent's tool lists, matched case-insensitively.
-const TOOL_LIST_ANCHORS: &[&str] = &["`allow`", "allow=[", "--tools"];
+/// The wildcard that names all of one MCP server's tools in `allow`, as a page writes it.
+const MCP_WILDCARD: &str = "mcp__<server>__*";
 
-/// Every passage of `text` that makes an [`UNNAMED_TOOL_PROMISES`] promise about the tool
-/// lists without saying MCP tools are outside it, as `(1-based first line, phrase)`. In a
-/// page a passage ends at a blank line, and a bullet, table row or heading is one of its own;
-/// in Rust (`rust`) only comments count, and a code line or an empty comment line ends one.
-fn unbounded_tool_promises(text: &str, rust: bool) -> Vec<(usize, &'static str)> {
-    let mut passages: Vec<(usize, Vec<&str>)> = Vec::new();
-    let mut open = false;
-    for (idx, line) in text.lines().enumerate() {
-        let trimmed = line.trim_start();
-        let body = if rust {
-            trimmed
-                .strip_prefix("//")
-                .map(|rest| rest.trim_start_matches(['/', '!']).trim())
-        } else {
-            Some(trimmed.trim_end())
-        };
-        let Some(body) = body.filter(|body| !body.is_empty()) else {
-            open = false;
-            continue;
-        };
-        let starts_own = !rust && ["- ", "* ", "| ", "#"].iter().any(|p| body.starts_with(p));
-        match passages.last_mut() {
-            Some((_, lines)) if open && !starts_own => lines.push(body),
-            _ => passages.push((idx + 1, vec![body])),
-        }
-        open = true;
-    }
-    let mut hits = Vec::new();
-    for (first, lines) in passages {
-        let passage = lines.join(" ").to_lowercase();
-        if passage.contains("mcp") || !TOOL_LIST_ANCHORS.iter().any(|a| passage.contains(a)) {
-            continue;
-        }
-        hits.extend(
-            UNNAMED_TOOL_PROMISES
-                .iter()
-                .filter(|phrase| passage.contains(*phrase))
-                .map(|phrase| (first, *phrase)),
-        );
-    }
-    hits
+/// What a page says of a tool's full name in `allow`: it bounds one tool only under a mode
+/// that refuses, and is an error under `Bypass_Permissions`.
+const FULL_NAME_NEEDS_A_REFUSING_MODE: &str = "a mode that refuses";
+
+/// Each [`BUILT_IN_ONLY`] phrase `text` says, its lines run together so a wrapped phrase is
+/// found. In Rust (`rust`) only comments count, with their markers dropped.
+fn built_in_only_claims(text: &str, rust: bool) -> Vec<&'static str> {
+    let body: Vec<&str> = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if rust {
+                line.strip_prefix("//")
+                    .map(|rest| rest.trim_start_matches(['/', '!']).trim())
+            } else {
+                Some(line)
+            }
+        })
+        .collect();
+    let joined = body.join(" ").to_lowercase();
+    BUILT_IN_ONLY
+        .iter()
+        .filter(|phrase| joined.contains(*phrase))
+        .copied()
+        .collect()
 }
 
 /// The blank-line-split paragraph of `doc` that contains `needle`, its lines joined by one
@@ -4449,11 +4427,12 @@ fn paragraph_with(doc: &str, needle: &str) -> String {
 }
 
 #[test]
-fn no_page_says_allow_unloads_mcp_tools() {
-    // afkd turns each `allow` item's tool into `--tools`, and claude's `--tools` bounds its
-    // built-in tools alone: an MCP tool stays loaded whatever it names. A page or a
-    // `crates/claude` comment that says a tool no item names is never loaded promises a bound
-    // the launch does not give, unless the passage says MCP tools are outside it.
+fn every_page_says_allow_bounds_mcp_tools_too() {
+    // An agent with an `allow` is started with `--strict-mcp-config` and only the MCP servers
+    // its items name, so `allow` bounds MCP tools as it bounds the built-in ones. A page or a
+    // `crates/claude` comment that still says it bounds built-in tools only describes the
+    // launch as it was, and each page that tells how `allow` works names the wildcard that
+    // gives a server's tools.
     let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
     let mut swept: Vec<(String, String, bool)> = swept_docs()
         .into_iter()
@@ -4481,37 +4460,46 @@ fn no_page_says_allow_unloads_mcp_tools() {
     let offenders: Vec<String> = swept
         .iter()
         .flat_map(|(rel, text, rust)| {
-            unbounded_tool_promises(text, *rust)
+            built_in_only_claims(text, *rust)
                 .into_iter()
-                .map(move |(line, phrase)| format!("{rel}:{line}: {phrase}"))
+                .map(move |phrase| format!("{rel}: {phrase}"))
         })
         .collect();
     assert!(
         offenders.is_empty(),
-        "a passage says a tool no `allow` item names is not there, but `--tools` bounds \
-         built-in tools only; say that MCP tools stay loaded (`deny=[ \"mcp__*\" ]`):\n  {}",
+        "a page says `allow` bounds built-in tools only, but it bounds MCP tools too, by a \
+         tool's full name or `{MCP_WILDCARD}`:\n  {}",
         offenders.join("\n  ")
     );
 
-    // The reference §7.2 says the bound and the way to take MCP tools away, and lang-v2 §9.1
-    // says the same.
+    // The settings section of each language page says the bound: the `allow` row names MCP
+    // tools, and a bullet names the wildcard, the strict launch and the `deny` that wins.
     for (doc, heading) in [
         (REFERENCE_MD, "### 7.2 Agent settings"),
         (LANG_V2_MD, "### 9.1 Settings"),
     ] {
         let text = doc_section(doc, heading);
-        for needle in ["built-in tools only", "`deny=[ \"mcp__*\" ]`"] {
-            assert!(text.contains(needle), "{heading} lacks {needle:?}");
-        }
         let line_with = |start: &str| {
             text.lines()
                 .find(|line| line.starts_with(start))
                 .unwrap_or_else(|| panic!("{heading} has no line opening {start:?}"))
         };
         assert!(
-            line_with("| `allow` |").contains("built-in tools"),
-            "{heading}: the `allow` row must say it bounds built-in tools"
+            line_with("| `allow` |").contains("MCP"),
+            "{heading}: the `allow` row must say it gives MCP tools too"
         );
+        let bullet = line_with("- **`allow` bounds MCP tools too.**");
+        for wanted in [
+            MCP_WILDCARD,
+            "--strict-mcp-config",
+            "`deny=[ \"mcp__*\" ]`",
+            FULL_NAME_NEEDS_A_REFUSING_MODE,
+        ] {
+            assert!(
+                bullet.contains(wanted),
+                "{heading}: the bullet lacks {wanted:?}"
+            );
+        }
         assert!(
             line_with("- **Own tools.**").contains("no built-in tool"),
             "{heading}: the Own tools bullet must say `allow=[ ]` leaves no built-in tool"
@@ -4523,56 +4511,55 @@ fn no_page_says_allow_unloads_mcp_tools() {
     ];
     for (doc, needle) in own_tools {
         let text = paragraph_with(doc, needle);
-        for wanted in ["MCP", "`deny=[ \"mcp__*\" ]`"] {
+        for wanted in [
+            MCP_WILDCARD,
+            "--strict-mcp-config",
+            "`deny=[ \"mcp__*\" ]`",
+            FULL_NAME_NEEDS_A_REFUSING_MODE,
+        ] {
             assert!(
                 text.contains(wanted),
                 "the {needle:?} paragraph lacks {wanted:?}"
             );
         }
     }
+    let spec = std::fs::read_to_string(root.join("spec/worker-execution.md"))
+        .expect("the worker execution spec reads");
+    let spec = paragraph_with(&spec, "**`allow` is the tools the worker has");
+    assert!(
+        spec.contains("mcp__<server>__*")
+            && spec.contains("--strict-mcp-config")
+            && spec.contains(FULL_NAME_NEEDS_A_REFUSING_MODE),
+        "the worker spec's `allow` item must say what an MCP item does: {spec}"
+    );
 
-    // Non-vacuity: a promise wrapped over lines is found at its passage's first line, in any
-    // case; naming MCP, losing the anchor or splitting bullets clears it; in Rust only
-    // comments count, and the qualified wording escapes the phrase.
-    let page = "With `allow` set, a tool no item names\nis never loaded.\n";
-    assert_eq!(unbounded_tool_promises(page, false), [(1, "never loaded")]);
-    let named = "With `allow` set, a tool no item names\nis never loaded; MCP tools stay.\n";
-    assert_eq!(unbounded_tool_promises(named, false), []);
+    // Non-vacuity: a phrase is found in any case, wrapped over lines, and in a Rust comment
+    // split by its markers; the new wording and a code string escape it.
+    let page = "`allow` bounds built-in\ntools Only.\n";
+    assert_eq!(built_in_only_claims(page, false), ["built-in tools only"]);
     assert_eq!(
-        unbounded_tool_promises("the daemon never loaded its config\n", false),
-        []
+        built_in_only_claims("This bounds BUILT-IN TOOLS ALONE.\n", false),
+        ["built-in tools alone"]
     );
-    let bullets = "- `allow` names tools.\n- A reader never seen before.\n";
-    assert_eq!(unbounded_tool_promises(bullets, false), []);
+    let doc = "/// `allow` bounds built-in\n/// tools only.\nfn f() {}\n";
+    assert_eq!(built_in_only_claims(doc, true), ["built-in tools only"]);
     assert_eq!(
-        unbounded_tool_promises("Text.\n\n`allow=[ ]` Gives It None.\n", false),
-        [(3, "gives it none")]
-    );
-    let doc = "/// Each item's tool is loaded (`--tools`), so\n\
-               /// a tool no item names is never seen.\n\
-               fn f() {}\n";
-    assert_eq!(unbounded_tool_promises(doc, true), [(1, "never seen")]);
-    let doc_mcp = "/// Each item's tool is loaded (`--tools`), so\n\
-                   /// a tool no item names is never seen, MCP tools aside.\n\
-                   fn f() {}\n";
-    assert_eq!(unbounded_tool_promises(doc_mcp, true), []);
-    assert_eq!(
-        unbounded_tool_promises("let s = \"`allow` loads no tool\";\n", true),
-        []
+        built_in_only_claims("let s = \"built-in tools only\";\n", true),
+        Vec::<&str>::new()
     );
     assert_eq!(
-        unbounded_tool_promises(
-            "// An empty `allow` loads no tool, and allows nothing.\n",
-            true
+        built_in_only_claims(
+            "`allow` bounds MCP tools too, and a built-in tool.\n",
+            false
         ),
-        [(1, "loads no tool")]
+        Vec::<&str>::new()
     );
     assert_eq!(
-        unbounded_tool_promises(
-            "// An empty `allow` loads no built-in tool, and allows nothing.\n",
-            true
+        built_in_only_claims(
+            "`allow=[ ]` gives it no built-in tool and no MCP server.\n",
+            false
         ),
-        []
+        Vec::<&str>::new()
     );
 }
 

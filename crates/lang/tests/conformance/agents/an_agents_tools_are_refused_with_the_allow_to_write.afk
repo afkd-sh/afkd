@@ -6,8 +6,10 @@
 // given a list of strings are refused with the list written in their place, and given
 // anything else are a parameter the call has not; in a block each is the unknown setting,
 // its hint the list written in its place. An allow rule under `Bypass_Permissions` refuses
-// nothing, a bare name in `deny` takes away a tool `allow` gives, and a kind whose own tools
-// take no rules refuses one in either list.
+// nothing, and an MCP tool's full name under it gives every tool of its server, so each is
+// refused, the full name with its server's wildcard as the hint; a bare name in `deny`
+// takes away a tool `allow` gives, and a kind whose own tools take no rules refuses one in
+// either list.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
 import "@test/scribe"
@@ -32,6 +34,7 @@ bypassed :: agent(claude) {
     "Read",
     "Bash(make *)", // error: under Bypass_Permissions the rule "Bash(make *)" refuses nothing // hint: drop permission_mode Bypass_Permissions, write "Bash" alone, or put what is refused in deny
     "Edit(src/**)", // error: under Bypass_Permissions the rule "Edit(src/**)" refuses nothing // hint: drop permission_mode Bypass_Permissions, write "Edit" alone, or put what is refused in deny
+    "mcp__github__create_pull_request", // error: under Bypass_Permissions the MCP tool "mcp__github__create_pull_request" gives every tool of its server // hint: write "mcp__github__*", or drop permission_mode Bypass_Permissions
   ]
 }
 
@@ -57,7 +60,9 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     writer := claude.agent(tools=[ "Edit" ]) // error: an agent's own tools go in allow // hint: write allow=[ "Edit" ]
     reader := claude.agent(permission_mode=Bypass_Permissions, allow=[ "Read(docs/**)" ]) // error: under Bypass_Permissions the rule "Read(docs/**)" refuses nothing // hint: drop permission_mode=Bypass_Permissions, write "Read" alone, or put what is refused in deny
+    tracker := claude.agent(permission_mode=Bypass_Permissions, allow=[ "mcp__jira_cloud__create_issue" ]) // error: under Bypass_Permissions the MCP tool "mcp__jira_cloud__create_issue" gives every tool of its server // hint: write "mcp__jira_cloud__*", or drop permission_mode=Bypass_Permissions
     _ = ask writer("write it")
     _ = ask reader("read it")
+    _ = ask tracker("file it")
   }
 }

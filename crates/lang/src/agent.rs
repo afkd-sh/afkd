@@ -38,7 +38,8 @@ pub struct AgentDecl {
     pub words: BTreeMap<String, String>,
     /// Whether an item of its `allow` and `deny` may be a rule, `"Bash(make *)"` (§9.1).
     pub rules: bool,
-    /// The setting word under which an allow rule refuses nothing, if the kind has one.
+    /// The setting word under which `allow` refuses nothing, if the kind has one: a rule in it
+    /// refuses nothing, and an MCP tool's full name gives its whole server.
     pub bypass: Option<Bypass>,
     /// Whether an agent of it calls procs as tools, its `~tools` (§9.8).
     pub tools: bool,
@@ -64,8 +65,9 @@ pub enum SettingType {
     Words(Vec<String>),
 }
 
-/// The setting word of an [`AgentDecl`] under which its allow rules refuse nothing:
-/// `permission_mode` set to `Bypass_Permissions`.
+/// The setting word of an [`AgentDecl`] under which its `allow` refuses nothing, as
+/// `permission_mode` set to `Bypass_Permissions` does: an allow rule refuses nothing, and an
+/// MCP tool's full name gives its whole server, so the two are load errors.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bypass {
     /// The setting's key.

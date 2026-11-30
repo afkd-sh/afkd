@@ -12,23 +12,45 @@ use std::time::SystemTime;
 /// runtime's, which afkd cannot reproduce.
 const MAX_NAME: usize = 200;
 
-/// The projects root the child's claude reads, from the value `child` gives each variable
-/// the child gets: `<CLAUDE_CONFIG_DIR>/projects`, else `<HOME>/.claude/projects`, else
-/// under `passwd_home`, where claude finds its home without a `HOME`. `None` when the
-/// winning value is empty or relative, rather than guess, or when there is none.
-pub(crate) fn projects_dir_from(
+/// Where the child's claude keeps its state, from the value `child` gives each variable the
+/// child gets: `<CLAUDE_CONFIG_DIR>` and the name to join to it, else `<HOME>` with the name
+/// to join under `.claude`, else the same under `passwd_home`, where claude finds its home
+/// without a `HOME`. `None` when the winning value is empty or relative, rather than guess,
+/// or when there is none.
+fn state_root(
     child: impl Fn(&str) -> Option<OsString>,
     passwd_home: Option<&Path>,
+    in_config: &str,
+    in_home: &str,
 ) -> Option<PathBuf> {
     let absolute = |value: PathBuf| Some(value).filter(|value| value.is_absolute());
     if let Some(config) = child("CLAUDE_CONFIG_DIR") {
-        return absolute(config.into()).map(|config| config.join("projects"));
+        return absolute(config.into()).map(|config| config.join(in_config));
     }
     let home = match child("HOME") {
         Some(home) => absolute(home.into())?,
         None => absolute(passwd_home?.to_path_buf())?,
     };
-    Some(home.join(".claude").join("projects"))
+    Some(home.join(in_home))
+}
+
+/// The projects root the child's claude reads: `<CLAUDE_CONFIG_DIR>/projects`, else
+/// `<HOME>/.claude/projects`, else under `passwd_home`; `None` as [`state_root`] says.
+pub(crate) fn projects_dir_from(
+    child: impl Fn(&str) -> Option<OsString>,
+    passwd_home: Option<&Path>,
+) -> Option<PathBuf> {
+    state_root(child, passwd_home, "projects", ".claude/projects")
+}
+
+/// The `.claude.json` the child's claude reads, which holds its user and local MCP servers:
+/// `<CLAUDE_CONFIG_DIR>/.claude.json`, else `<HOME>/.claude.json`, else under `passwd_home`;
+/// `None` as [`state_root`] says.
+pub(crate) fn claude_json_from(
+    child: impl Fn(&str) -> Option<OsString>,
+    passwd_home: Option<&Path>,
+) -> Option<PathBuf> {
+    state_root(child, passwd_home, ".claude.json", ".claude.json")
 }
 
 /// The folder claude keeps `dir`'s conversations in: each character that is not ASCII
@@ -109,31 +131,64 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    /// The projects root a claude child of `spec` reads, `passed` the daemon's names a
-    /// confined spawn passes, over a fake daemon environment, `account_home` the passwd
-    /// entry's.
+    /// Where a claude child's state is rooted: its config dir, or its home.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Base {
+        Config(PathBuf),
+        Home(PathBuf),
+    }
+
+    impl Base {
+        /// The projects root under it, and the `.claude.json` under it.
+        fn paths(&self) -> (PathBuf, PathBuf) {
+            match self {
+                Self::Config(dir) => (dir.join("projects"), dir.join(".claude.json")),
+                Self::Home(dir) => (dir.join(".claude/projects"), dir.join(".claude.json")),
+            }
+        }
+    }
+
+    /// The projects root and the `.claude.json` a claude child of `spec` reads, `passed` the
+    /// daemon's names a confined spawn passes, over a fake daemon environment,
+    /// `account_home` the passwd entry's.
     fn root(
         spec: &SpawnSpec,
         passed: Option<&[String]>,
         daemon: &BTreeMap<&str, &str>,
         account_home: Option<&Path>,
-    ) -> Option<PathBuf> {
-        projects_dir_from(
-            |name| spec.child_var(passed, name, |name| daemon.get(name).map(OsString::from)),
-            account_home,
+    ) -> (Option<PathBuf>, Option<PathBuf>) {
+        let child =
+            |name: &str| spec.child_var(passed, name, |name| daemon.get(name).map(OsString::from));
+        (
+            projects_dir_from(child, account_home),
+            claude_json_from(child, account_home),
         )
     }
 
+    /// Both paths are `expected`'s, or neither is found.
+    #[track_caller]
+    fn assert_roots(
+        got: &(Option<PathBuf>, Option<PathBuf>),
+        expected: Option<&Base>,
+        label: &str,
+    ) {
+        let expected = expected.map_or((None, None), |base| {
+            let (projects, json) = base.paths();
+            (Some(projects), Some(json))
+        });
+        assert_eq!(*got, expected, "{label}");
+    }
+
     #[test]
-    fn the_projects_root_follows_the_environment_the_child_gets() {
+    fn the_projects_root_and_claude_json_follow_the_environment_the_child_gets() {
         // (label, the child's spec, the names its sandbox passes, the daemon's variables,
-        // the root).
+        // the base both paths sit under).
         type Case<'a> = (
             &'a str,
             SpawnSpec,
             Option<&'a [String]>,
             &'a BTreeMap<&'a str, &'a str>,
-            Option<PathBuf>,
+            Option<Base>,
         );
         let config = "/srv/クロード ✓/config";
         let home = "/home/ünï 日本";
@@ -146,86 +201,86 @@ mod tests {
         let names = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
         let (nothing, home_only, config_only) =
             (names(&[]), names(&["HOME"]), names(&["CLAUDE_CONFIG_DIR"]));
-        let under_home = |home: &str| Path::new(home).join(".claude/projects");
-        let under_config = |config: &str| Path::new(config).join("projects");
+        let under_home = |home: &str| Some(Base::Home(home.into()));
+        let under_config = |config: &str| Some(Base::Config(config.into()));
         let cases: [Case<'_>; 9] = [
             (
                 "unconfined, the daemon's config dir",
                 SpawnSpec::new("claude"),
                 None,
                 &both,
-                Some(under_config(config)),
+                under_config(config),
             ),
             (
                 "unconfined, the daemon's home",
                 SpawnSpec::new("claude"),
                 None,
                 &only_home,
-                Some(under_home(home)),
+                under_home(home),
             ),
             (
                 "the task's config dir beats the daemon's",
                 with(&[("CLAUDE_CONFIG_DIR", task_config)]),
                 None,
                 &both,
-                Some(under_config(task_config)),
+                under_config(task_config),
             ),
             (
                 "the task's home loses to a config dir the child inherits",
                 with(&[("HOME", task_home)]),
                 None,
                 &both,
-                Some(under_config(config)),
+                under_config(config),
             ),
             (
                 "confined, passing nothing: the passwd home",
                 SpawnSpec::new("claude"),
                 Some(&nothing),
                 &both,
-                Some(account_home.join(".claude/projects")),
+                under_home(&account_home.to_string_lossy()),
             ),
             (
                 "confined, passing nothing: the task's home",
                 with(&[("HOME", task_home)]),
                 Some(&nothing),
                 &both,
-                Some(under_home(task_home)),
+                under_home(task_home),
             ),
             (
                 "confined, passing nothing: the task's config dir",
                 with(&[("CLAUDE_CONFIG_DIR", task_config)]),
                 Some(&nothing),
                 &both,
-                Some(under_config(task_config)),
+                under_config(task_config),
             ),
             (
                 "confined, passing HOME: the daemon's, its config dir ignored",
                 SpawnSpec::new("claude"),
                 Some(&home_only),
                 &both,
-                Some(under_home(home)),
+                under_home(home),
             ),
             (
                 "confined, passing CLAUDE_CONFIG_DIR: the daemon's",
                 SpawnSpec::new("claude"),
                 Some(&config_only),
                 &both,
-                Some(under_config(config)),
+                under_config(config),
             ),
         ];
         for (label, spec, passed, daemon, expected) in cases {
-            assert_eq!(
-                root(&spec, passed, daemon, Some(account_home)),
-                expected,
-                "{label}"
+            assert_roots(
+                &root(&spec, passed, daemon, Some(account_home)),
+                expected.as_ref(),
+                label,
             );
         }
 
         let none = BTreeMap::new();
-        assert_eq!(
-            root(&SpawnSpec::new("claude"), None, &none, None),
+        assert_roots(
+            &root(&SpawnSpec::new("claude"), None, &none, None),
             None,
-            "nothing anywhere"
+            "nothing anywhere",
         );
         for (label, vars) in [
             ("an empty config dir", [("CLAUDE_CONFIG_DIR", "")]),
@@ -233,21 +288,21 @@ mod tests {
             ("an empty home", [("HOME", "")]),
             ("a relative home", [("HOME", "home/ünï")]),
         ] {
-            assert_eq!(
-                root(&with(&vars), None, &none, Some(account_home)),
+            assert_roots(
+                &root(&with(&vars), None, &none, Some(account_home)),
                 None,
-                "{label}"
+                label,
             );
         }
-        assert_eq!(
-            root(
+        assert_roots(
+            &root(
                 &SpawnSpec::new("claude"),
                 None,
                 &none,
-                Some(Path::new("home"))
+                Some(Path::new("home")),
             ),
             None,
-            "a relative passwd home"
+            "a relative passwd home",
         );
     }
 

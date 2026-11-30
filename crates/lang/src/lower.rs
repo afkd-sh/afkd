@@ -1270,6 +1270,30 @@ mod tests {
                 &["Bash(rm *)"],
                 None,
             ),
+            (
+                &claude,
+                "Bypass_Permissions",
+                &["Read", "mcp__github__create_pull_request"],
+                &[],
+                Some(
+                    "under Bypass_Permissions the MCP tool \"mcp__github__create_pull_request\" \
+                     gives every tool of its server",
+                ),
+            ),
+            (
+                &claude,
+                "Bypass_Permissions",
+                &["Read", "mcp__github__*", "mcp__linear"],
+                &[],
+                None,
+            ),
+            (
+                &claude,
+                "Dont_Ask",
+                &["Read", "mcp__github__create_pull_request"],
+                &[],
+                None,
+            ),
         ] {
             match (made(kind, mode, allow, deny), refused) {
                 (Err(message), Some(refused)) => assert_eq!(message, refused),

@@ -6,10 +6,11 @@
 //   allow   what it has and may use: a tool's name gives all of it, and a rule such
 //           as "Bash(git *)" gives the tool for what the rule matches alone
 //   deny    what it may never do, names and rules, whatever allow gives
-//   MCP tools stay loaded whatever allow names; deny "mcp__*" takes them away
-// With no `allow` the agent has every tool. Unattended, nobody answers a prompt, so a
-// call no item allows is refused in every permission mode but Bypass_Permissions,
-// which takes no rule in `allow`. `deny` holds in every mode.
+//   MCP tools are bounded by allow too: "mcp__github__*" gives a server's tools, and a
+//   server no item names is never started; deny "mcp__*" takes them all away
+// With no `allow` the agent has every tool and every MCP server. Unattended, nobody answers
+// a prompt, so a call no item allows is refused in every permission mode but
+// Bypass_Permissions, which takes no rule in `allow`. `deny` holds in every mode.
 // These are SCOPING, not confinement: the OS jail stays the security boundary.
 //
 // A call can set its own timeout, model and effort, as in `ask reviewer(prompt, timeout=10m)`,

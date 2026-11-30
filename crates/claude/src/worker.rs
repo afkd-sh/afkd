@@ -293,10 +293,71 @@ impl ClaudeWorker {
     }
 }
 
+impl ClaudeWorker {
+    /// The MCP servers `task`'s agent is launched with: `None` for an agent with no `allow`,
+    /// which keeps every server claude finds, else the ones its `allow` names, taken from the
+    /// configurations claude would otherwise have read (reference §7.2). Those are read, from
+    /// the `.claude.json` the child's claude reads and the work dir's `.mcp.json`, only when
+    /// `allow` has an `mcp__` item.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkerError::Prepare`] when an `mcp__` item names a server no configuration sets up,
+    /// or a configuration file is malformed.
+    fn mcp_servers_for(
+        &self,
+        cfg: &ClaudeAgentConfig,
+        task: &WorkerTask,
+    ) -> Result<Option<BTreeMap<String, serde_json::Value>>, WorkerError> {
+        let Some(allow) = &cfg.allow else {
+            return Ok(None);
+        };
+        let names_mcp = allow
+            .iter()
+            .any(|item| afkd_lang::schema::item_tool(item).starts_with("mcp__"));
+        if !names_mcp {
+            return Ok(Some(BTreeMap::new()));
+        }
+        let name = task
+            .made
+            .as_ref()
+            .map_or(&task.agent_name, |made| &made.name);
+        let spec = self.spawn_spec(task, Vec::new(), PromptDelivery::Positional);
+        let passed = spec.passed_env(&task.sandbox).map_err(|err| {
+            WorkerError::Prepare(format!(
+                "agent '{name}': cannot tell where claude reads its MCP configuration: {err}"
+            ))
+        })?;
+        let claude_json = crate::projects::claude_json_from(
+            |var| spec.child_var(passed.as_deref(), var, |var: &str| std::env::var_os(var)),
+            afkd_system::host::passwd_home().as_deref(),
+        );
+        // claude keys its local scope by the directory it runs in, symlinks resolved.
+        let work_dir =
+            std::fs::canonicalize(&task.working_dir).unwrap_or_else(|_| task.working_dir.clone());
+        let mut configured =
+            crate::mcp_scope::configured_servers(&work_dir, claude_json.as_deref()).map_err(
+                |problem| {
+                    WorkerError::Prepare(format!("agent '{name}': MCP configuration {problem}"))
+                },
+            )?;
+        // afkd sets up the server of its `tools=` procs itself, under a name of its own, so an
+        // item naming it is known; `build_args` writes the server, never a selected one.
+        if task.tools.is_some() {
+            configured.insert(afkd_engine::mcp::SERVER.to_owned(), serde_json::Value::Null);
+        }
+        let mut selected = crate::mcp_scope::select(allow, &configured)
+            .map_err(|err| WorkerError::Prepare(format!("agent '{name}': {err}")))?;
+        selected.remove(afkd_engine::mcp::SERVER);
+        Ok(Some(selected))
+    }
+}
+
 impl Worker for ClaudeWorker {
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
         let cfg = self.config_for(task)?;
         let cfg = cfg.as_ref();
+        let servers = self.mcp_servers_for(cfg, task)?;
 
         // A `--plugin-dir` plugin loads nothing without its manifest, so write it into the
         // staged skills dir before the spawn, in afkd's own scratch. Best-effort: the agent
@@ -337,6 +398,7 @@ impl Worker for ClaudeWorker {
                 session,
                 schema.as_deref(),
                 task.tools.as_ref(),
+                servers.as_ref(),
                 delivery,
             )
         };
@@ -1501,6 +1563,265 @@ done"#,
             recorded(&record),
             vec!["do the thing".to_owned(), "and one more thing".to_owned()],
             "both frames crossed the launcher prefix into the confined child"
+        );
+    }
+
+    /// A host of MCP servers: a HOME whose `.claude.json` sets up `jira` for the user, and a
+    /// work dir whose `.mcp.json` sets up `tracker` and `linear`, under unicode names. The
+    /// stub records its argv one argument per line.
+    struct McpHost {
+        _dir: tempfile::TempDir,
+        _stub_dir: tempfile::TempDir,
+        work: std::path::PathBuf,
+        record: std::path::PathBuf,
+        worker: ClaudeWorker,
+        home: std::path::PathBuf,
+    }
+
+    impl McpHost {
+        fn new(configs: BTreeMap<String, ClaudeAgentConfig>) -> Self {
+            let dir = tempfile::TempDir::new().unwrap();
+            let home = dir.path().join("hôme 日本");
+            let work = dir.path().join("répo ✓");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::write(
+                home.join(".claude.json"),
+                r#"{"mcpServers":{"jira":{"type":"http","url":"https://jira.example/mcp"}}}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                work.join(".mcp.json"),
+                r#"{"mcpServers":{"tracker":{"command":"gh-mcp","args":["--ü"]},"linear":{"command":"lin-mcp"}}}"#,
+            )
+            .unwrap();
+            let record = dir.path().join("argv");
+            let (stub_dir, script) = shell_stub(&format!(
+                "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\nprintf '%s\\n' '{SUCCESS_ENVELOPE}'",
+                record.display()
+            ));
+            let worker = ClaudeWorker::with_program(
+                script.to_string_lossy().into_owned(),
+                ChildProcessGroups::new(),
+                configs,
+            );
+            Self {
+                _dir: dir,
+                _stub_dir: stub_dir,
+                work,
+                record,
+                worker,
+                home,
+            }
+        }
+
+        /// A task of agent `name` in the work dir, with a `tools=` server mounted and the
+        /// child's HOME and config dir this host's.
+        fn task(&self, name: &str, made: Option<Arc<afkd_lang::Agent>>) -> WorkerTask {
+            let mut task = WorkerTask::new(name, crate::WORKER_KIND, "go", &self.work);
+            task.made = made;
+            task.tools = Some(afkd_engine::tools::ToolMount {
+                command: "/bin/afkd".into(),
+                args: vec!["tool-proxy".into(), "/tmp/s".into()],
+                dir: "/tmp".into(),
+                read_only: Vec::new(),
+            });
+            for var in ["HOME", "CLAUDE_CONFIG_DIR"] {
+                task.extra_env
+                    .insert(var.to_owned(), self.home.to_string_lossy().into_owned());
+            }
+            task
+        }
+
+        /// The argv the stub saw for `task`.
+        fn argv(&self, task: &WorkerTask) -> Vec<String> {
+            let _ = std::fs::remove_file(&self.record);
+            let outcome = run_until_launched(&self.worker, task);
+            assert!(
+                matches!(outcome, RunOutcome::Finished { .. }),
+                "{outcome:?}"
+            );
+            std::fs::read_to_string(&self.record)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    fn list_entry(key: &str, values: &[&str]) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 5,
+            value: Some(SettingsValue::List(
+                values.iter().map(|v| (*v).into()).collect(),
+            )),
+            block: None,
+        }
+    }
+
+    /// The servers of the one `--mcp-config` in `argv`, by name.
+    fn config_servers(argv: &[String]) -> Vec<String> {
+        let at = argv.iter().position(|arg| arg == "--mcp-config").unwrap();
+        let config: serde_json::Value = serde_json::from_str(&argv[at + 1]).unwrap();
+        config["mcpServers"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// An agent with an `allow` is launched strictly, with the servers it names from the
+    /// user's and the work dir's configuration and the one of its `tools=`; with no `allow`,
+    /// as before; for a declared agent and a made one alike.
+    #[test]
+    fn an_allow_hands_claude_only_the_servers_it_names() {
+        let allowing = |allow: &[&str]| ClaudeAgentConfig {
+            allow: Some(allow.iter().map(|item| (*item).to_owned()).collect()),
+            ..ClaudeAgentConfig::default()
+        };
+        let names = |agent: &str| {
+            BTreeMap::from([
+                (
+                    format!("{agent}-names"),
+                    allowing(&["Read", "mcp__tracker__*", "mcp__jira__create_issue"]),
+                ),
+                (format!("{agent}-plain"), allowing(&["Read", "Edit"])),
+                (format!("{agent}-open"), ClaudeAgentConfig::default()),
+            ])
+        };
+        let host = McpHost::new(names("declared"));
+
+        for (agent, allow) in [
+            (
+                "declared-names",
+                &["Read", "mcp__tracker__*", "mcp__jira__create_issue"][..],
+            ),
+            ("declared-plain", &["Read", "Edit"][..]),
+        ] {
+            let argv = host.argv(&host.task(agent, None));
+            let made = host.task("pick::writer", Some(made(vec![list_entry("allow", allow)])));
+            assert_eq!(
+                host.argv(&made),
+                argv,
+                "{agent}: a made agent launches alike"
+            );
+            assert!(
+                argv.iter().any(|arg| arg == "--strict-mcp-config"),
+                "{argv:?}"
+            );
+            let servers = config_servers(&argv);
+            if agent == "declared-names" {
+                assert_eq!(servers, ["afkd", "jira", "tracker"], "{argv:?}");
+            } else {
+                assert_eq!(servers, ["afkd"], "{argv:?}");
+            }
+            let at = argv
+                .iter()
+                .position(|arg| arg == "--allowed-tools")
+                .unwrap();
+            assert!(
+                argv[at..].iter().any(|arg| arg == "mcp__afkd"),
+                "the procs are allowed: {argv:?}"
+            );
+        }
+
+        let argv = host.argv(&host.task("declared-open", None));
+        assert!(
+            !argv.iter().any(|arg| arg == "--strict-mcp-config"),
+            "no allow: every server loads: {argv:?}"
+        );
+        assert_eq!(config_servers(&argv), ["afkd"]);
+        let made_open = host.task("pick::writer", Some(made(Vec::new())));
+        assert!(!host
+            .argv(&made_open)
+            .iter()
+            .any(|arg| arg == "--strict-mcp-config"));
+    }
+
+    /// The server of an agent's `tools=` procs is set up by afkd, so an `allow` item naming
+    /// it is no unknown server; without `tools=` it is one.
+    #[test]
+    fn an_item_naming_the_tools_server_is_not_an_unknown_server() {
+        let allowing = |allow: &[&str]| ClaudeAgentConfig {
+            allow: Some(allow.iter().map(|item| (*item).to_owned()).collect()),
+            ..ClaudeAgentConfig::default()
+        };
+        let host = McpHost::new(BTreeMap::from([
+            (
+                "one".to_owned(),
+                allowing(&["Read", "mcp__afkd__whoami", "mcp__tracker__*"]),
+            ),
+            ("all".to_owned(), allowing(&["mcp__afkd__*"])),
+        ]));
+        for agent in ["one", "all"] {
+            let argv = host.argv(&host.task(agent, None));
+            let expected: &[&str] = if agent == "one" {
+                &["afkd", "tracker"]
+            } else {
+                &["afkd"]
+            };
+            assert_eq!(config_servers(&argv), expected, "{agent}: {argv:?}");
+        }
+
+        let mut bare = host.task("all", None);
+        bare.tools = None;
+        match host.worker.run(&bare) {
+            Err(WorkerError::Prepare(message)) => assert_eq!(
+                message,
+                "agent 'all': allow names MCP server \"afkd\", which no MCP configuration sets up"
+            ),
+            other => panic!("expected a refused start: {other:?}"),
+        }
+    }
+
+    /// An `allow` naming a server no configuration sets up fails the start, naming it, and
+    /// a malformed file names itself; neither launches claude. A file is read only when an
+    /// `mcp__` item is there.
+    #[test]
+    fn an_unknown_server_or_a_malformed_file_fails_the_start() {
+        let allowing = |allow: &[&str]| ClaudeAgentConfig {
+            allow: Some(allow.iter().map(|item| (*item).to_owned()).collect()),
+            ..ClaudeAgentConfig::default()
+        };
+        let host = McpHost::new(BTreeMap::from([
+            ("unknown".to_owned(), allowing(&["Read", "mcp__jïra__*"])),
+            ("reading".to_owned(), allowing(&["Read"])),
+            ("naming".to_owned(), allowing(&["mcp__tracker__*"])),
+        ]));
+        let refused = |task: &WorkerTask| match host.worker.run(task) {
+            Err(WorkerError::Prepare(message)) => message,
+            other => panic!("expected a refused start: {other:?}"),
+        };
+
+        let message = refused(&host.task("unknown", None));
+        assert_eq!(
+            message,
+            "agent 'unknown': allow names MCP server \"jïra\", which no MCP configuration sets up"
+        );
+        let made_task = host.task(
+            "pick::writer",
+            Some(made(vec![list_entry("allow", &["mcp__nope__x"])])),
+        );
+        assert_eq!(
+            refused(&made_task),
+            "agent 'pick::writer': allow names MCP server \"nope\", which no MCP configuration sets up"
+        );
+        assert!(!host.record.exists(), "claude was never started");
+
+        let project = host.work.join(".mcp.json");
+        std::fs::write(&project, "{ not json").unwrap();
+        let message = refused(&host.task("naming", None));
+        assert!(
+            message.starts_with("agent 'naming': ")
+                && message.contains(&*project.to_string_lossy()),
+            "{message}"
+        );
+        let argv = host.argv(&host.task("reading", None));
+        assert!(
+            argv.iter().any(|arg| arg == "--strict-mcp-config"),
+            "{argv:?}"
         );
     }
 }

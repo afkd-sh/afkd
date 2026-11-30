@@ -79,14 +79,16 @@ pub struct ClaudeAgentConfig {
     pub effort: Option<String>,
     /// Permission mode, one of `PERMISSION_MODES`.
     pub permission_mode: Option<String>,
-    /// The built-in tools the agent has, and what it may use, each a tool's name (`Edit`) or a
-    /// rule on one (`Bash(make *)`), or `None` for every tool. Each item's tool is loaded
-    /// (`--tools`), so a built-in tool no item names is never seen; `--tools` leaves MCP tools
-    /// loaded, and only `deny` (`mcp__*`) or a mode that refuses bounds them. The item itself
-    /// runs without asking (`--allowed-tools`): under `-p` nobody can answer a prompt, so a
-    /// call no item allows is refused in every mode but `bypassPermissions`. Scoping, not
-    /// confinement: Claude enforces it on itself, and the OS sandbox remains the security
-    /// boundary.
+    /// The tools the agent has, and what it may use, each a tool's name (`Edit`) or a rule on
+    /// one (`Bash(make *)`), or `None` for every tool. Each built-in item's tool is loaded
+    /// (`--tools`), so a built-in tool no item names is never seen. An MCP tool is named by
+    /// its full name (`mcp__github__create_pull_request`) or a server's wildcard
+    /// (`mcp__github__*`), and only the servers the items name are started
+    /// (`--strict-mcp-config`), taken from the configurations claude would otherwise have
+    /// read; the procs of `tools=` are never bounded. The item itself runs without asking
+    /// (`--allowed-tools`): under `-p` nobody can answer a prompt, so a call no item allows is
+    /// refused in every mode but `bypassPermissions`. Scoping, not confinement: Claude
+    /// enforces it on itself, and the OS sandbox remains the security boundary.
     pub allow: Option<Vec<String>>,
     /// What the agent may never do, tool names and rules (`--disallowed-tools`), forwarded
     /// verbatim; it wins over `allow` in every mode, `bypassPermissions` included.

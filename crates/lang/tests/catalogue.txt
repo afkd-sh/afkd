@@ -2990,6 +2990,11 @@ daemon.afk:5:27: error: under Bypass_Permissions the rule "Bash(make — 日本 
   allow           "Read", "Bash(make — 日本 *)"
                           ^^^^^^^^^^^^^^^^^^^^^
   hint: drop permission_mode Bypass_Permissions, write "Bash" alone, or put what is refused in deny
+== settings/mcp_tool_under_bypass ==
+daemon.afk:5:27: error: under Bypass_Permissions the MCP tool "mcp__jïra_日本__create_issue" gives every tool of its server
+  allow           "Read", "mcp__jïra_日本__create_issue"
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write "mcp__jïra_日本__*", or drop permission_mode Bypass_Permissions
 == settings/deny_takes_away_an_allowed_tool ==
 daemon.afk:5:9: error: deny takes away Bash, which allow gives
   deny  "Bash"
