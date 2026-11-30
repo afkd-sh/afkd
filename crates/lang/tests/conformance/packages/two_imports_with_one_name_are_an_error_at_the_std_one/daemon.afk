@@ -1,8 +1,8 @@
 // case: fail
 // spec: 12.5, 12.6
 // A package, a plugin and another std import each already bind the name: the error is
-// at the std import, and either import's `as` is the fix. A top-level name is the §3.5
-// clash, while a local may shadow it.
+// at the std import, and either import's `as` is the fix. A top-level name or a local
+// taking an import's name is refused at its own declaration (§12.6).
 import "afkd" as fs
 import "std:fs" // error: "fs" is also a std package imported in this file // note: the std package import is here (daemon.afk:6) // hint: import one of them under another name: import "std:fs" as std_fs or import "afkd" as std_afkd
 import "std:git" as kanban // error: "kanban" is also a plugin imported in this file // note: the plugin import is here (daemon.afk:12) // hint: import one of them under another name: import "std:git" as std_git or import "@test/kanban" as test_kanban

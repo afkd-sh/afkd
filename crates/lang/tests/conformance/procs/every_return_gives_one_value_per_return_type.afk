@@ -9,8 +9,8 @@ too_many :: proc() -> str, int {
   return "a", 1, true // error: return gives 3 values, but proc "too_many" returns 2 // hint: give one value per return type, comma-separated: (str, int)
 }
 
-bare :: proc(ok: bool) -> str, int {
-  if ok {
+bare :: proc(flag: bool) -> str, int {
+  if flag {
     return // error: return needs 2 values: (str, int) // hint: return them comma-separated: return …, …
   }
   return "it's", 2

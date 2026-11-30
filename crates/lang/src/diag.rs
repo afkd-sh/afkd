@@ -93,9 +93,6 @@ pub enum Lint {
     TooManyPositionals,
     /// A proc whose body holds more than 100 lines of code.
     TooManyLines,
-    /// A read of a top-level, imported or prelude name in a proc or slot that also declares a
-    /// local or a parameter of that name.
-    ShadowedName,
     /// A local, a parameter or an arm's binding declared `mut` that nothing changes.
     UnusedMut,
     /// A local, a loop variable or an arm's binding that nothing reads.
@@ -139,7 +136,7 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 33] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::DigitGrouping,
@@ -155,7 +152,6 @@ impl Lint {
         Self::RedundantAs,
         Self::TooManyPositionals,
         Self::TooManyLines,
-        Self::ShadowedName,
         Self::UnusedMut,
         Self::UnusedVariable,
         Self::UnusedParameter,
@@ -195,7 +191,6 @@ impl Lint {
             Self::RedundantAs => "redundant-as",
             Self::TooManyPositionals => "too-many-positionals",
             Self::TooManyLines => "too-many-lines",
-            Self::ShadowedName => "shadowed-name",
             Self::UnusedMut => "unused-mut",
             Self::UnusedVariable => "unused-variable",
             Self::UnusedParameter => "unused-parameter",

@@ -30,7 +30,7 @@ fn hint_of(text: &str) -> String {
 fn a_habit_word_gets_one_hint_in_code_in_a_setting_and_as_a_bare_word() {
     let code = |word: &str| {
         hint_of(&format!(
-            "go :: proc() {{\n  ok := {word}\n  $ echo \"#{{ok}} ✓\"\n}}\n"
+            "go :: proc() {{\n  done := {word}\n  $ echo \"#{{done}} ✓\"\n}}\n"
         ))
     };
     let setting = |key: &str, word: &str| {
@@ -63,5 +63,5 @@ fn a_habit_word_gets_one_hint_in_code_in_a_setting_and_as_a_bare_word() {
     let never = "only a bool? holds nil; a bool never does";
     assert_eq!(setting("autostart", "nil"), never);
     assert_eq!(bare("nil"), never);
-    assert!(code("nil").starts_with("ok := takes its type from its value"));
+    assert!(code("nil").starts_with("done := takes its type from its value"));
 }

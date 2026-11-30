@@ -1,0 +1,77 @@
+// case: fail
+// spec: 4.4, 6.2, 12.5, 12.6
+// A parameter of a proc, of a slot's proc, of a local proc and of a proc written inline takes
+// no name already in scope: a top-level name of the package, a package, plugin or std import
+// of the file (an `as` name included), a prelude function or, in a local proc, a parameter
+// of the proc around it (§12.6).
+import "afkd"; import "svc:manual"; import "std:list"; import "std:path"; import "std:str" as text
+import "shared"
+import "@test/kanban"
+
+report :: proc(line: str) {
+  $ echo "report: #{line}"
+}
+
+package_and_top :: proc(report: int, shared: int) { _ = report; _ = shared } // error: `report` is already a top-level name of package main // note: declared here (daemon.afk:11) // hint: give it another name // error: `shared` is already the package shared // note: imported here (daemon.afk:8) // hint: give it another name
+
+plugin_and_std :: proc(kanban: int, path: int) { _ = kanban; _ = path } // error: `kanban` is already the plugin @test/kanban // note: imported here (daemon.afk:9) // error: `path` is already the package std:path // note: imported here (daemon.afk:7)
+
+as_and_prelude :: proc(text: int, len: int) { _ = text; _ = len } // error: `text` is already the package std:str // note: imported here (daemon.afk:7) // error: `len` is already the prelude function len // hint: give it another name
+
+more_prelude :: proc(fail: int, sh: int, exec: int) { _ = fail; _ = sh; _ = exec } // error: `fail` is already the prelude function fail // error: `sh` is already the prelude function sh // error: `exec` is already the prelude function exec
+
+last_prelude :: proc(ok: int, inspect: int, float: int) { _ = ok; _ = inspect; _ = float } // error: `ok` is already the prelude function ok // error: `inspect` is already the prelude function inspect // error: `float` is already the prelude function float
+
+outer :: proc(target: str, line_count: int) {
+  helper :: proc(target: str, report: int) { _ = target; _ = report } // error: `target` is already a parameter // note: declared here (daemon.afk:25) // hint: give it another name // error: `report` is already a top-level name of package main // note: declared here (daemon.afk:11)
+  other :: proc(line_count: int) { _ = line_count } // error: `line_count` is already a parameter // note: declared here (daemon.afk:25)
+  helper(target, 1)
+  other(line_count)
+}
+
+inline :: proc(items: list[str]) -> list[str] {
+  list.filter(items, proc(path: str) -> bool { len(path) > 1 }) // error: `path` is already the package std:path // note: imported here (daemon.afk:7)
+}
+
+inline_value :: proc(items: list[str]) -> list[str] {
+  keep := proc(shared: str) -> bool { len(shared) > 1 } // error: `shared` is already the package shared // note: imported here (daemon.afk:8) // warning: keep reads nothing of the code around it, so name it with ::
+  list.filter(items, keep)
+}
+
+repo :: proc() -> str {
+  shared.REPO
+}
+
+base_of :: proc(p: str) -> str {
+  path.base(p)
+}
+
+upper :: proc(s: str) -> str {
+  text.upper(s)
+}
+
+plugin_type :: proc(_card: kanban.Card?) {
+  $ echo "看板"
+}
+
+first_slot :: service(manual) {
+  on_run proc(path: afkd.Run) { // error: `path` is already the package std:path // note: imported here (daemon.afk:7) // hint: give it another name
+    _ = path
+    package_and_top(1, 2)
+    plugin_and_std(1, 2)
+    as_and_prelude(1, 2)
+    more_prelude(1, 2, 3)
+    last_prelude(1, 2, 3)
+    outer("日本", 1)
+    _ = inline([ "a" ])
+    _ = inline_value([ "a" ])
+    plugin_type(nil)
+    report("#{base_of(upper(repo()))}")
+  }
+}
+
+second_slot :: service(manual) {
+  on_run proc(report: afkd.Run) { // error: `report` is already a top-level name of package main // note: declared here (daemon.afk:11)
+    _ = report
+  }
+}

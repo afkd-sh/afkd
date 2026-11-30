@@ -303,8 +303,9 @@ impl Locals {
 }
 
 /// Where the builder is: the file and its package, and the locals, parameters and loop
-/// variables in scope. A local, a parameter or a loop variable shadows a top-level, imported
-/// or prelude name in its scope (§3.5), so a name is looked up here before the package's.
+/// variables in scope. A local, a parameter or a loop variable takes no name the package, an
+/// import or the prelude holds (§12.6), so a name is read as a local's or as the package's,
+/// never both.
 struct Cx<'b> {
     file: FileId,
     /// The file's path, as the loader read it.
@@ -330,7 +331,9 @@ impl Cx<'_> {
     }
 
     /// Whether `name` is looked up in the package, its imports and std: not `_` or a
-    /// local.
+    /// local. The `is_local` guard stays because a local may still take the default name of a
+    /// std package its file does not import, which the lookup would otherwise read as that
+    /// package.
     fn is_top(&self, name: &str) -> bool {
         name != "_" && !self.is_local(name)
     }
@@ -1399,7 +1402,7 @@ impl<'a> Builder<'a> {
                 ..
             } => {
                 let left = self.fold_value(cx, lhs);
-                let Some(reason) = rhs.fail_call().filter(|_| cx.is_top("fail")) else {
+                let Some(reason) = rhs.fail_call() else {
                     // Both sides are evaluated, as a constant's are.
                     let right = self.fold_value(cx, rhs);
                     return Some(coalesced(left?, right?));
@@ -2046,7 +2049,7 @@ impl<'a> Builder<'a> {
             ast::StmtKind::Break => StmtKind::Break,
             ast::StmtKind::Continue => StmtKind::Continue,
             ast::StmtKind::Block(block) => StmtKind::Block(self.block(cx, block)),
-            ast::StmtKind::Expr(value) => match value.fail_call().filter(|_| cx.is_top("fail")) {
+            ast::StmtKind::Expr(value) => match value.fail_call() {
                 Some(reason) => StmtKind::Fail(reason.map(|reason| self.expr(cx, reason))),
                 None => StmtKind::Expr(self.expr(cx, value)),
             },
@@ -2408,7 +2411,7 @@ impl<'a> Builder<'a> {
                 Expr::Value(self.load_call(cx, expr.span).unwrap_or_else(poisoned))
             }
             ExprKind::Call { callee, args } => match (
-                expr.fail_call().filter(|_| cx.is_top("fail")),
+                expr.fail_call(),
                 self.result_calls.get(&(cx.file, callee.span)).copied(),
             ) {
                 (Some(reason), _) => {

@@ -2,8 +2,8 @@
 // spec: 6.1, 4.8
 import "std:fs"; import "std:git"
 
-pick :: proc(ok: bool) -> str {
-  if ok { return "yes" }
+pick :: proc(flag: bool) -> str {
+  if flag { return "yes" }
 } // error: proc "pick" can reach its end without returning str // hint: end the body on its value, or every path with return or fail(…)
 
 scan :: proc(xs: list[str]) -> int {
@@ -21,10 +21,10 @@ first :: proc(xs: list[str]) -> str {
 
 Decision :: enum { Go, Stop, Wait }
 
-decide :: proc(ok: bool) -> Decision {
-  if ok {
+decide :: proc(flag: bool) -> Decision {
+  if flag {
     Go
-  } else if !ok {
+  } else if !flag {
     fail("not ok: 日本語の理由")
   } else {
     Wait

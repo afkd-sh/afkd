@@ -9,10 +9,10 @@ last :: proc(reason: str) -> int {
   fail(reason)
 }
 
-pick :: proc(ok: bool) -> int, str {
-  if ok {
+pick :: proc(flag: bool) -> int, str {
+  if flag {
     return 1, "日本 ✓"
-  } else if !ok {
+  } else if !flag {
     fail()
   } else {
     fail("never — 決して")

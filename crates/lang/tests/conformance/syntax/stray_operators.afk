@@ -8,7 +8,7 @@ Z :: 1m~2m // error: unexpected `~` // hint: `~` makes a jitter range only as a 
 gate :: proc(a: bool, _b: bool) {
   _ready := a | b // error: unexpected `|` // hint: `||` is logical or
 }
-f :: proc(ok: bool) {
-  n := ok ? 1 : 2 // error: unexpected `?` // hint: `??` gives a fallback for nil; `T?` is an optional type
+f :: proc(flag: bool) {
+  n := flag ? 1 : 2 // error: unexpected `?` // hint: `??` gives a fallback for nil; `T?` is an optional type
   $ echo "日本 #{n}"
 }

@@ -1,0 +1,29 @@
+import "afkd"; import "std:fs"; import "ai:claude"; import "std:str" as text; import "@test/kanban"
+
+GLOBAL :: 1
+
+shadowy :: proc(diff: str) {
+  early := 1; _ = early; _ = diff // error: `early` is already a local definition // note: declared here (apps/shadow.afk:8) // hint: give it another name
+  diff :: agent(claude) { model "opus" } // error: `diff` is already a parameter // note: declared here (apps/shadow.afk:5) // hint: give it another name
+  early :: proc() {
+  }
+  GLOBAL :: 3 // error: `GLOBAL` is already a top-level name of package apps // note: declared here (apps/shadow.afk:3) // hint: give it another name
+  fs :: proc() { // error: `fs` is already the package std:fs // note: imported here (apps/shadow.afk:1) // hint: give it another name
+  }
+  OUTER :: 5
+  {
+    OUTER :: 6 // error: `OUTER` is already a local definition // note: declared here (apps/shadow.afk:13) // hint: give it another name
+  }
+  late :: agent(claude) { model "opus" }
+  late := 7; _ = late // error: `late` is already a local definition // note: declared here (apps/shadow.afk:17) // hint: give it another name
+  TWICE :: 1
+  TWICE :: 2 // error: "TWICE" is declared twice in this block // note: the first is here (apps/shadow.afk:19) // hint: rename one of them, or delete one
+  Mixed :: struct { a: int }
+  MIXED :: 3 // error: "MIXED" and "Mixed" differ only in case // note: "Mixed" is declared here (apps/shadow.afk:21) // hint: names are case-sensitive but must not differ only in case; rename one
+  len :: proc() { // error: `len` is already the prelude function len // hint: give it another name
+  }
+  text :: proc() { // error: `text` is already the package std:str // note: imported here (apps/shadow.afk:1) // hint: give it another name
+  }
+  kanban :: proc() { // error: `kanban` is already the plugin @test/kanban // note: imported here (apps/shadow.afk:1) // hint: give it another name
+  }
+}

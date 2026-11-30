@@ -621,8 +621,8 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                 "jobs/jobs.afk",
                 format!(
                     "import \"std:fs\" as fs\nimport \"std:path\"\n\nShipTarget :: struct {{\n  \
-                     path: str,\n}}\n\nship :: proc(path: str) {{\n  \
-                     target := ShipTarget{{ path: path }}\n  \
+                     path: str,\n}}\n\nship :: proc(dir: str) {{\n  \
+                     target := ShipTarget{{ path: dir }}\n  \
                      _ = fs.write_file(\"#{{target.path}}/ノート.md\", \"夜間 ✓\")\n}}\n\n\
                      list_phase_names :: proc() -> list[str] {{\n  return [\"準備\", \"実行\"]\n}}\n\n\
                      {wide}\n"

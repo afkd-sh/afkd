@@ -7,39 +7,39 @@
 // field value is.
 import "afkd"; import "svc:manual"
 
-Check :: struct { name: str, ok: bool, log: str }
+Check :: struct { name: str, good: bool, log: str }
 
 Run_Result :: struct { name: str, code: int }
 
-X :: Check{ name, ok: true, log: "" } // error: "name" is not declared // hint: give it a value: name: … // warning: write X as a settings body
+X :: Check{ name, good: true, log: "" } // error: "name" is not declared // hint: give it a value: name: … // warning: write X as a settings body
 
 pick :: proc() -> str {
   "café — カフェ"
 }
 
 from_result :: proc(a: Run_Result) -> Check {
-  Check{ a.name, ok: a.code == 0, log: "" } // error: a field alone takes a plain name // hint: write name: a.name
+  Check{ a.name, good: a.code == 0, log: "" } // error: a field alone takes a plain name // hint: write name: a.name
 }
 
 from_call :: proc() -> Check {
-  Check{ pick(), ok: true, log: "" } // error: Check is missing field "name" // hint: add name: … to the literal // error: a field alone takes a plain name // hint: write name: pick()
+  Check{ pick(), good: true, log: "" } // error: Check is missing field "name" // hint: add name: … to the literal // error: a field alone takes a plain name // hint: write name: pick()
 }
 
 nothing_in_scope :: proc() -> Check {
-  Check{ name, ok: true, log: "日本" } // error: "name" is not declared // hint: give it a value: name: …
+  Check{ name, good: true, log: "日本" } // error: "name" is not declared // hint: give it a value: name: …
 }
 
-no_such_field :: proc(name: str, ok: bool, log: str) -> Check {
+no_such_field :: proc(name: str, good: bool, log: str) -> Check {
   path := "/srv/日本"
-  Check{ name, ok, log, path } // error: Check has no field "path" // hint: its fields are name, ok and log
+  Check{ name, good, log, path } // error: Check has no field "path" // hint: its fields are name, good and log
 }
 
 wrong_type :: proc(name: int) -> Check {
-  Check{ name, ok: true, log: "" } // error: expected str, found int // note: field name of Check is declared here (daemon.afk:10) // note: "name" is an int, declared here (daemon.afk:37) // hint: interpolate it: "#{name}"
+  Check{ name, good: true, log: "" } // error: expected str, found int // note: field name of Check is declared here (daemon.afk:10) // note: "name" is an int, declared here (daemon.afk:37) // hint: interpolate it: "#{name}"
 }
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo "#{from_result(Run_Result{ name: "x", code: 0 }).ok}"
+    $ echo "#{from_result(Run_Result{ name: "x", code: 0 }).good}"
   }
 }

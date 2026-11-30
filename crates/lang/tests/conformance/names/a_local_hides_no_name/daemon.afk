@@ -1,0 +1,135 @@
+// case: fail
+// spec: 4.3, 4.5, 4.6, 4.14, 12.5, 12.6, 14.2, 14.19
+// No name a program declares hides another already in scope: a local, a typed or destructured
+// local, a loop variable, a match arm's binding and a pattern-if's binding are each refused
+// at their declaration when they take a top-level name of the package, a package, plugin or
+// std import of the file (an `as` name included) or a prelude function (§12.6). Each is
+// bound all the same, so its reads report nothing more.
+import "afkd"; import "svc:manual"; import "std:path"; import "std:str" as text
+import "shared"
+import "@test/kanban"
+
+ROOT :: "/srv/リポ"
+
+report :: proc(line: str) {
+  $ echo "report: #{line}"
+}
+
+pair :: proc() -> int, str {
+  return 1, "日本"
+}
+
+lookup :: proc(name: str) -> result[int, str] {
+  Ok(len(name))
+}
+
+count :: proc(name: str) -> result[int, int] {
+  Ok(len(name))
+}
+
+repo :: proc() -> str {
+  shared.REPO
+}
+
+base_of :: proc(p: str) -> str {
+  path.base(p)
+}
+
+upper :: proc(s: str) -> str {
+  text.upper(s)
+}
+
+plugin_type :: proc(_card: kanban.Card?) {
+  $ echo "看板"
+}
+
+srv_root :: proc() -> str {
+  ROOT
+}
+
+declared :: proc() {
+  report := 1; _ = report // error: `report` is already a top-level name of package main // note: declared here (daemon.afk:14) // hint: give it another name
+  ROOT := 2; _ = ROOT // error: local "ROOT" is not lower_snake // error: `ROOT` is already a top-level name of package main // note: declared here (daemon.afk:12)
+  shared := 3; _ = shared // error: `shared` is already the package shared // note: imported here (daemon.afk:9) // hint: give it another name
+  kanban := 4; _ = kanban // error: `kanban` is already the plugin @test/kanban // note: imported here (daemon.afk:10)
+  path := 5; _ = path // error: `path` is already the package std:path // note: imported here (daemon.afk:8)
+  text := 6; _ = text // error: `text` is already the package std:str // note: imported here (daemon.afk:8)
+  len := 7; _ = len // error: `len` is already the prelude function len // hint: give it another name
+  fail := 8; _ = fail // error: `fail` is already the prelude function fail
+  sh := 9; _ = sh // error: `sh` is already the prelude function sh
+  ok := 10; _ = ok // error: `ok` is already the prelude function ok
+  int := 11; _ = int // error: `int` is already the prelude function int
+}
+
+typed :: proc() {
+  report: int = 1; _ = report // error: `report` is already a top-level name of package main
+  shared: str = "x"; _ = shared // error: `shared` is already the package shared
+  kanban: int = 1; _ = kanban // error: `kanban` is already the plugin @test/kanban
+  path: str = "p"; _ = path // error: `path` is already the package std:path
+  text: str = "t"; _ = text // error: `text` is already the package std:str
+  len: int = 1; _ = len // error: `len` is already the prelude function len
+}
+
+split :: proc() {
+  report, one := pair(); _ = report; _ = one // error: `report` is already a top-level name of package main
+  shared, two := pair(); _ = shared; _ = two // error: `shared` is already the package shared
+  first, kanban := pair(); _ = first; _ = kanban // error: `kanban` is already the plugin @test/kanban
+  third, path := pair(); _ = third; _ = path // error: `path` is already the package std:path
+  fourth, text := pair(); _ = fourth; _ = text // error: `text` is already the package std:str
+  fifth, len := pair(); _ = fifth; _ = len // error: `len` is already the prelude function len
+}
+
+looped :: proc() {
+  for report in [ "a" ] { _ = report } // error: `report` is already a top-level name of package main
+  for shared, n in { a: 1 } { _ = shared; _ = n } // error: `shared` is already the package shared
+  for k, kanban in { a: 1 } { _ = k; _ = kanban } // error: `kanban` is already the plugin @test/kanban
+  for path in [ "a" ] { _ = path } // error: `path` is already the package std:path
+  for text in [ "a" ] { _ = text } // error: `text` is already the package std:str
+  for len in [ "a" ] { _ = len } // error: `len` is already the prelude function len
+}
+
+matched :: proc(name: str) -> int {
+  match lookup(name) {
+    Ok(report) => report // error: `report` is already a top-level name of package main
+    Err(text) => len(text) // error: `text` is already the package std:str
+  }
+}
+
+counted :: proc(name: str) -> int {
+  match count(name) {
+    Ok(shared) => shared // error: `shared` is already the package shared
+    Err(len) => len // error: `len` is already the prelude function len
+  }
+}
+
+kinds :: proc(name: str) -> int {
+  match count(name) {
+    Ok(kanban) => kanban // error: `kanban` is already the plugin @test/kanban
+    Err(path) => path // error: `path` is already the package std:path
+  }
+}
+
+tested :: proc(name: str) {
+  if Err(report) := lookup(name) { // error: `report` is already a top-level name of package main
+    $ echo #{report}
+  }
+  if Ok(shared) := lookup(name) { // error: `shared` is already the package shared
+    $ echo #{shared}
+  }
+  if Err(len) := lookup(name) { // error: `len` is already the prelude function len
+    $ echo #{len}
+  }
+}
+
+nightly :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    declared()
+    typed()
+    split()
+    looped()
+    tested("x")
+    plugin_type(nil)
+    _ = matched("x") + counted("x") + kinds("x")
+    report("#{base_of(upper(repo()))} #{srv_root()}")
+  }
+}

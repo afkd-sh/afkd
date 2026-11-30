@@ -10,7 +10,7 @@ reuse :: proc(name: str) -> result[str, str] {
   seen := 1
   match lane_of(name) {
     Ok(v) => Ok("#{v}#{seen}")
-    name => name // error: "name" is already declared
+    name => name // error: `name` is already a parameter // note: declared here (daemon.afk:9) // hint: give it another name
   }
 }
 
@@ -18,7 +18,7 @@ again :: proc(name: str) -> result[str, str] {
   seen := 1
   match lane_of(name) {
     Ok(v) => Ok("#{v}#{seen}")
-    seen => seen // error: "seen" is already declared
+    seen => seen // error: `seen` is already a local // note: declared here (daemon.afk:18)
   }
 }
 

@@ -2374,7 +2374,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 34 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -3268,7 +3268,7 @@ fetch_card :: proc(target: Deploy_Target) -> str {
 - A name splits into words at each `_` and where its case changes, so `fetchCard` is `fetch` and `Card`, and its hint is `fetch_card`.
 - Map keys are data, and are not checked: `{ "web-ui": 8788 }` is a fine map.
 - Words that afkd or a plugin defines are not checked either: a setting's words such as `Bypass_Permissions`, and a plugin's actions and fields.
-- The keywords and the definition kinds, such as `proc` and `service`, cannot be declared as names. A prelude function's name, such as `len`, may name a local or a parameter, which then means the local, but nothing at the top level; a field may carry any word that is not a keyword: `r.len` is fine.
+- The keywords and the definition kinds, such as `proc` and `service`, cannot be declared as names. No name hides another already in scope: a prelude function's name, such as `len`, a name the package declares and a name a file imports name no local, parameter, loop variable or declaration, and the error is `` `len` is already the prelude function len ``; a field may carry any word that is not a keyword: `r.len` is fine.
 
 Full rules: [naming conventions](reference.md#15-naming-conventions), [reserved words](reference.md#16-reserved-words).
 

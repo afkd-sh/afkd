@@ -488,9 +488,9 @@ go :: proc(name: str??) {
                     ^^
   hint: write `str?`
 == parser/stray_question ==
-daemon.afk:2:11: error: unexpected `?`
-  n := ok ? 1 : 2
-          ^
+daemon.afk:2:13: error: unexpected `?`
+  n := flag ? 1 : 2
+            ^
   hint: `??` gives a fallback for nil; `T?` is an optional type
 == parser/else_on_the_next_line ==
 daemon.afk:4:3: error: `else` must follow `}` on the same line
@@ -1018,17 +1018,23 @@ import "@acme/kanban"
   note: the first is here (daemon.afk:1)
   hint: rename all but one with as, as in import "@acme/kanban" as acme_kanban
 == resolve/top_level_named_like_a_package ==
-daemon.afk:1:8: error: "shared" is both a top-level name of package main and a name imported in this file
+daemon.afk:3:1: error: `shared` is already the package shared
+shared :: queue
+^^^^^^
+  note: imported here (daemon.afk:1)
+  hint: give it another name
+== resolve/an_import_takes_a_top_level_name_of_another_file ==
+apps/b.afk:1:8: error: `shared` is already a top-level name of package apps
 import "shared"
        ^^^^^^^^
-  note: the declaration is here (daemon.afk:3)
-  hint: rename the declaration, or import the package under another name: import "shared" as shared_pkg
+  note: declared here (apps/a.afk:1)
+  hint: import it under another name: import "shared" as shared_pkg
 == resolve/top_level_named_like_a_plugin ==
-daemon.afk:1:26: error: "board" is both a top-level name of package main and a name imported in this file
-import "@test/kanban" as board
-                         ^^^^^
-  note: the declaration is here (daemon.afk:4)
-  hint: rename the declaration, or import the plugin under another name: import "@test/kanban" as test_kanban
+daemon.afk:4:1: error: `board` is already the plugin @test/kanban
+board :: queue
+^^^^^
+  note: imported here (daemon.afk:1)
+  hint: give it another name
 == resolve/enum_member_twice ==
 daemon.afk:4:3: error: member "Staging" is declared twice
   Staging,
@@ -1183,11 +1189,11 @@ daemon.afk:5:17: error: "why" is already declared
   note: the first is here (daemon.afk:5)
   hint: rename one
 == resolve/shadowing ==
-daemon.afk:3:5: error: "path" is already declared
+daemon.afk:3:5: error: `path` is already a parameter
     path := "x"
     ^^^^
-  note: the parameter path is here (daemon.afk:1)
-  hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
+  note: declared here (daemon.afk:1)
+  hint: give it another name
 == resolve/local_not_mut ==
 daemon.afk:3:3: error: `tries` is not mut
   tries = tries + 1
@@ -1250,11 +1256,22 @@ daemon.afk:3:3: error: "TRIES" is declared twice in this block
   note: the first is here (daemon.afk:2)
   hint: rename one of them, or delete one
 == resolve/local_definition_shadows ==
-daemon.afk:2:3: error: "path" is already declared
+daemon.afk:2:3: error: `path` is already a parameter
   path :: proc() {
   ^^^^
-  note: the parameter path is here (daemon.afk:1)
-  hint: a local definition cannot reuse a name around it, of the package or of an import; pick another name
+  note: declared here (daemon.afk:1)
+  hint: give it another name
+== resolve/a_local_takes_a_prelude_function ==
+daemon.afk:2:3: error: `len` is already the prelude function len
+  len := 3
+  ^^^
+  hint: give it another name
+== resolve/a_local_definition_takes_a_type_parameter ==
+daemon.afk:2:3: error: `T` is already a type parameter of first
+  T :: struct { n: int }
+  ^
+  note: declared here (daemon.afk:1)
+  hint: give it another name
 == resolve/local_definition_reads_a_local ==
 daemon.afk:2:25: error: parameter "name" cannot be read in a local definition
   GREETING :: "hello, #{name}"
@@ -3526,12 +3543,6 @@ daemon.afk:1:1: warning: `deploy` is 101 lines long, and a proc reads best at 10
 deploy :: proc(tag: str) {
 ^^^^^^
   hint: split it into procs that each do one step
-== warn/shadowed_name ==
-daemon.afk:4:11: warning: path here is the std package, and a loop variable of this proc shadows it
-  base := path.base(dir)
-          ^^^^
-  note: the loop variable path is here (daemon.afk:5)
-  hint: rename the loop variable, so path means one thing in this proc
 == warn/a_declaration_nothing_names ==
 daemon.afk:2:1: warning: list_phase_names is declared but never used
 list_phase_names :: proc() -> list[str] {

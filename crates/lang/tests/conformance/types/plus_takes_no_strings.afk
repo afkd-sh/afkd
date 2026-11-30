@@ -9,11 +9,11 @@ import "std:env"
 BASE :: "/srv/日本"
 URL :: BASE + "/api" // error: + takes no strings // hint: write "#{BASE}/api"
 
-mixed :: proc(count: int, n: int, ok: bool, ~first: str, ~last: str, ~xs: list[str]) {
+mixed :: proc(count: int, n: int, flag: bool, ~first: str, ~last: str, ~xs: list[str]) {
   a := "n=" + 3 // error: + takes no strings // hint: write "n=3"
   b := "n=" + count // error: + takes no strings // hint: write "n=#{count}"
   c := count + "x" // error: + takes no strings // hint: write "#{count}x"
-  d := ok + "!" // error: + takes no strings // hint: write "#{ok}!"
+  d := flag + "!" // error: + takes no strings // hint: write "#{flag}!"
   mut s := "日本"
   s = s + 3 // error: + takes no strings // hint: write "#{s}3"
   s = s + n // error: + takes no strings // hint: write "#{s}#{n}"

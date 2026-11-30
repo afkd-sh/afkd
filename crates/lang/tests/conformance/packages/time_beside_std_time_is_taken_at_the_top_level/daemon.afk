@@ -1,4 +1,4 @@
 // case: fail
 // spec: 12.5, 12.6, 14.8
-// Where a file imports `std:time`, a top-level name `time` is the §3.5 clash.
+// Where a file imports `std:time`, a top-level name `time` is refused at its declaration (§12.6).
 import "apps"

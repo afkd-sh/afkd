@@ -7,8 +7,8 @@
 // literal through either builds the struct, an alias with type parameters reading its own
 // from its brackets, the type expected or the struct's fields, so Dup's one T is both of
 // Pair's and Wrapped's T is read inside a list. A struct ends a chain, so Forest loads, and
-// an alias of an agent type still takes a reply type. A type parameter named as an alias or a
-// struct is the type parameter, keep's Slot, Wrap's Slot and hold's Box, and Id[T] :: T
+// an alias of an agent type still takes a reply type. A type parameter takes no name of an
+// alias or a struct, so keep's V, Wrap's S and hold's B are free names, and Id[T] :: T
 // names its type parameter alone. An alias's type is held to 256 types and no depth, so
 // Deep, 33 lists deep, loads as the type written out in a parameter does, and so does
 // Slot[Deep].
@@ -36,7 +36,7 @@ Wrapped[T] :: Box[list[T]]
 
 Odd[T] :: Job
 
-Wrap[Slot] :: list[Slot]
+Wrap[S] :: list[S]
 
 Id[T] :: T
 
@@ -54,11 +54,11 @@ unslot[T] :: proc(s: Slot[T]) -> T {
   s.value
 }
 
-keep[Slot] :: proc(x: Slot) -> Slot {
+keep[V] :: proc(x: V) -> V {
   x
 }
 
-hold[Box] :: proc(x: Box) -> Box {
+hold[B] :: proc(x: B) -> B {
   x
 }
 

@@ -1,9 +1,9 @@
 // case: fail
 // spec: 4.14, 4.3
 // The name an arm binds is a local of that arm, so it reuses no parameter's or local's name
-// of its proc; it may take a top-level name, which it shadows in the arm, and a read of
-// that name elsewhere in the proc, the matched value's included, warns. Two arms may each
-// bind the same name, and `_` binds nothing.
+// of its proc and takes no top-level name of the package either (§12.6). Two arms may each
+// bind the same name, and `_` binds nothing. A name refused there is bound all the same, so
+// its reads in the arm report nothing more.
 lane_of :: proc(name: str) -> result[int, str] {
   Err("no lane named #{name} — 日本")
 }
@@ -11,16 +11,16 @@ lane_of :: proc(name: str) -> result[int, str] {
 route :: proc(name: str, x: int) -> int {
   seen := 0
   match lane_of(name) {
-    Ok(x) => x // error: "x" is already declared // note: the parameter x is here (daemon.afk:11) // hint: a local cannot reuse the name of a local, parameter or local definition around it
+    Ok(x) => x // error: `x` is already a parameter // note: declared here (daemon.afk:11) // hint: give it another name
     Err(_) => seen + x
   }
 }
 
 again :: proc(name: str) -> int {
   seen := 0
-  match lane_of(name) { // warning: lane_of here is a top-level name of this package, and a local of this proc shadows it // note: the local lane_of is here (daemon.afk:23) // hint: rename the local, so lane_of means one thing in this proc
-    Ok(seen) => seen // error: "seen" is already declared
-    Err(lane_of) => len(lane_of) + seen
+  match lane_of(name) {
+    Ok(seen) => seen // error: `seen` is already a local // note: declared here (daemon.afk:20)
+    Err(lane_of) => len(lane_of) + seen // error: `lane_of` is already a top-level name of package main // note: declared here (daemon.afk:7)
   }
 }
 

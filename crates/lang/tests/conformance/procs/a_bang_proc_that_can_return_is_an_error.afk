@@ -8,8 +8,8 @@ stop :: proc(why: str) -> ! {
   fail(why)
 }
 
-half :: proc(ok: bool) -> ! {
-  if ok {
+half :: proc(flag: bool) -> ! {
+  if flag {
     stop("ok — 日本 ✓")
   }
 } // error: proc "half" returns !, but can reach its end // hint: end every path with fail(…) or a call to a proc that returns !
@@ -33,8 +33,8 @@ early :: proc(n: int) -> ! {
   stop("n is #{n}")
 }
 
-handed :: proc(ok: bool) -> ! {
-  if ok {
+handed :: proc(flag: bool) -> ! {
+  if flag {
     return stop("handed on") // error: proc "handed" returns !, so it never returns // hint: end this path with fail(…) or a call to a proc that returns !, not return
   }
   fail()

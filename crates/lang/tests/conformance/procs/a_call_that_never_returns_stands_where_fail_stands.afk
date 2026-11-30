@@ -33,14 +33,14 @@ first :: proc(xs: list[str]) -> str {
   die("every item is empty")
 }
 
-go :: proc(state: map[str, str], ok: bool, n: int) {
+go :: proc(state: map[str, str], flag: bool, n: int) {
   plain := state["web-ui"] ?? die("no web-ui")
   greet(plain)
   greet(die("no name"))
   ys := [ die("a"), "b" ]
   names(ys)
   names([ "x", die("no second — 決して") ])
-  if ok && die("short — ✓") { }
+  if flag && die("short — ✓") { }
   if n == die("n") { }
   y: int = die("typed")
   mut z := 1

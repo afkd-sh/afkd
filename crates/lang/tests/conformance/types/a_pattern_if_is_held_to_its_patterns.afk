@@ -41,7 +41,7 @@ scope :: proc(r: result[str, str]) {
 }
 
 shadow :: proc(r: result[str, str], x: str) {
-  if Ok(x) := r { // error: "x" is already declared // note: the parameter x is here (daemon.afk:43) // hint: a local cannot reuse the name of a local, parameter or local definition around it
+  if Ok(x) := r { // error: `x` is already a parameter // note: declared here (daemon.afk:43) // hint: give it another name
     say(x)
   }
   say(x)

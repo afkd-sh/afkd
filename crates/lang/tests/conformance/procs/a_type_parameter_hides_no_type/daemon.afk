@@ -1,0 +1,41 @@
+// case: fail
+// spec: 6.7, 2.5, 2.14
+// A type parameter of a proc, a struct or a type alias takes no name already in scope: a
+// top-level name of the package, an import or a retired type word, which every written type
+// reads as the global type. No local definition in a proc takes the name of
+// one of the proc's type parameters, or of one that a proc around it declares (§6.7, §12.6).
+Item :: struct { n: int }
+
+wrap[Item] :: proc(x: int) -> int { // error: `Item` is already a top-level name of package main // note: declared here (daemon.afk:7) // hint: give it another name
+  x
+}
+
+Box[Item] :: struct { value: int } // error: `Item` is already a top-level name of package main // note: declared here (daemon.afk:7)
+
+Pair[Item] :: list[int] // error: `Item` is already a top-level name of package main // note: declared here (daemon.afk:7)
+
+boxed[List] :: proc(x: int) -> int { // error: "List" is read as the global type list and cannot be declared // hint: pick another name
+  x
+}
+
+first[T] :: proc(x: T) -> T {
+  T :: struct { n: int } // error: `T` is already a type parameter of first // note: declared here (daemon.afk:21) // hint: give it another name
+  x
+}
+
+keep[T] :: proc(x: T) -> T {
+  inner :: proc() {
+    T :: struct { n: int } // error: `T` is already a type parameter of keep // note: declared here (daemon.afk:26) // hint: give it another name
+  }
+  inner()
+  x
+}
+
+take[U] :: proc(x: U) -> U {
+  fine :: proc() {
+    T :: struct { n: int }
+    _ = T{ n: 1 }
+  }
+  fine()
+  x
+}

@@ -1,0 +1,32 @@
+// case: fail
+// spec: 1.6, 12.4, 12.6
+// A top-level declaration takes no name already in scope: a prelude function's name or a name
+// its own file imports (§12.6). Each kind of declaration takes a prelude function's name below.
+// A constant, a struct and an enum cannot match a lower_snake import name without a naming
+// error first, so the imports' names go to a proc, a service, a queue and an agent. `queue` is
+// a definition kind too, and keeps its reserved-word error.
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:path"; import "std:str" as text
+import "shared"
+import "@test/kanban"
+
+len :: proc() { // error: `len` is already the prelude function len // hint: give it another name
+}
+fail :: 1 // error: `fail` is already the prelude function fail
+sh :: struct { a: int } // error: `sh` is already the prelude function sh
+ok :: enum { Yes, No } // error: `ok` is already the prelude function ok
+inspect :: service(manual) { // error: `inspect` is already the prelude function inspect
+  on_run proc(_run: afkd.Run) {
+  }
+}
+unqueue :: queue // error: `unqueue` is already the prelude function unqueue
+float :: agent(claude) { model "opus" } // error: `float` is already the prelude function float
+queue :: 3 // error: "queue" is a reserved word and cannot be a name // hint: pick another name
+
+path :: proc() { // error: `path` is already the package std:path // note: imported here (daemon.afk:8) // hint: give it another name
+}
+shared :: queue // error: `shared` is already the package shared // note: imported here (daemon.afk:9)
+kanban :: agent(claude) { model "opus" } // error: `kanban` is already the plugin @test/kanban // note: imported here (daemon.afk:10)
+text :: service(manual) { // error: `text` is already the package std:str // note: imported here (daemon.afk:8)
+  on_run proc(_run: afkd.Run) {
+  }
+}

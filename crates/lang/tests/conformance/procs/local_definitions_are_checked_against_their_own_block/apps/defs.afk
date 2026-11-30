@@ -31,7 +31,7 @@ release :: proc(model: str, paths: list[str]) { _ = model
       "#{note}#{tag}#{model}" // error: inner is bound at load with ::, so it cannot read the local note // hint: make it a value made when the code runs: inner := proc(…) { … } // error: inner is bound at load with ::, so it cannot read the local tag // hint: make it a value made when the code runs: inner := proc(…) { … } // error: inner is bound at load with ::, so it cannot read the parameter model // hint: make it a value made when the code runs: inner := proc(…) { … }
     }
     again :: proc() -> str {
-      tag := "again"
+      tag := "again" // error: `tag` is already a local // note: declared here (apps/defs.afk:27) // hint: give it another name
       tag
     }
     MODEL :: model // error: parameter "model" cannot be read in a local definition // note: "MODEL" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)

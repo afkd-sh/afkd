@@ -307,7 +307,7 @@ Full rules: [literals](reference.md#17-literals), [lists and maps](reference.md#
 
 ## Locals and constants
 
-A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. A constant may call a top-level proc or a std function that computes, which runs at load: `USER :: str.lower(env.get("USER") ?? "afkd")` ([calls at load](reference.md#52-constants)). Inside a slot or a proc, `name := value` declares a local. A name is immutable unless it is declared `mut`: `mut name := value` declares one that `=` assigns again, `attempt = attempt + 1`, and a change to a name without the `mut` is a load error, `` `name` is not mut ``. A local may not reuse a name already in scope, so nothing is ever shadowed.
+A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. A constant may call a top-level proc or a std function that computes, which runs at load: `USER :: str.lower(env.get("USER") ?? "afkd")` ([calls at load](reference.md#52-constants)). Inside a slot or a proc, `name := value` declares a local. A name is immutable unless it is declared `mut`: `mut name := value` declares one that `=` assigns again, `attempt = attempt + 1`, and a change to a name without the `mut` is a load error, `` `name` is not mut ``. No name a program declares, a local, a parameter, a loop variable, a name a `match` arm binds, a local definition or a top-level declaration, may reuse a name already in scope, whether a local's, the package's, an import's or the prelude's, so nothing is ever shadowed.
 
 ```afk
 import "svc:manual"

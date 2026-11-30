@@ -1,0 +1,9 @@
+build :: proc(report: str) { // error: `report` is already a top-level name of package apps // note: declared here (apps/report.afk:1) // hint: give it another name
+  $ echo #{report}
+}
+
+notes :: proc() {
+  for report in [ "日本 ✓", "a b — ü" ] { // error: `report` is already a top-level name of package apps // note: declared here (apps/report.afk:1)
+    $ echo #{report}
+  }
+}

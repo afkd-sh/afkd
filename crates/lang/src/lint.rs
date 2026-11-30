@@ -160,10 +160,6 @@ pub const LINT_RULES: &[LintRule] = &[
         "A proc body is at most 100 lines, blank and comment lines not counted.",
     ),
     load_rule(
-        Lint::ShadowedName,
-        "No proc or slot reads a name that one of its own locals or parameters shadows.",
-    ),
-    load_rule(
         Lint::UnusedMut,
         "Every name declared `mut` is changed in its scope.",
     ),
@@ -648,15 +644,15 @@ mod tests {
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afk", 0, 1),
-            "✓ /h/daemon.afk: no findings — 34 rules over 1 file"
+            "✓ /h/daemon.afk: no findings — 33 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afk", 1, 3),
-            "✗ /h/daemon.afk: 1 finding — 34 rules over 3 files"
+            "✗ /h/daemon.afk: 1 finding — 33 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afk", 2, 2),
-            "✗ daemon.afk: 2 findings — 34 rules over 2 files"
+            "✗ daemon.afk: 2 findings — 33 rules over 2 files"
         );
     }
 

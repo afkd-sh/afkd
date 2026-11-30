@@ -1854,8 +1854,8 @@ impl<'a> Checker<'a> {
     }
 
     /// `env.vars(…)`, the scope `expr` enters, if it is one: not when its root names one of
-    /// `params`, the parameters of the slot it wraps, which shadows the import in the slot
-    /// (§3.5).
+    /// `params`, the parameters of the slot it wraps: a slot parameter named `env`, in a file
+    /// that does not import `std:env`, is no `env` overlay (§12.6).
     fn withable(&self, file: FileId, expr: &'a Expr, params: &[SlotParam]) -> Option<&'a Expr> {
         let call = strip_parens(expr);
         let ExprKind::Call { callee, .. } = &call.kind else {
@@ -4625,7 +4625,8 @@ impl<'a> Checker<'a> {
             StmtKind::Break if breaks => EndKind::Break,
             StmtKind::Continue if breaks => EndKind::Continue,
             // Take a `fail(…)` as the prelude's only when it is typed `!`: a local named `fail`
-            // may hold another proc.
+            // is refused, but it may still be bound, and hold another proc, while the rest of
+            // the file is checked.
             StmtKind::Expr(value)
                 if value.fail_call().is_some()
                     && self.never_calls.contains(&(file, strip_parens(value).span)) =>

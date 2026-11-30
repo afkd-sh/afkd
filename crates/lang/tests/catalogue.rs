@@ -746,7 +746,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/stray_question",
             "unexpected `?`",
-            "go :: proc(ok: bool) {\n  n := ok ? 1 : 2\n  _ = n\n}\n",
+            "go :: proc(flag: bool) {\n  n := flag ? 1 : 2\n  _ = n\n}\n",
         ),
         main_case(
             "parser/else_on_the_next_line",
@@ -1305,15 +1305,25 @@ fn cases() -> Vec<Case> {
         .installed(&[("@test/kanban", Provider), ("@acme/kanban", Provider)]),
         case(
             "resolve/top_level_named_like_a_package",
-            "is both a top-level name",
+            "is already the package shared",
             &[
                 (D, "import \"shared\"\n\nshared :: queue\n"),
                 ("shared/q.afk", "\n"),
             ],
         ),
+        case(
+            "resolve/an_import_takes_a_top_level_name_of_another_file",
+            "is already a top-level name of package apps",
+            &[
+                (D, "import \"apps\"\n"),
+                ("apps/a.afk", "shared :: proc() {\n}\n"),
+                ("apps/b.afk", "import \"shared\"\n"),
+                ("shared/q.afk", "\n"),
+            ],
+        ),
         main_case(
             "resolve/top_level_named_like_a_plugin",
-            "is both a top-level name",
+            "is already the plugin @test/kanban",
             "import \"@test/kanban\" as board\nimport \"@acme/kanban\"\n\nboard :: queue\n",
         )
         .installed(&[("@test/kanban", Provider), ("@acme/kanban", Provider)]),
@@ -1491,7 +1501,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "resolve/shadowing",
-            "\"path\" is already declared",
+            "`path` is already a parameter",
             "go :: proc(path: str) {\n  if true {\n    path := \"x\"\n    _ = path\n  }\n  _ = path\n}\n",
         ),
         main_case(
@@ -1556,8 +1566,18 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "resolve/local_definition_shadows",
-            "\"path\" is already declared",
+            "`path` is already a parameter",
             "go :: proc(path: str) {\n  path :: proc() {\n  }\n  _ = path\n}\n",
+        ),
+        main_case(
+            "resolve/a_local_takes_a_prelude_function",
+            "`len` is already the prelude function len",
+            "go :: proc() {\n  len := 3\n  _ = len\n}\n",
+        ),
+        main_case(
+            "resolve/a_local_definition_takes_a_type_parameter",
+            "`T` is already a type parameter of first",
+            "first[T] :: proc(x: T) -> T {\n  T :: struct { n: int }\n  return x\n}\n",
         ),
         main_case(
             "resolve/local_definition_reads_a_local",
@@ -1942,17 +1962,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/proc_can_reach_its_end",
             "can reach its end without returning str",
-            "label :: proc(ok: bool) -> str {\n  if ok {\n    return \"✓ 完了\"\n  }\n}\n",
+            "label :: proc(flag: bool) -> str {\n  if flag {\n    return \"✓ 完了\"\n  }\n}\n",
         ),
         main_case(
             "check/bang_proc_can_reach_its_end",
             "proc \"die\" returns !, but can reach its end",
-            "die :: proc(ok: bool) -> ! {\n  if ok {\n    fail(\"✓ 完了\")\n  }\n}\n",
+            "die :: proc(flag: bool) -> ! {\n  if flag {\n    fail(\"✓ 完了\")\n  }\n}\n",
         ),
         main_case(
             "check/bang_proc_returns",
             "proc \"die\" returns !, so it never returns",
-            "die :: proc(ok: bool) -> ! {\n  if ok {\n    return\n  }\n  fail(\"日本 ✓\")\n}\n",
+            "die :: proc(flag: bool) -> ! {\n  if flag {\n    return\n  }\n  fail(\"日本 ✓\")\n}\n",
         ),
         main_case(
             "check/proc_last_line_gives_nothing",
@@ -3846,11 +3866,6 @@ fn cases() -> Vec<Case> {
             ),
         ),
         main_case(
-            "warn/shadowed_name",
-            "a loop variable of this proc shadows it",
-            "import \"std:path\"\n\ngo :: proc(dir: str) {\n  base := path.base(dir)\n  for path in [ \"#{dir}/リポ.md\" ] {\n    $ echo #{base} #{path}\n  }\n}\n",
-        ),
-        main_case(
             "warn/a_declaration_nothing_names",
             "list_phase_names is declared but never used",
             "// 夜間ビルド — 段階の名前\nlist_phase_names :: proc() -> list[str] {\n  [\"準備\", \"実行\"]\n}\n",
@@ -4212,7 +4227,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 531;
+const SITES: usize = 529;
 
 #[test]
 fn the_catalogue_covers_every_site() {

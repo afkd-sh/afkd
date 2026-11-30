@@ -1,3 +1,3 @@
-import "std:time" // error: "time" is both a top-level name of package apps and a name imported in this file // note: the declaration is here (apps/apps.afk:3) // hint: rename the declaration, or import the std package under another name: import "std:time" as std_time
+import "std:time"
 
-time :: proc() { }
+time :: proc() { } // error: `time` is already the package std:time // note: imported here (apps/apps.afk:1) // hint: give it another name

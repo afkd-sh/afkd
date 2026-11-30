@@ -3,7 +3,7 @@
 // `ok(r)` gives the `Ok` value of a result, or `nil` on `Err`, so the error is dropped where it
 // is written: `ok(r) ?? …` takes a fallback, `r |> ok ?? …` reads the same, and `ok` of a
 // `result[str?, E]` is a `str?`. A call that takes its type from the local it goes to reads it
-// through the `ok`, a constant may call it, and a local named `ok` hides the prelude's word.
+// through the `ok`, a constant may call it, and no local takes the prelude's word (§12.6).
 import "afkd"; import "svc:manual"; import "std:env"; import "std:fs"; import "std:git"
 import "std:int"; import "std:json"
 
@@ -30,13 +30,13 @@ rows :: proc(t: str) -> list[Row] {
   found
 }
 
-shadow :: proc(_r: result[int, str]) -> int {
-  ok := 5
-  ok + N
+plain :: proc(_r: result[int, str]) -> int {
+  five := 5
+  five + N
 }
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{len(paths("*"))} #{count("42")} #{branch()} #{len(rows("[]"))} #{shadow(Ok(1))}
+    $ echo #{len(paths("*"))} #{count("42")} #{branch()} #{len(rows("[]"))} #{plain(Ok(1))}
   }
 }

@@ -3129,8 +3129,8 @@ retry :: proc(cmd: str, tries: int = TRIES, ~pause: duration = 5s, ~tags: list[s
 nightly :: service(manual) {
   on_run proc(_run: afkd.Run) {
     if retry("cargo test", 5, pause=1s) { return }
-    ok := retry("cargo build")
-    if !ok { fail("cargo build failed") }
+    built := retry("cargo build")
+    if !built { fail("cargo build failed") }
   }
 }
 "#;
@@ -3753,8 +3753,8 @@ sign :: proc(n: int) -> str {
 }
 
 parse :: proc(s: str) -> result[int, str] {
-  helper :: proc(s: str) -> str {
-    return "no — #{s}"
+  helper :: proc(why: str) -> str {
+    return "no — #{why}"
   }
   return Err(helper(s))
 }
@@ -3841,8 +3841,8 @@ sign :: proc(n: int) -> str {
 }
 
 parse :: proc(s: str) -> result[int, str] {
-  helper :: proc(s: str) -> str {
-    "no — #{s}"
+  helper :: proc(why: str) -> str {
+    "no — #{why}"
   }
   Err(helper(s))
 }

@@ -1,0 +1,15 @@
+// case: fail
+// spec: 12.6, 12.7, 4.3
+// A top-level name is the whole package's, so `report`, declared in one file of package
+// apps, is a name every other file of apps sees: a parameter or a loop variable named
+// `report` in another file is refused, and an import in another file that binds the name of
+// a top-level name of the package is too, at the import, which can take another name (§12.6).
+import "afkd"; import "svc:manual"
+import "apps"
+
+release :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    apps.build("v1.4 — 日本")
+    apps.notes()
+  }
+}

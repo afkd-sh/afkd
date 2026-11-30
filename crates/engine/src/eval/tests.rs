@@ -5737,7 +5737,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 #[test]
 fn a_local_agent_and_constant_run_inside_their_proc() {
     let h = Harness::new(
-        "ok := review(run, \"rename ünï — 日本\")\n$ echo #{ok}",
+        "approved := review(run, \"rename ünï — 日本\")\n$ echo #{approved}",
         REVIEW,
     );
     h.worker.push(finished(Some(1), None, "no", None));

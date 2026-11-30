@@ -15,9 +15,9 @@ site :: service(manual) {
   }
 }
 
-build :: proc(name: str, ok: bool) -> Check {
+build :: proc(name: str, passed: bool) -> Check {
   log := "make #{name}: done"
-  Check{ log, name, ok }
+  Check{ log, name, ok: passed }
 }
 
 show :: proc(c: Check) {

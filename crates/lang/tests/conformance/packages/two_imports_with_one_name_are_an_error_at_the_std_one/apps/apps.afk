@@ -1,9 +1,9 @@
-import "std:git" // error: "git" is both a top-level name of package apps and a name imported in this file // note: the declaration is here (apps/apps.afk:4) // hint: rename the declaration, or import the std package under another name: import "std:git" as std_git
+import "std:git"
 import "afkd"
 
-git :: proc() { }
+git :: proc() { } // error: `git` is already the package std:git // note: imported here (apps/apps.afk:1) // hint: give it another name
 
 go :: proc() {
-  afkd := 1
+  afkd := 1 // error: `afkd` is already the package afkd // note: imported here (apps/apps.afk:2)
   $ echo #{afkd}
 }

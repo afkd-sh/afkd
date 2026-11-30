@@ -1,0 +1,1 @@
+import "shared" // error: `shared` is already a top-level name of package apps // note: declared here (apps/names.afk:1) // hint: import it under another name: import "shared" as shared_pkg

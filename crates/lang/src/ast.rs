@@ -1396,8 +1396,8 @@ impl Expr {
 
     /// A call to the prelude's `fail` (reference §4.9), which ends the run: `Some` with
     /// the reason, if one is given, when this is `fail(…)`, parentheses stripped. It reads
-    /// the call as written: a local or a parameter named `fail` shadows the prelude's in its
-    /// scope (§12.6), so a caller whose scope may hold one asks that first.
+    /// the call as written: no local or parameter is named `fail` (§12.6), so a `fail(…)` is
+    /// always the prelude's.
     #[must_use]
     #[expect(
         clippy::option_option,

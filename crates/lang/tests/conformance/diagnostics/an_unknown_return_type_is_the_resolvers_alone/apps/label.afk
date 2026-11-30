@@ -1,6 +1,6 @@
 
-label :: proc(ok: bool) -> Str { // error: unknown type "Str" // hint: did you mean "str"?
-  if ok {
+label :: proc(fine: bool) -> Str { // error: unknown type "Str" // hint: did you mean "str"?
+  if fine {
     return
   }
   $ echo fell through

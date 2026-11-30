@@ -1,10 +1,10 @@
 // case: fail
 // spec: 12.6, 4.12
-// A slot parameter named `env` shadows `std:env` in its slot, so a slot wrapped whole in
-// `with env.vars(…)` reads the parameter's member, not the env overlay §15.1 reads, and
-// its service is not told to set its `env` instead; what the parameter lacks is the
-// checker's error.
-import "afkd"; import "svc:manual"; import "std:env"
+// A slot parameter named `env`, in a file that does not import `std:env`, is no `env`
+// overlay: a slot wrapped whole in `with env.vars(…)` reads the parameter's member, not the
+// env overlay §15.1 reads, and its service is not told to set its `env` instead; what the
+// parameter lacks is the checker's error.
+import "afkd"; import "svc:manual"
 
 nightly :: service(manual) {
   on_run proc(env: afkd.Run) {

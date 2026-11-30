@@ -1,5 +1,6 @@
 // case: fail
 // spec: 12.4, 12.6
-// With `as`, the caret is on the alias, the name the file binds; without, on the path.
-// A package import's clash, like any other's, is fixed by renaming either side.
+// A declaration in the file that imports its name is the later name there, so the error is at
+// the declaration, and its note at the import: with `as`, the alias, the name the file binds;
+// without, the path. A package import's clash, like any other's, is fixed by renaming either side.
 import "apps"

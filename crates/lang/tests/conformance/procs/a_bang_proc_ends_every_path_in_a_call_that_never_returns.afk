@@ -24,8 +24,8 @@ refuse :: proc(v: Verdict, reason: str) -> ! {
   }
 }
 
-either :: proc(ok: bool, reason: str) -> ! {
-  if ok {
+either :: proc(flag: bool, reason: str) -> ! {
+  if flag {
     die(reason)
   } else if reason == "" {
     fail()

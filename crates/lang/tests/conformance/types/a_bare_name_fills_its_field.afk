@@ -3,10 +3,10 @@
 // A field written alone, `name`, is `name: name`: it takes the local or parameter of that
 // name, typed as any field value is, and bare and written fields mix in any order, on one
 // line or over lines. A `{` after a type's name opens the literal however it is spaced,
-// while `if ok { … }` after a value stays a block.
+// while `if good { … }` after a value stays a block.
 import "afkd"; import "svc:manual"; import "std:list"
 
-Check :: struct { name: str, ok: bool, log: str }
+Check :: struct { name: str, good: bool, log: str }
 
 Upload :: struct { path: str, size: int }
 
@@ -20,17 +20,17 @@ run_check :: proc(name: str) -> Check {
     Ok(_) => true
     Err(_) => false
   }
-  Check{ name, ok: passed, log }
+  Check{ name, good: passed, log }
 }
 
-either_order :: proc(name: str, ok: bool) -> Check {
+either_order :: proc(name: str, good: bool) -> Check {
   log := `
     first line — 日本
     second line ✓
     `
-  if ok { return Check{ log, name, ok } }
+  if good { return Check{ log, name, good } }
   Check{
-    ok,
+    good,
     log: "#{name} failed",
     name,
   }
@@ -40,8 +40,8 @@ uploads :: proc(paths: list[str]) -> list[Upload] {
   list.map(paths, proc(path) { Upload { path, size: 3 } })
 }
 
-same :: proc(c: Check, name: str, ok: bool, ~log: str) -> bool {
-  if c == Check{ name, ok, log } {
+same :: proc(c: Check, name: str, good: bool, ~log: str) -> bool {
+  if c == Check{ name, good, log } {
     return true
   }
   false
@@ -50,7 +50,7 @@ same :: proc(c: Check, name: str, ok: bool, ~log: str) -> bool {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     c := run_check("café — カフェ")
-    d := either_order("api", c.ok)
-    $ echo "#{same(c, d.name, d.ok, log=d.log)} #{len(uploads([ "a b", "ü" ]))}"
+    d := either_order("api", c.good)
+    $ echo "#{same(c, d.name, d.good, log=d.log)} #{len(uploads([ "a b", "ü" ]))}"
   }
 }

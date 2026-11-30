@@ -1,0 +1,7 @@
+// case: fail
+// spec: 5.4
+// A local definition hides no name in scope: no local, parameter, top-level name, import,
+// prelude function or enclosing local definition; two in one block clash, as two differing
+// only in case do.
+
+import "apps"

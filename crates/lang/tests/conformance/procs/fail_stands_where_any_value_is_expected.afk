@@ -11,7 +11,7 @@ count :: proc(_m: map[str, str]) -> int {
   fail("no count — 日本 ✓")
 }
 
-go :: proc(state: map[str, str], ok: bool, n: int) {
+go :: proc(state: map[str, str], flag: bool, n: int) {
   branch := state["web-ui"] ?? fail("no branch for 日本 ✓")
   greet(branch)
   greet(fail())
@@ -20,8 +20,8 @@ go :: proc(state: map[str, str], ok: bool, n: int) {
   names([ "x", fail("no second — 決して") ])
   m := { a: fail(), b: "x" }
   greet(m["a"] ?? "")
-  if ok && fail() { }
-  if ok || fail("short — ✓") { }
+  if flag && fail() { }
+  if flag || fail("short — ✓") { }
   if fail() { }
   if n == fail() { }
   if fail("first") < n { }

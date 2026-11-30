@@ -28,8 +28,8 @@ retry :: proc(cmd: str, dir: str, tries: int, pause := 5s) { // warning: `retry`
 }
 
 deploy :: proc(host: str) {
-  announce :: proc(host: str, tag: str, site: str, owner: str) { // warning: `announce` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
-    $ echo "#{owner} ships #{tag} to #{site} on #{host} — ñandú"
+  announce :: proc(machine: str, tag: str, site: str, owner: str) { // warning: `announce` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+    $ echo "#{owner} ships #{tag} to #{site} on #{machine} — ñandú"
   }
   announce(host, "v1.4", "例え.example.com", "Zoë")
 }

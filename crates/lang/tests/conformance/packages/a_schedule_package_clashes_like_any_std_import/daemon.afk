@@ -1,9 +1,10 @@
 // case: fail
 // spec: 12.5, 12.6, 14.22
 // No schedule kind wins over a plugin bound under its name: beside one, the
-// import is the ordinary clash, at the std import. A top-level name is the §3.5 clash.
+// import is the ordinary clash, at the std import. A top-level name is refused at its
+// declaration (§12.6).
 import "afkd"
-import "svc:daily" // error: "daily" is also a plugin imported in this file // note: the plugin import is here (daemon.afk:7) // hint: import one of them under another name: import "svc:daily" as std_daily or import "@local/inbox" as local_inbox
+import "svc:daily" // error: "daily" is also a plugin imported in this file // note: the plugin import is here (daemon.afk:8) // hint: import one of them under another name: import "svc:daily" as std_daily or import "@local/inbox" as local_inbox
 import "@local/inbox" as daily
 import "jobs"
 

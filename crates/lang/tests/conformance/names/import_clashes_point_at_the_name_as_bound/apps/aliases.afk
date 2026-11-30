@@ -1,4 +1,4 @@
-import "@test/kanban" as board // error: "board" is both a top-level name of package apps and a name imported in this file // note: the declaration is here (apps/aliases.afk:4) // hint: rename the declaration, or import the plugin under another name: import "@test/kanban" as test_kanban
+import "@test/kanban" as board
 import "@acme/kanban" as board // error: two plugins imported in this file are both named board // note: the first is here (apps/aliases.afk:1) // hint: rename all but one with as, as in import "@acme/kanban" as acme_kanban
 
-board :: queue
+board :: queue // error: `board` is already the plugin @test/kanban // note: imported here (apps/aliases.afk:1) // hint: give it another name

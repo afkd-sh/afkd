@@ -19,8 +19,8 @@ after_value :: proc(on_err: proc(why: str) -> !) {
   $ echo never
 }
 
-after_if :: proc(ok: bool) -> int {
-  if ok {
+after_if :: proc(flag: bool) -> int {
+  if flag {
     die("ok")
   } else {
     fail("not ok")

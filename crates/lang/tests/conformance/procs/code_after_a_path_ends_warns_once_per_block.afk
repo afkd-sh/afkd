@@ -24,10 +24,10 @@ after_parens :: proc() {
   $ echo never
 }
 
-after_if :: proc(ok: bool) -> int {
-  if ok {
+after_if :: proc(flag: bool) -> int {
+  if flag {
     return 1
-  } else if !ok {
+  } else if !flag {
     fail("both — ✓")
   } else {
     return 2
@@ -70,8 +70,8 @@ plain :: service(manual) {
   }
 }
 
-fine :: proc(ok: bool, x: str?) -> int {
-  if ok {
+fine :: proc(flag: bool, x: str?) -> int {
+  if flag {
     return 1
   }
   y := x ?? fail()

@@ -408,7 +408,6 @@ config.
 | `redundant-as` | No `as` renames an import to the name it binds without it. |
 | `too-many-positionals` | A proc declares at most three positional parameters; the rest are named-only. |
 | `too-many-lines` | A proc body is at most 100 lines, blank and comment lines not counted. |
-| `shadowed-name` | No proc or slot reads a name that one of its own locals or parameters shadows. |
 | `unused-mut` | Every name declared `mut` is changed in its scope. |
 | `unused-variable` | Every local, loop variable and arm binding is read in its scope. |
 | `unused-parameter` | Every parameter of a proc, a slot and `main` is read in its body. |
@@ -471,10 +470,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 34 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 34
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 33
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not

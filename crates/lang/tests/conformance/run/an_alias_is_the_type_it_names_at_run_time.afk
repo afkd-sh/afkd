@@ -22,8 +22,8 @@ retry :: proc(cmd: str, tries := 2, ~pause := 1s) -> bool {
   cmd != "fail"
 }
 
-feel :: proc(ok: bool) -> Mood {
-  if ok { Mood.Yes } else { Verdict.No }
+feel :: proc(fine: bool) -> Mood {
+  if fine { Mood.Yes } else { Verdict.No }
 }
 
 site :: service(manual) {

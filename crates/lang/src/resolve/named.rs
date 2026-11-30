@@ -3,8 +3,9 @@
 //! scope; this module holds what it records ([`Resolver::name_top`], [`Resolver::name_import`])
 //! and the sweep of what the walk skips. A constant's value and a field's default are
 //! evaluated lazily, which can short-circuit, so the walk does not resolve them: the sweep
-//! names every name in them by syntax, with no scope to tell a local from a top-level name,
-//! so a local that shadows one counts as naming it.
+//! names every name in them by syntax, with no scope to tell a local from a top-level name.
+//! No local takes a name the package or an import holds (§12.6), so a name it reads there
+//! is the package's, but for a local that a refused declaration still bound.
 
 use crate::ast::{
     self, Block, Body, DeclValue, Else, Expr, ExprKind, ForIter, ForStmt, IfStmt, MatchStmt,

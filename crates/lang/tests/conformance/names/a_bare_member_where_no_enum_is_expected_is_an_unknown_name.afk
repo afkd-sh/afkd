@@ -22,7 +22,7 @@ site :: service(manual) {
     _y := Lookup_Failed(why) // error: unknown name "Lookup_Failed" // hint: did you mean Error_Kind.Lookup_Failed(…)?
     _p := High // error: unknown name "High" // hint: did you mean Level.High or afkd.Priority.High?
     _q := Low // error: unknown name "Low" // hint: did you mean Level.Low, Stage.Low or afkd.Priority.Low?
-    ok: result[int, str] = Err("e")
-    _ = ok
+    fine: result[int, str] = Err("e")
+    _ = fine
   }
 }
