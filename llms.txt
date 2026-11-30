@@ -590,8 +590,8 @@ A **jail** is a named OS confinement policy, enforced by the platform backend
 | `read_only`  | `list[str]` of absolute paths    | nothing bound read-only         |
 | `read_write` | `list[str]` of absolute paths    | nothing bound read-write        |
 | `env`        | `list[str]` of variable names    | none of the daemon's variables  |
-| `memory`     | a size string, such as `"8G"`    | half of afkd's limit, or of RAM |
-| `swap`       | a size string, such as `"1G"`    | half of afkd's swap, or of swap |
+| `memory`     | a size string, such as `"8G"`    | 80 % of afkd's limit, or of RAM |
+| `swap`       | a size string, such as `"1G"`    | 80 % of afkd's swap, or of swap |
 
 - A jail setting none of `network`, `read_only` and `read_write` is an error, and every
   path must be absolute.

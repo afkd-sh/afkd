@@ -29,7 +29,7 @@ const BUDGET: Duration = Duration::from_secs(60);
 const TIGHT_MEMORY: u64 = 64 << 20;
 const TIGHT_SWAP: u64 = 16 << 20;
 
-/// The unit's own caps, which bound the default ceiling at half of each.
+/// The unit's own caps, which bound the default ceiling at 80 % of each.
 const UNIT_MEMORY: u64 = 2 << 30;
 const UNIT_SWAP: u64 = 512 << 20;
 
@@ -505,7 +505,7 @@ fn one_run_over_its_ceiling_dies_alone() {
 }
 
 /// Live: a leaf carries both ceilings, so a run cannot swap past its memory one;
-/// and a run under no jail gets the default, half the unit's own caps or less.
+/// and a run under no jail gets the default, 80 % of the unit's own caps or less.
 #[test]
 fn a_run_cannot_swap_past_its_ceiling() {
     if !live("a_run_cannot_swap_past_its_ceiling") {
@@ -548,8 +548,8 @@ fn a_run_cannot_swap_past_its_ceiling() {
             )
         });
     assert!(
-        free.1 * 2 <= UNIT_MEMORY && free.2 * 2 <= UNIT_SWAP,
-        "the default is at most half the unit's caps: {free:?}\n{}",
+        free.1 * 5 <= UNIT_MEMORY * 4 && free.2 * 5 <= UNIT_SWAP * 4,
+        "the default is at most 80 % of the unit's caps: {free:?}\n{}",
         unit.seen(&services)
     );
 

@@ -3,7 +3,7 @@
 //!
 //! **The ceilings.** A daemon its unit delegates a cgroup to ([`detect`]) moves itself
 //! into `daemon/` and starts every tracked child in a leaf of its own under `runs/`, with a
-//! `memory.max` and `memory.swap.max` of the child's sandbox, or else the default: half of
+//! `memory.max` and `memory.swap.max` of the child's sandbox, or else the default: 80 % of
 //! what afkd itself may use. A child over its ceiling is OOM-killed alone, and the leaf's
 //! `memory.events` says so ([`CgroupTree::leave`]). Delegation is proved by asking systemd
 //! for the unit's `Delegate=` and `OOMPolicy=`, never by a cgroup being writable: every
@@ -692,15 +692,16 @@ pub fn meminfo_totals(meminfo: &str) -> (u64, u64) {
     (total("MemTotal"), total("SwapTotal"))
 }
 
-/// Half the tightest of the limits set along afkd's cgroup chain and the machine's
-/// `total`: the default ceiling. A limit of `max` is `None`.
+/// 80 % (four fifths, rounded down) of the tightest of the limits set along afkd's cgroup
+/// chain and the machine's `total`: the default ceiling. A limit of `max` is `None`.
 #[must_use]
 pub fn default_ceiling(limits: &[Option<u64>], total: u64) -> u64 {
-    limits
+    let least = limits
         .iter()
         .flatten()
-        .fold(total, |least, &l| least.min(l))
-        / 2
+        .fold(total, |least, &l| least.min(l));
+    // Split so that `least * 4` cannot overflow, and the result is never above 80 %.
+    least / 5 * 4 + least % 5 * 4 / 5
 }
 
 /// A `memory.max` or `memory.swap.max` body: `max` or a missing file is no limit.
@@ -1262,29 +1263,31 @@ mod tests {
     }
 
     #[test]
-    fn default_ceiling_is_half_the_tightest_limit() {
+    fn default_ceiling_is_80_percent_of_the_tightest_limit() {
         // A realistic `/proc/meminfo` head: 31.2 GiB of RAM and 15.6 GiB of zram swap.
         let meminfo = "MemTotal:       32714604 kB\nMemFree:         1180320 kB\n\
                        MemAvailable:   20334508 kB\nSwapCached:       410996 kB\n\
                        SwapTotal:      16357300 kB\nSwapFree:        9832648 kB\n";
         let (mem, swap) = meminfo_totals(meminfo);
         assert_eq!((mem, swap), (32_714_604 * 1024, 16_357_300 * 1024));
-        assert_eq!(format_size(default_ceiling(&[], mem)), "15.6G");
+        assert_eq!(format_size(default_ceiling(&[], mem)), "25.0G");
+        assert_eq!(format_size(default_ceiling(&[], swap)), "12.5G");
+        assert_eq!(default_ceiling(&[], mem), mem * 4 / 5);
         assert_eq!(meminfo_totals("MemTotal: x kB\n"), (0, 0));
 
         let cases: [(&[Option<u64>], u64, u64); 6] = [
             // The unit's own limit.
-            (&[Some(28 * G), None, None], mem, 14 * G),
+            (&[Some(20 * G), None, None], mem, 16 * G),
             // An ancestor smaller than the unit's own.
-            (&[Some(28 * G), Some(8 * G), None], mem, 4 * G),
+            (&[Some(28 * G), Some(10 * G), None], mem, 8 * G),
             // `max` everywhere: the machine's RAM.
-            (&[None, None, None], mem, mem / 2),
+            (&[None, None, None], mem, mem * 4 / 5),
             // The machine smaller than every limit.
-            (&[Some(64 * G)], 2 * G, G),
+            (&[Some(64 * G)], 5 * G, 4 * G),
             // No swap on the machine, so none for a run.
             (&[None], 0, 0),
-            // An odd byte count halves down.
-            (&[Some(1001)], mem, 500),
+            // A byte count that is not a multiple of five rounds down.
+            (&[Some(1001)], mem, 800),
         ];
         for (limits, total, expected) in cases {
             assert_eq!(default_ceiling(limits, total), expected, "{limits:?}");
@@ -1577,18 +1580,18 @@ mod tests {
             };
             assert_eq!(tree.root, host.root);
             assert_eq!(verdict.tree_root(), Some(host.root.as_path()));
-            // Half the unit's 28 GiB, under the machine's 31.2; half the slice's 4 GiB
-            // swap, under the machine's 15.6.
+            // 80 % of the unit's 28 GiB, under the machine's 31.2; 80 % of the slice's
+            // 4 GiB swap, under the machine's 15.6.
             assert_eq!(
                 tree.default_ceiling(),
                 Ceiling {
-                    memory: 14 * G,
-                    swap: 2 * G
+                    memory: 28 * G * 4 / 5,
+                    swap: 4 * G * 4 / 5
                 }
             );
             assert_eq!(
                 verdict.describe(),
-                "each run capped at 14G of memory and 2G of swap by default"
+                "each run capped at 22.4G of memory and 3.2G of swap by default"
             );
             let procs = host.root.join("daemon/cgroup.procs");
             let mut expected: Vec<(PathBuf, String)> = if subgroup {
@@ -1617,6 +1620,20 @@ mod tests {
             panic!("{}", verdict.describe());
         };
         assert_eq!(tree.lingering(), 1);
+    }
+
+    #[test]
+    fn a_leaf_with_no_ceiling_of_its_own_gets_80_percent_of_afkds_limit() {
+        let host = Host::new(SYSTEM, "cpu memory pids", true);
+        let (verdict, _) = host.detect(true, &format!("0::{SYSTEM}\n"), Ok(DELEGATED));
+        let MemoryCeilings::Capped(tree) = &verdict else {
+            panic!("{}", verdict.describe());
+        };
+        let (leaf, _procs) = tree.enter("free", (None, None)).unwrap();
+        let read = |f: &str| fs::read_to_string(leaf.dir.join(f)).unwrap();
+        // 80 % of the unit's 28 GiB and of the slice's 4 GiB of swap.
+        assert_eq!(read("memory.max"), (28 * G * 4 / 5).to_string());
+        assert_eq!(read("memory.swap.max"), (4 * G * 4 / 5).to_string());
     }
 
     // ---- a jail's leaves -------------------------------------------------------------

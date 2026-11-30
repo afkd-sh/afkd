@@ -2395,7 +2395,7 @@ generous stop timeout. Point `--log-format json` at journald and pipe through
 the committed config.
 
 **Each run's memory ceiling.** Every command and agent a run starts gets a
-cgroup of its own, capped at its jail's `memory` and `swap` or else at half
+cgroup of its own, capped at its jail's `memory` and `swap` or else at 80 %
 of what afkd itself may use: the unit's `MemoryMax`, or the machine's RAM and
 swap when it has none. A run that reaches its ceiling is killed alone. Its step
 fails, its `run.log` says `out of memory`, and afkd and every other run carry

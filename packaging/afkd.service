@@ -39,7 +39,7 @@ ExecReload=/bin/kill -HUP $MAINPID
 
 # Each run's memory ceiling. afkd moves itself into daemon/ and starts each command and
 # agent in a cgroup of its own under runs/, with the memory and swap ceiling of its
-# jail (`memory "8G"`, `swap "1G"`) or else half of what this unit may use. A run that
+# jail (`memory "8G"`, `swap "1G"`) or else 80 % of what this unit may use. A run that
 # reaches it is OOM-killed alone; afkd and every other run carry on. afkd reads this
 # setting from systemd at start: without it, runs go uncapped, a jail that sets a
 # ceiling refuses its steps, and afkd says so at start and in `afkd doctor`. Do not add

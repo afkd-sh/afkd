@@ -340,8 +340,8 @@ Bubblewrap (`bwrap`) on Linux.
 | `read_only`  | `list[str]` of absolute paths          | nothing bound read-only      |
 | `read_write` | `list[str]` of absolute paths          | nothing bound read-write     |
 | `env`        | `list[str]` of variable names          | none of the daemon's variables |
-| `memory`     | a size string, such as `"8G"`          | half of afkd's own memory limit, or of the machine's RAM |
-| `swap`       | a size string, such as `"1G"`          | half of afkd's own swap limit, or of the machine's swap  |
+| `memory`     | a size string, such as `"8G"`          | 80 % of afkd's own memory limit, or of the machine's RAM |
+| `swap`       | a size string, such as `"1G"`          | 80 % of afkd's own swap limit, or of the machine's swap  |
 
 - A jail setting none of `network`, `read_only` and `read_write` is an error, and every
   path must be absolute.

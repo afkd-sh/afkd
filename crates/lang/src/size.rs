@@ -82,8 +82,8 @@ mod tests {
             (8 << 30, "8G"),
             (3 << 40, "3T"),
             (1536, "1.5K"),
-            // Half a 31.2 GiB machine, as the default ceiling reads it: a whole number
-            // of K, as `/proc/meminfo` counts, but shown in G.
+            // Half a 31.2 GiB machine: a whole number of K, as `/proc/meminfo` counts,
+            // but shown in G.
             (16_749_877_248, "15.6G"),
             (1536 << 20, "1.5G"),
             (u64::MAX, "16777216.0T"),

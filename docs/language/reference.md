@@ -4169,8 +4169,8 @@ A jail is a named confinement policy for the commands and agents that run inside
 | `read_only` | `list[str]` of absolute paths | `[ ]` | bound read-only |
 | `read_write` | `list[str]` of absolute paths | `[ ]` | bound read-write |
 | `env` | `list[str]` of environment variable names | `[ ]` | the daemon's environment variables its commands and agents get; they get no other |
-| `memory` | a size string, such as `"8G"` | half of afkd's own memory limit, or of the machine's RAM | a ceiling on each command and agent |
-| `swap` | a size string, such as `"1G"` | half of afkd's own swap limit, or of the machine's swap | a ceiling on each command and agent |
+| `memory` | a size string, such as `"8G"` | 80 % of afkd's own memory limit, or of the machine's RAM | a ceiling on each command and agent |
+| `swap` | a size string, such as `"1G"` | 80 % of afkd's own swap limit, or of the machine's swap | a ceiling on each command and agent |
 
 - A jail sets at least one of `network`, `read_only` and `read_write`. `env`, `memory` and `swap` alone do not count: a jail denies the filesystem and the network by default.
 - Every path is absolute.
