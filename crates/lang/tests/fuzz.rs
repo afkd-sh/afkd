@@ -1508,7 +1508,9 @@ fn the_seeds_hold_every_conformance_case_and_every_doc_fence() {
     // A `decl` or `steps` fence is seeded in its frame, its imports first.
     assert!(
         fences.iter().any(|fence| fence.starts_with("import ")
-            && fence.contains("doc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n")),
+            && fence.contains(
+                "doc :: service(manual) {\n  jail unconfined\n\n  on_run proc(run: afkd.Run) {\n"
+            )),
         "no fence is seeded in a steps frame"
     );
 }

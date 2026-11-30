@@ -2684,6 +2684,9 @@ nightly :: service(daily) {
   at       "02:30"
   work_dir REPO
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     if review(run) == Rejected { fail("the nightly diff was rejected — 却下") }
   }
@@ -2974,6 +2977,9 @@ import "ai:claude"
 import "svc:manual"
 
 ship :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     diff := $ git diff origin/master
     text := match diff {
@@ -3933,6 +3939,9 @@ develop :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run, card) {
     match ask coder("Plan #{card.title}") {
       Ok(_) => {}
@@ -4013,6 +4022,9 @@ fixer :: agent(claude) {
 }
 
 fix_ci :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask fixer("Make every check in the Makefile pass, and say what you changed.") {
       Ok(changes) => io.println(changes)
@@ -4061,6 +4073,9 @@ groom :: service(kanban) {
   api_key   "REPLACE_ME"
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(_run, card) {
     _ = ask creator(
@@ -4121,6 +4136,9 @@ implement :: proc(chat: claude.Session, p: str, project: Project) {
 }
 
 fix :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     implement(claude.session(coder), "Fix the failing build.", WEB)
   }
@@ -4539,6 +4557,9 @@ implementer :: agent(claude) {
 implement :: service(manual) {
   queue agents
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask implementer("Make the change, and build it with the tool — 完了したら教えて") {
       Ok(_) => $ ./report.sh "完了 ✓"
@@ -4854,6 +4875,9 @@ ACCOUNTS :: { a: "/srv/claude/a", b: "/srv/claude/b" }
 
 bosse :: service(manual) {
   instances each(map.keys(ACCOUNTS))
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(run) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
@@ -5609,6 +5633,9 @@ ready :: proc(run: rt.Run) -> bool {
 
 triage :: service(hook) {
   secret env.get("TRIAGE_HOOK_SECRET") ?? fail("TRIAGE_HOOK_SECRET is unset")
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(run, request) {
     if !ready(run) { return }
@@ -6956,6 +6983,9 @@ Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str,
 researcher :: agent(claude)
 
 catalog :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     page_ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
     page := match page_ran {
@@ -8231,10 +8261,13 @@ reviewer :: agent(claude) { model "opus" }
 
 main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
-  with git.worktree(args[0]) {
-    match ask reviewer("Review this branch and summarise the risks.") {
-      Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
-      Err(e) => fail("reviewer: #{e.message}")
+  // Run the review on the host, with no jail.
+  jailed unconfined {
+    with git.worktree(args[0]) {
+      match ask reviewer("Review this branch and summarise the risks.") {
+        Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
+        Err(e) => fail("reviewer: #{e.message}")
+      }
     }
   }
 }

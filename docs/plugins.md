@@ -1090,6 +1090,9 @@ nightly :: service(interval) {
   work_dir "#{HOME}/repo"
   every    1h
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask reviewer("review the デプロイ notes") {
       Ok(review) => $ echo #{review.words} words: #{review.value}

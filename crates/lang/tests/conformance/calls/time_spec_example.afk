@@ -10,6 +10,9 @@ NEXT_ROW_PROMPT :: "Research the next row of the catalogue, or answer done when 
 researcher :: agent(claude)
 
 catalogue :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     start := time.now()
     for _ in 0..<50 {

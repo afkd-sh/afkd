@@ -107,14 +107,14 @@ fn every_comment_in_every_v2_file_is_in_the_tree_once() {
         total += lexed.comments.len();
     }
 
-    // Not vacuous: the seeded config's walkthrough is 276 comment lines, all in the tree.
+    // Not vacuous: the seeded config's walkthrough is 279 comment lines, all in the tree.
     let seeded = fs::read_to_string(root.join("crates/app/assets/default-config.afk")).unwrap();
-    assert_eq!(lex(&seeded).comments.len(), 276);
+    assert_eq!(lex(&seeded).comments.len(), 279);
     assert_eq!(
         comments(&holders(&parse(&seeded, support::agents()).file)).len(),
-        276
+        279
     );
-    assert!(total > 276, "{total} comments over {found:?}");
+    assert!(total > 279, "{total} comments over {found:?}");
 }
 
 #[test]

@@ -914,12 +914,43 @@ fn a_steps_block_with_an_unread_local_is_warned_in_the_block() {
 #[test]
 fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
     // The check's frame and the formatter's share one text: a block with no names to
-    // bring sits right inside the `on_run` slot.
+    // bring sits right inside the `on_run` slot of a service in the built-in jail.
     assert_eq!(
         Frame::new(Shape::Steps, "x := 1\n", support::agents()).text,
         format!(
-            "{FRAME_IMPORTS}\ndoc :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\nx := 1\n  }}\n}}\n"
+            "{FRAME_IMPORTS}\ndoc :: service(manual) {{\n  jail unconfined\n\n  on_run proc(run: afkd.Run) {{\nx := 1\n  }}\n}}\n"
         )
+    );
+}
+
+#[test]
+fn a_steps_block_runs_its_agent_call_in_the_frames_unconfined_jail() {
+    // The frame's service sits in `unconfined`, so a call outside any jail block checks
+    // clean, and a nested `jailed unconfined` block of the reader's survives the formatter.
+    let source = "// 再確認 — 本番の前に ✓\n\
+                  reply := ask reviewer(`\n  差分を確認して: #{run.id} 🚀\n  `\n)\n\
+                  jailed unconfined {\n  $ echo \"résumé\" #{ok(reply) ?? \"\"}\n  \
+                  _ = ask reviewer(\"もう一度\")\n}\n";
+    let found = block(Shape::Steps, source);
+    assert!(found.is_empty(), "{}", rendered(&found));
+    assert_eq!(
+        format_block(Shape::Steps, source, support::agents()).unwrap(),
+        source
+    );
+}
+
+#[test]
+fn the_built_in_jail_frames_no_definition() {
+    // `unconfined` is the built-in jail, so a block that enters or sets it brings no
+    // `unconfined :: jail`, which the checker would refuse; another name still does.
+    let steps = "jailed unconfined {\n  $ echo 日本 ✓\n}\njailed offline {\n  $ true\n}\n";
+    assert_eq!(
+        frame_definitions(steps, support::agents()),
+        "offline :: jail { network [] }\n"
+    );
+    assert_eq!(
+        frame_definitions("jail unconfined\n", support::agents()),
+        ""
     );
 }
 

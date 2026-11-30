@@ -759,6 +759,9 @@ nightly :: service(daily) {
 
   work_dir REPO
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     tests := sh("cargo test --workspace", timeout=30m)
     output := match tests {
@@ -1135,6 +1138,9 @@ fixer :: agent(claude) {
 repair :: service(manual) {
   work_dir REPO
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask fixer("Make cargo test and cargo clippy pass. Run each check with run_check.") {
       Ok(_) => {}
@@ -1270,6 +1276,9 @@ nightly :: service(daily) {
   at "02:00"
 
   work_dir REPO
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(run) {
     if run_tests(run) {
@@ -1545,6 +1554,9 @@ nightly :: service(daily) {
 
   work_dir REPO
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     for check in CHECKS {
       if !run_check(check, run) {
@@ -1700,7 +1712,7 @@ if fs.is_file("#{run.scratch_dir}/tests.failed") {
 }
 ```
 
-- **Everything called inside the block is confined:** its commands, the procs it calls and the agents it calls. An agent's command-line tool reaches its vendor over the network, which `network []` takes away, so the call to `fixer` stays outside. That is also why `nightly` does not take the `jail` setting.
+- **Everything called inside the block is confined:** its commands, the procs it calls and the agents it calls. An agent's command-line tool reaches its vendor over the network, which `network []` takes away, so the call to `fixer` stays outside. That is also why `nightly` sets `jail unconfined`, which runs on the host, and confines only the checks.
 - **A file carries the outcome out.** The run's directory is bound in every jail, so a command inside can leave a file there, and `fs.is_file` reads it after the block.
 - **Or the block's value does.** Where a value stands, a `jailed` block is the value of its last line: `report := jailed build_jail { … }` holds what the block ended on, with the jail left behind. The block reads the locals around it as copies taken when it starts, so it changes none of them: the new value of one comes back as the block's value.
 - **Nothing leaves it early.** `return`, `break` and `continue` stay inside the block, which ends at its last line.
@@ -1783,6 +1795,9 @@ nightly :: service(daily) {
   at "02:00"
 
   work_dir REPO
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(run) {
     $ git pull --ff-only
@@ -1985,6 +2000,9 @@ nightly :: service(daily) {
   at "02:00"
 
   work_dir REPO
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(run) {
     $ git pull --ff-only
@@ -2248,6 +2266,9 @@ nightly :: service(daily) {
   at "02:00"
 
   work_dir REPO
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(run) {
     $ git pull --ff-only
@@ -2580,6 +2601,9 @@ nightly :: service(daily) {
 
   work_dir REPO
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     $ git pull --ff-only
     jailed build_jail {
@@ -2846,6 +2870,9 @@ nightly :: service(daily) {
 
   work_dir REPO
   queue    shared.heavy
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(run) {
     $ git pull --ff-only
@@ -3438,6 +3465,8 @@ reviewer :: agent(claude) {
 CHANNELS :: { "ops": "#ops", "web-ui": "#web — ウェブ" }
 publish :: service(manual) {
   work_dir "/home/you/src/app"
+  // Run every slot on the host, with no jail.
+  jail unconfined
   on_run proc(_run) {
     status := sh("git status --porcelain")
     match status { Ok(s) => { if s.stdout != "" { fail("the tree is dirty") } }; Err(e) => fail(e.message) }
@@ -3466,6 +3495,9 @@ CHANNELS :: { ops: "#ops", "web-ui": "#web — ウェブ" }
 
 publish :: service(manual) {
   work_dir "/home/you/src/app"
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(_run) {
     status := $ git status --porcelain
@@ -3659,10 +3691,13 @@ reviewer :: agent(claude) { model "opus" }
 
 main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
-  with git.worktree(args[0]) {
-    match ask reviewer("Review this branch and summarise the risks.") {
-      Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
-      Err(e) => fail("reviewer: #{e.message}")
+  // Run the review on the host, with no jail.
+  jailed unconfined {
+    with git.worktree(args[0]) {
+      match ask reviewer("Review this branch and summarise the risks.") {
+        Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
+        Err(e) => fail("reviewer: #{e.message}")
+      }
     }
   }
 }

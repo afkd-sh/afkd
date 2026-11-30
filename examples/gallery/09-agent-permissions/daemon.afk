@@ -44,6 +44,9 @@ implement_and_review :: service(interval) {
 
   work_dir "/path/to/repo"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask coder("Implement the next item in TODO.md. Keep changes minimal and tested.") {
       Ok(_) => {}

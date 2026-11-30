@@ -19,6 +19,9 @@ maintainer :: agent(claude) { model "sonnet" }
 reindex_search :: service(manual) {
   work_dir "/path/to/repo"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask maintainer(
       "Rebuild the search index from scratch and report the new document count.",

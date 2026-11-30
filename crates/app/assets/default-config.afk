@@ -210,6 +210,9 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
+//   // Run every slot on the host, with no jail.
+//   jail unconfined
+//
 //   on_run proc(_run) {
 //     ask reviewer("Summarize what changed since the last run and flag anything urgent.")
 //   }

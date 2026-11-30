@@ -15,6 +15,9 @@ Page :: struct { items: list[Row], total: int? }
 researcher :: agent(claude)
 
 catalog :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     key := env.get("CATALOG_KEY") ?? fail("CATALOG_KEY is unset")
     auth := "Authorization: Bearer #{key}"

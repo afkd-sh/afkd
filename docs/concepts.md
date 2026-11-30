@@ -252,6 +252,9 @@ weekly_bump :: service(daily) {
   at       "06:00"
   day      Mon
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match git.fetch("origin", "main") {
       Ok(_) => {}

@@ -77,9 +77,11 @@ pub const DOC_SECRET: &str = "0123456789abcdef0123456789abcdef";
 /// site's checker and a conformance case load the same values on every machine.
 pub const DOC_HOSTNAME: &str = "afkd-docs";
 
-/// The text before a `steps` block in its frame: a service whose `on_run` slot the
-/// block's statements are.
-const STEPS_OPEN: &str = "doc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n";
+/// The text before a `steps` block in its frame: a service in the built-in jail
+/// `unconfined`, whose `on_run` slot the block's statements are. The blank line after the
+/// jail is the printer's, so the formatter's strip of this text matches what it prints.
+const STEPS_OPEN: &str =
+    "doc :: service(manual) {\n  jail unconfined\n\n  on_run proc(run: afkd.Run) {\n";
 
 /// The text after a `steps` block in its frame.
 const STEPS_CLOSE: &str = "\n  }\n}\n";
@@ -174,8 +176,9 @@ pub fn tree_path_fault(path: &str) -> Option<&'static str> {
 
 /// The exact text a block of one shape is checked as, and where the block sits in it. A
 /// `decl` block follows the frame's imports and the definitions it references, and a
-/// `steps` block sits in a service's `on_run` slot; every frame line is its own
-/// line, so a one-line block never fails for a `;` the frame caused.
+/// `steps` block sits in the `on_run` slot of a service in the built-in jail `unconfined`;
+/// every frame line is its own line, so a one-line block never fails for a `;` the frame
+/// caused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     /// The text checked.
@@ -188,6 +191,7 @@ pub struct Frame {
 
 impl Frame {
     /// The frame for `block` of `shape`, whose imports bring the agent packages of `agents`.
+    /// A `steps` block's service runs in the built-in jail `unconfined`.
     #[must_use]
     pub fn new(shape: Shape, block: &str, agents: &'static [AgentDecl]) -> Self {
         let body = block.trim_end_matches('\n');

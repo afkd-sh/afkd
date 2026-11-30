@@ -53,6 +53,9 @@ morning_review :: service(daily) {
   work_dir "/path/to/repo"
   at       "06:00"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask reviewer("Review yesterday's commits and list anything risky.") {
       Ok(_) => {}

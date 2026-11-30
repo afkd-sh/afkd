@@ -11,7 +11,7 @@ use crate::agent::AgentDecl;
 use crate::collection;
 use crate::diag::SourceFile;
 use crate::lexer::{self, lex, Segment, TokenKind};
-use crate::resolve::is_reserved_word;
+use crate::resolve::{is_reserved_word, UNCONFINED};
 use crate::schema::INSTANCES_FORMS;
 use crate::stdlib;
 
@@ -219,7 +219,7 @@ pub fn frame_imports(block: &str, agents: &'static [AgentDecl]) -> String {
 /// frames nothing.
 ///
 /// Names come from `code_tokens`, so a prompt, a comment or a `$` line that mentions
-/// `jailed x` frames nothing.
+/// `jailed x` frames nothing, and neither does the built-in jail `unconfined`.
 #[must_use]
 pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
     let tokens = code_tokens(block);
@@ -258,6 +258,8 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
                 && tokens.get(index + 2).is_none_or(|t| t.line > token.line)
         };
         let (name, definition) = match (token.text, text(index + 1)) {
+            // The built-in jail is no definition's to bring: defining it is an error.
+            ("jailed" | "jail", UNCONFINED) => continue,
             ("jailed", name) if plain(index + 1) => {
                 (name, format!("{name} :: jail {{ network [] }}\n"))
             }

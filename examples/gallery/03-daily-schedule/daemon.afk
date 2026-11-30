@@ -30,6 +30,9 @@ standup_digest :: service(daily) {
 
   work_dir "/path/to/repo"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     mut since := "yesterday"
     // Reach back over the weekend on a Monday.

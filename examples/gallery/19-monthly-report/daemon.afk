@@ -28,6 +28,9 @@ monthly_report :: service(monthly) {
 
   work_dir "/path/to/repo"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask reporter("Summarize last month's activity into a report.") {
       Ok(_) => {}
@@ -43,6 +46,9 @@ month_end_reconcile :: service(monthly) {
   at  "18:00"
 
   work_dir "/path/to/repo"
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(_run) {
     match ask reporter("Reconcile the month's ledger and flag anything unbalanced.") {
@@ -61,6 +67,9 @@ business_day_kickoff :: service(monthly) {
   at  "08:30"
 
   work_dir "/path/to/repo"
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(_run) {
     match ask reporter("Draft the month's plan from last month's open items.") {

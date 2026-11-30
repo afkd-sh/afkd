@@ -21,6 +21,9 @@ nightly_review :: service(daily) {
 
   work_dir "/path/to/repo"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask shared.reviewer("Review yesterday's merged commits and flag anything risky.") {
       Ok(_) => {}

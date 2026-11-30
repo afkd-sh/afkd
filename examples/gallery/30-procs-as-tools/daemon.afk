@@ -72,6 +72,9 @@ report :: proc(file: str, line: str) {
 fix_ci :: service(manual) {
   work_dir "/path/to/repo"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     report_to := fn.partial(report, file="#{run.scratch_dir}/report.md")
     fixer := claude.agent[str](

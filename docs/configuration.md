@@ -987,6 +987,9 @@ ACCOUNTS :: { a: "/srv/claude/a", b: "/srv/claude/b" }
 bosse :: service(manual) {
   instances each(map.keys(ACCOUNTS))
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
     with env.vars({ CLAUDE_CONFIG_DIR: dir }) {
@@ -1077,6 +1080,9 @@ the shell or read by the agent, never by afkd: write `run.scratch_dir` in code a
 ```conf
 design :: service(manual) {
   work_dir "/path/to/repo"
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(run) {
     match ask architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.") {
@@ -1538,6 +1544,9 @@ develop :: service(trello) {
   max_attempts 2
 
   work_dir "/path/to/widgets"
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_claim proc(card) {
     match trello.add_member(card) {

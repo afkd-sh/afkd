@@ -26,6 +26,9 @@ fix_flaky :: service(interval) {
 
   work_dir "/path/to/repo"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {

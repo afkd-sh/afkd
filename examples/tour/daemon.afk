@@ -111,6 +111,9 @@ nightly_docs :: service(interval) {
 
   work_dir REPO
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   // `on_start` runs ONCE when the service starts, before the trigger arms: setup
   // the runs assume is done (make a directory, load secrets, warm a tool).
   on_start proc() {
@@ -149,6 +152,9 @@ standup_prep :: service(daily) {
   timezone "America/New_York"        // default: system local
 
   work_dir REPO
+
+  // Run every slot in the `repo_only` jail.
+  jail repo_only
 
   on_run proc(_run) {
     match ask agents.reviewer(

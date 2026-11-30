@@ -76,6 +76,9 @@ nightly :: service(daily) {
   at       "02:30"
   work_dir "/srv/app"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     r := sh("cargo test", timeout=30m)
     match r {
@@ -218,6 +221,9 @@ REVIEW :: ``
 coder :: agent(claude) { timeout 1h }
 
 develop :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask coder(TASK) {
       Ok(_) => {}
@@ -685,6 +691,9 @@ record :: proc(svc: afkd.Service, run: afkd.Run, answer: str) {
 }
 
 review :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     answer := consult(reviewer, "Is the diff in #{run.scratch_dir} safe to ship?")
     record(self, run, answer)
@@ -1423,6 +1432,9 @@ reviewer :: agent(codex) {
 develop :: service(manual) {
   work_dir "/srv/app"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     match ask builder("Implement the task in TODO.md and run the tests.") {
       Ok(_) => {}
@@ -1465,6 +1477,9 @@ coder :: agent(claude) { timeout 2h }
 
 develop :: service(manual) {
   work_dir "/srv/app"
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(_run) {
     for attempt in 1..<4 {
@@ -1513,6 +1528,9 @@ critic :: agent(claude) {
 review :: service(manual) {
   work_dir "/srv/app"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     match ask critic(`
       Is #{run.scratch_dir}/change.diff safe to ship?
@@ -1560,6 +1578,9 @@ auditor :: agent(claude) -> list[Finding] {
 audit :: service(manual) {
   work_dir "/srv/app"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     mut findings: list[Finding] = []
     match ask auditor("List every unchecked unwrap in src/, one finding each.") {
@@ -1603,6 +1624,9 @@ develop :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run, card) {
     match ask worker("Work on the card \"#{card.title}\". Pick up where you left off.") {
       Ok(_) => {}
@@ -1612,6 +1636,9 @@ develop :: service(kanban) {
 }
 
 chat :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     said := ok(ask pairing("What did we decide about the cache last time?")) ?? ""
     $ echo #{said}
@@ -1635,6 +1662,9 @@ review :: proc(chat: claude.Session) {
 }
 
 change :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(_run) {
     chat := claude.session(pairing)
     match ask chat("Read task/README.md and plan the change.") {
@@ -1689,6 +1719,9 @@ note :: proc(report: str, text: str) {
 }
 
 fix :: service(manual) {
+  // Run every slot on the host, with no jail.
+  jail unconfined
+
   on_run proc(run) {
     fixer := claude.agent[str](
       allow=["Read", "Edit"],
@@ -1796,6 +1829,9 @@ reviewer :: agent(claude) { timeout 30m }
 
 review_master :: service(manual) {
   work_dir REPO
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(_run) {
     match git.fetch("origin", "master") {
@@ -2358,6 +2394,9 @@ develop :: service(kanban) {
   max_attempts 3
 
   work_dir "/srv/app"
+
+  // Run every slot on the host, with no jail.
+  jail unconfined
 
   on_run proc(run, card) {
     work(run, card)
