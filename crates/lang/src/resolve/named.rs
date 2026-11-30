@@ -40,7 +40,7 @@ impl<'p> Resolver<'p, '_> {
                 }
             }
             Target::Package(_) | Target::Plugin | Target::Std(_) => self.name_import(file, name),
-            Target::Prelude(_) | Target::Unknown => {}
+            Target::Prelude(_) | Target::BuiltinJail | Target::Unknown => {}
         }
     }
 

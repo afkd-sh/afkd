@@ -13691,3 +13691,164 @@ fn a_panic_in_a_jails_request_is_raised_in_the_run() {
     }));
     assert!(caught.is_err(), "the run survived a panic in the serve");
 }
+
+// --- the built-in jail `unconfined` (reference §8.3) --------------------------------
+
+/// `site` with `jail` as its `jail` setting, if any, running `slot` in its `on_run`, beside
+/// the jail `box` and the agents.
+fn built_in_jail_service(jail: Option<&str>, slot: &str) -> String {
+    let setting = jail.map_or_else(String::new, |jail| format!("  jail {jail}\n"));
+    let body: String = slot.lines().fold(String::new(), |mut out, line| {
+        let _ = writeln!(out, "    {line}");
+        out
+    });
+    format!(
+        "import \"afkd\"; import \"svc:manual\"; import \"ai:claude\"; import \"ai:codex\"\n\nbox :: jail {{\n  network []\n}}\n\nsite :: service(manual) {{\n{setting}  on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n{AGENTS}"
+    )
+}
+
+/// Runs `site`'s `on_run` of `h` confined as its service is, over a context holding a variable
+/// only the daemon has, on a jail host that counts its runs: how it ended, and the jails it ran.
+fn run_counting_jails(h: &Harness) -> (Signal, usize) {
+    let site = h.service("site");
+    let body = Harness::slot(site.on_trigger.as_ref()).confined(site.sandbox.as_deref());
+    let mut ctx = h.ctx();
+    ctx.extra_env.insert(
+        "AFKD_DAEMON_ONLY".to_owned(),
+        "外 — daemon only ✓".to_owned(),
+    );
+    let counting = CountingJails::default();
+    let signal = h
+        .interp(&h.commands)
+        .with_jails(&counting)
+        .run(&body, &ctx)
+        .outcome;
+    (signal, counting.runs.load(Ordering::SeqCst))
+}
+
+/// The environments a run's one shell and one task were given.
+#[derive(Debug, PartialEq)]
+struct Environments {
+    shell: BTreeMap<String, String>,
+    task: BTreeMap<String, String>,
+}
+
+/// The environments `h`'s one shell and one task ran with.
+#[track_caller]
+fn environments(h: &Harness) -> Environments {
+    let shells = h.commands.shells();
+    let tasks = h.worker.tasks();
+    assert_eq!((shells.len(), tasks.len()), (1, 1));
+    Environments {
+        shell: shells[0].extra_env.clone(),
+        task: tasks[0].extra_env.clone(),
+    }
+}
+
+/// The `Sandbox` nodes labelled `unconfined` in `h`'s trace, each with the labels of its `Cmd`
+/// children.
+fn unconfined_nodes(h: &Harness) -> Vec<Vec<String>> {
+    let opened = h.opened();
+    opened
+        .iter()
+        .filter(|(_, _, kind, label)| *kind == NodeKind::Sandbox && label == "unconfined")
+        .map(|(id, ..)| {
+            opened
+                .iter()
+                .filter(|(_, parent, kind, _)| *parent == Some(*id) && *kind == NodeKind::Cmd)
+                .map(|(.., label)| label.clone())
+                .collect()
+        })
+        .collect()
+}
+
+const IN_PLACE_SLOT: &str = "ask builder(\"fix the ünï 日本 test\")\n$ echo 外\nsh(\"pwd\")";
+
+#[test]
+fn a_service_in_the_built_in_jail_runs_in_place() {
+    let jailed = Harness::files(&[(
+        "daemon.afk",
+        &built_in_jail_service(Some("unconfined"), IN_PLACE_SLOT),
+    )]);
+    assert_eq!(
+        jailed.service("site").sandbox.as_deref(),
+        Some("unconfined")
+    );
+    jailed.worker.push(RunOutcome::finished());
+    let (signal, runs) = run_counting_jails(&jailed);
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(runs, 0, "no jail host ran it");
+    assert_eq!(jailed.worker.tasks()[0].sandbox.0, [] as [SandboxPolicy; 0]);
+    assert_eq!(jailed.commands.sandbox_stacks(), [vec![]]);
+    assert_eq!(jailed.commands.seen(), ["echo 外"]);
+    assert_eq!(
+        unconfined_nodes(&jailed),
+        [vec!["echo 外".to_owned(), "pwd".to_owned()]]
+    );
+    let (_, parent, kind) = jailed.node("unconfined");
+    assert_eq!((parent, kind), (None, NodeKind::Sandbox));
+
+    // The same slot with no jail at all gives its shell and its task the same environment.
+    let bare = Harness::files(&[("daemon.afk", &built_in_jail_service(None, IN_PLACE_SLOT))]);
+    bare.worker.push(RunOutcome::finished());
+    assert_eq!(run_counting_jails(&bare).0, Signal::Proceed);
+    assert_eq!(environments(&jailed), environments(&bare));
+    assert_eq!(
+        environments(&jailed).shell.get("AFKD_DAEMON_ONLY"),
+        Some(&"外 — daemon only ✓".to_owned())
+    );
+}
+
+#[test]
+fn a_jailed_unconfined_block_runs_in_place() {
+    let slot = "jailed unconfined {\n  ask builder(\"fix the ünï 日本 test\")\n  $ echo 外\n  sh(\"pwd\")\n}\nr := jailed unconfined {\n  $ make\n  \"レポート ✓\"\n}\n$ echo #{r}";
+    let h = Harness::files(&[("daemon.afk", &built_in_jail_service(None, slot))]);
+    h.worker.push(RunOutcome::finished());
+    let (signal, runs) = run_counting_jails(&h);
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(runs, 0, "no jail host ran it");
+    assert_eq!(h.worker.tasks()[0].sandbox.0, [] as [SandboxPolicy; 0]);
+    assert_eq!(h.commands.sandbox_stacks(), [vec![], vec![], vec![]]);
+    // The value of the block reached the line after it.
+    assert_eq!(h.commands.seen(), ["echo 外", "make", "echo 'レポート ✓'"]);
+    assert_eq!(
+        unconfined_nodes(&h),
+        [
+            vec!["echo 外".to_owned(), "pwd".to_owned()],
+            vec!["make".to_owned()]
+        ]
+    );
+
+    let bare = Harness::files(&[("daemon.afk", &built_in_jail_service(None, IN_PLACE_SLOT))]);
+    bare.worker.push(RunOutcome::finished());
+    assert_eq!(run_counting_jails(&bare).0, Signal::Proceed);
+    assert_eq!(environments(&h), environments(&bare));
+}
+
+#[test]
+fn a_jailed_unconfined_inside_a_jail_keeps_the_jail() {
+    let slot = "$ echo before\njailed box {\n  jailed unconfined {\n    ask builder(\"fix the ünï 日本 test\")\n    $ echo b\n  }\n}";
+    let h = Harness::files(&[("daemon.afk", &built_in_jail_service(None, slot))]);
+    h.worker.push(RunOutcome::finished());
+    let (signal, runs) = run_counting_jails(&h);
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(runs, 1, "box ran it, unconfined added no jail");
+    let boxed = h.policy("box");
+    assert_eq!(h.worker.tasks()[0].sandbox.0, std::slice::from_ref(&boxed));
+    assert_eq!(h.commands.sandbox_stacks(), [vec![], vec![boxed]]);
+    assert_eq!(h.commands.seen(), ["echo before", "echo b"]);
+}
+
+#[test]
+fn a_jailed_unconfined_in_a_jailed_service_keeps_its_jail() {
+    let slot = "jailed unconfined {\n  ask builder(\"fix the ünï 日本 test\")\n  $ echo b\n}";
+    let h = Harness::files(&[("daemon.afk", &built_in_jail_service(Some("box"), slot))]);
+    assert_eq!(h.service("site").sandbox.as_deref(), Some("box"));
+    h.worker.push(RunOutcome::finished());
+    let (signal, runs) = run_counting_jails(&h);
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(runs, 1, "the service's jail ran it, unconfined added none");
+    let boxed = h.policy("box");
+    assert_eq!(h.worker.tasks()[0].sandbox.0, std::slice::from_ref(&boxed));
+    assert_eq!(h.commands.sandbox_stacks(), [vec![boxed]]);
+}

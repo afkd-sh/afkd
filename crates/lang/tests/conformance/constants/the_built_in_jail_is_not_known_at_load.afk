@@ -1,0 +1,7 @@
+// case: fail
+// spec: 5.2, 8.3
+// The built-in jail `unconfined` is a value of code, as a declared jail is: a constant that
+// reads it holds nothing known at load.
+import "afkd"
+
+JAIL :: unconfined // error: a constant must be known at load: jail "unconfined" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load

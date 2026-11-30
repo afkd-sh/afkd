@@ -183,6 +183,31 @@ impl Evaluator<'_, '_> {
         value_used: bool,
         ctx: &RunContext,
     ) -> Result<Ended, Fault> {
+        if jail.identity == afkd_lang::UNCONFINED {
+            // The built-in jail (§8.3) runs the body in place, on a copy of the frame, with no
+            // jail host, nothing pushed onto the sandbox stack and no spending to fold. Its
+            // node and scope always call the body, which leaves the block's result here.
+            let mut copy = frame.clone();
+            let mut result = Err(frame.fault("the built-in jail did not run its block"));
+            self.seams
+                .traced(Some(sandbox_node(afkd_lang::UNCONFINED)), ctx, |ctx| {
+                    Interpreter::unconfined_scope(ctx, |inner| {
+                        result = if value_used {
+                            self.block_value(&mut copy, body, inner).map(Ended::Value)
+                        } else {
+                            self.block(&mut copy, body, inner).map(Ended::Ctl)
+                        };
+                        Flow::of(match &result {
+                            Ok(_) => Signal::Proceed,
+                            // A `return`, `break` or `continue` that leaves a value's block is
+                            // no failure.
+                            Err(fault) if fault.unwinds.is_some() => Signal::Proceed,
+                            Err(fault) => Signal::Fault(fault.reason.clone()),
+                        })
+                    })
+                });
+            return result;
+        }
         let mut ran = None;
         let signal = self.seams.in_sandbox(&jail.identity, ctx, |inner| {
             let before = lock(&self.spent).clone();
@@ -750,6 +775,23 @@ impl Interpreter<'_> {
         };
         let inner = ctx.with_pushed_sandbox(policy.clone().named(name));
         let flow = body(&inner);
+        // A failure the body's own node holds is not the scope's.
+        Flow {
+            failure: None,
+            ..flow
+        }
+    }
+
+    /// The body of the built-in jail `unconfined`'s scope (reference §8.3): announced as a jail
+    /// scope is, then run in place. It looks up no policy and pushes none, so the body sees
+    /// the host, the daemon's whole environment and any jail around it as it would outside.
+    pub(super) fn unconfined_scope(
+        ctx: &RunContext,
+        body: impl FnOnce(&RunContext) -> Flow,
+    ) -> Flow {
+        ctx.report
+            .step_entered(&format!("jail {}", afkd_lang::UNCONFINED));
+        let flow = body(ctx);
         // A failure the body's own node holds is not the scope's.
         Flow {
             failure: None,

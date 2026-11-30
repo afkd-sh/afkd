@@ -253,6 +253,23 @@ impl<'a> Interpreter<'a> {
         let ctx = &ctx.masked();
         let flow = match body.sandbox() {
             None => run_code(self, code, ctx),
+            // The built-in jail (§8.3) runs the slot where it stands: no jail host, no policy,
+            // nothing pushed onto the sandbox stack.
+            Some(afkd_lang::UNCONFINED) => {
+                let mut deferred = Vec::new();
+                let flow = self
+                    .traced(Some(sandbox_node(afkd_lang::UNCONFINED)), ctx, |ctx| {
+                        Self::unconfined_scope(ctx, |inner| {
+                            let (flow, actions) = run_code_deferring(self, code, inner);
+                            deferred = actions;
+                            flow
+                        })
+                    })
+                    .0;
+                // The node has closed: what the code deferred is sent once it has ended.
+                send_deferred(ctx, deferred);
+                flow
+            }
             Some(name) => {
                 let mut deferred = Vec::new();
                 let flow = self

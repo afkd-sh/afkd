@@ -944,3 +944,168 @@ driver :: service(interval) {
         "a hog run's trace names the refusal: {traces:?}"
     );
 }
+
+// ── Live (no gate): the built-in jail `unconfined` needs no backend ──────────
+
+/// A variable only the daemon's environment holds, which an unconfined line and agent see.
+const DAEMON_ONLY: &str = "外 — daemon only ✓ ünï";
+
+/// A directory holding a stub `claude` that answers `--version`, writes the value of
+/// `$AFKD_DAEMON_ONLY` to `out` and prints a successful run's envelope. It uses shell
+/// builtins only, so it runs with its own directory as the whole `PATH`.
+fn stub_claude_recording_the_daemons_variable(out: &std::path::Path) -> tempfile::TempDir {
+    let dir = tempfile::TempDir::new().expect("tempdir for a stub claude");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "afkd-stub-claude 0.0.0"; exit 0; fi
+printf '%s' "$AFKD_DAEMON_ONLY" > '{out}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1}}'
+"#,
+        out = out.display()
+    );
+    write_executable(&dir.path().join("claude"), script);
+    dir
+}
+
+/// Whether no `bwrap` is reachable on `path`.
+fn no_bwrap_on(path: &std::path::Path) -> bool {
+    std::env::split_paths(path.as_os_str()).all(|dir| !dir.join("bwrap").exists())
+}
+
+/// A service whose `jail` is the built-in `unconfined` runs on a host with no `bwrap` on the
+/// `PATH` (reference §8.3): its agent and its `$` line both see a variable only the daemon's
+/// environment holds, the daemon drains clean and logs no refusal, and the run tree holds a
+/// `Sandbox` node labelled `unconfined`. A script's `jailed unconfined { … }` block does the
+/// same under `afkd FILE`.
+#[test]
+fn the_built_in_jail_unconfined_runs_with_no_backend() {
+    let home = tempfile::TempDir::new().expect("home dir");
+    let home = home.path();
+    std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
+    let work = home.join("work — 作業");
+    std::fs::create_dir_all(&work).expect("mk work");
+
+    // The service: an agent send and a `$` line each record the daemon-only variable.
+    let agent_out = work.join("agent.out");
+    let shell_out = work.join("shell.out");
+    let stub = stub_claude_recording_the_daemons_variable(&agent_out);
+    assert!(
+        no_bwrap_on(stub.path()),
+        "a `bwrap` is reachable on the PATH"
+    );
+    let config = format!(
+        r#"import "afkd"; import "svc:interval"; import "ai:claude"
+
+helper :: agent(claude) {{ timeout 5m }}
+
+worker :: service(interval) {{
+  every     200ms
+  keep_runs Always
+  work_dir  "{work}"
+  jail      unconfined
+
+  on_run proc(run: afkd.Run) {{
+    ask helper("fix the ünï 日本 test")
+    $ printf '%s' "$AFKD_DAEMON_ONLY" > shell.out
+  }}
+}}
+"#,
+        work = work.display(),
+    );
+    std::fs::write(daemon_afk(home), &config).expect("write config");
+    let path = stub.path().to_str().expect("a UTF-8 path");
+    let daemon = spawn_headless_with_env(
+        home,
+        &[],
+        &[("PATH", path), ("AFKD_DAEMON_ONLY", DAEMON_ONLY)],
+    );
+    let wrote = wait_for(&shell_out, Duration::from_secs(20));
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, Duration::from_secs(20));
+    let said = std::fs::read_to_string(daemon_log(home)).unwrap_or_default();
+    assert!(wrote, "no run wrote its line; log=\n{said}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for file in [&agent_out, &shell_out] {
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap_or_default(),
+            DAEMON_ONLY,
+            "{}; log=\n{said}",
+            file.display()
+        );
+    }
+    assert!(!said.contains("bwrap"), "{said}");
+    assert!(!said.to_lowercase().contains("refus"), "{said}");
+
+    // A run's trace opened a `Sandbox` node labelled `unconfined`.
+    let opened_unconfined = run_traces(home, "worker")
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .flat_map(|body| body.lines().map(str::to_owned).collect::<Vec<_>>())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+        .any(|event| {
+            event["ev"] == "opened" && event["kind"] == "sandbox" && event["label"] == "unconfined"
+        });
+    assert!(
+        opened_unconfined,
+        "no run opened an `unconfined` Sandbox node"
+    );
+
+    // The script: `main` sends to the agent and runs the same line inside the block.
+    let script_agent_out = work.join("script-agent.out");
+    let script_shell_out = work.join("script-shell.out");
+    let script_stub = stub_claude_recording_the_daemons_variable(&script_agent_out);
+    assert!(
+        no_bwrap_on(script_stub.path()),
+        "a `bwrap` is reachable on the PATH"
+    );
+    let script = work.join("unconfined.afk");
+    std::fs::write(
+        &script,
+        r#"import "afkd"; import "ai:claude"
+
+helper :: agent(claude) { timeout 5m }
+
+main :: proc() {
+  jailed unconfined {
+    ask helper("fix the ünï 日本 test")
+    $ printf '%s' "$AFKD_DAEMON_ONLY" > script-shell.out
+  }
+}
+"#,
+    )
+    .expect("write the script");
+    let mut cmd = std::process::Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(&work)
+        .envs(home_env(home))
+        .env("PATH", script_stub.path())
+        .env("AFKD_DAEMON_ONLY", DAEMON_ONLY)
+        .arg(&script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let out = wait_or_kill(
+        Daemon::new(cmd.spawn().expect("spawn the script")),
+        Duration::from_secs(60),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the script; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for file in [&script_agent_out, &script_shell_out] {
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap_or_default(),
+            DAEMON_ONLY,
+            "{}; stderr=\n{}",
+            file.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

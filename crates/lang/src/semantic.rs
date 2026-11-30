@@ -449,6 +449,26 @@ watch :: service(fswatch) {
         assert!(!semantically_eq(&a_b, &svc("A: \"1\"")));
     }
 
+    /// A service in the built-in jail `unconfined` (§8.3) names it, though no definition
+    /// of it exists: it lowers to the name alone, with no sandbox in the config.
+    #[test]
+    fn a_service_in_the_built_in_jail_lowers_to_its_name() {
+        let cfg = load_src(
+            "import \"afkd\"\nimport \"svc:manual\"\n\nbuilt_in :: service(manual) {\n  jail unconfined\n\n  on_run proc(run: afkd.Run) {\n    jailed unconfined {\n      $ echo 日本\n    }\n  }\n}\n",
+        );
+        assert_eq!(
+            service(&cfg, "built_in").sandbox.as_deref(),
+            Some("unconfined")
+        );
+        assert_eq!(cfg.sandboxes, [] as [crate::model::Sandbox; 0]);
+        let stripped = cfg.stripped();
+        assert_eq!(
+            service(&stripped, "built_in").sandbox.as_deref(),
+            Some("unconfined")
+        );
+        assert_eq!(stripped.sandboxes, [] as [crate::model::Sandbox; 0]);
+    }
+
     /// The exhaustiveness contract holds **by construction**. These two
     /// fixtures use the very derive the model types carry, and the author hand-writes
     /// **no** walk line for the `direct`/`listed` nested fields — yet stripping still

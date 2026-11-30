@@ -22,7 +22,7 @@ Codex.
 You need Linux, a Rust toolchain (`cargo`), and `git`. Everything else is
 per-feature rather than up front: the `claude` CLI only when a service actually
 calls a Claude agent, Bubblewrap (`bwrap`) only when code runs under a
-`jail`. `afkd doctor` reports which of them *your* config wants.
+declared `jail`. `afkd doctor` reports which of them *your* config wants.
 
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd

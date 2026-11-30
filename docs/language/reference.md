@@ -45,7 +45,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 5. [Declarations and constants](#5-declarations-and-constants): [declarations](#51-declarations), [constants](#52-constants), [settings bodies](#53-settings-bodies), [local definitions](#54-local-definitions)
 6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing), [`fn.partial`](#66-fnpartial), [type parameters](#67-type-parameters)
 7. [Agents and replies](#7-agents-and-replies): [making an agent](#71-making-an-agent), [agent settings](#72-agent-settings), [calling an agent](#73-calling-an-agent), [results and spend](#74-results-and-spend), [sessions](#75-sessions), [procs as tools](#76-procs-as-tools)
-8. [Jails](#8-jails): [declaring a jail](#81-declaring-a-jail), [applying a jail](#82-applying-a-jail)
+8. [Jails](#8-jails): [declaring a jail](#81-declaring-a-jail), [applying a jail](#82-applying-a-jail), [the built-in jail unconfined](#83-the-built-in-jail-unconfined)
 9. [Queues](#9-queues): [declaring a queue](#91-declaring-a-queue), [joining a queue](#92-joining-a-queue), [capacity at run time](#93-capacity-at-run-time), [a block on a lane](#94-a-block-on-a-lane)
 10. [Services](#10-services): [declaring a service](#101-declaring-a-service), [service settings](#102-service-settings), [slots](#103-slots), [lifecycle](#104-lifecycle), [kept runs](#105-kept-runs), [instances](#106-instances), [`self` and service values](#107-self-and-service-values)
 11. [Triggers](#11-triggers): [trigger kinds](#111-trigger-kinds), [`interval`](#112-interval), [`daily`](#113-daily), [`hourly`](#114-hourly), [`monthly`](#115-monthly), [`fswatch`](#116-fswatch), [`webhook`](#117-webhook), [`manual`](#118-manual), [plugin trigger kinds](#119-plugin-trigger-kinds)
@@ -1855,7 +1855,7 @@ $ echo #{verdict} #{attempts} #{ok(reply) ?? "no answer"} #{len(plan)} #{len(rea
 - `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before a `::` declaration, a loop variable, a struct field or `_`, or before an assignment or an expression. Hint: ``drop the mut: what :: declares never changes`` before a `::` declaration, ``drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>`` for a loop variable, ``drop the mut: a field changes through the mut name that holds its struct`` for a field, ``drop the mut: _ binds nothing`` before `_`, and ``write mut before a name := declares: mut <name> := …`` before an assignment or an expression.
 - Warning: `` `<name>` is mut but never changed ``, for a name declared `mut` that nothing changes (§18.3's `unused-mut`). Hint: `drop the mut`.
 - Warning: `` local `<name>` is never read ``, for a local, a typed local, each name of a destructuring and a name a `match` arm binds that nothing reads, and `` loop variable `<name>` is never read `` for a `for`'s (§16.4's `unused-variable`). An assignment is no read. Hint: `rename it _<name> if it is unread on purpose`. A name that starts with `_` is never reported.
-- `` `<name>` is already <what> ``, for a name that is in scope where a local is declared. `<what>` is one of `a local`, `a parameter`, `a loop variable`, `a local definition`, `a type parameter of <proc>`, `a top-level name of package <pkg>`, `the package <path>` (`the package std:str` for a std import, under any `as` name), `the plugin <install>` or `the prelude function <name>`. The note is `declared here (<file>:<line>)` for a declaration and `imported here (<file>:<line>)` for an import, and a prelude function has none. Hint: `give it another name`. It is one error for every kind of name a program declares (§12.6).
+- `` `<name>` is already <what> ``, for a name that is in scope where a local is declared. `<what>` is one of `a local`, `a parameter`, `a loop variable`, `a local definition`, `a type parameter of <proc>`, `a top-level name of package <pkg>`, `the package <path>` (`the package std:str` for a std import, under any `as` name), `the plugin <install>`, `the prelude function <name>` or `the built-in jail unconfined`. The note is `declared here (<file>:<line>)` for a declaration and `imported here (<file>:<line>)` for an import, and a prelude function has none. Hint: `give it another name`. It is one error for every kind of name a program declares (§12.6).
 - `<n> names, but <call> gives <m> values`. Hint: `give one name per value; _ drops one`.
 - `<call> gives one <type>, not <n> values`, for a destructuring of a call that returns a result, as in `fs.read_file(p) gives one result[str, fs.Error], not 2 values`, at the call; `a, b = …` too. Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`, with the destructuring's own names, `_` kept as `_`. An assignment's targets are declared already, so for `text, err = …` the arms bind `v` and `e` and assign them: `Ok(v) => text = v; Err(e) => err = e`.
 - `` `:=` declares a plain name ``, for `m.k := v` or `m.k, b := …`. Hint: ``assign into a field or index with `=` ``.
@@ -4326,6 +4326,41 @@ $ echo #{report}
 - `every slot of service "<name>" runs inside the same jailed <jail>` (§4.12).
 - `a constant must be known at load: a jailed block is not`, as for a `with` (§4.1).
 
+### 8.3 The built-in jail unconfined
+
+`unconfined` is a value of type `afkd.Jail` that no program declares. It stands where a declared jail's name does: a service's `jail` setting, the name after `jailed` (§8.2), a local, an argument and a struct field of type `afkd.Jail`.
+
+- **In place.** `jail unconfined` and `jailed unconfined { … }` run their code where it stands, with no backend, no jail process and no policy. The code sees the host and the daemon's whole environment, as code with no jail does. A `jailed unconfined` block still reads the locals around it as copies and gives its last line as its value (§8.2), and the run tree shows it as a jail node labelled `unconfined`.
+- **Inside another jail, that jail holds.** `jailed unconfined` adds no jail and lifts none: in `jailed repo_jail { jailed unconfined { … } }`, and in a `jailed unconfined` of a service whose `jail` is `repo_jail`, the code runs in `repo_jail` as before.
+- **No backend.** A service whose only jail is `unconfined` needs no confinement backend, so it starts on a host that has none.
+- **No work_dir warning.** The warning for a `work_dir` not under a path the jail binds (§8.2) does not apply, since there is no policy to bind.
+- **A service with no `jail` setting** is unchanged: it runs as it did.
+- **A taken name.** No declaration, local, parameter, loop variable or binding is named `unconfined` (§12.6). It is not a constant: read where a constant must be known at load, it is not known there, as a declared jail is not.
+
+```afk
+import "svc:interval"
+
+probe :: service(interval) {
+  every    1h
+  work_dir "/srv/リポ"
+  jail     unconfined
+
+  on_run proc(_run) {
+    $ uname -n
+    report := jailed unconfined {
+      $ make
+      "✓ 日本"
+    }
+    $ echo #{report}
+  }
+}
+```
+
+**Errors**
+
+- `` `unconfined` is already the built-in jail unconfined ``, for a declaration, a local, a parameter, a loop variable or a binding named `unconfined` (§12.6). Hint: `give it another name`.
+- `cannot assign to the built-in jail unconfined`, for an assignment to it. Hint: `declare a local with mut name := … and assign to that`.
+
 ## 9. Queues
 
 ### 9.1 Declaring a queue
@@ -5609,9 +5644,9 @@ A name that is not dotted resolves to the first of these that has it:
 2. a local definition of an enclosing block, innermost first (§5.4);
 3. a top-level name of the file's package;
 4. a package, plugin or std package the file imports, under its default or `as` name;
-5. the prelude (§14.2).
+5. the prelude (§14.2) and the built-in jail `unconfined` (§8.3).
 
-- **No hiding.** No name a program declares hides another already in scope. A local, a typed or destructured local, a parameter (of a proc, a slot's proc, a local proc or a proc written inline), a loop variable, a name a `match` arm or a pattern `if` binds, a local definition, a top-level declaration and a type parameter are each refused when its name is one of levels 1 to 5, or a type parameter of the proc around it, at the declaration (§4.3, §5.4, §6.2, §6.7). The locals a local definition sets aside count too, so a local proc's parameter takes no name of the code around it. The error is one for all of them, `` `<name>` is already <what> `` (§4.3). A prelude word that is also a definition kind, `queue`, keeps the reserved-word error (§1.6). Two of one name in one block or frame keep their own errors (`"<name>" is already declared in this block`, `parameter "<name>" is declared twice`), as redeclarations rather than hiding. Struct and enum members, field names and named arguments are looked up by no scope, so they hide nothing. A local named for the default name of a std package its file does not import is no clash, since that package is not in scope there.
+- **No hiding.** No name a program declares hides another already in scope. A local, a typed or destructured local, a parameter (of a proc, a slot's proc, a local proc or a proc written inline), a loop variable, a name a `match` arm or a pattern `if` binds, a local definition, a top-level declaration and a type parameter are each refused when its name is one of levels 1 to 5, the built-in jail `unconfined` among them, or a type parameter of the proc around it, at the declaration (§4.3, §5.4, §6.2, §6.7). The locals a local definition sets aside count too, so a local proc's parameter takes no name of the code around it. The error is one for all of them, `` `<name>` is already <what> `` (§4.3). A prelude word that is also a definition kind, `queue`, keeps the reserved-word error (§1.6). Two of one name in one block or frame keep their own errors (`"<name>" is already declared in this block`, `parameter "<name>" is declared twice`), as redeclarations rather than hiding. Struct and enum members, field names and named arguments are looked up by no scope, so they hide nothing. A local named for the default name of a std package its file does not import is no clash, since that package is not in scope there.
 - **No two meanings.** A top-level name of a package equal to a name its own file imports is refused at the declaration, and one equal to a name another file of the package imports is refused at that import, since a top-level name is the whole package's; so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all, and a name means one thing wherever it is in scope.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` or the type `shared.Step` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
 - **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn` or `list`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
@@ -5619,7 +5654,7 @@ A name that is not dotted resolves to the first of these that has it:
 
 **Errors**
 
-- `` `<name>` is already <what> ``, at the declaration, for a name that is in scope where it is declared: `` `shared` is already the package shared `` for a top-level name equal to a name its own file imports, `` `len` is already the prelude function len `` for a top-level name equal to a prelude function's. The note is `imported here (daemon.afk:1)` for an import and none for a prelude function. Hint: `give it another name`. `<what>` is `a local`, `a parameter`, `a loop variable`, `a local definition`, `a type parameter of <proc>`, `a top-level name of package <pkg>`, `the package <path>` (`the package std:str` for a std import, under any `as` name), `the plugin <install>` or `the prelude function <name>`.
+- `` `<name>` is already <what> ``, at the declaration, for a name that is in scope where it is declared: `` `shared` is already the package shared `` for a top-level name equal to a name its own file imports, `` `len` is already the prelude function len `` for a top-level name equal to a prelude function's. The note is `imported here (daemon.afk:1)` for an import and none for a prelude function. Hint: `give it another name`. `<what>` is `a local`, `a parameter`, `a loop variable`, `a local definition`, `a type parameter of <proc>`, `a top-level name of package <pkg>`, `the package <path>` (`the package std:str` for a std import, under any `as` name), `the plugin <install>`, `the prelude function <name>` or `the built-in jail unconfined`.
 - `` `<name>` is already a top-level name of package <package> ``, at an import, for a name a file imports that another file of the package declares at the top level, with the note `declared here (apps/report.afk:1)`. Hint: `import it under another name: import "shared" as shared_pkg`, and the same for a plugin or a std package.
 - `unknown name "<name>"`, with a hint naming the import it lacks: `package shared is not imported in this file: add import "shared"`, or `no plugin named kanban is imported in this file: add import "@acme/kanban"`. For a package naming itself it is `apps is this file's own package: use its names without the package`. For a name that ends several loaded packages' paths, the hint writes each import: `webapp is not imported in this file, and 2 packages end in it: add import "harbor/webapp" or import "wharf/webapp"`.
 - `unknown name "<name>"`, for a namespace that does not exist, with the std function it may mean as its hint: `did you mean "afkd.stop()"?`.

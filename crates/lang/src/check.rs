@@ -5128,6 +5128,8 @@ impl<'a> Checker<'a> {
                 }
                 Type::Unknown
             }
+            // The built-in jail (§8.3) is a jail by value, at load and in code alike.
+            Some(Target::BuiltinJail) => Type::Sandbox,
             // Packages, plugins and std namespaces are the resolver's; a failed import
             // the loader's.
             Some(Target::Package(_) | Target::Plugin | Target::Std(_) | Target::Unknown) => {
@@ -6679,7 +6681,9 @@ impl<'a> Checker<'a> {
                     Head::value(self.expr(sc, root, None, VALUE), 0)
                 }
             }
-            Target::Prelude(_) => Head::value(self.expr(sc, root, None, VALUE), 0),
+            Target::Prelude(_) | Target::BuiltinJail => {
+                Head::value(self.expr(sc, root, None, VALUE), 0)
+            }
         }
     }
 
@@ -6926,7 +6930,7 @@ impl<'a> Checker<'a> {
                     self.unpathed(sc, |this, sc| this.expr(sc, index, None, VALUE));
                     return Type::Unknown;
                 }
-                Some(Target::Decl { .. } | Target::Prelude(_)) => {}
+                Some(Target::Decl { .. } | Target::Prelude(_) | Target::BuiltinJail) => {}
             }
         }
         let ty = self.expr(sc, base, None, VALUE);

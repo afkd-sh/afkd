@@ -574,6 +574,8 @@ fn def_ref(
             push_unique(&mut refs.used_agents, &agent);
             agent_tool_refs(identity, config, refs, seen_workflows);
         }
+        // The built-in jail (§8.3) is no definition: nothing of it is reachable.
+        DefKind::Sandbox if identity == afkd_lang::UNCONFINED => {}
         DefKind::Sandbox => push_unique(&mut refs.sandboxes, &config.named(identity)),
         DefKind::Queue | DefKind::Service => {}
     }

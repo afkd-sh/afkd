@@ -38,7 +38,7 @@ use crate::parser::{self, result_member};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     enums, flatten, identity, member_key, provider_schema, provider_type, slot_identity, structs,
-    Declared, LocalDef, Resolved, Target,
+    Declared, LocalDef, Resolved, Target, UNCONFINED,
 };
 use crate::schema::{
     self, listed_scratch, InstancesForm, PluginSchema, Schema, StructSchema, Timing, ValueType,
@@ -2514,6 +2514,11 @@ impl<'a> Builder<'a> {
                 Some(declared) => self.declared(cx, span, declared),
                 None => self.not_a_value(cx.file, span),
             },
+            // The built-in jail (§8.3) is a definition by name, which no program declares.
+            Some(Target::BuiltinJail) => Expr::Def(DefRef {
+                kind: DefKind::Sandbox,
+                identity: UNCONFINED.to_owned(),
+            }),
             _ => self.not_a_value(cx.file, span),
         }
     }
@@ -2780,7 +2785,7 @@ impl<'a> Builder<'a> {
                         None => (self.expr(cx, root), 0),
                     }
                 }
-                Some(Target::Prelude(_)) => (self.expr(cx, root), 0),
+                Some(Target::Prelude(_) | Target::BuiltinJail) => (self.expr(cx, root), 0),
                 Some(Target::Std(ns)) if members.len() > 1 => {
                     let agents = self.program.agents;
                     match consts::std_enum_member(ns, first, members[1].0, agents).map(Expr::Value)

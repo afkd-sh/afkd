@@ -1,0 +1,36 @@
+// case: check
+// spec: 8.2, 8.3
+// `unconfined` is a jail no program declares (§8.3): a service's `jail` setting, a `jailed`
+// statement and a `jailed` value take it, and it is a value of type `afkd.Jail` as a declared
+// jail is. The work_dir warning for a bound path does not apply to it.
+import "afkd"; import "svc:interval"
+
+Held :: struct {
+  jail: afkd.Jail,
+}
+
+pick :: proc(j: afkd.Jail) -> afkd.Jail { j }
+
+builder :: service(interval) {
+  every    200ms
+  work_dir "/srv/リポ"
+  jail     unconfined
+
+  on_run proc(_run: afkd.Run) {
+    $ make
+  }
+}
+
+go :: proc() -> str {
+  jailed unconfined {
+    $ make
+  }
+  report := jailed unconfined {
+    $ make
+    "✓ 日本"
+  }
+  chosen := unconfined
+  _ = pick(chosen)
+  _ = Held { jail: unconfined }
+  report
+}

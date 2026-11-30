@@ -1,0 +1,8 @@
+// case: fail
+// spec: 8.3, 4.4
+// `unconfined` is the built-in jail (§8.3), so code cannot assign to it.
+import "afkd"
+
+swap :: proc(other: afkd.Jail) {
+  unconfined = other // error: cannot assign to the built-in jail unconfined // hint: declare a local with mut name := … and assign to that
+}

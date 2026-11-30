@@ -44,6 +44,10 @@ pub(crate) use alias::{header_read, named_in, AliasEnds};
 mod alias;
 mod named;
 
+/// The name of the built-in jail (§8.3): a jail no program declares, which runs its
+/// code in place.
+pub const UNCONFINED: &str = "unconfined";
+
 /// The prelude words (§14.1), its functions.
 pub(crate) const PRELUDE: [&str; 10] = [
     "sh", "exec", "queue", "unqueue", "len", "int", "float", "fail", "inspect", "ok",
@@ -351,6 +355,9 @@ impl FileScope {
         if let Some((ns, _)) = self.std.value_target(name) {
             return Some(Target::Std(ns));
         }
+        if name == UNCONFINED {
+            return Some(Target::BuiltinJail);
+        }
         PRELUDE
             .iter()
             .find(|p| **p == name)
@@ -555,6 +562,8 @@ pub(crate) enum Target<'p> {
     Std(&'static str),
     /// A prelude function.
     Prelude(&'static str),
+    /// The built-in jail `unconfined` (§8.3).
+    BuiltinJail,
     /// An import that failed to load, which was reported already.
     Unknown,
 }
@@ -1552,7 +1561,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             self.discard_declared(file, ident.span, "give it a name");
             return;
         }
-        if is_prelude_function(name) {
+        if is_prelude_function(name) || name == UNCONFINED {
             let taken = self.taken_outside(file, name);
             if let Some(taken) = taken {
                 self.already(file, ident.span, name, taken);
@@ -3060,7 +3069,7 @@ impl<'p> Resolver<'p, '_> {
             self.discard_declared(file, ident.span, "give it a name");
             return;
         }
-        if is_prelude_function(name) {
+        if is_prelude_function(name) || name == UNCONFINED {
             let taken = self.taken_outside(file, name);
             if let Some(taken) = taken {
                 self.already(file, ident.span, name, taken);
@@ -4278,6 +4287,10 @@ impl<'p> Resolver<'p, '_> {
                 Some(Target::Prelude(p)) => {
                     (format!("cannot assign to prelude function \"{p}\""), local)
                 }
+                Some(Target::BuiltinJail) => (
+                    "cannot assign to the built-in jail unconfined".to_owned(),
+                    local,
+                ),
             }
         };
         self.push(w.file, Diagnostic::error(target.span, message).hint(hint));
@@ -4627,7 +4640,7 @@ impl<'p> Resolver<'p, '_> {
 
     /// What `name` would hide outside the proc or slot in `file` (§12.6), if anything: a
     /// top-level name of the package, a package, plugin or std package the file imports, or
-    /// a prelude function.
+    /// a prelude function, or the built-in jail `unconfined`.
     fn taken_outside(&self, file: FileId, name: &str) -> Option<Taken> {
         if let Some(top) = self.top(file, name) {
             let at = self.at(top.file, top.span);
@@ -4637,6 +4650,12 @@ impl<'p> Resolver<'p, '_> {
             });
         }
         self.taken_import(file, name).or_else(|| {
+            if name == UNCONFINED {
+                return Some(Taken {
+                    what: "the built-in jail unconfined".to_owned(),
+                    note: None,
+                });
+            }
             is_prelude_function(name).then(|| Taken {
                 what: format!("the prelude function {name}"),
                 note: None,

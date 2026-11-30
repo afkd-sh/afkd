@@ -1663,7 +1663,12 @@ pub(crate) fn confinable_stacks(
     let mut seen_workflows = Vec::new();
     let within = Within::service(config, service);
     // A service confined only via the property still applies the policy, so fold it in.
-    if let Some(name) = &service.sandbox {
+    // The built-in jail `unconfined` is no definition and confines nothing (§8.3).
+    if let Some(name) = service
+        .sandbox
+        .as_ref()
+        .filter(|name| *name != afkd_lang::UNCONFINED)
+    {
         names.push(within.named(name));
     }
     for body in service.bodies() {
@@ -3060,7 +3065,7 @@ mod tests {
                 }
               }
             }
-            unconfined :: service(interval) {
+            no_jail :: service(interval) {
               every 1s
               on_run proc(run: afkd.Run) {
                 $ echo "no jail here"
@@ -3080,10 +3085,10 @@ mod tests {
         ] {
             assert!(
                 uses_in_sandbox(&cfg, by_name(name), &registry),
-                "{name} applies a sandbox but reads as unconfined"
+                "{name} applies a sandbox but reads as running with no jail"
             );
         }
-        assert!(!uses_in_sandbox(&cfg, by_name("unconfined"), &registry));
+        assert!(!uses_in_sandbox(&cfg, by_name("no_jail"), &registry));
         // The registry it reads is key-blind (ADR-0015 §2): each defined name paired with its
         // opaque policy tree, moved whole.
         assert_eq!(

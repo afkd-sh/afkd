@@ -170,6 +170,7 @@ fn unavailable_reason_for(is_linux: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::confinable_stacks;
     use crate::testconfig::load_src;
 
     /// Whether a reload can run each selection on a chokepoint with a confiner and on one
@@ -236,6 +237,26 @@ s :: service(interval) {
             };
             assert_eq!(r.service, "s");
         }
+    }
+
+    #[test]
+    fn the_built_in_jail_alone_selects_no_confiner() {
+        // `unconfined` is no definition and confines nothing (§8.3): a service in it, and a
+        // block in it, name no sandbox, so a host with no backend is no refusal and one with a
+        // backend gets none selected.
+        let cfg = load_src(
+            "import \"afkd\"; import \"svc:interval\"\n\ns :: service(interval) {\n  every 1h\n  work_dir \"/srv/リポ\"\n  jail unconfined\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n    jailed unconfined {\n      $ true\n    }\n  }\n}\n",
+        );
+        let service = &cfg.services[0];
+        assert_eq!(service.sandbox.as_deref(), Some("unconfined"));
+        let registry = sandbox_registry(&cfg.sandboxes);
+        assert!(!uses_in_sandbox(&cfg, service, &registry));
+        assert_eq!(confinable_stacks(&cfg, service, &registry).len(), 0);
+        // Whatever `bwrap_available()` says: the selection reads no host fact for it.
+        assert!(matches!(
+            select_confiner(&cfg),
+            ConfinerSelection::Unconfined
+        ));
     }
 
     #[test]

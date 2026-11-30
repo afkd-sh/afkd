@@ -2087,6 +2087,7 @@ impl<'p> Resolver<'p, '_> {
             Some(Target::Prelude(p)) => {
                 self.not_load_time(cx, span, &format!("prelude function \"{p}\""))
             }
+            Some(Target::BuiltinJail) => self.not_load_time(cx, span, "jail \"unconfined\""),
             Some(target @ (Target::Package(_) | Target::Plugin | Target::Std(_))) => {
                 self.not_a_value(cx.file, span, target, name);
                 None
@@ -2329,7 +2330,7 @@ impl<'p> Resolver<'p, '_> {
                     {
                         (self.plugin_alias_member(cx.file, pkg, decl, member)?, 1)
                     }
-                    Some(Target::Decl { .. } | Target::Prelude(_)) | None => {
+                    Some(Target::Decl { .. } | Target::Prelude(_) | Target::BuiltinJail) | None => {
                         let value = self.eval(cx, root)?;
                         (value, 0)
                     }

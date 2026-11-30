@@ -110,7 +110,12 @@ pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef 
     let within = Within::service(config, service);
     // The whole-service `jail NAME` wraps every slot later, so the code never names it,
     // but an edit to that policy still changes the service and must drift.
-    if let Some(name) = &service.sandbox {
+    // The built-in jail `unconfined` is no definition, so there is no policy to drift (§8.3).
+    if let Some(name) = service
+        .sandbox
+        .as_ref()
+        .filter(|name| *name != afkd_lang::UNCONFINED)
+    {
         push_unique(&mut refs.sandboxes, &within.named(name));
     }
     for body in service.bodies() {
