@@ -23,6 +23,8 @@
 //! and binds it `read_write` in the policy, which is also what keeps v2's "`work_dir` is not
 //! under a path the jail binds" warning (reference §8.2) quiet.
 
+use std::time::Duration;
+
 use crate::common::*;
 
 // ── Live (gated): the property confines on_start / on_run ────────────────────
@@ -616,6 +618,112 @@ builder :: service(interval) {{
         echo["parent"], sandbox["id"],
         "the echo after the block is not inside the Sandbox node"
     );
+}
+
+// ── Live (gated): a sandboxed on_start where the service has never run ───────
+
+/// A service of the plugin trigger `@acme/steady`, which never fires, whose `on_start` spawns
+/// in a jail: with no run of its own yet, the dir the jail binds is one afkd must make.
+const STEADY_SANDBOXED: &str = r#"import "afkd"
+import "@acme/steady"
+
+locked :: jail {
+  network    []
+  read_only  [ "/usr", "/etc" ]
+}
+
+hold :: service(steady) {
+  every 100ms
+  jail  locked
+
+  on_start proc() {
+    $ true
+  }
+
+  on_run proc(run: afkd.Run, tick: steady.Tick) {
+  }
+}
+"#;
+
+/// The row `afkd status` prints under `home` for the service `name`, empty for none.
+fn status_row_of(home: &std::path::Path, name: &str) -> String {
+    let out = run_subcommand_args(home, &["status"]);
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(name))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Waits for `name` to read idle under `home`, which a service does once its `on_start` ran
+/// clean, the daemon log shown if it never does.
+fn wait_idle(home: &std::path::Path, name: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !status_row_of(home, name).contains("idle") {
+        let said = std::fs::read_to_string(daemon_log(home)).unwrap_or_default();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{name} never read idle: {:?}\n{said}",
+            status_row_of(home, name)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The daemon log holds no `on_start` fault and no `bwrap` line.
+fn assert_no_jail_crash(home: &std::path::Path) {
+    let said = std::fs::read_to_string(daemon_log(home)).unwrap_or_default();
+    assert!(!said.contains("on_start failed"), "{said}");
+    assert!(!said.contains("bwrap"), "{said}");
+}
+
+/// A service whose trigger is a plugin makes no run dir of its own before its `on_start`, yet
+/// its jail binds one: on a fresh home afkd makes it for the body, the service goes on to idle,
+/// and with the default `keep_runs` the dir goes away again as a run's own does. A restart,
+/// which finds the dir gone, starts it the same way.
+#[test]
+fn a_sandboxed_on_start_runs_where_the_service_has_never_run_and_leaves_no_dir() {
+    if !sandbox_confinement_usable() {
+        return;
+    }
+    let dir = dir_with_config(STEADY_SANDBOXED);
+    let home = dir.path();
+    steady_trigger(home);
+    let daemon = spawn_headless(home, &[]);
+    assert!(
+        wait_for(&socket_path(home), Duration::from_secs(20)),
+        "the daemon never bound its control socket"
+    );
+
+    wait_idle(home, "hold");
+    assert_no_jail_crash(home);
+    assert!(
+        !runs_root(home).join("hold").exists(),
+        "a machine that keeps no runs is left the dir `on_start` ran in"
+    );
+
+    let out = run_subcommand_args(home, &["restart", "hold"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the restart; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Idle may still be the row of the service before the restart, so it is held through a
+    // settle, not read once.
+    wait_idle(home, "hold");
+    std::thread::sleep(Duration::from_secs(1));
+    let row = status_row_of(home, "hold");
+    assert!(row.contains("idle"), "{row:?}");
+    assert_no_jail_crash(home);
+    assert!(
+        !runs_root(home).join("hold").exists(),
+        "and the restart leaves none either"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, Duration::from_secs(20));
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 }
 
 // ── Booted (gated on `bwrap` on PATH): empty bodies mint nothing ─────────────

@@ -5757,3 +5757,74 @@ fn a_run_whose_item_its_plugin_parked_is_parked_not_failed_in_status_problems_an
     drain(daemon);
     assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
 }
+
+// --- a sandboxed on_start in a configuration where the service has never run ---
+
+/// A configuration's `daemon.afk`: `hold` is a service of the plugin trigger `@acme/steady`,
+/// which never fires, whose `on_start` spawns in a jail.
+const CLOUD_SANDBOXED: &str = r#"import "afkd"
+import "@acme/steady"
+
+// @MARKER@ — 檻
+locked :: jail {
+  network    []
+  read_only  [ "/usr", "/etc" ]
+}
+
+hold :: service(steady) {
+  every 100ms
+  jail  locked
+
+  on_start proc() {
+    $ true
+  }
+
+  on_run proc(run: afkd.Run, tick: steady.Tick) {
+  }
+}
+"#;
+
+/// The jail of a service in a configuration binds the service's dir under
+/// `runs/<configuration>`, which nothing has made yet when its `on_start` runs: afkd makes it
+/// for the body, the service goes on to idle, and the dir goes away again with the default
+/// `keep_runs`, the configuration's own `.work` staying. A restart starts it the same way.
+#[test]
+fn a_sandboxed_on_start_in_a_configuration_runs_where_the_service_has_never_run() {
+    if !sandbox_confinement_usable() {
+        return;
+    }
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let home = home.path();
+    steady_trigger(home);
+    server.set(&frame(
+        home,
+        &[("develop", &[("daemon.afk", CLOUD_SANDBOXED)])],
+    ));
+    let daemon = start_daemon(home);
+
+    let idle = || status_row(home, "develop/hold").contains("idle");
+    eventually_logged(home, "develop's hold reads idle", idle);
+    let said = log(home);
+    assert!(!said.contains("on_start failed"), "{said}");
+    assert!(!said.contains("bwrap"), "{said}");
+    let runs = runs_root(home).join("develop");
+    assert!(!runs.join("hold").exists(), "hold's dir is left behind");
+    assert!(runs.join(".work").is_dir(), "the configuration's .work");
+
+    server.push(&service_frame(1, "develop", "hold", "restart"));
+    assert_eq!(
+        answer_to(home, &server, 1),
+        answered(1, "done", "restarted")
+    );
+    // The restart is answered once the service is armed again, before its `on_start` has run,
+    // so the row is held to idle through a settle, not read once.
+    eventually_logged(home, "develop's hold reads idle again", idle);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(idle(), "{}", status_row(home, "develop/hold"));
+    let said = log(home);
+    assert!(!said.contains("on_start failed"), "{said}");
+    assert!(!said.contains("bwrap"), "{said}");
+    assert!(!runs.join("hold").exists(), "the restart left a dir behind");
+    drain(daemon);
+}

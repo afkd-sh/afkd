@@ -1981,6 +1981,51 @@ for line in sys.stdin:
     );
 }
 
+/// `@acme/steady`, a provider with one main trigger kind, `steady`, that never fires.
+pub(crate) const STEADY_MANIFEST: &str = r#"name = "@acme/steady"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-steady"
+exec = "afkd-steady"
+
+[[handle]]
+name = "Tick"
+
+[[kind]]
+name = "steady"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "tick", type = "Tick" } ]
+"#;
+
+/// `@acme/steady`'s executable: it answers `hello` and every poll with no work, and any other
+/// call with `ok`.
+pub(crate) const STEADY_EXEC: &str = r#"#!/bin/sh
+while IFS= read -r request; do
+  call=$(printf '%s\n' "$request" | sed -n 's/^{"call":"\([a-z_]*\)".*/\1/p')
+  case "$call" in
+    hello) printf '%s\n' '{"ok":true,"proto":2,"calls":[]}' ;;
+    poll) printf '%s\n' '{"fire":false}' ;;
+    *) printf '%s\n' '{"ok":true}' ;;
+  esac
+done
+"#;
+
+/// Installs `@acme/steady` under `home`'s plugins root: a plugin trigger that never fires, so
+/// a service of its kind runs its `on_start` and then waits, and the trigger makes no run dir.
+pub(crate) fn steady_trigger(home: &Path) {
+    let steady = plugins_root(home).join("@acme/steady");
+    std::fs::create_dir_all(&steady).expect("mk the provider's dir");
+    std::fs::write(steady.join("afkd-plugin.toml"), STEADY_MANIFEST)
+        .expect("the provider's manifest");
+    write_executable(&steady.join("afkd-steady"), STEADY_EXEC);
+}
+
 /// Places a stand-in `@afkd/telegram` under `home`'s plugins root, so a config may name its
 /// skill `@afkd/telegram/telegram`.
 ///

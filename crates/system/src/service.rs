@@ -52,6 +52,9 @@ pub enum ScratchPolicy {
         manual: bool,
     },
     /// Uses the base context verbatim: the caller already prepared the run's scratch dir.
+    /// One that is missing, as on a machine where the service has never run, is made for
+    /// the body, and with `persist_runs false` disposed of when the body ends clean, with
+    /// each ancestor made; a dir that already existed is never made or removed.
     CallerPrepared,
 }
 
@@ -96,7 +99,9 @@ pub struct ServiceRunner {
     on_trigger: Body,
     scratch: ScratchPolicy,
     /// Whether a successful keyless run keeps the run dir it minted (`persist_runs`); a
-    /// faulted run is always kept. A `CallerPrepared` dir is its trigger's to reap.
+    /// faulted run is always kept. A `CallerPrepared` dir is its trigger's to reap, except
+    /// one that was missing: this runner makes it for the body and, when `false` and the
+    /// body ended clean, removes it again with the ancestors it made.
     persist_runs: bool,
     /// The ephemeral base a `persist_runs false` keyless service mints its run dirs under,
     /// the OS temp dir's `afkd/runs/<service>`, so its live scratch never lands on the
@@ -637,6 +642,45 @@ impl ServiceRunner {
             matches!(outcome, Signal::Proceed | Signal::Break),
         );
     }
+
+    /// Makes the scratch dir `dir` of a body run under [`ScratchPolicy::CallerPrepared`] when
+    /// it is missing, and returns every directory it made, deepest first. Every jail binds
+    /// the scratch dir, so it must exist before the body spawns one, and a plugin trigger
+    /// makes it only for its own first attempt: an `on_start` on a machine where the service
+    /// has never run, or a restart after its runs were disposed of, would find nothing to
+    /// bind. A dir that already exists, a hook's attempt dir or a kept run's, is never made,
+    /// so the result is empty. Best-effort, as the minting arm is: a failure surfaces later
+    /// as a missing-file fault in a step.
+    fn ready_scratch(&self, dir: &Path) -> Vec<PathBuf> {
+        let made: Vec<PathBuf> = dir
+            .ancestors()
+            .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
+            .map(Path::to_path_buf)
+            .collect();
+        if !made.is_empty() {
+            let _ = self.fs.create_dir_all(dir);
+        }
+        made
+    }
+
+    /// Disposes of what [`Self::ready_scratch`] made, as a `persist_runs false` run's own dir
+    /// is disposed of: a machine that keeps no runs keeps none of it. The scratch dir goes
+    /// whole, then each ancestor made with a strict `remove_dir`, which refuses a non-empty
+    /// directory, so a sibling service's dir made meanwhile survives. Nothing is removed
+    /// when nothing was made, when runs are kept, or when the body faulted, which is kept
+    /// as a run is. Best-effort: errors are swallowed.
+    fn unready_scratch(&self, made: &[PathBuf], clean: bool) {
+        if self.persist_runs || !clean {
+            return;
+        }
+        let Some((scratch, ancestors)) = made.split_first() else {
+            return;
+        };
+        let _ = self.fs.remove_dir_all(scratch);
+        for ancestor in ancestors {
+            let _ = self.fs.remove_dir(ancestor);
+        }
+    }
 }
 
 /// Deregisters this run's `(service, token)` when dropped, even on an early return or
@@ -731,6 +775,11 @@ impl ServiceRunner {
         };
         // Captured before the guards so the reap can find it after they drop.
         let run_dir = ctx.scratch_dir.clone();
+        // A plugin trigger makes the dir for its first attempt only, and every jail binds it.
+        let made = match scratch {
+            ScratchPolicy::CallerPrepared => self.ready_scratch(&run_dir),
+            ScratchPolicy::PerRunSubdir { .. } => Vec::new(),
+        };
         // An inner scope, so the guards close the files before a reap removes the dir.
         let facts = {
             let _run_files = self.run_files(&ctx, scratch);
@@ -746,6 +795,10 @@ impl ServiceRunner {
             None => facts,
         };
         self.reap_run_dir(&facts.outcome, &run_dir, self.keep_root(base), scratch);
+        self.unready_scratch(
+            &made,
+            matches!(facts.outcome, Signal::Proceed | Signal::Break),
+        );
         facts
     }
 }
@@ -932,6 +985,128 @@ mod tests {
             stamped("260722-141802-card-IZBI0GeQ-2").as_deref(),
             Some("260722-141802-card-IZBI0GeQ-2")
         );
+    }
+
+    // ---- a caller-prepared scratch dir that is missing (the first run of a service) ----
+
+    /// A service name wide and non-ASCII, as a joined machine's can be.
+    const WIDE_SERVICE: &str = "ünï-サービス-wide";
+
+    /// Runs `steps` once as a `CallerPrepared` body over the base scratch dir
+    /// `<tmp>/state/runs/<WIDE_SERVICE>`, with `persist_runs` as given. Each step list starts
+    /// with a write of `$AFKD_SCRATCH_DIR` into `<tmp>/proof`, which fails unless that dir
+    /// existed while the body ran. Returns the temp root, the scratch dir and the signal.
+    fn run_in_missing_scratch(
+        persist: bool,
+        steps: &[&str],
+        prepare: impl FnOnce(&Path),
+    ) -> (TempDir, PathBuf, Signal) {
+        let dir = TempDir::new().unwrap();
+        let scratch = dir.path().join("state/runs").join(WIDE_SERVICE);
+        prepare(&scratch);
+        let proof = dir.path().join("proof");
+        let mut body = vec![shell_stmt(&format!(
+            r#"test -d "$AFKD_SCRATCH_DIR" && printf '%s' "$AFKD_SCRATCH_DIR" > '{}'"#,
+            proof.display()
+        ))];
+        body.extend(steps.iter().map(|step| shell_stmt(step)));
+        let runner = ServiceRunner::new(
+            Arc::new(RecordingWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: code_body(body),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ScratchPolicy::CallerPrepared,
+            LinePrefix::plain(WIDE_SERVICE),
+        )
+        .with_persist_runs(persist);
+        let ctx = RunContext::new(dir.path(), &scratch, RunToken::new("base"));
+        let signal = runner.run_once(&ctx);
+        (dir, scratch, signal)
+    }
+
+    #[test]
+    fn a_caller_prepared_run_makes_a_missing_scratch_dir_and_disposes_of_it() {
+        // (label, persist_runs, extra steps, whether the scratch dir is left, whether the
+        // `state/runs` ancestors it made are left, whether the body ended clean).
+        let cases = [
+            ("persist_runs true keeps it", true, vec![], true, true, true),
+            (
+                "persist_runs false and clean removes what it made",
+                false,
+                vec![],
+                false,
+                false,
+                true,
+            ),
+            (
+                "persist_runs false with a fault keeps it",
+                false,
+                vec!["false"],
+                true,
+                true,
+                false,
+            ),
+        ];
+        for (label, persist, steps, scratch_left, ancestors_left, clean) in cases {
+            let (dir, scratch, signal) = run_in_missing_scratch(persist, &steps, |_| {});
+            assert_eq!(
+                matches!(signal, Signal::Proceed | Signal::Break),
+                clean,
+                "{label}: {signal:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("proof")).unwrap(),
+                scratch.to_string_lossy(),
+                "{label}: the dir existed while the body ran",
+            );
+            assert_eq!(scratch.exists(), scratch_left, "{label}: the scratch dir");
+            assert_eq!(
+                dir.path().join("state/runs").exists(),
+                ancestors_left,
+                "{label}: the `runs` ancestor"
+            );
+            assert_eq!(
+                dir.path().join("state").exists(),
+                ancestors_left,
+                "{label}: the `state` ancestor"
+            );
+            assert!(dir.path().exists(), "{label}: the tmp root was never ours");
+        }
+    }
+
+    #[test]
+    fn a_sibling_made_in_an_ancestor_during_the_body_survives_its_disposal() {
+        let (dir, scratch, signal) = run_in_missing_scratch(
+            false,
+            &[r#"mkdir -p "$AFKD_SCRATCH_DIR/../sibling""#],
+            |_| {},
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert!(!scratch.exists(), "the scratch dir is removed");
+        assert!(
+            dir.path().join("state/runs/sibling").is_dir(),
+            "the strict removal refuses the non-empty `runs`, and the sibling lives"
+        );
+    }
+
+    #[test]
+    fn a_scratch_dir_that_already_existed_is_left_exactly_as_it_was() {
+        let (dir, scratch, signal) = run_in_missing_scratch(false, &[], |scratch| {
+            std::fs::create_dir_all(scratch.join("kept-run")).unwrap();
+            std::fs::write(scratch.join("kept-run/run.log"), "kept").unwrap();
+        });
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("kept-run/run.log")).unwrap(),
+            "kept",
+            "a kept run in an existing service root stays"
+        );
+        assert!(dir.path().join("proof").is_file());
     }
 
     // ---- `persist_runs` run-dir reaping (the create-then-delete-on-success seam) ----
