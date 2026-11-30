@@ -94,6 +94,9 @@ pub struct RunContext {
     pub extra_env: BTreeMap<String, String>,
     /// The confinement stack applied to spawns this run makes; empty means unsandboxed.
     pub sandbox: SandboxStack,
+    /// The run stands in the built-in jail `unconfined`, so an agent may run with an empty
+    /// `sandbox` stack.
+    pub unconfined: bool,
     /// The backing store a confined spawn inside a worktree body must reach to persist its
     /// work, granted read-write with the adapter's read-only carve-outs; empty elsewhere.
     /// Carried blindly: the engine names no VCS path.
@@ -219,6 +222,7 @@ impl std::fmt::Debug for RunContext {
             .field("run_token", &self.run_token)
             .field("extra_env", &self.extra_env.keys())
             .field("sandbox", &self.sandbox)
+            .field("unconfined", &self.unconfined)
             .field("backing_store", &self.backing_store)
             .field("stop", &self.stop)
             .field("report", &self.report)
@@ -258,6 +262,7 @@ impl RunContext {
             run_token,
             extra_env: BTreeMap::new(),
             sandbox: SandboxStack::default(),
+            unconfined: false,
             backing_store: BackingStore::default(),
             stop: StopToken::new(),
             report: ReportHandle::noop(),
@@ -539,6 +544,16 @@ impl RunContext {
         self
     }
 
+    /// A copy of this context standing in the built-in jail `unconfined`: an agent may run
+    /// in it with an empty `sandbox` stack.
+    #[must_use]
+    pub fn with_unconfined(&self) -> Self {
+        Self {
+            unconfined: true,
+            ..self.clone()
+        }
+    }
+
     /// A copy of this context with `policy` pushed as the innermost attachment, so the
     /// effective policy at a spawn is the meet of every enclosing scope. Key-blind.
     pub(crate) fn with_pushed_sandbox(&self, policy: SandboxPolicy) -> Self {
@@ -600,6 +615,21 @@ mod tests {
 
     fn ctx() -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
+    }
+
+    /// A new context is not unconfined; `with_unconfined` sets the flag and the builders
+    /// that copy a context keep it.
+    #[test]
+    fn with_unconfined_sets_the_flag_and_the_other_builders_keep_it() {
+        assert!(!ctx().unconfined);
+        assert!(!format!("{:?}", ctx()).contains("unconfined: true"));
+        let c = ctx().with_unconfined();
+        assert!(c.unconfined);
+        assert!(format!("{c:?}").contains("unconfined: true"));
+        let pushed = c.with_pushed_sandbox(SandboxPolicy::new(afkd_lang::SettingsTree::default()));
+        assert!(pushed.unconfined, "a pushed sandbox keeps the flag");
+        assert!(c.with_run_token(RunToken::new("run2")).unconfined);
+        assert!(c.in_branch().unconfined);
     }
 
     /// A relative path anchors to the working dir verbatim and an absolute one is kept.

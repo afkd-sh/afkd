@@ -1664,7 +1664,8 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: code_body(vec![agent_step("first"), agent_step("second")]),
+                on_trigger: code_body(vec![agent_step("first"), agent_step("second")])
+                    .confined(Some(afkd_lang::UNCONFINED)),
                 workflows: Vec::new(),
                 agents: vec![agent("planner")],
                 env: Vec::new(),
@@ -1708,7 +1709,8 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: code_body(vec![send_stmt("planner", "go")]),
+                on_trigger: code_body(vec![send_stmt("planner", "go")])
+                    .confined(Some(afkd_lang::UNCONFINED)),
                 workflows: Vec::new(),
                 agents: vec![planner],
                 env: Vec::new(),
@@ -1854,7 +1856,8 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: code_body(vec![send_stmt("coder", "go"), stop_self]),
+                on_trigger: code_body(vec![send_stmt("coder", "go"), stop_self])
+                    .confined(Some(afkd_lang::UNCONFINED)),
                 workflows: Vec::new(),
                 agents: vec![agent("coder")],
                 env: Vec::new(),
@@ -1869,7 +1872,13 @@ mod tests {
             .with_control(ControlHandle::new(tx, Roster::default()))
             .with_service("svc");
         assert_eq!(runner.run_once(&base), Signal::Proceed);
-        assert_eq!(rec.snapshot(), vec!["step:svc:▶ coder".to_owned()]);
+        assert_eq!(
+            rec.snapshot(),
+            vec![
+                "step:svc:jail unconfined".to_owned(),
+                "step:svc:▶ coder".to_owned()
+            ]
+        );
         let sent: Vec<ServiceControl> = rx.try_iter().map(|req| req.command).collect();
         assert!(
             matches!(sent.as_slice(), [ServiceControl::Stop(name)] if name == "svc"),

@@ -430,6 +430,9 @@ impl JailChannel {
             run_token: RunToken::new(snapshot.run_token.clone()),
             extra_env: snapshot.extra_env,
             sandbox: snapshot.sandbox,
+            // Leave the flag off: a jail host runs inside a jail, never the built-in one, so
+            // its stack is not empty.
+            unconfined: false,
             backing_store: snapshot.backing_store,
             stop,
             report: ReportHandle::new(Arc::new(reporter), service),

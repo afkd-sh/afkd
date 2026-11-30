@@ -670,9 +670,9 @@ impl Harness {
         self
     }
 
-    /// The run's context: `/work`, `/scratch/run1`, service `site`, traced and
-    /// reported.
-    fn ctx(&self) -> RunContext {
+    /// The run's context with no jail in force: `/work`, `/scratch/run1`, service `site`,
+    /// traced and reported.
+    fn bare_ctx(&self) -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
             .with_service("site")
             .with_trace(TraceHandle::new(
@@ -681,6 +681,13 @@ impl Harness {
                 Arc::new(EpochLogClock),
             ))
             .with_report(self.reporter.handle("site"))
+    }
+
+    /// [`Self::bare_ctx`] standing in `site`'s `jail unconfined`, so an agent may be sent. The
+    /// harness runs the body as an unconfined `Body` without its `Sandbox` node, so no trace
+    /// shape moves.
+    fn ctx(&self) -> RunContext {
+        self.bare_ctx().with_unconfined()
     }
 
     /// [`Self::ctx`] with a control handle on a fresh channel onto a daemon running
@@ -6219,9 +6226,11 @@ fn session_keys(h: &Harness) -> Vec<Option<String>> {
         .collect()
 }
 
-/// A context for run `run` of `site`, as [`Harness::ctx`] makes run1's.
+/// A context for run `run` of `site`, as [`Harness::ctx`] makes run1's, in `jail unconfined`.
 fn run_ctx(run: &str) -> RunContext {
-    RunContext::new("/work", format!("/scratch/{run}"), RunToken::new(run)).with_service("site")
+    RunContext::new("/work", format!("/scratch/{run}"), RunToken::new(run))
+        .with_service("site")
+        .with_unconfined()
 }
 
 /// The reference §7.5 example over `@test/kanban`: two sends on `chat`, a third through
@@ -13832,7 +13841,7 @@ fn built_in_jail_service(jail: Option<&str>, slot: &str) -> String {
 fn run_counting_jails(h: &Harness) -> (Signal, usize) {
     let site = h.service("site");
     let body = Harness::slot(site.on_trigger.as_ref()).confined(site.sandbox.as_deref());
-    let mut ctx = h.ctx();
+    let mut ctx = h.bare_ctx();
     ctx.extra_env.insert(
         "AFKD_DAEMON_ONLY".to_owned(),
         "外 — daemon only ✓".to_owned(),
@@ -13979,4 +13988,47 @@ fn a_jailed_unconfined_in_a_jailed_service_keeps_its_jail() {
     let boxed = h.policy("box");
     assert_eq!(h.worker.tasks()[0].sandbox.0, std::slice::from_ref(&boxed));
     assert_eq!(h.commands.sandbox_stacks(), [vec![boxed]]);
+}
+
+/// A proc that sends `builder` and reads the answer, for a slot to reach only through a value.
+const CONSULT: &str = "\nconsult :: proc(p: str) {\n  match ask builder(p) {\n    Ok(_) => $ echo ran\n    Err(e) => fail(e.message)\n  }\n}\n";
+
+/// A program whose `site` runs `slot` with `jail`, beside [`CONSULT`].
+fn consulting_service(jail: Option<&str>, slot: &str) -> String {
+    format!("{}{CONSULT}", built_in_jail_service(jail, slot))
+}
+
+#[test]
+fn an_agent_reached_only_through_a_proc_value_needs_a_jail_at_run_time() {
+    let call = "f := consult\nf(\"fix the ünï 日本 test\")";
+
+    // No jail in force: load accepts it, the run does not start the agent.
+    let bare = Harness::files(&[("daemon.afk", &consulting_service(None, call))]);
+    assert_eq!(bare.service("site").sandbox, None);
+    let why = "an agent runs unconfined only when the config says so (hint: `jail unconfined`, or `jailed …` around the call)";
+    let (signal, runs) = run_counting_jails(&bare);
+    assert_eq!(signal, bare.fault("fail(e.message)", why));
+    assert_eq!(runs, 0);
+    assert!(bare.worker.tasks().is_empty(), "the agent never ran");
+    assert_eq!(bare.commands.seen(), [] as [String; 0]);
+    let (status, ..) = bare.closed("builder");
+    assert_eq!(status, NodeStatus::Failed);
+    let (agent, ..) = bare.node("builder");
+    assert!(
+        failures_of(&bare).contains(&(Some(agent), why.to_owned())),
+        "{:?}",
+        failures_of(&bare)
+    );
+
+    // The same call under `jailed unconfined`, and in a service with `jail unconfined`, runs.
+    let wrapped = format!("jailed unconfined {{\n{call}\n}}");
+    for (jail, slot) in [(None, wrapped.as_str()), (Some("unconfined"), call)] {
+        let h = Harness::files(&[("daemon.afk", &consulting_service(jail, slot))]);
+        h.worker.push(RunOutcome::finished());
+        assert_eq!(run_counting_jails(&h).0, Signal::Proceed, "{jail:?}");
+        let tasks = h.worker.tasks();
+        assert_eq!(tasks.len(), 1, "{jail:?}");
+        assert_eq!(tasks[0].sandbox.0, [] as [SandboxPolicy; 0], "{jail:?}");
+        assert_eq!(h.commands.seen(), ["echo ran"], "{jail:?}");
+    }
 }

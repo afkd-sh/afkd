@@ -19,8 +19,14 @@ use crate::testutil::{
 use crate::trace::{TraceEvent, TraceHandle, TraceSink};
 use crate::worker::Worker;
 
-/// The bare run context a leaf runs in: `/work`, `/scratch/run1`, run token `run1`.
+/// The run context a leaf runs in: `/work`, `/scratch/run1`, run token `run1`, in the
+/// built-in jail as a service with `jail unconfined` runs it, so an agent may be sent.
 pub(super) fn ctx() -> RunContext {
+    bare_ctx().with_unconfined()
+}
+
+/// [`ctx`] with no jail in force: an agent sent on it does not start.
+pub(super) fn bare_ctx() -> RunContext {
     RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
 }
 

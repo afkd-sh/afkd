@@ -51,6 +51,12 @@ mod session_pairs {
     }
 }
 
+/// Why a send with no jail in force does not start its agent.
+const UNJAILED_MESSAGE: &str = "an agent runs unconfined only when the config says so";
+
+/// What the config can say, to take a send out of [`UNJAILED_MESSAGE`].
+const UNJAILED_HINT: &str = "`jail unconfined`, or `jailed …` around the call";
+
 impl Evaluator<'_, '_> {
     /// `agent(prompt)` or `session(prompt)`: the target, then the prompt, then the settings
     /// the call sets for itself, evaluated, and the send as an `Agent` node, a session's
@@ -543,7 +549,9 @@ impl Interpreter<'_> {
     /// its deadline its own. With `tools`, the procs it may call (§9.8), the send opens a
     /// server of its own for them, which the agent's CLI reaches through the task and which
     /// closes when the agent ends; a server that cannot open ends the send without running
-    /// the agent.
+    /// the agent. So does a run with no jail in force, one whose `sandbox` stack is empty
+    /// and that is not [`unconfined`](RunContext::unconfined): an agent runs unconfined
+    /// only when the config says so (§8.2).
     fn run_agent(
         &self,
         name: &str,
@@ -564,6 +572,16 @@ impl Interpreter<'_> {
             .failing("unknown agent");
             return (flow, AgentEnd::NotRun("unknown agent".to_owned()));
         };
+        // Refuse a send that no jail covers: load cannot see one reached through a proc
+        // value, an inline proc or a struct constant, so it is refused here.
+        if ctx.sandbox.0.is_empty() && !ctx.unconfined {
+            let why = format!("{UNJAILED_MESSAGE} (hint: {UNJAILED_HINT})");
+            let flow = Flow::of(Signal::Fault(format!(
+                "agent '{name}' did not finish its run: {why}"
+            )))
+            .failing(why.clone());
+            return (flow, AgentEnd::NotRun(why));
+        }
         let server = match tools {
             None => None,
             Some(tools) => match self.tools.open() {
@@ -795,9 +813,10 @@ mod tests {
     use afkd_lang::Agent;
 
     use super::*;
-    use crate::eval::fixture::{ctx, traced_ctx, Parts};
+    use crate::eval::fixture::{bare_ctx, ctx, traced_ctx, Parts};
     use crate::filesystem::FileSystem;
     use crate::log::CapturedOutput;
+    use crate::sandbox::{SandboxPolicy, SandboxStack};
     use crate::skills::SkillPrep;
     use crate::testutil::agent;
     use crate::trace::TraceEvent;
@@ -965,6 +984,46 @@ mod tests {
             .send("ghost", "hi".into(), None, None, None, &ctx());
         assert!(matches!(&sent.end, AgentEnd::NotRun(why) if why == "unknown agent"));
         assert!(sent.blank_fields.is_empty());
+    }
+
+    #[test]
+    fn run_agent_with_no_jail_in_force_runs_nothing() {
+        // No jail on the stack and none named `unconfined`: the send ends before the
+        // worker is handed a task.
+        let mut p = Parts::new();
+        p.agents.push(agent("planner"));
+        let worker = CapturingWorker::new();
+        let sent = p.interp_with(&worker).send(
+            "planner",
+            "fix the ünï 日本 test".into(),
+            None,
+            None,
+            None,
+            &bare_ctx(),
+        );
+        let AgentEnd::NotRun(why) = &sent.end else {
+            panic!("expected the agent not to run");
+        };
+        assert!(why.contains(UNJAILED_MESSAGE), "{why}");
+        assert!(why.contains(UNJAILED_HINT), "{why}");
+        assert!(lock(&worker.0).is_none(), "the worker was handed a task");
+    }
+
+    #[test]
+    fn run_agent_inside_a_jail_runs_without_the_flag() {
+        // A jail host rebuilds its context from a snapshot with a non-empty stack, and
+        // not `unconfined`: the agent still runs.
+        let mut p = Parts::new();
+        p.agents.push(agent("planner"));
+        let worker = CapturingWorker::new();
+        let jailed = bare_ctx().with_sandbox(SandboxStack(vec![SandboxPolicy::new(
+            afkd_lang::SettingsTree::default(),
+        )]));
+        let sent = p
+            .interp_with(&worker)
+            .send("planner", "go".into(), None, None, None, &jailed);
+        assert!(matches!(sent.end, AgentEnd::Ran { outcome: Ok(_), .. }));
+        assert_eq!(worker.task().sandbox.0.len(), 1);
     }
 
     #[test]

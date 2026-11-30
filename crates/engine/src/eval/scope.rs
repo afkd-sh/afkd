@@ -840,13 +840,15 @@ impl Interpreter<'_> {
     /// The body of the built-in jail `unconfined`'s scope (reference §8.3): announced as a jail
     /// scope is, then run in place. It looks up no policy and pushes none, so the body sees
     /// the host, the daemon's whole environment and any jail around it as it would outside.
+    /// The body runs on a copy of the context that is [`unconfined`](RunContext::unconfined),
+    /// so an agent may run in it with no jail in force.
     pub(super) fn unconfined_scope(
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Flow,
     ) -> Flow {
         ctx.report
             .step_entered(&format!("jail {}", afkd_lang::UNCONFINED));
-        let flow = body(ctx);
+        let flow = body(&ctx.with_unconfined());
         // A failure the body's own node holds is not the scope's.
         Flow {
             failure: None,
