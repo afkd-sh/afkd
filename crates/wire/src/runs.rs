@@ -49,8 +49,8 @@ pub struct RunRow {
     /// The run's wall time, or `None` for a run whose spine never closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
-    /// How the run ended (`ok`, `failed` or `parked`), or `None` for a run whose spine never
-    /// closed.
+    /// How the run ended (`ok`, `failed`, `parked` or `stopped`), or `None` for a run whose
+    /// spine never closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<RunVerdict>,
     /// The lane an unfinished run's `with queue(…)` block is waiting on, or `None`.
@@ -714,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn a_parked_run_reads_parked_in_the_outcome_column_and_across_the_wire() {
+    fn a_parked_or_stopped_run_reads_so_in_the_outcome_column_and_across_the_wire() {
         let row = |run: &str, outcome| RunRow {
             service: "planner".to_owned(),
             run: run.to_owned(),
@@ -726,18 +726,19 @@ mod tests {
         let rows = [
             row("261028-101500-1", RunVerdict::Parked),
             row("261028-101400-1", RunVerdict::Failed),
+            row("261028-101300-1", RunVerdict::Stopped),
         ];
         let report = render_runs(&rows, NOW, None);
         assert!(report.lines[1].ends_with("parked"), "{:?}", report.lines);
         assert!(report.lines[2].ends_with("failed"), "{:?}", report.lines);
+        assert!(report.lines[3].ends_with("stopped"), "{:?}", report.lines);
 
         // The same field on both transports, spelled as the trace records it.
-        let wire = serde_json::to_string(&rows[0]).expect("serialize");
-        assert!(wire.contains(r#""outcome":"parked""#), "{wire}");
-        assert_eq!(
-            serde_json::from_str::<RunRow>(&wire).expect("decode"),
-            rows[0]
-        );
+        for (row, word) in [(&rows[0], "parked"), (&rows[2], "stopped")] {
+            let wire = serde_json::to_string(row).expect("serialize");
+            assert!(wire.contains(&format!(r#""outcome":"{word}""#)), "{wire}");
+            assert_eq!(serde_json::from_str::<RunRow>(&wire).expect("decode"), *row);
+        }
     }
 
     /// The tail of `line` beginning at terminal cell `column` — how the alignment case reads a

@@ -263,6 +263,7 @@ pub(crate) fn located(file: &std::path::Path, line: usize, message: impl fmt::Di
         traced: false,
         ends_quietly: false,
         unwinds: None,
+        stopped_waiting: false,
     }
 }
 

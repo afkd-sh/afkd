@@ -32,6 +32,26 @@ const LOCK_POLL: Duration = Duration::from_millis(25);
 /// Why a jailed block fails when its jail ends with the other kind of end than the block's own.
 const WRONG_END: &str = "the jail ended in a way its block cannot";
 
+/// How a scope that may wait for its place ended: the signal its block gave, or the fault of
+/// a wait that never gave the block its turn, and whether a stop cut that wait (§17.6).
+#[derive(Debug)]
+pub(super) struct Waited {
+    pub(super) signal: Signal,
+    /// A stop cut the wait before the block ran. Never set for a place the run held, a lane
+    /// the daemon does not have, a file that would not open or a wait that failed otherwise.
+    pub(super) stopped: bool,
+}
+
+impl Waited {
+    /// What `signal` is, no stop having cut a wait.
+    fn of(signal: Signal) -> Self {
+        Self {
+            signal,
+            stopped: false,
+        }
+    }
+}
+
 /// A scope `with` enters (§15.2), its argument evaluated.
 pub(super) enum Withable {
     /// `queue(q, ~priority, ~weight)`: the lane's identity, and the place the block takes on
@@ -272,6 +292,7 @@ impl Evaluator<'_, '_> {
                 | Withable::Plugin { .. }
         );
         // The scope whose end waits for something, which a stop can cut after the block ran.
+        // That fails the run: only a wait cut before the block ran is a stopped run (§17.6).
         let retakes = matches!(withable, Withable::Unqueue { .. });
         let at = frame.line;
         let mut ran = None;
@@ -286,15 +307,24 @@ impl Evaluator<'_, '_> {
             ran = Some(result);
             signal
         };
+        let mut stopped_waiting = false;
         let signal = match withable {
-            Withable::Queue { lane, place } => self.seams.in_queue(&lane, place, ctx, run),
+            Withable::Queue { lane, place } => {
+                let waited = self.seams.in_queue(&lane, place, ctx, run);
+                stopped_waiting = waited.stopped;
+                waited.signal
+            }
             Withable::Unqueue { lane } => self.seams.in_unqueue(&lane, ctx, run),
             Withable::Worktree { rev, repo, written } => {
                 self.seams
                     .in_worktree(&rev, repo.as_deref(), &written, ctx, run)
             }
             Withable::TempDir => self.seams.in_temp_dir(ctx, run),
-            Withable::Lock { path, written } => self.seams.in_lock(&path, &written, ctx, run),
+            Withable::Lock { path, written } => {
+                let waited = self.seams.in_lock(&path, &written, ctx, run);
+                stopped_waiting = waited.stopped;
+                waited.signal
+            }
             // Dropping the overlaid context is the teardown.
             Withable::Env(vars) => run(&ctx.with_env(&vars)),
             Withable::Plugin {
@@ -317,7 +347,12 @@ impl Evaluator<'_, '_> {
             (Some(result), _) => result,
             (None, Signal::Fault(reason)) => {
                 let fault = frame.fault(reason);
-                Err(if says_why { fault.traced() } else { fault })
+                let fault = if says_why { fault.traced() } else { fault };
+                Err(if stopped_waiting {
+                    fault.stopped_waiting()
+                } else {
+                    fault
+                })
             }
             (None, _) => Err(frame.fault("the withable did not run its block")),
         }
@@ -533,20 +568,23 @@ impl Interpreter<'_> {
     ///
     /// A block that has to wait opens a `QueueWait` node and announces the wait to the
     /// reporter until its place is taken. A stop that cuts the wait fails at the `with`,
-    /// `body` not run.
+    /// `body` not run, and marks the wait [`Waited::stopped`] when the run's own stop has
+    /// tripped, so the run ends stopped rather than failed (§17.6).
     pub(super) fn in_queue(
         &self,
         lane: &str,
         place: Place,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
-    ) -> Signal {
+    ) -> Waited {
         if ctx.holds_lane(lane) {
-            return body(ctx);
+            return Waited::of(body(ctx));
         }
         // `validate` refuses a queue declaration outside the daemon, so a miss is a wiring bug.
         let Some(lanes) = self.lanes else {
-            return Signal::Fault(format!("queue({lane}) has no lanes outside the daemon"));
+            return Waited::of(Signal::Fault(format!(
+                "queue({lane}) has no lanes outside the daemon"
+            )));
         };
         // A copy spends its service's share, as the service's own runs on the lane do.
         let member = ctx.service.as_deref().unwrap_or_default();
@@ -573,7 +611,14 @@ impl Interpreter<'_> {
                 .signal
             }),
         );
-        held.unwrap_or_else(|| Signal::Fault(format!("stopped while waiting on queue {lane}")))
+        match held {
+            Some(signal) => Waited::of(signal),
+            // A failed ask of a jail's lane is no stop: only a tripped stop marks the wait.
+            None => Waited {
+                signal: Signal::Fault(format!("stopped while waiting on queue {lane}")),
+                stopped: ctx.stop.is_stopped(),
+            },
+        }
     }
 
     /// Runs `body` with the run's place on the lane `lane` given back, for `with unqueue(q)`
@@ -585,7 +630,8 @@ impl Interpreter<'_> {
     /// fails at the `with`, and so does one in a `parallel` branch of a place held outside it,
     /// since the other branches still run on it; `body` is not run in either. A stop that
     /// cuts the wait for the place again fails the run with `stopped while waiting on queue
-    /// <lane>`, unless `body` failed, whose fault stands.
+    /// <lane>`, unless `body` failed, whose fault stands. The run still fails, not stops,
+    /// because `body` has run (§17.6).
     pub(super) fn in_unqueue(
         &self,
         lane: &str,
@@ -693,40 +739,49 @@ impl Interpreter<'_> {
     /// second lock.
     ///
     /// A lock someone else holds is tried again every [`LOCK_POLL`]. A stop that cuts the wait,
-    /// or a file that cannot be opened, fails at the `with`, `body` not run.
+    /// or a file that cannot be opened, fails at the `with`, `body` not run; a cut wait marks
+    /// the result [`Waited::stopped`] when the run's own stop has tripped (§17.6).
     pub(super) fn in_lock(
         &self,
         path: &str,
         written: &str,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
-    ) -> Signal {
+    ) -> Waited {
         let resolved = ctx.resolve_path(path);
         if ctx.holds_lock(&resolved) {
-            return body(ctx);
+            return Waited::of(body(ctx));
         }
         let node = (NodeKind::Fs, format!("fs.lock({written})"), String::new());
-        self.traced(Some(node), ctx, |ctx| {
-            // Held to the end of this closure, so the lock is released however `body` ends.
-            let _lock = loop {
-                match self.fs.try_lock(&resolved) {
-                    Ok(Some(lock)) => break lock,
-                    Ok(None) => {}
-                    Err(err) => {
-                        let reason = write_reason(&err);
-                        let fault = format!("fs.lock: could not open {path}: {reason}");
-                        return Flow::of(Signal::Fault(fault.clone())).failing(fault);
+        let flow = self
+            .traced(Some(node), ctx, |ctx| {
+                // Held to the end of this closure, so the lock is released however `body` ends.
+                let _lock = loop {
+                    match self.fs.try_lock(&resolved) {
+                        Ok(Some(lock)) => break lock,
+                        Ok(None) => {}
+                        Err(err) => {
+                            let reason = write_reason(&err);
+                            let fault = format!("fs.lock: could not open {path}: {reason}");
+                            return Flow::of(Signal::Fault(fault.clone())).failing(fault);
+                        }
                     }
-                }
-                if self.clock.wait(LOCK_POLL, &ctx.stop) == WaitOutcome::Interrupted {
-                    let fault = format!("stopped while waiting on lock {path}");
-                    return Flow::of(Signal::Fault(fault.clone())).failing(fault);
-                }
-            };
-            Flow::of(body(&ctx.with_lock_held(&resolved)))
-        })
-        .0
-        .signal
+                    if self.clock.wait(LOCK_POLL, &ctx.stop) == WaitOutcome::Interrupted {
+                        let fault = format!("stopped while waiting on lock {path}");
+                        return Flow {
+                            stopped_waiting: ctx.stop.is_stopped(),
+                            ..Flow::of(Signal::Fault(fault.clone()))
+                        }
+                        .failing(fault);
+                    }
+                };
+                Flow::of(body(&ctx.with_lock_held(&resolved)))
+            })
+            .0;
+        Waited {
+            signal: flow.signal,
+            stopped: flow.stopped_waiting,
+        }
     }
 
     /// The body of a worktree scope, inside the node that names the copy `worktree`: `body`
@@ -815,9 +870,10 @@ mod tests {
     use crate::command::CommandRunner;
     use crate::eval::fixture::{ctx, traced_ctx, Parts};
     use crate::filesystem::FileSystem;
-    use crate::queue::QueueRegistry;
+    use crate::queue::{LaneHost, QueueRegistry};
     use crate::report::ReportHandle;
     use crate::sandbox::SandboxPolicy;
+    use crate::sync::StopToken;
     use crate::testutil::{MockWorktrees, RecordingReporter, Tick};
     use crate::trace::TraceEvent;
     use crate::worker::RunOutcome;
@@ -937,16 +993,101 @@ mod tests {
     #[test]
     fn a_queue_scope_without_lanes_faults() {
         let p = Parts::new();
-        let signal = p
+        let waited = p
             .interp()
             .in_queue("heavy", Place::default(), &ctx(), |inner| {
                 run(&p, "x", inner)
             });
         assert_eq!(
-            signal,
+            waited.signal,
             Signal::Fault("queue(heavy) has no lanes outside the daemon".into())
         );
+        assert!(!waited.stopped, "a wiring fault is no stop");
         assert!(p.commands.seen().is_empty(), "the block ran off the lane");
+    }
+
+    /// A context whose stop is wound down, as a service's stop leaves it.
+    fn wound_down() -> RunContext {
+        let stop = StopToken::new();
+        stop.wind_down();
+        ctx().with_stop(stop)
+    }
+
+    /// A stop that cuts the wait for a place ends the wait marked stopped, the block not run,
+    /// and a block that ran to its end is never marked.
+    #[test]
+    fn a_wound_down_stop_cutting_a_queue_wait_marks_it_stopped() {
+        let mut p = Parts::new();
+        let lanes = QueueRegistry::new();
+        // Paused, so the block can only wait.
+        lanes.slot("heavy").set_capacity(0);
+        p.lanes = Some(lanes);
+        let waited = p
+            .interp()
+            .in_queue("heavy", Place::default(), &wound_down(), |inner| {
+                run(&p, "x", inner)
+            });
+        assert_eq!(
+            waited.signal,
+            Signal::Fault("stopped while waiting on queue heavy".into())
+        );
+        assert!(waited.stopped);
+        assert!(p.commands.seen().is_empty(), "the block did not run");
+
+        // A free lane takes the block in, whatever the stop: it ran, so nothing was cut.
+        let mut p = Parts::new();
+        p.lanes = Some(QueueRegistry::new());
+        let waited = p
+            .interp()
+            .in_queue("heavy", Place::default(), &ctx(), |inner| {
+                run(&p, "x", inner)
+            });
+        assert_eq!((waited.signal, waited.stopped), (Signal::Proceed, false));
+    }
+
+    /// A lane host that gives nothing while the stop has not tripped, as a jail's channel
+    /// does when its ask fails, leaves the fault's text and no mark: the run still fails.
+    #[test]
+    fn a_failed_lane_ask_under_a_live_stop_is_no_stopped_wait() {
+        #[derive(Debug)]
+        struct Refusing;
+        impl LaneHost for Refusing {
+            fn hold(
+                &self,
+                _lane: &str,
+                _member: &str,
+                _place: Place,
+                _retake_stop: StopToken,
+                _ctx: &RunContext,
+                _clock: &dyn crate::clock::Clock,
+                _body: Box<dyn FnOnce(crate::queue::HeldPlace) -> Signal + '_>,
+            ) -> Option<Signal> {
+                None
+            }
+            fn capacity(&self, _lane: &str) -> Option<usize> {
+                None
+            }
+        }
+        let refusing = Refusing;
+        let p = Parts::new();
+        let mut interp = p.interp();
+        interp.lanes = Some(&refusing);
+        let live = interp.in_queue("heavy", Place::default(), &ctx(), |inner| {
+            run(&p, "x", inner)
+        });
+        assert_eq!(
+            live.signal,
+            Signal::Fault("stopped while waiting on queue heavy".into())
+        );
+        assert!(!live.stopped, "the stop had not tripped");
+        let down = interp.in_queue("heavy", Place::default(), &wound_down(), |inner| {
+            run(&p, "x", inner)
+        });
+        assert!(
+            down.stopped,
+            "the same answer under a tripped stop is a stop"
+        );
+        assert!(p.commands.seen().is_empty(), "no block ran");
     }
 
     /// A script has no lanes, so an `unqueue` there only runs its block, with no node.
@@ -1211,12 +1352,12 @@ mod tests {
         let p = Parts::with_ticks([Tick::Elapsed, Tick::Elapsed]);
         p.fs.mkdir("/work");
         p.fs.contend("/work/ビルド.lock", 2);
-        let signal = p
+        let waited = p
             .interp()
             .in_lock("ビルド.lock", "\"ビルド.lock\"", &ctx(), |inner| {
                 run(&p, "inside", inner)
             });
-        assert_eq!(signal, Signal::Proceed);
+        assert_eq!((waited.signal, waited.stopped), (Signal::Proceed, false));
         assert_eq!(p.commands.seen(), vec!["inside"]);
         assert_eq!(p.clock.waits(), [LOCK_POLL, LOCK_POLL]);
         assert_eq!(p.fs.lock_calls().len(), 3);
@@ -1235,14 +1376,18 @@ mod tests {
         let p = Parts::new();
         p.fs.mkdir("/work");
         let interp = p.interp();
-        let signal = interp.in_lock("build.lock", "\"build.lock\"", &ctx(), |outer| {
-            interp.in_lock("/work/build.lock", "\"/work/build.lock\"", outer, |inner| {
-                interp.in_lock("other.lock", "\"other.lock\"", inner, |last| {
-                    run(&p, "inside", last)
+        let waited = interp.in_lock("build.lock", "\"build.lock\"", &ctx(), |outer| {
+            interp
+                .in_lock("/work/build.lock", "\"/work/build.lock\"", outer, |inner| {
+                    interp
+                        .in_lock("other.lock", "\"other.lock\"", inner, |last| {
+                            run(&p, "inside", last)
+                        })
+                        .signal
                 })
-            })
+                .signal
         });
-        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(waited.signal, Signal::Proceed);
         assert_eq!(p.commands.seen(), ["inside"]);
         assert_eq!(
             p.fs.lock_calls(),
@@ -1254,7 +1399,8 @@ mod tests {
     }
 
     /// A stop during the wait, or a file that cannot be opened, fails at the `with`, the body
-    /// not run.
+    /// not run. An interrupted wait is marked stopped only when the run's own stop has
+    /// tripped; a file that cannot be opened never is.
     #[test]
     fn a_lock_scope_faults_on_a_stop_or_a_file_it_cannot_open() {
         let p = Parts::with_ticks([Tick::Interrupted]);
@@ -1265,20 +1411,41 @@ mod tests {
             run(&p, "x", inner)
         });
         assert_eq!(
-            stopped,
+            stopped.signal,
             Signal::Fault("stopped while waiting on lock build.lock".into())
         );
+        assert!(!stopped.stopped, "the run's stop had not tripped");
         let unopened = interp.in_lock(
             "gone ✓/build.lock",
             "\"gone ✓/build.lock\"",
-            &ctx(),
+            &wound_down(),
             |inner| run(&p, "x", inner),
         );
         assert_eq!(
-            unopened,
+            unopened.signal,
             Signal::Fault("fs.lock: could not open gone ✓/build.lock: no such directory".into())
         );
+        assert!(!unopened.stopped, "a file that will not open is no stop");
         assert!(p.commands.seen().is_empty(), "no body ran");
+    }
+
+    /// The same interrupted wait under a wound-down stop is a stop that cut the wait.
+    #[test]
+    fn a_wound_down_stop_cutting_a_lock_wait_marks_it_stopped() {
+        let p = Parts::with_ticks([Tick::Interrupted]);
+        p.fs.mkdir("/work");
+        let _theirs = p.fs.hold_lock("/work/build.lock");
+        let waited = p
+            .interp()
+            .in_lock("build.lock", "\"build.lock\"", &wound_down(), |inner| {
+                run(&p, "x", inner)
+            });
+        assert_eq!(
+            waited.signal,
+            Signal::Fault("stopped while waiting on lock build.lock".into())
+        );
+        assert!(waited.stopped);
+        assert!(p.commands.seen().is_empty(), "the body did not run");
     }
 
     // ---- jailed (ADR-0015 §2) -----------------------------------------------

@@ -380,8 +380,10 @@ pub trait UnitsHalf: Send + Sync {
     ) {
     }
 
-    /// Gives back a claim no attempt ran under. `true` clears the journal entry; `false` holds
-    /// it abandoned so the reaper retries. The default releases it as the reaper would.
+    /// Gives back a claim no attempt ran under, or one a stop cut while its run waited for a
+    /// lane or a lock, which leaves the item as the run left it. `true` clears the journal
+    /// entry; `false` holds it abandoned so the reaper retries. The default releases it as the
+    /// reaper would.
     fn release_unrun(&self, unit: &Self::Unit, me: &Self::Identity, diag: &Diagnostics) -> bool {
         self.release_stale(&self.unit_key(unit), me, diag) != Some(false)
     }
@@ -412,7 +414,8 @@ fn gib(bytes: u64) -> String {
 enum Owed {
     /// The terminal lifecycle, or an unknown remainder after a caught panic.
     Lifecycle,
-    /// The give-back of a claim no attempt ran under, after a failing pre-run hook.
+    /// The give-back of a claim no attempt ran under, after a failing pre-run hook, or of one a
+    /// stop cut while its run waited for a lane or a lock.
     Release,
 }
 
@@ -855,7 +858,8 @@ impl<U: UnitsHalf> UnitTrigger<U> {
 
     /// The unit body: pre-run hook, attempts, terminal lifecycle, post-run hook. Did work on
     /// a clean run or a park, which is not immediately re-claimable, so a re-poll cannot
-    /// hot-loop on it. A failing pre-run hook gives the claim back and takes the interval.
+    /// hot-loop on it. A failing pre-run hook gives the claim back and takes the interval, and
+    /// so does a run a stop cut while it waited for a lane or a lock.
     fn run_unit_inner(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -884,6 +888,17 @@ impl<U: UnitsHalf> UnitTrigger<U> {
             return false;
         }
         let (outcome, facts) = self.run_attempts(runner, stop, unit);
+        // A stop cut the run while it waited for a lane or a lock: no fault of the unit and no
+        // attempt spent, so no terminal lifecycle and no hook. The claim goes back as it was.
+        if facts.verdict() == RunVerdict::Stopped {
+            self.diag.narrate(&format!(
+                "afkd: a stop cut the run of {} while it waited; giving the claim back",
+                self.units.unit_key(unit)
+            ));
+            let released = self.units.release_unrun(unit, me, &self.diag);
+            *lock(owed) = (!released).then_some(Owed::Release);
+            return false;
+        }
         // Store the verdict for `run_unit`; nothing after this touches it, so a panicking
         // post-run hook costs the beat its `did_work`, never the claim its verdict.
         let delivered = self.units.finish(unit, me, outcome, &facts, &self.diag);
@@ -938,7 +953,8 @@ impl<U: UnitsHalf> UnitTrigger<U> {
     /// earns another round against the same claim before its terminal lifecycle: on a unit
     /// the lifecycle closes there is no later run to answer in. No round for a failed unit, a
     /// wound-down service, or past [`FOLLOW_UP_ROUNDS`], which is diagnosed. A wound-down
-    /// service starts no further attempt either. `pub` as a test seam.
+    /// service starts no further attempt either. An attempt a stop cut while it waited for a
+    /// lane or a lock ends the attempts at once, whatever it was classified as.
     pub fn run_attempts(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -960,6 +976,12 @@ impl<U: UnitsHalf> UnitTrigger<U> {
             for attempt in 1..=self.max_attempts {
                 n += 1;
                 (outcome, facts, unheard) = self.run_one_attempt(runner, stop, unit, n, &memory);
+                // A stop that cut the run's wait is no attempt that failed: it counts no
+                // attempt, starts no other and no follow-up round, and `run_unit_inner` gives
+                // the claim back.
+                if facts.verdict() == RunVerdict::Stopped {
+                    return (outcome, facts);
+                }
                 if outcome != UnitOutcome::Failed {
                     break;
                 }
@@ -1085,7 +1107,8 @@ impl<U: UnitsHalf> UnitTrigger<U> {
             );
         }
         // A fault the trigger did not park is a failed run: its `on_fail`, in the dir it is
-        // kept in. Its transcripts are closed, so the hook is recorded in neither.
+        // kept in. A parked run and a stopped one, whose fault is a stop's, are none. Its
+        // transcripts are closed, so the hook is recorded in neither.
         if facts.verdict() == RunVerdict::Failed {
             let ctx = self
                 .unit_context(
@@ -1996,6 +2019,7 @@ mod tests {
             tokens: Some(120 * u64::from(n)),
             run_id: Some(format!("260708-094000-issue-7-{n}")),
             parked: false,
+            stopped: false,
         };
         let runner = FactsRunner::new([attempt(1, 0.17), attempt(2, 0.42)]);
 
@@ -2559,6 +2583,94 @@ mod tests {
             "an unreleased claim is held"
         );
         assert!(lock(&script.reaped).is_empty());
+
+        lock(&script.releasable).push("acme/gadgets".into());
+        trigger.reap_stale_claims(&me());
+        assert_eq!(lock(&script.reaped).clone(), vec!["acme/gadgets#7"]);
+        assert_eq!(journal.in_flight("svc"), [] as [String; 0]);
+    }
+
+    /// The facts of an attempt a stop cut while its run waited for a lane, as the evaluator
+    /// words one.
+    fn stopped_facts() -> RunFacts {
+        RunFacts {
+            stopped: true,
+            ..RunFacts::of(Signal::Fault(
+                "daemon.afk:7: stopped while waiting on queue heavy — 重い".into(),
+            ))
+        }
+    }
+
+    #[test]
+    fn a_run_a_stop_cut_while_it_waited_gives_its_claim_back_and_counts_no_attempt() {
+        let (tracker, journal) = journal();
+        let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
+        let h = Harness::with(
+            Arc::clone(&script),
+            &ScriptCfg {
+                max_attempts: 3,
+                ..ScriptCfg::default()
+            },
+        );
+        let trigger = h.trigger.with_claim_journal(Some(tracker));
+        let runner = FactsRunner::new([stopped_facts(), stopped_facts()]);
+
+        let unit = trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+        let did_work = trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
+
+        assert!(!did_work, "a stopped run takes the interval");
+        assert_eq!(runner.attempts().len(), 1, "no second attempt");
+        assert!(
+            lock(&script.attempt_marks).is_empty(),
+            "no attempt is counted failed"
+        );
+        assert!(
+            lock(&script.fail_contexts).is_empty(),
+            "no on_fail for a stopped run"
+        );
+        assert!(script.finished().is_empty(), "no terminal lifecycle");
+        assert_eq!(
+            lock(&script.timeline).clone(),
+            vec!["before_run issue-7-claim"],
+            "no finish and no post-run hook"
+        );
+        // The default `release_unrun` asks the reaper's release, once, for the key.
+        assert_eq!(lock(&script.reaped).clone(), vec!["acme/widgets#7"]);
+        assert!(
+            journal.in_flight("svc").is_empty(),
+            "a landed release clears the entry"
+        );
+        assert!(
+            h.capture
+                .saw("a stop cut the run of acme/widgets#7 while it waited"),
+            "{:?}",
+            h.capture.texts()
+        );
+    }
+
+    #[test]
+    fn a_stopped_runs_release_that_does_not_land_is_held_for_the_reaper() {
+        let (tracker, journal) = journal();
+        let script = hooked(ScriptUnit::new("acme/gadgets", 7), None);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_claim_journal(Some(tracker));
+        let runner = FactsRunner::new([stopped_facts()]);
+
+        let unit = trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+        trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
+        assert_eq!(
+            journal.in_flight("svc"),
+            vec!["acme/gadgets#7".to_owned()],
+            "an unreleased claim is held abandoned"
+        );
+        assert!(lock(&script.reaped).is_empty());
+        assert!(script.finished().is_empty());
 
         lock(&script.releasable).push("acme/gadgets".into());
         trigger.reap_stale_claims(&me());

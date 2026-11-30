@@ -2669,6 +2669,9 @@ impl Reporter for RecordingReporter {
     fn run_parked(&self, service: &str, _elapsed: Duration) {
         self.push(format!("run_parked:{service}"));
     }
+    fn run_stopped(&self, service: &str, _elapsed: Duration) {
+        self.push(format!("run_stopped:{service}"));
+    }
     fn agent_finished(
         &self,
         _service: &str,

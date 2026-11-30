@@ -2320,6 +2320,12 @@ impl Reporter for HeadlessReporter {
         }
     }
 
+    fn run_stopped(&self, service: &str, elapsed: Duration) {
+        if let Some(status) = self.status.get() {
+            status.run_stopped(service, elapsed.as_millis() as u64);
+        }
+    }
+
     fn agent_finished(
         &self,
         service: &str,

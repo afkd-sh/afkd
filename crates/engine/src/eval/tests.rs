@@ -56,7 +56,7 @@ use crate::run_ref;
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
 use crate::skills::SkillPrep;
-use crate::step::{Body, RunFacts, StepsRunner};
+use crate::step::{Body, RunFacts, RunVerdict, StepsRunner};
 use crate::sync::StopToken;
 use crate::testutil::{
     FakeClock, FakeHost, FakeHttp, FakeRandom, FakeToolHost, FakeUnixClock, MockCommands, MockFs,
@@ -708,11 +708,13 @@ impl Harness {
 
     /// Runs `site`'s `on_run` through the interpreter, over `commands`, in `ctx`.
     fn run_over(&self, commands: &(dyn CommandRunner + Sync), ctx: &RunContext) -> Signal {
-        self.run_body(
-            commands,
-            &Self::slot(self.service("site").on_trigger.as_ref()),
-            ctx,
-        )
+        self.run_facts_over(commands, ctx).outcome
+    }
+
+    /// [`Self::run_over`], the run's facts, its verdict among them.
+    fn run_facts_over(&self, commands: &(dyn CommandRunner + Sync), ctx: &RunContext) -> RunFacts {
+        self.interp(commands)
+            .run(&Self::slot(self.service("site").on_trigger.as_ref()), ctx)
     }
 
     fn run_body(
@@ -2508,6 +2510,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
                 traced: false,
                 ends_quietly: false,
                 unwinds: None,
+                stopped_waiting: false,
             })
         );
     }
@@ -2584,6 +2587,7 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
         traced: false,
         ends_quietly: false,
         unwinds: None,
+        stopped_waiting: false,
     };
     let bound_then_read = vec![
         stmt(ir::StmtKind::Match {
@@ -2811,6 +2815,7 @@ fn a_name_binds_the_whole_value_and_the_arm_may_change_it() {
             traced: false,
             ends_quietly: false,
             unwinds: None,
+            stopped_waiting: false,
         })
     );
     assert_eq!(h.commands.seen(), ["echo 'High'", "echo 'Low'"]);
@@ -12232,17 +12237,20 @@ fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
     let probe = LaneProbe::new(Arc::clone(&lane));
     let ctx = h.ctx();
     let held = lane.hold();
-    let signal = std::thread::scope(|scope| {
-        let run = scope.spawn(|| h.run_over(&probe, &ctx));
+    let facts = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_facts_over(&probe, &ctx));
         settle_or_cut(&ctx.stop, || lane.waiting() == 1);
         ctx.stop.wind_down();
         run.join().unwrap()
     });
     drop(held);
+    // The fault is the same text as ever; what changes is that the run ends stopped, not
+    // failed (§17.6).
     assert_eq!(
-        signal,
+        facts.outcome,
         h.fault("with queue(heavy)", "stopped while waiting on queue heavy")
     );
+    assert_eq!(facts.verdict(), RunVerdict::Stopped);
     assert_eq!(probe.seen(), [("echo before".to_owned(), 1)]);
     assert_eq!(h.closed("heavy").0, NodeStatus::Killed);
     assert_eq!(h.node("heavy").2, NodeKind::QueueWait);
@@ -12271,6 +12279,104 @@ fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
     assert_eq!(probe.seen()[1], ("echo inside".to_owned(), 1));
 }
 
+#[test]
+fn a_stop_cutting_a_lane_wait_in_a_proc_the_run_calls_ends_the_run_stopped() {
+    // The wait is in a proc, so the fault passes up through a call to reach the slot.
+    let h = Harness::new(
+        "$ echo before\nwaits()\n$ echo after",
+        "\nwaits :: proc() {\n  with queue(heavy) {\n    $ echo never\n  }\n}\n\nheavy :: queue { capacity 1 }\n",
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    let ctx = h.ctx();
+    let held = lane.hold();
+    let facts = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_facts_over(&probe, &ctx));
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        ctx.stop.wind_down();
+        run.join().unwrap()
+    });
+    drop(held);
+    let Signal::Fault(reason) = &facts.outcome else {
+        panic!("a cut wait is a fault: {:?}", facts.outcome);
+    };
+    assert!(
+        reason.ends_with("stopped while waiting on queue heavy"),
+        "{reason}"
+    );
+    assert_eq!(facts.verdict(), RunVerdict::Stopped);
+    assert_eq!(probe.seen(), [("echo before".to_owned(), 1)]);
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn a_stop_cutting_a_lock_wait_ends_the_run_stopped() {
+    let h = Harness::new(
+        "$ echo before\nwith fs.lock(\"build.lock\") {\n  $ echo never\n}",
+        "",
+    );
+    let mut h = h;
+    h.fs.mkdir("/work");
+    let _theirs = h.fs.hold_lock("/work/build.lock");
+    h.clock = SteppingClock::new([Tick::Interrupted], Duration::ZERO);
+    let ctx = h.ctx();
+    ctx.stop.wind_down();
+    let facts = h.run_facts_over(&h.commands, &ctx);
+    assert_eq!(
+        facts.outcome,
+        h.fault(
+            "with fs.lock(\"build.lock\")",
+            "stopped while waiting on lock build.lock"
+        )
+    );
+    assert_eq!(facts.verdict(), RunVerdict::Stopped);
+    assert_eq!(h.commands.seen(), ["echo before"], "the block did not run");
+}
+
+#[test]
+fn a_stop_that_lands_inside_a_with_queue_block_that_then_fails_leaves_the_run_failed() {
+    // The block ran, so the stop cut no wait: its own fault stands, a failed run.
+    let h = lane_run(
+        "$ echo before\nwith queue(heavy) {\n  $ echo inside\n  fail(\"boom\")\n}\n$ echo after",
+        1,
+    );
+    let ctx = h.ctx();
+    let commands = StopsAt {
+        stop: ctx.stop.clone(),
+        at: "echo inside",
+        inner: MockCommands::new(),
+    };
+    let facts = h.run_facts_over(&commands, &ctx);
+    assert!(ctx.stop.is_stopped(), "the stop landed inside the block");
+    assert_eq!(facts.outcome, h.fault("fail(", "boom"));
+    assert_eq!(facts.verdict(), RunVerdict::Failed);
+    assert_eq!(commands.inner.seen(), ["echo before", "echo inside"]);
+}
+
+/// A [`CommandRunner`] that winds `stop` down as it runs the line `at`.
+struct StopsAt {
+    stop: StopToken,
+    at: &'static str,
+    inner: MockCommands,
+}
+
+impl CommandRunner for StopsAt {
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
+        if cmd == self.at {
+            self.stop.wind_down();
+        }
+        self.inner.run(cmd, timeout, ctx)
+    }
+
+    fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
+        self.inner.run_shell(req, ctx)
+    }
+
+    fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()> {
+        self.inner.print(stream, text, ctx)
+    }
+}
+
 // --- §9.4 `with unqueue(q)` -------------------------------------------------------------
 
 /// Runs `h`'s `site` in `ctx` over `commands` on the calling thread as a service's run on
@@ -12282,6 +12388,16 @@ fn on_service_place(
     commands: &(dyn CommandRunner + Sync),
     ctx: &RunContext,
 ) -> Signal {
+    on_service_facts(h, lane, commands, ctx).outcome
+}
+
+/// [`on_service_place`], the run's facts.
+fn on_service_facts(
+    h: &Harness,
+    lane: &Arc<QueueSlot>,
+    commands: &(dyn CommandRunner + Sync),
+    ctx: &RunContext,
+) -> RunFacts {
     let _place = lane
         .acquire("site", Place::default(), &StopToken::new())
         .expect("a free lane");
@@ -12289,7 +12405,7 @@ fn on_service_place(
     // retake cancels, so the cancel stays in the run.
     let run_stop = ctx.stop.child();
     let held = HeldPlace::new(Arc::clone(lane), "site", Place::default(), run_stop.clone());
-    h.run_over(commands, &ctx.with_lane_held(held).with_stop(run_stop))
+    h.run_facts_over(commands, &ctx.with_lane_held(held).with_stop(run_stop))
 }
 
 /// A [`LaneProbe`] that parks at the `$` line `at`, once it has said it is there, until the
@@ -12529,8 +12645,8 @@ fn a_stop_during_the_retake_fails_the_run_and_leaves_the_lane_whole() {
     let lane = h.lane("heavy");
     let probe = GatedProbe::new(&lane, "echo inside");
     let ctx = h.ctx();
-    let (signal, other) = std::thread::scope(|scope| {
-        let run = scope.spawn(|| on_service_place(&h, &lane, &probe, &ctx));
+    let (facts, other) = std::thread::scope(|scope| {
+        let run = scope.spawn(|| on_service_facts(&h, &lane, &probe, &ctx));
         probe.reached(&ctx.stop);
         let other = lane.hold();
         probe.release();
@@ -12539,12 +12655,14 @@ fn a_stop_during_the_retake_fails_the_run_and_leaves_the_lane_whole() {
         (run.join().unwrap(), other)
     });
     assert_eq!(
-        signal,
+        facts.outcome,
         h.fault(
             "with unqueue(heavy)",
             "stopped while waiting on queue heavy"
         )
     );
+    // The block has run, so a cut retake is a failure, not a stopped run (§17.6).
+    assert_eq!(facts.verdict(), RunVerdict::Failed);
     assert_eq!(
         probe.probe.seen(),
         [("echo before".to_owned(), 1), ("echo inside".to_owned(), 0)]

@@ -28,6 +28,9 @@ pub(super) struct Flow {
     /// not, or whose failure the trace already holds. A scope never passes its body's up:
     /// the body's own node holds it.
     pub(super) failure: Option<String>,
+    /// A stop cut the run's wait for a lane or a lock before that block ran (§17.6): the run
+    /// ends stopped, not failed. Set by a lock's wait and by a slot's end.
+    pub(super) stopped_waiting: bool,
 }
 
 impl Flow {
@@ -44,6 +47,7 @@ impl Flow {
             node_status: None,
             node_elapsed: None,
             failure: None,
+            stopped_waiting: false,
         }
     }
 

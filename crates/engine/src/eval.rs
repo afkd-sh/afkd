@@ -290,7 +290,7 @@ impl<'a> Interpreter<'a> {
                                     deferred = done.deferred;
                                     Flow {
                                         usage: done.usage,
-                                        ..Flow::of(slot_signal(done.ended.map(drop), inner))
+                                        ..slot_flow(done.ended.map(drop), inner)
                                     }
                                 }
                                 // The server has traced why already.
@@ -315,6 +315,7 @@ impl<'a> Interpreter<'a> {
             tokens: flow.usage.tokens,
             run_id: None,
             parked: false,
+            stopped: flow.stopped_waiting,
         }
     }
 }
@@ -366,9 +367,20 @@ pub(crate) struct Fault {
     /// `with` whose value is used, leaving through the expression to the statement around
     /// it, which ends as it (§7.1).
     unwinds: Option<Box<Ctl>>,
+    /// A stop cut the wait for a lane or a lock before that block ran, so the run ends
+    /// stopped, not failed (§17.6). Serialized, so it crosses a jail's channel.
+    pub(crate) stopped_waiting: bool,
 }
 
 impl Fault {
+    /// This fault, marked as a stop that cut a wait for a lane or a lock.
+    fn stopped_waiting(self) -> Self {
+        Self {
+            stopped_waiting: true,
+            ..self
+        }
+    }
+
     /// This fault, marked as one the trace already holds a `Failed` event for.
     fn traced(self) -> Self {
         Self {
@@ -504,31 +516,29 @@ fn run_code_deferring(
         sessions: Mutex::default(),
         spent: Mutex::default(),
     };
-    let signal = slot_signal(evaluator.slot_code(code, ctx), ctx);
+    let flow = slot_flow(evaluator.slot_code(code, ctx), ctx);
     let deferred = std::mem::take(&mut *lock(&evaluator.deferred));
     let usage = *lock(&evaluator.usage);
-    (
-        Flow {
-            usage,
-            ..Flow::of(signal)
-        },
-        deferred,
-    )
+    (Flow { usage, ..flow }, deferred)
 }
 
-/// The signal a code slot's run `ended` as: [`Signal::Proceed`] when it ended, returned or
-/// ended quietly, [`Signal::Fault`] with the located reason when it failed, which is recorded
-/// on `ctx`'s trace node unless the trace holds it already.
-fn slot_signal(ended: Result<(), Fault>, ctx: &RunContext) -> Signal {
+/// The flow a code slot's run `ended` as, carrying no usage: [`Signal::Proceed`] when it
+/// ended, returned or ended quietly, [`Signal::Fault`] with the located reason when it
+/// failed, which is recorded on `ctx`'s trace node unless the trace holds it already. A
+/// fault a stop cut a wait for a lane or a lock with keeps that mark (§17.6).
+fn slot_flow(ended: Result<(), Fault>, ctx: &RunContext) -> Flow {
     match ended {
-        Ok(()) => Signal::Proceed,
+        Ok(()) => Flow::proceed(),
         // Every scope it unwound through tore down on the way out; nothing is recorded.
-        Err(fault) if fault.ends_quietly => Signal::Proceed,
+        Err(fault) if fault.ends_quietly => Flow::proceed(),
         Err(fault) => {
             if !fault.traced {
                 ctx.trace.failed(ctx.trace_node, fault.reason.clone());
             }
-            Signal::Fault(fault.reason)
+            Flow {
+                stopped_waiting: fault.stopped_waiting,
+                ..Flow::of(Signal::Fault(fault.reason))
+            }
         }
     }
 }

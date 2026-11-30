@@ -231,7 +231,9 @@ impl ReportingRunner {
 
     /// The run bracket both entries share. `parks` is the trigger's verdict, handed down to
     /// the innermost runner, which takes it before it records the run's end; a run it parks
-    /// is reported as parked, not failed, and never stops a `stop_on_error` service.
+    /// is reported as parked, not failed, and never stops a `stop_on_error` service. A run a
+    /// stop cut while it waited for a lane or a lock is reported as stopped, the same way: it
+    /// runs no `on_fail` and sends no `stop_on_error` stop, for it is no fault.
     fn bracket(&self, base: &RunContext, parks: &dyn Fn(&RunFacts) -> bool) -> RunFacts {
         // The run is in flight for its whole bracket. A reload's restart that already wound
         // the arm refuses it, so nothing starts on a recipe that is going.
@@ -260,6 +262,7 @@ impl ReportingRunner {
         }
         match (facts.verdict(), &facts.outcome) {
             (RunVerdict::Parked, _) => self.handle.run_parked(elapsed),
+            (RunVerdict::Stopped, _) => self.handle.run_stopped(elapsed),
             (RunVerdict::Failed, Signal::Fault(reason)) => {
                 self.handle.run_failed(reason, elapsed);
                 self.run_on_fail(&base, &facts);
@@ -2720,6 +2723,7 @@ mod tests {
                 tokens,
                 run_id: run_id.map(str::to_owned),
                 parked: false,
+                stopped: false,
             }));
             let runner = reporting_runner_over(inner, Arc::clone(&recorder));
             let facts = runner.run_once_facts(&base());
@@ -2985,6 +2989,47 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    /// A run a stop cut while it waited for a lane or a lock carries a fault, and is reported
+    /// as stopped, never as failed: the service's `on_fail` body does not run and a
+    /// `stop_on_error` service is sent no stop, for the stop is no fault of the run.
+    #[test]
+    fn a_run_a_stop_cut_while_it_waited_is_reported_stopped_and_runs_no_on_fail() {
+        let mut stopped = RunFacts::of(Signal::Fault(
+            "daemon.afk:4: stopped while waiting on queue heavy".to_owned(),
+        ));
+        stopped.stopped = true;
+        let inner = HookedFactsRunner::over(stopped);
+        let (control, rx) = control_channel();
+        let sink = RecordingSink::shared();
+        let reporter = RecordingReporter::shared();
+        let runner = ReportingRunner::new(
+            Arc::clone(&inner) as Arc<dyn StepsRunner + Send + Sync>,
+            reporter.handle("svc"),
+            Arc::clone(&sink) as Arc<dyn LogSink>,
+            ControlHandle::new(control, Roster::default()),
+            "svc".to_owned(),
+            None,
+            TraceHandle::noop(),
+            true,
+        )
+        .with_on_fail(RecordingRunner::body("on_fail"));
+
+        let facts = runner.run_once_settled(&base(), &|_| false);
+
+        assert_eq!(facts.verdict(), RunVerdict::Stopped);
+        assert_eq!(
+            reporter.snapshot(),
+            ["run_started:svc", "run_stopped:svc"],
+            "stopped, not failed"
+        );
+        assert!(inner.hooks().is_empty(), "on_fail ran for a stopped run");
+        assert_eq!(
+            (drain(&rx), sink.stream_texts()),
+            (vec![], vec![]),
+            "no stop was sent"
+        );
     }
 
     // ---- a service's `on_fail` ---------------------------------------------

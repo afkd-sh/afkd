@@ -17,7 +17,7 @@ use afkd_wire::status::now_ms;
 struct LastRun {
     /// When the run finished (epoch ms).
     at_ms: u64,
-    /// `"ok"`, `"failed"` or `"parked"`.
+    /// `"ok"`, `"failed"`, `"parked"` or `"stopped"`.
     outcome: &'static str,
     /// The engine-measured run duration, in milliseconds.
     duration_ms: u64,
@@ -379,6 +379,25 @@ impl StatusHandle {
         });
     }
 
+    /// A run ended that a stop cut while it waited for a lane or a lock: back to idle with the
+    /// busy time added and the last run recorded `stopped`. It counts as neither a run nor a
+    /// failure, and no fault, so the last error stays.
+    pub(crate) fn run_stopped(&self, service: &str, duration_ms: u64) {
+        self.update(|m| {
+            let now = now_ms();
+            let s = m.service_mut(service);
+            "idle".clone_into(&mut s.state);
+            s.breadcrumb = None;
+            s.busy_ms += duration_ms;
+            s.run_started_ms = None;
+            s.last_run = Some(LastRun {
+                at_ms: now,
+                outcome: "stopped",
+                duration_ms,
+            });
+        });
+    }
+
     /// An agent run finished: accumulate its confirmed turns/tokens/cost.
     pub(crate) fn agent_finished(
         &self,
@@ -546,6 +565,35 @@ mod tests {
         assert_eq!(svc["last_run"]["outcome"], "parked");
         assert_eq!(svc["last_run"]["duration_ms"], 400);
         assert_eq!(svc["busy_ms"], 400);
+        assert!(svc["run_started_ms"].is_null());
+    }
+
+    #[test]
+    fn a_stopped_run_is_no_run_and_no_failure_and_reads_stopped() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &["s".to_owned()],
+        );
+        handle.armed("s");
+        handle.run_started("s");
+        handle.run_queued("s", "ops.重い");
+        handle.run_stopped("s", 250);
+
+        let json = std::fs::read_to_string(&path).expect("status written");
+        let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        let svc = &v["services"][0];
+        assert_eq!(svc["runs"], 0);
+        assert_eq!(svc["failures"], 0);
+        assert_eq!(svc["parked"], 0);
+        assert_eq!(svc["state"], "idle");
+        assert!(svc["breadcrumb"].is_null());
+        assert!(svc["last_error"].is_null(), "a stop is no fault");
+        assert_eq!(svc["last_run"]["outcome"], "stopped");
+        assert_eq!(svc["last_run"]["duration_ms"], 250);
+        assert_eq!(svc["busy_ms"], 250);
         assert!(svc["run_started_ms"].is_null());
     }
 

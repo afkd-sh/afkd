@@ -119,6 +119,7 @@ fn trace_and_span_from_body(body: &str) -> (Vec<TraceEvent>, RunSpan, String) {
                     verdict: match outcome.as_str() {
                         "ok" => RunVerdict::Ok,
                         "parked" => RunVerdict::Parked,
+                        "stopped" => RunVerdict::Stopped,
                         _ => RunVerdict::Failed,
                     },
                     elapsed_ms,
@@ -215,8 +216,8 @@ enum JsonlEvent {
 enum JsonlRunRecord {
     /// The run's body has begun, as the line its tree's root reads as.
     Began { root: String },
-    /// The run's body has returned: `outcome` is `ok`, `failed` or `parked`, `elapsed_ms`
-    /// its wall time.
+    /// The run's body has returned: `outcome` is `ok`, `failed`, `parked` or `stopped`,
+    /// `elapsed_ms` its wall time.
     Ended { outcome: String, elapsed_ms: u64 },
 }
 
@@ -842,6 +843,17 @@ mod tests {
             RunSpan::Ended {
                 verdict: RunVerdict::Parked,
                 elapsed_ms: 41
+            }
+        );
+
+        let (_, span) = span_of(&format!(
+            "{began}\n{node}\n{{\"ev\":\"ended\",\"outcome\":\"stopped\",\"elapsed_ms\":18}}\n"
+        ));
+        assert_eq!(
+            span,
+            RunSpan::Ended {
+                verdict: RunVerdict::Stopped,
+                elapsed_ms: 18
             }
         );
 

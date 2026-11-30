@@ -1475,14 +1475,15 @@ mod tests {
         );
     }
 
-    /// Each verdict renders as its own `outcome`: a parked run's record says parked, not
-    /// failed.
+    /// Each verdict renders as its own `outcome`: a parked run's record says parked, and a
+    /// stopped run's says stopped, not failed.
     #[test]
     fn a_runs_end_record_names_its_verdict() {
         for (verdict, outcome) in [
             (RunVerdict::Ok, "ok"),
             (RunVerdict::Failed, "failed"),
             (RunVerdict::Parked, "parked"),
+            (RunVerdict::Stopped, "stopped"),
         ] {
             let sink = JsonlTraceSink::new();
             let buf = Arc::new(Mutex::new(Vec::new()));

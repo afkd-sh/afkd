@@ -1266,3 +1266,323 @@ fn every_is_the_gap_between_two_checks_for_work() {
     );
     assert_eq!(out.status.code(), Some(0), "a graceful quit:\n{said}");
 }
+
+// ---- a stop that cuts a wait for a lane or a lock ----------------------------------------
+
+/// `develop` as [`drain_config`] writes it, its `on_run` being `on_run` (the statements of a
+/// body, indented four spaces), with the post-run `hooks`, then `extra` beside it.
+fn lane_config(on_run: &str, hooks: &str, extra: &str) -> String {
+    let config = format!(
+        r#"
+import "@acme/kanban"
+
+develop :: service(kanban) {{
+  board        "https://kanban.example/b/42/看板"
+  every        100ms
+  max_attempts 1
+
+  on_run proc(run: afkd.Run, card: kanban.Card) {{
+{on_run}  }}
+{hooks}}}
+{extra}"#
+    );
+    format!("{}{config}", std_imports(&config))
+}
+
+/// The `on_run` of a run that waits for the lane `heavy` once `held` says another service
+/// holds it: it records the attempt, touches `started` and enters the lane, whose block
+/// would write `never.txt`.
+fn waits_on_the_lane(home: &Path) -> String {
+    format!(
+        "    $ while [ ! -e '{held}' ]; do sleep 0.05; done\n    $ echo ran #{{card.key}} >> '{ran}'\n    $ touch '{started}'\n    with queue(heavy) {{\n      $ echo never >> '{never}'\n    }}\n",
+        held = at(home, "held"),
+        ran = at(home, "ran.txt"),
+        started = at(home, "started"),
+        never = at(home, "never.txt"),
+    )
+}
+
+/// The lane `heavy`, one place wide, and `holder`, which takes it, touches `held` and keeps
+/// it until the test touches `go`.
+fn holder(home: &Path) -> String {
+    format!(
+        r"
+heavy :: queue {{ capacity 1 }}
+
+holder :: service(interval) {{
+  every 100ms
+
+  on_run proc(run: afkd.Run) {{
+    $ true
+    with queue(heavy) {{
+      $ touch '{held}'; while [ ! -e '{go}' ]; do sleep 0.05; done
+    }}
+    $ true
+  }}
+}}
+",
+        held = at(home, "held"),
+        go = at(home, "go"),
+    )
+}
+
+/// The `on_run` of a run that waits for the file lock `build.lock` under `home`, which the
+/// test holds: it records the attempt, touches `started` and enters the lock, whose block
+/// would write `never.txt`.
+fn waits_on_the_lock(home: &Path) -> String {
+    format!(
+        "    $ echo ran #{{card.key}} >> '{ran}'\n    $ touch '{started}'\n    with fs.lock(\"{lock}\") {{\n      $ echo never >> '{never}'\n    }}\n",
+        ran = at(home, "ran.txt"),
+        started = at(home, "started"),
+        lock = at(home, "build.lock"),
+        never = at(home, "never.txt"),
+    )
+}
+
+/// Polls until `cond` holds, up to `budget`; whether it did.
+fn settles(budget: Duration, cond: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if cond() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether `daemon.log` has said `needle` within `budget`.
+fn logged(home: &Path, needle: &str, budget: Duration) -> bool {
+    settles(budget, || {
+        std::fs::read_to_string(daemon_log(home))
+            .unwrap_or_default()
+            .contains(needle)
+    })
+}
+
+/// The rows `afkd runs` lists for `develop`, newest first.
+fn develop_runs(home: &Path) -> Vec<String> {
+    let (out, _, _) = run(home, &["runs"]);
+    out.lines()
+        .filter(|line| line.split_whitespace().next() == Some("develop"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `develop`'s line in `afkd status`.
+fn develop_status(home: &Path) -> String {
+    let (out, _, _) = run(home, &["status"]);
+    out.lines()
+        .find(|line| line.split_whitespace().next() == Some("develop"))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Asserts what a run a stop cut while it waited leaves: the claim given back plainly, with
+/// no attempt marked failed and nothing finished, no `on_fail`, and one attempt recorded.
+fn assert_given_back_not_given_up(home: &Path, said: &str) {
+    assert_eq!(
+        every_step(home),
+        [
+            "hello",
+            "poll",
+            "classify kanban:1 failed",
+            "release kanban:1"
+        ],
+        "the claim went back and nothing was finished or marked failed:\n{said}"
+    );
+    assert_eq!(
+        recorded(home).last(),
+        Some(&serde_json::json!({"call": "release", "key": "kanban:1"})),
+        "a plain release, not a handed-back one:\n{said}"
+    );
+    assert!(
+        !home.join("on_fail.txt").exists() && !home.join("on_fail.done").exists(),
+        "on_fail ran for a stopped run:\n{said}"
+    );
+    assert!(
+        !home.join("never.txt").exists(),
+        "the block ran with no place:\n{said}"
+    );
+    assert_one_attempt(home, said);
+}
+
+/// Asserts `afkd runs` and `afkd status` read `develop`'s run as stopped, not failed.
+fn assert_reads_stopped(home: &Path) {
+    let rows = develop_runs(home);
+    assert_eq!(rows.len(), 1, "one run: {rows:?}");
+    assert!(
+        rows[0].ends_with("stopped"),
+        "afkd runs reads the run stopped: {rows:?}"
+    );
+    let status = develop_status(home);
+    assert!(
+        status.contains("last stopped"),
+        "afkd status reads its last run stopped: {status:?}"
+    );
+}
+
+/// **A stop that cuts a wait on a queue.** `develop`'s run waits for the full lane `heavy`;
+/// `afkd stop develop` cuts the wait. The run ends stopped, not failed: no `on_fail`, no
+/// attempt marked failed, nothing finished — the claim goes back to the plugin, plainly, for
+/// the next poll of a running copy to claim again.
+#[test]
+fn a_stop_that_cuts_a_wait_on_a_queue_gives_the_claim_back_not_up() {
+    let home = home_configured_with_hello(&["kanban:1"], "kanban:1", HELLO_MARKS, |home| {
+        lane_config(&waits_on_the_lane(home), &on_fail_hook(home), &holder(home))
+    });
+    let dir = home.path();
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let daemon = spawn_headless_streaming(dir, &[]);
+    assert!(
+        wait_for(&dir.join("started"), BUDGET),
+        "the run never started"
+    );
+    assert!(
+        settles(BUDGET, || {
+            develop_runs(dir)
+                .iter()
+                .any(|row| row.contains("waiting on") && row.contains("heavy"))
+        }),
+        "the run never waited on the lane: {:?}",
+        develop_runs(dir)
+    );
+    let (out, err, code) = run(dir, &["stop", "develop"]);
+    assert_eq!(code, Some(0), "the stop was accepted:\n{out}{err}");
+    assert!(
+        logged(dir, "service develop: stopped", BUDGET),
+        "the stop never parked the service"
+    );
+    assert_reads_stopped(dir);
+
+    release_the_run(dir);
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(BUDGET);
+    let said = narration(dir, &out.stderr);
+    assert_eq!(out.status.code(), Some(0), "graceful quit:\n{said}");
+    assert_given_back_not_given_up(dir, &said);
+}
+
+/// **A stop that cuts a wait on a lock.** The test holds the `flock` on `build.lock`, so
+/// `develop`'s run waits for it; the stop ends the run stopped, as for a queue.
+#[test]
+fn a_stop_that_cuts_a_wait_on_a_lock_gives_the_claim_back_not_up() {
+    let home = home_configured_with_hello(&["kanban:1"], "kanban:1", HELLO_MARKS, |home| {
+        lane_config(&waits_on_the_lock(home), &on_fail_hook(home), "")
+    });
+    let dir = home.path();
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    // The lock is the open file's, held by this process until `theirs` drops.
+    let theirs = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("build.lock"))
+        .expect("open the lock file");
+    let locked = {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: `theirs` is an open file for the whole call.
+        unsafe { libc::flock(theirs.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }
+    };
+    assert_eq!(locked, 0, "the test takes the lock first");
+
+    let daemon = spawn_headless_streaming(dir, &[]);
+    assert!(
+        wait_for(&dir.join("started"), BUDGET),
+        "the run never started"
+    );
+    let (out, err, code) = run(dir, &["stop", "develop"]);
+    assert_eq!(code, Some(0), "the stop was accepted:\n{out}{err}");
+    assert!(
+        logged(dir, "service develop: stopped", BUDGET),
+        "the stop never parked the service"
+    );
+    assert_reads_stopped(dir);
+
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(BUDGET);
+    drop(theirs);
+    let said = narration(dir, &out.stderr);
+    assert_eq!(out.status.code(), Some(0), "graceful quit:\n{said}");
+    assert_given_back_not_given_up(dir, &said);
+}
+
+/// **A stop that drains a run inside its queue.** The lane is free, so the run holds it when
+/// the stop lands: the run drains as ever, fails after the block and gives the issue up
+/// through `on_fail`, with nothing released.
+#[test]
+fn a_stop_that_drains_a_run_inside_its_queue_still_fails_it() {
+    let home = home_configured(&["kanban:1"], "kanban:1", |home| {
+        let on_run = format!(
+            "    with queue(heavy) {{\n      {block}\n    }}\n    fail(\"inside the lane ✗\")\n",
+            block = blocked_until_go(home),
+        );
+        lane_config(
+            &on_run,
+            &on_fail_hook(home),
+            "\nheavy :: queue { capacity 1 }\n",
+        )
+    });
+    let dir = home.path();
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let daemon = spawn_headless_streaming(dir, &[]);
+    assert!(
+        wait_for(&dir.join("started"), BUDGET),
+        "the run never started"
+    );
+    let stop = run_subcommand_args_with_env(
+        dir,
+        &["stop", "develop"],
+        &[("AFKD_CONTROL_SETTLE_MS", "1500")],
+    );
+    let (out, err) = (
+        String::from_utf8_lossy(&stop.stdout),
+        String::from_utf8_lossy(&stop.stderr),
+    );
+    assert_eq!(out.trim_end(), "develop: draining a run in flight", "{err}");
+    release_the_run(dir);
+    assert!(
+        logged(dir, "service develop: stopped", BUDGET),
+        "the stop never parked the service"
+    );
+    assert!(
+        wait_for(&dir.join("on_fail.done"), BUDGET),
+        "on_fail never ran"
+    );
+    let rows = develop_runs(dir);
+    assert!(
+        rows.len() == 1 && rows[0].ends_with("failed"),
+        "afkd runs reads the run failed: {rows:?}"
+    );
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(BUDGET);
+    let said = narration(dir, &out.stderr);
+
+    assert_eq!(out.status.code(), Some(0), "graceful quit:\n{said}");
+    assert_one_attempt(dir, &said);
+    assert_eq!(
+        every_step(dir),
+        [
+            "hello",
+            "poll",
+            "classify kanban:1 failed",
+            "finish kanban:1 failed",
+            "call move_to kanban:1",
+            "call comment kanban:1",
+        ],
+        "the claim was finished failed and never released:\n{said}"
+    );
+    let error = std::fs::read_to_string(dir.join("on_fail.txt")).unwrap_or_default();
+    assert!(
+        error.contains("inside the lane ✗"),
+        "on_fail is passed the block's own fault: {error:?}\n{said}"
+    );
+}

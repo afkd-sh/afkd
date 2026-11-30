@@ -1036,6 +1036,12 @@ impl Reporter for FeedReporter {
         self.feed.run_ended(service, None);
     }
 
+    /// A stopped run is no fault of the service either: it ends the run as an ok one does.
+    fn run_stopped(&self, service: &str, elapsed: Duration) {
+        self.inner.run_stopped(service, elapsed);
+        self.feed.run_ended(service, None);
+    }
+
     fn agent_finished(
         &self,
         service: &str,

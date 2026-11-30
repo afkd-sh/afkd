@@ -4480,7 +4480,7 @@ _ = afkd.reset_capacity("heavy")
 - **Order.** A waiting block is ordered as a waiting run is (§9.2), in the same line, at its own call's place: `with queue(heavy, priority=High, weight=4)`, `Normal` at weight 1 unless the call says otherwise, whatever place its service's own runs take. Its turns count against its service's pass, as the service's runs do.
 - **Capacity.** A block holding a place counts against the lane's capacity as a run does. A paused lane holds the block, and a capacity set by `afkd.set_capacity`, the CLI or the dashboard lets it in (§9.3).
 - **A lane the run holds.** A block on a lane the run already holds, through its service's `queue` or an enclosing `with queue(…)`, goes straight through and takes no second place, so a lane of capacity 1 never waits on itself. The `parallel` branches inside such a block hold it too. `on_start` and `on_stop` hold no lane, so a block in them waits for its place.
-- **The wait is part of the run.** The run has started when its block waits, so the wait counts in the run's time, in `afkd runs` and the dashboard alike, and it has no bound of its own. A stop or a drain during the wait ends it: the run fails at the `with` with `stopped while waiting on queue <lane>`, and the block does not run. A block whose lane is free still runs after a stop, as every other statement does (§17.6).
+- **The wait is part of the run.** The run has started when its block waits, so the wait counts in the run's time, in `afkd runs` and the dashboard alike, and it has no bound of its own. A stop or a drain during the wait ends it: the run ends stopped at the `with`, not failed, and the block does not run. `afkd runs` lists it `stopped`, no `on_fail` runs and no attempt is counted, and a tracker gives the claim back (§17.6). A block whose lane is free still runs after a stop, as every other statement does (§17.6).
 - **What shows the wait.** While a block waits, `afkd top` shows its service `Queued`, with `waiting on <lane>` on its info page, `afkd status` shows it `queued` on the lane, `afkd runs` lists the run's outcome as `waiting on <lane>`, and the run tree holds a `⏳` node for the wait beside the block's `🚦` node (§17.7).
 - **Two lanes.** Two runs that take two lanes in opposite orders can each wait for the other's place for ever. Take lanes in one order everywhere.
 
@@ -4557,7 +4557,7 @@ The run holds its place on the agents' lane while its agent works, and the agent
 - `unqueue(<lane>): the other branches run on this place`, the run's fault when the `unqueue` is in a `parallel` branch of a place the run held outside the `parallel`, since the other branches still run on it.
 - `an afkd.Scope is valid only directly after with` (§4.12).
 - `every run of service "<name>" runs inside queue(<lane>)`, at the service's name (§4.12). Hint: `write queue <lane> on the service, which puts every run on the lane`.
-- `stopped while waiting on queue <lane>`, the run's fault when a stop ends the wait.
+- `stopped while waiting on queue <lane>`, the fault text when a stop ends the wait: of a run that ends stopped when the wait is a block's own, of a run that fails when it is the retake after an `unqueue`.
 
 ## 10. Services
 
@@ -6288,7 +6288,8 @@ main :: proc() {
 - `std namespace fs is not a value`. Hint: `name one of its members, as in fs.<name>`.
 - `unknown name "yes"`, for `parents=yes`, with the note `std functions take no bare enum words`. Hint: `did you mean "true"?`.
 - Warning: `the result[nil, fs.Error] that fs.make_dir returns is never used` (§4.2).
-- Fails the run: `fs.temp_dir: could not create <dir>: <reason>`, `fs.lock: could not open <path>: <reason>`, and `stopped while waiting on lock <path>`, for a stop that comes while the block waits.
+- Fails the run: `fs.temp_dir: could not create <dir>: <reason>` and `fs.lock: could not open <path>: <reason>`.
+- Ends the run stopped, not failed (§17.6): `stopped while waiting on lock <path>`, for a stop that comes while the block waits.
 - Reported, the block's outcome standing: a `✗ fs.temp_dir failed: fs.temp_dir: could not remove <dir>: <reason>` line under the scope's line, for a temp dir that cannot be removed after its block.
 
 ### 14.4 `git`
@@ -8136,7 +8137,7 @@ deploy :: service(manual) {
 - **Teardown.** Every open `with` scope tears down when its block ends, for any reason: success, `return`, `break`, `continue`, `fail(…)`, a fault, a timeout or a stop. Nested scopes tear down innermost first (§4.12).
 - **Deferred actions.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)` are queued, and sent when the slot's code ends, whether it ended well or not (§14.6). A proc has no service of its own, so a call in a proc on the service that runs it is sent when the slot that called the proc ends.
 - **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `afkd.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and an `afkd.*` call's wait, return at once. `afkd.is_stopping()` is `true` from then on (§14.7), so a loop can end its work instead of running its remaining iterations back to back. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
-- **Lane waits.** A `with queue(…)` block waiting for its place is a wait too: a stop or a drain ends it, and the run fails at the `with` with `stopped while waiting on queue <lane>`, its block not run (§9.4). So is the wait for a place a `with unqueue(…)` block gave back, which fails the run with the same fault once the block has ended.
+- **Lane and lock waits.** A `with queue(…)` block waiting for its place, and a `with fs.lock(…)` block waiting for its lock, are waits too: a stop or a drain ends them, and the run ends stopped at the `with`, its block not run (§9.4). A stopped run is not a fault: it runs no `on_fail` and no attempt is counted, and a tracker releases its claim and leaves the item as the run left it, so a running copy's next poll claims it again. `afkd runs`, `afkd status` and the run's trace read it `stopped`. A run already inside its block drains as above. The wait for a place a `with unqueue(…)` block gave back is cut after the block has run, so it still fails the run with `stopped while waiting on queue <lane>` once the block has ended.
 - **Cutting a run.** Only `afkd stop --abandon`, on a service that is already stopping, and a second interrupt during a quit cut a run short. An abandon kills the run's process groups, and the run fails with `stopped` at its next statement.
 - **Timeouts.** A command's timeout signals that command only: SIGTERM to its process group, then SIGKILL 10 seconds later. Whether that fails the run is §4.13's rule: a `$` line on its own does, and a call's result only says so. An agent call that runs past its agent's `timeout` is an `Err`, `timed out after 20m` (§7.3).
 

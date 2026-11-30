@@ -72,6 +72,14 @@ pub trait Reporter: Send + Sync {
         self.run_ok(service, elapsed);
     }
 
+    /// A run ended that a stop cut while it waited for a lane or a lock, in place of
+    /// [`run_ok`](Reporter::run_ok) or [`run_failed`](Reporter::run_failed): the stop is no
+    /// fault of the run. Its default is `run_ok`, so a reporter that cannot tell a stop apart
+    /// still never counts it as a failure.
+    fn run_stopped(&self, service: &str, elapsed: Duration) {
+        self.run_ok(service, elapsed);
+    }
+
     /// One agent send finished, with the usage its provider's envelope confirmed; each is
     /// `Some` only when confirmed. Fired once per send, so a run with several accumulates.
     fn agent_finished(
@@ -371,6 +379,11 @@ impl ReportHandle {
         self.reporter.run_parked(&self.service, elapsed);
     }
 
+    /// Forwards [`Reporter::run_stopped`] for the bound service.
+    pub fn run_stopped(&self, elapsed: Duration) {
+        self.reporter.run_stopped(&self.service, elapsed);
+    }
+
     /// Forwards [`Reporter::agent_finished`] for the bound service.
     pub fn agent_finished(&self, turns: Option<u32>, tokens: Option<u64>, cost: Option<f64>) {
         self.reporter
@@ -526,6 +539,12 @@ mod tests {
                 .unwrap()
                 .push(format!("parked:{service}:{}", elapsed.as_millis()));
         }
+        fn run_stopped(&self, service: &str, _elapsed: Duration) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("run_stopped:{service}"));
+        }
         fn agent_finished(
             &self,
             service: &str,
@@ -609,6 +628,7 @@ mod tests {
         handle.run_ok(Duration::from_millis(29));
         handle.run_failed("boom", Duration::from_millis(7));
         handle.run_parked(Duration::from_millis(11));
+        handle.run_stopped(Duration::from_millis(13));
         handle.agent_finished(Some(3), Some(20_078), Some(0.05));
         handle.service_error("board unreachable");
         handle.service_abandoned("force-stopped; thread abandoned");
@@ -638,6 +658,8 @@ mod tests {
                 "failed:svc:boom:7",
                 // A parked run forwards its own event and span.
                 "parked:svc:11",
+                // A stopped run forwards its own event.
+                "run_stopped:svc",
                 // The per-run usage forwards verbatim through the handle.
                 "agent_finished:svc:Some(3):Some(20078):Some(0.05)",
                 "service_error:svc:board unreachable",

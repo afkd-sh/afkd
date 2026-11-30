@@ -652,8 +652,9 @@ lunchbox.develop  260905-074410-card-0uVBm0aV-1  5h51m ago  4m19s   failed
 lunchbox.develop  260905-071002-card-Ef1Xj2xH-1  6h22m ago  -       unfinished
 ```
 
-A run ends `ok`, `failed` or `parked`: a run whose plugin parked its unit reads `parked`,
-whatever its signal.
+A run ends `ok`, `failed`, `parked` or `stopped`: a run whose plugin parked its unit reads
+`parked`, whatever its signal, and a run a stop cut while it waited for a lane or a lock
+reads `stopped`, not `failed`.
 
 A run that has not ended reads `unfinished`, or `waiting on <lane>` while one of its
 `with queue(…)` blocks waits for a place on that lane.

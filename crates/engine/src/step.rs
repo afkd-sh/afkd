@@ -35,10 +35,13 @@ pub struct RunFacts {
     /// The run's trigger parked its unit, so the run is reported and recorded as parked
     /// whatever its signal; `false` until the trigger's verdict is stamped.
     pub parked: bool,
+    /// A stop cut the run's wait for a lane or a lock before that block ran, so the run
+    /// ends stopped rather than failed (reference §17.6); `false` for any other end.
+    pub stopped: bool,
 }
 
 /// How a run ended, as it is reported and recorded: the one word a trace's `ended` record,
-/// `afkd status` and `afkd runs` give for it.
+/// `afkd status` and `afkd runs` give for it, one of `ok`, `failed`, `parked` and `stopped`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunVerdict {
@@ -48,6 +51,8 @@ pub enum RunVerdict {
     Failed,
     /// The run's trigger parked its unit: not a fault, whatever the run's signal.
     Parked,
+    /// A stop cut the run's wait for a lane or a lock before that block ran: not a fault.
+    Stopped,
 }
 
 impl RunVerdict {
@@ -58,6 +63,7 @@ impl RunVerdict {
             Self::Ok => "ok",
             Self::Failed => "failed",
             Self::Parked => "parked",
+            Self::Stopped => "stopped",
         }
     }
 }
@@ -74,6 +80,7 @@ impl RunFacts {
             tokens: None,
             run_id: None,
             parked: false,
+            stopped: false,
         }
     }
 
@@ -90,11 +97,14 @@ impl RunFacts {
     }
 
     /// How the run ended: [`RunVerdict::Parked`] when its trigger parked it, else
-    /// [`RunVerdict::Failed`] on a fault, else [`RunVerdict::Ok`].
+    /// [`RunVerdict::Stopped`] when a stop cut its wait, else [`RunVerdict::Failed`] on a
+    /// fault, else [`RunVerdict::Ok`].
     #[must_use]
     pub fn verdict(&self) -> RunVerdict {
         if self.parked {
             RunVerdict::Parked
+        } else if self.stopped {
+            RunVerdict::Stopped
         } else if self.succeeded() {
             RunVerdict::Ok
         } else {
@@ -271,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn a_verdict_is_parked_over_a_fault_over_ok() {
+    fn a_verdict_is_parked_over_stopped_over_a_fault_over_ok() {
         assert_eq!(RunFacts::of(Signal::Proceed).verdict(), RunVerdict::Ok);
         assert_eq!(RunFacts::of(Signal::Break).verdict(), RunVerdict::Ok);
         let fault = RunFacts::of(Signal::Fault("boom".into()));
@@ -282,9 +292,21 @@ mod tests {
         let mut clean = RunFacts::of(Signal::Proceed);
         clean.parked = true;
         assert_eq!(clean.verdict(), RunVerdict::Parked);
+        let mut stopped = fault.clone();
+        stopped.stopped = true;
+        assert_eq!(stopped.verdict(), RunVerdict::Stopped);
+        let mut both = stopped.clone();
+        both.parked = true;
+        assert_eq!(both.verdict(), RunVerdict::Parked);
         assert_eq!(
-            [RunVerdict::Ok, RunVerdict::Failed, RunVerdict::Parked].map(RunVerdict::as_str),
-            ["ok", "failed", "parked"]
+            [
+                RunVerdict::Ok,
+                RunVerdict::Failed,
+                RunVerdict::Parked,
+                RunVerdict::Stopped
+            ]
+            .map(RunVerdict::as_str),
+            ["ok", "failed", "parked", "stopped"]
         );
     }
 

@@ -490,7 +490,8 @@ pub fn run_history_seed(corpus: &RunCorpus, seed: &[ServiceState]) -> HashMap<St
                 };
                 history.runs_total += 1;
                 history.run_time_total_ms += elapsed_ms;
-                // A parked run is no failure, as the live edge reports it as `RunOk`.
+                // A parked run is no failure, nor is a stopped one: the live edge reports
+                // both as `RunOk`.
                 if verdict == RunVerdict::Failed {
                     history.run_failures_total += 1;
                 } else {
@@ -991,9 +992,10 @@ mod tests {
     }
 
     #[test]
-    fn run_history_seed_counts_a_parked_run_as_completed_and_not_failed() {
-        // The live edge reports a parked run as `RunOk`, so the boot seed reads its end
-        // record the same way: a run, its time in both totals, no failure.
+    fn run_history_seed_counts_a_parked_or_stopped_run_as_completed_and_not_failed() {
+        // The live edge reports a parked run, and a stopped one, as `RunOk`, so the boot
+        // seed reads their end records the same way: a run, its time in both totals, no
+        // failure.
         let scratch = tempfile::tempdir().expect("tempdir");
         let service = "lunchbox.planner";
         write_bracketed_run(
@@ -1010,13 +1012,20 @@ mod tests {
             &crate::testutil::run_history_events(NodeStatus::Failed, 2_000),
             Some((RunVerdict::Failed, 2_100)),
         );
+        write_bracketed_run(
+            scratch.path(),
+            service,
+            "261030-101933-m",
+            &crate::testutil::run_history_events(NodeStatus::Killed, 900),
+            Some((RunVerdict::Stopped, 950)),
+        );
         assert_eq!(
             history_of(scratch.path(), service),
             RunHistory {
-                runs_total: 2,
+                runs_total: 3,
                 run_failures_total: 1,
-                run_time_total_ms: 7_100 + 2_100,
-                ok_run_time_total_ms: 7_100,
+                run_time_total_ms: 7_100 + 2_100 + 950,
+                ok_run_time_total_ms: 7_100 + 950,
             },
         );
     }
@@ -1176,6 +1185,13 @@ mod tests {
                 two_roots(NodeStatus::Failed),
                 Some(Some((RunVerdict::Parked, 62_000))),
                 Some((RunVerdict::Parked, 62_000)),
+            ),
+            // A stopped run: a stop cut its wait for a lane, whatever the roots say.
+            (
+                "ended stopped over a killed root",
+                two_roots(NodeStatus::Killed),
+                Some(Some((RunVerdict::Stopped, 3_000))),
+                Some((RunVerdict::Stopped, 3_000)),
             ),
             // A root left open (a cancel the body returned through) still follows the end.
             (

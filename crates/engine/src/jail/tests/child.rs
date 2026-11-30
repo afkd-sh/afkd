@@ -758,7 +758,14 @@ fn a_hold_a_stop_cuts_gives_none_and_never_runs_the_body() {
             });
             rig.reporter.wait_for("queued:svc:ops/重い");
             rig.ctx.stop.wind_down();
-            holding.join().expect("the hold did not panic")
+            let signal = holding.join().expect("the hold did not panic");
+            // The server winds the mirror down before it answers, not when its watcher next
+            // polls, so a run reading its stop at the `None` finds it tripped (§17.6).
+            assert!(
+                client.stop().is_stopped(),
+                "the mirror was not wound down when the hold gave None"
+            );
+            signal
         })
     });
     drop(other);
