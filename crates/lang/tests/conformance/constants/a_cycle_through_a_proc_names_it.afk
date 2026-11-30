@@ -8,7 +8,7 @@ import "std:os"
 
 repo_dirs :: proc() -> list[str] {
   root := env.get("REPO_DIR") ?? "/srv/app"
-  [ root, ROOTS[0] ]
+  [ root, ROOTS[0] ?? root ]
 }
 
 ROOTS :: repo_dirs() // error: constant cycle: ROOTS -> repo_dirs -> ROOTS // hint: a constant cannot depend on itself

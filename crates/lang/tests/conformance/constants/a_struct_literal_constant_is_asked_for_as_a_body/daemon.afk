@@ -45,6 +45,6 @@ WS :: tracker.Workspace{ api_key: "lin_api_0123456789" }
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     t := Team{ key: "RUN", labels: [] }
-    $ echo #{t.key} #{MADE.key} #{KEY} #{GENERIC.value} #{BOX_OF_INT.value} #{TEAMS[0].key} #{SETTLED.key}
+    $ echo #{t.key} #{MADE.key} #{KEY} #{GENERIC.value} #{BOX_OF_INT.value} #{(TEAMS[0] ?? t).key} #{SETTLED.key}
   }
 }

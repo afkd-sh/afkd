@@ -40,7 +40,7 @@ Target :: struct {
 TRIES :: 4
 
 deploy :: proc(t: Target) -> int {
-  _first: str = t.tags[0]
+  _first: str = t.tags[0] ?? ""
   _wait: duration = t.pause + 1s
   if t.stage == Stable && t.home != nil {
     return t.retries + t.tries

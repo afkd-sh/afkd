@@ -97,7 +97,7 @@ fn on_fail_runs_once_after_each_kind_of_fault_and_not_after_good_runs() {
             faulting_service(
                 home,
                 "beta",
-                "        mut xs := [\"a\"]\n        list.push(mut xs, \"b\")\n        $ echo #{xs[5]}",
+                "        mut xs := [\"a\"]\n        list.push(mut xs, \"b\")\n        xs[5] = \"c\"",
             ),
             faulting_service(
                 home,

@@ -16,12 +16,12 @@ Repo :: struct {
 
 AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test" ] } // warning: write AFKD_REPO as a settings body
 PATH      :: AFKD_REPO.path
-CHECK     :: AFKD_REPO.checks[0]
+CHECK     :: AFKD_REPO.checks[0] ?? ""
 ORIGIN    :: shared.Remote{ name: "origin", url: "https://git.example/#{AFKD_REPO.branch}" } // warning: write ORIGIN as a settings body
 SAME      :: AFKD_REPO == Repo{ path: PATH, branch: "master", checks: [ CHECK ] }
 REPOS     :: [ AFKD_REPO, Repo{ path: "/srv/mirror \"β\"", branch: "main", checks: [ ] } ]
 
-MIRROR    :: REPOS[1].path
+MIRROR    :: (REPOS[1] ?? AFKD_REPO).path
 
 site :: service(daily) {
   at [ "09:00" ]

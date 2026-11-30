@@ -1719,7 +1719,7 @@ order :: service(interval) {
     match tracker.issues(TEAM, "Todo") {
       Ok(issues) => {
         if len(issues) < 2 { return }
-        lead := issues[0]
+        lead := issues[0] ?? fail("no lead issue")
         match tracker.move_to(TEAM, lead, "Next") {
           Ok() => {}
           Err(moved) => fail("tracker.move_to: #{moved.message}")
@@ -1741,7 +1741,7 @@ order :: service(interval) {
 }
 ```
 
-`issues[0]` is a `tracker.Issue` like any element, so it passes to `move_to` as its `issue`,
+`issues[0]` is a `tracker.Issue?`, and `lead`, read with `??`, a `tracker.Issue` like any element, so it passes to `move_to` as its `issue`,
 to `relate` as its `other`, and to `move_to` again by name, as `after`.
 
 The handle parameters of one action may be of different types. A tracker with a `Comment`

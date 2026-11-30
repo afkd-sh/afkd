@@ -25,7 +25,7 @@ site :: service(manual) {
     level := ok(json.decode[Level]("\"High\"")) ?? Level.Low
     $ echo #{level}
     names: list[str] = ok(json.decode("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
-    $ echo #{len(names)} #{names[1]}
+    $ echo #{len(names)} #{names[1] ?? ""}
     match json.decode[Row?]("null") {
       Ok(none) => $ echo #{none == nil}
       Err(nothing) => $ echo #{nothing.message}

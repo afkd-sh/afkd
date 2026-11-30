@@ -136,7 +136,7 @@ notes :: agent(claude) {
 
 main :: proc(args: list[str]) {
   jailed unconfined {
-    _ = ask notes("summarise «#{args[0]}» 日本")
+    _ = ask notes("summarise «#{args[0] ?? ""}» 日本")
   }
 }
 
@@ -211,7 +211,7 @@ writer :: agent(scribe) {
 
 main :: proc(args: list[str]) {
   jailed unconfined {
-    _ = ask writer("write «#{args[0]}» in 日本語")
+    _ = ask writer("write «#{args[0] ?? ""}» in 日本語")
   }
 }
 "#,

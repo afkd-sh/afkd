@@ -9,7 +9,7 @@ lanes_of :: proc(name: str) -> result[list[str], str] {
 
 other_arm :: proc(name: str) -> str {
   match lanes_of(name) {
-    Ok(c) => c[0]
+    Ok(c) => c[0] ?? ""
     Err(e) if c == "" => e // error: unknown name "c"
     Err(_) => ""
   }
@@ -17,7 +17,7 @@ other_arm :: proc(name: str) -> str {
 
 outer :: proc(name: str, floor: int) -> str {
   match lanes_of(name) {
-    Ok(c) if len(c) > floor => c[0]
+    Ok(c) if len(c) > floor => c[0] ?? ""
     Ok(_) => ""
     Err(e) => e
   }

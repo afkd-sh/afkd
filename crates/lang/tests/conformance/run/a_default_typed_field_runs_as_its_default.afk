@@ -9,7 +9,7 @@ import "afkd"; import "svc:manual"
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     for t in [ STAGING, PRODUCTION ] {
-      $ echo #{t.host} #{t.retries} #{t.pause} #{t.label} #{t.mode} #{t.stage} #{len(t.tags)} #{t.tags[0]}
+      $ echo #{t.host} #{t.retries} #{t.pause} #{t.label} #{t.mode} #{t.stage} #{len(t.tags)} #{t.tags[0] ?? Canary}
     }
   }
 }

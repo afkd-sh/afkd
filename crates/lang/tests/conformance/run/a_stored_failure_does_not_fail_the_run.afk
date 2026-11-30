@@ -9,8 +9,9 @@ site :: service(manual) {
     ran := Ran{ result: sh("exit 2") }
     by := { lint: sh("exit 2") }
     l := by["lint"]
-    if l != nil {
-      $ echo #{code(rs[0])} #{code(ran.result)} #{worked(l)}
+    first := rs[0]
+    if l != nil && first != nil {
+      $ echo #{code(first)} #{code(ran.result)} #{worked(l)}
     }
   }
 }

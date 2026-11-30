@@ -17,11 +17,11 @@ tidy :: service(manual) {
     $ echo #{"ü" |> label(1)} / #{label("ü", 1)}
     $ echo #{" ✓ x " |> str.trim} / #{str.trim(" ✓ x ")}
     lines := [ "Filesystem 1K-blocks", "  2048 \t" ]
-    piped := match lines[1] |> str.trim |> int.from_str {
+    piped := match (lines[1] ?? "") |> str.trim |> int.from_str {
       Ok(kib) => kib
       Err(_) => -1
     }
-    written := match int.from_str(str.trim(lines[1])) {
+    written := match int.from_str(str.trim(lines[1] ?? "")) {
       Ok(kib) => kib
       Err(_) => -1
     }

@@ -12,7 +12,7 @@ Row :: struct { name: str, level: Level, seats: int?, tags: map[str, float] }
 Tree :: struct { name: str, kids: list[Tree] }
 
 main :: proc(args: list[str]) {
-  t := args[0]
+  t := args[0] ?? "[]"
   _text: result[str, json.Error] = json.decode[str](t)
   _n: result[int, json.Error] = json.decode[int](t)
   _x: result[float, json.Error] = json.decode[float](t)
@@ -33,7 +33,7 @@ main :: proc(args: list[str]) {
   tree := ok(json.decode[(Tree)](t)) ?? fail("no tree")
   _kids := len(tree.kids)
   rows: list[str] = ok(json.decode(t)) ?? [ ]
-  _first: str = rows[0]
+  _first: str = rows[0] ?? ""
   row: Row? = ok(json.decode(t))
   if row != nil {
     _seats: int = row.seats ?? 0
@@ -42,5 +42,5 @@ main :: proc(args: list[str]) {
   cached: list[Row]? = nil
   left: list[Row] = ok(json.decode(t)) ?? cached ?? [ ]
   right: list[Row] = ok(json.decode(t)) ?? (cached ?? [ ])
-  _names: list[str] = [ left[0].name, right[0].name, "夜間", "Zoë 🦀" ]
+  _names: list[str] = [ (left[0] ?? fail("no row")).name, (right[0] ?? fail("no row")).name, "夜間", "Zoë 🦀" ]
 }

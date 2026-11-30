@@ -27,7 +27,7 @@ main :: proc(args: list[str]) {
   hint := ok(hint_of("ops")) ?? "none"
   io.println(hint)
   notes: str = ok(fs.read_file("ノート — 日本.md")) ?? ""
-  n: int = ok(int.from_str(args[0])) ?? fail("not a number")
+  n: int = ok(int.from_str(args[0] ?? "")) ?? fail("not a number")
   branch: str? = ok(git.current_branch())
   io.println("#{len(notes)} #{n} #{branch ?? "detached"}")
 }

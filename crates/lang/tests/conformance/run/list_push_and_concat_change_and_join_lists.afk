@@ -27,20 +27,20 @@ site :: service(manual) {
     mut labels := [ "a" ]
     list.push(mut labels, "日本")
     list.push(mut labels, "ünï")
-    $ echo #{len(labels)} #{labels[1]} #{labels[2]}
+    $ echo #{len(labels)} #{labels[1] ?? ""} #{labels[2] ?? ""}
 
     mut card := Card{ id: "c-1", labels: [ ] }
     list.push(mut card.labels, "first — 日本")
-    $ echo #{card.id} #{card.labels[0]}
+    $ echo #{card.id} #{card.labels[0] ?? ""}
 
     mut cards := [ Card{ id: "x", labels: [ ] }, Card{ id: "y", labels: [ "b" ] } ]
     list.push(mut cards[0].labels, "deep")
     list.push(mut cards[1].labels, "deeper")
-    $ echo #{len(cards[0].labels)} #{cards[0].labels[0]} #{len(cards[1].labels)} #{cards[1].labels[1]}
+    $ echo #{len((cards[0] ?? card).labels)} #{(cards[0] ?? card).labels[0] ?? ""} #{len((cards[1] ?? card).labels)} #{(cards[1] ?? card).labels[1] ?? ""}
 
     mut notes: list[str] = [ ]
     note_twice(mut notes, "日本")
-    $ echo #{len(notes)} #{notes[0]} #{notes[1]}
+    $ echo #{len(notes)} #{notes[0] ?? ""} #{notes[1] ?? ""}
 
     mut levels: list[Level] = [ Low ]
     list.push(mut levels, High)
@@ -49,14 +49,14 @@ site :: service(manual) {
     base := [ "日本", "✓" ]
     more := [ "ünï" ]
     joined := list.concat(base, more)
-    $ echo #{len(joined)} #{joined[2]} #{len(base)} #{len(more)}
+    $ echo #{len(joined)} #{joined[2] ?? ""} #{len(base)} #{len(more)}
 
     left := list.concat([ ], more)
     right := list.concat(more, [ ])
-    $ echo #{len(left)} #{left[0]} #{len(right)} #{right[0]} #{len(more)}
+    $ echo #{len(left)} #{left[0] ?? ""} #{len(right)} #{right[0] ?? ""} #{len(more)}
 
     mut grown := list.concat([ "start" ], [ "日本 ✓" ])
     list.push(mut grown, "end")
-    $ echo #{len(grown)} #{grown[1]} #{grown[2]}
+    $ echo #{len(grown)} #{grown[1] ?? ""} #{grown[2] ?? ""}
   }
 }

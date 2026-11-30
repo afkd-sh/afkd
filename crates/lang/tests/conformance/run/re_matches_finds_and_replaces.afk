@@ -17,7 +17,7 @@ site :: service(manual) {
     ids := ok(re.find_all("PROJ-\\d+", log)) ?? [ ]
     nums := ok(re.find_all("(?i)proj-(\\d+)", log)) ?? [ ]
     opt := ok(re.find_all("(x)?(\\d)", "x1 2")) ?? [ ]
-    $ echo #{len(ids)} #{ids[0]} #{ids[1]} #{len(nums)} #{nums[0]} #{nums[1]} #{nums[2]} #{len(opt)} [#{opt[0]}] [#{opt[1]}]
+    $ echo #{len(ids)} #{ids[0] ?? ""} #{ids[1] ?? ""} #{len(nums)} #{nums[0] ?? ""} #{nums[1] ?? ""} #{nums[2] ?? ""} #{len(opt)} [#{opt[0] ?? ""}] [#{opt[1] ?? ""}]
     subjects := ok(re.replace("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] ${1}x:")) ?? ""
     $ printf '%s' #{subjects}
     dollars := ok(re.replace("\\d+", "3 of 4 — 日本", "$$")) ?? ""

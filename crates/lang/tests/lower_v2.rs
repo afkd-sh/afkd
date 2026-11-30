@@ -366,7 +366,7 @@ repo_dirs :: proc() -> list[str] {
 ///
 /// Returns its dir.
 app_dir :: proc() -> str {
-  repo_dirs()[0]
+  repo_dirs()[0] ?? ""
 }
 
 /// One lane per stage, and one more on the build host.

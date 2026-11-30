@@ -25,7 +25,7 @@ repo_dirs :: proc() -> list[str] {
 ///
 /// Returns the repo's dir.
 app_dir :: proc() -> str {
-  repo_dirs()[0]
+  repo_dirs()[0] ?? "#{HOME}/src/app"
 }
 
 /// The gap between polls: `elsewhere` off the build host.

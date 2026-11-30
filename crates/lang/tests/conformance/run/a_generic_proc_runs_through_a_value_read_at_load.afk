@@ -39,11 +39,14 @@ STAGING :: Target {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     words := [ "夜間", "Zoë 🦀" ]
-    io.println("#{CHECKS[0].name}: #{CHECKS[0].pick(words) ?? "-"}")
-    io.println("#{COUNTS[0].name}: #{COUNTS[0].pick([ 3, 4 ]) ?? 0}")
+    check := CHECKS[0] ?? fail("no check")
+    count := COUNTS[0] ?? fail("no count")
+    hosts := STAGING.checks[0] ?? fail("no hosts check")
+    io.println("#{check.name}: #{check.pick(words) ?? "-"}")
+    io.println("#{count.name}: #{count.pick([ 3, 4 ]) ?? 0}")
     io.println("default: #{pick_one([ "日本 ✓", "x" ])}")
-    io.println("#{STAGING.checks[0].name}: #{STAGING.checks[0].pick([ "a.example", "b" ]) ?? "-"}")
+    io.println("#{hosts.name}: #{hosts.pick([ "a.example", "b" ]) ?? "-"}")
     io.println("slot: #{STAGING.pick([ "staging.example.com" ]) ?? "-"}")
-    io.println("empty: #{CHECKS[0].pick([ ]) ?? "nobody"}")
+    io.println("empty: #{check.pick([ ]) ?? "nobody"}")
   }
 }

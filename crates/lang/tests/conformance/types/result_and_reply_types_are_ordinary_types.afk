@@ -43,8 +43,9 @@ settle :: proc(r: result[nil, fs.Error]? = nil) -> str {
 tally :: proc(runs: list[Ran], made: map[str, result[nil, fs.Error]]) -> int {
   mut n := 0
   for ran in runs {
-    if check(ran.result) && len(ran.replies) > 0 {
-      n = n + len(ok(ran.replies[0]) ?? "")
+    first := ran.replies[0]
+    if check(ran.result) && first != nil {
+      n = n + len(ok(first) ?? "")
     }
     last := ran.last
     if last != nil {

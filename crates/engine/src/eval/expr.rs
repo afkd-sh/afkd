@@ -9,7 +9,7 @@ use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::ir::{Arg, Callee, DefRef, Expr, Part};
 use afkd_lang::Value;
 
-use super::frame::{missing_key, not_passed, out_of_range, Frame};
+use super::frame::{missing_key, not_passed, Frame};
 use super::value::{binary, outcome, process, unary, BoundVal, CallError, MemberVal, Val};
 use super::{millis, self_ref, written_arg, Evaluator, Fault};
 use crate::action::Made;
@@ -178,11 +178,11 @@ impl Evaluator<'_, '_> {
                 let base = self.eval(frame, base, ctx)?;
                 let index = self.eval(frame, index, ctx)?;
                 match (base, index) {
+                    // A read past either end is `nil`, as a missing key is (§3.6).
                     (Val::List(mut items), Val::Int(at)) => {
-                        let len = items.len();
-                        match usize::try_from(at).ok().filter(|&i| i < len) {
+                        match usize::try_from(at).ok().filter(|&i| i < items.len()) {
                             Some(i) => items.swap_remove(i),
-                            None => return Err(frame.fault(out_of_range(at, len))),
+                            None => Val::Nil,
                         }
                     }
                     (Val::Map(mut entries), Val::Str(key)) => {

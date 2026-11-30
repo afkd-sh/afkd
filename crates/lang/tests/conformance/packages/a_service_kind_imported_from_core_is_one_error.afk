@@ -55,7 +55,7 @@ rebuild :: service(fswatch) {
   paths [ "src/" ]
 
   on_run proc(_run: afkd.Run, changes: list[str]) {
-    $ make #{changes[0]}
+    $ make #{changes[0] ?? ""}
   }
 }
 

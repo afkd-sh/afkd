@@ -1,0 +1,67 @@
+// case: fail
+// spec: 2.6, 3.6, 4.4
+// A list read is a `T?`, `nil` past either end, as every map read is. Where a `str` is wanted,
+// the read takes a fallback or a check, and a read past an index is the nil error. A write to an
+// index and a `mut` place read the plain item.
+import "afkd"; import "svc:manual"; import "std:list"
+
+need :: proc(s: str) {
+  $ echo #{s}
+}
+
+reads :: proc(xs: list[str], names: list[list[str]], i: int) {
+  need(xs[0]) // error: expected str, found str? // hint: xs[0] may be nil: give a fallback with xs[0] ?? …, or copy it into a local and check that: x := xs[0], then if x != nil { … }
+  need(xs[i]) // error: expected str, found str? // hint: xs[i] may be nil
+  need(xs[0] ?? "")
+  need(xs[-1] ?? "日本")
+  x := xs[0]
+  if x != nil {
+    need(x)
+  }
+  need(names[0][1]) // error: cannot index a list[str]?, which may be nil // hint: names[0] may be nil
+  need(names[0][1] ?? "") // error: cannot index a list[str]?, which may be nil // hint: names[0] may be nil
+}
+
+Level :: enum { Low, High }
+
+levels :: proc(ls: list[Level]) {
+  match ls[0] { // error: cannot match a Level?, which may be nil // hint: ls[0] may be nil
+    Low => $ echo low
+    High => $ echo high
+  }
+  match ls[0] ?? Level.Low {
+    Low => $ echo low
+    High => $ echo high
+  }
+  l := ls[1]
+  if l != nil {
+    match l {
+      Low => $ echo low
+      High => $ echo high
+    }
+  }
+}
+
+Page :: struct { name: str }
+
+fields :: proc(pages: list[Page]) {
+  need(pages[0].name) // error: cannot read .name of a Page?, which may be nil // hint: copy it into a local and check that: x := pages[0], then if x != nil { … }
+}
+
+writes :: proc(xs: list[str], i: int) {
+  mut ys := xs
+  ys[i] = "日本"
+  ys[0] = "ünï"
+  list.push(mut ys, "x")
+}
+
+nested :: proc() {
+  mut rows := [ [ "a" ] ]
+  list.push(mut rows[0], "日本")
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    reads([ "a", "ünï" ], [ [ "a", "b" ] ], 0)
+  }
+}

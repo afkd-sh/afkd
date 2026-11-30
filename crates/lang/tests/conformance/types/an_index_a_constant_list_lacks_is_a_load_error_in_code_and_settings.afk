@@ -1,0 +1,42 @@
+// case: fail
+// spec: 2.6, 3.6
+// A literal index off a constant list is checked at load in code, in a parameter's default
+// and in a setting, whatever parentheses wrap it, so one the list does not have is a load
+// error whose hint lists its indexes, on the left of `??` too. The fallback stands in only
+// for an index read at run time.
+import "afkd"; import "svc:manual"; import "std:list"
+
+PORTS :: [ 80, 443, 8080 ]
+ONE   :: [ 80 ]
+NONE  :: list.slice(PORTS, 0, to=0)
+NAMES :: [ "日本", "ünï" ]
+
+need :: proc(n: int) {
+  $ echo #{n}
+}
+
+label :: proc(s: str) {
+  $ echo #{s}
+}
+
+reads :: proc(i: int) {
+  need(PORTS[2] ?? 0)
+  need(PORTS[5] ?? 0) // error: index 5 is out of range for a list of 3 items // hint: its indexes are 0 to 2
+  need((PORTS)[(5)] ?? 0) // error: index 5 is out of range for a list of 3 items // hint: its indexes are 0 to 2
+  need(ONE[-1] ?? 0) // error: index -1 is out of range for a list of 1 item // hint: its indexes are 0 to 0
+  need(NONE[0] ?? 0) // error: index 0 is out of range for a list of 0 items // hint: the list is empty
+  label(NAMES[3] ?? "none") // error: index 3 is out of range for a list of 2 items // hint: its indexes are 0 to 1
+  need(PORTS[i] ?? 0)
+  need(PORTS[1 + 9] ?? 0)
+}
+
+fallback :: proc(d: int = PORTS[7] ?? 0) { // error: index 7 is out of range for a list of 3 items // hint: its indexes are 0 to 2
+  need(d)
+}
+
+site :: service(manual) {
+  work_dir NAMES[4] ?? "/srv" // error: index 4 is out of range for a list of 2 items // hint: its indexes are 0 to 1
+  on_run proc(_run: afkd.Run) {
+    need(PORTS[0] ?? 0)
+  }
+}

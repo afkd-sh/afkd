@@ -33,7 +33,7 @@ go :: proc(words: list[str], min: int) -> list[str] {
   same: proc(x: int) -> int = proc(x) { x }
   _ = [ written, read, ordered, keyed ]
   _ = [ sizes, [ step(1), same(2), len(tests) ] ]
-  _ = [ pipe(words[0]), matcher.name ]
+  _ = [ pipe(words[0] ?? ""), matcher.name ]
   _ = matcher.test("リポ")
   upper
 }

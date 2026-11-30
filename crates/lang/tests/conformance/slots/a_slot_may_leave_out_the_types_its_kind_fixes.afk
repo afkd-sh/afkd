@@ -91,7 +91,7 @@ Target :: struct {
 
 STAGING :: Target {
   pick proc(hosts) {
-    return hosts[0]
+    return hosts[0] ?? ""
   }
   label proc(n, name) {
     $ echo #{n + 1} #{name}

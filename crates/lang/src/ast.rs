@@ -1539,20 +1539,41 @@ impl Expr {
         }
     }
 
-    /// The root of a literal key path, with its name: a name, then only literal-key
-    /// indexes and `.field` members (`SITES["blog"]["dir"]`, `SITES["web-ui"]`,
-    /// `AFKD_REPO.path`). Off a constant every key along one is checked at load, and one
-    /// the constant does not have is a load error (reference §3.6). The value decides, not the
+    /// The position an index spells when it is a literal int, parentheses stripped: `2`,
+    /// `-1` and `(-1)` are, a computed or name-taken index (`PORTS[N]`) is not.
+    #[must_use]
+    pub fn literal_index(&self) -> Option<i64> {
+        match &self.unparen().kind {
+            ExprKind::Int(n) => Some(*n),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => match &operand.unparen().kind {
+                ExprKind::Int(n) => n.checked_neg(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The root of a literal path, with its name: a name, then only literal-key or
+    /// literal-index indexes and `.field` members (`SITES["blog"]["dir"]`,
+    /// `SITES["web-ui"]`, `PORTS[0]`, `AFKD_REPO.path`). Off a constant every key and
+    /// index along one is checked at load, and one the constant does not have is a load
+    /// error (reference §3.6). The value decides, not the
     /// spelling: parentheses around the root, a part of the path or a key are seen
     /// through, so `(SITES["blog"])["dir"]` is one too. `None` for a
-    /// computed or name-taken key and for any other root: a call, a map literal, `self`.
+    /// computed or name-taken key or index and for any other root: a call, a map or list
+    /// literal, `self`.
     #[must_use]
     pub fn literal_path_root(&self) -> Option<(&Self, &str)> {
         let expr = self.unparen();
         match &expr.kind {
             ExprKind::Name(name) => Some((expr, name)),
             ExprKind::Field { base, .. } => base.literal_path_root(),
-            ExprKind::Index { base, index } if index.literal_key().is_some() => {
+            ExprKind::Index { base, index }
+                if index.literal_key().is_some() || index.literal_index().is_some() =>
+            {
                 base.literal_path_root()
             }
             _ => None,

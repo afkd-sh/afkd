@@ -53,7 +53,7 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     level: Level = High
     now := state_of(2)
-    $ echo #{level} #{LEVELS[0]} #{LEVELS[1]} #{now == AT_LOAD} #{level == LEVELS[1]} #{level != Low}
+    $ echo #{level} #{LEVELS[0] ?? Low} #{LEVELS[1] ?? Low} #{now == AT_LOAD} #{level == LEVELS[1]} #{level != Low}
     $ echo #{json.encode(now)} #{json.encode(AT_LOAD)} #{json.encode(state_of(0))}
     match check(3) {
       Ok(built) => $ echo built #{json.encode(built)} #{built == AT_LOAD}

@@ -30,7 +30,7 @@ FOUND :: list.find([ Stage.Review, Draft, Done ], is_done)
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     $ echo load #{len(OPEN)} #{OPEN[0] == Review} #{OPEN[1] == Draft}
-    $ echo load #{ORDER[0] == Draft} #{ORDER[2] == Done} #{TAGS[2]}
+    $ echo load #{ORDER[0] == Draft} #{ORDER[2] == Done} #{TAGS[2] ?? ""}
     $ echo load #{ANY_DONE} #{ALL_OPEN} #{FOUND != nil}
     open: list[Stage] = list.filter([ Stage.Review, Draft, Done ], is_open)
     ordered: list[Stage] = list.sort_by([ Stage.Review, Draft, Done ], rank)
@@ -39,7 +39,7 @@ site :: service(manual) {
     every: bool = list.all([ Stage.Review, Draft, Done ], is_open)
     found: Stage? = list.find([ Stage.Review, Draft, Done ], is_done)
     $ echo code #{len(open)} #{open[0] == Review} #{open[1] == Draft}
-    $ echo code #{ordered[0] == Draft} #{ordered[2] == Done} #{tags[2]}
+    $ echo code #{ordered[0] == Draft} #{ordered[2] == Done} #{tags[2] ?? ""}
     $ echo code #{some} #{every} #{found != nil}
   }
 }

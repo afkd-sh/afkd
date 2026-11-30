@@ -14,8 +14,8 @@ order :: service(interval) {
   on_run proc(_run: afkd.Run) {
     issues := ok(linear.issues(WS, "Todo")) ?? fail("no issues")
     if len(issues) < 2 { return }
-    lead := issues[0]
-    other := issues[1]
+    lead := issues[0] ?? fail("no lead")
+    other := issues[1] ?? fail("no other")
     _ = linear.update(WS, lead, "#{lead.title} — 先頭")
     _ = linear.add_relation(WS, other, Blocked_By, lead)
     _ = linear.move_to(WS, other, "Todo", after=lead)

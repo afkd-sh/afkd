@@ -36,7 +36,8 @@ site :: service(manual) {
     _maybe = chat
     r := ask pair.chat("plan")
     s := by_name["first"] ?? chat
-    t := ask both[1]("again")
+    second := both[1] ?? chat
+    t := ask second("again")
     u := critique(codex.session(reviewer, key="review"))
     same := chat == keyed && both[0] != chat
     $ echo "#{ok(r) ?? ""} #{ok(t) ?? ""} #{ok(u) ?? ""} #{chat.cost} #{keyed.turns} #{same} #{pair.label}"

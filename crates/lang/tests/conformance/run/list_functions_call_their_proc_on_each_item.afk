@@ -21,7 +21,7 @@ said :: proc(c: Card) -> str {
 }
 
 title :: proc(c: Card) -> str { c.title }
-word :: proc(c: Card) -> str { str.split(c.title, " ")[0] }
+word :: proc(c: Card) -> str { str.split(c.title, " ")[0] ?? "" }
 age :: proc(c: Card) -> int { c.age }
 rank :: proc(c: Card) -> float { c.rank }
 old :: proc(c: Card) -> bool { c.age > 5 }
@@ -58,7 +58,7 @@ site :: service(manual) {
     none: list[Card] = [ ]
     $ echo empty #{len(list.map(none, said))} #{len(list.filter(none, never))} #{len(list.sort_by(none, age))} #{list.any(none, never)} #{list.all(none, never)} #{list.find(none, never) == nil}
     loud := fn.compose(title, shout)
-    $ echo #{str.join(list.map(cards, loud), ", ")} — #{loud(cards[1])}
+    $ echo #{str.join(list.map(cards, loud), ", ")} — #{loud(cards[1] ?? cards[0] ?? fail("no cards"))}
     $ echo #{str.join(list.map([ 3, -1 ], int.to_str), ", ")}
   }
 }

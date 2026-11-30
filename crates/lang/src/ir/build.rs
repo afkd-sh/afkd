@@ -1649,7 +1649,7 @@ impl<'a> Builder<'a> {
     }
 
     /// What a name, a field chain or an index at `span`, built as `built`, is at load
-    /// (§6.5). A literal key path off a constant is folded already, so a key missing
+    /// (§6.5). A literal path off a constant is folded already, so a key or index missing
     /// here is one read at run time: `nil`.
     fn settle(&mut self, file: FileId, span: Span, built: Expr) -> Option<Value> {
         let value = match built {
@@ -1674,18 +1674,12 @@ impl<'a> Builder<'a> {
                 let base = self.settle(file, span, *base)?;
                 let index = self.settle(file, span, *index)?;
                 match (base, index) {
-                    (Value::List(items), Value::Int(at)) => {
-                        if let Some(item) = usize::try_from(at).ok().and_then(|i| items.get(i)) {
-                            item.clone()
-                        } else {
-                            let len = items.len();
-                            let noun = if len == 1 { "item" } else { "items" };
-                            let message =
-                                format!("index {at} is out of range for a list of {len} {noun}");
-                            self.fault(file, span, message);
-                            return None;
-                        }
-                    }
+                    // A literal index off a constant was folded already, so an index out
+                    // of range here is one read at run time: `nil`.
+                    (Value::List(items), Value::Int(at)) => usize::try_from(at)
+                        .ok()
+                        .and_then(|i| items.get(i))
+                        .map_or(Value::Nil, Clone::clone),
                     (Value::Map(mut entries), Value::Str(key)) => {
                         entries.remove(&key).unwrap_or(Value::Nil)
                     }
@@ -2403,7 +2397,7 @@ impl<'a> Builder<'a> {
                 rhs: Box::new(self.expr(cx, rhs)),
             },
             ExprKind::Field { .. } => self.chain(cx, expr),
-            ExprKind::Index { base, index } => self.index(cx, base, index),
+            ExprKind::Index { base, index } => self.index(cx, expr.span, base, index),
             // A setting's call the resolver ran at load; code's calls are never among them.
             ExprKind::Call { .. }
                 if self.resolved.load_calls.contains_key(&(cx.file, expr.span)) =>
@@ -2875,15 +2869,26 @@ impl<'a> Builder<'a> {
             .is_some_and(|(_, name)| name != "_" && !cx.is_local(name))
     }
 
-    /// `base[index]` (§6.5): a list's, map's or service's item. A plain literal key off a
-    /// constant path is folded.
-    fn index(&mut self, cx: &mut Cx<'_>, base: &ast::Expr, index: &ast::Expr) -> Expr {
+    /// `base[index]` (§6.5), the read at `span`: a list's, map's or service's item. A
+    /// plain literal key or literal index off a constant path is folded.
+    fn index(&mut self, cx: &mut Cx<'_>, span: Span, base: &ast::Expr, index: &ast::Expr) -> Expr {
         let built = self.expr(cx, base);
-        let key = index
-            .literal_key()
-            .filter(|_| Self::constant_path(cx, base));
-        match (built, key) {
-            (Expr::Value(Value::Map(mut entries)), Some(key)) => {
+        let constant = Self::constant_path(cx, base);
+        let key = index.literal_key().filter(|_| constant);
+        let at = index.literal_index().filter(|_| constant);
+        match (built, key, at) {
+            (Expr::Value(Value::List(mut items)), _, Some(at)) => {
+                if let Some(i) = usize::try_from(at).ok().filter(|&i| i < items.len()) {
+                    Expr::Value(items.swap_remove(i))
+                } else {
+                    self.diags.push(FileDiagnostic {
+                        file: cx.file,
+                        diagnostic: consts::out_of_range(span, at, items.len()),
+                    });
+                    Expr::Value(poisoned())
+                }
+            }
+            (Expr::Value(Value::Map(mut entries)), Some(key), _) => {
                 if let Some(item) = entries.remove(&key) {
                     Expr::Value(item)
                 } else {
@@ -2893,7 +2898,7 @@ impl<'a> Builder<'a> {
                     Expr::Value(poisoned())
                 }
             }
-            (built, _) => Expr::Index {
+            (built, _, _) => Expr::Index {
                 base: Box::new(built),
                 index: Box::new(self.expr(cx, index)),
             },

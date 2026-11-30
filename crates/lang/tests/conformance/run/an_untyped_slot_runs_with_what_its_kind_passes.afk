@@ -23,6 +23,6 @@ STAGING :: Target {
     $ echo #{n + 1} #{name}
   }
   pick proc(hosts) {
-    return hosts[len(hosts) - 1]
+    return hosts[len(hosts) - 1] ?? ""
   }
 }

@@ -14,7 +14,7 @@ main :: proc() {
     Err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
   gone := ok(csv.decode_rows(ok(fs.read_file("utgått.csv")) ?? "")) ?? [ ]
-  skip := list.map(gone, proc(row) { row[0] })
+  skip := list.map(gone, proc(row) { row[0] ?? "" })
   mut report := [ [ "vara", "öre" ] ]
   mut total := 0
   for row in prices {

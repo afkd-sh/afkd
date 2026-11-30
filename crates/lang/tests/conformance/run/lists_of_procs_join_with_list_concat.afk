@@ -47,7 +47,9 @@ site :: service(manual) {
       $ echo "constant + constant: #{f("doc")}"
     }
     nested := list.concat([ FNS ], [ [ shout ] ])
-    $ echo "nested: #{nested[0][0]("one")} #{nested[1][0]("two")}"
+    outer := nested[0] ?? FNS
+    inner := nested[1] ?? FNS
+    $ echo "nested: #{(outer[0] ?? shout)("one")} #{(inner[0] ?? shout)("two")}"
     for f in ALL {
       $ echo "at load: #{f("build")}"
     }

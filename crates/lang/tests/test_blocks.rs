@@ -23,7 +23,7 @@ check_conventional_commit :: proc(message: str) -> bool {
   if len(lines) == 0 {
     return false
   }
-  return str.contains(lines[0], ": ") && !str.ends_with(lines[0], ".") && len(lines[0]) <= LIMIT
+  return str.contains(lines[0] ?? "", ": ") && !str.ends_with(lines[0] ?? "", ".") && len(lines[0] ?? "") <= LIMIT
 }
 
 require_conventional :: proc(message: str) {
@@ -43,7 +43,7 @@ const COMMITS_TEST: &str = r#"import "std:str"
 MULTILINE :: "feat: 日本語を扱う\n\nbody line one\nbody line two"
 
 subject_of :: proc(message: str) -> str {
-  return str.lines(message)[0]
+  return str.lines(message)[0] ?? ""
 }
 
 fixture_message :: proc() -> str {
@@ -320,7 +320,7 @@ fn a_test_is_checked_as_a_procs_body_is() {
 
 #[test]
 fn a_test_using_a_generic_proc_builds_no_instance_and_a_trees_ir_is_the_same() {
-    let daemon = "import \"afkd\"; import \"svc:manual\"\n\nfirst[T] :: proc(xs: list[T]) -> T {\n  return xs[0]\n}\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"first\" {\n  _ = first[int]([ 1, 2 ])\n}\n";
+    let daemon = "import \"afkd\"; import \"svc:manual\"\n\nfirst[T] :: proc(xs: list[T]) -> T {\n  return xs[0] ?? fail(\"no item\")\n}\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"first\" {\n  _ = first[int]([ 1, 2 ])\n}\n";
     let dir = config_dir(&[
         ("daemon.afk", daemon),
         (

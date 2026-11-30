@@ -2403,23 +2403,12 @@ impl<'p> Resolver<'p, '_> {
             (Some(Value::List(items)), Some(Value::Int(at))) => {
                 if let Some(item) = usize::try_from(at).ok().and_then(|i| items.get(i)) {
                     Some(item.clone())
+                } else if base.literal_path_root().is_none() || index.literal_index().is_none() {
+                    // A computed index, or one off a value that is not a constant, reads
+                    // `nil`, as in a run.
+                    Some(Value::Nil)
                 } else {
-                    let noun = if items.len() == 1 { "item" } else { "items" };
-                    let hint = match items.len() {
-                        0 => "the list is empty".to_owned(),
-                        n => format!("its indexes are 0 to {}", n - 1),
-                    };
-                    self.push(
-                        cx.file,
-                        Diagnostic::error(
-                            span,
-                            format!(
-                                "index {at} is out of range for a list of {} {noun}",
-                                items.len()
-                            ),
-                        )
-                        .hint(hint),
-                    );
+                    self.push(cx.file, out_of_range(span, at, items.len()));
                     None
                 }
             }
@@ -2670,6 +2659,22 @@ pub(crate) fn missing_key(shown: &str, span: Span, key: &str, keys: &[&str]) -> 
         None if keys.is_empty() => diag.hint("the map is empty"),
         None => diag.hint(format!("its keys are {}", keys.join(", "))),
     }
+}
+
+/// "index {at} is out of range for a list of …" at `span`, a literal index off a constant
+/// list of `len` items that it does not have, with the list's indexes. The IR builder
+/// reports a read in code with the same text.
+pub(crate) fn out_of_range(span: Span, at: i64, len: usize) -> Diagnostic {
+    let noun = if len == 1 { "item" } else { "items" };
+    let hint = match len {
+        0 => "the list is empty".to_owned(),
+        n => format!("its indexes are 0 to {}", n - 1),
+    };
+    Diagnostic::error(
+        span,
+        format!("index {at} is out of range for a list of {len} {noun}"),
+    )
+    .hint(hint)
 }
 
 /// "nesting deeper than [`MAX_DEPTH`]" at `span`, a constant whose value or type nests

@@ -59,7 +59,7 @@ mut cards := [ Card{ id: "x", labels: [ ] }, Card{ id: "z", labels: [ ] } ]
 retitle(mut cards[1], "y")
 mut grid := [ [ "p" ], [ "q" ] ]
 push(mut grid[0], "r")
-$ echo #{len(xs)} #{xs[1]} #{card.id} #{card.labels[0]} #{m["ü"] ?? 0} #{cards[0].id} #{cards[1].id} #{len(grid[0])}"#,
+$ echo #{len(xs)} #{xs[1] ?? ""} #{card.id} #{card.labels[0] ?? ""} #{m["ü"] ?? 0} #{(cards[0] ?? card).id} #{(cards[1] ?? card).id} #{len(grid[0] ?? [ ])}"#,
         PROCS,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -77,7 +77,7 @@ f := push
 f(mut xs, "via a value")
 g := fn.partial(push_tagged, tag="🦀")
 g(mut xs, "bound")
-$ echo #{len(xs)} #{xs[1]} #{xs[2]}"#,
+$ echo #{len(xs)} #{xs[1] ?? ""} #{xs[2] ?? ""}"#,
         PROCS,
     );
     assert_eq!(h.run(), Signal::Proceed);

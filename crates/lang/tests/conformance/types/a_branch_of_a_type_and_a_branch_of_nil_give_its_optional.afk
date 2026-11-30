@@ -3,22 +3,23 @@
 // An `if` or a `match` with no type around it whose branches give one type `X` and `nil`, in
 // any order and any number of each, gives an `X?`, and so do branches of `X` and `X?`. Each
 // result below is read with `??` or checked against `nil`, so it loads only as an optional:
-// `??` on a value that is never nil is an error.
+// `??` on a value that is never nil is an error. The plain `X` branches are parameters, not list
+// reads, which are `X?` themselves.
 Card :: struct { title: str, lane: str }
 
 Stage :: enum { Todo, Doing, Done }
 
-first_title :: proc(cards: list[Card]) -> str {
+first_title :: proc(card: Card, n: int) -> str {
   // `nil` last.
-  last := if len(cards) > 0 { cards[0] } else { nil }
+  last := if n > 0 { card } else { nil }
   // `nil` first.
-  early := if len(cards) == 0 { nil } else { cards[0] }
+  early := if n == 0 { nil } else { card }
   // Several branches, several of them `nil`.
-  chain := if len(cards) == 0 {
+  chain := if n == 0 {
     nil
-  } else if len(cards) == 1 {
-    cards[0]
-  } else if len(cards) == 2 {
+  } else if n == 1 {
+    card
+  } else if n == 2 {
     nil
   } else {
     nil
@@ -30,16 +31,16 @@ first_title :: proc(cards: list[Card]) -> str {
   "#{a.title} #{b.title} #{c.lane}"
 }
 
-lane_of :: proc(cards: list[Card], stage: Stage) -> str {
+lane_of :: proc(card: Card, other: Card, stage: Stage) -> str {
   // A `nil` arm first, and one last.
   head := match stage {
     Todo => nil
-    Doing => cards[0]
-    Done => cards[1]
+    Doing => card
+    Done => other
   }
   tail := match stage {
-    Todo => cards[0]
-    Doing => cards[1]
+    Todo => card
+    Doing => other
     Done => nil
   }
   if head != nil {
@@ -48,18 +49,17 @@ lane_of :: proc(cards: list[Card], stage: Stage) -> str {
   (tail ?? Card{ title: "なし", lane: "ünknown" }).lane
 }
 
-widen :: proc(cards: list[Card], maybe: Card?, stage: Stage) -> str {
-  n := len(cards)
+widen :: proc(card: Card, n: int, maybe: Card?, ~stage: Stage) -> str {
   // `X` beside `X?`, in both orders.
-  x_first := if n > 0 { cards[0] } else { maybe }
-  x_last := if n > 0 { maybe } else { cards[0] }
+  x_first := if n > 0 { card } else { maybe }
+  x_last := if n > 0 { maybe } else { card }
   // `nil` beside an `X?` value.
   maybe_or_nil := if n > 0 { maybe } else { nil }
   nil_or_maybe := if n > 0 { nil } else { maybe }
   mixed := match stage {
     Todo => maybe
     Doing => nil
-    Done => cards[0]
+    Done => card
   }
   spare := Card{ title: "代わり", lane: "ø" }
   a := x_first ?? spare

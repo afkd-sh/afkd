@@ -34,7 +34,7 @@ site :: service(manual) {
     every: Paths = all
     list := every
     map := { "夜間": count(list) }
-    result := lane_of(all[0])
+    result := lane_of(all[0] ?? "")
     match result {
       Ok(n) => $ echo "#{n} #{len(map)}"
       Err(e) => $ echo "#{e}"

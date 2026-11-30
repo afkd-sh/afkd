@@ -30,14 +30,14 @@ STAGING :: Target {
   host   "staging.example.com"
   notify "ops ✓"
   pick proc(xs: list[str]) {
-    return xs[len(xs) - 1]
+    return xs[len(xs) - 1] ?? ""
   }
 }
 
 PRODUCTION :: Target {
   host "例え.example.com"
   pick proc(items: list[str]) {
-    return items[0]
+    return items[0] ?? ""
   }
 }
 

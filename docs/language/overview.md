@@ -1005,7 +1005,7 @@ Full rules: [`return`](reference.md#48-return), [calling a proc](reference.md#63
 
 ### Missing values
 
-A proc that may find nothing returns a `T?` and lets its caller check it. One that always has an answer gives a fallback with `??` instead, as in [nil and optional types](#nil-and-optional-types). `map.has_key(m, key)` asks whether a key is there before you read it, and `list.contains(xs, item)` whether a list holds an item.
+A proc that may find nothing returns a `T?` and lets its caller check it. One that always has an answer gives a fallback with `??` instead, as in [nil and optional types](#nil-and-optional-types). `map.has_key(m, key)` asks whether a key is there before you read it, and `list.contains(xs, item)` whether a list holds an item. A missing value is not a failure: a map key that is not there and a list index past the end, `xs[5]`, or below `0`, are `nil` as well, read with `??` or a check against `nil`. Only a write to an index the list lacks, `xs[5] = v`, fails the run.
 
 ```afk
 import "std:map"
@@ -1200,7 +1200,7 @@ Full rules: [`fail`](reference.md#49-fail), [failure rules](reference.md#413-fai
 
 No call fails the run by itself. A call that can fail returns a `result[T, E]`: `sh`, `exec` and `git.fetch` return a `result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders and the `net` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions a `result[nil, E]`, `Ok()` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `Err`, read with `match` or given a fallback with `ok(…) ??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
-A call whose value is never used, standing alone as a statement, is a warning, which `afkd lint` reports with a hint that writes the `match` and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
+A call whose value is never used, standing alone as a statement, is a warning, which `afkd lint` reports with a hint that writes the `match` and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as a write to an index out of range.
 
 ```afk
 import "afkd"

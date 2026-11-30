@@ -398,6 +398,9 @@ struct Checker<'a> {
     /// Each call typed `!`, `fail(…)` or a call of a proc that returns `!` (§8.1), by file
     /// and span, so a statement that is one ends its path.
     never_calls: HashSet<(FileId, Span)>,
+    /// The read a `mut` argument passes (§6.6), by file and span, which is the place the call
+    /// writes: a list's item, typed as it is, never as a `T?` the read may be.
+    mut_reads: HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]`, by file and span.
     float_sums: HashSet<(FileId, Span)>,
     /// The shape of the type each `inspect` is passed, by file and the call's span.
@@ -1068,6 +1071,7 @@ impl<'a> Checker<'a> {
             agent_calls: HashSet::new(),
             asked: HashSet::new(),
             never_calls: HashSet::new(),
+            mut_reads: HashSet::new(),
             float_sums: HashSet::new(),
             inspected: Inspected::default(),
             load_fallback_fails: HashSet::new(),
@@ -6927,7 +6931,9 @@ impl<'a> Checker<'a> {
     }
 
     /// `base[index]`, read at `expr`: a map's key read is a `V?`, whatever the map is
-    /// (§5.7).
+    /// (§5.7), and so is a list's index read, a `T?` that is `nil` past either end (§3.6).
+    /// A service's copy and a write's place are not reads: [`Checker::index_value`] types
+    /// the plain item.
     fn index(
         &mut self,
         sc: &mut Scope<'a>,
@@ -6977,7 +6983,8 @@ impl<'a> Checker<'a> {
         }
         let ty = self.expr(sc, base, None, VALUE);
         let item = self.index_value(sc, &ty, base, index);
-        if matches!(ty, Type::Map(..)) {
+        let written = matches!(ty, Type::List(_)) && self.mut_reads.contains(&(sc.file, expr.span));
+        if matches!(ty, Type::Map(..)) || (matches!(ty, Type::List(_)) && !written) {
             return Type::optional(item);
         }
         item
@@ -8827,6 +8834,17 @@ impl<'a> Checker<'a> {
             (Some(_), true) => {
                 let (ty, _) =
                     self.assigned_place(sc, &arg.value, |place| format!("write mut {place}"));
+                // The place's own path is read as the write reads it, down to its root.
+                let mut part = arg.value.unparen();
+                loop {
+                    self.mut_reads.insert((sc.file, part.span));
+                    match &part.kind {
+                        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => {
+                            part = base.unparen();
+                        }
+                        _ => break,
+                    }
+                }
                 Some(ty)
             }
             (None, false) => None,

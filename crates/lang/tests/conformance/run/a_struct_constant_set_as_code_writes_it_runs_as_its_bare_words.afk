@@ -30,7 +30,7 @@ CODED :: Target {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     for t in [ BARE, CODED ] {
-      $ echo #{t.stage} #{t.order[0]} #{t.order[1]} #{t.by["web"] ?? Canary} #{t.by["docs — 日本"] ?? Stable}
+      $ echo #{t.stage} #{t.order[0] ?? Canary} #{t.order[1] ?? Canary} #{t.by["web"] ?? Canary} #{t.by["docs — 日本"] ?? Stable}
     }
     $ echo #{BARE.stage == CODED.stage} #{BARE.order == CODED.order} #{BARE.by == CODED.by}
   }

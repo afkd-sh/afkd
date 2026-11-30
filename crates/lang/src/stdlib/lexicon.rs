@@ -36,7 +36,7 @@ lists the kind's `effort` words, which its manifest names and this page does not
 
 Each function takes the value it works on as its first argument, so `x |> f(a)` is the call \
 `f(x, a)` and a chain of calls reads in the order it runs: \
-`lines[1] |> str.trim |> int.from_str` trims the line, then parses it \
+`(lines[1] ?? \"\") |> str.trim |> int.from_str` trims the line, then parses it \
 ([§3.8](reference.md#38-pipes)).
 ";
 
@@ -520,7 +520,7 @@ mod tests {
         assert!(
             intro.contains(
                 "so `x |> f(a)` is the call `f(x, a)` and a chain of calls reads in the order it \
-                 runs: `lines[1] |> str.trim |> int.from_str` trims the line, then parses it \
+                 runs: `(lines[1] ?? \"\") |> str.trim |> int.from_str` trims the line, then parses it \
                  ([§3.8](reference.md#38-pipes))."
             ),
             "{intro}"

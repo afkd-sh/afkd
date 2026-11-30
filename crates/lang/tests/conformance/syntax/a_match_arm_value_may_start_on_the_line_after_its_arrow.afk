@@ -61,7 +61,7 @@ in_a_statement :: proc(label: str) -> int {
 in_a_value :: proc(label: str) -> str {
   a := match cards(label) {
     Ok(c) =>
-      "first #{c[0]}"
+      "first #{c[0] ?? ""}"
     Err(e) =>
       fail("✗ #{e}")
   }
@@ -82,7 +82,7 @@ in_a_value :: proc(label: str) -> str {
   }
   d := match cards(label) {
     Ok(c) =>
-      c[0]
+      c[0] ?? ""
     Err(_) =>
       return "none — 無"
   }

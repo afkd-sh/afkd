@@ -10,7 +10,7 @@ import "afkd"; import "svc:manual"
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     $ echo #{ING_SQUAD == SQUAD_LITERAL} #{ING_SQUAD != SQUAD_LITERAL}
-    $ echo #{DEV_TEAM.key} #{DEV_TEAM.labels[0]} #{DEV_TEAM.tier} #{DEV_TEAM.note ?? "–"}
+    $ echo #{DEV_TEAM.key} #{DEV_TEAM.labels[0] ?? ""} #{DEV_TEAM.tier} #{DEV_TEAM.note ?? "–"}
     DEV_TEAM.on_done()
     ship(DEV_TEAM)
     ship(LITERAL)

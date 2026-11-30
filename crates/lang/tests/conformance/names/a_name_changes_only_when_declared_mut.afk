@@ -27,7 +27,7 @@ local :: proc() {
   xs[0] = 4 // error: `xs` is not mut // hint: declare it mut xs := …
   m["k"] = 5 // error: `m` is not mut // hint: declare it mut m := …
   map.delete(mut m, "k") // error: `m` is not mut // hint: declare it mut m := …
-  $ echo #{n} #{label} #{a} #{b} #{s.x} #{xs[0]} #{len(m)}
+  $ echo #{n} #{label} #{a} #{b} #{s.x} #{xs[0] ?? 0} #{len(m)}
 }
 
 count :: proc(n: int, total: int, ~step: int = 1) {
@@ -42,7 +42,7 @@ fill :: proc(s: Point, xs: list[int], m: map[str, int]) {
   xs[0] = 4 // error: `xs` is not mut // hint: copy it into a local with mut copy := xs, and change that
   m["k"] = 5 // error: `m` is not mut // hint: copy it into a local with mut copy := m, and change that
   map.delete(mut m, "k") // error: `m` is not mut // hint: declare it mut m: map[str, int]
-  $ echo #{s.x} #{xs[0]} #{len(m)}
+  $ echo #{s.x} #{xs[0] ?? 0} #{len(m)}
 }
 
 swap :: proc(a: int, b: int) {

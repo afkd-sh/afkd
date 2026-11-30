@@ -30,7 +30,7 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     Lanes :: map[str, list[str]]
     lanes: Lanes = { "Zoë": [ "a", "b" ] }
-    for job in [ JOBS[0], Job{ name: "fail", step: retry } ] {
+    for job in [ JOBS[0] ?? fail("no job"), Job{ name: "fail", step: retry } ] {
       mood := feel(job.step(job.name, pause=0s))
       match mood {
         Yes => $ echo "#{job.name} passed, #{mood == Verdict.Yes}"

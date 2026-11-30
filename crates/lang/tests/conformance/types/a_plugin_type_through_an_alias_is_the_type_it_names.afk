@@ -26,7 +26,7 @@ site :: service(manual) {
     near := Local{ api_key: "lin_api_local" }
     direct: tracker.Workspace = ws
     if ws.base_url == HOME_WS.base_url && near.base_url == direct.base_url && loud(Prio.Urgent) {
-      $ echo "#{ws.watch[0]} #{len(BOTH)} #{FLOOR}"
+      $ echo "#{ws.watch[0] ?? Prio.Urgent} #{len(BOTH)} #{FLOOR}"
     }
   }
 }

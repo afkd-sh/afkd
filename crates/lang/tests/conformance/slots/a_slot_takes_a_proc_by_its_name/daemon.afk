@@ -21,7 +21,7 @@ warm :: proc() {
 }
 
 first_host :: proc(hosts: list[str]) -> str {
-  hosts[0]
+  hosts[0] ?? ""
 }
 
 ship :: service(manual) {

@@ -46,7 +46,7 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     mut labels := [ "a" ]
     push(mut labels, "日本 ✓")
-    $ echo #{len(labels)} #{labels[1]}
+    $ echo #{len(labels)} #{labels[1] ?? ""}
     again := push_once(mut labels, "a")
     fresh := push_once(mut labels, "ünï")
     $ echo #{again} #{fresh} #{len(labels)}
@@ -54,12 +54,12 @@ site :: service(manual) {
     f(mut labels, "via a value")
     g := fn.partial(push_tagged, tag="🦀")
     g(mut labels, "partial")
-    $ echo #{len(labels)} #{labels[3]} #{labels[4]}
+    $ echo #{len(labels)} #{labels[3] ?? ""} #{labels[4] ?? ""}
 
     mut card := Card{ id: "c-1", labels: [ ] }
     push(mut card.labels, "ünï")
     retitle(mut card, "c-2")
-    $ echo #{card.id} #{card.labels[0]}
+    $ echo #{card.id} #{card.labels[0] ?? ""}
 
     mut tally := { a: 1 }
     count(mut tally, "a")
@@ -69,7 +69,7 @@ site :: service(manual) {
     mut cards := [ Card{ id: "x", labels: [ ] }, Card{ id: "y", labels: [ ] } ]
     retitle(mut cards[1], "y-2")
     push(mut cards[0].labels, "first")
-    $ echo #{cards[0].id} #{cards[1].id} #{cards[0].labels[0]}
+    $ echo #{(cards[0] ?? card).id} #{(cards[1] ?? card).id} #{(cards[0] ?? card).labels[0] ?? ""}
 
     kept := [ "a", "b" ]
     $ echo #{shrunk(kept)} #{len(kept)}

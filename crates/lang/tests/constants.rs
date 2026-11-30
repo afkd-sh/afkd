@@ -300,14 +300,18 @@ ADD   :: 9223372036854775807 + 1
 SUB   :: -9223372036854775807 - 2
 SUM   :: 2000000000000h + 2000000000000h
 QUOTE :: SITES["nope"]
-AT    :: [ 1, 2, 3 ][5]
-NEG   :: [ 1 ][-1]
+PORTS :: [ 1, 2, 3 ]
+ONE   :: [ 1 ]
+AT    :: PORTS[5]
+NEG   :: ONE[-1]
 AFTER :: DIV + 1
 TYPE  :: "a" + 1
 "#,
     )]);
     // A failed constant has no value, nor does anything that reads it.
     let out = evaluated(dir.path(), &[], &[], "main");
+    assert!(out.contains("AT [AT] = -\n"), "{out}");
+    assert!(out.contains("NEG [NEG] = -\n"), "{out}");
     assert!(out.contains("AFTER [AFTER] = -\n"), "{out}");
     assert!(out.contains("TYPE [TYPE] = -\n"), "{out}");
 }
@@ -1336,9 +1340,9 @@ fn a_constant_chain_of_10000_links_evaluates_and_types_on_a_2_mib_thread() {
     // about 8 MiB of stack, keep the test quick and still prove it.
     let locals = 1_000;
     let main = format!(
-        "import \"other\"\n\n{}X :: other.D0\nY :: [ X, C0 ]\n\nSized :: struct {{\n  \
+        "import \"other\"\nimport \"std:env\"\n\n{}X :: other.D0\nY :: [ X, C0 ]\n\nSized :: struct {{\n  \
          size: int = C0,\n}}\n\nSTANDARD :: Sized {{ }}\nZ :: STANDARD.size\n\n\
-         p :: proc() -> int {{\n{}  PROBE :: [ 0 ][ L0 ]\n  return PROBE\n}}\n",
+         p :: proc() -> str {{\n{}  PROBE :: env.get(\"AFKD_UNSET\") ?? fail(\"#{{L0}}\")\n  return PROBE\n}}\n",
         chain("C", n, ""),
         chain("L", locals, "  ")
     );
@@ -1349,17 +1353,19 @@ fn a_constant_chain_of_10000_links_evaluates_and_types_on_a_2_mib_thread() {
     ]);
     // The proc holding the local chain runs past 100 lines, a `too-many-lines` finding, and
     // the local chain's value shows in the one error, a probe's.
-    let proc_line = n + 14;
+    let proc_line = n + 15;
     let proc_lines = locals + 3;
-    let probe = n + 16 + locals;
+    let probe = n + 17 + locals;
     assert_text(
         &diagnostics,
         &format!(
             "daemon.afk:{proc_line}:1: warning: `p` is {proc_lines} lines long, and a proc reads \
-             best at 100 or fewer\np :: proc() -> int {{\n^\n  hint: split it into procs that \
+             best at 100 or fewer\np :: proc() -> str {{\n^\n  hint: split it into procs that \
              each do one step\n\
-             daemon.afk:{probe}:12: error: index 1000 is out of range for a list of 1 item\n  \
-             PROBE :: [ 0 ][ L0 ]\n           ^^^^^^^^^^^\n  hint: its indexes are 0 to 0\n"
+             daemon.afk:{probe}:37: error: failed at load: 1000\n  \
+             PROBE :: env.get(\"AFKD_UNSET\") ?? fail(\"#{{L0}}\")\n                                    \
+             ^^^^^^^^^^^^^\n  hint: the fail(…) after ?? runs when the left side is nil at \
+             load; set what the left side reads, or give ?? a value to fall back on\n"
         ),
     );
     let values: Vec<&str> = values
@@ -1737,6 +1743,9 @@ fn text_at_the_size_bound_loads_and_one_byte_more_is_the_bound() {
     assert_eq!(value_line(&values, "OVER"), "OVER [OVER] = -");
 }
 
+/// The first int of `A4`, each read of a list a `T?` that `??` gives a fallback.
+const FIRST_OF_A4: &str = "(((A4[0] ?? [ ])[0] ?? [ ])[0] ?? [ ])[0] ?? 0";
+
 #[test]
 fn a_reader_past_the_bound_copies_nothing() {
     // A read pays for the whole value it reads before it is copied (§4.1), so `WIDE`,
@@ -1747,11 +1756,11 @@ fn a_reader_past_the_bound_copies_nothing() {
         "{}WIDE :: {}\nFIRST :: {}\n",
         tens(),
         list_of("A4", 10_000),
-        list_of("A4[0][0][0][0]", 10),
+        list_of(FIRST_OF_A4, 10),
     );
     let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
     let wide = format!("WIDE :: {}", list_of("A4", 10_000));
-    let first = format!("FIRST :: {}", list_of("A4[0][0][0][0]", 10));
+    let first = format!("FIRST :: {}", list_of(FIRST_OF_A4, 10));
     assert_text(
         &diagnostics,
         &(too_large(5, &wide, "100000 values") + &too_large(6, &first, "100000 values")),

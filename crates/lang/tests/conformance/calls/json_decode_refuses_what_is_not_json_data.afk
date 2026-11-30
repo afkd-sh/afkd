@@ -9,7 +9,7 @@ import "ai:claude"
 Row :: struct { name: str, when: duration }
 
 main :: proc(args: list[str]) {
-  t := args[0]
+  t := args[0] ?? ""
   _ = json.decode[duration](t) // error: json.decode reads JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
   _ = json.decode[list[Row]](t) // error: json.decode reads JSON data, and Row.when is a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
   _ = json.decode[afkd.Run](t) // error: json.decode reads JSON data, not an afkd.Run

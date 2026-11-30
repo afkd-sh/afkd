@@ -852,9 +852,9 @@ local_repo :: proc(path: str) -> Repo {
 - **Fitting.** A `T` fits where a `T?` is expected; a `T?` does not fit where a `T` is. `nil` is a value only where a `T?` is expected (§1.7), so `x := nil` is an error: `nil` gives a local no type.
 - **Using.** Reading a field of a `T?`, indexing or iterating it, calling it, passing it for a `T`, interpolating it, and using it as an operand or a condition are errors. Check it first, or give a fallback with `??` (§3.5).
 - **Narrowing.** Inside `if x != nil { … }`, `x` is a `T`. So it is in the `else` of `if x == nil`, and in the rest of a block after `if x == nil { return }` or `{ fail(…) }` with no `else`, and in a `for` after `{ break }` or `{ continue }` (§4.7). The condition may combine checks with `&&`, `||`, `!` and parentheses: `x` is narrowed on the right of `x != nil && …`, and after `if a == nil || b == nil { return }`.
-- Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. The exception is the `error` of a local or parameter that is an `afkd.Outcome`, whose fields are read-only: `outcome.error` narrows as `x` does, so `if outcome.error != nil { fail(outcome.error.message) }` checks. An item's `outcomes[0].error` does not. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. Writing a field through it, `x.f = v`, keeps it.
-- **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`, whatever the map is: a local's, a parameter's, a literal's or a constant's. Copying a constant into a local changes the type of no read. `env.get(name)` is a `str?`: an unset variable is `nil`, and an empty one is `""`.
-- **Keys checked at load.** A path of literal keys off a constant, `SITES["blog"]`, `shared.SITES["web-ui"]` or `REPO.labels["bug"]`, is still a `T?`, but its keys are checked at load, in code and in a setting as in a constant: a key the constant does not have is a load error, `constant map SITES has no key "shop"`, whose hint names the nearest key or lists them. That holds on the left of `??` too, so the fallback after a key the constant has is never taken. Parentheses do not change that. A computed key and a key held in a name are read at run time, `nil` when missing.
+- Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. The exception is the `error` of a local or parameter that is an `afkd.Outcome`, whose fields are read-only: `outcome.error` narrows as `x` does, so `if outcome.error != nil { fail(outcome.error.message) }` checks. An item's `outcomes[0].error` does not: `outcomes[0]` is itself a `T?` (below), so read it into a local first. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. Writing a field through it, `x.f = v`, keeps it.
+- **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`, whatever the map is: a local's, a parameter's, a literal's or a constant's, and a list read `xs[i]` is a `T?` for a list of `T`, `nil` for a negative index or one at or past `len(xs)` (§3.6). Copying a constant into a local changes the type of no read. `env.get(name)` is a `str?`: an unset variable is `nil`, and an empty one is `""`.
+- **Keys checked at load.** A path of literal keys and literal indexes off a constant, `SITES["blog"]`, `shared.SITES["web-ui"]`, `REPO.labels["bug"]` or `PORTS[0]`, is still a `T?`, but its keys and indexes are checked at load, in code and in a setting as in a constant: a key the constant does not have is a load error, `constant map SITES has no key "shop"`, whose hint names the nearest key or lists them, and an index a constant list does not have is a load error, `index 5 is out of range for a list of 3 items`, whose hint gives its indexes, `its indexes are 0 to 2`. That holds on the left of `??` too, so the fallback after a key or an index the constant has is never taken. Parentheses do not change that. A computed key or index, one held in a name, and a read off a list or map literal or a copy of a constant in a local are read at run time, `nil` when missing.
 - **Comparing.** A `T?` compares with `nil`, with a `T` and with another `T?`. `x == nil` with a plain `T` is an error, and so is `nil == nil`.
 - **`nil` is absence only.** A `T?` says a value is not there, never that something failed. A failure is an error value (§2.9), or the `Err` of a result (§2.13).
 
@@ -1593,8 +1593,10 @@ index = postfix '[' expr ']'
 
 - `a.b` reads a field of a struct, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (§10.6).
 - `m[key]` reads a map's key, any key of its key type: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`, and `counts[Staging]` for a map keyed by an enum. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
-- A key read is a `T?` (§2.6), off a constant too. A path of literal keys off a constant, `SITES["blog"]`, is checked at load besides: a key the constant does not have is a load error, on the left of `??` too. A read past a key, `SITES["blog"]["dir"]`, indexes a `T?`, which is an error: read the key into a local or give it a fallback first.
-- `xs[i]` indexes a list from `0`. A negative or out-of-range index fails the run, and in a constant it is a load error.
+- A key read is a `T?` (§2.6), off a constant too. A path of literal keys off a constant, `SITES["blog"]`, is checked at load besides: a key the constant does not have is a load error, on the left of `??` too. A read past a key, `SITES["blog"]["dir"]`, indexes a `T?`, which is an error: read the key into a local or give it a fallback first. A list read is a `T?` as well, below.
+- `xs[i]` indexes a list from `0`. A list read is a `T?` for a list of `T`, as a map read is (§2.6): the item, or `nil` for a negative index and for one at or past `len(xs)`. It is read as any `T?` is, with `??`, a check against `nil` or a local that narrows once, and it fails nothing: `xs[5] ?? "none"` is `"none"` for a list of two. A read past an index, `xs[0][1]` or `xs[0].name`, indexes or reads a `T?`, which is an error: read the item into a local or give it a fallback first.
+- A path of literal keys and literal indexes off a constant list, `PORTS[0]`, is checked at load besides: a literal index, an int or `-` before one, that the constant does not have is a load error, on the left of `??` too, in code, in a setting and in a constant. A list literal's read, `[ 1, 2, 3 ][5]`, a computed index, an index held in a name, and a read off a copy of the constant in a local are read at run time, `nil` when missing, as a map's key is.
+- A write is not a read: `xs[i] = v` and a `mut xs[i]` argument fail the run when `i` is negative or at or past `len(xs)`, with `index 5 is out of range for a list of 2 items` (§4.4, §4.13).
 
 <!-- validate: decl -->
 ```afk
@@ -1615,8 +1617,7 @@ owner_of :: proc(site: str) -> str {
 }
 
 first_check :: proc(checks: list[str]) -> str {
-  if len(checks) == 0 { return "" }
-  checks[0]
+  checks[0] ?? ""
 }
 ```
 
@@ -1624,7 +1625,7 @@ first_check :: proc(checks: list[str]) -> str {
 
 - `a map key is read with brackets`, once per path. Its hint writes the whole path in brackets, each key as the map's key type takes it: `write SITES["blog"]["dir"]`, `write m[.b]` for a map keyed by an enum, or for a write, `write m["b"] = "v"`.
 - `constant map SITES has no key "<key>"`, for a literal key the constant does not have, on the left of `??` too. Hint: `did you mean "blog"?`, or `its keys are blog`.
-- `index 5 is out of range for a list of 3 items`, in a constant. Hint: `its indexes are 0 to 2`. At run time the same message fails the run.
+- `index 5 is out of range for a list of 3 items`, for a literal index a constant list does not have, in code, in a setting and in a constant, on the left of `??` too. Hint: `its indexes are 0 to 2`, or `the list is empty`. A read at run time never fails: it is `nil`. A write to an index that is not there fails the run with the same message.
 - `.1 selects a service's instance copy`, with the note `this is a map[str, str]`. Hint: `drop .1`.
 - `package shared is not a value`, and `std namespace fs is not a value` and `plugin kanban is not a value`. Hint: `name one of its members, as in shared.<name>`.
 - `package shared has no name "<name>"`, and `std namespace fs has no member "<name>"`. The hint names the nearest, or lists the members.
@@ -1731,7 +1732,7 @@ pipe = sum { '|>' sum }
 free_kib :: proc() -> int {
   out := (ok(sh("df --output=avail -k .")) ?? fail("df failed")).stdout
   lines := str.lines(out)
-  match lines[1] |> str.trim |> int.from_str {
+  match (lines[1] ?? "") |> str.trim |> int.from_str {
     Ok(kib) => kib
     Err(_) => fail("df printed no figure: #{out}")
   }
@@ -1876,7 +1877,7 @@ place      = identifier | '_' | place '.' identifier | place '[' expr ']'
 - Every change needs the `mut` of the name it is rooted at: `=`, a destructuring `=`, a field or item target at any depth, and a place a call passes with `mut` (§3.7), `list.push(mut card.labels, "x")` and `map.delete(mut m, k)`.
 - `=` is the one way to give a place a value. A number is changed by writing it out, `n = n + 1`, `pause = pause - 10s`, and a string by interpolating it into itself, `label = "#{label} ✓"` (§3.2). A list grows by `list.push(mut xs, item)` and joins another by `list.concat(a, b)` (§14.24), and a map loses a key by `map.delete(mut m, key)` (§14.25). There is no `+=`, no `-=`, and no other `<op>=`: each is an error at the operator.
 - `map.delete(mut m, key)` removes a key from the `mut` map it is passed and does nothing when the map lacks the key (§14.25).
-- `list.push(mut m[k], x)` fails the run when `m` has no key `k`, as any place a `mut` argument names that is not there does: write `m[k] = (m[k] ?? 0) + v` to change a number there. A list index past the end fails the run too.
+- `list.push(mut m[k], x)` fails the run when `m` has no key `k`, as any place a `mut` argument names that is not there does: write `m[k] = (m[k] ?? 0) + v` to change a number there. A list index past the end fails the run too, for `mut xs[i]` as for `xs[i] = v`, though a read of it, `xs[i]`, is `nil` (§3.6).
 - `x = nil` empties a `T?`, and ends any narrowing of `x` (§2.6).
 - `a, b = f()` assigns a multi-value call's values in order. Each target is a place, or `_`, which drops its value. The count rules of §4.3 hold.
 - `_ = expr` evaluates `expr` and drops its value, every value of a multi-value call included. It silences §4.2's warning.
@@ -1916,7 +1917,7 @@ $ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
 - `there is no +=`, and the same for `-=`, `*=`, `/=`, `&&=`, `||=` and `??=`, at the operator, whatever the place holds. Hint: the assignment written out, `write n = n + 1`, `write left = left - 5s` or `write m[k] = m[k] + v`, the value in parentheses when it is itself a binary expression, `write n = n - (1 + 2)`. On a string, `label += " ✓"` gets the string written as one interpolation, `write label = "#{label} ✓"`. On a list, `xs += [ item ]` with one item written in place gets `write list.push(mut xs, item)`, and any other `xs += ys` gets `write xs = list.concat(xs, ys)`.
 - `` expected `:=` or `=` after the names, found `+=` ``. Hint: ``declare the names with `:=`, or assign them with `=` ``.
 - `cannot assign to this expression` (§2.12), and `fields of <type> are read-only` (§2.8).
-- Fails the run with `no key "<key>"` for `list.push` onto a missing key, and with `index <i> is out of range for a list of <n> items`.
+- Fails the run with `no key "<key>"` for `list.push` onto a missing key, and with `index <i> is out of range for a list of <n> items` for a write, `xs[i] = v`, or a `mut xs[i]` argument, to an index the list lacks. A read of one is `nil` (§3.6).
 
 ### 4.5 `if`
 
@@ -1934,7 +1935,7 @@ if_stmt = 'if' ( expr | pattern ':=' expr ) block [ 'else' ( if_stmt | block ) ]
 - `else` and `else if` follow the closing `}` on the same line.
 - A check against `nil` narrows a `T?` local or parameter where the check holds (§2.6).
 - When every branch of an `if … else` ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, code after it never runs, which is a warning.
-- An `if … else` where a value stands is a value: the value of the branch that runs, each branch's block giving its last expression (§4.1). Every branch gives one type. A typed local, a parameter or a return type gives each branch its type, so one branch's `nil` fits a `T?`. With no type from the context, branches that give one type `X` and `nil`, or `X` and `X?`, in any order and any number, give an `X?`: `card := if len(cards) > 0 { cards[0] } else { nil }` is a `Card?`. Branches of two other types are `expected <first>, found <later>`, and `nil` in every branch has no type.
+- An `if … else` where a value stands is a value: the value of the branch that runs, each branch's block giving its last expression (§4.1). Every branch gives one type. A typed local, a parameter or a return type gives each branch its type, so one branch's `nil` fits a `T?`. With no type from the context, branches that give one type `X` and `nil`, or `X` and `X?`, in any order and any number, give an `X?`: `card := if title != "" { Card{ title } } else { nil }` is a `Card?`. Branches of two other types are `expected <first>, found <later>`, and `nil` in every branch has no type.
 - A branch that ends its path with `return`, `break`, `continue` or a call typed `!` such as `fail(…)` gives no value, so it fits beside a branch of any type. Its `return`, `break` or `continue` leaves the statement the `if` stands in, as it would on a line of its own.
 - An `if` without `else` gives no value. Where a value stands it is an error, and so is one that ends a block whose value is used when its own block ends on a value.
 - An `if`, `match` or `with` value is code, so a constant, a parameter's default and a setting, which are known at load, cannot be one (§5.2, §6.1).
@@ -1959,8 +1960,8 @@ owner :: proc(name: str, claimed: bool) -> str {
 
 Card :: struct { title: str }
 
-first_card :: proc(cards: list[Card]) -> str {
-  card := if len(cards) > 0 { cards[0] } else { nil }
+titled :: proc(title: str) -> str {
+  card := if title != "" { Card{ title } } else { nil }
   (card ?? Card{ title: "none — なし" }).title
 }
 ```
@@ -2423,9 +2424,9 @@ deploy :: service(manual) {
 - a `$` line on its own (§4.10) that exits non-zero, is killed by a signal, or times out;
 - `fail(…)` (§4.9);
 - a proc whose body failed: a proc's failure reaches its caller, which cannot catch it;
-- the run-time faults: an index out of range, `list.push` onto a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, a `parallel` `max` below 1, and a proc call past the depth limit (§6.3); and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `net`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.23), and a plugin's (§2.10, §13.5, §13.8).
+- the run-time faults: a write to an index out of range, `xs[i] = v` or a `mut xs[i]` argument, `list.push` onto a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, a `parallel` `max` below 1, and a proc call past the depth limit (§6.3); and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `net`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.23), and a plugin's (§2.10, §13.5, §13.8).
 
-A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
+A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read and an index read past the end of a list are `nil`, not a failure.
 
 **Calls that return a result.** A call that can fail and gives a value returns a `result[T, E]` (§2.13): `Ok` of the value, or `Err` of its package's error.
 
@@ -2476,7 +2477,7 @@ match git.is_merged("HEAD", into="origin/master") {
 - `<call> gives one <type>, not <n> values`, for a destructured call that returns a result (§4.3). Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`.
 - `result[bool, git.Error] values cannot be compared`, for `== nil` and `!= nil` on a call that returns a result (§2.13). Hint: `read a result with match, or drop the error where it shows: ok(git.is_merged(…)) ?? …`, the call as written.
 - `expected bool, found result[bool, git.Error]`, for a call that returns a result where its value is expected, and `a condition is a bool, found result[bool, git.Error]` (§2.13).
-- Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `max must be at least 1, not 0`, and `is_even() nests 257 calls deep, past the limit of 256` (§6.3). A function's own faults are listed in its section.
+- Fails the run: `index 5 is out of range for a list of 2 items`, for a write or a `mut` place, never a read (§3.6), `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `max must be at least 1, not 0`, and `is_even() nests 257 calls deep, past the limit of 256` (§6.3). A function's own faults are listed in its section.
 
 ### 4.14 `match`
 
@@ -2495,7 +2496,7 @@ literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 - A place may be a literal: a plain string, an int, `true` or `false`, `nil`, the empty list `[]` or the empty map `{}`, as in `Ok("done")`, `Failed(_, 1)` and `Ok(nil)`. The arm takes the value when the member matches and each literal place equals what the member carries there, by §3.3's `==`. A float, a duration, a negative int, a string with `#{…}` and a list or map with items are no literal places: bind the value and test it in the arm.
 - Arms are tried top to bottom, so a literal arm above the arm for the same member takes its values first: `Ok([]) => …` above `Ok(w) => …` runs for an empty list and `Ok(w)` for every other.
 - A literal arm covers nothing, so a member whose only arms hold literals still needs an arm without them, or `_`. Such an arm may come after the literal ones; before them, it takes every value, and they are a second arm for the case.
-- An arm may take a guard, `if <condition>` between its pattern and its `=>`, as in `Ok(c) if len(c) > 0 => c[0]`. The guard is a condition (§4.5), so it is a `bool`; it sees the names its pattern binds, besides what the arm's statement sees, and no other arm's. The arm runs only when its pattern takes the value and the guard holds; otherwise matching goes on with the next arm, one of the same member included.
+- An arm may take a guard, `if <condition>` between its pattern and its `=>`, as in `Ok(c) if len(c) > 3 => "many"`. The guard is a condition (§4.5), so it is a `bool`; it sees the names its pattern binds, besides what the arm's statement sees, and no other arm's. The arm runs only when its pattern takes the value and the guard holds; otherwise matching goes on with the next arm, one of the same member included.
 - A guard runs only once its pattern has taken the value, so `Err(e) if e.message != "" => …` never runs its guard for an `Ok`. Arms are still tried top to bottom.
 - A guarded arm covers nothing, as a literal arm does, so a member whose only arms are guarded still needs an arm without a guard, or `_`; a guarded `_`, or a guarded name that binds the value whole, takes no case and an arm after it is reachable. An unguarded arm after a guarded arm of the same member is no error. A guarded arm after an unguarded arm of the member is a second arm for the case. A guard does not narrow what the arm's statement reads.
 - `_` alone takes every case no arm above it names, and is the last arm.
@@ -2594,7 +2595,7 @@ cards :: proc(limit: int) -> result[list[Card], Board_Error] {
 
 first_card :: proc(limit: int) -> Card? {
   card: Card? = match cards(limit) {
-    Ok(c) if len(c) > 0 => c[0]
+    Ok(c) if limit > 0 => c[0]
     Err(e) => fail("could not fetch cards: #{e.message}")
     _ => nil
   }
@@ -2726,7 +2727,7 @@ A constant names a value that is known at load.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
 - **No cycles.** A constant that depends on itself, directly, through other constants or through a proc it calls, is an error that names the chain, each proc on it too. A proc's reads count whatever branch would run.
 - **Immutable, all of it.** `REPO = …`, `SITES["blog"] = …` and `CHECKS = [ … ]` are errors (§4.4). Copy a constant into a local to change the copy.
-- **Faults are load errors.** A division by zero, an overflow, an index out of range and a missing key of a literal key path (§3.6) fail the load where code would fail the run.
+- **Faults are load errors.** A division by zero, an overflow, a literal index off a constant list the list lacks and a missing key of a literal key path (§3.6) fail the load where code would fail the run. A list read at an index that is not there is not a fault but `nil`, as a missing map key is, unless the index is a literal off a constant.
 - **Descriptions.** `///` lines directly above a constant, top-level or local, are its description (§1.2).
 
 **Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.4), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
@@ -2734,8 +2735,8 @@ A constant names a value that is known at load.
 - **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, named procs, `Ok(…)` and `Err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, the `time` calculators (§14.8), and the `list` functions that take a proc, `list.map` among them, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.24, §14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name; the `time` calculators read the zone of the process that loads, as a run's do.
 - **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec`, `list.push` and `map.delete`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, a proc held in a constant, a local or a parameter that is passed to one of the `list` functions that take a proc, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its result, which `match` reads and `ok(…) ??` takes a fallback over, and a fault fails the load as `fail` does. An empty list's `math.sum` is `0` or `0.0` by the item type its list is written with, as in a run: a parameter's or a local's type, `xs: list[float] = [ ]`, or the return type of the proc whose call gives the list, followed through untyped locals, constants and type aliases. An empty list written with no type, such as a `for` variable's, is refused.
-- **Code's rules hold inside it.** `??` runs its right side only on `nil`, which an `ok(…)` of an `Err(…)` is, `&&` and `||` stop early, and a missing map key reads `nil`.
-- **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
+- **Code's rules hold inside it.** `??` runs its right side only on `nil`, which an `ok(…)` of an `Err(…)` is, `&&` and `||` stop early, and a missing map key and a list index that is not there read `nil`.
+- **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or a write to an index out of range.
 - **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep, and a proc that calls itself at load, as `fact` does for `FACTORIAL :: fact(5)`, runs under that bound (§6.3).
 - **Where a call runs.** A top-level or local constant, a struct constant's body, a setting of a queue, a jail, a service or the `daemon` block, and a parameter's default call at load; a field default and an agent's setting or argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load. A `fail(…)` fallback fails the load in a constant, in a setting and in the arguments of a call either makes; a field default, an agent's setting or argument and a parameter's default take none, since a default stands in only for an argument a call leaves out.
 
@@ -2807,7 +2808,7 @@ repo_jail :: jail {
 - `failed at load: GH_TOKEN is unset`, at the `fail(…)` on the right of `??` that ran, in a constant, a setting or a plugin config file (§13.9), with its message, `failed` for a bare `fail()`. Hint: `the fail(…) after ?? runs when the left side is nil at load; set what the left side reads, or give ?? a value to fall back on`.
 - `constant cycle: ROOT -> HOME -> ROOT`, at the first constant of the chain. Hint: `a constant cannot depend on itself`. A proc a read goes through is named between the constants: `constant cycle: ROOTS -> repo_dirs -> ROOTS`.
 - `repo_dirs() cannot run at load: it reaches sh at daemon.afk:12, through repo_dirs -> probe`, at the call, for what a proc reaches that does not only compute. The chain is left out when the called proc holds it itself. Hint: `a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot`, naming what it reaches, or, for a local definition, `a proc called at load declares no local definitions: move WIDTH to the top level`.
-- `repo_dirs() failed at load: REPO_DIR is unset`, at the call, with the message of the `fail(…)` it reached, `failed` for a bare `fail()`, or the fault's own, such as `index 5 is out of range for a list of 3 items`, or a std function's fault, such as `math.min: the list is empty`. Hint: `a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot`.
+- `repo_dirs() failed at load: REPO_DIR is unset`, at the call, with the message of the `fail(…)` it reached, `failed` for a bare `fail()`, or the fault's own, such as `division by zero` or, for a write, `index 5 is out of range for a list of 3 items`, or a std function's fault, such as `math.min: the list is empty`. Hint: `a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot`.
 - `total() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load`, at the call, for a `math.sum` of an empty list that no written type gives an item type, in the proc or called directly. Hint: `write the list's type where it is bound, as in xs: list[float] = [ ], or call it in a slot`.
 - `read_rows[Row]() cannot run at load: json.decode in read_rows reads its type parameter T, whose type is not known at load`, at the call, for a proc with type parameters whose `json.decode` reads a type that names one of them, in its brackets, `json.decode[list[T]](text)`, or in the typed local it goes to, `rows: list[T] = ok(json.decode(text)) ?? [ ]`, however deep in the type the parameter is (§14.10). Hint: `a call at load decodes a type written out in full; decode it in a slot, or write its type without T`, naming the parameter.
 - `time.now() cannot run at load`, at the call, for a std function that does not run at load, called directly in a constant, a setting or a default. Its arguments are not read. Hint: `a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call time.now in a slot`.
@@ -2818,7 +2819,7 @@ repo_jail :: jail {
 - `nesting deeper than 256`, at the constant's name, or at the call for a value a proc builds at load. Hint: `lists, maps and structs nest at most 256 deep in a constant's value and in its type`.
 - `value larger than 100000 values` and `value larger than 4 MiB of text`, at the constant's name, or at the call for a value a proc builds at load. Hint: `a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole`.
 - `constants read more than 400000 values in all` and `constants read more than 16 MiB of text in all`. Hint: `the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole`.
-- `division by zero`, `integer overflow`, `float overflow` and `duration overflow` (§3.2), `index 5 is out of range for a list of 3 items` and `constant map ROOTS has no key "blgo"` (§3.6), each at the value.
+- `division by zero`, `integer overflow`, `float overflow` and `duration overflow` (§3.2), `index 5 is out of range for a list of 3 items`, for a literal index off a constant list, and `constant map ROOTS has no key "blgo"` (§3.6), each at the value.
 
 ### 5.3 Settings bodies
 
@@ -5982,7 +5983,7 @@ order :: service(interval) {
   on_run proc(_run) {
     issues := ok(tracker.issues("ENG", "Todo — 未着手")) ?? fail("tracker.issues failed")
     if len(issues) < 2 { return }
-    lead := issues[0]
+    lead := issues[0] ?? fail("no lead issue")
     for issue in list.slice(issues, 1) {
       _ = tracker.relate("ENG", issue, Blocked_By, lead)
       _ = tracker.move_to("ENG", issue, "Next", after=lead)
@@ -7346,7 +7347,7 @@ main :: proc() {
     Err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
   gone := ok(csv.decode_rows(ok(fs.read_file("utgått.csv")) ?? "")) ?? []
-  skip := list.map(gone, proc(row) { row[0] })
+  skip := list.map(gone, proc(row) { row[0] ?? "" })
   mut report := [["vara", "öre"]]
   mut total := 0
   for row in prices {
@@ -7708,7 +7709,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
   - **`unique`** drops each item that is `==` an earlier one (§3.3), so the first of each stays, in order: `list.unique([ 0.0, -0.0 ])` is `[ 0.0 ]`. Its items must compare, so a list of procs or agents is an error.
   - **`slice`** takes the items from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `[ ]`. Nothing counts from the end. The characters of a string are `str.slice`'s (§14.19).
   - A result has the type of the argument: `list.sort(xs)` over a `list[int]` is a `list[int]`, and `list.slice(names, 0, to=3)` over a `list[str]` is a `list[str]`.
-- **`push` fails only where its place is not there**: `list.push(mut m[k], x)` on a key `m` lacks, or a list index past the end, fails the run (§4.4, §4.13), and no key is added. It opens no node. It is a step of the run as an assignment is.
+- **`push` fails only where its place is not there**: `list.push(mut m[k], x)` on a key `m` lacks, or `list.push(mut xs[i], x)` on a list index past the end, fails the run (§4.4, §4.13), where a read of either is `nil` (§3.6), and no key is added. It opens no node. It is a step of the run as an assignment is.
 - **`list` stays the type's name** in a file that imports `std:list`: `list[str]` is the type where a type is written and `list.push` the package's function, as `str` is both (§14.19) and `map` is beside `std:map` (§14.25). A local named `list` is refused where the file imports the package, as `str` is.
 - **`+` and `+=` join no lists** (§3.2, §4.4): `list.push` and `list.concat` are the one way to grow and join a list, and `xs + ys` and `xs += [ x ]` are load errors whose hints write them.
 - **`map`, `filter`, `any`, `all`, `find` and `sort_by` take their proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, an `fn.partial(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)` (§14.21), or a value of a proc type held in a local, a parameter or a field. Each calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree labelled with the name of the proc it holds and the item it was given, `shout("web")`.
@@ -8265,7 +8266,7 @@ main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   // Run the review on the host, with no jail.
   jailed unconfined {
-    with git.worktree(args[0]) {
+    with git.worktree(args[0] ?? "HEAD") {
       match ask reviewer("Review this branch and summarise the risks.") {
         Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
         Err(e) => fail("reviewer: #{e.message}")

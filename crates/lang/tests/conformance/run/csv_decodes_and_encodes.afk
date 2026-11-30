@@ -19,7 +19,7 @@ prices :: service(manual) {
       $ echo #{name} #{oere} [#{note}]
     }
     rows := ok(csv.decode_rows(text, sep=";")) ?? [ ]
-    $ echo #{len(rows)} #{len(rows[0])} #{rows[0][0]} #{rows[1][2]}
+    $ echo #{len(rows)} #{len(rows[0] ?? [ ])} #{(rows[0] ?? [ ])[0] ?? ""} #{(rows[1] ?? [ ])[2] ?? ""}
     out := csv.encode(rows)
     $ printf '%s' #{out}
     back := ok(csv.decode_rows(out)) ?? [ ]

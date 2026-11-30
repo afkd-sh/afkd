@@ -31,7 +31,7 @@ run_one :: proc(step: shared.Step, dir: str) -> bool {
 
 pick :: proc(plan: Plan) -> shared.Step {
   if len(plan.rest) > 0 {
-    return plan.rest[0]
+    return plan.rest[0] ?? plan.step
   }
   plan.step
 }

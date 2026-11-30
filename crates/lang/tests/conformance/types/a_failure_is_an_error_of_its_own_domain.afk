@@ -93,8 +93,9 @@ codex_fields :: proc() {
 }
 
 not_narrowed :: proc(ran: Ran, outcomes: list[afkd.Outcome]) {
+  // error-next: cannot read .error of an afkd.Outcome?, which may be nil // hint: copy it into a local and check that: x := outcomes[0], then if x != nil { … }
   if outcomes[0].error != nil {
-    // error-next: cannot read .message of an afkd.Error?, which may be nil // hint: copy it into a local and check that: x := outcomes[0].error, then if x != nil { … }
+    // error-next: cannot read .error of an afkd.Outcome?, which may be nil // hint: copy it into a local and check that: x := outcomes[0], then if x != nil { … }
     $ echo #{outcomes[0].error.message}
   }
   match ran.result {

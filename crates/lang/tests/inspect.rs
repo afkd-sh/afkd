@@ -25,7 +25,7 @@ Commit_Message :: struct {
 ///
 /// Returns whether it is conventional.
 check_conventional_commit :: proc(message: str) -> bool {
-  return str.contains(str.lines(message)[0], ": ")
+  return str.contains(str.lines(message)[0] ?? "", ": ")
 }
 "#;
 
@@ -251,7 +251,8 @@ fn a_test_that_fails_after_an_inspect_records_nothing() {
 
 test "stops stuck" {
   inspect([ 2 ])
-  _ = [ 1 ][5]
+  zero := 0
+  _ = 1 / zero
 }
 
 test "passes" {
@@ -269,7 +270,7 @@ test "passes" {
     assert_eq!(ran[2], "main passes: ok");
     assert_eq!(
         snapshots,
-        [("daemon.afk".to_owned(), 12, None, "[ 3 ]".to_owned())]
+        [("daemon.afk".to_owned(), 13, None, "[ 3 ]".to_owned())]
     );
 }
 

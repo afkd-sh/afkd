@@ -18,7 +18,7 @@ count :: proc(files: list[Bad_File]) -> int {
 first_path :: proc() -> str {
   files := ok(ask finder("find all invalid files in the dir")) ?? []
   if len(files) == 0 { return "" }
-  files[0].path
+  (files[0] ?? fail("no file")).path
 }
 
 site :: service(manual) {
@@ -30,7 +30,7 @@ site :: service(manual) {
           $ echo "#{bad.path}: #{bad.reason} #{bad.lines["日本"] ?? 0}"
         }
         if len(found) > 1 {
-          $ echo "#{found[1].path} of #{count(found)}"
+          $ echo "#{(found[1] ?? fail("no second file")).path} of #{count(found)}"
         }
       }
       Err(e) => fail("finder: #{e.message}")

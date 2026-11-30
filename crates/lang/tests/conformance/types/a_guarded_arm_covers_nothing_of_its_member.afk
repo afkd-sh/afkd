@@ -13,7 +13,7 @@ lanes_of :: proc(name: str) -> result[list[str], str] {
 
 only_guarded_ok :: proc(name: str) -> str {
   match lanes_of(name) { // error: match does not cover Ok // hint: add an arm for it: Ok(v) => …, or _ => … for the rest
-    Ok(c) if len(c) > 0 => c[0]
+    Ok(c) if len(c) > 0 => c[0] ?? ""
     Err(e) => e
   }
 }
@@ -27,15 +27,15 @@ only_guarded_member :: proc(level: Level) -> int {
 
 guarded_after_unguarded :: proc(name: str) -> str {
   match lanes_of(name) {
-    Ok(c) => c[0]
-    Ok(c) if len(c) > 1 => c[1] // error: Ok has two arms // note: the first is here (daemon.afk:30) // hint: merge them into one arm
+    Ok(c) => c[0] ?? ""
+    Ok(c) if len(c) > 1 => c[1] ?? "" // error: Ok has two arms // note: the first is here (daemon.afk:30) // hint: merge them into one arm
     Err(e) => e
   }
 }
 
 a_str_guard :: proc(name: str) -> str {
   match lanes_of(name) {
-    Ok(c) if c[0] => c[0] // error: a condition is a bool, found str // hint: compare it: c[0] != ""
+    Ok(c) if c[0] ?? "" => c[0] ?? "" // error: a condition is a bool, found str // hint: compare it: c[0] ?? "" != ""
     Ok(_) => ""
     Err(e) => e
   }
@@ -43,7 +43,7 @@ a_str_guard :: proc(name: str) -> str {
 
 an_int_guard :: proc(name: str) -> str {
   match lanes_of(name) {
-    Ok(c) if len(c) => c[0] // error: a condition is a bool, found int // hint: compare it: len(c) > 0
+    Ok(c) if len(c) => c[0] ?? "" // error: a condition is a bool, found int // hint: compare it: len(c) > 0
     Ok(_) => ""
     Err(e) => e
   }
@@ -51,7 +51,7 @@ an_int_guard :: proc(name: str) -> str {
 
 guarded_then_unguarded :: proc(name: str) -> str {
   match lanes_of(name) {
-    Ok(c) if len(c) > 0 => c[0]
+    Ok(c) if len(c) > 0 => c[0] ?? ""
     Ok(_) => ""
     Err(e) if e != "" => e
     Err(_) => "failed"
@@ -60,7 +60,7 @@ guarded_then_unguarded :: proc(name: str) -> str {
 
 guarded_then_any :: proc(name: str) -> str {
   match lanes_of(name) {
-    Ok(c) if len(c) > 0 => c[0]
+    Ok(c) if len(c) > 0 => c[0] ?? ""
     _ => ""
   }
 }
@@ -68,7 +68,7 @@ guarded_then_any :: proc(name: str) -> str {
 an_arm_after_a_guarded_any :: proc(name: str) -> str {
   match lanes_of(name) {
     _ if name == "" => ""
-    Ok(c) => c[0]
+    Ok(c) => c[0] ?? ""
     Err(e) => e
   }
 }

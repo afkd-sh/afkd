@@ -1,0 +1,12 @@
+// case: run
+// spec: 3.6
+// An index past a list's end reads `nil`, so `??` gives the fallback.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    xs := [ "日本", "ünï" ]
+    $ echo #{xs[1] ?? "none"}
+    $ echo #{xs[5] ?? "none"}
+  }
+}

@@ -2078,13 +2078,11 @@ impl<'p> Resolver<'p, '_> {
                 let base = self.run_expr(frame, base)?;
                 let index = self.run_expr(frame, index)?;
                 match (base, index) {
-                    (Value::List(mut items), Value::Int(at)) => {
-                        let len = items.len();
-                        match usize::try_from(at).ok().filter(|&i| i < len) {
-                            Some(i) => Ok(items.swap_remove(i)),
-                            None => Err(Stop::Fail(out_of_range(at, len))),
-                        }
-                    }
+                    // An index out of range is `nil`, as a missing key is (§3.6).
+                    (Value::List(mut items), Value::Int(at)) => Ok(usize::try_from(at)
+                        .ok()
+                        .filter(|&i| i < items.len())
+                        .map_or(Value::Nil, |i| items.swap_remove(i))),
                     // A missing key is `nil` (§5.7).
                     (Value::Map(mut entries), Value::Str(key)) => {
                         Ok(entries.remove(&key).unwrap_or(Value::Nil))

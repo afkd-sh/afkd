@@ -34,7 +34,7 @@ site :: service(manual) {
     $ echo #{str.join(UNIQUE, ",")} / #{str.join(list.unique(WORDS), ",")}
     $ echo #{str.join(MIDDLE, ",")} / #{str.join(list.slice(WORDS, 1, to=3), ",")}
     $ echo #{str.join(KEYS, ",")} / #{str.join(map.keys(AGES), ",")}
-    $ echo #{VALUES[0]} #{VALUES[1]} / #{map.values(AGES)[0]} #{map.values(AGES)[1]}
+    $ echo #{VALUES[0] ?? 0} #{VALUES[1] ?? 0} / #{map.values(AGES)[0] ?? 0} #{map.values(AGES)[1] ?? 0}
     $ echo #{HAS} #{LACKS} / #{map.has_key(AGES, "日本")} #{map.has_key(AGES, "bob")}
     $ echo #{PREFIX} / #{str.slice("naïve — 素朴", 0, to=5)}
   }

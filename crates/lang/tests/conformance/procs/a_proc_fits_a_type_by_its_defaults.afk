@@ -43,5 +43,5 @@ go :: proc() {
   each: proc(c: str, t: int) -> bool = retry
   _ = once(each) // error: expected proc(c: str, t: int = _) -> bool, found proc(c: str, t: int) -> bool // note: parameter step of once is declared here (daemon.afk:28)
   both := [ retry, strict ]
-  _ = once(both[0]) // error: expected proc(c: str, t: int = _) -> bool, found proc(cmd: str, tries: int) -> bool // note: parameter step of once is declared here (daemon.afk:28)
+  _ = once(both[0] ?? retry) // error: expected proc(c: str, t: int = _) -> bool, found proc(cmd: str, tries: int) -> bool // note: parameter step of once is declared here (daemon.afk:28)
 }

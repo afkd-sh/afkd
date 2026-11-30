@@ -21,7 +21,7 @@ site :: service(manual) {
     $ echo #{len(list.unique([ 1, 2, 1, 3, 2 ]))}
     $ echo #{str.join(list.slice([ "a", "b", "c", "d" ], 1, to=3), ",")}
     ages := { ada: 36, "日本": 5 }
-    $ echo #{str.join(map.keys(ages), ",")} #{map.values(ages)[0]} #{map.has_key(ages, "日本")} #{map.has_key(ages, "bob")}
+    $ echo #{str.join(map.keys(ages), ",")} #{map.values(ages)[0] ?? 0} #{map.has_key(ages, "日本")} #{map.has_key(ages, "bob")}
     $ echo #{str.slice("naïve — 素朴", 0, to=5)} #{str.slice("naïve — 素朴", 8)}
   }
 }

@@ -8,13 +8,13 @@ import "std:io"
 
 main :: proc(args: list[str]) {
   orion := afkd.connect("orion")
-  lab := afkd.connect(args[0], password=env.get("LAB_PW") ?? "s3cret-秘密")
+  lab := afkd.connect(args[0] ?? "lab", password=env.get("LAB_PW") ?? "s3cret-秘密")
   match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
     Ok() => { }
     Err(stopped) => fail("stop on orion: #{stopped.message}")
   }
   _ = afkd.start("selfdev.develop", daemon=lab, wait=false)
-  _ = afkd.restart(args[1], wait=true, daemon=lab)
+  _ = afkd.restart(args[1] ?? "selfdev.develop", wait=true, daemon=lab)
   _ = afkd.run("develop.#{len(args)}", wait=true, daemon=orion)
   match afkd.get_capacity("ops.heavy", daemon=lab) {
     Ok(now) => io.println("ops.heavy: #{now}")

@@ -15,6 +15,6 @@ STAGING :: Target {
   host "staging.example.com"
   host "例え.example.com" // error: setting "host" is set twice // note: the first is here (daemon.afk:15) // hint: remove one of them
   pick proc(xs: list[str]) {
-    return xs[0]
+    return xs[0] ?? ""
   }
 }

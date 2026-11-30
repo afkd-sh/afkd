@@ -185,7 +185,7 @@ fn a_script_runs_once_with_its_arguments_verbatim() {
     // The parameter name is free.
     let args_only = place.write(
         "words.afk",
-        "main :: proc(words: list[str]) {\n  $ echo #{len(words)} #{words[4]}\n}\n",
+        "main :: proc(words: list[str]) {\n  $ echo #{len(words)} #{words[4] ?? \"\"}\n}\n",
     );
     let mut argv = vec![args_only.to_str().unwrap()];
     argv.extend(ARGS);
@@ -382,8 +382,10 @@ CHECKS :: [ Check{ name: "日本", pick: first } ]
 COUNTS :: [ Count{ name: "seats", pick: first } ]
 
 main :: proc() {
-  io.println("#{CHECKS[0].name} #{CHECKS[0].pick([ "夜間", "Zoë 🦀" ]) ?? "-"}")
-  io.println("#{COUNTS[0].name} #{COUNTS[0].pick([ 3, 4 ]) ?? 0}")
+  checks := CHECKS[0] ?? fail("no checks")
+  counts := COUNTS[0] ?? fail("no counts")
+  io.println("#{checks.name} #{checks.pick([ "夜間", "Zoë 🦀" ]) ?? "-"}")
+  io.println("#{counts.name} #{counts.pick([ 3, 4 ]) ?? 0}")
 }
 "##,
     );
@@ -524,7 +526,7 @@ forever :: proc(node: Node) -> int {
 
 main :: proc(args: list[str]) {
   mut root := Node{ name: "葉 ✓", children: [] }
-  match int.from_str(args[0]) {
+  match int.from_str(args[0] ?? "") {
     Ok(n) => {
       for i in 1..<n {
         root = Node{ name: "n#{i}", children: [ root ] }
@@ -688,7 +690,7 @@ fn ctrl_c_stops_the_script_after_teardown() {
 
 main :: proc(args: list[str]) {
   with git.worktree("HEAD") {
-    $ sh -c 'echo $$ > "$0"; exec sleep 30' #{args[0]}
+    $ sh -c 'echo $$ > "$0"; exec sleep 30' #{args[0] ?? ""}
     $ echo never
   }
 }
@@ -760,7 +762,7 @@ import "std:time"
 
 main :: proc(args: list[str]) {
   io.println("before #{afkd.is_stopping()} — 前")
-  $ touch #{args[0]}
+  $ touch #{args[0] ?? ""}
   time.sleep(1h)
   io.println("after #{afkd.is_stopping()}")
 }
@@ -798,7 +800,7 @@ fn a_sibling_afk_file_is_never_read() {
     let place = Place::new();
     let script = place.write(
         "s.afk",
-        "main :: proc(args: list[str]) {\n  $ echo ran #{args[0]}\n}\n",
+        "main :: proc(args: list[str]) {\n  $ echo ran #{args[0] ?? \"\"}\n}\n",
     );
     // Each of these is an error or a warning wherever a daemon config's root reads it.
     place.write("broken.afk", "this is :: not { valid\n");
@@ -965,7 +967,7 @@ fn a_broken_script_prints_what_validate_prints() {
         ),
         (
             "re.afk",
-            "import \"std:re\"\n\nmain :: proc(args: list[str]) {\n  hit := ok(re.match(\"(日本\", args[0])) ?? false\n  $ echo #{hit}\n}\n",
+            "import \"std:re\"\n\nmain :: proc(args: list[str]) {\n  hit := ok(re.match(\"(日本\", args[0] ?? \"\")) ?? false\n  $ echo #{hit}\n}\n",
             "invalid pattern \"(日本\" at character 1: unclosed group",
         ),
     ];
@@ -1223,7 +1225,7 @@ fn a_script_runs_through_its_shebang_line() {
     let place = Place::new();
     let script = place.write_executable(
         "hello.afk",
-        "#!/usr/bin/env afkd\nmain :: proc(args: list[str]) {\n  $ echo #{len(args)} #{args[0]} #{args[1]}\n}\n",
+        "#!/usr/bin/env afkd\nmain :: proc(args: list[str]) {\n  $ echo #{len(args)} #{args[0] ?? \"\"} #{args[1] ?? \"\"}\n}\n",
     );
     let out = place.exec(&script, &["a b", "--c"]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
@@ -1898,7 +1900,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     let script = place.write(
         "names.afk",
         &format!(
-            "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok() => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", wait=true, timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := ok(afkd.get_capacity(args[0])) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
+            "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok() => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", wait=true, timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := ok(afkd.get_capacity(args[0] ?? \"\")) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
         ),
     );
     let out = place.run(&[script.to_str().unwrap(), LANE]);
@@ -2380,9 +2382,9 @@ main :: proc(args: list[str]) {
   fix := ok(re.match("(?m)^fix\\(", log)) ?? false
   ids := ok(re.find_all("(?i)proj-(\\d+)", log)) ?? [ ]
   tidy := ok(re.replace("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] ${1}:")) ?? ""
-  io.println("#{fix} #{len(ids)} #{ids[0]} #{ids[2]}")
+  io.println("#{fix} #{len(ids)} #{ids[0] ?? ""} #{ids[2] ?? ""}")
   io.print(tidy)
-  match re.match(args[0], log) {
+  match re.match(args[0] ?? "", log) {
     Ok(hit) => io.println("#{hit}")
     Err(err) => io.println("Err: #{err.message}")
   }
@@ -2511,7 +2513,7 @@ import "std:net"
 Repo :: struct { name: str, open: int }
 
 main :: proc(args: list[str]) {
-  base := args[0]
+  base := args[0] ?? ""
   match net.http_get("#{base}/repos/日本", headers={ accept: "application/json" }) {
     Ok(repo) => {
       found := ok(json.decode[Repo](repo.body)) ?? Repo{ name: "?", open: 0 }
@@ -2527,7 +2529,7 @@ main :: proc(args: list[str]) {
   io.println("#{patched.status} #{patched.body}")
   gone := ok(net.http_get("#{base}/missing")) ?? fail("GET missing")
   io.println("#{gone.status} #{gone.body}")
-  match net.http_get(args[1], timeout=5s) {
+  match net.http_get(args[1] ?? "", timeout=5s) {
     Ok(refused) => io.println("#{refused.status}")
     Err(rerr) => io.println("Err: #{rerr.message}")
   }
@@ -2583,9 +2585,9 @@ import "std:int"
 import "std:io"; import "std:list"
 
 main :: proc(args: list[str]) {
-  text := ok(fs.read_file(args[0])) ?? fail("cannot read #{args[0]}")
+  text := ok(fs.read_file(args[0] ?? "")) ?? fail("cannot read #{args[0] ?? ""}")
   mut sep := ";"
-  if len(args) > 1 { sep = args[1] }
+  if len(args) > 1 { sep = args[1] ?? ";" }
   mut prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=sep) {
     Ok(rows) => prices = rows
@@ -2665,7 +2667,7 @@ Level :: enum { Low, High }
 Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int] }
 
 main :: proc(args: list[str]) {
-  text := ok(fs.read_file(args[0])) ?? fail("cannot read #{args[0]}")
+  text := ok(fs.read_file(args[0] ?? "")) ?? fail("cannot read #{args[0] ?? ""}")
   match json.decode[list[Row]](text) {
     Ok(rows) => {
       for row in rows {
@@ -2674,7 +2676,7 @@ main :: proc(args: list[str]) {
     }
     Err(bad) => {
       io.println("path=#{bad.path} #{bad.message}")
-      fail("#{args[0]} is no list of rows")
+      fail("#{args[0] ?? ""} is no list of rows")
     }
   }
 }
@@ -2730,7 +2732,7 @@ main :: proc() {
   raw := "[\"a\", \"b\"]"
   got := ok(json.decode[list[str]](raw)) ?? [ ]
   also: list[str] = ok(json.decode(raw)) ?? [ ]
-  io.println("#{len(got)} #{len(also)} #{list[0]}")
+  io.println("#{len(got)} #{len(also)} #{list[0] ?? ""}")
 }
 "##,
     );
@@ -2911,7 +2913,7 @@ MADE    :: make()
 NOTHING :: total([ ])
 
 main :: proc() {
-  io.println("#{FIRST.value} #{TWO.value} #{WORKER.name} #{LIST[0].seen[0]} #{MADE.value} #{NOTHING}")
+  io.println("#{FIRST.value} #{TWO.value} #{WORKER.name} #{(LIST[0] ?? fail("no item")).seen[0] ?? 0} #{MADE.value} #{NOTHING}")
   for host in STAGING.hosts {
     io.println("#{host} #{len(STAGING.stages)} #{STAGING.stages[0] == Canary}")
   }
@@ -2951,7 +2953,7 @@ Level :: enum { Low, High }
 Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int], price: float }
 
 main :: proc(args: list[str]) {
-  text := ok(fs.read_file(args[0])) ?? fail("cannot read #{args[0]}")
+  text := ok(fs.read_file(args[0] ?? "")) ?? fail("cannot read #{args[0] ?? ""}")
   mut rows: list[Row] = [ ]
   match json.decode[list[Row]](text) {
     Ok(decoded) => rows = decoded
@@ -2964,7 +2966,7 @@ main :: proc(args: list[str]) {
     list.push(mut raised, copy)
   }
   io.println(json.encode(raised))
-  io.println(json.encode(raised[0], indent=true))
+  io.println(json.encode(raised[0] ?? fail("no rows"), indent=true))
   back := ok(json.decode[list[Row]](json.encode(raised))) ?? [ ]
   io.println("#{back == raised}")
 }
@@ -3051,9 +3053,9 @@ worked :: proc(r: result[nil, git.Error]) -> bool {
 }
 
 main :: proc(args: list[str]) {
-  first := git.clone(args[0], "work — 日本")
+  first := git.clone(args[0] ?? "", "work — 日本")
   io.println("» first #{worked(first)}")
-  match git.clone(args[0], "work — 日本") {
+  match git.clone(args[0] ?? "", "work — 日本") {
     Ok() => { }
     Err(again) => io.println("» again #{again.message}")
   }
@@ -3267,7 +3269,7 @@ import "std:git"
 import "std:io"
 
 main :: proc(args: list[str]) {
-  stopped := match exec([ "git", "rebase", args[0], "main" ]) {
+  stopped := match exec([ "git", "rebase", args[0] ?? "", "main" ]) {
     Ok(_) => 0
     Err(e) => e.code
   }
@@ -3437,8 +3439,8 @@ how :: proc(r: result[nil, git.Error]) -> str {
 }
 
 main :: proc(args: list[str]) {
-  there := args[0]
-  abs := args[1]
+  there := args[0] ?? ""
+  abs := args[1] ?? ""
   fetched := match git.fetch("origin", "conflict", repo=there) {
     Ok(_) => "ok"
     Err(e) => e.message
@@ -3511,7 +3513,7 @@ main :: proc(args: list[str]) {
 import "std:io"
 
 main :: proc(args: list[str]) {
-  match git.rebase("origin/main", repo=args[0]) {
+  match git.rebase("origin/main", repo=args[0] ?? "") {
     Ok() => io.println("» rebased")
     Err(e) => io.println("» refused #{e.message}")
   }
@@ -3569,9 +3571,9 @@ import "std:git"
 import "std:io"
 
 main :: proc(args: list[str]) {
-  there := args[0]
-  here := args[1]
-  out := args[2]
+  there := args[0] ?? ""
+  here := args[1] ?? ""
+  out := args[2] ?? ""
   with git.worktree("HEAD") {
     $ pwd > #{out}/outer-pwd
     with git.worktree("main", repo=there) {
@@ -3582,7 +3584,7 @@ main :: proc(args: list[str]) {
       $ git -C #{there} worktree list --porcelain > #{out}/there-worktrees
     }
   }
-  read := with git.worktree("main", repo=args[3]) {
+  read := with git.worktree("main", repo=args[3] ?? "") {
     $ git -C #{here} worktree list --porcelain > #{out}/here-worktrees-plain
     ok(fs.read_file("there — 日本.md")) ?? "missing"
   }
@@ -3705,7 +3707,7 @@ main :: proc(args: list[str]) {
         r#"import "std:git"
 
 main :: proc(args: list[str]) {
-  with git.worktree("main", repo=args[0]) {
+  with git.worktree("main", repo=args[0] ?? "") {
     $ echo never
   }
 }
@@ -3779,12 +3781,12 @@ import "std:io"
 
 main :: proc(args: list[str]) {
   with git.worktree("HEAD") {
-    $ pwd > #{args[0]}
+    $ pwd > #{args[0] ?? ""}
     _ = fs.write_file("outer — 日本.txt", "outer ✓")
     if args[1] == "default" {
       with git.worktree("HEAD") { io.println("» inner ran") }
     } else {
-      with git.worktree("HEAD", repo=args[1]) { io.println("» inner ran") }
+      with git.worktree("HEAD", repo=args[1] ?? "") { io.println("» inner ran") }
     }
     io.println("» after the inner")
   }
@@ -3857,13 +3859,13 @@ fn each_parallel_branch_inside_a_worktree_cuts_one_of_its_own() {
 
 main :: proc(args: list[str]) {
   with git.worktree("HEAD") {
-    $ pwd > #{args[0]}/outer
+    $ pwd > #{args[0] ?? ""}/outer
     parallel {
       with git.worktree("HEAD") {
-        $ pwd > #{args[0]}/branch-1
+        $ pwd > #{args[0] ?? ""}/branch-1
       }
       with git.worktree("HEAD") {
-        $ pwd > #{args[0]}/branch-2
+        $ pwd > #{args[0] ?? ""}/branch-2
       }
     }
   }
@@ -3919,7 +3921,7 @@ main :: proc(args: list[str]) {
   with env.vars({ PATH: "/nonexistent" }) {
     io.println(os.which("deploy-tool") ?? "none")
   }
-  with env.vars({ PATH: args[0] }) {
+  with env.vars({ PATH: args[0] ?? "" }) {
     io.println(os.which("extra-tool") ?? "none")
   }
 }
@@ -3963,7 +3965,7 @@ import "std:path"
 main :: proc(args: list[str]) {
   io.println(path.abs("notes/今日.md"))
   io.println(path.join([ "/srv/", "/site" ]))
-  report := path.join([ args[0], "logs", "", "rapport — 日本.md" ])
+  report := path.join([ args[0] ?? "", "logs", "", "rapport — 日本.md" ])
   io.println(report)
   io.println(path.base(report))
   io.println(path.dir(report))
@@ -4039,8 +4041,8 @@ main :: proc(args: list[str]) {
     b := str.trim(str.replace(row, "*", ""))
     io.println("[#{b}] #{str.starts_with(b, "afk-")} #{str.contains(str.lower(b), "wip")} #{str.ends_with(b, "日本")}")
   }
-  io.println(str.join(str.split(args[0], " — "), " / "))
-  io.println(str.upper(str.replace(args[0], ".md", "")))
+  io.println(str.join(str.split(args[0] ?? "", " — "), " / "))
+  io.println(str.upper(str.replace(args[0] ?? "", ".md", "")))
 }
 "##,
     );
@@ -4175,7 +4177,7 @@ main :: proc(args: list[str]) {
   io.println(time.format(time.add(day, 24h), "%F %T %Z"))
   twice := ok(time.parse("2026-10-25 02:30", "%F %H:%M")) ?? time.from_unix(0)
   io.println("#{twice} #{twice == now} #{time.to_unix(twice)}")
-  match time.parse(args[0], "%d.%m.%Y") {
+  match time.parse(args[0] ?? "", "%d.%m.%Y") {
     Ok(bad) => io.println("#{time.to_unix(bad)}")
     Err(err) => io.println("Err: #{err.message}")
   }
@@ -4344,7 +4346,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
 fn mixed(home: &Path) -> String {
     let at = |name: &str| home.join(name).display().to_string();
     format!(
-        "#!/usr/bin/env afkd\nimport \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {{\n  on_start proc() {{\n    $ touch {tick_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {tick_ran}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  $ echo main 日本 #{{args[0]}}\n  $ touch {main_ran}\n}}\n\npool :: service(manual) {{\n  instances n(1)\n  description \"工作 — one copy\"\n\n  on_start proc() {{\n    $ touch {pool_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {pool_ran}\n  }}\n}}\n",
+        "#!/usr/bin/env afkd\nimport \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {{\n  on_start proc() {{\n    $ touch {tick_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {tick_ran}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  $ echo main 日本 #{{args[0] ?? \"\"}}\n  $ touch {main_ran}\n}}\n\npool :: service(manual) {{\n  instances n(1)\n  description \"工作 — one copy\"\n\n  on_start proc() {{\n    $ touch {pool_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {pool_ran}\n  }}\n}}\n",
         tick_started = at("tick-started"),
         tick_ran = at("tick-ran"),
         main_ran = at("main-ran"),
@@ -4679,7 +4681,7 @@ fn install_with_no_daemon_copies_and_the_daemon_runs_it() {
 /// choosing, after the service in `b`.
 fn with_main(home: &Path, stem: &str) -> String {
     let main = format!(
-        "main :: proc(args: list[str]) {{\n  $ echo {stem} 主 #{{args[0]}}\n  $ touch {}\n}}\n",
+        "main :: proc(args: list[str]) {{\n  $ echo {stem} 主 #{{args[0] ?? \"\"}}\n  $ touch {}\n}}\n",
         home.join(format!("{stem}-main-ran")).display(),
     );
     let service = format!(
@@ -4770,7 +4772,7 @@ fn two_scripts_take_an_fs_lock_one_after_the_other() {
 import "std:time"
 
 main :: proc(args: list[str]) {
-  who := args[0]
+  who := args[0] ?? ""
   with fs.lock("shared — 日本.lock") {
     _ = fs.append_file("order", "#{who} in\n")
     for _ in 0..<750 {

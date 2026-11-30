@@ -1,13 +1,13 @@
 // case: run
 // spec: 3.6
-// A negative index fails the run as one past the end does, naming the index.
+// A negative index reads `nil` as one past the end does.
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     xs := [ "日本", "ünï" ]
     i := -1
-    $ echo #{xs[0]}
-    $ echo #{xs[i]}
+    $ echo #{xs[0] ?? "none"}
+    $ echo #{xs[i] ?? "none"}
   }
 }

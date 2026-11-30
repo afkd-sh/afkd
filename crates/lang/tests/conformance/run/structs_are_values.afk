@@ -15,7 +15,7 @@ site :: service(manual) {
     grown := grow(AFKD_REPO)
     $ echo #{len(grown.checks)} #{len(AFKD_REPO.checks)} #{grown == AFKD_REPO}
     built := Repo{ path: "#{AFKD_REPO.path}/sub dir", branch: local.branch, checks: grown.checks }
-    $ printf '[%s]\n' #{built.path} #{built.checks[1]}
+    $ printf '[%s]\n' #{built.path} #{built.checks[1] ?? ""}
   }
 }
 

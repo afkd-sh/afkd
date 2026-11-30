@@ -31,7 +31,7 @@ go :: service(manual) {
   on_run proc(_run: afkd.Run) {
     nothing := NOTHING
     listed := LISTED
-    $ echo #{nothing} #{listed[0]} #{FIRST} #{SITE.name}
+    $ echo #{nothing} #{listed[0] ?? ""} #{FIRST} #{SITE.name}
     _ = ok(ask writer("one line — 日本")) ?? ""
   }
 }

@@ -252,7 +252,7 @@ rebuild :: service(fswatch) {
   paths [ "src/", "docs/日本語/" ]
 
   on_run proc(_run: afkd.Run, changes: list[str]) {
-    $ make #{changes[0]}
+    $ make #{changes[0] ?? ""}
   }
 }
 
@@ -1223,7 +1223,7 @@ fn tidier(imports: &str, ns: &str) -> String {
 tidy :: service(manual) {{
   on_run proc(_run: afkd.Run) {{
     rows := {ns}.lines((ok(sh("git branch --list")) ?? fail("no branches")).stdout)
-    first := {ns}.trim(rows[0])
+    first := {ns}.trim(rows[0] ?? "")
     words := {ns}.split(first, "-")
     title := {ns}.join(words, " ")
     plain := {ns}.replace(title, "*", "")

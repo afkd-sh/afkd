@@ -74,7 +74,7 @@ count_dirs :: proc(dirs: list[str]) -> str {
 }
 
 first_dir :: proc(dirs: Dirs) -> Text {
-  dirs[0]
+  dirs[0] ?? ""
 }
 
 owners_of :: proc(owners: Owners) -> Owners {
@@ -105,7 +105,7 @@ listed :: proc(dirs: Paths) -> Outcome {
 
 said :: proc(outcome: Outcome) -> Text {
   match outcome {
-    Ok(dirs) => dirs[0]
+    Ok(dirs) => dirs[0] ?? ""
     Err(why) => why
   }
 }

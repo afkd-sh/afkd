@@ -46,7 +46,7 @@ site :: service(manual) {
     missing: bool = !(xs |> list.contains(5))
     out := (ok(sh("df -k .")) ?? fail("no df")).stdout
     lines := str.lines(out)
-    match lines[1] |> str.trim |> int.from_str {
+    match (lines[1] ?? "") |> str.trim |> int.from_str {
       Ok(kib) => $ echo free #{kib} KiB
       Err(_) => fail("df printed no figure: #{out}")
     }

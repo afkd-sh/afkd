@@ -17,7 +17,7 @@ lanes_of :: proc(name: str) -> result[list[str], str] {
 
 first_lane :: proc(name: str) -> str {
   match lanes_of(name) {
-    Ok(lanes) if len(lanes) > 0 => lanes[0]
+    Ok(lanes) if len(lanes) > 0 => lanes[0] ?? ""
     Ok(_) => ""
     Err(e) if e != "" => e
     Err(_) => "unknown"
@@ -38,7 +38,7 @@ report :: proc(name: str, build: Build) {
   }
   match lanes_of(name) {
     Ok(lanes) if len(lanes) > 0 =>
-      io.println("first of #{len(lanes)}: #{lanes[0]}")
+      io.println("first of #{len(lanes)}: #{lanes[0] ?? ""}")
     _ => io.println("no lanes — 日本")
   }
 }

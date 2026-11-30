@@ -46,7 +46,7 @@ check_conventional_commit :: proc(message: str) -> bool {
   if len(lines) == 0 {
     return false
   }
-  return str.contains(lines[0], ": ") && !str.ends_with(lines[0], ".")
+  return str.contains(lines[0] ?? "", ": ") && !str.ends_with(lines[0] ?? "", ".")
 }
 "#;
 
@@ -264,7 +264,7 @@ check_conventional_commit :: proc(message: str) -> bool {
   if len(lines) == 0 {
     return false
   }
-  str.contains(lines[0], ": ")
+  str.contains(lines[0] ?? "", ": ")
 }
 "#;
 

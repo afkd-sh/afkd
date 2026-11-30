@@ -16,7 +16,7 @@ STAGING :: Target {
   host "staging.example.com"
   pick proc(xs: list[str]) {
     if len(xs) > 0 {
-      return xs[0]
+      return xs[0] ?? ""
     }
   } // error: slot "pick" of "STAGING" can reach its end without returning str // hint: end every path with return or fail(…)
   on_done proc() {

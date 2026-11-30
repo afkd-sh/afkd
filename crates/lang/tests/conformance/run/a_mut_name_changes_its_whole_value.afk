@@ -46,13 +46,13 @@ site :: service(manual) {
     xs[0] = 9
     m["k"] = 4
     map.delete(mut m, "gone")
-    $ echo #{n} #{label} #{left} #{a} #{b} #{s.x} #{xs[0]} #{len(m)} #{m["k"] ?? 0}
+    $ echo #{n} #{label} #{left} #{a} #{b} #{s.x} #{xs[0] ?? 0} #{len(m)} #{m["k"] ?? 0}
 
     mut box := Box{ name: "角 ✓", at: Point{ x: 0, y: 0 } }
     mut grid := [ [ 1, 2 ], [ 3, 4 ] ]
     box.at.x = 6
     grid[1][0] = 8
-    $ echo #{box.name} #{box.at.x} #{grid[1][0]}
+    $ echo #{box.name} #{box.at.x} #{(grid[1] ?? [ ])[0] ?? 0}
 
     match lookup("日本語") {
       Ok(mut v) => {

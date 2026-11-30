@@ -11,7 +11,7 @@ order :: service(interval) {
   every 1h
   on_run proc(_run: afkd.Run) {
     issues := ok(linear.issues(WS, "Todo")) ?? fail("no issues")
-    first := issues[0]
+    first := issues[0] ?? fail("no issue")
     note := ok(linear.comment(WS, first, "first — 最初")) ?? fail("no comment")
     reply := ok(linear.comment(WS, first, "second\nline two")) ?? fail("no reply")
     _ = linear.update(WS, note, "x") // error: expected linear.Issue, found linear.Comment // note: parameter issue of linear.update takes a linear.Issue // note: "note" is a linear.Comment, declared here (daemon.afk:15)

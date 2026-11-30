@@ -4043,7 +4043,7 @@ fn a_parallel_for_gives_its_list_in_loop_order_whichever_item_ends_first() {
     // Under `max=2` the first item trails until the second has closed, and the third starts
     // after: the list is still the items' values in the loop's order.
     let h = Harness::new(
-        "words := parallel(max=2) for w in [ \"trail\", \"日本\", \"ü\" ] {\n  $ #{w}\n  w\n}\n$ echo #{len(words)} #{words[0]} #{words[1]} #{words[2]}",
+        "words := parallel(max=2) for w in [ \"trail\", \"日本\", \"ü\" ] {\n  $ #{w}\n  w\n}\n$ echo #{len(words)} #{words[0] ?? \"\"} #{words[1] ?? \"\"} #{words[2] ?? \"\"}",
         "",
     );
     let gate = Arc::default();
@@ -5312,7 +5312,7 @@ repo_dirs :: proc() -> list[str] {
 ///
 /// Returns its dir.
 app_dir :: proc() -> str {
-  repo_dirs()[0]
+  repo_dirs()[0] ?? ""
 }
 
 repo_jail :: jail {
@@ -6897,7 +6897,7 @@ fn a_plugin_reply_holds_its_value_and_declared_fields() {
     let h = Harness::files(&[(
         "daemon.afk",
         &scorer_program(
-            "match ask scorer(\"score it\") {\n  Ok(r) => $ echo #{r.value} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}\n  Err(e) => fail(e.message)\n}",
+            "match ask scorer(\"score it\") {\n  Ok(r) => $ echo #{r.value} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1] ?? \"\"}\n  Err(e) => fail(e.message)\n}",
         ),
     )]);
     h.worker
@@ -10049,7 +10049,7 @@ show_rows :: proc(text: str, sep: str) -> str {
   match csv.decode_rows(text, sep=sep) {
     Ok(rows) => {
       mut out := "#{len(rows)}:"
-      for row in rows { out = "#{out} [#{row[0]}|#{row[1]}]" }
+      for row in rows { out = "#{out} [#{row[0] ?? "?"}|#{row[1] ?? "?"}]" }
       return out
     }
     Err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
@@ -11349,9 +11349,9 @@ site :: service(manual) {
           $ echo #{c.key} #{c.title}
         }
         if len(cards) > 1 {
-          kanban.link("blocks — 先", cards[1], to=cards[0])
+          kanban.link("blocks — 先", cards[1] ?? fail("no second"), to=cards[0] ?? fail("no first"))
         }
-        kanban.link("alone", cards[0])
+        kanban.link("alone", cards[0] ?? fail("no first"))
       }
       Err(e) => {
         $ echo refused #{e.message}
@@ -13065,7 +13065,7 @@ site :: service(manual) {
     $ echo #{ws.api_key}
     mut wss: list[tracker.Workspace] = [ ws ]
     wss[0].api_key = "tok-third"
-    $ echo #{wss[0].api_key}
+    $ echo #{(wss[0] ?? ws).api_key}
     mut n := 0
     ws.api_key, n = pair()
     $ echo #{ws.api_key} n=#{n}
@@ -13211,16 +13211,16 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     both := tracker.Workspace{ watch: watched(), api_key: keyed() }
     ws := Acct{ watch: [ High ], api_key: "tok-alias" }
-    $ echo #{ws.api_key} #{ws.base_url} #{ws.watch[0]}
-    $ echo #{HOME_WS.api_key} #{HOME_WS.base_url} #{HOME_WS.watch[0]}
+    $ echo #{ws.api_key} #{ws.base_url} #{ws.watch[0] ?? tracker.Priority.Low}
+    $ echo #{HOME_WS.api_key} #{HOME_WS.base_url} #{HOME_WS.watch[0] ?? tracker.Priority.Low}
     if ws.base_url == HOME_WS.base_url && both.base_url == ws.base_url {
       $ echo same
     }
     far := accounts.Acct{ api_key: "tok-package" }
-    $ echo #{far.api_key} #{far.watch[0]} #{accounts.Prio.Low}
+    $ echo #{far.api_key} #{far.watch[0] ?? accounts.Prio.Low} #{accounts.Prio.Low}
     Local :: tracker.Workspace
     near := Local{ api_key: "tok-local" }
-    $ echo local #{near.api_key} #{near.base_url} #{near.watch[0]}
+    $ echo local #{near.api_key} #{near.base_url} #{near.watch[0] ?? tracker.Priority.Low}
   }
 }
 "#,

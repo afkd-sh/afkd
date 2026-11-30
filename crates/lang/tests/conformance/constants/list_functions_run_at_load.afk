@@ -56,6 +56,6 @@ load :: service(manual) {
     $ echo #{str.join(list.map(SIZES, int.to_str), ", ")}
     shipped := list.map(CARDS, PIPE)
     $ echo #{str.join(shipped, ", ")}
-    $ echo #{PIPE(CARDS[0])}
+    $ echo #{PIPE(CARDS[0] ?? fail("no cards"))}
   }
 }

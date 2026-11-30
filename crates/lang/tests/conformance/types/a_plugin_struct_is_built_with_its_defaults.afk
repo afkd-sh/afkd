@@ -36,6 +36,6 @@ nightly :: service(interval) {
         $ echo "#{w.base_url}"
       }
     }
-    $ echo "#{len(all)} #{STAGING.watch[0]}"
+    $ echo "#{len(all)} #{STAGING.watch[0] ?? tracker.Priority.Urgent}"
   }
 }

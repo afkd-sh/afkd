@@ -822,7 +822,7 @@ nightly :: service(daily) {
 
 - `name :: proc(parameters) -> T { … }` declares a proc at the top level of the file. Its name is `lower_snake`, as a service's is.
 - `-> bool` is the type it returns, and the body's last expression, the `match`, is the value it gives back: `true` or `false`, from the arm that runs. `return value` gives one back early, from inside an `if` or a loop. A proc that returns nothing, such as `note`, leaves the arrow out.
-- An `if` with an `else` gives a value the same way, the last line of the branch that runs: `word := if passed { "pass" } else { "fail" }`. Every branch gives one type, except that a branch of `nil` beside one of a type `X`, in either order, makes the value an `X?`: `card := if len(cards) > 0 { cards[0] } else { nil }` is a `Card?`, read with `card ?? fallback` or `if card != nil { … }`. Without the `else` it gives none, so using one as a value is a load error whose hint adds the `else`.
+- An `if` with an `else` gives a value the same way, the last line of the branch that runs: `word := if passed { "pass" } else { "fail" }`. Every branch gives one type, except that a branch of `nil` beside one of a type `X`, in either order, makes the value an `X?`: `card := if title != "" { Card{ title } } else { nil }` is a `Card?`, read with `card ?? fallback` or `if card != nil { … }`. Without the `else` it gives none, so using one as a value is a load error whose hint adds the `else`.
 - A call is the name and its arguments. A call that returns a value goes wherever the value does, here a condition, and one that returns nothing is a statement of its own.
 - A proc may call itself, directly or through other procs, up to 256 calls deep: a call past that fails the run.
 
@@ -1002,7 +1002,7 @@ route :: service(manual) {
 - `match` takes an enum value too, one arm per member, as `Low => …`. A member that carries values, declared `Failed(str, int)` and built `Failed("red", 101)`, is matched with a place for each value: `Failed(why, _) => fail(why)`.
 - A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, but arms of `nil` beside arms of a type `X` give an `X?`, and an arm that ends in `fail(…)` or `return` fits beside any.
 - A place may be a literal as well as a name: `Ok([]) => return 0, []` takes only an empty list, and the `Ok(w) => w` arm below it takes every other one. A literal arm covers nothing by itself, so each case still needs an arm without literals, or `_`.
-- An arm may take a guard, `if <condition>` after its pattern: `Ok(c) if len(c) > 0 => c[0]` runs only for a result that worked with a non-empty list, and any other value goes on to the next arm, such as `_ => nil`. The guard sees the names the pattern binds, runs only once the pattern took the value, and covers nothing, as a literal arm does.
+- An arm may take a guard, `if <condition>` after its pattern: `Ok(c) if len(c) > 3 => "many"` runs only for a result that worked with more than three items, and any other value goes on to the next arm, such as `_ => nil`. The guard sees the names the pattern binds, runs only once the pattern took the value, and covers nothing, as a literal arm does.
 - `ok` is a prelude function: `ok(r)` gives the `Ok` value, or `nil` on `Err`, so `ok(r) ??` gives the value or the fallback. `??` takes a `T?` alone: a result on its left is a load error, because an error says what went wrong and a fallback over it would hide it.
 
 Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), [results](reference.md#213-results), [`match`](reference.md#414-match).
@@ -2328,7 +2328,7 @@ Four things do:
 - a `$` line on its own, when its command exits non-zero, is killed, or times out;
 - `fail(…)`;
 - a proc whose body failed, since its caller cannot catch the failure;
-- a fault at run time, such as an index out of range or a division by zero.
+- a fault at run time, such as a write to an index out of range or a division by zero.
 
 <!-- validate: decl -->
 ```afk
@@ -2445,13 +2445,13 @@ out := match df_ran {
   Err(e) => fail("df: #{e.message}")
 }
 lines := str.lines(out)
-match lines[1] |> str.trim |> int.from_str {
+match (lines[1] ?? "") |> str.trim |> int.from_str {
   Ok(kib) => $ echo #{kib} KiB free
   Err(_) => fail("df printed no figure: #{out}")
 }
 ```
 
-- `lines[1] |> str.trim |> int.from_str` is the call `int.from_str(str.trim(lines[1]))`: it trims the line, then parses it, and the `match` reads the parse's result. `x |> f(a)` is `f(x, a)`, so a call after `|>` writes only the arguments after the first.
+- `(lines[1] ?? "") |> str.trim |> int.from_str` is the call `int.from_str(str.trim(lines[1] ?? ""))`: it trims the line, then parses it, and the `match` reads the parse's result. `x |> f(a)` is `f(x, a)`, so a call after `|>` writes only the arguments after the first.
 - A chain too long for its line is broken before each `|>`, one step a line, and `afkd fmt` writes a long one so.
 
 **Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and `json.decode` reads it whole as a type the config declares for it, so a loop over the rows of an answer is written in afk:
@@ -2491,19 +2491,20 @@ Full rules: [error types](reference.md#29-error-types), [failure rules](referenc
 
 ### 10.4 When a value is missing
 
-A missing value is not a failure. Reading a key a map does not have, and `env.get` of a variable that is not set, give `nil`:
+A missing value is not a failure. Reading a key a map does not have, an index a list does not reach, past its end or below `0`, and `env.get` of a variable that is not set, give `nil`:
 
 <!-- validate: steps -->
 ```afk
 owners := { api: "backend", web: "frontend — フロント" }
 team := owners["docs"] ?? "everyone"
+first := str.split(team, " ")[0] ?? "nobody"
 token := env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")
 with env.vars({ GH_TOKEN: token }) {
-  $ gh issue create --title "nightly failed" --label #{team} --body-file $AFKD_SCRATCH_DIR/report.md
+  $ gh issue create --title "nightly failed" --label #{team} --assignee #{first} --body-file $AFKD_SCRATCH_DIR/report.md
 }
 ```
 
-- `??` gives a fallback for `nil`, so `team` is `everyone` when `owners` has no `docs`.
+- `??` gives a fallback for `nil`, so `team` is `everyone` when `owners` has no `docs`, and `first` is `nobody` for a list with no item `0`. A list read, `xs[i]`, is a `T?` as a map read is. Writing to an index the list lacks, `xs[i] = v`, is a fault, and fails the run.
 - `fail(…)` stands wherever a value does, so `?? fail(…)` turns a missing value into a failure where it is one: without `GH_TOKEN`, the run fails there.
 - On a call that returns a result, `ok(…)` gives the `Ok` value, or `nil` on an `Err`, so `ok(…) ??` takes a fallback: `ok(fs.read_file("NOTES.md")) ?? ""`. A result on the left of `??` itself is a load error, `?? takes a T?, found result[str, fs.Error]`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
 
@@ -3693,7 +3694,7 @@ main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   // Run the review on the host, with no jail.
   jailed unconfined {
-    with git.worktree(args[0]) {
+    with git.worktree(args[0] ?? "HEAD") {
       match ask reviewer("Review this branch and summarise the risks.") {
         Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
         Err(e) => fail("reviewer: #{e.message}")

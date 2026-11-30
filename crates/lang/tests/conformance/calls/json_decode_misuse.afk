@@ -18,7 +18,7 @@ helper :: proc() -> int {
 }
 
 main :: proc(args: list[str]) {
-  t := args[0]
+  t := args[0] ?? ""
   _n := 1
   _ = json.decode[n](t) // error: unknown type "n"
   _ = json.decode[args](t) // error: unknown type "args"

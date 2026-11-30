@@ -7,7 +7,7 @@ import "std:json"
 import "@test/kanban"
 
 main :: proc(args: list[str]) {
-  t := args[0]
+  t := args[0] ?? ""
   _ = json.decode[kanban.move_to](t) // error: plugin kanban has no handle type "move_to" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
   _ = json.decode[kanban.Card](t) // error: json.decode reads JSON data, not a kanban.Card
   _ = json.decode[kanban.Crad](t) // error: plugin kanban has no handle type "Crad" // hint: did you mean "kanban.Card"?

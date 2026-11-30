@@ -19,8 +19,8 @@ site :: service(manual) {
     m["k"] = "#{m["k"] ?? ""}1"
     m[key] = "#{m[key] ?? ""}2"
     mut xs := [ "x", "y" ]
-    xs[1] = "#{xs[1]}🦀"
-    $ printf '[%s]\n' #{full} #{label} #{m["k"] ?? "?"} #{m[key] ?? "?"} #{xs[1]} #{URL} #{"#{BASE}/api"} #{"a#{first}" == "aZoë"}
+    xs[1] = "#{xs[1] ?? ""}🦀"
+    $ printf '[%s]\n' #{full} #{label} #{m["k"] ?? "?"} #{m[key] ?? "?"} #{xs[1] ?? ""} #{URL} #{"#{BASE}/api"} #{"a#{first}" == "aZoë"}
     $ echo #{first} + #{last}
   }
 }

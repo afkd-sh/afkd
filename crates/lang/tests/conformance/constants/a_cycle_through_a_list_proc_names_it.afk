@@ -5,7 +5,7 @@
 import "std:list"
 
 add_root :: proc(dir: str) -> str {
-  "#{ROOTS[0]}/#{dir}"
+  "#{ROOTS[0] ?? ""}/#{dir}"
 }
 
 ROOTS :: list.map([ "a — 日本" ], add_root) // error: constant cycle: ROOTS -> add_root -> ROOTS // hint: a constant cannot depend on itself

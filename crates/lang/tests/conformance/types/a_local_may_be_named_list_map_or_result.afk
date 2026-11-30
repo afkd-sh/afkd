@@ -15,7 +15,7 @@ site :: service(manual) {
     rows := ok(json.decode[list[str]]("[\"日本\", \"Zoë 🦀\"]")) ?? [ ]
     counts := ok(json.decode[map[str, int]]("{\"夜間\": 1, \"ünï\": 2}")) ?? { }
     nested := ok(json.decode[list[map[str, int]]]("[{\"🦀\": 3}]")) ?? [ ]
-    night := ok(json.decode[str](list[0])) ?? ""
+    night := ok(json.decode[str](list[0] ?? "")) ?? ""
     total := map["a"] ?? 0
     sizes := len(list) + len(map) + len(rows) + len(counts) + len(nested)
     match result {

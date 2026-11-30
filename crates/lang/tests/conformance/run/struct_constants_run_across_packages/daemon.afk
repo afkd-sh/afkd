@@ -10,7 +10,7 @@ import "team"
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     team.DEV_TEAM.on_done()
-    $ echo #{team.DEV_TEAM.key} #{team.DEV_TEAM.labels[1]}
+    $ echo #{team.DEV_TEAM.key} #{team.DEV_TEAM.labels[1] ?? ""}
     ship(OPS_TEAM)
   }
 }
@@ -24,6 +24,6 @@ OPS_TEAM :: team.Team {
 }
 
 ship :: proc(t: team.Team) {
-  $ echo #{t.key} #{t.labels[0]}
+  $ echo #{t.key} #{t.labels[0] ?? ""}
   t.on_done()
 }

@@ -60,7 +60,7 @@ worked_out :: proc() -> str {
   cells := ok(csv.decode_rows("a;b\n", sep=";")) ?? [ ]
   text := str.trim(csv.encode([ [ "x", "y,z" ] ]))
   picked := "#{len(list.unique([ 1, 1, 2 ]))} #{list.contains(map.values({ a: 1 }), 1)} #{map.has_key({ a: 1 }, "a")}"
-  "#{joined} #{quiet} #{marks} #{lines} #{dir} #{file} #{nums} #{valid} #{found} #{why} #{parsed} #{shown} #{rows[0]["port"] ?? ""} #{cells[0][1]} #{text} #{picked}"
+  "#{joined} #{quiet} #{marks} #{lines} #{dir} #{file} #{nums} #{valid} #{found} #{why} #{parsed} #{shown} #{(rows[0] ?? { })["port"] ?? ""} #{(cells[0] ?? [ ])[1] ?? ""} #{text} #{picked}"
 }
 
 /// Hello to `name`, upper case by default.

@@ -50,13 +50,13 @@ rows :: service(manual) {
     row := first(seats) ?? Row{ name: "nobody", seats: 0 }
     io.println("#{row.name} #{row.seats}")
     pair := both("a — 甲", "b")
-    io.println("#{len(pair)} #{pair[0]}")
+    io.println("#{len(pair)} #{pair[0] ?? ""}")
     n, word := swap[str, int]("x", 2)
     io.println("#{n} #{word}")
     gone: str = none() ?? "none read"
     io.println(gone)
     wrapped := list.map(names, wrap)
-    io.println("#{len(wrapped)} #{wrapped[1][0]}")
+    io.println("#{len(wrapped)} #{(wrapped[1] ?? [ ])[0] ?? ""}")
     io.println("#{apply(same, 41) + 1} #{apply(same, "夜")}")
   }
 }

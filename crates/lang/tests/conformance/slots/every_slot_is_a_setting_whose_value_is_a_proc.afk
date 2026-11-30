@@ -56,6 +56,6 @@ Target :: struct {
 STAGING :: Target {
   host "例え.example.com"
   pick proc(xs: list[str]) {
-    return xs[0]
+    return xs[0] ?? ""
   }
 }

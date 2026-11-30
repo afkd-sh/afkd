@@ -7,7 +7,7 @@ import "std:fn"; import "std:list"
 import "std:io"
 
 loop :: proc(x: int) -> int {
-  list.map([ x ], loop)[0]
+  list.map([ x ], loop)[0] ?? 0
 }
 
 back :: proc(s: str) -> int { len(s) }

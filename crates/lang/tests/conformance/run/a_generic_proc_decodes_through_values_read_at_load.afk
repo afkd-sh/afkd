@@ -19,7 +19,7 @@ WORDS :: [ Word_Reader{ name: "words", read: read_as } ]
 
 COUNTS :: [ Count_Reader{ name: "counts", read: read_as } ]
 
-ALSO :: WORDS[0]
+ALSO :: WORDS[0] ?? fail("no words reader")
 
 count :: proc(text: str, by: proc(text: str) -> result[list[int], json.Error] = read_as) -> int {
   len(ok(by(text)) ?? [ ])
@@ -55,20 +55,22 @@ NIGHT :: Source {
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    words := ok(WORDS[0].read("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
-    $ echo #{WORDS[0].name}: #{len(words)} #{words[1]}
-    nums := ok(COUNTS[0].read("[3, 4, 5]")) ?? [ ]
-    $ echo #{COUNTS[0].name}: #{nums[0] + nums[2]}
+    word_reader := WORDS[0] ?? fail("no words reader")
+    count_reader := COUNTS[0] ?? fail("no counts reader")
+    words := ok(word_reader.read("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
+    $ echo #{word_reader.name}: #{len(words)} #{words[1] ?? ""}
+    nums := ok(count_reader.read("[3, 4, 5]")) ?? [ ]
+    $ echo #{count_reader.name}: #{(nums[0] ?? 0) + (nums[2] ?? 0)}
     also := ok(ALSO.read("[\"日本 ✓\"]")) ?? [ ]
-    $ echo #{ALSO.name}: #{also[0]}
+    $ echo #{ALSO.name}: #{also[0] ?? ""}
     $ echo default: #{count("[1, 2, 3, 4]")}
     flags: list[bool] = ok(read_all("[true, false]")) ?? [ ]
     names: list[str] = ok(read_all("[\"a\", \"b\", \"c\"]")) ?? [ ]
-    $ echo defaults: #{len(flags)} #{flags[0]} #{len(names)}
+    $ echo defaults: #{len(flags)} #{flags[0] ?? false} #{len(names)}
     seats: list[int] = ok(read_each("[7, 8]")) ?? [ ]
     marks: list[str] = ok(read_each("[\"夜間 ✓\"]")) ?? [ ]
-    $ echo made at load: #{seats[0] + seats[1]} #{marks[0]}
+    $ echo made at load: #{(seats[0] ?? 0) + (seats[1] ?? 0)} #{marks[0] ?? ""}
     slot := ok(NIGHT.read("[\"夜\"]")) ?? [ ]
-    $ echo #{NIGHT.name}: #{slot[0]}
+    $ echo #{NIGHT.name}: #{slot[0] ?? ""}
   }
 }

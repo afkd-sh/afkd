@@ -33,5 +33,5 @@ STAGING :: Target {
 }
 
 first :: proc(hosts: list[str]) -> str {
-  hosts[0]
+  hosts[0] ?? ""
 }

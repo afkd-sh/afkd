@@ -22,10 +22,10 @@ joins :: proc(first: str, last: str, mut name: str, ~n: int, ~key: str) {
   m["k"] = "#{m["k"] ?? ""}x"
   m[key] = "#{m[key] ?? ""}y"
   mut xs: list[str] = [ "a", "b" ]
-  xs[0] = "#{xs[0]}z"
+  xs[0] = "#{xs[0] ?? ""}z"
   t := env.get("T")
   if t != nil {
     $ echo #{"#{t}/x"}
   }
-  $ echo #{full} #{same} #{label} #{name} #{join(URL, label)} #{xs[0]}
+  $ echo #{full} #{same} #{label} #{name} #{join(URL, label)} #{xs[0] ?? ""}
 }

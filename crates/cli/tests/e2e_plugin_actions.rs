@@ -748,7 +748,7 @@ order :: service(interval) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
     issues := ok(tracker.issues(TEAM)) ?? fail("no issues")
-    lead := issues[0]
+    lead := issues[0] ?? fail("no lead")
     tracker.move_to(TEAM, lead)
     for issue in list.slice(issues, 1) {{
       tracker.relate(TEAM, issue, lead)

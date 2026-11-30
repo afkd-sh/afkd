@@ -16,6 +16,6 @@ deploy_target :: struct { host: str } // error: struct "deploy_target" is not ca
 STAGING :: Target {
   host "staging.example.com"
   pick proc(xs: list[str]) {
-    return xs[0]
+    return xs[0] ?? ""
   }
 }

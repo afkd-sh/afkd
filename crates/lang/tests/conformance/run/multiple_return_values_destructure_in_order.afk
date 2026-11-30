@@ -17,7 +17,7 @@ site :: service(manual) {
     n, names := counted([ "it's", "" ])
     $ echo #{head} #{tail} #{head2} #{a} #{m["k"] ?? "?"}
     $ printf '[%s]\n' #{q} #{u} #{rest}
-    $ printf '[%s]\n' #{n} #{names[0]} #{names[1]}
+    $ printf '[%s]\n' #{n} #{names[0] ?? ""} #{names[1] ?? ""}
   }
 }
 

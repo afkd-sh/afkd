@@ -45,11 +45,13 @@ go :: proc() {
 
   steps := [ retry ]
   says := [ notify ]
-  _ = says[0]("deployed — 配備 ✓") // error: missing argument via of says[0]
-  _ = steps[0]("cargo test", pase=1m) // error: steps[0] has no parameter "pase" // hint: did you mean "pause"?
-  _ = steps[0](cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
-  _ = steps[0]("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: pause=5m
-  _ = steps[0]("cargo test", pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
+  first_say := says[0] ?? notify
+  first_step := steps[0] ?? retry
+  _ = first_say("deployed — 配備 ✓") // error: missing argument via of first_say
+  _ = first_step("cargo test", pase=1m) // error: first_step has no parameter "pase" // hint: did you mean "pause"?
+  _ = first_step(cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
+  _ = first_step("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: pause=5m
+  _ = first_step("cargo test", pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
 
   hooks := Hooks{ step: retry, say: notify }
   _ = hooks.say("deployed — 配備 ✓") // error: missing argument via of hooks.say

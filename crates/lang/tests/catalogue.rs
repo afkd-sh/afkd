@@ -1982,7 +1982,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_proc_field_can_reach_its_end",
             "slot \"pick\" of \"STAGING\" can reach its end without returning str",
-            "Target :: struct { pick: proc(xs: list[str]) -> str }\n\nSTAGING :: Target {\n  pick proc(xs: list[str]) {\n    if len(xs) > 0 {\n      return xs[0]\n    }\n  }\n}\n",
+            "Target :: struct { pick: proc(xs: list[str]) -> str }\n\nSTAGING :: Target {\n  pick proc(xs: list[str]) {\n    if len(xs) > 0 {\n      return xs[0] ?? \"\"\n    }\n  }\n}\n",
         ),
         main_case(
             "check/with_takes_a_scope",

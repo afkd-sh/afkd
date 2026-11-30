@@ -1089,7 +1089,7 @@ impl<'a> Writer<'a> {
             match *holds {
                 Holds::Value(ty, _) if ty == want => choices.push(name.clone()),
                 Holds::Value(Ty::Ints, false) if want == Ty::Int => {
-                    choices.push(format!("{name}[0]"));
+                    choices.push(format!("({name}[0] ?? 0)"));
                 }
                 Holds::Value(Ty::Texts, false) if want == Ty::Text => {
                     choices.push(format!("({name}[\"k\"] ?? \"none\")"));

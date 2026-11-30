@@ -102,13 +102,15 @@ nightly :: proc() {
   _ = SAY("deployed", via="mail")
 
   steps := [ retry ]
-  _ = steps[0]("cargo build")
-  _ = steps[0]("cargo test", 5)
-  _ = steps[0]("cargo test --workspace", 5, pause=1m)
-  _ = steps[0]("make — テスト", pause=1m)
+  first_step := steps[0] ?? retry
+  _ = first_step("cargo build")
+  _ = first_step("cargo test", 5)
+  _ = first_step("cargo test --workspace", 5, pause=1m)
+  _ = first_step("make — テスト", pause=1m)
   says := [ notify ]
-  _ = says[0]("deployed 日本 ✓", via="mail ✉")
-  _ = says[0]("deployed", via="mail", loud=true)
+  first_say := says[0] ?? notify
+  _ = first_say("deployed 日本 ✓", via="mail ✉")
+  _ = first_say("deployed", via="mail", loud=true)
   for step in steps {
     _ = step("cargo build")
   }

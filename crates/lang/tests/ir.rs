@@ -1374,13 +1374,13 @@ go :: proc(x: str, lines: list[str]) -> str {
             "x |> str.trim",
             "x |> label(3, sep=\" — 日本\")",
             "x |> str.upper",
-            "lines[1] |> str.trim |> int.from_str",
+            "(lines[1] ?? \"\") |> str.trim |> int.from_str",
         ]),
         procs([
             "str.trim(x)",
             "label(x, 3, sep=\" — 日本\")",
             "str.upper(x)",
-            "int.from_str(str.trim(lines[1]))",
+            "int.from_str(str.trim(lines[1] ?? \"\"))",
         ])
     );
 }
@@ -1907,7 +1907,7 @@ STAGING :: Target {
 }
 
 first_host :: proc(hosts: list[str]) -> str {
-  hosts[0]
+  hosts[0] ?? ""
 }
 "#,
         &[],

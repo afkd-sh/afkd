@@ -63,7 +63,7 @@ hold[B] :: proc(x: B) -> B {
 }
 
 first_of :: proc(w: Wrap[int], same: Id[str], deep: Deep) -> int {
-  w[0] + len(same) + len(deep)
+  (w[0] ?? 0) + len(same) + len(deep)
 }
 
 held :: proc(h: Slot[Deep]) -> int {
@@ -92,8 +92,8 @@ read :: proc() -> int {
   wrapped := Wrapped{ value: [ 9 ], seen: [ ] }
   expected: Wrapped[str] = Wrapped{ value: [ ], seen: [ ] }
   job := named(Job{ name: "Ålesund" })
-  $ echo "#{many[0].value} #{swapped.first} #{fixed.second} #{given.second} #{len(forest)} #{job}"
+  $ echo "#{(many[0] ?? fail("no slot")).value} #{swapped.first} #{fixed.second} #{given.second} #{len(forest)} #{job}"
   total := unslot(one) + written.value + swapped.second + fixed.first + ints.value
   kept := keep(3) + hold(4) + first_of([ 5 ], "夜", [ ]) + held(Box{ value: [ ], seen: [ ] })
-  total + len(ok(parsed) ?? [ ]) + dup.second + wrapped.value[0] + len(expected.seen) + kept
+  total + len(ok(parsed) ?? [ ]) + dup.second + (wrapped.value[0] ?? 0) + len(expected.seen) + kept
 }

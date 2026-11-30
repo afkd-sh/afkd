@@ -24,8 +24,8 @@ main :: proc(args: list[str]) {
   _ = afkd.connect("build-box.lan:8788")
   _ = afkd.connect("[2001:db8::1]:9000")
   _ = afkd.connect("::1")
-  _ = afkd.connect(args[0])
-  _ = afkd.connect("#{args[0]}:9000")
+  _ = afkd.connect(args[0] ?? "orion")
+  _ = afkd.connect("#{args[0] ?? "orion"}:9000")
   d := afkd.connect("orion", password="s3cret")
   _ = afkd.connect("orion", "s3cret") // error: password is named-only // hint: pass it by name: password="s3cret"
   _ = afkd.connect(8788) // error: expected str, found int // note: parameter endpoint of afkd.connect takes a str

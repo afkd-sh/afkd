@@ -277,7 +277,8 @@ impl<'a> Checker<'a> {
             }
         }
         let ty = self.expr(sc, item, None, VALUE);
-        // A map read in code is a `T?` (§6.5), so a map of procs is read as an optional one.
+        // A map or list read in code is a `T?` (§3.6, §6.5), so a map or list of procs is
+        // read as an optional one.
         let proc_value = match &ty {
             Type::Proc(_) => true,
             Type::Optional(inner) => {
@@ -300,7 +301,7 @@ impl<'a> Checker<'a> {
                 self.push(sc.file, std_function(item, shown, std.as_deref(), form));
                 Item::Reported
             }
-            // Report it as the proc it holds, the nil of a map read aside.
+            // Report it as the proc it holds, the nil of a map or list read aside.
             Holds::Composed => Item::Other(ty.non_nil().clone()),
             Holds::Run => Item::Run(ty.non_nil().clone()),
         }

@@ -55,9 +55,14 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     rows: list[Row] = ok(json.decode(TEXT)) ?? [ ]
 
-    io.println("load rows: #{len(ROWS)} #{ROWS[0].name} #{ROWS[0].level} #{ROWS[0].seats ?? -1} #{ROWS[1].name} #{ROWS[1].level} #{ROWS[1].seats ?? -1}")
-    io.println("run  rows: #{len(rows)} #{rows[0].name} #{rows[0].level} #{rows[0].seats ?? -1} #{rows[1].name} #{rows[1].level} #{rows[1].seats ?? -1}")
-    io.println("load called: #{len(LOADED)} #{LOADED[1].name} #{len(NONE)}")
+    first := ROWS[0] ?? fail("no first row")
+    second := ROWS[1] ?? fail("no second row")
+    run_first := rows[0] ?? fail("no first row")
+    run_second := rows[1] ?? fail("no second row")
+    loaded := LOADED[1] ?? fail("no loaded row")
+    io.println("load rows: #{len(ROWS)} #{first.name} #{first.level} #{first.seats ?? -1} #{second.name} #{second.level} #{second.seats ?? -1}")
+    io.println("run  rows: #{len(rows)} #{run_first.name} #{run_first.level} #{run_first.seats ?? -1} #{run_second.name} #{run_second.level} #{run_second.seats ?? -1}")
+    io.println("load called: #{len(LOADED)} #{loaded.name} #{len(NONE)}")
     io.println("load nobody: #{NOBODY == nil}")
     io.println("load levels: #{len(LEVELS)}")
     io.println("load ok: #{FINE_WHY}")

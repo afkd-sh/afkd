@@ -15,6 +15,6 @@ STAGING :: Target {
   host    "staging.example.com"
   retires 5 // error: unknown setting "retires" for Target // hint: did you mean "retries"?
   pick proc(xs: list[str]) {
-    return xs[0]
+    return xs[0] ?? ""
   }
 }

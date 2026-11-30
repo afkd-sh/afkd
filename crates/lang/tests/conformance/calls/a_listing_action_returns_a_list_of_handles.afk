@@ -28,7 +28,9 @@ triage :: service(interval) {
     }
     open: list[linear.Issue] = ok(todo("In Progress")) ?? [ ]
     if len(open) > 1 {
-      _ = linear.move_to(WS, open[1], "Todo", after=open[0])
+      moved := open[1] ?? fail("no second issue")
+      after := open[0] ?? fail("no first issue")
+      _ = linear.move_to(WS, moved, "Todo", after=after)
     }
     for issue in open {
       first := ok(linear.comment(WS, issue, "first\nline two — 二行目")) ?? fail("no comment on #{issue.key}")

@@ -3810,7 +3810,7 @@ Target :: struct { pick: proc(xs: list[str]) -> str }
 
 STAGING :: Target {
   pick proc(xs: list[str]) {
-    return xs[0]
+    return xs[0] ?? ""
   }
 }
 "##;
@@ -3898,7 +3898,7 @@ Target :: struct { pick: proc(xs: list[str]) -> str }
 
 STAGING :: Target {
   pick proc(xs: list[str]) {
-    return xs[0]
+    return xs[0] ?? ""
   }
 }
 "##;

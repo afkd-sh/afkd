@@ -67,7 +67,7 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     repo := Repo{ path: "/srv/日本", checks: [ "lint" ], owners: { "Zoë": 1 }, lanes: nil, spare: nil }
     names: list[str] = owners_of(repo)
-    lane: result[int, str] = lane_of(names[0])
+    lane: result[int, str] = lane_of(names[0] ?? "")
     raw := "[{\"path\": \"a.rs\", \"reason\": \"🦀\"}]"
     rows := ok(json.decode[list[Bad_File]](raw)) ?? [ ]
     match lane {

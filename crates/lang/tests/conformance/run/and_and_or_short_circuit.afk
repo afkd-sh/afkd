@@ -1,16 +1,16 @@
 // case: run
 // spec: 3.4
-// `&&` and `||` evaluate their right side only when the left does not decide: an index
-// past the end on the right is never read after a deciding left, and fails the run after
-// one that does not decide.
+// `&&` and `||` evaluate their right side only when the left does not decide: a division
+// by zero on the right is never run after a deciding left, and fails the run after one that
+// does not decide.
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    xs := [ 1, 2 ]
-    a := false && xs[5] == 1
-    b := true || xs[5] == 1
+    zero := 0
+    a := false && 1 / zero == 1
+    b := true || 1 / zero == 1
     $ echo #{a} #{b}
-    $ echo #{true && xs[1] == 2} #{false || xs[5] == 1}
+    $ echo #{true && 4 / 2 == 2} #{false || 1 / zero == 1}
   }
 }

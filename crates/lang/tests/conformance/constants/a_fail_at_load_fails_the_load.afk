@@ -15,8 +15,8 @@ home_dir :: proc() -> str {
 gives_up :: proc() -> str {
   fail()
 }
-pick :: proc(at: int) -> str {
-  [ "日本", "✓", "/srv" ][at]
+pick :: proc(at: int) -> int {
+  100 / ([ 1, 2, 3 ][at] ?? 0)
 }
 share :: proc(total: int, parts: int) -> int {
   total / parts
@@ -33,7 +33,7 @@ lowest :: proc(xs: list[int]) -> int {
 ROOT  :: repo_dir() // error: repo_dir() failed at load: REPO_DIR is unset // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
 HOME  :: home_dir()
 BARE  :: gives_up() // error: gives_up() failed at load: failed // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
-THIRD :: pick(5) // error: pick() failed at load: index 5 is out of range for a list of 3 items // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
+THIRD :: pick(5) // error: pick() failed at load: division by zero // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
 PART  :: share(10, 0) // error: share() failed at load: division by zero // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
 MAX   :: grow() // error: grow() failed at load: integer overflow // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
 LEAST :: lowest([ ]) // error: lowest() failed at load: math.min: the list is empty // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot

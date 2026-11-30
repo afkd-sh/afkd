@@ -19,6 +19,6 @@ STAGING :: Target {
     $ echo #{self.name}
   }
   pick proc(xs: list[str]) {
-    return xs[0]
+    return xs[0] ?? ""
   }
 }

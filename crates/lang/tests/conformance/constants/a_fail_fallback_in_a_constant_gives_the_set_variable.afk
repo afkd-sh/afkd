@@ -23,7 +23,7 @@ deploy :: service(webhook) {
   queue  lane
 
   on_run proc(_run: afkd.Run, _request: webhook.Request) {
-    $ echo "#{EMPTY}" #{DIRS[0]} "#{GREETING}"
+    $ echo "#{EMPTY}" #{DIRS[0] ?? ""} "#{GREETING}"
   }
 }
 

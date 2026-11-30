@@ -30,7 +30,7 @@ count_down[T] :: proc(n: int, x: T) -> T {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     nums: list[int] = ok(parse("[1, 2, 3]")) ?? [ ]
-    $ echo #{len(nums)} #{nums[2]}
+    $ echo #{len(nums)} #{nums[2] ?? 0}
     rows := ok(parse[list[Row]](
       "[{\"name\":\"夜間 ✓\",\"level\":\"High\"},{\"name\":\"Zoë 🦀\",\"level\":\"Low\",\"note\":\"日本\"}]",
     )) ?? [ ]
