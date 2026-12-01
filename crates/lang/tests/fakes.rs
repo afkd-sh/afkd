@@ -820,3 +820,312 @@ test "before any fake" {
         ]
     );
 }
+
+/// A config with the procs a faked test reaches `fs` and `path` calls through: `report` calls
+/// `save`, which makes a directory and writes into it, and reads what it wrote back.
+const FS_PROCS: &str = r##"import "std:fs"
+import "std:int"
+import "std:path"
+import "std:str"
+import "std:test"
+
+DIR :: "notes/日本"
+
+save :: proc(name: str, text: str) {
+  _ = fs.make_dir(DIR, parents=true)
+  _ = fs.write_file("#{DIR}/#{name}", text)
+}
+
+size_of :: proc(p: str) -> int {
+  match fs.stat(p) {
+    Ok(s) => return s.size
+    Err(_) => return -1
+  }
+}
+
+ls :: proc(p: str) -> str {
+  match fs.list_dir(p) {
+    Ok(names) => return str.join(names, ",")
+    Err(e) => return "err #{e.message}"
+  }
+}
+
+found :: proc(pattern: str) -> str {
+  match fs.glob(pattern) {
+    Ok(paths) => return str.join(paths, ",")
+    Err(e) => return "err #{e.message}"
+  }
+}
+
+slurp :: proc(p: str) -> str {
+  match fs.read_file(p) {
+    Ok(text) => return text
+    Err(e) => return "err #{e.message} at #{e.path}"
+  }
+}
+
+report :: proc() -> str {
+  save("a.md", "héllo")
+  save("empty.md", "")
+  _ = fs.append_file("#{DIR}/a.md", "!")
+  body := slurp("#{DIR}/a.md")
+  motd := slurp("etc/motd")
+  big := int.to_str(size_of("#{DIR}/a.md"))
+  none := int.to_str(size_of("#{DIR}/empty.md"))
+  home := path.home() ?? "no home"
+  return "#{body}|#{motd}|#{big}|#{none}|#{ls(DIR)}|#{found("notes/*/*.md")}|#{path.abs("x")}|#{home}"
+}
+"##;
+
+/// `FS_PROCS` and `tests`, as one source.
+fn with_fs_tests(tests: &str) -> String {
+    format!("{FS_PROCS}\n{tests}")
+}
+
+#[test]
+fn a_faked_test_loads_and_passes_through_fs_and_path_calls_in_a_chain_of_procs() {
+    let src = with_fs_tests(
+        r##"test "a chain of procs writes and reads the tree" {
+  test.fake_fs({ "/etc/motd": "hi 日本" })
+  out := report()
+  want := "héllo!|hi 日本|7|0|a.md,empty.md|notes/日本/a.md,notes/日本/empty.md|/x|/home/test"
+  if out != want {
+    fail("got #{out}")
+  }
+}
+
+test "the files are written into the tree by name, and the paths are read from /" {
+  test.fake_fs({ "b/2.txt": "b", "/a/1.txt": "a", "c": "" })
+  out := "#{ls("/")}|#{ls("a")}|#{ls("/b")}|#{slurp("/c")}|#{found("**/*.txt")}"
+  if out != "a,b,c,home|1.txt|2.txt||a/1.txt,b/2.txt" {
+    fail("got #{out}")
+  }
+}
+
+test "a test with no fs fake but an sh fake has the empty tree" {
+  test.fake_sh("*", Ok(""))
+  out := "#{ls("/")}|#{ls("/home")}|#{ls("/home/test")}|#{ls("etc")}|#{found("*")}"
+  if out != "home|test||err no such directory|home" {
+    fail("got #{out}")
+  }
+}
+
+test "a second fs fake adds to the first" {
+  test.fake_fs({ "/a": "1" })
+  test.fake_fs({ "/b": "2", "/a": "3" })
+  out := "#{slurp("a")}#{slurp("b")}"
+  if out != "32" {
+    fail("got #{out}")
+  }
+}
+"##,
+    );
+    let (report, ran) = run(&src);
+    assert_eq!(report, "");
+    assert_eq!(
+        ran,
+        [
+            "main a chain of procs writes and reads the tree: ok".to_owned(),
+            "main the files are written into the tree by name, and the paths are read from /: ok"
+                .to_owned(),
+            "main a test with no fs fake but an sh fake has the empty tree: ok".to_owned(),
+            "main a second fs fake adds to the first: ok".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn two_tests_do_not_share_a_tree() {
+    let src = with_fs_tests(
+        r##"test "writes" {
+  test.fake_fs({ "/shared.txt": "1" })
+  save("a.md", "x")
+  if slurp("shared.txt") != "1" {
+    fail("no file")
+  }
+}
+
+test "reads" {
+  test.fake_sh("*", Ok(""))
+  out := "#{ls("/")}|#{slurp("shared.txt")}|#{ls("notes")}"
+  if out != "home|err no such file at shared.txt|err no such directory" {
+    fail("got #{out}")
+  }
+}
+"##,
+    );
+    let (report, ran) = run(&src);
+    assert_eq!(report, "");
+    assert_eq!(
+        ran,
+        ["main writes: ok".to_owned(), "main reads: ok".to_owned()]
+    );
+}
+
+#[test]
+fn a_failing_fs_call_gives_the_engines_error_and_a_seed_that_cannot_be_written_fails() {
+    let src = with_fs_tests(
+        r##"test "errors" {
+  test.fake_fs({ "/d/f": "x" })
+  out := "#{slurp("/d")}|#{slurp("/nope")}|#{ls("/d/f")}|#{ls("/nope")}|#{found("a**")}|#{found("")}"
+  want := "err is a directory at /d|err no such file at /nope|err not a directory|err no such directory|err ** must be a whole name between separators, as in \"docs/**/*.md\"|err the pattern is empty"
+  if out != want {
+    fail("got #{out}")
+  }
+}
+
+test "a seed under a file" {
+  test.fake_fs({ "/d": "x", "/d/f": "y" })
+}
+
+test "a seed over a directory" {
+  test.fake_fs({ "/home": "x" })
+}
+"##,
+    );
+    let (report, ran) = run(&src);
+    assert_eq!(report, "");
+    let (under, over) = (
+        line_of(&src, "\"/d\": \"x\", \"/d/f\""),
+        line_of(&src, "\"/home\": \"x\""),
+    );
+    assert_eq!(
+        ran,
+        [
+            "main errors: ok".to_owned(),
+            format!("main a seed under a file: FAIL test.fake_fs could not write /d/f: Not a directory (os error 20) (daemon.afk:{under})"),
+            format!("main a seed over a directory: FAIL test.fake_fs could not write /home: is a directory (daemon.afk:{over})"),
+        ]
+    );
+}
+
+#[test]
+fn the_same_fs_tests_without_a_fake_keep_the_load_error() {
+    let src = with_fs_tests(
+        r#"test "unfaked proc" {
+  _ = slurp("etc/motd")
+}
+
+test "unfaked chain" {
+  _ = report()
+}
+
+test "unfaked in the body" {
+  _ = fs.read_file("etc/motd")
+}
+
+test "unfaked path" {
+  _ = path.abs("x")
+}
+"#,
+    );
+    let report = check(&src);
+    let at = |needle: &str| line_of(&src, needle);
+    for (test, what, line, through) in [
+        (
+            "unfaked proc",
+            "fs.read_file",
+            at("match fs.read_file(p)"),
+            "",
+        ),
+        (
+            "unfaked chain",
+            "fs.make_dir",
+            at("_ = fs.make_dir(DIR"),
+            ", through report -> save",
+        ),
+        (
+            "unfaked in the body",
+            "fs.read_file",
+            at("_ = fs.read_file("),
+            "",
+        ),
+        ("unfaked path", "path.abs", at("_ = path.abs("), ""),
+    ] {
+        let said = format!(
+            "error: test \"{test}\" cannot run at load: it reaches {what} at daemon.afk:{line}{through}\n"
+        );
+        assert!(report.contains(&said), "{said}\n{report}");
+    }
+    assert_eq!(report.matches(": error: ").count(), 4, "{report}");
+}
+
+#[test]
+fn a_withable_in_a_faked_test_is_still_the_with_error() {
+    let src = with_fs_tests(
+        r#"test "temp" {
+  test.fake_fs({})
+  with fs.temp_dir() {
+    _ = fs.write_file("x", "")
+  }
+}
+
+test "lock" {
+  test.fake_fs({})
+  with fs.lock("x.lock") {
+    _ = fs.write_file("x", "")
+  }
+}
+"#,
+    );
+    let report = check(&src);
+    let at = |needle: &str| line_of(&src, needle);
+    for (test, line) in [
+        ("temp", at("with fs.temp_dir()")),
+        ("lock", at("with fs.lock(")),
+    ] {
+        let said = format!(
+            "error: test \"{test}\" cannot run at load: it reaches a `with` at daemon.afk:{line}\n"
+        );
+        assert!(report.contains(&said), "{said}\n{report}");
+    }
+    assert_eq!(report.matches(": error: ").count(), 2, "{report}");
+}
+
+#[test]
+fn test_fake_fs_outside_a_test_block_is_the_one_error() {
+    let src = r#"import "std:test"
+
+go :: proc() {
+  test.fake_fs({ "/a": "日本" })
+}
+
+piped :: proc(files: map[str, str]) {
+  files |> test.fake_fs()
+}
+
+LIMIT :: test.fake_fs({ })
+"#;
+    let report = check(src);
+    assert_eq!(
+        report
+            .matches("error: test.fake_fs is only for tests\n")
+            .count(),
+        3,
+        "{report}"
+    );
+    assert_eq!(
+        report.matches("  hint: call it in a test block\n").count(),
+        3,
+        "{report}"
+    );
+    assert_eq!(report.matches(": error: ").count(), 3, "{report}");
+    assert!(!report.contains("cannot run at load"), "{report}");
+}
+
+#[test]
+fn test_fake_fs_takes_a_map_of_text() {
+    for (files, said) in [
+        (
+            "[\"a\"]",
+            "error: expected map[str, str], found list[str]\n",
+        ),
+        ("{ \"/a\": 1 }", "error: expected str, found int\n"),
+        ("\"/a\"", "error: expected map[str, str], found str\n"),
+    ] {
+        let src = format!("import \"std:test\"\n\ntest \"t\" {{\n  test.fake_fs({files})\n}}\n");
+        let report = check(&src);
+        assert!(report.contains(said), "{files}:\n{report}");
+        assert_eq!(report.matches(": error: ").count(), 1, "{files}:\n{report}");
+    }
+}

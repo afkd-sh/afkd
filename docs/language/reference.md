@@ -8035,12 +8035,14 @@ The `$` line prints `took 2h, or -1m30s short — 日本 ✓`.
 | --- | --- | --- |
 | `test.fake_sh(command: str, answer: result[str, afkd.Process_Error])` | in a test, answers every `sh`, `exec` and `$` line whose command matches `command`, and runs nothing (§19.6) | no |
 | `test.fake_http(url: str, answer: result[net.Http_Response, net.Http_Error])` | in a test, answers every `net.http_get`, `net.http_post` and `net.http_request` whose URL matches `url`, and sends nothing (§19.6) | no |
+| `test.fake_fs(files: map[str, str])` | in a test, sets files into the test's own in-memory file system, which every `fs` call but `fs.temp_dir` and `fs.lock`, and `path.abs` and `path.home`, read and write instead of the disk (§19.6) | no |
 
 - **The package only a test calls.** `import "std:test"` binds `test`, the one package bound by a reserved word (§2.5): `test` before a `.` is the package, and before a string at the top level it is still a test block (§19.1). `import "std:fs" as test` is the reserved-word error as before, and so is any other name `test` stands for. Its calls are statements only, and a test block's body alone may make one (§19.6).
 - **`test.fake_sh(command, answer)`** sets a fake: from that call to the end of the test, a command that `command` matches is not run but answered with `answer`. `command` is text in which `*` is any text and every other character is itself, and `answer` is an `Ok` of the text the command printed, or an `Err` of how it failed (§19.6). A test that calls it is a faked test (§19.3).
 - **`answer` is a `result[str, afkd.Process_Error]`.** `Ok("text")` answers with an `afkd.Process_Result` whose `stdout` is `text`, whose `stderr` is `""` and whose `duration` is `0s`. In `Err({ … })` the brace literal is an `afkd.Process_Error` and not a map, typed there alone (§2.9): its keys are `code` (an int, `1` by default), `message` (`exit status <code>` by default), `stdout` and `stderr` (`""` by default), and its `duration` is `0s`. Any other key is an error.
 - **`test.fake_http(url, answer)`** sets a fake for the network: from that call to the end of the test, a `net.http_get`, `net.http_post` or `net.http_request` whose URL `url` matches sends nothing and is answered with `answer`. `url` is matched as `command` is, `*` any text and every other character itself, against the whole URL and whatever the call's method (§19.6). A test that calls it is a faked test (§19.3).
 - **Its `answer` is a `result[net.Http_Response, net.Http_Error]`.** In `Ok({ … })` the brace literal is a `net.Http_Response` and not a map, and in `Err({ … })` a `net.Http_Error`, each typed there alone (§2.9). The `Ok` literal's keys are `status` (an int), `body` (a str) and `headers` (a `map[str, str]`, `{ }` by default); `status` and `body` are written. The `Err` literal's one key is `message` (a str), written. Any other key is an error, and so is a missing one.
+- **`test.fake_fs(files)`** writes files into the test's file system: `files` is a `map[str, str]` of paths to the text of each file, written in the byte-wise order of the paths, each with the directories missing above it (§19.6). A path that cannot be written, `"/d/f"` under a file `"/d"`, fails the test: `test.fake_fs could not write /d/f: Not a directory (os error 20)`. A test that calls it is a faked test (§19.3), and so is one that calls any other `test.*` function: each has the file system, empty but for `/home/test`, whether or not it calls `test.fake_fs`.
 - **It returns nothing and never fails the run by itself** (§4.13). It does not run at load (§5.2): a constant, a setting and a parameter's default may not call it.
 
 The import is the test's alone, which a load that reads no test does not see, so the example is a fragment:
@@ -8108,6 +8110,7 @@ Both tests pass, and nothing is sent.
 - `net.Http_Response has no field "<name>"`, at a key of an `Ok({ … })` answer of `test.fake_http` that is not `status`, `headers` or `body`, and `net.Http_Error has no field "<name>"`, at a key of its `Err({ … })` that is not `message`. Hint: the nearest field, `did you mean "status"?`, or `its fields are status, headers and body`.
 - `net.Http_Response is missing field "status"`, for `Ok({ body: "" })`, and `net.Http_Error is missing field "message"`, for `Err({ })`, at the literal; with two missing, `net.Http_Response is missing fields "status" and "body"`. Hint: `add status: … to the literal`.
 - `expected int, found str`, for `Err({ code: "2" })` and `Ok({ status: "200", body: "" })`; `expected str, found int`, for `Err({ message: 2 })`, `Ok(3)` and `Ok({ status: 200, body: 1 })`; `expected afkd.Process_Error, found str`, for `Err("boom")`; `expected net.Http_Response, found str`, for `test.fake_http`'s `Ok("text")`, and `expected net.Http_Error, found str` for its `Err("boom")`.
+- `expected map[str, str], found list[str]`, for `test.fake_fs(["a"])`, and `expected str, found int`, for `test.fake_fs({ "/a": 1 })`.
 - `test is not imported in this file` (§12.5). Hint: `add import "std:test"`.
 
 ## 15. Daemon configuration
@@ -8609,7 +8612,7 @@ test_block = 'test' string_lit block
 
 - A test body runs as the proc a constant calls runs at load (§5.2): it may compute from constants, top-level procs and the std functions that run at load, and call `fail(…)` and `inspect(…)` (§19.5).
 - Any other thing it reaches is a load error, wherever tests are loaded: `sh`, `exec`, a `$` line, an agent or a session, a `with`, a `parallel`, a local definition, the proc value of a parameter and any std call that does not run at load.
-- **A faked test** is the exception (§19.6): a test whose own body calls a `test.*` function (§14.28) may reach `sh`, `exec` and `$` lines, and `net.http_get`, `net.http_post` and `net.http_request`, in its body and in the procs it calls, and its fakes (`test.fake_sh`, `test.fake_http`) answer each of them, so nothing runs. Everything else above is still the error.
+- **A faked test** is the exception (§19.6): a test whose own body calls a `test.*` function (§14.28) may reach `sh`, `exec` and `$` lines, `net.http_get`, `net.http_post` and `net.http_request`, and every `fs` call but `fs.temp_dir` and `fs.lock`, with `path.abs` and `path.home`, in its body and in the procs it calls, and its fakes (`test.fake_sh`, `test.fake_http`) and its file system (`test.fake_fs`) answer each of them, so nothing runs and no disk is touched. Everything else above is still the error.
 - The test is checked as a proc's body is (§4, §6), so a type error, an unused value and a call of an unknown name are reported as in a proc. A generic proc a test calls (§6.7) builds no instance of its own: the program's instances are the package files' alone.
 
 **Errors**
@@ -8651,7 +8654,7 @@ test "a subject is split" {
 
 ### 19.6 Fakes
 
-A test runs the code it tests without running the commands or sending the requests that code reaches: it fakes them, with `import "std:test"`, `test.fake_sh(command, answer)` for commands and `test.fake_http(url, answer)` for the network (§14.28).
+A test runs the code it tests without running the commands, sending the requests or touching the files that code reaches: it fakes them, with `import "std:test"`, `test.fake_sh(command, answer)` for commands, `test.fake_http(url, answer)` for the network and `test.fake_fs(files)` for the file system (§14.28).
 
 ```afk fragment
 import "std:test"
@@ -8669,18 +8672,63 @@ test "a stamp runs no touch" {
 
 The test passes: `exec` is answered as `touch 日本/a b` and the `$` line as `touch '日本/a b'`, both by the one fake, and no `touch` runs. With `Err({ code: 1 })` for its answer it would fail, at the `$` line, which is a statement that got an `Err`: `command failed: touch '日本/a b' (exit status 1)`.
 
+A faked test that reaches files, the network and commands sets all three fakes. This `upgrade` restarts and rewrites each app that is behind, and its test runs it on two apps in an in-memory tree, with the `want`s `afkd test --update` wrote:
+
+```afk fragment
+import "std:fs"
+import "std:list"
+import "std:net"
+import "std:path"
+import "std:str"
+import "std:test"
+
+upgrade :: proc() -> list[str] {
+  mut upgraded: list[str] = []
+  mut latest := ""
+  if Ok(r) := net.http_get("https://releases.example.com/latest") {
+    latest = str.trim(r.body)
+  }
+  if Ok(apps) := fs.glob("/apps/*") {
+    for app in apps {
+      file := path.join([app, "VERSION"])
+      current := str.trim(ok(fs.read_file(file)) ?? "")
+      if current != latest {
+        name := path.base(app)
+        $ systemctl restart app-#{name}
+        _ = fs.write_file(file, "#{latest}\n")
+        upgraded = list.concat(upgraded, [name])
+      }
+    }
+  }
+  upgraded
+}
+
+test "an app that is behind is restarted and its version rewritten" {
+  test.fake_fs({ "/apps/api/VERSION": "1.2.0\n", "/apps/web/VERSION": "1.3.0\n" })
+  test.fake_http("https://releases.example.com/*", Ok({ status: 200, body: "1.3.0" }))
+  test.fake_sh("systemctl restart *", Ok(""))
+  inspect(ok(fs.glob("/apps/*")), want="[ \"/apps/api\", \"/apps/web\" ]")
+  inspect(upgrade(), want="[ \"api\" ]")
+}
+```
+
+The test passes: `api` is behind, so `systemctl restart app-api` is answered by its fake and `/apps/api/VERSION` is rewritten in the tree, and `web` is not touched. No file of the disk is read or written.
+
 - **A faked test** is a test whose own body calls a `test.*` function, anywhere in the body, nested blocks included. A call of one in a proc the test calls does not make the test one, and is the error below.
-- **What it may reach.** In a faked test, `sh`, `exec` and `$` lines and `net.http_get`, `net.http_post` and `net.http_request` calls, in its body and in the procs it calls, are not load errors (§19.3): each is answered by a fake and nothing runs or is sent. An agent, a session, a `with`, a `parallel`, a local definition and any other std call that does not run at load are the errors they are in any test, and a test that is not faked gets the error for `sh`, `exec`, `$` lines and net calls too. Any `test.*` call makes a test faked, so a test that sets only `test.fake_sh` and reaches the network loads, and fails at the call: `no test.fake_http answers <url>`.
+- **What it may reach.** In a faked test, `sh`, `exec` and `$` lines, `net.http_get`, `net.http_post` and `net.http_request` calls, and the `fs` and `path` calls below, in its body and in the procs it calls, are not load errors (§19.3): each is answered by a fake and nothing runs, is sent or touches the disk. An agent, a session, a `with` (`with fs.temp_dir()` and `with fs.lock(…)` among them), a `parallel`, a local definition and any other std call that does not run at load are the errors they are in any test, and a test that is not faked gets the error for `sh`, `exec`, `$` lines, net calls and `fs` and `path` calls too. Any `test.*` call makes a test faked, so a test that sets only `test.fake_sh` and reaches the network loads, and fails at the call: `no test.fake_http answers <url>`.
 - **When a fake applies.** From the moment its `test.fake_sh` or `test.fake_http` call runs to the end of its test: a command or a URL run before any fake is set is unmatched, and no fake outlives its test or is seen by another. The two kinds are separate: a `test.fake_sh` never answers a URL, nor a `test.fake_http` a command.
 - **Matching.** `*` matches any text, `/` and spaces included, and every other character, `?`, `[` and `\` among them, is itself. The whole command must match. When several fakes match, the one set last answers, however specific the others are. A `test.fake_http` is matched against the whole URL as the call writes it, before it is percent-encoded, and the method, `GET`, `POST` or any `net.http_request`'s, is ignored: `net.http_post("https://a.test/x", "")` and `net.http_get("https://a.test/x")` are answered by the same fake. A call's `headers`, `timeout` and `body` are evaluated and ignored.
 - **The command text.** `sh` matches its `cmd` after interpolation, and its options, `timeout`, `capture` and the rest, are evaluated and ignored. `exec` matches its `argv` joined by single spaces, unquoted: `exec([ "touch", "a b" ])` is `touch a b`. A `$` line matches its text with each `#{…}` quoted as a run quotes it (§4.10): `$ touch #{name}` with a `name` of `a b` is `touch 'a b'`. A matched command runs nothing.
 - **An answer is a result** (§14.28): `Ok(text)` is an `afkd.Process_Result` of `stdout` `text`, an empty `stderr` and a `duration` of `0s`; `Err({ code, message, stdout, stderr })` is an `afkd.Process_Error` whose `code` is `1`, `message` `exit status <code>` and output `""` unless the literal gives them, and whose `duration` is `0s`. A call used as a value gives the answer. A `$` statement that gets an `Err` fails the test as it fails a run, with `command failed: <line> (<message>)`. A `test.fake_http` answer is a `result[net.Http_Response, net.Http_Error]` (§14.28): `Ok({ status, body, headers })` is a `net.Http_Response` of that `status`, `body` and `headers`, which is `{ }` unless the literal gives it, and `Err({ message })` is a `net.Http_Error` of that `message`. A net call gives the answer as a value, an `Ok` of the response or an `Err`, whatever its status, as a real one does (§14.17), and an `Err` answer does not fail the test: the code reads it with `match`.
 - **A command no fake matches** fails the test, at the statement that ran it, which may be in a proc the test called: `no test.fake_sh answers <command>`. A URL no fake matches fails it the same way, at the net call: `no test.fake_http answers <url>`.
+- **The file system.** A faked test has a file system of its own, in memory, fresh when the test starts and dropped when it ends, so no test sees another's files and the disk is never read or written. It is a tree rooted at `/`, which is the test's current directory, so a relative path names the same file as the one with `/` before it. It starts with `/home` and `/home/test`, the directory `path.home()` gives, and nothing else, and `test.fake_fs(files)` writes its files into it, in the byte-wise order of the paths and each with the directories above it that are missing; a second call adds to what the first wrote, and a path written twice keeps its last text. A faked test has it whichever `test.*` function it calls.
+- **What the file system answers.** Every `fs` call but the withables, `fs.temp_dir` and `fs.lock`, which stay the `with` error, and `path.abs`, which joins a relative path onto `/`, and `path.home`. Each gives what the real call gives: the same `Ok` values, and the same `fs.Error` `message` and `path` (§14.2), where the host's own text is Linux's, `File exists (os error 17)` for `fs.make_dir` of a directory that exists. A link is followed in the middle of a path and at its end by the calls that follow one, up to 40 links, and `..` goes to the resolved parent. An `fs.Stat` has a `size` of 0 for a directory, and `modified` and `changed` times in the daemon's zone.
+- **The clock.** Each write is stamped by a logical clock, which starts at 2000-01-01T00:00:00Z and moves one second after each call that changes the tree: `fs.write_file`, `fs.append_file`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move` and `fs.symlink`, and each file `test.fake_fs` writes. The entries a call makes or changes get `modified` and `changed` of its second, a move only a new `changed`, and a directory they are in none. `/home/test` and the directories above it have the clock's start.
 - **Only a test block sets one.** A `test.*` call anywhere but directly in a test's body, in a loop or an `if` of it too, is refused: a proc, one only tests call and one in a test file included, a constant, a setting, a parameter's default and a proc written inline.
 
 **Errors**
 
 - `test.<name> is only for tests`, at a `test.*` call that is not in a test block, and no other error with it, a constant's own `cannot run at load` among them. Hint: `call it in a test block`.
-- `afkd.Process_Error has no field "<name>"`, `net.Http_Response has no field "<name>"`, `net.Http_Response is missing field "<name>"`, `expected int, found str` and the other type errors of an answer (§14.28).
-- `test "<name>" cannot run at load: it reaches <what> at <file>:<line>`, for what a faked test may not reach (§19.3), and for a net call in a test that is not faked: `it reaches net.http_get at …`.
-- A test that fails reports `no test.fake_sh answers <command>`, `no test.fake_http answers <url>` or `command failed: <line> (<message>)`, at the file and line of the statement, as any failure is (§19.4).
+- `afkd.Process_Error has no field "<name>"`, `net.Http_Response has no field "<name>"`, `net.Http_Response is missing field "<name>"`, `expected int, found str` and the other type errors of an answer, and `expected map[str, str], found list[str]` of the files `test.fake_fs` takes (§14.28).
+- `test "<name>" cannot run at load: it reaches <what> at <file>:<line>`, for what a faked test may not reach (§19.3), and for a net call, an `fs` or a `path` call in a test that is not faked: `it reaches net.http_get at …`, `it reaches fs.read_file at …`.
+- A test that fails reports `no test.fake_sh answers <command>`, `no test.fake_http answers <url>`, `command failed: <line> (<message>)` or `test.fake_fs could not write <path>: <message>`, at the file and line of the statement, as any failure is (§19.4).

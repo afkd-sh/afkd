@@ -591,10 +591,61 @@ FAIL main  stamps: command failed: touch 'marker' (exit status 3) (daemon.afk:9)
 FAIL main  reads the latest: no test.fake_http answers https://other.example.com/v2 (daemon.afk:21)
 ```
 
+`test.fake_fs(files)` gives a faked test a file system of its own, in memory, so the
+code it reaches reads and writes no file of the disk. It is a tree rooted at `/`, which is
+the current directory, with `/home/test` made, fresh for each test and gone when it ends,
+and `files`, a map of paths to text, is written into it in the byte-wise order of the
+paths, each file with the directories above it that are missing. Every `fs` call but
+`fs.temp_dir` and `fs.lock`, and `path.abs` and `path.home`, which is `/home/test`,
+reads and writes it, in the test's body and in the procs it calls, and gives the `Ok`
+values and the `fs.Error` messages a real call gives. A logical clock stamps each write,
+from 2000-01-01T00:00:00Z, one second a write. A file `files` cannot write fails the
+test, `test.fake_fs could not write /d/f: Not a directory (os error 20)`. The three fakes
+together, for an `upgrade` that reads the latest version over the network, globs
+`/apps/*`, restarts what is behind and rewrites its `VERSION`:
+
+```afk fragment
+import "std:fs"
+import "std:list"
+import "std:net"
+import "std:path"
+import "std:str"
+import "std:test"
+
+upgrade :: proc() -> list[str] {
+  mut upgraded: list[str] = []
+  mut latest := ""
+  if Ok(r) := net.http_get("https://releases.example.com/latest") {
+    latest = str.trim(r.body)
+  }
+  if Ok(apps) := fs.glob("/apps/*") {
+    for app in apps {
+      file := path.join([app, "VERSION"])
+      current := str.trim(ok(fs.read_file(file)) ?? "")
+      if current != latest {
+        name := path.base(app)
+        $ systemctl restart app-#{name}
+        _ = fs.write_file(file, "#{latest}\n")
+        upgraded = list.concat(upgraded, [name])
+      }
+    }
+  }
+  upgraded
+}
+
+test "an app that is behind is restarted and its version rewritten" {
+  test.fake_fs({ "/apps/api/VERSION": "1.2.0\n", "/apps/web/VERSION": "1.3.0\n" })
+  test.fake_http("https://releases.example.com/*", Ok({ status: 200, body: "1.3.0" }))
+  test.fake_sh("systemctl restart *", Ok(""))
+  inspect(ok(fs.glob("/apps/*")), want="[ \"/apps/api\", \"/apps/web\" ]")
+  inspect(upgrade(), want="[ \"api\" ]")
+}
+```
+
 `afkd test -h` prints a screen of its own, the usage, `--update` and the fakes, where
-`afkd -h` prints the main one; `test.fake_sh` and `test.fake_http` anywhere but a test
-block are a load error, `test.fake_sh is only for tests` and `test.fake_http is only for
-tests`.
+`afkd -h` prints the main one; `test.fake_sh`, `test.fake_http` and `test.fake_fs`
+anywhere but a test block are a load error, `test.fake_sh is only for tests`,
+`test.fake_http is only for tests` and `test.fake_fs is only for tests`.
 
 ### `afkd doc [PATH] PACKAGE [NAME]` — look a name up
 
@@ -2450,7 +2501,7 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 | `--key KEY` | `afkd cloud join` only | Joins with the organization's join key, from its Join keys page, with no browser: [`afkd cloud join --key KEY`](#afkd-cloud--join-this-machine-to-an-organization). Anywhere in the arguments; with no key, given twice, or beside any other command it is unrecognised input. |
 | `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes every item but your configuration without asking, `--config` adds the configuration too, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
 | `--nightly`, `--stable` | `afkd self-update` only | Moves afkd to the newest release of that channel: the nightly built from every master push, or the newest stable release. One of the two at most. Anywhere in the arguments; beside any other command they are unrecognised input. |
-| `-h`, `--help` | anywhere | Prints the usage screen and exits `0`; beside `test`, `afkd test -h` prints the test screen instead: its usage, `--update` and the fakes a test may set ([`afkd test`](#afkd-test-path-name--run-a-configs-tests)). |
+| `-h`, `--help` | anywhere | Prints the usage screen and exits `0`; beside `test`, `afkd test -h` prints the test screen instead: its usage, `--update` and the fakes a test may set, for commands, the network and the file system ([`afkd test`](#afkd-test-path-name--run-a-configs-tests)). |
 | `-V`, `--version` | anywhere | Prints the version string and exits `0`: `0.2.600`, or on a nightly release binary `0.2.600 (nightly <commit>)` with the full commit hash it was built from. |
 
 `--managed` is run-only, `--log-format` belongs to the run, a script, `validate`, `doctor`

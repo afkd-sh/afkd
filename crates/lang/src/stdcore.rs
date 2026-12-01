@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 
+pub mod glob;
 pub mod hash;
 pub mod math;
 pub mod num;

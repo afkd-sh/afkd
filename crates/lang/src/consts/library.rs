@@ -189,7 +189,7 @@ pub fn json_decode_at_load(args: Args<'_>, shape: &ReplyShape, identities: &[Str
 /// `args` bound to the parameters `names` as the engine binds them: a positional argument to
 /// the next parameter, a named one to its own, and `None` for a parameter left out. `None`
 /// for an argument the function does not take.
-fn bind<const N: usize>(args: Args<'_>, names: [&str; N]) -> Option<[Option<Value>; N]> {
+pub(super) fn bind<const N: usize>(args: Args<'_>, names: [&str; N]) -> Option<[Option<Value>; N]> {
     let mut bound: [Option<Value>; N] = std::array::from_fn(|_| None);
     let mut next = 0;
     for (name, value) in args {
@@ -805,7 +805,7 @@ fn str(name: &str, args: Args<'_>) -> Given {
 
 /// A std call's `result[T, E]` (§5.4): `Ok` of the value it gave, or `Err` of its package's
 /// error, of these fields, of why it failed.
-fn outcome(result: Result<Value, Entries>) -> Value {
+pub(super) fn outcome(result: Result<Value, Entries>) -> Value {
     let (name, value) = match result {
         Ok(value) => (OK_MEMBER, value),
         Err(fields) => (ERR_MEMBER, Value::Error(fields)),

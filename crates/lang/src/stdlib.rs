@@ -547,6 +547,16 @@ impl StdFn {
         self.ns == Some("net") && matches!(self.name, "http_get" | "http_post" | "http_request")
     }
 
+    /// Whether a faked test's file system answers it (§19.6): every `fs` function but the
+    /// withables, `fs.temp_dir` and `fs.lock`, and `path.abs` and `path.home`.
+    pub(crate) fn answered_by_fake_fs(&self) -> bool {
+        match self.ns {
+            Some("fs") => !matches!(self.ret, Some(StdTy::Scope)),
+            Some("path") => matches!(self.name, "abs" | "home"),
+            _ => false,
+        }
+    }
+
     /// Whether it draws a random value (§14.20), which is only known at run time.
     pub(crate) fn is_random(&self) -> bool {
         self.ns == Some(RND)
@@ -3055,6 +3065,20 @@ static FUNCTIONS: &[StdFn] = &[
          URL matches `url`, and sends nothing (§19.6)",
     )
     .giving("Nothing: it is a statement only."),
+    fun(
+        Some(TEST),
+        "fake_fs",
+        &[pos("files", StdTy::Env).described(
+            "The files to write, by path: each key is a path, relative to `/`, the test's \
+             current directory, and each value the file's text. They are written in the \
+             keys' byte-wise order, each with the directories above it that are missing.",
+        )],
+        None,
+        "in a test, sets files into the test's own in-memory file system, which every `fs` \
+         call but `fs.temp_dir` and `fs.lock`, and `path.abs` and `path.home`, read and write \
+         instead of the disk (§19.6)",
+    )
+    .giving("Nothing: it is a statement only."),
 ];
 
 /// Members no namespace has that the checker recognises as meaning another: each is the
@@ -4537,6 +4561,56 @@ mod tests {
                 (Some("net"), "http_request"),
             ]
         );
+    }
+
+    #[test]
+    fn fake_fs_takes_a_map_of_files() {
+        let fake = lookup(Some(TEST), "fake_fs").unwrap();
+        assert!(fake.only_for_tests());
+        let files = Type::Map(Box::new(Type::String), Box::new(Type::String));
+        let sig = fake.signature();
+        let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+        assert_eq!(shapes, [("files", Some(&files), false, Presence::Required)]);
+        assert_eq!(sig.rets, Vec::<Type>::new());
+    }
+
+    #[test]
+    fn the_fake_file_system_answers_every_fs_call_but_the_withables_and_two_path_calls() {
+        let answered: Vec<_> = FUNCTIONS
+            .iter()
+            .filter(|f| f.answered_by_fake_fs())
+            .map(|f| (f.ns, f.name))
+            .collect();
+        let mut want: Vec<_> = [
+            "read_file",
+            "write_file",
+            "is_file",
+            "is_dir",
+            "exists",
+            "make_dir",
+            "remove_file",
+            "remove_dir",
+            "list_dir",
+            "glob",
+            "copy",
+            "move",
+            "append_file",
+            "stat",
+            "sha256",
+            "symlink",
+        ]
+        .into_iter()
+        .map(|name| (Some("fs"), name))
+        .collect();
+        want.extend([(Some("path"), "abs"), (Some("path"), "home")]);
+        let mut answered_sorted = answered.clone();
+        answered_sorted.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(answered_sorted, want);
+        assert_eq!(answered.len(), 18);
+        for withable in ["temp_dir", "lock"] {
+            assert!(!lookup(Some("fs"), withable).unwrap().answered_by_fake_fs());
+        }
     }
 
     #[test]

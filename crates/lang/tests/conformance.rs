@@ -217,7 +217,7 @@ const EXEMPT: &[(&str, Need, &str)] = &[
     (
         "14.28",
         Need::Pass,
-        "`test.fake_sh` and `test.fake_http` are called only in a test block, and a test is read and run only by loads \
+        "`test.fake_sh`, `test.fake_http` and `test.fake_fs` are called only in a test block, and a test is read and run only by loads \
          that read tests, `afkd test`'s, which a case's is not; tests/fakes.rs and the CLI's \
          e2e_test_fakes.rs hold it",
     ),

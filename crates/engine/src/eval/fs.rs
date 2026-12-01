@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use afkd_lang::ir::Arg;
+use afkd_lang::stdcore::glob::{name_matches, Component, Pattern};
 
 use super::frame::Frame;
 use super::stdlib::{read_reason, string, write_reason};
@@ -18,12 +19,6 @@ use crate::context::RunContext;
 use crate::filesystem::{EntryKind, FileStat, FileSystem, TransferError};
 use crate::trace::{NodeKind, NodeStatus};
 use crate::wallclock::UNIX_SECONDS;
-
-/// `fs.glob`'s `message` for an empty pattern.
-const EMPTY_PATTERN: &str = "the pattern is empty";
-
-/// `fs.glob`'s `message` for a `**` that shares its name with other text.
-const GLOBSTAR_ALONE: &str = "** must be a whole name between separators, as in \"docs/**/*.md\"";
 
 impl Evaluator<'_, '_> {
     /// `fs.list_dir(path)`'s result (§14.2): `Ok` of every name in the directory but `.` and
@@ -69,7 +64,7 @@ impl Evaluator<'_, '_> {
         let given = string(frame, pattern, "fs.glob's pattern")?;
         Ok(outcome(match Pattern::parse(&given) {
             Ok(pattern) => {
-                let paths = pattern.paths(self.seams.fs, &ctx.working_dir);
+                let paths = paths(&pattern, self.seams.fs, &ctx.working_dir);
                 Ok(Val::List(paths.into_iter().map(Val::Str).collect()))
             }
             Err(reason) => Err(CallError::new(reason.to_owned()).with("path", given)),
@@ -261,26 +256,6 @@ fn onto_reason(err: &io::Error) -> String {
     }
 }
 
-/// One name of an `fs.glob` pattern, between separators.
-#[derive(Debug, PartialEq, Eq)]
-enum Component {
-    /// A name without `*` or `?`, matched as written.
-    Literal(String),
-    /// A name with `*` or `?`, matched against each entry of a directory.
-    Wild(String),
-    /// `**`: zero or more directories, or every entry beneath when it is the last name.
-    Globstar,
-}
-
-/// An `fs.glob` pattern, read.
-#[derive(Debug, PartialEq, Eq)]
-struct Pattern {
-    /// Whether it starts at the root.
-    absolute: bool,
-    /// Its names, empty ones dropped.
-    components: Vec<Component>,
-}
-
 /// A path a pattern reached: as `fs.glob` shows it, and where it is.
 #[derive(Debug, Clone)]
 struct Reached {
@@ -305,55 +280,32 @@ impl Reached {
     }
 }
 
-impl Pattern {
-    /// Reads `pattern`, split on `/`, or says why it is wrong.
-    fn parse(pattern: &str) -> Result<Self, &'static str> {
-        if pattern.is_empty() {
-            return Err(EMPTY_PATTERN);
+/// The paths `pattern` matches from `working_dir`, sorted byte-wise without repeats. Each is the
+/// pattern's literal names as written and the matched names, joined by `/`.
+fn paths(pattern: &Pattern, fs: &dyn FileSystem, working_dir: &Path) -> Vec<String> {
+    let start = if pattern.absolute {
+        Reached {
+            shown: "/".to_owned(),
+            at: PathBuf::from("/"),
         }
-        let components = pattern
-            .split('/')
-            .filter(|name| !name.is_empty())
-            .map(|name| match name {
-                "**" => Ok(Component::Globstar),
-                name if name.contains("**") => Err(GLOBSTAR_ALONE),
-                name if name.contains(['*', '?']) => Ok(Component::Wild(name.to_owned())),
-                name => Ok(Component::Literal(name.to_owned())),
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            absolute: pattern.starts_with('/'),
-            components,
-        })
-    }
-
-    /// The paths this pattern matches from `working_dir`, sorted byte-wise without repeats.
-    /// Each is the pattern's literal names as written and the matched names, joined by `/`.
-    fn paths(&self, fs: &dyn FileSystem, working_dir: &Path) -> Vec<String> {
-        let start = if self.absolute {
-            Reached {
-                shown: "/".to_owned(),
-                at: PathBuf::from("/"),
-            }
-        } else {
-            Reached {
-                shown: String::new(),
-                at: working_dir.to_path_buf(),
-            }
-        };
-        let mut reached = vec![start];
-        let last = self.components.len().saturating_sub(1);
-        for (index, component) in self.components.iter().enumerate() {
-            reached = reached
-                .iter()
-                .flat_map(|from| step(fs, from, component, index == last))
-                .collect();
+    } else {
+        Reached {
+            shown: String::new(),
+            at: working_dir.to_path_buf(),
         }
-        let mut shown: Vec<String> = reached.into_iter().map(|reached| reached.shown).collect();
-        shown.sort();
-        shown.dedup();
-        shown
+    };
+    let mut reached = vec![start];
+    let last = pattern.components.len().saturating_sub(1);
+    for (index, component) in pattern.components.iter().enumerate() {
+        reached = reached
+            .iter()
+            .flat_map(|from| step(fs, from, component, index == last))
+            .collect();
     }
+    let mut shown: Vec<String> = reached.into_iter().map(|reached| reached.shown).collect();
+    shown.sort();
+    shown.dedup();
+    shown
 }
 
 /// What `component` reaches from `from`, `last` when it is the pattern's last name.
@@ -410,93 +362,10 @@ fn entries(fs: &dyn FileSystem, at: &Path) -> Vec<(String, EntryKind)> {
         .collect()
 }
 
-/// Whether `name` matches `pattern`, whose `*` matches any run of characters and `?` one. A
-/// name that starts with `.` matches only a pattern that does too.
-fn name_matches(pattern: &str, name: &str) -> bool {
-    if name.starts_with('.') && !pattern.starts_with('.') {
-        return false;
-    }
-    let pattern: Vec<char> = pattern.chars().collect();
-    let name: Vec<char> = name.chars().collect();
-    let (mut p, mut n) = (0, 0);
-    // The last `*` seen and the name position it matches up to, to widen on a miss.
-    let mut star = None;
-    while n < name.len() {
-        match pattern.get(p) {
-            Some('*') => {
-                star = Some((p, n));
-                p += 1;
-            }
-            Some(&c) if c == '?' || c == name[n] => {
-                p += 1;
-                n += 1;
-            }
-            _ => match star {
-                Some((star_p, star_n)) => {
-                    p = star_p + 1;
-                    n = star_n + 1;
-                    star = Some((star_p, star_n + 1));
-                }
-                None => return false,
-            },
-        }
-    }
-    pattern[p..].iter().all(|&c| c == '*')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::MockFs;
-
-    #[test]
-    fn a_pattern_reads_its_names_and_refuses_a_part_globstar() {
-        let pattern = Pattern::parse("/docs//**/rapport ?.md/").unwrap();
-        assert_eq!(
-            pattern,
-            Pattern {
-                absolute: true,
-                components: vec![
-                    Component::Literal("docs".into()),
-                    Component::Globstar,
-                    Component::Wild("rapport ?.md".into()),
-                ],
-            }
-        );
-        assert_eq!(
-            Pattern::parse("[a].md").unwrap().components,
-            [Component::Literal("[a].md".into())],
-            "a bracket is literal"
-        );
-        assert_eq!(Pattern::parse(""), Err(EMPTY_PATTERN));
-        for wrong in ["a**", "**b/c", "x/***", "logs/日本**"] {
-            assert_eq!(Pattern::parse(wrong), Err(GLOBSTAR_ALONE), "{wrong}");
-        }
-    }
-
-    #[test]
-    fn a_name_matches_stars_and_one_character_per_question_mark() {
-        for (pattern, name, matches) in [
-            ("*.md", "rapport — 日本.md", true),
-            ("*.md", "notes.txt", false),
-            ("?.md", "日.md", true),
-            ("??.md", "日.md", false),
-            ("a*b*c", "a-x-b-y-c", true),
-            ("a*b*c", "a-x-c-y-b", false),
-            ("*", "", true),
-            ("**x", "yyx", true),
-            ("*", ".git", false),
-            (".*", ".git", true),
-            ("?git", ".git", false),
-            ("plain", "plain", true),
-        ] {
-            assert_eq!(
-                name_matches(pattern, name),
-                matches,
-                "{pattern} on {name:?}"
-            );
-        }
-    }
 
     /// A tree with unicode and spaced names, a hidden directory, a link to a directory, an
     /// unreadable directory and a name that is not UTF-8.
@@ -538,9 +407,7 @@ mod tests {
     }
 
     fn glob(fs: &MockFs, pattern: &str) -> Vec<String> {
-        Pattern::parse(pattern)
-            .unwrap()
-            .paths(fs, Path::new("/work"))
+        paths(&Pattern::parse(pattern).unwrap(), fs, Path::new("/work"))
     }
 
     #[test]

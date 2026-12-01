@@ -3,8 +3,12 @@
 //! nothing run. A command no fake matches fails the test. `test.fake_http(url, answer)` sets
 //! one for the network, and a faked test's `net.http_get`, `net.http_post` and
 //! `net.http_request` are each answered by the last fake whose URL they match, with no request
-//! sent.
+//! sent. `test.fake_fs(files)` writes files into the test's file system, an in-memory tree
+//! every faked test starts with, and a faked test's `fs` calls but the withables, and `path.abs`
+//! and `path.home`, are each answered by it, with no disk touched. A test's fakes and its file
+//! system are dropped when it ends.
 
+use self::fs::{FakeFs, Refused};
 use super::super::{Entries, Value};
 use super::{Flow, Frame, Stop};
 use crate::ast::{Arg, ShellLine, StrPart};
@@ -13,6 +17,8 @@ use crate::parser::{ERR_MEMBER, OK_MEMBER};
 use crate::resolve::Resolver;
 use crate::stdlib::StdFn;
 
+mod fs;
+
 /// The struct a fake `Ok` answer is, as the run's own `sh` result is named.
 const PROCESS_RESULT: &str = "afkd.Process_Result";
 
@@ -20,13 +26,15 @@ const PROCESS_RESULT: &str = "afkd.Process_Result";
 const HTTP_RESPONSE: &str = "net.Http_Response";
 
 /// What a running test has faked so far, each as a pattern and its answer, in the order they
-/// were set.
+/// were set, and its file system.
 #[derive(Debug, Default)]
 pub(crate) struct Fakes {
     /// `test.fake_sh`'s: a command pattern.
     sh: Vec<(String, Value)>,
     /// `test.fake_http`'s: a URL pattern.
     http: Vec<(String, Value)>,
+    /// The test's own file system, which `test.fake_fs` writes files into, fresh for each test.
+    fs: FakeFs,
 }
 
 impl Fakes {
@@ -63,15 +71,19 @@ impl Fakes {
 }
 
 impl<'p> Resolver<'p, '_> {
-    /// `test.fake_sh(command, answer)` or `test.fake_http(url, answer)`, `fake`: sets a fake
-    /// for the rest of the running test, which answers a command, or a URL, that its first
-    /// argument matches. Where no test runs there is none to set.
+    /// `test.fake_sh(command, answer)`, `test.fake_http(url, answer)` or `test.fake_fs(files)`,
+    /// `fake`: sets a fake for the rest of the running test, which answers a command, or a URL,
+    /// that its first argument matches, or writes files into the test's file system. Where no
+    /// test runs there is none to set.
     pub(super) fn run_fake(
         &mut self,
         frame: &mut Frame<'p>,
         fake: &StdFn,
         args: &'p [Arg],
     ) -> Flow<()> {
+        if fake.name == "fake_fs" {
+            return self.run_fake_fs(frame, args);
+        }
         let first = if fake.name == "fake_http" {
             "url"
         } else {
@@ -100,6 +112,51 @@ impl<'p> Resolver<'p, '_> {
             _ => return Err(Stop::Stuck),
         }
         Ok(())
+    }
+
+    /// `test.fake_fs(files)`: writes `files`, a path to its text, into the running test's file
+    /// system, in the byte-wise order of the paths, with the directories missing above each. A
+    /// path that cannot be written fails the test.
+    fn run_fake_fs(&mut self, frame: &mut Frame<'p>, args: &'p [Arg]) -> Flow<()> {
+        let mut files = None;
+        let mut positional = 0;
+        for arg in args {
+            let value = self.run_expr(frame, &arg.value)?;
+            match (arg.name.as_ref().map(|name| name.name.as_str()), positional) {
+                (Some("files"), _) | (None, 0) => files = Some(value),
+                // Arguments that do not bind are the checker's.
+                _ => return Err(Stop::Stuck),
+            }
+            positional += usize::from(arg.name.is_none());
+        }
+        let Some(Value::Map(files)) = files else {
+            return Err(Stop::Stuck);
+        };
+        let fakes = self.fakes.as_mut().ok_or(Stop::Stuck)?;
+        fakes.fs.seed(&files).map_err(refusal)
+    }
+
+    /// The answer of the test's file system to the `fs` or `path` call `f` with `args`, each
+    /// argument evaluated and measured as a std call's are, and the answer too. A file that
+    /// grows past what one value holds stops the test.
+    pub(super) fn fs_answer(
+        &mut self,
+        frame: &mut Frame<'p>,
+        f: &StdFn,
+        args: &'p [Arg],
+    ) -> Flow<Value> {
+        let mut passed = Vec::with_capacity(args.len());
+        for arg in args {
+            let name = arg.name.as_ref().map(|name| name.name.as_str());
+            let value = self.run_expr(frame, &arg.value)?;
+            self.measured(&value)?;
+            passed.push((name, value));
+        }
+        let zone = self.opts.zone;
+        let fakes = self.fakes.as_mut().ok_or(Stop::Stuck)?;
+        let answer = fakes.fs.call(f.name, passed, zone).map_err(refusal)?;
+        self.measured(&answer)?;
+        Ok(answer)
     }
 
     /// The URL of the `net` call `f` with `args`: its `url` argument, by name or by position,
@@ -263,6 +320,16 @@ impl<'p> Resolver<'p, '_> {
             name: name.clone(),
             values: vec![built],
         })
+    }
+}
+
+/// The stop a file system's refusal is: the checker's for an argument it rules out, the test's
+/// failure for a file it cannot write, and a value's bound for a tree or a file grown past it.
+fn refusal(refused: Refused) -> Stop {
+    match refused {
+        Refused::Stuck => Stop::Stuck,
+        Refused::TooLarge(over) => Stop::TooLarge(over),
+        Refused::Failed(message) => Stop::Fail(message),
     }
 }
 

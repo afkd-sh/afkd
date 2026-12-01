@@ -3476,6 +3476,48 @@ test "a refused connection reads as unreachable" {
 
 `Ok({ status: 200, body: "v2 日本" })` answers with a response whose `headers` are `{ }` unless the literal gives `headers`, and `Err({ message: "connection refused" })` with a `net.Http_Error`; a `status` of 404 or 500 is still an `Ok`, as it is for a real call.
 
+The files are faked with `test.fake_fs(files)`, whose map of paths to text goes into an in-memory file system the test has to itself: rooted at `/`, which is its current directory, with `/home/test` made, and gone when the test ends. Every `fs` call but `fs.temp_dir` and `fs.lock`, and `path.abs` and `path.home`, reads and writes it, in the test and in the procs it calls, so the disk is never touched and a call fails with the words a real one does. Here the three fakes set up an `upgrade` for two apps, and `afkd test --update` wrote the two `want`s:
+
+```afk fragment
+import "std:fs"
+import "std:list"
+import "std:net"
+import "std:path"
+import "std:str"
+import "std:test"
+
+upgrade :: proc() -> list[str] {
+  mut upgraded: list[str] = []
+  mut latest := ""
+  if Ok(r) := net.http_get("https://releases.example.com/latest") {
+    latest = str.trim(r.body)
+  }
+  if Ok(apps) := fs.glob("/apps/*") {
+    for app in apps {
+      file := path.join([app, "VERSION"])
+      current := str.trim(ok(fs.read_file(file)) ?? "")
+      if current != latest {
+        name := path.base(app)
+        $ systemctl restart app-#{name}
+        _ = fs.write_file(file, "#{latest}\n")
+        upgraded = list.concat(upgraded, [name])
+      }
+    }
+  }
+  upgraded
+}
+
+test "an app that is behind is restarted and its version rewritten" {
+  test.fake_fs({ "/apps/api/VERSION": "1.2.0\n", "/apps/web/VERSION": "1.3.0\n" })
+  test.fake_http("https://releases.example.com/*", Ok({ status: 200, body: "1.3.0" }))
+  test.fake_sh("systemctl restart *", Ok(""))
+  inspect(ok(fs.glob("/apps/*")), want="[ \"/apps/api\", \"/apps/web\" ]")
+  inspect(upgrade(), want="[ \"api\" ]")
+}
+```
+
+`api` is behind, so it is restarted by the fake and its `VERSION` rewritten in the tree, and `web` is left alone.
+
 Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages), [tests](reference.md#19-tests), [snapshots](reference.md#195-snapshots-and-example-tests), [fakes](reference.md#196-fakes).
 
 ### 13.5 A struct or a map

@@ -49,6 +49,44 @@ const TEST_WIDTH: usize = 26;
 /// `Err({ code, message, stdout, stderr })`, 38.
 const FAKES_WIDTH: usize = 40;
 
+/// The example the `FAKES` section of the `afkd test` screen shows, the one reference §19.6 and
+/// guide §13.4 show: an `upgrade` proc and its test, over the three fakes.
+const FAKES_EXAMPLE: &str = r##"import "std:fs"
+import "std:list"
+import "std:net"
+import "std:path"
+import "std:str"
+import "std:test"
+
+upgrade :: proc() -> list[str] {
+  mut upgraded: list[str] = []
+  mut latest := ""
+  if Ok(r) := net.http_get("https://releases.example.com/latest") {
+    latest = str.trim(r.body)
+  }
+  if Ok(apps) := fs.glob("/apps/*") {
+    for app in apps {
+      file := path.join([app, "VERSION"])
+      current := str.trim(ok(fs.read_file(file)) ?? "")
+      if current != latest {
+        name := path.base(app)
+        $ systemctl restart app-#{name}
+        _ = fs.write_file(file, "#{latest}\n")
+        upgraded = list.concat(upgraded, [name])
+      }
+    }
+  }
+  upgraded
+}
+
+test "an app that is behind is restarted and its version rewritten" {
+  test.fake_fs({ "/apps/api/VERSION": "1.2.0\n", "/apps/web/VERSION": "1.3.0\n" })
+  test.fake_http("https://releases.example.com/*", Ok({ status: 200, body: "1.3.0" }))
+  test.fake_sh("systemctl restart *", Ok(""))
+  inspect(ok(fs.glob("/apps/*")), want="[ \"/apps/api\", \"/apps/web\" ]")
+  inspect(upgrade(), want="[ \"api\" ]")
+}"##;
+
 /// Decides a stream's [`ColorChoice`] from whether that stream is a terminal: `termcolor`'s
 /// `Auto` consults only `TERM`/`NO_COLOR`, so alone it would write escapes into a redirect.
 fn color_choice(is_tty: bool) -> ColorChoice {
@@ -386,15 +424,15 @@ fn write_test_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     header(out, "FAKES")?;
     writeln!(
         out,
-        "  A test that calls test.fake_sh or test.fake_http is a faked test: the sh, exec and $ lines and"
+        "  A test that calls test.fake_sh, test.fake_http or test.fake_fs is a faked test: the sh, exec and"
     )?;
     writeln!(
         out,
-        "  the net.http_get, net.http_post and net.http_request calls it reaches, in its body and in the"
+        "  $ lines, the net.http_get, net.http_post and net.http_request calls and the fs calls it reaches,"
     )?;
     writeln!(
         out,
-        "  procs it calls, run nothing and are answered by its fakes."
+        "  in its body and in the procs it calls, run nothing and are answered by its fakes."
     )?;
     writeln!(out)?;
     writeln!(out, "    import \"std:test\"")?;
@@ -456,8 +494,38 @@ fn write_test_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "Err({ message })",
             "The call got no answer, and why.",
         ),
+        (
+            "test.fake_fs(files)",
+            "Write files, a map of paths to text, into the test's own in-memory file system.",
+        ),
+        (
+            "",
+            "A fresh tree for each test, rooted at / (the current directory), with /home/test made.",
+        ),
+        (
+            "",
+            "Each file is written with its missing directories, in the byte-wise order of the paths.",
+        ),
+        (
+            "",
+            "It answers every fs call but fs.temp_dir and fs.lock, and path.abs and path.home (/home/test).",
+        ),
+        (
+            "",
+            "No disk is read or written; each write is stamped one second after the last, from 2000-01-01.",
+        ),
     ] {
         row(out, label, desc, FAKES_WIDTH)?;
+    }
+    writeln!(out)?;
+    writeln!(out, "  The three fakes together:")?;
+    writeln!(out)?;
+    for line in FAKES_EXAMPLE.lines() {
+        if line.is_empty() {
+            writeln!(out)?;
+        } else {
+            writeln!(out, "    {line}")?;
+        }
     }
     writeln!(out)?;
 
@@ -1731,8 +1799,21 @@ mod tests {
             "Ok({ status, body, headers })",
             "headers is { } unless given",
             "Err({ message })",
+            "test.fake_fs(files)",
+            "into the test's own in-memory file system",
+            "rooted at / (the current directory), with /home/test made",
+            "in the byte-wise order of the paths",
+            "every fs call but fs.temp_dir and fs.lock, and path.abs and path.home (/home/test)",
+            "stamped one second after the last, from 2000-01-01",
+            "The three fakes together:",
+            "    test.fake_fs({ \"/apps/api/VERSION\": \"1.2.0\\n\", \"/apps/web/VERSION\": \"1.3.0\\n\" })",
+            "    inspect(upgrade(), want=\"[ \\\"api\\\" ]\")",
         ] {
             assert!(text.contains(want), "{want}\n{text}");
+        }
+        // Every line of the example is on the screen, indented four columns.
+        for line in FAKES_EXAMPLE.lines().filter(|line| !line.is_empty()) {
+            assert!(text.contains(&format!("\n    {line}\n")), "{line}\n{text}");
         }
         // The options' descriptions start where the usage line's does.
         let column = |line: &str, at: &str| line.find(at).map(|i| line[..i].chars().count());
