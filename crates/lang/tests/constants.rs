@@ -33,17 +33,20 @@ fn constants_evaluate() {
             "daemon.afk",
             r##"import "std:env"
 import "std:list"
+import "std:int"
+import "std:bool"
+import "std:duration"
 import "shared"
 import "@test/notes"
 
 N      :: 1_000 * -2 + 10 / 3 - 1
 LONG   :: 90m
 BACK   :: -5m
-TEXTS  :: "#{LONG} #{1500ms} #{N} #{true} #{0s}"
+TEXTS  :: "#{duration.to_str(LONG)} #{duration.to_str(1500ms)} #{int.to_str(N)} #{bool.to_str(true)} #{duration.to_str(0s)}"
 CHECKS :: !(1 < 2) || 3 >= 3 && "a" < "b"
 EQ     :: [ LIST == [ 1, 2, 3 ], SITES != { }, 30s == 30000ms ]
 PROMPT :: `
-  日本語 🦀 #{N}
+  日本語 🦀 #{int.to_str(N)}
   ##{literal}
   `
 LIST   :: list.concat([ 1 ], [ 2, 3 ])
@@ -111,7 +114,7 @@ fn float_constants_evaluate() {
     // `constants/float_constants_evaluate_and_fault`'s.
     let dir = config_dir(&[(
         "daemon.afk",
-        r##"
+        r##"import "std:float"
 
 PARK_AT :: 0.92
 BUDGET  :: 1_250.50
@@ -119,7 +122,7 @@ SUM     :: 0.1 + 0.2
 NEG     :: -0.5 * 3.0
 HALVES  :: [ 7.0 / 2.0, 1.0 / 3.0 ]
 ORDER   :: [ PARK_AT >= 0.92, -0.0 == 0.0 ]
-TEXT    :: "#{2.0} #{PARK_AT} #{BUDGET} #{SUM}"
+TEXT    :: "#{float.to_str(2.0)} #{float.to_str(PARK_AT)} #{float.to_str(BUDGET)} #{float.to_str(SUM)}"
 E50     :: 100_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000.0
 FDIV    :: 1.0 / 0.0
 NAN     :: 0.0 / 0.0
@@ -322,20 +325,20 @@ fn a_proc_at_load_reads_a_std_errors_field() {
     // call does, and the proc reads the error's message.
     let dir = config_dir(&[(
         "daemon.afk",
-        r##"import "std:int"
+        r#"import "std:int"
 
 /// Why the text is no int.
 ///
 /// Returns the error's message.
 why :: proc() -> str {
   match int.from_str("x — 日本") {
-    Ok(n) => "#{n}"
+    Ok(n) => int.to_str(n)
     Err(e) => e.message
   }
 }
 
 N :: why()
-"##,
+"#,
     )]);
     assert_text(
         &evaluated(dir.path(), &[], &[], "main"),
@@ -351,6 +354,8 @@ fn a_proc_at_load_binds_the_whole_value_in_its_last_arm() {
     let dir = config_dir(&[(
         "daemon.afk",
         r#"
+import "std:int"
+
 Level :: enum { Low, Medium, High }
 
 lane :: proc(name: str) -> result[int, str] {
@@ -369,7 +374,7 @@ relay :: proc(name: str) -> result[int, str] {
 
 show :: proc(r: result[int, str]) -> str {
   match r {
-    Ok(n) => "ok #{n}"
+    Ok(n) => "ok #{int.to_str(n)}"
     Err(why) => "err #{why}"
   }
 }
@@ -422,7 +427,8 @@ fn a_proc_at_load_changes_the_variable_it_is_passed_mut() {
     // constant is what the caller holds once they return.
     let dir = config_dir(&[(
         "daemon.afk",
-        r##"
+        r#"
+import "std:int"
 import "std:list"
 
 Card :: struct { id: str, labels: list[str] }
@@ -447,11 +453,11 @@ built :: proc() -> list[str] {
   mark(mut seen, "ünï")
   mut grid := [ [ "x" ], [ "y" ] ]
   push(mut grid[1], "z")
-  [ card.id, card.labels[0], "#{seen["ünï"] ?? 0}", "#{len(grid[1])}" ]
+  [ card.id, card.labels[0], int.to_str(seen["ünï"] ?? 0), int.to_str(len(grid[1])) ]
 }
 
 CHANGED :: built()
-"##,
+"#,
     )]);
     assert_check(dir.path(), &[], &[], "");
     let out = evaluated(dir.path(), &[], &[], "main");
@@ -550,16 +556,17 @@ SITES [SITES] = { blog: "/srv/日本 blog" }
 
 #[test]
 fn compound_durations_are_the_sum_of_their_parts() {
-    // A compound is its parts added up, so it compares, sums and interpolates as the
-    // one-unit literal of the same length does; `#{}` still writes two units, rounded.
+    // A compound is its parts added up, so it compares, sums and is written as text by
+    // `duration.to_str` as the one-unit literal of the same length is; that writes two
+    // units, rounded.
     let dir = config_dir(&[(
         "daemon.afk",
-        r##"
+        r##"import "std:duration"
 
 EQ   :: [ 1h30m == 90m, 7d == 168h, 1s500ms == 1500ms, 2d12h == 60h, 1h90m == 150m ]
 LESS :: 1h30m < 2h
 SUM  :: 1h30m + 30m
-TEXT :: "#{2d12h} #{1h90m} #{1s500ms}"
+TEXT :: "#{duration.to_str(2d12h)} #{duration.to_str(1h90m)} #{duration.to_str(1s500ms)}"
 "##,
     )]);
     assert_check(dir.path(), &[], &[], "");

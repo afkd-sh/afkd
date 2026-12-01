@@ -1903,11 +1903,9 @@ static FUNCTIONS: &[StdFn] = &[
             "to_str",
             &[pos("t", StdTy::Time).described("The moment to write.")],
             Some(StdTy::Str),
-            "`t` as text, the text `#{t}` gives",
+            "`t` as text: RFC 3339 in the run's zone, with whole seconds",
         )
-        .giving(
-            "`t` as RFC 3339 in the run's zone with whole seconds, the text `#{t}` gives.",
-        ),
+        .giving("`t` as RFC 3339 in the run's zone with whole seconds, which cannot fail."),
     ),
     // §14.9
     StdFn {
@@ -1938,7 +1936,7 @@ static FUNCTIONS: &[StdFn] = &[
                 "to_str",
                 &[pos("n", StdTy::Int).described("The number to write.")],
                 Some(StdTy::Str),
-                "`n` as text, the text `#{n}` gives",
+                "`n` as text: its decimal digits, with a `-` before a negative one",
             )
             .giving("The text of `n`, which cannot fail."),
         )
@@ -1971,7 +1969,8 @@ static FUNCTIONS: &[StdFn] = &[
                 "to_str",
                 &[pos("x", StdTy::Float).described("The number to write.")],
                 Some(StdTy::Str),
-                "`x` as text, the text `#{x}` gives",
+                "`x` as text: the shortest decimal that reads back as the same value, never \
+                 with an exponent and always with a `.`: `2.0`, `0.92`, `1250.5`",
             )
             .giving("The text of `x`, which cannot fail."),
         )
@@ -2001,7 +2000,7 @@ static FUNCTIONS: &[StdFn] = &[
                 "to_str",
                 &[pos("b", StdTy::Bool).described("The flag to write.")],
                 Some(StdTy::Str),
-                "`b` as text, the text `#{b}` gives",
+                "`b` as text: `true` or `false`",
             )
             .giving("`\"true\"` or `\"false\"`, which cannot fail."),
         )
@@ -2026,7 +2025,7 @@ static FUNCTIONS: &[StdFn] = &[
             "to_str",
             &[pos("d", StdTy::Duration).described("The duration to write.")],
             Some(StdTy::Str),
-            "`d` as text, the text `#{d}` gives",
+            "`d` as text, in at most its two largest units",
         )
         .giving("The text of `d`, which cannot fail."),
     ),

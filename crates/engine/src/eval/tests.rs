@@ -6871,7 +6871,7 @@ fn an_agent_and_its_session_sum_what_their_sends_spent() {
     // Every read of the stepping clock is 2 s on, so each send spans 2 s. The agent's sums
     // take both sends, the one on its session too; the session's take only its own, and a
     // copy of it reads the same. Before the first send each reads zero, a duration `0s`,
-    // which `#{…}` writes `0ms`.
+    // which `duration.to_str` writes `0ms`.
     let mut h = Harness::new(
         "chat := claude.session(builder, key=\"notes — メモ ✓\")\n$ echo #{float.to_str(builder.cost)} #{int.to_str(builder.turns)} #{bool.to_str(builder.duration == 0s)} #{float.to_str(chat.cost)} #{int.to_str(chat.turns)} #{bool.to_str(chat.duration == 0s)}\n_ = ask builder(\"one\")\n_ = ask chat(\"two — 二\")\ncopy := chat\n$ echo #{float.to_str(builder.cost)} #{int.to_str(builder.turns)} #{duration.to_str(builder.duration)} #{float.to_str(chat.cost)} #{int.to_str(chat.turns)} #{duration.to_str(chat.duration)} #{float.to_str(copy.cost)} #{int.to_str(copy.turns)}\n$ echo #{int.to_str(reviewer.turns)} #{duration.to_str(reviewer.duration)}",
         AGENTS,
@@ -11500,7 +11500,7 @@ site :: service(manual) {
 fn a_time_a_plugin_sent_reads_as_a_time_and_a_time_reaches_a_plugin_as_one() {
     // `lookup` hands back an issue whose `due` is a time and whose `estimate` is `nil`. The
     // time orders against `time.now()`, which has a monotonic reading it lacks, by its wall
-    // second, and `#{…}` writes it through the calendar seam, as a time `time.from_unix`
+    // second, and `time.to_str` writes it through the calendar seam, as a time `time.from_unix`
     // made. A time passed to an action reaches the plugin as its wall second, `nil` as `nil`.
     let program = r#"import "afkd"; import "std:int"; import "std:time"; import "svc:manual"
 

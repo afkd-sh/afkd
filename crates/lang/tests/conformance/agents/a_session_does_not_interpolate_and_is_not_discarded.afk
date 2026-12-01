@@ -10,7 +10,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     chat := claude.session(coder)
-    // error-next: cannot interpolate a claude.Session // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
+    // error-next: cannot interpolate a claude.Session // hint: #{…} takes a str
     $ echo "#{chat}"
     // error-next: claude.Session has no field "value" // hint: its fields are cost, turns and duration
     $ echo "#{chat.value}"

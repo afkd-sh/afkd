@@ -1,6 +1,6 @@
 // case: fail
 // spec: 1.8
-import "ai:claude"
+import "ai:claude"; import "std:int"; import "std:duration"
 
 MODEL :: "opus"
 
@@ -9,19 +9,19 @@ builder :: agent(claude) {
 }
 
 notify :: proc(repos: list[str], ports: map[str, int], attempt: int, ~reason: str) {
-  // error-next: cannot interpolate a list[str] // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
+  // error-next: cannot interpolate a list[str] // hint: #{…} takes a str
   $ echo #{repos}
   r := sh("cargo test")
-  ask builder("summarise #{r} and #{ports}") // error: the result[str, claude.Error] that ask builder(…) returns is never used // hint: match it, as in match ask builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask builder(…) // error: cannot interpolate a result[afkd.Process_Result, afkd.Process_Error] // hint: match it first, then interpolate the value // error: cannot interpolate a map[str, int] // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
+  ask builder("summarise #{r} and #{ports}") // error: the result[str, claude.Error] that ask builder(…) returns is never used // hint: match it, as in match ask builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask builder(…) // error: cannot interpolate a result[afkd.Process_Result, afkd.Process_Error] // hint: match it first, then interpolate the value // error: cannot interpolate a map[str, int] // hint: #{…} takes a str
   // error-next: the result[str, claude.Error] that ask builder(…) returns is never used // hint: match it, as in match ask builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask builder(…)
   ask builder(`
-    Implement task/README.md, try #{attempt + 1}.
-    // error-next: cannot interpolate a list[str] // hint: takes a str, int, float, duration, bool, time.Time or enum value
+    Implement task/README.md, try #{int.to_str(attempt + 1)}.
+    // error-next: cannot interpolate a list[str] // hint: takes a str
     日本語のメモ: #{repos} is not text.
     `
   )
   _label := "#{reason}"
-  _count := "#{attempt}"
-  _since :="#{(ok(r) ?? fail("no tests")).duration}"
+  _count := "#{int.to_str(attempt)}"
+  _since :="#{duration.to_str((ok(r) ?? fail("no tests")).duration)}"
   fail(reason)
 }

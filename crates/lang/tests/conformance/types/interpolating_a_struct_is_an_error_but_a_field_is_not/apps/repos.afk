@@ -1,5 +1,5 @@
 
-import "shared"
+import "shared"; import "std:int"
 
 AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main", checks: [ ] } // warning: write AFKD_REPO as a settings body
 LABEL :: "repo #{AFKD_REPO}" // error: cannot interpolate a Repo // hint: interpolate one of its fields: #{AFKD_REPO.<field>}
@@ -9,7 +9,7 @@ report :: proc(repo: Repo) {
   // error-next: cannot interpolate a Repo // hint: interpolate one of its fields: #{repo.<field>}
   $ echo #{repo}
   line := "building #{repo} at #{repo.path}" // error: cannot interpolate a Repo // hint: interpolate one of its fields: #{repo.<field>}
-  $ echo #{repo.path} #{repo.branch} #{len(repo.checks)} #{line}
+  $ echo #{repo.path} #{repo.branch} #{int.to_str(len(repo.checks))} #{line}
 }
 
 Repo :: struct {

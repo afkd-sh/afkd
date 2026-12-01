@@ -452,10 +452,11 @@ the `ok(…) ??` or the `match`, and there is no `claude.Reply`. Passing a codex
 
 **Spend.** An agent and a session read what their calls spent this run: `cost` (a `float`
 of US dollars, `0.0` when unreported) for claude, `turns` for claude and codex, and
-`duration` for every kind, as in `io.println("$#{reviewer.cost} in #{reviewer.turns}
-turns")`. An agent sums every call under its name, those on its sessions included; a
-session sums its own conversation's. Each reads `0.0`, `0` and `0s` before the first call,
-and a field the kind lacks is a load error naming the ones it has.
+`duration` for every kind, as in `io.println("$#{float.to_str(reviewer.cost)} in
+#{int.to_str(reviewer.turns)} turns")`. An agent sums every call under its name, those on
+its sessions included; a session sums its own conversation's. Each reads `0.0`, `0` and
+`0s` before the first call, and a field the kind lacks is a load error naming the ones it
+has.
 
 **Typed replies.** A claude or codex agent may declare the type of its answer after `->`,
 `finder :: agent(claude) -> list[Bad_File] { … }`, or in brackets after a local's call,
@@ -945,8 +946,8 @@ anything counts as idle,
 its clock still running, so surplus waiters retire the same way and a paused lane shrinks
 the pool to `develop.0`; a copy waiting with a run already due is never retired for age.
 The plain name addresses every copy (`afkd.stop("develop", wait=true)`), `"develop.1"` one,
-`"develop.#{i}"` a computed one. `afkd top` shows the copies as one row, `develop ×3`, whose
-keys reach every copy.
+`"develop.#{int.to_str(i)}"` a computed one. `afkd top` shows the copies as one row, `develop ×3`,
+whose keys reach every copy.
 
 A pacer that every machine of a configuration runs, each on its own load:
 

@@ -2,4 +2,4 @@
 port  "8080" // error: expected int, found str // note: setting "port" takes an int // hint: write 8080 without quotes
 theme Blue // error: theme has no value "Blue" // hint: write one of its words, such as theme Light // note: theme takes Light or Dark
 thme  Dark // error: unknown setting "thme" for plugin @examples/web_ui // hint: did you mean "theme"?
-origins [ "https://#{[ 8080 ]}" ] // error: cannot interpolate a list[int] // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
+origins [ "https://#{[ 8080 ]}", "http://localhost:#{8080}", -5 ] // error: cannot interpolate a list[int] // hint: #{…} takes a str // error: cannot interpolate an int // hint: #{…} takes a str // error: expected str, found int // hint: write "-5"

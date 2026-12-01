@@ -67,7 +67,7 @@ pub enum Value {
     Time {
         /// The whole seconds since the epoch, within [`UNIX_SECONDS`].
         unix: i64,
-        /// Its RFC 3339 reading in the load's zone, which `#{…}` writes. `None` for a time a
+        /// Its RFC 3339 reading in the load's zone, which `time.to_str` writes. `None` for a time a
         /// plugin sent, and for one made at a load that has no zone.
         text: Option<String>,
     },
@@ -156,10 +156,11 @@ pub fn std_proc(identity: &str) -> Option<(&str, &str)> {
 }
 
 impl Value {
-    /// The text `#{…}` inserts for this value (§2.6): a string as is, an int in
-    /// decimal, a float as its shortest round-trip decimal with a `.`, a bool as `true` or `false`,
-    /// a duration in at most its two largest units, a time as its RFC 3339 text when its load
-    /// had a zone. `None` for a value that does not interpolate.
+    /// The text of a `str` as `#{…}` inserts it (§1.8), and the text the `to_str` calls give
+    /// for the other values (§14.8, §14.9, §14.27): an int in decimal, a float as its shortest
+    /// round-trip decimal with a `.`, a bool as `true` or `false`, a duration in at most its two
+    /// largest units, a time as its RFC 3339 text when its load had a zone. `None` for a value
+    /// with no such text.
     #[must_use]
     pub fn interp_text(&self) -> Option<String> {
         match self {
@@ -196,7 +197,7 @@ fn duration_text(ms: i64) -> String {
     format!("{}{unit}", ms / per)
 }
 
-/// `ms` as `#{…}` writes it: at most its two largest units, the second left out when
+/// `ms` as `duration.to_str` writes it: at most its two largest units, the second left out when
 /// it is zero, rounded half up to the smaller one: `1d14h`, `1m30s`, `30s`, `150ms`.
 /// Days and hours from a day up, hours and minutes from an hour, minutes and seconds
 /// from a minute, whole seconds from a second, whole milliseconds below that. A value

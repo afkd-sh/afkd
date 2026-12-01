@@ -1568,9 +1568,9 @@ impl Evaluator<'_, '_> {
         fault.traced()
     }
 
-    /// The text `#{…}` inserts for `value` (§2.6): [`Val::interp_text`], and a time as RFC 3339
-    /// in the daemon's zone with whole seconds, read off the clock's calendar for a time a
-    /// plugin sent.
+    /// The text of `value` for `#{…}` and the `to_str` calls (§1.8, §14.8): [`Val::interp_text`],
+    /// and a time as RFC 3339 in the daemon's zone with whole seconds, read off the clock's
+    /// calendar for a time a plugin sent.
     fn interp(&self, frame: &Frame, value: &Val) -> Result<String, Fault> {
         match value {
             Val::Time(time) => Ok(self.time_text(time)),

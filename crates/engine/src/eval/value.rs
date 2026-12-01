@@ -296,9 +296,9 @@ pub(crate) struct Time {
     pub(crate) mono: Option<Instant>,
     /// Whole seconds since 1970-01-01 UTC.
     pub(crate) unix: i64,
-    /// The wall reading as RFC 3339 in the daemon's zone, which `#{…}` inserts; `None` for a
-    /// time a plugin sent, or one made at a load without a zone, which `#{…}` reads off the
-    /// clock's calendar instead.
+    /// The wall reading as RFC 3339 in the daemon's zone, which `time.to_str` gives; `None` for
+    /// a time a plugin sent, or one made at a load without a zone, which `time.to_str` reads off
+    /// the clock's calendar instead.
     pub(crate) text: Option<String>,
 }
 
@@ -516,10 +516,10 @@ impl Val {
         })
     }
 
-    /// The text `#{…}` inserts (§2.6): a string as is, an int in decimal, a float as
-    /// its shortest round-trip decimal with a `.`, a bool as `true` or `false`, a
-    /// duration in at most its two largest units. A time's is the interpreter's to write,
-    /// since only it reads the clock's calendar.
+    /// The text of a `str` as `#{…}` inserts it (§1.8), and the text the `to_str` calls give
+    /// (§14.9, §14.27): an int in decimal, a float as its shortest round-trip decimal with a
+    /// `.`, a bool as `true` or `false`, a duration in at most its two largest units. A time's
+    /// is the interpreter's to write, since only it reads the clock's calendar.
     pub(crate) fn interp_text(&self) -> Result<String, String> {
         match self {
             Self::Int(_) | Self::Float(_) | Self::Bool(_) | Self::Str(_) | Self::Duration(_) => {

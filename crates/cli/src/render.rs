@@ -2484,7 +2484,7 @@ mod tests {
 
     /// An error with a note and a hint, as `Diagnostic::render` writes a type error a script
     /// makes.
-    const ERROR_BLOCK: &str = "t.afk:16:16: error: expected string, found int\n    io.println(f)\n               ^\n  note: parameter text of io.println takes a string\n  hint: interpolate it: \"#{f}\"\n";
+    const ERROR_BLOCK: &str = "t.afk:16:16: error: expected string, found int\n    io.println(f)\n               ^\n  note: parameter text of io.println takes a string\n  hint: write int.to_str(f)\n";
 
     /// A warning over a CJK path and a tab-indented source line.
     const WARNING_BLOCK: &str = "services/媒体.afk:3:2: warning: queue \"媒体\" is paused\n\t媒体 :: queue { capacity 0 }\n\t^^^^\n  hint: give it a capacity above 0\n";
@@ -2511,7 +2511,7 @@ mod tests {
              \u{1b}[0m\u{1b}[1mexpected string, found int\u{1b}[0m\n    io.println(f)\n          \
              \x20    \u{1b}[0m\u{1b}[1m\u{1b}[31m^\u{1b}[0m\n  \u{1b}[0m\u{1b}[1m\u{1b}[34mnote:\
              \u{1b}[0m parameter text of io.println takes a string\n  \u{1b}[0m\u{1b}[1m\
-             \u{1b}[32mhint:\u{1b}[0m interpolate it: \"#{f}\"\n"
+             \u{1b}[32mhint:\u{1b}[0m write int.to_str(f)\n"
         );
     }
 

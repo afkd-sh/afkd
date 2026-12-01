@@ -9,7 +9,7 @@ where :: proc(text: str) -> str {
     Ok(_) => "日本 ✓"
     Err(err) => {
       line: int = err.line
-      column: str = err.column // error: expected str, found int // note: local column is declared here (daemon.afk:12) // hint: interpolate it: "#{err.column}"
+      column: str = err.column // error: expected str, found int // note: local column is declared here (daemon.afk:12) // hint: write int.to_str(err.column)
       "#{int.to_str(line)} #{column} #{err.path}" // error: csv.Error has no field "path" // hint: its fields are message, line and column
     }
   }

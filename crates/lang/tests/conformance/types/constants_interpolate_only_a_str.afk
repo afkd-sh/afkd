@@ -1,0 +1,10 @@
+// case: fail
+// spec: 1.8
+// A constant's `#{…}` takes only a `str` as code's does: its hint writes the call that gives
+// the text, and a `str` constant, a call's result and non-ASCII text interpolate.
+import "std:int"
+
+COUNT :: 1_000 * -2
+LABEL :: "日本語 ✓"
+TEXT :: "#{COUNT} #{LABEL}" // error: cannot interpolate an int // hint: write #{int.to_str(COUNT)}
+GOOD :: "#{int.to_str(COUNT)} #{LABEL}"

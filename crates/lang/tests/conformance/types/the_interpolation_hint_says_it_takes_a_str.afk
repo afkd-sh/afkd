@@ -1,0 +1,9 @@
+// case: fail
+// spec: 1.8
+// A value that does not interpolate, and has no proc that writes it as text, gets a hint that
+// says `#{…}` takes a `str`.
+go :: proc() {
+  xs := [ 1, 2 ]
+  s := "日本 #{xs}" // error: cannot interpolate a list[int] // hint: #{…} takes a str
+  $ echo #{s}
+}

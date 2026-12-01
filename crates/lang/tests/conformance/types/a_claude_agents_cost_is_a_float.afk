@@ -24,7 +24,7 @@ site :: service(manual) {
     $ echo "#{float.to_str(coder.cost)} \$#{float.to_str(price(coder))}"
     // error-next: cannot compare float with str // hint: compare values of one type
     if coder.cost == "$0.00" { fail("free") }
-    _label: str = coder.cost // error: expected str, found float // note: local _label is declared here (daemon.afk:27) // hint: interpolate it: "#{coder.cost}"
+    _label: str = coder.cost // error: expected str, found float // note: local _label is declared here (daemon.afk:27) // hint: write float.to_str(coder.cost)
     if coder.cost > 5 { fail("dear") } // error: cannot compare float with int // hint: write `coder.cost > float(5)`
   }
 }

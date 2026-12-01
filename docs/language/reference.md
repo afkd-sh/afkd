@@ -454,27 +454,10 @@ fence         = '`' { '`' }
 - There are no escapes. `#{…}` interpolates, and `##{` is a literal `#{`.
 - A backtick string is multi-line only. `"…"` is the one-line form, and a backtick string that opens and closes on one line is an error.
 
-**Interpolation.** `#{expr}` in either kind of string inserts the value of one expression of type `str`, `int`, `float`, `duration`, `bool`, `time.Time` or an enum:
+**Interpolation.** `#{expr}` in either kind of string inserts the value of one expression of type `str`, as it is. It takes no other type: an int, float, duration, bool, `time.Time` or enum value is written as text by a call, `int.to_str(n)`, `float.to_str(x)`, `duration.to_str(d)`, `bool.to_str(b)`, `time.to_str(t)` or `str.from_enum(e)` (§14.9, §14.27, §14.8, §14.19), as in `#{int.to_str(n)}`.
 
-- A string is inserted as it is, an int in decimal, a bool as `true` or `false`, and an enum value as its member's name.
-- A float is the shortest decimal that reads back as the same value. It is never written with an exponent, and always with a `.`: `2.0`, `0.92`, `1250.5`.
-- A duration is written in at most its two largest units, the second left out when it is zero. It is rounded half up to the smaller unit it shows, and a value that rounds up into the next unit is written in that one, so 59.5 seconds is `1m`. A measured time, such as a result's `duration`, is first rounded half up to the millisecond. A negative duration is its size after a `-`, as in `-1m30s`, and zero is `0ms`. The text reads back as a duration literal of the rounded value.
-- A `time.Time` is written as RFC 3339 in the run's local time zone, the daemon's or a jail's, with whole seconds, `2026-10-09T15:16:00+02:00`. Its offset is always numeric: `+00:00` in UTC (§14.8).
-- A string that is nothing but one `#{x}` is how an int, float, duration, bool, time or enum value becomes a string, and each has a named call that gives the same text: `int.to_str`, `float.to_str`, `bool.to_str`, `duration.to_str`, `time.to_str` and `str.from_enum`.
 - `##{` is a literal `#{`, and `$NAME` is never touched: it reaches the shell or the agent as written.
 - The text is inserted as it is in every string, including the one `sh(…)` runs. Only on a `$` line is it shell-quoted (§4.10).
-
-| Duration | `#{d}` writes |
-| --- | --- |
-| 1 day 14 hours 22 minutes | `1d14h` |
-| 2 days 0 hours 5 minutes | `2d` |
-| 3 hours 5 minutes 40 seconds | `3h6m` |
-| 1 hour 59 minutes 31 seconds | `2h` |
-| 1 minute 30.9 seconds | `1m31s` |
-| 59.6 seconds | `1m` |
-| 30.4 seconds | `30s` |
-| 150 milliseconds | `150ms` |
-| zero | `0ms` |
 
 <!-- validate: steps -->
 ```afk
@@ -506,7 +489,7 @@ The last line prints `0.75 2h`.
 - `` unexpected `<token>` in interpolation ``. Hint: `an interpolation holds one expression`.
 - `unterminated interpolation`. Hint: ``close it with `}` on the same line; `##{` writes a literal `#{` ``.
 - `` a backtick string cannot appear inside `#{...}` ``. Hint: `bind the text to a local first, then interpolate the local`.
-- `cannot interpolate a <type>`. For a list, a map or an `afkd.Process_Result` the hint is `#{…} takes a str, int, float, duration, bool, time.Time or enum value`. For a struct, a handle or an error it is `interpolate one of its fields: #{<name>.<field>}`, for a `T?` it is `<name> may be nil: #{<name> ?? "…"}, or check it first: if <name> != nil { … }`, and for a proc value it is `a proc value is code, not text: interpolate a name kept beside it`.
+- `cannot interpolate a <type>`. For an int, a float, a bool, a duration, a `time.Time` or an enum none of whose members carries a value the hint is `write #{<call>}` with the call that gives its text: `write #{int.to_str(n)}`, `write #{float.to_str(x)}`, `write #{bool.to_str(b)}`, `write #{duration.to_str(d)}`, `write #{time.to_str(t)}` and `write #{str.from_enum(e)}`. For a list, a map or an `afkd.Process_Result` the hint is `#{…} takes a str`. For a struct, a handle or an error it is `interpolate one of its fields: #{<name>.<field>}`, for a `T?` it is `<name> may be nil: #{<name> ?? "…"}, or check it first: if <name> != nil { … }`, and for a proc value it is `a proc value is code, not text: interpolate a name kept beside it`.
 
 ## 2. Types
 
@@ -569,7 +552,7 @@ qualified_name = identifier [ '.' identifier ]
 | `str` | UTF-8 text | built with `#{…}` (§3.2), comparison, byte-wise ordering |
 | `duration` | whole milliseconds, 64-bit, negative too | `+` and `-` with a duration, unary `-`, comparison and ordering |
 
-- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `int.from_str` and `float.from_str`, and a `bool` through `bool.from_str` or the more lenient `bool.parse_str` (§14.9), and anything that interpolates becomes text through `"#{x}"` (§1.8), a number or a `bool` also through `int.to_str`, `float.to_str` and `bool.to_str`, a duration through `duration.to_str` (§14.27), a `time.Time` through `time.to_str` (§14.8) and an enum value through `str.from_enum` (§14.19).
+- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `int.from_str` and `float.from_str`, and a `bool` through `bool.from_str` or the more lenient `bool.parse_str` (§14.9), and a value of another type becomes text through a call, an int, a float or a `bool` through `int.to_str`, `float.to_str` and `bool.to_str` (§14.9), a duration through `duration.to_str` (§14.27), a `time.Time` through `time.to_str` (§14.8) and an enum value through `str.from_enum` (§14.19). `#{…}` takes only a `str` (§1.8).
 - `len(s)` counts a string's characters, its Unicode scalar values, not its bytes.
 - **`str` is the text type, and `str.` the text package.** `str` is read as the type wherever a type is written, and `str` the package only before a `.` in code (§14.19), so the two never meet: a file that imports `std:str` still writes `name: str`, and so does one that imports it `as text`. Neither word is reserved (§1.6), and nor is `string`, which is free for a local or a parameter. Nor are `list`, `map` and `result`: each is a type only where a type is written (§2.1), and free for a local or a parameter, which is read and indexed as any other.
 - The operators are §3.
@@ -600,7 +583,7 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 
 - `list[T]` is an ordered sequence of `T`s, indexed from `0` (§3.6).
 - `map[K, V]` maps keys of type `K` to `V` values. The key type is always written: a `str` or an enum whose members carry no values, as in `map[str, int]` and `map[Target, int]`.
-- An index, a `for`, `map.has_key` and `map.delete` take a `K`, so a `Member` key takes the map's enum, `counts[Staging]`, and `map.keys` gives a `list[K]` (§2.4, §14.25). A map keyed by `str` takes no enum value, and one keyed by an enum no string: `names["#{t}"]` keys a `str` map by a member's name.
+- An index, a `for`, `map.has_key` and `map.delete` take a `K`, so a `Member` key takes the map's enum, `counts[Staging]`, and `map.keys` gives a `list[K]` (§2.4, §14.25). A map keyed by `str` takes no enum value, and one keyed by an enum no string: `names[str.from_enum(t)]` keys a `str` map by a member's name.
 - A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ Staging: 1 }`, as a `Member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
 - Reading a key gives a `V?`, since the key may be missing (§2.6).
 - A literal's items, or its values, share one type: the first item's. A `Member` item takes the enum a typed context gives, or the one the first item names.
@@ -642,8 +625,8 @@ An enum is a closed set of names, declared at the top level of a package or in a
 
 - The enum's name and its members are cased as a type (§1.5), `Target` and `In_Review`, or `In_review` and `InReview`, which load as written. It has at least one member, no member twice, and no two members that differ only in case.
 - **`Member`**, written bare, is a value wherever the expected enum is known: an argument by position or by name, a return value, a parameter's or a field's default, a typed local, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `list.contains` over a list of it, a key or a value of a map of it, `counts[Staging]` and `map.has_key(counts, Staging)`, an item of a list whose item type is known, a setting, and a match arm's pattern (§4.14). There the bare word is that enum's member before any other name of its spelling, a local, a constant or a type's included: with a struct `Staging` beside `Target`, `t: Target = Staging` is the member. Elsewhere the value is written in full, `Target.Staging`, or `shared.Target.Staging` for another package's enum, and a bare member's name where no enum is expected is an unknown name (below).
-- Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
-- An enum and a `str` never convert into each other: `"#{t}"` and `str.from_enum(t)` (§14.19) are the member's name as a string.
+- Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They do not interpolate (§1.8), and they are list items and map keys.
+- An enum and a `str` never convert into each other: `str.from_enum(t)` (§14.19) gives the member's name as a string, as in `#{str.from_enum(t)}`.
 - `Target` alone is a type, not a value, and no literal builds one.
 - **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=Bottom`, and so does the call that makes an agent, `effort=High` (§7.2). A setting in a body takes the bare word, `keep_runs On_Fail` (§5.3), and a member of a config's own enum in a struct constant's settings is written as code writes it (§5.3).
 - **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above, its members `Ada_Case` as a config's own are and a manifest that spells one otherwise refused (§13.3): `Urgent` where its type is known and `desk.Priority.Urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority High`, or the member in full or a constant of it, `min_priority desk.Priority.High`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.Urgent` beside `Prio :: desk.Priority` (§2.14).
@@ -655,7 +638,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - **Building.** `Failed("clippy is red", 101)` builds one, its values in the member's order, wherever `Member` stands, and `Build.Failed(…)` or `shared.Build.Failed(…)` elsewhere. Each value is checked against its place's type. A constant and a parameter's default may be one, `X :: Build.Running(2)`.
 - **Reading.** Only `match` reads the values, by position: `Failed(why, code)` binds each as a local of the arm, and `_` in a place binds nothing (§4.14). There is no field or index on such a value.
 - **Comparing.** Two values compare with `==` and `!=`, member and values both, when every place's type compares, as a struct's fields do (§2.5). A member that carries nothing is unequal to one that carries values.
-- **Text and keys.** An enum with a member that carries values does not interpolate and keys no map; match it first and use what an arm reads, or take the member's name alone with `str.from_enum`, which leaves the values out (§14.19). It is still a list item.
+- **Text and keys.** No enum interpolates (§1.8): `str.from_enum` gives a member's name as a `str` (§14.19). An enum with a member that carries values also keys no map; match it first and use what an arm reads, or take the member's name alone with `str.from_enum`, which leaves the values out. It is still a list item.
 - **Descriptions.** `///` lines above a member describe it (§1.2), which is where it says what its places mean. A typed reply's schema carries them (§7.4).
 - **Settings.** An enum is set in a struct constant's settings bare, `stage Canary`, or as `stage Stage.Canary` or a constant of it (§5.3). One with a member that carries values is set as code writes it, `stage Running(2)` or `state Queued`, in full, `Build.Running(2)`, or as a constant of it.
 - **`Ok` and `Err`.** A member named `Ok` or `Err` carries no values: `Ok(…)` and `Err(…)` build a result (§2.13), wherever they stand. A plain `Ok` member, as in `Verdict :: enum { Ok, No }`, is an ordinary member, and `Ok` where a `Verdict` is expected is that member, not a result.
@@ -737,7 +720,8 @@ release :: service(kanban) {
 - `unknown name "<Member>"`, for a member's bare name where no enum is expected, `x := Staging`, a parameter's or a field's default that shows no type, or an argument no parameter takes, and for the expected enum's lack of it where another enum has it, `Staging` for a `Http`: it names nothing, so only the enum written in front of it says which. Hint: `did you mean Target.Staging?`, or, when several enums have the member, `did you mean Http.Get or Method.Get?`. A std package's enums count among them, an agent package's `Effort` and `time.Weekday`, so `effort := High` is `did you mean claude.Effort.High?` and `day := Fri` is `did you mean time.Weekday.Fri?`.
 - `<Enum> has no member "<member>"`. Hint: `did you mean Target.Staging?`, or `its members are Target.Staging and Target.Production`, for a member written in full; for a bare `Member` an enum is expected of, and another enum has, they are `did you mean Staging?` and `its members are Staging and Production`. A bare word no enum has is the unknown name any word is, hinted with the nearest member in full, `did you mean Target.Staging?`.
 - `expected Target, found str`, for a string where the enum goes. Hint: `write Staging`. For a setting of an enum with a member that carries values, the hint writes the member as a build does, `write Queued` for `"Queued"`, and `its members are Queued and Running(…)` for a string that names none.
-- `expected str, found Target`. Hint: `interpolate it: "#{t}"`.
+- `expected str, found Target`. Hint: `write str.from_enum(t)`.
+- `cannot interpolate a Target`, for `#{t}` of an enum none of whose members carries a value. Hint: `write #{str.from_enum(t)}`.
 - `cannot compare Target with str`. Hint: `write Production`. Between two enums it is `cannot compare Target with Http`, hint `compare values of one type`.
 - `cannot order Target`. Hint: `enum values are not ordered: compare them with == or !=`.
 - `enum "Target" is a type, not a value`. Hint: `write one of its members: Target.Staging`. For a plugin's own enum it is `desk.Priority is an enum of plugin desk, not a value`, hint `use it as a type: desk.Priority, or a member: desk.Priority.Urgent`.
@@ -752,7 +736,7 @@ release :: service(kanban) {
 - `Build.Failed takes 2 values`, for `Failed` or `Build.Failed` without its values. Hint: `write Failed(…, …) with a value for each of Failed(str, int)`, the member as written.
 - `Build.Queued takes no values`, for `Queued(1)`. Hint: `write Queued`, the member as written.
 - `unknown name "Running"`, for `Running(2)` where no enum is expected, as for `Member`, with the hint `did you mean Build.Running(…)?`, one `…` for each value, written the same for a local, `x := Running(2)`, and for a parameter's default, `lane := Running(1)`.
-- `cannot interpolate a Build`, for an enum with a member that carries values. Hint: `match it first, then interpolate what an arm reads`.
+- `cannot interpolate a Build`, for an enum with a member that carries values, which has no one name to write. Hint: `match it first, then interpolate what an arm reads`.
 - `Build cannot key a map`, for such an enum as a map's key type, `map[Build, int]`. Hint: `a map is keyed by str or by an enum whose members carry no values, as in map[str, int]`. Its value as a key of a `str` map is `expected str, found Build`, hint `match it first, then interpolate what an arm reads`.
 - `Build values cannot be compared`, for an enum with a place whose type does not compare, as a proc or a result. Hint: `match them and compare what the arms read`.
 - `a member named Ok cannot carry values`, and `a member named Err cannot carry values`, for `Ok(int)`. Hint: `Ok(…) builds a result; pick another name for the member`.
@@ -1472,7 +1456,7 @@ primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_st
 - `float` takes `+ - * /` and unary `-`. `/` is true division.
 - `duration` takes `+` and `-` with another duration, and unary `-`. There is no `*` or `/` on durations.
 - `int` and `float` never mix: `1 + 0.5` is an error, written `float(1) + 0.5`. Nor does either mix with a duration.
-- `+` takes no strings: `BASE + "/api"` and `"n=" + 3` are errors. A string is built with interpolation, `"#{BASE}/api"` and `"n=#{n}"`, which takes a value of any type that interpolates (§1.8). `-`, `*` and `/` take no strings either.
+- `+` takes no strings: `BASE + "/api"` and `"n=" + 3` are errors. A string is built with interpolation, `"#{BASE}/api"` and `"n=#{int.to_str(n)}"`, which takes only a `str` (§1.8), so a value of another type is written through its call. `-`, `*` and `/` take no strings either.
 - `+` takes no lists: two lists are joined by `list.concat(a, b)` (§14.24).
 
 <!-- validate: steps -->
@@ -1487,7 +1471,7 @@ checks := list.concat(["cargo fmt --check"], ["cargo test --workspace"])
 $ echo #{int.to_str(percent)} #{float.to_str(ratio)} #{duration.to_str(eta)} #{label} #{int.to_str(len(checks))}
 ```
 
-`percent` is `77`, and `eta` interpolates as `1h4m`.
+`percent` is `77`, and `duration.to_str(eta)` is `1h4m`.
 
 **Errors**
 
@@ -1496,7 +1480,7 @@ $ echo #{int.to_str(percent)} #{float.to_str(ratio)} #{duration.to_str(eta)} #{l
 - `cannot apply - to str and str`. Hint: `- takes two ints, two floats or two durations`.
 - `cannot apply * to duration and int`. Hint: `* takes two ints or two floats`.
 - `cannot apply - to str`, for a unary `-`. Hint: `- negates an int, float or duration`.
-- `+ takes no strings`, at the outermost `+` of a chain with a `str` on either side of any of its `+`s, once for the chain, whatever the other operand is. The hint writes the whole chain as one interpolated string, a literal's text as written and any other operand as `#{…}`: `write "n=3"` for `"n=" + 3`, `write "#{BASE}/api"` for `BASE + "/api"`, `write "#{first} #{last}"` for `first + " " + last`. Where an operand is a `str?`, the hint is its nil check; where it is no value that interpolates, such as a list, or spans several lines, it is `build strings with interpolation: "#{a}#{b}"`.
+- `+ takes no strings`, at the outermost `+` of a chain with a `str` on either side of any of its `+`s, once for the chain, whatever the other operand is. The hint writes the whole chain as one interpolated string, a literal's text as written, a `str` operand as `#{…}` and any other operand as `#{…}` of the call that gives its text: `write "n=3"` for `"n=" + 3`, `write "#{BASE}/api"` for `BASE + "/api"`, `write "n=#{int.to_str(count)}"` for `"n=" + count`, `write "#{first} #{last}"` for `first + " " + last`. Where an operand is a `str?`, the hint is its nil check; where it is a value no call writes as text, such as a list, or spans several lines, it is `build strings with interpolation: "#{a}#{b}"`.
 - `+ takes no lists`, at the `+` of two lists of any item types. Hint: `write list.concat(a, b)`, the operands as written, as in `write list.concat(xs, [ "日本" ])`. A list beside a `str` is `+ takes no strings`.
 - Fails the run on an int or float division by zero, `0.0 / 0.0` included (`division by zero`), and on a result past the 64-bit range (`integer overflow`, `float overflow`, `duration overflow`). In a constant, each of these is a load error with the same message.
 
@@ -1929,8 +1913,8 @@ $ echo #{int.to_str(attempts)} #{label} #{duration.to_str(pause)} #{int.to_str(l
 - `cannot assign to agent "builder"`, and the same for any definition. Hint: `definitions are fixed at load`.
 - `cannot assign to loop variable "<name>"`. Hint: `copy it into a local with mut copy := <name>, and change that`.
 - `cannot assign to a name of package "shared"`, and of a plugin, a std package or the prelude. Hint: `declare a local with mut name := … and assign to that`.
-- `expected str, found int`, for a value of another type, with a note at the declaration. Hint: `write "3"`, or `interpolate it: "#{n}"`.
-- `there is no +=`, and the same for `-=`, `*=`, `/=`, `&&=`, `||=` and `??=`, at the operator, whatever the place holds. Hint: the assignment written out, `write n = n + 1`, `write left = left - 5s` or `write m[k] = m[k] + v`, the value in parentheses when it is itself a binary expression, `write n = n - (1 + 2)`. On a string, `label += " ✓"` gets the string written as one interpolation, `write label = "#{label} ✓"`. On a list, `xs += [ item ]` with one item written in place gets `write list.push(mut xs, item)`, and any other `xs += ys` gets `write xs = list.concat(xs, ys)`.
+- `expected str, found int`, for a value of another type, with a note at the declaration. Hint: `write "3"` for a literal, or the call that gives the value's text, `write int.to_str(n)`.
+- `there is no +=`, and the same for `-=`, `*=`, `/=`, `&&=`, `||=` and `??=`, at the operator, whatever the place holds. Hint: the assignment written out, `write n = n + 1`, `write left = left - 5s` or `write m[k] = m[k] + v`, the value in parentheses when it is itself a binary expression, `write n = n - (1 + 2)`. On a string, `label += " ✓"` gets the string written as one interpolation, `write label = "#{label} ✓"`, and `label += n` for an int `n` the same with its call, `write label = "#{label}#{int.to_str(n)}"`. On a list, `xs += [ item ]` with one item written in place gets `write list.push(mut xs, item)`, and any other `xs += ys` gets `write xs = list.concat(xs, ys)`.
 - `` expected `:=` or `=` after the names, found `+=` ``. Hint: ``declare the names with `:=`, or assign them with `=` ``.
 - `cannot assign to this expression` (§2.12), and `fields of <type> are read-only` (§2.8).
 - Fails the run with `no key "<key>"` for `list.push` onto a missing key, and with `index <i> is out of range for a list of <n> items` for a write, `xs[i] = v`, or a `mut xs[i]` argument, to an index the list lacks. A read of one is `nil` (§3.6).
@@ -4002,7 +3986,7 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 - `std package claude has no value "session_open"`, at the callee as the file names the package. Hint, the call to `session` with its key named: `write claude.session(coder, key="notes")`, with `…` for a value over several lines.
 - `plugin echoer has no sessions`, with the note `its worker kind echoer declares no session support`. Hint: `call the agent itself: <agent>(prompt), which its session setting governs`.
 - `claude.session is a function`. Hint: `call it: claude.session(…)`.
-- `cannot interpolate a claude.Session`. Hint: `#{…} takes a str, int, float, duration, bool, time.Time or enum value`.
+- `cannot interpolate a claude.Session`. Hint: `#{…} takes a str`.
 - Warning: `the claude.Session that claude.session returns is never used`. Hint: `use it, as in a condition or an assignment, or drop it with _ = claude.session(…)`.
 - Fails the run: `claude.session: the key is empty`.
 
@@ -4859,7 +4843,7 @@ Under a tracker trigger each attempt is a run of its own, so an item that fails 
 - **Machines.** On a machine of its own, `n(N)` runs a pool of up to N copies, `each(LIST)` runs every copy of its list, and a service of `on` runs none: it places copies by a machine's name in its organization, which a machine of its own has none of, and `afkd doctor` reports it. On a machine joined to a configuration with others, `n(1)` is one copy on one live machine: it is placed on the live machine whose id gives the highest first 8 bytes, read big-endian, of the SHA-256 of the service's name, a NUL byte and the id, and starts there only once no other machine runs it. So it runs on one machine only, and a machine coming or going moves only the services it wins or held. Each copy of an `each(LIST)` is placed so, as a single copy is, by its own name. `n(N)` above 1 is a pool over the configuration's machines: its `develop.0` is placed as a single copy is, and every other copy starts only where the server asks, on whichever machine it asks and at an index below N, never of the machine's own accord. A service of `on` runs on each machine whose name, as the server knows it, a pattern matches: as a pool of its own, grown by the machine, up to the N of the pattern that wins, or as every copy of the list of the pattern that wins; where no pattern matches, the machine runs nothing of the service.
 - **The pool.** A pool's copies are named `.N` from the start. `develop.0` always runs. Another copy starts, at the lowest free index, when no copy is idle, and a copy idle for 10 minutes while another copy is idle stops, so an index is reused. A copy waiting at its lane before it claims anything counts as idle, its wait leaving its 10-minute clock running; a copy waiting with a run already due is never stopped for age.
 - A pool adds capacity only behind a trigger that claims work, where another copy claims the next item. Behind any other trigger every copy runs its own schedule, which is a warning, and so is a pool on a lane of capacity 1.
-- **Addressing.** A daemon call names the service as a string (§14.6): the plain name addresses every copy, `afkd.stop("develop", wait=true)`, a copy is `"develop.1"`, and a computed copy `"develop.#{i}"`. As values, a copy is `develop.1` and a computed one `develop[i]`, each an `afkd.Service`. The names `develop.0` to `develop.9` are reserved whenever a count is above 1.
+- **Addressing.** A daemon call names the service as a string (§14.6): the plain name addresses every copy, `afkd.stop("develop", wait=true)`, a copy is `"develop.1"`, and a computed copy `"develop.#{int.to_str(i)}"`. As values, a copy is `develop.1` and a computed one `develop[i]`, each an `afkd.Service`. The names `develop.0` to `develop.9` are reserved whenever a count is above 1.
 - The copies share the service's lane, place and pass (§9.2).
 
 A pacer that every machine of the configuration runs, each on its own load:
@@ -6186,7 +6170,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 **`exec`** runs a program and its arguments, `argv`, where no shell reads any item, and gives the same result as `sh`:
 
-- **Each item is one argument.** afkd hands the items to `/bin/sh -c '"$@"' /bin/sh <item> …` only as positional arguments, to look `argv[0]` up, on the `PATH`, as a builtin or a function, and to enter `cwd`. Each further item reaches the program as exactly one argument, byte for byte: a `$`, a `*`, a `;`, a space or `FOO=bar` in one is literal. Items are strings, so a number is written `"#{n}"`. The run's log and tree show the call as its items joined by spaces, each shell-quoted where it needs it.
+- **Each item is one argument.** afkd hands the items to `/bin/sh -c '"$@"' /bin/sh <item> …` only as positional arguments, to look `argv[0]` up, on the `PATH`, as a builtin or a function, and to enter `cwd`. Each further item reaches the program as exactly one argument, byte for byte: a `$`, a `*`, a `;`, a space or `FOO=bar` in one is literal. Items are strings, so a number is written `int.to_str(n)`. The run's log and tree show the call as its items joined by spaces, each shell-quoted where it needs it.
 - **Everything else is `sh`'s.** `timeout` and its ladder, `detached`, `capture`, `cwd`, `env`, a missing program's `127` and the duplicates warning read as they do for `sh`.
 - A literal empty list, `exec([ ])`, is a load error, and a list that is empty when the call runs fails the run.
 
@@ -6343,7 +6327,7 @@ main :: proc() {
 - `missing argument to of fs.copy`, for `fs.copy(from)`, and `missing argument link of fs.symlink`, for `fs.symlink(target)`.
 - `expected str, found int`, with the note `parameter pattern of fs.glob takes a str`, for `fs.glob(3)`. Hint: `write "3"`.
 - `fs.Stat has no field "<field>"`. Hint: `its fields are size, modified, changed, is_file, is_dir and is_link`.
-- `cannot interpolate an fs.Stat`. Hint: `#{…} takes a str, int, float, duration, bool, time.Time or enum value`.
+- `cannot interpolate an fs.Stat`. Hint: `#{…} takes a str`.
 - `an afkd.Scope is valid only directly after with`, for `fs.temp_dir()` or `fs.lock(…)` outside a `with`. Hint: `enter it: with fs.temp_dir() { … }`.
 - `fs.read_file is a function`. Hint: `call it: fs.read_file(…)`.
 - `std namespace fs is not a value`. Hint: `name one of its members, as in fs.<name>`.
@@ -6589,7 +6573,7 @@ sync :: service(interval) {
 | `afkd.restart(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | the service is started again | no |
 | `afkd.run(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | the run is delivered, not finished | no |
 
-- **`s`** is the service's name as a string, or `self` (§10.7). The name is the service's identity, the one the CLI and `afkd top` print: `develop` in package main and `lunchbox.develop` in package `lunchbox`, whatever package the call is written in. The plain name reaches the service and every live copy of it, `"develop.1"` one copy, and `"develop.#{i}"` a computed one (§10.6).
+- **`s`** is the service's name as a string, or `self` (§10.7). The name is the service's identity, the one the CLI and `afkd top` print: `develop` in package main and `lunchbox.develop` in package `lunchbox`, whatever package the call is written in. The plain name reaches the service and every live copy of it, `"develop.1"` one copy, and `"develop.#{int.to_str(i)}"` a computed one (§10.6).
 - **A name written as a literal** in a daemon config's code, with no `daemon`, is checked at load against the config's own services, so a misspelt one is an error with the did-you-mean an unknown name gets (§1.4). A copy's literal names a declared service, whatever its index. A computed name is judged when the call runs: one the daemon has no service by is a no-op that returns `Ok()`, as an index past the last copy is. A script's call, and any call with a `daemon`, is the daemon's it reaches to judge, which returns `no service named … at <endpoint>` for a name it has no service by (§18.4).
 - **`daemon`** is the daemon the call reaches, from `afkd.connect` (§14.7). `nil`, written or left out, is the daemon the code runs on, or a script's local daemon. With a daemon the call sends what `afkd @host stop` sends, over TCP with the same waits, `timeout` and results, and a name there is never the running service: `self` names this daemon's, so `self` with a `daemon` is an error.
 - **`wait`** is `false` unless written: the call sends the action and returns `Ok()` at once. With `wait=true` it returns when the action completes, as the table says, bounded by `timeout`. A call on the running service, named as `self`, by its identity or by its family's base name, never waits: `wait=true` on it is an error.
@@ -6624,7 +6608,7 @@ match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
 - `a service cannot start itself: it is already running`. Hint: `restart it with afkd.restart(self)`.
 - `a service cannot wait on itself`. Hint: `drop wait=true: the call happens after this slot returns`.
 - `timeout bounds a wait, and this call does not wait`. Hint: `drop the timeout, or pass wait=true`, or, on the running service, `a call on the running service never waits: drop the timeout`.
-- `afkd.stop takes the service's name as a string`, at a declared service written by its name. Hint: the call with the name in quotes, `write afkd.stop("develop")`, and for a copy its string, `write "develop.1"` or `write "develop.#{i}"`.
+- `afkd.stop takes the service's name as a string`, at a declared service written by its name. Hint: the call with the name in quotes, `write afkd.stop("develop")`, and for a copy its string, `write "develop.1"` or `write "develop.#{int.to_str(i)}"`.
 - `expected str, found afkd.Service`, with the note `parameter s of afkd.stop takes a str`, for any other service value. Hint: `write s.name`.
 - `no service is named "devlop"`, at a literal in a daemon config's code that names none of its services. Hint: the nearest, with where it is declared, `did you mean "develop" (daemon.afk:3)?`, else `name a service of this config, as in "develop"`.
 - `self is a service of this daemon, so it takes no daemon`, at the `daemon`. Hint: `name the service as a string, as in "develop"`, the running service's name.
@@ -6708,18 +6692,18 @@ $ echo "heavy on lab: #{int.to_str(on_lab)}"
 | `time.weekday(t: time.Time) -> time.Weekday` | `t`'s day of the week in the run's zone, `Mon` to `Sun` | yes |
 | `time.format(t: time.Time, layout: str) -> str` | `t` written by the strftime `layout` in the run's zone | yes |
 | `time.parse(text: str, layout: str) -> result[time.Time, time.Error]` | the time `text` names when read by the strftime `layout`; or the error of why it names none | yes |
-| `time.to_str(t: time.Time) -> str` | `t` as text, the text `#{t}` gives | yes |
+| `time.to_str(t: time.Time) -> str` | `t` as text: RFC 3339 in the run's zone, with whole seconds | yes |
 
 - A stop of the service, or a drain of the daemon, wakes `time.sleep` at once, and that is not a fault: the code goes on with its next statement (§17.6).
 - `sleep` is not a prelude function, and no other `time` function is either. A bare `sleep(…)` is an error whose hint writes the call as `time.sleep(…)`, with its import when the file lacks one.
 - A `time.Time` is a moment. It has no literal and no fields, and `+` and `-` do not apply to it: `time.add` moves it. It is held like any value: in a local, a parameter, a struct field, a list or a map, and as a `time.Time?` (§2.8).
-- **Two readings.** A time holds a wall-clock reading in whole seconds. One `time.now` read also holds a monotonic reading, and so does one `time.add` moved from such a time; `time.from_unix`, `time.today` and `time.parse` make a time without one. Two times that both hold a monotonic reading compare by it, under `==`, `!=`, `<`, `<=`, `>` and `>=`, so a change to the system clock during a run moves neither, and two readings of the clock are `==` only when they are the same reading. Any other two times compare by their wall seconds, so `time.from_unix(5) == time.from_unix(5)`. `time.to_unix`, `time.format`, `time.weekday`, `time.to_str` and `#{t}` use the wall reading.
+- **Two readings.** A time holds a wall-clock reading in whole seconds. One `time.now` read also holds a monotonic reading, and so does one `time.add` moved from such a time; `time.from_unix`, `time.today` and `time.parse` make a time without one. Two times that both hold a monotonic reading compare by it, under `==`, `!=`, `<`, `<=`, `>` and `>=`, so a change to the system clock during a run moves neither, and two readings of the clock are `==` only when they are the same reading. Any other two times compare by their wall seconds, so `time.from_unix(5) == time.from_unix(5)`. `time.to_unix`, `time.format`, `time.weekday` and `time.to_str` use the wall reading.
 - `time.since` is rounded half up to the millisecond, as every measured duration is, and is never negative. It is a plain duration: `time.since(start) > 30m` and `30m - time.since(start)` need nothing more. For a time without a monotonic reading it is the whole seconds from it to the wall clock's now.
-- `#{t}` writes RFC 3339 in the run's zone with whole seconds, `2026-10-09T15:16:00+02:00`, and `+00:00` in UTC (§1.8). **`time.to_str(t)`** is that text, the call `#{t}` has a name for: `time.to_str(t) == "#{t}"` for every `t`, and it cannot fail.
-- **The zone** of `time.format`, `time.today`, `time.weekday`, `time.to_str` and `#{t}` is the local zone of the process the code runs in, which `TZ` sets: the daemon's, and in a jailed block (§8.2) `TZ` when the jail's `env` lists it, else the `/etc/localtime` the jail binds, else UTC. It is `time.parse`'s too when the text gives no offset or zone of its own.
+- **`time.to_str(t)`** writes `t` as RFC 3339 in the run's zone with whole seconds, `2026-10-09T15:16:00+02:00`, and `+00:00` in UTC: its offset is always numeric. It cannot fail. `#{…}` takes only a `str` (§1.8), so a time is written into a string as `#{time.to_str(t)}`.
+- **The zone** of `time.format`, `time.today`, `time.weekday` and `time.to_str` is the local zone of the process the code runs in, which `TZ` sets: the daemon's, and in a jailed block (§8.2) `TZ` when the jail's `env` lists it, else the `/etc/localtime` the jail binds, else UTC. It is `time.parse`'s too when the text gives no offset or zone of its own.
 - **`time.add`** moves the wall reading by `d`'s whole seconds, rounded down, so `time.add(t, 1500ms)` moves `time.to_unix(t)` on by 1 and `time.add(t, -500ms)` back by 1. It moves a monotonic reading by `d` exactly. A day is `24h` of elapsed time, so on the day summer time starts or ends, `time.add(time.today(), 24h)` is 01:00 or 23:00.
 - **`time.today`** is the first second of today's date: its midnight, or, where a change of offset skips midnight, the first second after it.
-- **`time.weekday`** gives a `time.Weekday` (§2.8), Monday first as ISO 8601 counts, the enum a `daily` or `hourly` service's `day` takes, so `time.weekday(time.now()) == PAYDAY` compares with a setting's day (§11.3). It is not ordered, so the weekend is `day == Sat || day == Sun`; `#{day}` writes `Sat`, and `time.format(t, "%u")` gives the number, Monday 1.
+- **`time.weekday`** gives a `time.Weekday` (§2.8), Monday first as ISO 8601 counts, the enum a `daily` or `hourly` service's `day` takes, so `time.weekday(time.now()) == PAYDAY` compares with a setting's day (§11.3). It is not ordered, so the weekend is `day == Sat || day == Sun`; `str.from_enum(day)` writes `Sat`, and `time.format(t, "%u")` gives the number, Monday 1.
 - **A layout** is strftime's, as `date +FORMAT` writes it, and every other character in it is written as it is. `%-d` and the like drop a number's padding. `%c`, `%x`, `%X` and `%r` are the POSIX locale's, `Fri Oct  9 15:16:05 2026`, and the names are English. The full set is that of the Rust crate `jiff`'s strftime. A `%` that names no conversion is written as it is: `time.format(t, "%Y %Ö")` is `2026 %Ö`. So `time.format` cannot fail. The common conversions, for Friday 2026-10-09 15:16:05 in a zone at `+02:00`:
 
   | Conversion | Writes | Conversion | Writes |
@@ -6741,7 +6725,7 @@ $ echo "heavy on lab: #{int.to_str(on_lab)}"
 - **A parse's error** has one field, its `message`: `cannot read "<text>" as "<layout>": <why>`, the text as it was given and the layout each quoted as a string literal writes them, and `<why>` the parser's own reason, such as `strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12`. It is the `Err` of `time.parse`'s result, read with `match`, and `ok(…) ??` gives the time or a fallback (§4.13).
 - **The range** of a time is -377705023201 to 253402207200 seconds, about the years -9999 to 9999. `time.from_unix` outside it fails the run, and so does `time.add` moving a time out of it.
 - None of the calls opens a node in the run's tree (§17.7).
-- **At load.** `time.to_unix`, `time.from_unix`, `time.add`, `time.weekday`, `time.format`, `time.parse` and `time.to_str` run at load (§5.2), in the daemon's zone, which `TZ` sets, and compute what a run computes. A time made at load holds no monotonic reading, and `#{t}` at load writes its RFC 3339 text. `time.now`, `time.since`, `time.today` and `time.sleep` read the clock and do not run at load.
+- **At load.** `time.to_unix`, `time.from_unix`, `time.add`, `time.weekday`, `time.format`, `time.parse` and `time.to_str` run at load (§5.2), in the daemon's zone, which `TZ` sets, and compute what a run computes. A time made at load holds no monotonic reading, and `time.to_str(t)` at load writes its RFC 3339 text. `time.now`, `time.since`, `time.today` and `time.sleep` read the clock and do not run at load.
 
 <!-- validate: steps -->
 ```afk
@@ -6844,9 +6828,9 @@ main :: proc() {
 | Signature | Does | At load |
 | --- | --- | --- |
 | `int.from_str(s: str) -> result[int, int.Error]` | `s` as an `int`; or the error of why it is not one | yes |
-| `int.to_str(n: int) -> str` | `n` as text, the text `#{n}` gives | yes |
+| `int.to_str(n: int) -> str` | `n` as text: its decimal digits, with a `-` before a negative one | yes |
 | `float.from_str(s: str) -> result[float, float.Error]` | `s` as a `float`; or the error of why it is not one | yes |
-| `float.to_str(x: float) -> str` | `x` as text, the text `#{x}` gives | yes |
+| `float.to_str(x: float) -> str` | `x` as text: the shortest decimal that reads back as the same value, never with an exponent and always with a `.`: `2.0`, `0.92`, `1250.5` | yes |
 
 - **A number type's own package.** `import "std:int"` binds `int`, and `import "std:float"` binds `float`, beside the type and the prelude's conversion of that name (§14.2). Where a type is written, `int` is the type; a bare `int(x)` is the prelude's conversion, imported or not; `int.<name>` in an expression is the package, as are `int.Error` and `float.Error`. Imported `as whole`, the package is read as `whole.from_str`. Without the import, `int(x)` still converts, and `int.from_str(s)` is §12.5's missing-import error.
 - **Trimmed, then whole.** Leading and trailing whitespace is trimmed first, so a `$` command's output parses with its trailing newline. After that, the whole string is the number: `"42abc"`, `"4 2"` and `""` are not numbers.
@@ -6855,7 +6839,7 @@ main :: proc() {
 - **`float.from_str` reads only real numbers**: digits with an optional `.` and fraction, and an optional exponent, `e` or `E` with its own sign: `1.5`, `.5`, `1.`, `42`, `1e3`, `-2.5e-3`. A digit stands on at least one side of the `.`. `nan`, `inf`, `infinity` and hex, in any case and with any sign, are not numbers, and a value too small to hold is `Ok(0.0)`.
 - **The error's `message`** is the bare reason: `not a number`, or `out of range` for an int outside the 64-bit range or a float too large for a double, such as `1e309`.
 - **Every `from_str` returns a result**, read with `match` or `ok(…) ??` (§4.13): `ok(int.from_str(s)) ?? fail("not a number")` is an `int`. A `from_str` never returns a `T?` or a value beside an error, here or in any std package that has one.
-- **`to_str` cannot fail**, so it returns no error. `int.to_str(n)` is the text `"#{n}"` gives, and `float.to_str(x)` the text `"#{x}"` gives.
+- **`to_str` cannot fail**, so it returns no error. `int.to_str(n)` is the decimal text of `n`, as `int.from_str` reads it back, and `float.to_str(x)` is the shortest decimal that reads back as the same value: `float.to_str(0.5)` is `"0.5"` and `float.to_str(2.0)` is `"2.0"`. They are the calls `#{…}` asks for, since it takes only a `str` (§1.8).
 - **`to_str` is also a value**, of type `proc(n: int) -> str` or `proc(x: float) -> str` (§6.4), passed where such a proc is wanted, `apply(counts, int.to_str)`, or held in a local or a struct field. A call through it is a call of `to_str`, and opens no node in the run tree. It is not known at load, so a constant or a default cannot hold it. Every other std function, `int.from_str` among them, is only called.
 
 | Text | `int.from_str` | `float.from_str` |
@@ -6888,14 +6872,14 @@ match int.from_str(count) {
 | Signature | Does | At load |
 | --- | --- | --- |
 | `bool.from_str(s: str) -> result[bool, bool.Error]` | `s` as a `bool`; or the error of why it is not one | yes |
-| `bool.to_str(b: bool) -> str` | `b` as text, the text `#{b}` gives | yes |
+| `bool.to_str(b: bool) -> str` | `b` as text: `true` or `false` | yes |
 | `bool.parse_str(s: str) -> bool?` | `s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one | yes |
 
 - **A `bool`'s own package.** `import "std:bool"` binds `bool` beside the type, as `import "std:str"` binds `str`. Where a type is written, `bool` is the type, imported or not; `bool.<name>` in an expression is the package, as is `bool.Error`. Imported `as flag`, the package is read as `flag.from_str`, and `bool` is still the type. Without the import, `bool.from_str(s)` is §12.5's missing-import error.
 - **`bool.from_str` reads the literals.** After trimming, as `int.from_str` trims, the whole string is `true` or `false`, spelled as the literals are (§1.7). Any other text is an `Err` whose `message` is `not a bool`: `"True"`, `"TRUE"`, `"1"`, `"0"`, `"yes"` and `""` among them.
 - **`bool.parse_str` reads a flag as people write one.** After trimming, the whole string is one of `true`, `t`, `yes`, `y`, `on` and `1`, which are `true`, or `false`, `f`, `no`, `n`, `off` and `0`, which are `false`, in any ASCII case: `"True"`, `"tRue"`, `" ON\n"` and `"No"` all read. Any other text is `nil`: `""`, `"2"`, `"01"`, `"enabled"`, `"yes please"`, and full-width `"ｔｒｕｅ"`.
 - **`bool.parse_str` returns a `bool?`, not a result**, since a text that holds no flag has no reason worth giving. Its `nil` says no flag is there (§5.7). Read it with `??`, as in `bool.parse_str(s) ?? false`, or compare it with `nil`. `match` takes no `bool?`.
-- **`bool.to_str(b)` is the text `"#{b}"` gives**, `true` or `false`, and it is a value of type `proc(b: bool) -> str`, as `int.to_str` is one. `bool.from_str` and `bool.parse_str` are only called.
+- **`bool.to_str(b)` is `true` or `false`**, as `bool.from_str` reads it back, and it is a value of type `proc(b: bool) -> str`, as `int.to_str` is one. `bool.from_str` and `bool.parse_str` are only called.
 - **No local, parameter or declaration is named `bool`** in a file that imports `std:bool` (§4.3, §12.6), as with `str` (§14.19): it is `` `bool` is already the package std:bool ``, while `bool` where a type is written stays the type. To keep the name for a local, import the package `as` another name, `import "std:bool" as flag`.
 - **`duration` has a package of this shape too**, `std:duration`, which binds `duration` beside the type and writes a duration as text: `duration.to_str` (§14.27). It is §14.27's, not this section's.
 
@@ -7428,7 +7412,7 @@ main :: proc() {
 - `expected list[map[str, str]], found result[list[map[str, str]], csv.Error]`, for `csv.decode(…)` where its rows are expected, and `csv.decode_rows(…) gives one result[list[list[str]], csv.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match csv.decode_rows(…) { Ok(rows) => …; Err(err) => … }`, with the call and the names as written.
 - `result[list[map[str, str]], csv.Error] values cannot be compared`, for `csv.decode(…) == nil` (§2.13).
 - `csv.Error has no field "<field>"`. Hint: `its fields are message, line and column`.
-- `expected str, found int`, for `column: str = err.column`. Hint: `interpolate it: "#{err.column}"`.
+- `expected str, found int`, for `column: str = err.column`. Hint: `write int.to_str(err.column)`.
 - `std namespace csv has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `csv.decod`, or else `its members are decode, decode_rows and encode`.
 - `csv.decode is a function`, for `csv.decode` read without a call. Hint: `call it: csv.decode(…)`.
 - `unknown name "decode"`, for a bare `decode(…)`. Hint: `did you mean "csv.decode()"?`, with the file's `as` name for `std:csv`, or `did you mean "json.decode()" or "csv.decode()"?` in a file that imports neither `std:csv` nor `std:json`. A bare `encode` reads the same, its hint `did you mean "json.encode()" or "csv.encode()"?` in a file that imports neither, and a bare `decode_rows` names `csv.decode_rows()` alone.
@@ -7592,7 +7576,7 @@ main :: proc() {
 - **`str.lower` and `str.upper` use Unicode's default case mapping**, with no locale's: `str.upper("straße")` is `"STRASSE"`, longer than what it was given, `str.lower("ΟΔΟΣ")` is `"οδος"` with a final sigma, and `str.lower("İ")` is `"i̇"`, an `i` and a combining dot.
 - **`str.slice` takes the characters of `s`** as `len` counts them, not its bytes, from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `""`. Nothing counts from the end. `str.slice("naïve — 素朴", 0, to=5)` is `"naïve"`, and `str.slice("naïve — 素朴", 8)` is `"素朴"`. `list.slice` is the same cut of a list (§14.24).
 - **`str.sha256`** gives the checksum of the string's UTF-8 bytes (§14.13).
-- **`str.from_enum`** gives the name of the member `x` is, as the enum declares it: `str.from_enum(Target.Staging)` is `"Staging"`, the text `"#{x}"` gives. Its `x` is a value of any enum, one the file declares, afkd's (`afkd.Priority`), a std package's (`time.Weekday`) or a plugin's own (§13.3), and it has no one type, so the table writes it untyped, as `len(x)` is (§14.2). Written where no enum is expected, the member is written in full, `str.from_enum(Target.Staging)`, since a bare `Staging` is an unknown name there (§2.4). A member that carries values, `Failed("red", 101)`, gives its name alone, `"Failed"`, with the values left out, though it does not interpolate. Any value of another type is an error.
+- **`str.from_enum`** gives the name of the member `x` is, as the enum declares it: `str.from_enum(Target.Staging)` is `"Staging"`. No enum interpolates (§1.8), so this is how a member's name becomes text, as in `#{str.from_enum(t)}`. Its `x` is a value of any enum, one the file declares, afkd's (`afkd.Priority`), a std package's (`time.Weekday`) or a plugin's own (§13.3), and it has no one type, so the table writes it untyped, as `len(x)` is (§14.2). Written where no enum is expected, the member is written in full, `str.from_enum(Target.Staging)`, since a bare `Staging` is an unknown name there (§2.4). A member that carries values, `Failed("red", 101)`, gives its name alone, `"Failed"`, with the values left out. Any value of another type is an error.
 - **None of the fifteen can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
 - **No local, parameter or declaration is named `str`** in a file that imports `std:str` (§4.3, §12.6): it is `` `str` is already the package std:str ``, and so is a local definition (§5.4); `str` where a type is written stays the type. To keep the name for a local, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
 
@@ -8007,10 +7991,23 @@ It reports each argument that is not a number on stderr, then writes `notes — 
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `duration.to_str(d: duration) -> str` | `d` as text, the text `#{d}` gives | yes |
+| `duration.to_str(d: duration) -> str` | `d` as text, in at most its two largest units | yes |
 
 - **A `duration`'s own package.** `import "std:duration"` binds `duration` beside the type, as `import "std:bool"` binds `bool` (§14.9). Where a type is written, `duration` is the type, imported or not; `duration.<name>` in an expression is the package. Imported `as span`, the package is read as `span.to_str`, and `duration` is still the type. Without the import, `duration.to_str(d)` is §12.5's missing-import error. The section is numbered after the others so that no section moves (§14.9 holds the packages of the other primitives).
-- **`duration.to_str(d)` is the text `"#{d}"` gives** (§1.8): at most the two largest units, rounded half up to the smaller one it shows, `0ms` for zero and a `-` before a negative one, so `duration.to_str(1h + 59m + 31s)` is `"2h"`, `duration.to_str(59600ms)` is `"1m"` and `duration.to_str(-90s)` is `"-1m30s"`. The text is the same at load and in a run, and it reads back as a duration literal of the rounded value. It cannot fail, so it returns no error.
+- **`duration.to_str(d)` writes at most the two largest units**, the second left out when it is zero. It is rounded half up to the smaller unit it shows, and a value that rounds up into the next unit is written in that one, so 59.5 seconds is `1m`. A measured time, such as a result's `duration`, is first rounded half up to the millisecond. A negative duration is its size after a `-`, as in `-1m30s`, and zero is `0ms`. So `duration.to_str(1h + 59m + 31s)` is `"2h"`, `duration.to_str(59600ms)` is `"1m"` and `duration.to_str(-90s)` is `"-1m30s"`. The text is the same at load and in a run, and it reads back as a duration literal of the rounded value. It cannot fail, so it returns no error.
+
+| Duration | `duration.to_str` gives |
+| --- | --- |
+| 1 day 14 hours 22 minutes | `1d14h` |
+| 2 days 0 hours 5 minutes | `2d` |
+| 3 hours 5 minutes 40 seconds | `3h6m` |
+| 1 hour 59 minutes 31 seconds | `2h` |
+| 1 minute 30.9 seconds | `1m31s` |
+| 59.6 seconds | `1m` |
+| 30.4 seconds | `30s` |
+| 150 milliseconds | `150ms` |
+| zero | `0ms` |
+
 - **It is only called**, never a value (§6.4): of the conversions to text, `int.to_str`, `float.to_str` and `bool.to_str` alone are also procs (§14.1).
 - **No local, parameter or declaration is named `duration`** in a file that imports `std:duration` (§4.3, §12.6), as with `bool` (§14.9): it is `` `duration` is already the package std:duration ``, while `duration` where a type is written stays the type. To keep the name for a local, import the package `as` another name, `import "std:duration" as span`.
 - It runs at load (§5.2): `TOOK :: duration.to_str(1h + 59m + 31s)` is a constant of `"2h"`. It opens no node in the run tree.

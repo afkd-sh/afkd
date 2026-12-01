@@ -160,7 +160,7 @@ fn which(sandbox: Option<&str>) -> String {
     sandbox.map_or_else(|| "the jail".to_owned(), |name| format!("jail \"{name}\""))
 }
 
-/// `after` as `#{…}` writes a duration: `30s`, `1m30s`, `250ms`.
+/// `after` as `duration.to_str` writes a duration: `30s`, `1m30s`, `250ms`.
 fn interp_duration(after: Duration) -> String {
     let ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
     Value::Duration(ms).interp_text().unwrap_or_default()

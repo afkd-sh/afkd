@@ -1276,8 +1276,8 @@ impl<'a> Checker<'a> {
             hint = hint.or(Some(unmet));
         }
         let shown = self.text(sc.file, expr.span);
-        let hint =
-            hint.or_else(|| mismatch_hint(shown, expr, expected, found, sc.narrows_field(expr)));
+        let hint = hint
+            .or_else(|| mismatch_hint(shown, expr, expected, found, sc.narrows_field(expr), true));
         if let Some(hint) = hint {
             diag = diag.hint(hint);
         }
@@ -3859,6 +3859,7 @@ impl<'a> Checker<'a> {
         // §4.4: a name changes by `=` alone. A list's hint is `list.push` for one item
         // written in place and `list.concat` for the rest.
         let place = snippet(self.text(sc.file, target.span));
+        let value_ty = self.expr(sc, value, None, VALUE);
         let hint = match (&ty, binary, &value.unparen().kind) {
             (Type::List(_), BinaryOp::Add, ExprKind::List(items)) if items.len() == 1 => {
                 let item = snippet(self.text(sc.file, items[0].span));
@@ -3871,17 +3872,18 @@ impl<'a> Checker<'a> {
                 )
             }
             // §3.2: a string is built with `#{…}`, never with `+`.
-            (Type::String, BinaryOp::Add, _) => match self.join_hint(sc.file, &[target, value]) {
-                Some(joined) => format!("write {place} = {joined}"),
-                None => PLAIN_JOIN_HINT.to_owned(),
-            },
+            (Type::String, BinaryOp::Add, _) => {
+                match self.join_hint(sc.file, &[(target, ty.clone()), (value, value_ty)]) {
+                    Some(joined) => format!("write {place} = {joined}"),
+                    None => PLAIN_JOIN_HINT.to_owned(),
+                }
+            }
             _ => format!("write {}", written_out(&place, binary, value, value_text)),
         };
         self.push(
             sc.file,
             Diagnostic::error(span, format!("there is no {op}")).hint(hint),
         );
-        self.expr(sc, value, None, VALUE);
     }
 
     /// `value` assigned to a place of type `ty`, the local `declared` names when it is
@@ -5576,36 +5578,44 @@ impl<'a> Checker<'a> {
             if let StrPart::Interp(value) = part {
                 let ty = self.expr(sc, value, None, VALUE);
                 if !ty.interpolates() {
-                    let hint = match ty {
-                        Type::Handle { .. }
-                        | Type::Struct { .. }
-                        | Type::PluginStruct { .. }
-                        | Type::Error(_) => {
-                            let shown = self.text(sc.file, value.span);
-                            format!("interpolate one of its fields: #{{{shown}.<field>}}")
+                    let hint = if let Some(call) =
+                        ty.str_conversion(&snippet(self.text(sc.file, value.span)))
+                    {
+                        format!("write #{{{call}}}")
+                    } else {
+                        match ty {
+                            Type::Handle { .. }
+                            | Type::Struct { .. }
+                            | Type::PluginStruct { .. }
+                            | Type::Error(_) => {
+                                let shown = self.text(sc.file, value.span);
+                                format!("interpolate one of its fields: #{{{shown}.<field>}}")
+                            }
+                            Type::Optional(ref inner) if matches!(**inner, Type::Error(_)) => {
+                                let x = snippet(self.text(sc.file, value.span));
+                                format!(
+                                    "{x} may be nil: check it first, then read a field: if {x} != nil {{ … #{{{x}.message}} … }}"
+                                )
+                            }
+                            Type::Proc(_) => {
+                                "a proc value is code, not text: interpolate a name kept beside it"
+                                    .to_owned()
+                            }
+                            Type::Result(..) => {
+                                "match it first, then interpolate the value".to_owned()
+                            }
+                            Type::Enum(_) => {
+                                "match it first, then interpolate what an arm reads".to_owned()
+                            }
+                            Type::Var(_) => type_param_hint(&ty).unwrap_or_default(),
+                            Type::Optional(_) => {
+                                let x = snippet(self.text(sc.file, value.span));
+                                format!(
+                                    "{x} may be nil: #{{{x} ?? \"…\"}}, or check it first: if {x} != nil {{ … }}"
+                                )
+                            }
+                            _ => INTERPOLATES_HINT.to_owned(),
                         }
-                        Type::Optional(ref inner) if matches!(**inner, Type::Error(_)) => {
-                            let x = snippet(self.text(sc.file, value.span));
-                            format!(
-                                "{x} may be nil: check it first, then read a field: if {x} != nil {{ … #{{{x}.message}} … }}"
-                            )
-                        }
-                        Type::Proc(_) => {
-                            "a proc value is code, not text: interpolate a name kept beside it"
-                                .to_owned()
-                        }
-                        Type::Result(..) => "match it first, then interpolate the value".to_owned(),
-                        Type::Enum(_) => {
-                            "match it first, then interpolate what an arm reads".to_owned()
-                        }
-                        Type::Var(_) => type_param_hint(&ty).unwrap_or_default(),
-                        Type::Optional(_) => {
-                            let x = snippet(self.text(sc.file, value.span));
-                            format!(
-                                "{x} may be nil: #{{{x} ?? \"…\"}}, or check it first: if {x} != nil {{ … }}"
-                            )
-                        }
-                        _ => INTERPOLATES_HINT.to_owned(),
                     };
                     self.push(
                         sc.file,
@@ -5725,7 +5735,7 @@ impl<'a> Checker<'a> {
                 common = joined;
             } else {
                 let shown = self.text(sc.file, value.span);
-                let hint = mismatch_hint(shown, value, &common, &ty, sc.narrows_field(value))
+                let hint = mismatch_hint(shown, value, &common, &ty, sc.narrows_field(value), true)
                     .unwrap_or_else(|| format!("every item has the first item's type, {common}"));
                 self.push(
                     sc.file,
@@ -6046,12 +6056,13 @@ impl<'a> Checker<'a> {
 
     /// `leaves`, the operands of a `+` that joins strings (§3.2), written as one
     /// interpolated string `"…"`: a quoted literal's text as written, its own `#{…}` kept,
-    /// a number's, duration's or bool's as it is, and any other leaf as `#{…}`. `None`
-    /// when a leaf spans lines, or is an unterminated literal, which the lexer reports and
-    /// has no text to splice.
-    fn join_hint(&self, file: FileId, leaves: &[&Expr]) -> Option<String> {
+    /// a number's, duration's or bool's as it is, a leaf of a type that interpolates as
+    /// `#{…}` and any other leaf as `#{…}` of the call that writes it as a `str`
+    /// ([`Type::str_conversion`]). `None` when a leaf spans lines, has no such call, or is an
+    /// unterminated literal, which the lexer reports and has no text to splice.
+    fn join_hint(&self, file: FileId, leaves: &[(&Expr, Type)]) -> Option<String> {
         let mut joined = String::new();
-        for leaf in leaves {
+        for (leaf, ty) in leaves {
             if self.text(file, leaf.span).contains('\n') {
                 return None;
             }
@@ -6066,8 +6077,13 @@ impl<'a> Checker<'a> {
                 | ExprKind::Duration { .. }
                 | ExprKind::Bool(_) => joined.push_str(shown),
                 _ => {
+                    let inner = if ty.interpolates() {
+                        shown.to_owned()
+                    } else {
+                        ty.str_conversion(shown)?
+                    };
                     joined.push_str("#{");
-                    joined.push_str(shown);
+                    joined.push_str(&inner);
                     joined.push('}');
                 }
             }
@@ -6087,11 +6103,14 @@ impl<'a> Checker<'a> {
                     .map(|(side, _)| self.nil_use_hint(sc, side))
             })
             .or_else(|| {
-                if !leaves.iter().all(|(_, ty)| ty.interpolates()) {
+                // Every leaf must interpolate or have a call that writes it as a `str`.
+                if !leaves
+                    .iter()
+                    .all(|(_, ty)| ty.interpolates() || ty.str_conversion("").is_some())
+                {
                     return None;
                 }
-                let sides: Vec<&Expr> = leaves.iter().map(|(side, _)| *side).collect();
-                self.join_hint(sc.file, &sides)
+                self.join_hint(sc.file, leaves)
                     .map(|joined| format!("write {joined}"))
             })
             .unwrap_or_else(|| PLAIN_JOIN_HINT.to_owned());
@@ -9440,7 +9459,10 @@ impl<'a> Checker<'a> {
             ExprKind::Index { base, index } => {
                 let identity = self.declared_identity(sc, base, kind)?;
                 let index = self.text(sc.file, index.span);
-                Some(WrittenName::Copy(format!("{identity}.#{{{index}}}")))
+                // Write the int index through int.to_str, since #{…} takes only a str.
+                Some(WrittenName::Copy(format!(
+                    "{identity}.#{{int.to_str({index})}}"
+                )))
             }
             _ => self
                 .declared_identity(sc, expr, kind)
@@ -9939,13 +9961,18 @@ fn body_setting(decl: &ast::Decl, index: usize) -> Option<&ast::Setting> {
 /// The hint under `expected {expected}, found {found}` for the value written `shown` at
 /// `expr`: what to write instead, when the fix is mechanical; `None` when the message
 /// alone says it. `narrows` is whether a nil check of `expr` narrows it, as for a field
-/// that narrows. The settings check of a settings file shares it.
+/// that narrows. `calls` is whether the place holds calls: a value of another type than a
+/// `str` is then written through the call that gives its text (`write int.to_str(n)`). A
+/// settings file holds none, so its hint writes only a literal, or a negated number, as the
+/// text it is, and names no proc for anything else. The settings check of a settings file
+/// shares it.
 pub(crate) fn mismatch_hint(
     shown: &str,
     expr: &Expr,
     expected: &Type,
     found: &Type,
     narrows: bool,
+    calls: bool,
 ) -> Option<String> {
     let inner = strip_parens(expr);
     // A snippet that runs over lines is not spliced into a one-line hint.
@@ -9971,10 +9998,12 @@ pub(crate) fn mismatch_hint(
             "match it first, then interpolate what an arm reads".to_owned()
         }
         (Type::String, Type::Int | Type::Float | Type::Duration | Type::Bool | Type::Enum(_)) => {
-            if is_literal(inner) {
+            if is_literal(inner) || (!calls && is_negated_number(inner)) {
                 format!("write \"{text}\"")
+            } else if calls {
+                format!("write {}", found.str_conversion(text)?)
             } else {
-                format!("interpolate it: \"#{{{text}}}\"")
+                return None;
             }
         }
         (Type::Int | Type::Float | Type::Duration | Type::Bool, Type::String) => {
@@ -10254,6 +10283,15 @@ fn quoted_contents(quoted: &str) -> Option<&str> {
     let inner = quoted.strip_prefix('"')?.strip_suffix('"')?;
     let escapes = inner.bytes().rev().take_while(|&b| b == b'\\').count();
     (escapes % 2 == 0).then_some(inner)
+}
+
+/// A negated int or float literal, `-5`, parentheses aside.
+fn is_negated_number(expr: &Expr) -> bool {
+    matches!(
+        &strip_parens(expr).kind,
+        ExprKind::Unary { op: UnaryOp::Neg, operand }
+            if matches!(strip_parens(operand).kind, ExprKind::Int(_) | ExprKind::Float(_))
+    )
 }
 
 /// A literal: an int, float, duration, bool, string, list, map or struct, parentheses

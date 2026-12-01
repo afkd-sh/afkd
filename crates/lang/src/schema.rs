@@ -2675,7 +2675,7 @@ impl FileCx<'_> {
                 let ty = self.typed(name, Some(&Type::String));
                 if !ty.fits(&Type::String) {
                     let shown = &self.file.source.text()[name.span.start..name.span.end];
-                    let hint = mismatch_hint(shown, name, &Type::String, &ty, false);
+                    let hint = mismatch_hint(shown, name, &Type::String, &ty, false, false);
                     self.not_a_string(name, &ty, hint);
                 }
                 Type::optional(Type::String)
@@ -2934,7 +2934,7 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
             }
             // A settings file declares no enum, so no member carries values.
             _ => carrying_hint(expr, want, found, &|_, _| 0)
-                .or_else(|| mismatch_hint(shown, expr, want, found, false))
+                .or_else(|| mismatch_hint(shown, expr, want, found, false, false))
                 .or_else(|| members_hint(want)),
         };
         if let Some(hint) = hint {

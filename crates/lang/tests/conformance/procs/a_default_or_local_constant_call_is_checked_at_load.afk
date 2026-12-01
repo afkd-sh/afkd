@@ -42,7 +42,7 @@ back :: proc() -> int {
 dated :: proc(~stamp := sh("date")) { // error: sh() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call sh in a slot
 }
 
-titled :: proc(title: str = stage_count()) -> str { // error: expected str, found int // note: parameter title is declared here (daemon.afk:45) // hint: interpolate it: "#{stage_count()}"
+titled :: proc(title: str = stage_count()) -> str { // error: expected str, found int // note: parameter title is declared here (daemon.afk:45) // hint: write int.to_str(stage_count())
   title
 }
 

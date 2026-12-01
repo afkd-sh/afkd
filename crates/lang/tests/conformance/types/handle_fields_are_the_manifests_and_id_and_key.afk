@@ -30,7 +30,7 @@ reviews :: service(kanban.pr) {
   on_merged proc(_run: afkd.Run, pr: kanban.Pull_Request, _outcome: afkd.Outcome) {
     next := pr.number + 1
     $ echo #{int.to_str(next)} #{pr.key}
-    _n := limit(pr.number) // error: expected str, found int // note: parameter _text of limit is declared here (daemon.afk:10) // hint: interpolate it: "#{pr.number}"
+    _n := limit(pr.number) // error: expected str, found int // note: parameter _text of limit is declared here (daemon.afk:10) // hint: write int.to_str(pr.number)
     bug := pr.labels.bug ?? "—" // error: a map key is read with brackets // hint: write pr.labels["bug"]
     area := pr.labels["área 🧭"] ?? pr.labels["bug"] ?? ""
     $ echo #{bug} #{area}

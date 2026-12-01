@@ -171,7 +171,7 @@ Full rules: [comments](reference.md#12-comments).
 
 ### Strings and interpolation
 
-A string is `"..."` on one line, with the escapes `\"`, `\\`, `\n` and `\t`. `#{expr}` inserts the value of a string, int, float, duration, bool, `time.Time` or enum expression, and `##{` writes a literal `#{`. `$NAME` is never touched: it reaches the shell or the agent as written.
+A string is `"..."` on one line, with the escapes `\"`, `\\`, `\n` and `\t`. `#{expr}` inserts a `str`, and `##{` writes a literal `#{`. An int, float, duration, bool, `time.Time` or enum becomes text through `int.to_str`, `float.to_str`, `duration.to_str`, `bool.to_str`, `time.to_str` or `str.from_enum`, as in `#{int.to_str(n)}`. `$NAME` is never touched: it reaches the shell or the agent as written.
 
 `+` joins no strings: a string is built with `#{…}`, as in `"#{BASE}/api"`.
 
@@ -469,7 +469,7 @@ Full rules: [the types](reference.md#21-the-types), [primitive types](reference.
 
 ### Enums
 
-An enum is a closed set of names, declared with `Name :: enum { ... }`, its members cased as a type, `Ada_Case` by style. A value is `Member` wherever its type is known, as an argument, a return or one side of a comparison, and `Name.Member` anywhere else. An enum value is not a string: passing a string, or a member the enum does not have, is a load error, so a typo such as `ship(Prodution)` never reaches a run. A value interpolates as its member's name.
+An enum is a closed set of names, declared with `Name :: enum { ... }`, its members cased as a type, `Ada_Case` by style. A value is `Member` wherever its type is known, as an argument, a return or one side of a comparison, and `Name.Member` anywhere else. An enum value is not a string: passing a string, or a member the enum does not have, is a load error, so a typo such as `ship(Prodution)` never reaches a run. `str.from_enum` gives a value's member's name.
 
 ```afk
 import "std:str"
@@ -505,7 +505,7 @@ release :: service(manual) {
 
 afkd's and plugins' own sets are written the same way in code, `at=Top`, and in the call that makes an agent, `effort=High`, and in a setting as the bare word only, `keep_runs On_Fail`: `keep_runs On_Fail` is an error.
 
-A member may carry values, each member its own: `Failed(str, int)` declares their types in order, `Failed("clippy is red", 101)` builds one, and a `match` reads them by position, `Failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
+A member may carry values, each member its own: `Failed(str, int)` declares their types in order, `Failed("clippy is red", 101)` builds one, and a `match` reads them by position, `Failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values. `str.from_enum` gives the member's name alone, and what a member carries is read by matching it first.
 
 Full rules: [enums](reference.md#24-enums).
 

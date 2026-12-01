@@ -45,7 +45,7 @@ develop :: service(kanban) {
     }
     _late := t < Staging // error: cannot order Target // hint: enum values are not ordered: compare them with == or !=
     _mixed := t == Http.Post // error: cannot compare Target with Http // hint: compare values of one type
-    label(t) // error: expected str, found Target // note: parameter text of label is declared here (apps/misuse.afk:16) // note: "t" is a Target, declared here (apps/misuse.afk:42) // hint: interpolate it: "#{t}"
+    label(t) // error: expected str, found Target // note: parameter text of label is declared here (apps/misuse.afk:16) // note: "t" is a Target, declared here (apps/misuse.afk:42) // hint: write str.from_enum(t)
     _v := Target // error: enum "Target" is a type, not a value // hint: write one of its members: Target.Staging
     _built := Target{} // error: a Target cannot be built from a literal // hint: an enum value is Name.Member, or Member where its type is known
     _gone := Target.Canary // error: Target has no member "Canary" // hint: its members are Target.Staging and Target.Production

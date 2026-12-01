@@ -208,11 +208,11 @@ fn cases() -> Vec<(&'static str, Row)> {
             "time.parse",
             args([text("31.02.2026 — 日本"), text("%d.%m.%Y")]),
         ),
-        // The text `#{t}` inserts: the zone's reading of a time with none of its own.
+        // The text of a time: the zone's reading of a time with none of its own.
         ("time.to_str", one(time(0))),
         ("time.to_str", one(time(-1))),
         ("time.to_str", one(time(1_791_551_765))),
-        // `duration` (§14.27): the text `#{d}` inserts, as the table of §1.8 has it.
+        // `duration` (§14.27): the text of a duration, as the table of §14.27 has it.
         ("duration.to_str", one(Value::Duration(0))),
         ("duration.to_str", one(Value::Duration(150))),
         ("duration.to_str", one(Value::Duration(59_600))),

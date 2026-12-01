@@ -1,6 +1,7 @@
+import "std:int"
 
 greet :: proc(first: str, last: str, tries: int) {
   full := "#{first} #{last}"
-  label := "try " + tries // error: + takes no strings // hint: write "try #{tries}"
+  label := "try " + tries // error: + takes no strings // hint: write "try #{int.to_str(tries)}"
   $ echo #{full} #{label}
 }

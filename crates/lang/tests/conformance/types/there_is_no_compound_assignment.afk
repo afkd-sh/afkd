@@ -19,8 +19,9 @@ numbers :: proc(mut n: int, mut pause: duration) {
   $ echo #{int.to_str(n)} #{duration.to_str(pause)}
 }
 
-texts :: proc(mut label: str, mut hint: str?) {
+texts :: proc(mut label: str, mut hint: str?, n: int) {
   label += " ✓" // error: there is no += // hint: write label = "#{label} ✓"
+  label += n // error: there is no += // hint: write label = "#{label}#{int.to_str(n)}"
   label += ( // error: there is no += // hint: build strings with interpolation: "#{a}#{b}"
     " ✓"
   )

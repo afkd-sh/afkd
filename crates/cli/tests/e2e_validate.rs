@@ -565,6 +565,35 @@ fn continue_outside_a_for_is_a_load_error_and_inside_one_validates() {
 }
 
 #[test]
+fn an_int_in_a_dollar_line_is_a_load_error_naming_int_to_str_and_validates_once_written_so() {
+    // reference §1.8: `#{…}` takes only a `str`, so an int is written through `int.to_str`,
+    // which the error's hint names with the value as it is written.
+    let config = |line: &str| {
+        main(&service(
+            "notes",
+            "manual",
+            "",
+            &format!("    n := 3\n    {line}\n"),
+        ))
+    };
+    let dir = dir_with_config(&config("$ echo #{n} 日本"));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    for line in [
+        "error: cannot interpolate an int",
+        "hint: write #{int.to_str(n)}",
+    ] {
+        assert!(stderr.contains(line), "{line}:\n{stderr}");
+    }
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+
+    let dir = dir_with_config(&config("$ echo #{int.to_str(n)} 日本"));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
 fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
     // reference §12.5: the service kinds are the `svc` collection, so `import
     // "core:daily"` is one error at the import whose hint is the `svc` import, and the

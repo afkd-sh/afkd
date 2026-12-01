@@ -1,10 +1,11 @@
+import "std:int"
 
 greet :: proc(name: str) {
   $ echo #{name}
 }
 
 go :: proc(n: int) {
-  label := n + "日本 ✓" // error: + takes no strings // hint: write "#{n}日本 ✓"
+  label := n + "日本 ✓" // error: + takes no strings // hint: write "#{int.to_str(n)}日本 ✓"
   $ echo #{label}
   greet(label)
   if label == "x" {

@@ -18,7 +18,7 @@ site :: service(manual) {
       $ echo staged
     }
     map.delete(mut counts, "Production") // error: expected Target, found str // hint: write Production
-    n := names[t] ?? 0 // error: expected str, found Target // hint: interpolate it: "#{t}"
+    n := names[t] ?? 0 // error: expected str, found Target // hint: write str.from_enum(t)
     typo: map[Target, int] = { Stagng: 1, "本番": 2 } // error: Target has no member "Stagng" // hint: did you mean Staging? // error: Target has no member "本番" // hint: its members are Staging and Production
     labels: list[str] = map.keys(counts) // error: expected list[str], found list[Target]
     if { Stagng: 1 } == counts { // error: Target has no member "Stagng" // hint: did you mean Staging?

@@ -1522,7 +1522,7 @@ daemon.afk:6:9: error: expected str, found int
         ^
   note: parameter name of greet is declared here (daemon.afk:1)
   note: "n" is an int, declared here (daemon.afk:5)
-  hint: interpolate it: "#{n}"
+  hint: write int.to_str(n)
 == check/an_empty_literal_where_a_struct_goes ==
 daemon.afk:7:9: error: expected Repo, found map
   build({ })
@@ -2054,7 +2054,7 @@ daemon.afk:4:46: error: unknown name "Tpo"
 daemon.afk:2:12: error: cannot interpolate a list[str]
   $ echo #{xs}
            ^^
-  hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
+  hint: #{…} takes a str
 == check/empty_literal ==
 daemon.afk:2:9: error: cannot infer the item type of an empty list
   xs := [ ]
@@ -2074,7 +2074,7 @@ ALLOW :: [ "Bash(git push *)", 3 ]
 daemon.afk:2:12: error: + takes no strings
   label := "日本-" + count
            ^^^^^^^^^^^^^^^
-  hint: write "日本-#{count}"
+  hint: write "日本-#{int.to_str(count)}"
 == check/cannot_apply ==
 daemon.afk:2:8: error: cannot apply + to int and duration
   t := n + d
@@ -3403,7 +3403,7 @@ port  "8080"
 plugins/@examples/web_ui.afk:1:10: error: cannot interpolate a list[int]
 token "#{[ 1 ]}-ウェブ"
          ^^^^^
-  hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
+  hint: #{…} takes a str
 == settings/env_default ==
 plugins/@examples/web_ui.afk:1:34: error: expected str, found int
 token env.get("WEB_UI_TOKEN") ?? 3

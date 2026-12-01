@@ -125,7 +125,7 @@ pub fn call_with_procs_at_load(
         }
         (Some("time"), _) => time(name, args, host),
         (Some(ns @ ("int" | "float" | "bool")), _) => number(ns, name, args),
-        // The text `#{d}` gives (§1.8, §14.27).
+        // The text `duration.to_str(d)` gives (§14.27).
         (Some("duration"), "to_str") => match bind(args, ["d"])? {
             [Some(d @ Value::Duration(_))] => Some(Ok(Value::Str(d.interp_text()?))),
             _ => None,
@@ -451,7 +451,7 @@ fn unique(items: Vec<Value>) -> Vec<Value> {
     kept
 }
 
-/// A number or bool package's call (§14.9): a parse's result, or the text `#{…}` gives.
+/// A number or bool package's call (§14.9): a parse's result, or the text of a number or bool.
 fn number(ns: &str, name: &str, args: Args<'_>) -> Given {
     let value = match (ns, name) {
         ("int", "from_str") => {
@@ -577,8 +577,8 @@ fn time(name: &str, args: Args<'_>, host: &LoadHost<'_>) -> Given {
             };
             Value::Str(host.zone?.format(unix, &layout))
         }
-        // The text `#{t}` gives: the zone's RFC 3339 reading of the second, which a time made
-        // here holds already.
+        // The text `time.to_str(t)` gives (§14.8): the zone's RFC 3339 reading of the second,
+        // which a time made here holds already.
         "to_str" => {
             let [Some(Value::Time { unix, text })] = bind(args, ["t"])? else {
                 return None;

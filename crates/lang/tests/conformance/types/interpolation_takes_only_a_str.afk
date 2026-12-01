@@ -1,0 +1,62 @@
+// case: fail
+// spec: 1.8
+// `#{…}` takes only a `str`. An int, float, bool, duration, `time.Time` and an enum value, one
+// of the file's own or `time.Weekday`, are each a load error in a `"…"` string, a backtick string
+// and a `$` line, and the hint writes the call that gives its text. A `str` local, a constant, a
+// struct field and a call's result interpolate.
+import "std:int"; import "std:float"; import "std:bool"; import "std:duration"; import "std:time"
+import "std:str"
+
+Target :: enum { Staging, Production }
+
+Job :: struct {
+  label: str,
+  tries: int,
+}
+
+GREETING :: "日本語 ✓"
+
+bad :: proc(~n: int, ~f: float, ~flag: bool, ~pause: duration, ~when: time.Time, ~target: Target, ~day: time.Weekday) {
+  _a := "日本 #{n}" // error: cannot interpolate an int // hint: write #{int.to_str(n)}
+  _b := "日本 #{f}" // error: cannot interpolate a float // hint: write #{float.to_str(f)}
+  _c := "日本 #{flag}" // error: cannot interpolate a bool // hint: write #{bool.to_str(flag)}
+  _d := "日本 #{pause}" // error: cannot interpolate a duration // hint: write #{duration.to_str(pause)}
+  _e := "日本 #{when}" // error: cannot interpolate a time.Time // hint: write #{time.to_str(when)}
+  _f := "日本 #{target}" // error: cannot interpolate a Target // hint: write #{str.from_enum(target)}
+  _g := "日本 #{day}" // error: cannot interpolate a time.Weekday // hint: write #{str.from_enum(day)}
+  _text := `
+    // error-next: cannot interpolate an int // hint: write #{int.to_str(n)}
+    日本 #{n} ✓
+    // error-next: cannot interpolate a float // hint: write #{float.to_str(f)}
+    日本 #{f} ✓
+    // error-next: cannot interpolate a bool // hint: write #{bool.to_str(flag)}
+    日本 #{flag} ✓
+    // error-next: cannot interpolate a duration // hint: write #{duration.to_str(pause)}
+    日本 #{pause} ✓
+    // error-next: cannot interpolate a time.Time // hint: write #{time.to_str(when)}
+    日本 #{when} ✓
+    // error-next: cannot interpolate a Target // hint: write #{str.from_enum(target)}
+    日本 #{target} ✓
+    // error-next: cannot interpolate a time.Weekday // hint: write #{str.from_enum(day)}
+    日本 #{day} ✓
+    `
+  $ echo #{n} 日本 // error: cannot interpolate an int // hint: write #{int.to_str(n)}
+  $ echo #{f} 日本 // error: cannot interpolate a float // hint: write #{float.to_str(f)}
+  $ echo #{flag} 日本 // error: cannot interpolate a bool // hint: write #{bool.to_str(flag)}
+  $ echo #{pause} 日本 // error: cannot interpolate a duration // hint: write #{duration.to_str(pause)}
+  $ echo #{when} 日本 // error: cannot interpolate a time.Time // hint: write #{time.to_str(when)}
+  $ echo #{target} 日本 // error: cannot interpolate a Target // hint: write #{str.from_enum(target)}
+  $ echo #{day} 日本 // error: cannot interpolate a time.Weekday // hint: write #{str.from_enum(day)}
+  $ echo #{_a} #{_b} #{_c} #{_d} #{_e} #{_f} #{_g} #{_text}
+}
+
+good :: proc(job: Job, n: int, name: str) {
+  _a := "日本 #{name} ✓"
+  _b := "日本 #{GREETING} ✓"
+  _c := "日本 #{job.label} ✓"
+  _d := "日本 #{int.to_str(n)} #{int.to_str(job.tries)} ✓"
+  _e := `
+    日本 #{name} #{GREETING} #{job.label} #{int.to_str(n)} ✓
+    `
+  $ echo #{name} #{GREETING} #{job.label} #{int.to_str(n)} 日本 ✓ #{_a} #{_b} #{_c} #{_d} #{_e}
+}

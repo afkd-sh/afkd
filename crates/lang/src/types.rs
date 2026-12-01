@@ -412,20 +412,29 @@ impl Type {
         )
     }
 
-    /// Whether `#{…}` takes a value of this type (§2.6).
+    /// Whether `#{…}` takes a value of this type (§1.8): only a `str`, and `!` and an unknown
+    /// type, which stand for any.
     #[must_use]
     pub fn interpolates(&self) -> bool {
-        matches!(
-            self,
-            Self::Int
-                | Self::Float
-                | Self::Bool
-                | Self::String
-                | Self::Duration
-                | Self::Time
-                | Self::Never
-                | Self::Unknown
-        ) || matches!(self, Self::Enum(e) if !e.carries)
+        matches!(self, Self::String | Self::Never | Self::Unknown)
+    }
+
+    /// The call that writes a value of this type as a `str`, with `shown` as its argument:
+    /// `int.to_str(n)`, `float.to_str(…)`, `bool.to_str(…)`, `duration.to_str(…)`,
+    /// `time.to_str(…)`, or `str.from_enum(…)` for an enum none of whose members carries a
+    /// value (§14). `None` for every other type, which no proc turns into text.
+    #[must_use]
+    pub fn str_conversion(&self, shown: &str) -> Option<String> {
+        let call = match self {
+            Self::Int => "int.to_str",
+            Self::Float => "float.to_str",
+            Self::Bool => "bool.to_str",
+            Self::Duration => "duration.to_str",
+            Self::Time => "time.to_str",
+            Self::Enum(e) if !e.carries => "str.from_enum",
+            _ => return None,
+        };
+        Some(format!("{call}({shown})"))
     }
 
     /// Whether this and `other` are one struct (§5.8), whatever their types: the same
@@ -775,10 +784,10 @@ pub struct TypeVar {
     pub proc: String,
 }
 
-/// The hint on a value that does not interpolate: the types [`Type::interpolates`] takes, in
-/// the words of §2.6. The checker and the settings check of a settings file share it.
-pub(crate) const INTERPOLATES_HINT: &str =
-    "#{…} takes a str, int, float, duration, bool, time.Time or enum value";
+/// The hint on a value that does not interpolate: only a `str` does (§1.8, see
+/// [`Type::interpolates`]). The checker and the settings check of a settings file share it,
+/// and a settings file holds no calls, so it names no proc.
+pub(crate) const INTERPOLATES_HINT: &str = "#{…} takes a str";
 
 /// A proc type's signature (§2.7, §8.1): its parameters and its return types. Two are equal
 /// when their positional parameters' types are, in order, their named-only parameters' names
@@ -1776,13 +1785,53 @@ mod tests {
     }
 
     #[test]
-    fn an_enum_compares_and_interpolates_but_is_not_ordered() {
+    fn an_enum_compares_but_neither_interpolates_nor_orders() {
         for ty in [
             user_enum("main", "Target", &["Staging", "Production"]),
             words(&["Top", "Bottom"]),
         ] {
-            assert!(ty.comparable() && ty.interpolates(), "{ty}");
+            assert!(ty.comparable() && !ty.interpolates(), "{ty}");
             assert!(!ty.ordered() && !ty.is_string(), "{ty}");
+        }
+    }
+
+    #[test]
+    fn only_a_str_and_the_types_that_stand_for_any_interpolate() {
+        for ty in [Type::Int, Type::Bool, Type::Duration] {
+            assert!(!ty.interpolates(), "{ty}");
+        }
+        for ty in [Type::String, Type::Never, Type::Unknown] {
+            assert!(ty.interpolates(), "{ty}");
+        }
+    }
+
+    #[test]
+    fn a_conversion_names_the_call_that_writes_a_value_as_text() {
+        let call = |ty: &Type| ty.str_conversion("x");
+        assert_eq!(call(&Type::Int).as_deref(), Some("int.to_str(x)"));
+        assert_eq!(call(&Type::Float).as_deref(), Some("float.to_str(x)"));
+        assert_eq!(call(&Type::Bool).as_deref(), Some("bool.to_str(x)"));
+        assert_eq!(call(&Type::Duration).as_deref(), Some("duration.to_str(x)"));
+        assert_eq!(call(&Type::Time).as_deref(), Some("time.to_str(x)"));
+        for ty in [
+            user_enum("main", "Target", &["Staging", "Production"]),
+            words(&["Top", "Bottom"]),
+            Type::weekday(),
+        ] {
+            assert_eq!(
+                ty.str_conversion("a.b").as_deref(),
+                Some("str.from_enum(a.b)"),
+                "{ty}"
+            );
+        }
+        for ty in [
+            Type::String,
+            Type::Never,
+            Type::Unknown,
+            Type::optional(Type::Int),
+            list(Type::Int),
+        ] {
+            assert_eq!(call(&ty), None, "{ty}");
         }
     }
 
@@ -1800,8 +1849,8 @@ mod tests {
         assert!(!e.carries, "no member carries a value");
         assert!(weekday.fits(&Type::weekday()), "it fits itself");
         assert!(
-            weekday.comparable() && weekday.interpolates() && !weekday.ordered(),
-            "it compares with == and interpolates, as every enum does, but is not ordered"
+            weekday.comparable() && !weekday.interpolates() && !weekday.ordered(),
+            "it compares with ==, but neither interpolates, as no enum does, nor is ordered"
         );
         // A config's own enum of the same members is another type.
         let own = user_enum("main", "Weekday", WEEKDAY_TOKENS);
@@ -2068,7 +2117,7 @@ mod tests {
     fn a_float_is_its_own_type_never_an_int() {
         assert_eq!(Type::Float.to_string(), "float");
         assert_eq!(list(Type::Float).to_string(), "list[float]");
-        assert!(Type::Float.ordered() && Type::Float.interpolates() && Type::Float.comparable());
+        assert!(Type::Float.ordered() && !Type::Float.interpolates() && Type::Float.comparable());
         assert!(!Type::Float.fits(&Type::Int) && !Type::Int.fits(&Type::Float));
         assert_eq!(Type::Int.join(&Type::Float), None);
         assert_eq!(list(Type::Float).join(&list(Type::Int)), None);
@@ -2297,9 +2346,9 @@ mod tests {
     }
 
     #[test]
-    fn a_time_compares_orders_and_interpolates_but_has_no_fields() {
+    fn a_time_compares_and_orders_but_neither_interpolates_nor_has_fields() {
         let time = Type::Time;
-        assert!(time.comparable() && time.ordered() && time.interpolates());
+        assert!(time.comparable() && time.ordered() && !time.interpolates());
         assert!(list(Type::Time).comparable() && !list(Type::Time).ordered());
         assert!(!Type::optional(Type::Time).ordered());
         assert!(!Type::optional(Type::Time).interpolates());

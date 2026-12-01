@@ -170,6 +170,8 @@ fn a_brace_literal_is_a_map_anywhere_but_a_fakes_err() {
 
 /// A config with the procs a faked test reaches `sh`, `exec` and a `$` line through.
 const PROCS: &str = r#"import "std:test"
+import "std:int"
+import "std:duration"
 
 log_line :: proc() -> str {
   r := sh("git log --oneline main")
@@ -177,7 +179,7 @@ log_line :: proc() -> str {
     return out.stdout
   }
   if Err(e) := r {
-    return "failed #{e.code}|#{e.message}|#{e.stdout}|#{e.stderr}|#{e.duration}"
+    return "failed #{int.to_str(e.code)}|#{e.message}|#{e.stdout}|#{e.stderr}|#{duration.to_str(e.duration)}"
   }
   ""
 }
@@ -413,7 +415,7 @@ test "an err as a value is read, not failed" {
   r := $ echo 1
   if Err(e) := r {
     if e.code != 9 {
-      fail("code #{e.code}")
+      fail("code #{int.to_str(e.code)}")
     }
   }
 }

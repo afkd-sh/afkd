@@ -35,7 +35,7 @@ no_such_field :: proc(name: str, good: bool, log: str) -> Check {
 }
 
 wrong_type :: proc(name: int) -> Check {
-  Check{ name, good: true, log: "" } // error: expected str, found int // note: field name of Check is declared here (daemon.afk:10) // note: "name" is an int, declared here (daemon.afk:37) // hint: interpolate it: "#{name}"
+  Check{ name, good: true, log: "" } // error: expected str, found int // note: field name of Check is declared here (daemon.afk:10) // note: "name" is an int, declared here (daemon.afk:37) // hint: write int.to_str(name)
 }
 
 site :: service(manual) {

@@ -35,8 +35,8 @@ upkeep :: service(manual) {
     _ = afkd.stop(lunchbox.develop, wait=true, timeout=2h) // error: afkd.stop takes the service's name as a string // hint: write afkd.stop("lunchbox.develop", wait=true, timeout=2h)
     _ = afkd.restart(develop.1, wait=true) // error: afkd.restart takes the service's name as a string // hint: write "develop.1"
     for i in 0..<3 {
-      _ = afkd.run(develop[i], wait=true) // error: afkd.run takes the service's name as a string // hint: write "develop.#{i}"
-      _ = afkd.stop(develop[i + 1], wait=false) // error: afkd.stop takes the service's name as a string // hint: write "develop.#{i + 1}"
+      _ = afkd.run(develop[i], wait=true) // error: afkd.run takes the service's name as a string // hint: write "develop.#{int.to_str(i)}"
+      _ = afkd.stop(develop[i + 1], wait=false) // error: afkd.stop takes the service's name as a string // hint: write "develop.#{int.to_str(i + 1)}"
     }
     _ = afkd.set_capacity(heavy, 1) // error: afkd.set_capacity takes the queue's name as a string // hint: write afkd.set_capacity("heavy", 1)
     n := ok(afkd.get_capacity(lunchbox.light)) ?? 0 // error: afkd.get_capacity takes the queue's name as a string // hint: write afkd.get_capacity("lunchbox.light")

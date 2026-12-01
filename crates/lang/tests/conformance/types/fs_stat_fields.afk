@@ -13,8 +13,8 @@ describe :: proc(path: str) -> str {
       _changed: time.Time = stat.changed
       kind: bool = stat.is_file || stat.is_dir || stat.is_link
       _mode := stat.mode // error: fs.Stat has no field "mode" // hint: its fields are size, modified, changed, is_file, is_dir and is_link
-      _size: str = stat.size // error: expected str, found int // note: local _size is declared here (daemon.afk:16) // hint: interpolate it: "#{stat.size}"
-      "#{stat} #{bool.to_str(big)} #{time.to_str(when)} #{bool.to_str(kind)} 日本" // error: cannot interpolate an fs.Stat // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
+      _size: str = stat.size // error: expected str, found int // note: local _size is declared here (daemon.afk:16) // hint: write int.to_str(stat.size)
+      "#{stat} #{bool.to_str(big)} #{time.to_str(when)} #{bool.to_str(kind)} 日本" // error: cannot interpolate an fs.Stat // hint: #{…} takes a str
     }
     Err(err) => "#{err.path} — #{err.message}"
   }

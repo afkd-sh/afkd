@@ -162,7 +162,7 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         let places = |e: &EnumType, member: &str| checker.member_values(e, member).len();
         let hint = match schema::carrying_hint(expr, want, found, &places) {
             Some(hint) => Some(hint),
-            None => match mismatch_hint(shown, expr, want, found, false) {
+            None => match mismatch_hint(shown, expr, want, found, false, true) {
                 Some(_) => None,
                 None => schema::members_hint(want),
             },

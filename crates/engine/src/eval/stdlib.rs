@@ -671,7 +671,7 @@ impl Evaluator<'_, '_> {
                 Ok(Val::Str(self.seams.unix.format(t.unix, &layout)))
             }
             (Some("time"), "parse") => self.time_parse(frame, args, ctx),
-            // The text `#{t}` inserts (§14.8).
+            // The text of a time: RFC 3339 in the run's zone (§14.8).
             (Some("time"), "to_str") => {
                 let [t] = self.bind(frame, args, ["t"], ctx)?;
                 let t = time(frame, t, "time.to_str's time")?;

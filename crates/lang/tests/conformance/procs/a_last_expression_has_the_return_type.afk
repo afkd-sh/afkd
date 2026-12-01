@@ -10,6 +10,6 @@ label :: proc(n: int) -> str {
   if n > 0 {
     "plus"
   } else {
-    n // error: expected str, found int // note: label returns str (daemon.afk:9) // note: "n" is an int, declared here (daemon.afk:9) // hint: interpolate it: "#{n}"
+    n // error: expected str, found int // note: label returns str (daemon.afk:9) // note: "n" is an int, declared here (daemon.afk:9) // hint: write int.to_str(n)
   }
 }
