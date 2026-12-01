@@ -1007,6 +1007,7 @@ import "afkd"
 import "ai:claude"
 import "std:env"
 import "std:fs"
+import "std:str"
 import "svc:daily"
 
 REPO :: "/home/user/Projects/widgets"
@@ -1025,14 +1026,16 @@ architect :: agent(claude) { model "opus" }
 Target :: enum { Staging, Production }
 
 ship :: proc(run: afkd.Run, target: Target) {
-  match ask architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.") {
+  match ask architect(
+    "Write release notes for #{str.from_enum(target)} to $AFKD_SCRATCH_DIR/notes.md.",
+  ) {
     Ok(_) => {}
     Err(e) => fail("architect: #{e.message}")
   }
   if !fs.is_file("#{run.scratch_dir}/notes.md") {
     fail("no release notes in run #{run.id}")
   }
-  with env.vars({ DEPLOY_ENV: "#{target}" }) {
+  with env.vars({ DEPLOY_ENV: str.from_enum(target) }) {
     if Err(e) := sh("./deploy.sh", timeout=15m, capture=false) {
       fail("command failed: ./deploy.sh (#{e.message})")
     }
@@ -1293,6 +1296,7 @@ its runs tree has less than 2 GiB free.
 ```conf
 import "afkd"
 import "ai:claude"
+import "std:duration"
 
 import "@afkd/trello"
 
@@ -1343,7 +1347,7 @@ develop :: service(trello) {
       Ok() => {}
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
-    _ = trello.comment(card, "landed in #{outcome.duration}")
+    _ = trello.comment(card, "landed in #{duration.to_str(outcome.duration)}")
   }
 
   on_fail proc(_run, card, outcome) {

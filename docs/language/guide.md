@@ -531,8 +531,10 @@ A command's result holds one of two things. `Ok` holds an `afkd.Process_Result` 
 ```afk
 tests := sh("cargo test --workspace", timeout=30m)
 match tests {
-  Ok(done) => $ echo tests took #{done.duration} >> #{run.scratch_dir}/timings.txt
-  Err(e) => fail("cargo test exited #{e.code}: #{e.message}\n#{e.stderr}")
+  Ok(done) => {
+    $ echo tests took #{duration.to_str(done.duration)} >> #{run.scratch_dir}/timings.txt
+  }
+  Err(e) => fail("cargo test exited #{int.to_str(e.code)}: #{e.message}\n#{e.stderr}")
 }
 ```
 
@@ -548,7 +550,7 @@ summary := match tests {
     } else {
       "no output — 出力なし"
     }
-  Err(e) => fail("cargo test exited #{e.code}: #{e.message}")
+  Err(e) => fail("cargo test exited #{int.to_str(e.code)}: #{e.message}")
 }
 $ echo #{summary}
 ```
@@ -560,6 +562,8 @@ Full rules: [runtime and agent types](reference.md#28-runtime-and-agent-types), 
 ### 3.6 The whole config
 
 ```afk
+import "std:duration"
+import "std:int"
 import "svc:daily"
 
 REPO :: "/home/you/src/app"
@@ -583,8 +587,10 @@ nightly :: service(daily) {
     }
     tests := sh("cargo test --workspace", timeout=30m)
     match tests {
-      Ok(done) => $ echo tests took #{done.duration} >> #{run.scratch_dir}/timings.txt
-      Err(e) => fail("cargo test exited #{e.code}: #{e.message}\n#{e.stderr}")
+      Ok(done) => {
+        $ echo tests took #{duration.to_str(done.duration)} >> #{run.scratch_dir}/timings.txt
+      }
+      Err(e) => fail("cargo test exited #{int.to_str(e.code)}: #{e.message}\n#{e.stderr}")
     }
     $ cd web && \
       pnpm install --frozen-lockfile && \
@@ -688,9 +694,9 @@ Full rules: [calling an agent](reference.md#73-calling-an-agent), [strings](refe
 ```afk
 match ask fixer("Summarise the last commit in one line.") {
   Ok(summary) => $ echo #{summary} >> #{run.scratch_dir}/summary.txt
-  Err(e) => fail("fixer: #{e.message} after #{fixer.duration}")
+  Err(e) => fail("fixer: #{e.message} after #{duration.to_str(fixer.duration)}")
 }
-$ echo #{fixer.turns} turns, #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
+$ echo #{int.to_str(fixer.turns)} turns, #{float.to_str(fixer.cost)} USD >> #{run.scratch_dir}/fixer.log
 ```
 
 `ok(ask fixer("…")) ?? ""` takes the message with a fallback instead. The agent's fields sum every call to it in the run. Reading one the kind does not have, such as `cost` on a codex agent, is a load error. Each call starts a fresh conversation unless the agent sets `session`, which the reference covers.
@@ -731,7 +737,7 @@ count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: str) -> int {
 }
 
 report :: proc(run: afkd.Run) {
-  $ echo #{count_bad(finder, "src")} invalid files >> #{run.scratch_dir}/bad-files.txt
+  $ echo #{int.to_str(count_bad(finder, "src"))} invalid files >> #{run.scratch_dir}/bad-files.txt
 }
 ```
 
@@ -743,6 +749,8 @@ The nightly build from chapter 3, cut down to its tests. When they fail, `fixer`
 
 ```afk
 import "ai:claude"
+import "std:float"
+import "std:int"
 import "svc:daily"
 
 REPO :: "/home/you/src/app"
@@ -779,7 +787,7 @@ nightly :: service(daily) {
       Ok(_) => {}
       Err(e) => fail("fixer: #{e.message}")
     }
-    $ echo fixer took #{fixer.turns} turns and cost #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
+    $ echo fixer took #{int.to_str(fixer.turns)} turns and cost #{float.to_str(fixer.cost)} USD >> #{run.scratch_dir}/fixer.log
     if Err(e) := sh("cargo test --workspace", timeout=30m, capture=false) {
       fail("command failed: cargo test --workspace (#{e.message})")
     }
@@ -907,7 +915,7 @@ for _ in 0..<50 {
     Err(e) => fail("researcher: #{e.message}")
   }
 }
-$ echo stopped after #{time.since(start)}, started #{start}
+$ echo stopped after #{duration.to_str(time.since(start))}, started #{time.to_str(start)}
 ```
 
 - `time.now()` reads the clock, and `time.since(start)` says how long ago that was, as a duration. Both come from `import "std:time"`.
@@ -960,7 +968,7 @@ nightly :: service(daily) {
   on_run proc(_run) {
     failed, first := count_failures(COMMANDS)
     if failed > 0 {
-      fail("#{failed} of #{len(COMMANDS)} checks fail, the first: #{first}")
+      fail("#{int.to_str(failed)} of #{int.to_str(len(COMMANDS))} checks fail, the first: #{first}")
     }
   }
 }
@@ -988,11 +996,11 @@ lane_of :: proc(name: str) -> result[int, str] {
 route :: service(manual) {
   on_run proc(_run) {
     match lane_of("web") {
-      Ok(lane) => $ echo routing to lane #{lane}
+      Ok(lane) => $ echo routing to lane #{int.to_str(lane)}
       Err(e) => fail("routing: #{e}")
     }
     fallback := ok(lane_of("ドキュメント")) ?? 0
-    $ echo docs go to lane #{fallback}
+    $ echo docs go to lane #{int.to_str(fallback)}
   }
 }
 ```
@@ -1216,7 +1224,7 @@ report :: service(manual) {
     row := first(rows) ?? Row{ name: "nobody", seats: 0 }
     n := first[int]([7, 8]) ?? 0
     owner: str = none() ?? "nobody"
-    $ echo "#{name} #{row.name} #{n} #{owner}"
+    $ echo "#{name} #{row.name} #{int.to_str(n)} #{owner}"
   }
 }
 ```
@@ -1392,7 +1400,7 @@ nightly :: service(daily) {
 
   on_run proc(_run) {
     if !run_check(TESTS) && !run_check(with_more_time(TESTS, 15m)) {
-      fail("#{TESTS.name} fails, with #{TESTS.timeout} and with 15m more")
+      fail("#{TESTS.name} fails, with #{duration.to_str(TESTS.timeout)} and with 15m more")
     }
   }
 }
@@ -1622,11 +1630,11 @@ jailed build_jail {
   page := $ curl -sS https://example.com
   match listed {
     Ok(_) => fail("the keys were readable")
-    Err(e) => $ echo ls exit #{e.code}
+    Err(e) => $ echo ls exit #{int.to_str(e.code)}
   }
   match page {
     Ok(_) => fail("the page was reachable")
-    Err(e) => $ echo curl exit #{e.code}
+    Err(e) => $ echo curl exit #{int.to_str(e.code)}
   }
 }
 $ ls /home/you/.ssh
@@ -2081,7 +2089,7 @@ web, api := parallel {
     ok(fs.read_file("target/report.txt")) ?? "レポートなし"
   }
 }
-$ echo #{web} #{len(api)}
+$ echo #{web} #{int.to_str(len(api))}
 ```
 
 - A branch's value is its statement's expression, or the last line of its bare block, which the lines above it run before. A `$` line gives no value, so a branch that runs one ends on the value it gives.
@@ -2378,7 +2386,7 @@ match git.fetch("origin", "master") {
 tests := $ cargo test --workspace
 match tests {
   Ok(_) => {}
-  Err(e) => $ echo exit #{e.code}: #{e.message} >> #{run.scratch_dir}/flaky.txt
+  Err(e) => $ echo exit #{int.to_str(e.code)}: #{e.message} >> #{run.scratch_dir}/flaky.txt
 }
 _ = $ cargo clean --doc
 ```
@@ -2448,7 +2456,7 @@ out := match df_ran {
 }
 lines := str.lines(out)
 match (lines[1] ?? "") |> str.trim |> int.from_str {
-  Ok(kib) => $ echo #{kib} KiB free
+  Ok(kib) => $ echo #{int.to_str(kib)} KiB free
   Err(_) => fail("df printed no figure: #{out}")
 }
 ```
@@ -3065,19 +3073,19 @@ build_and_review :: proc(run: afkd.Run) {
   verdict := "#{run.scratch_dir}/review.ok"
   for round in 0..<3 {
     if afkd.is_stopping() {
-      fail("stopped before round #{round + 1}")
+      fail("stopped before round #{int.to_str(round + 1)}")
     }
     match ask builder(
       "Implement the card in $AFKD_SCRATCH_DIR/task/README.md, and address review.md there if it exists.",
     ) {
       Ok(_) => {}
-      Err(e) => fail("builder, round #{round + 1}: #{e.message}")
+      Err(e) => fail("builder, round #{int.to_str(round + 1)}: #{e.message}")
     }
     match ask critic(
       "Review the work. Create $AFKD_SCRATCH_DIR/review.ok if it is sound, or write review.md there.",
     ) {
       Ok(_) => {}
-      Err(e) => fail("critic, round #{round + 1}: #{e.message}")
+      Err(e) => fail("critic, round #{int.to_str(round + 1)}: #{e.message}")
     }
     if fs.is_file(verdict) {
       break
@@ -3160,8 +3168,10 @@ critic :: agent(claude) {
 ```afk
 // pipeline/develop.afk: the gate and the tracker service
 import "afkd"
+import "std:duration"
 import "std:env"
 import "std:fs"
+import "std:int"
 
 import "@afkd/trello"
 
@@ -3172,7 +3182,7 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
   verdict := "#{run.scratch_dir}/review.ok"
   for round in 0..<3 {
     if afkd.is_stopping() {
-      fail("stopped before round #{round + 1}")
+      fail("stopped before round #{int.to_str(round + 1)}")
     }
     match ask builder(`
       Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.
@@ -3181,7 +3191,7 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
       `
     ) {
       Ok(_) => {}
-      Err(e) => fail("builder, round #{round + 1}: #{e.message}")
+      Err(e) => fail("builder, round #{int.to_str(round + 1)}: #{e.message}")
     }
     match ask critic(`
       Review the working tree against the card in $AFKD_SCRATCH_DIR/task/README.md.
@@ -3190,7 +3200,7 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
       `
     ) {
       Ok(_) => {}
-      Err(e) => fail("critic, round #{round + 1}: #{e.message}")
+      Err(e) => fail("critic, round #{int.to_str(round + 1)}: #{e.message}")
     }
     if fs.is_file(verdict) {
       break
@@ -3226,7 +3236,8 @@ develop :: service(trello) {
 
   on_done proc(_run, card, outcome) {
     _ = trello.move_to(card, "Review", at=Top)
-    _ = trello.comment(card, "Built and reviewed in #{outcome.duration} — レビュー待ち")
+    took := duration.to_str(outcome.duration)
+    _ = trello.comment(card, "Built and reviewed in #{took} — レビュー待ち")
   }
 
   on_park proc(_run, card, _outcome) {
@@ -3439,7 +3450,7 @@ PRODUCTION :: Target {
 }
 
 deploy_target :: proc(t: Target) {
-  match exec(["./deploy.sh", t.host, "#{t.retries}"], timeout=30m) {
+  match exec(["./deploy.sh", t.host, int.to_str(t.retries)], timeout=30m) {
     Ok(_) => {}
     Err(r) => fail("#{t.host}: #{r.message}")
   }
@@ -3564,6 +3575,7 @@ An uptime check. Every ten minutes it checks each site that is not muted, checks
 ```afk
 import "afkd"
 import "std:fs"
+import "std:int"
 import "std:list"
 import "std:map"
 import "std:time"
@@ -3622,7 +3634,7 @@ recheck_down_sites :: proc(down: map[str, str]) -> map[str, str] {
 }
 
 write_report :: proc(down: map[str, str], run: afkd.Run) -> str {
-  mut report := "#{len(down)} site(s) down:\n"
+  mut report := "#{int.to_str(len(down))} site(s) down:\n"
   for name, team in down {
     report = "#{report}- #{name}: page #{team}\n"
   }
@@ -3650,7 +3662,7 @@ uptime :: service(interval) {
     }
     report := write_report(down, run)
     $ ./page-on-call.sh #{report}
-    fail("#{len(down)} site(s) down")
+    fail("#{int.to_str(len(down))} site(s) down")
   }
 }
 ```
@@ -3789,10 +3801,11 @@ main :: proc() {
 - It prints with the same package: `io.println("text")` writes a line to stdout, `io.print` writes its text with no newline, and `io.eprintln` writes a line to stderr. Unlike `$ echo`, nothing goes through a shell, so `$HOME` or a backtick in the text is printed as written. Piped into `head`, the script stops quietly with exit code 0 once `head` has its lines. In a service the same calls write to the run's log, beside the output of its `$` lines.
 
 ```afk
+import "std:int"
 import "std:io"
 
 main :: proc(args: list[str]) {
-  io.println("reviewing #{len(args)} branches")
+  io.println("reviewing #{int.to_str(len(args))} branches")
   for branch in args {
     io.println("- #{branch}")
   }
@@ -3829,6 +3842,7 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 - It sifts and sorts lists of its own types through `std:list`'s functions that take a proc, `import "std:list"`: `list.filter(cards, is_bug)` keeps the items a proc says yes to, `list.sort_by(cards, age)` orders them by the key a proc gives each one, which `list.sort` cannot do for a struct, and `list.map(cards, title)` turns each into what a proc returns. `list.any`, `list.all` and `list.find` ask whether some or every item passes, or which one passes first, and `fn.compose(title, shout)`, from the `fn` package, `import "std:fn"`, makes one proc of two. Each takes a proc by its name, and the types are checked when the file loads, so a `key` that returns a `bool` is an error before anything runs. This script lists the bugs, the youngest first:
 
 ```afk
+import "std:int"
 import "std:io"
 import "std:list"
 
@@ -3844,7 +3858,7 @@ main :: proc() {
     Card{ title: "typo in the guide", labels: ["bug", "docs"], age: 2 },
   ]
   for card in list.sort_by(list.filter(cards, is_bug), age) {
-    io.println("#{card.title}, #{card.age} days old")
+    io.println("#{card.title}, #{int.to_str(card.age)} days old")
   }
 }
 ```

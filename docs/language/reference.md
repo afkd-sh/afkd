@@ -144,6 +144,7 @@ nightly :: service(daily) {
 
 ```afk
 // The nightly build. A line comment runs to the end of the line.
+import "std:int"
 import "svc:daily"
 
 /* A block comment spans lines,
@@ -151,7 +152,7 @@ import "svc:daily"
    and ends here. */
 
 BUILD :: 42
-TAG   :: "build #{BUILD} — ビルド" // `#` opens interpolation and nothing else
+TAG   :: "build #{int.to_str(BUILD)} — ビルド" // `#` opens interpolation and nothing else
 
 nightly :: service(daily) {
   at "02:30"
@@ -203,6 +204,7 @@ run_check :: proc(name: str, dir := ".") -> bool {
 `work_jail :: jail { network []; read_only [ "/srv" ] }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
 
 ```afk
+import "std:int"
 import "svc:fswatch"
 
 CHECKS :: ["cargo fmt --check", "cargo clippy -- -D warnings"]
@@ -214,7 +216,7 @@ docs :: service(fswatch) {
         "日本語/メモ.md"
 
   on_run proc(_run, changes) {
-    if len(changes) > 20 { fail("too many changes at once: #{len(changes)}") }
+    if len(changes) > 20 { fail("too many changes at once: #{int.to_str(len(changes))}") }
     for check in CHECKS {
       match sh(check, timeout=20m) {
         Ok(_) => {}
@@ -480,12 +482,12 @@ quote := "she said \"ship it\"\n\tand left"
 ratio := 0.75
 took := 1h + 59m + 31s
 prompt := ``
-  Implement "#{title}", try #{1 + 1} of 3.
+  Implement "#{title}", try #{int.to_str(1 + 1)} of 3.
   Start your answer with `## Plan`, and write ##{name} as it is.
   Leave $AFKD_SCRATCH_DIR to the shell.
   ``
 $ printf '%s\n' #{prompt} #{quote}
-$ echo #{ratio} #{took}
+$ echo #{float.to_str(ratio)} #{duration.to_str(took)}
 ```
 
 The last line prints `0.75 2h`.
@@ -578,9 +580,9 @@ total := 4
 ratio := float(done) / float(total)
 budget := int(ratio * 7.0)
 pause := 1m30s + 500ms
-label := "#{done}/#{total} — 進捗"
+label := "#{int.to_str(done)}/#{int.to_str(total)} — 進捗"
 if ratio >= 0.5 && pause < 2m {
-  $ echo #{label} #{ratio} #{budget} #{pause}
+  $ echo #{label} #{float.to_str(ratio)} #{int.to_str(budget)} #{duration.to_str(pause)}
 }
 ```
 
@@ -614,7 +616,7 @@ for repo in repos {
   served[repo] = map.has_key(ports, repo)
 }
 list.push(mut repos, "docs")
-$ echo #{len(repos)} #{len(served)} #{ports["blog"] ?? 0}
+$ echo #{int.to_str(len(repos))} #{int.to_str(len(served))} #{int.to_str(ports["blog"] ?? 0)}
 ```
 
 **Errors**
@@ -681,15 +683,16 @@ state_of :: proc(name: str) -> Build {
 report :: proc(name: str) {
   match state_of(name) {
     Queued => io.println("#{name} waits")
-    Running(lane) => io.println("#{name} on lane #{lane}")
+    Running(lane) => io.println("#{name} on lane #{int.to_str(lane)}")
     Failed(why, _) => fail("#{name}: #{why}")
-    Done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
+    Done(ran) => $ echo #{name} #{ran.sha} #{duration.to_str(ran.took)}
   }
 }
 ```
 
 ```afk
 import "std:list"
+import "std:str"
 
 import "@acme/kanban"
 
@@ -699,7 +702,7 @@ ship :: proc(target: Target) {
   if target == Production {
     $ ./deploy --prod
   }
-  $ ./deploy --target #{target}
+  $ ./deploy --target #{str.from_enum(target)}
 }
 
 pick :: proc(urgent: bool) -> Target {
@@ -720,7 +723,7 @@ release :: service(kanban) {
     if list.contains(shipped, target) {
       _ = kanban.move_to(card, "Shipped — 出荷済み", at=Bottom)
     }
-    $ echo #{card.title} went to #{target}
+    $ echo #{card.title} went to #{str.from_enum(target)}
   }
 }
 ```
@@ -882,7 +885,7 @@ report :: proc(path: str, name: str?) {
   if branch == nil {
     return
   }
-  $ echo #{n} #{label} #{branch}
+  $ echo #{int.to_str(n)} #{label} #{branch}
 }
 ```
 
@@ -1118,7 +1121,7 @@ match fs.make_dir("cache/日本", parents=true) {
 }
 text := ok(fs.read_file("notes/今日.md")) ?? "0"
 match int.from_str(text) {
-  Ok(n) => $ echo #{n}
+  Ok(n) => $ echo #{int.to_str(n)}
   Err(parse_err) => $ echo "not a number: #{parse_err.message}"
 }
 ```
@@ -1204,7 +1207,7 @@ match reply {
   Ok(_) => {}
   Err(e) => fail(e.message)
 }
-$ echo #{tries} #{ratio} #{len(items)} #{len(seen)} #{maybe ?? "none"}
+$ echo #{int.to_str(tries)} #{float.to_str(ratio)} #{int.to_str(len(items))} #{int.to_str(len(seen))} #{maybe ?? "none"}
 ```
 
 **Errors**
@@ -1232,7 +1235,7 @@ list.push(mut mirror, "日本語サイト")
 mut ports := { blog: 8789 }
 ports["web-ui"] = 8788
 map.delete(mut ports, "blog")
-$ echo #{len(sites)} #{len(mirror)} #{len(ports)}
+$ echo #{int.to_str(len(sites))} #{int.to_str(len(mirror))} #{int.to_str(len(ports))}
 ```
 
 The `$` line prints `2 3 1`.
@@ -1278,12 +1281,12 @@ lane_of :: proc(name: str) -> result[int, str] {
 
 route :: proc(name: str) {
   match lane_of(name) {
-    Ok(lane) => io.println("#{name} runs on lane #{lane}")
+    Ok(lane) => io.println("#{name} runs on lane #{int.to_str(lane)}")
     Err(e) => io.println("✗ #{e} — 日本")
   }
   fallback := ok(lane_of(name)) ?? 0
   pending := Lookup{ name, lane: Err("not looked up yet") }
-  io.println("#{fallback} #{pending.name}")
+  io.println("#{int.to_str(fallback)} #{pending.name}")
 }
 
 check_file_result :: proc(path: str, res: result[_, fs.Error]) {
@@ -1478,9 +1481,9 @@ total := 9
 percent := done * 100 / total
 ratio := float(done) / float(total)
 eta := 4m30s - 30s + 1h
-label := "build #{done} of #{total} — ビルド"
+label := "build #{int.to_str(done)} of #{int.to_str(total)} — ビルド"
 checks := list.concat(["cargo fmt --check"], ["cargo test --workspace"])
-$ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
+$ echo #{int.to_str(percent)} #{float.to_str(ratio)} #{duration.to_str(eta)} #{label} #{int.to_str(len(checks))}
 ```
 
 `percent` is `77`, and `eta` interpolates as `1h4m`.
@@ -1571,10 +1574,10 @@ state := { branch: "feat/café" }
 branch := state["branch"] ?? fail("no branch in the state")
 retries := ok(int.from_str(env.get("RETRIES") ?? "")) ?? 3
 match int.from_str("四二") {
-  Ok(n) => $ echo #{n}
+  Ok(n) => $ echo #{int.to_str(n)}
   Err(e) => $ echo "not a number: #{e.message}"
 }
-$ echo #{hook} #{port} #{label} #{branch} #{retries}
+$ echo #{hook} #{int.to_str(port)} #{label} #{branch} #{int.to_str(retries)}
 ```
 
 **Errors**
@@ -1859,7 +1862,7 @@ attempts: int = 0
 reply: result[str, claude.Error] = ask critic("Is the plan sound? Answer yes or no.")
 plan := ok(fs.read_file("#{run.scratch_dir}/plan.md")) ?? fail("no plan to review")
 readme := ok(fs.read_file("README.md")) ?? ""
-$ echo #{verdict} #{attempts} #{ok(reply) ?? "no answer"} #{len(plan)} #{len(readme)}
+$ echo #{verdict} #{int.to_str(attempts)} #{ok(reply) ?? "no answer"} #{int.to_str(len(plan))} #{int.to_str(len(readme))}
 ```
 
 **Errors**
@@ -1914,7 +1917,7 @@ mut merged := false
 merged = ok(git.is_merged("HEAD", into="origin/master")) ?? false
 mut hint: str? = "retry later — 後で"
 hint = nil
-$ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
+$ echo #{int.to_str(attempts)} #{label} #{duration.to_str(pause)} #{int.to_str(len(sites))} #{bool.to_str(merged)} #{hint ?? "none"}
 ```
 
 **Errors**
@@ -1956,7 +1959,7 @@ if_stmt = 'if' ( expr | pattern ':=' expr ) block [ 'else' ( if_stmt | block ) ]
 ```afk
 sign :: proc(n: int) -> str {
   word := if n < 0 { "minus" } else if n == 0 { "zero" } else { "plus — 正" }
-  "#{n} is #{word}"
+  "#{int.to_str(n)} is #{word}"
 }
 
 owner :: proc(name: str, claimed: bool) -> str {
@@ -1967,7 +1970,7 @@ owner :: proc(name: str, claimed: bool) -> str {
   } else {
     return "free"
   }
-  "#{who ?? "nobody"} (#{width})"
+  "#{who ?? "nobody"} (#{int.to_str(width)})"
 }
 
 Card :: struct { title: str }
@@ -2074,10 +2077,10 @@ for name, dir in sites {
   $ echo #{name} #{dir}
 }
 for i, check in ["cargo fmt --check", "cargo test --workspace"] {
-  $ echo #{i} #{check}
+  $ echo #{int.to_str(i)} #{check}
 }
 for attempt in 1..<4 {
-  $ echo attempt #{attempt} of 3
+  $ echo attempt #{int.to_str(attempt)} of 3
 }
 ```
 
@@ -2110,7 +2113,7 @@ for attempt in 0..<5 {
     Ok(_) => break
     Err(_) => {}
   }
-  $ echo attempt #{attempt} failed — retrying
+  $ echo attempt #{int.to_str(attempt)} failed — retrying
   time.sleep(30s)
 }
 ```
@@ -2351,7 +2354,7 @@ sites := ["blog", "web-ui", "日本語サイト"]
 pages := parallel(max=2) for site in sites {
   ok(fs.read_file("#{site}/index.md")) ?? ""
 }
-$ echo #{version} #{len(notes)} #{len(pages)}
+$ echo #{version} #{int.to_str(len(notes))} #{int.to_str(len(pages))}
 ```
 
 **Errors**
@@ -2556,7 +2559,7 @@ label :: proc(name: str) -> str {
     Ok(v) => v
     Err(e) => fail("lane_of: #{e}")
   }
-  "#{name} runs on lane #{lane}"
+  "#{name} runs on lane #{int.to_str(lane)}"
 }
 
 find_webms :: proc(root: str) -> result[list[str], str] {
@@ -2866,6 +2869,7 @@ The bodies of a queue, a jail, a service, an agent and a struct constant are set
 
 ```afk
 import "std:env"
+import "std:int"
 import "svc:fswatch"
 
 TOKEN     :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")
@@ -2885,7 +2889,7 @@ docs :: service(fswatch) {
   env         { GH_TOKEN: TOKEN, LOG_LEVEL: "info" }
 
   on_run proc(_run, changes) {
-    $ ./build-docs.sh #{len(changes)}
+    $ ./build-docs.sh #{int.to_str(len(changes))}
   }
 }
 ```
@@ -2893,6 +2897,8 @@ docs :: service(fswatch) {
 A word is written bare, and a struct's enum field takes a member in full or a constant of it too, each loading to what the bare word does:
 
 ```afk
+import "std:int"
+import "std:str"
 import "svc:fswatch"
 
 Stage :: enum { Canary, Stable }
@@ -2915,7 +2921,7 @@ docs :: service(fswatch) {
   keep_runs Always
 
   on_run proc(_run, changes) {
-    $ ./build-docs.sh #{len(changes)} #{STAGING.stage}
+    $ ./build-docs.sh #{int.to_str(len(changes))} #{str.from_enum(STAGING.stage)}
   }
 }
 ```
@@ -2988,6 +2994,7 @@ A constant, struct, enum, type alias, agent, jail or proc may be declared inside
 ```afk
 import "afkd"
 import "ai:claude"
+import "std:int"
 import "svc:manual"
 
 ship :: service(manual) {
@@ -3021,7 +3028,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
   for _ in 0..<MAX_TRIES {
     if consult("Is this diff safe to ship? Answer yes or no.\n#{diff}") == Yes { return true }
   }
-  $ echo "not approved after #{MAX_TRIES} tries — #{run.id}"
+  $ echo "not approved after #{int.to_str(MAX_TRIES)} tries — #{run.id}"
   false
 }
 ```
@@ -3165,7 +3172,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
 }
 
 ship :: proc(name: str, target: Target = Staging, ~into: str, ~notes: list[str] = []) {
-  match exec(list.concat(["./ship.sh", name, "#{target}", into], notes), timeout=30m) {
+  match exec(list.concat(["./ship.sh", name, str.from_enum(target), into], notes), timeout=30m) {
     Ok(_) => {}
     Err(r) => fail("ship #{name}: #{r.message}")
   }
@@ -3419,7 +3426,7 @@ A proc has no context of its own: it runs in the one its caller set up.
 ```afk
 report :: proc(s: afkd.Service, run: afkd.Run, outcome: afkd.Outcome) {
   if outcome.error == nil { return }
-  $ ./notify.sh "#{s.name} failed in #{outcome.duration}: #{outcome.error.message}" #{run.scratch_dir}
+  $ ./notify.sh "#{s.name} failed in #{duration.to_str(outcome.duration)}: #{outcome.error.message}" #{run.scratch_dir}
 }
 
 publish :: proc(dir: str) {
@@ -3551,7 +3558,7 @@ show :: proc(names: list[str], nums: list[int]) {
   fallback: str = none() ?? "nobody"
   blank: list[str] = empty()
   wrapped := list.map(names, wrap)
-  $ echo "#{name} #{n} #{b} #{a} #{fallback} #{len(blank)} #{len(wrapped)}"
+  $ echo "#{name} #{int.to_str(n)} #{b} #{int.to_str(a)} #{fallback} #{int.to_str(len(blank))} #{int.to_str(len(wrapped))}"
 }
 ```
 
@@ -3751,7 +3758,7 @@ reply := ok(ask critic(``
   ``
 )) ?? ""
 if reply == "yes" {
-  $ echo approved in #{critic.duration}
+  $ echo approved in #{duration.to_str(critic.duration)}
 }
 match ask critic("Review it again — 再確認", model="opus", effort=High, timeout=2h) {
   Ok(_) => {}
@@ -3807,7 +3814,7 @@ A call returns a result of its agent kind (§2.13): `result[T, claude.Error]` fo
 review :: proc(a: claude.Agent, diff: str) -> float {
   match ask a("Review this diff — 差分を確認して:\n#{diff}") {
     Ok(said) => $ echo #{said}
-    Err(e) => fail("#{e.message} after #{a.turns} turns")
+    Err(e) => fail("#{e.message} after #{int.to_str(a.turns)} turns")
   }
   a.cost
 }
@@ -3843,7 +3850,7 @@ audit :: proc() -> int {
   match ask finder("Find every invalid file in the dir — 無効なファイル") {
     Ok(files) => {
       for bad in files {
-        $ echo #{bad.path} #{bad.level}: #{bad.reason} #{bad.lines["日本"] ?? 0}
+        $ echo #{bad.path} #{str.from_enum(bad.level)}: #{bad.reason} #{int.to_str(bad.lines["日本"] ?? 0)}
       }
       len(files)
     }
@@ -4450,6 +4457,7 @@ frozen :: queue { capacity 0 }
 - A service's instance copies share its lane, its place and its pass: together they spend one service's share (§10.6).
 
 ```afk
+import "std:int"
 import "svc:fswatch"
 import "svc:interval"
 
@@ -4460,7 +4468,7 @@ builder :: service(fswatch) {
   queue heavy(priority=High)
 
   on_run proc(_run, changes) {
-    $ ./build.sh #{len(changes)}
+    $ ./build.sh #{int.to_str(len(changes))}
   }
 }
 
@@ -4914,9 +4922,9 @@ The copies of a `develop`, addressed from another service's code:
 _ = afkd.restart("develop", wait=true)
 _ = afkd.stop("develop.1", wait=true)
 for i in 0..<3 {
-  match afkd.run("develop.#{i}", wait=true) {
+  match afkd.run("develop.#{int.to_str(i)}", wait=true) {
     Ok() => {}
-    Err(err) => fail("develop.#{i}: #{err.message}")
+    Err(err) => fail("develop.#{int.to_str(i)}: #{err.message}")
   }
 }
 ```
@@ -5346,6 +5354,8 @@ A claimed item's new comments are always read back into its run when the plugin 
 - **A failing `on_done`, `on_park` or `on_fail`** is logged, and never changes the run's outcome.
 
 ```afk
+import "std:duration"
+
 import "@acme/kanban"
 
 develop :: service(kanban) {
@@ -5372,7 +5382,7 @@ develop :: service(kanban) {
   }
 
   on_done proc(_run, card, outcome) {
-    match kanban.comment(card, "Landed in #{outcome.duration} — 完了") {
+    match kanban.comment(card, "Landed in #{duration.to_str(outcome.duration)} — 完了") {
       Ok() => {}
       Err(err) => fail("kanban.comment: #{err.message}")
     }
@@ -5810,6 +5820,7 @@ The plugin guide's `@local/helpdesk` declares the enum `Priority`, the struct `A
 ```afk
 import "std:env"
 import "std:list"
+import "std:str"
 import "svc:interval"
 
 import "@local/helpdesk"
@@ -5826,7 +5837,7 @@ watch :: service(interval) {
     match helpdesk.open(eu, "disk full on build-03 — ディスク") {
       Ok(ticket) => {
         if list.contains(LOUD, ticket.priority) && ticket.priority != Low {
-          $ echo #{ticket.title} is #{ticket.priority} at #{eu.base_url}
+          $ echo #{ticket.title} is #{str.from_enum(ticket.priority)} at #{eu.base_url}
         }
       }
       Err(e) => fail("helpdesk.open: #{e.message}")
@@ -6191,7 +6202,7 @@ match sh("./serve --port 5173", detached=true, env={ PORT: "5173", LANG: "ja_JP.
   Ok(_) => {}
   Err(served) => fail("the server did not launch: #{served.message}")
 }
-$ echo #{count} #{len(name)} #{list.contains([ "a", "b" ], "b")}
+$ echo #{count} #{int.to_str(len(name))} #{bool.to_str(list.contains([ "a", "b" ], "b"))}
 ```
 
 `cp` gets `drafts/café menu; v2 — メニュー` as one argument, and `len(name)` is 20.
@@ -6283,8 +6294,10 @@ A deploy script that packs its pages in a scratch directory and keeps the build 
 
 ```afk
 import "std:fs"
+import "std:int"
 import "std:io"
 import "std:path"
+import "std:time"
 
 main :: proc() {
   site := path.abs("site — 日本")
@@ -6309,12 +6322,12 @@ main :: proc() {
       }
     }
     match fs.stat("#{site}/releases/pages.tgz") {
-      Ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")
+      Ok(stat) => io.println("#{int.to_str(stat.size)} bytes at #{time.to_str(stat.modified)}")
       Err(err) => fail(err.message)
     }
     _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
     names := ok(fs.list_dir("#{site}/releases")) ?? []
-    _ = fs.append_file("#{site}/deploy.log", "#{len(names)} releases ✓\n")
+    _ = fs.append_file("#{site}/deploy.log", "#{int.to_str(len(names))} releases ✓\n")
   }
 }
 ```
@@ -6409,6 +6422,7 @@ A build that commits and pushes with no `$ git`:
 ```afk
 import "std:fs"
 import "std:git"
+import "std:int"
 import "svc:manual"
 
 changelog :: service(manual) {
@@ -6443,7 +6457,8 @@ changelog :: service(manual) {
       Ok(changed) => files = changed
       Err(diff_err) => fail(diff_err.message)
     }
-    match fs.write_file("ノート/changes — 日本.md", "#{len(files)} files differ from main\n") {
+    summary := "#{int.to_str(len(files))} files differ from main\n"
+    match fs.write_file("ノート/changes — 日本.md", summary) {
       Ok() => {}
       Err(wrote) => fail(wrote.message)
     }
@@ -6589,9 +6604,9 @@ match afkd.stop("develop", wait=true, timeout=2h) {
 $ ./migrate-database.sh --region 東京
 _ = afkd.start("develop", wait=false)
 for i in 0..<2 {
-  match afkd.run("develop.#{i}", wait=true) {
+  match afkd.run("develop.#{int.to_str(i)}", wait=true) {
     Ok() => {}
-    Err(ran) => fail("develop.#{i}: #{ran.message}")
+    Err(ran) => fail("develop.#{int.to_str(i)}: #{ran.message}")
   }
 }
 orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
@@ -6658,7 +6673,7 @@ match afkd.reload() {
 }
 lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
 on_lab := ok(afkd.get_capacity("heavy", daemon=lab)) ?? -1
-$ echo "heavy on lab: #{on_lab}"
+$ echo "heavy on lab: #{int.to_str(on_lab)}"
 ```
 
 **Errors**
@@ -6728,17 +6743,17 @@ $ echo "heavy on lab: #{on_lab}"
 <!-- validate: steps -->
 ```afk
 start := time.now()
-$ echo started #{start}, unix #{time.to_unix(start)}
+$ echo started #{time.to_str(start)}, unix #{int.to_str(time.to_unix(start))}
 for round in 0..<12 {
   if time.since(start) > 10m {
     break
   }
-  match ask writer("Draft section #{round + 1} of the café guide — カフェ ✓") {
+  match ask writer("Draft section #{int.to_str(round + 1)} of the café guide — カフェ ✓") {
     Ok(_) => {}
     Err(e) => fail("writer: #{e.message}")
   }
 }
-$ echo took #{time.since(start)}, #{10m - time.since(start)} to spare
+$ echo took #{duration.to_str(time.since(start))}, #{duration.to_str(10m - time.since(start))} to spare
 ```
 
 <!-- validate: steps -->
@@ -6895,7 +6910,9 @@ match int.from_str(count) {
 ```afk
 verbose := bool.parse_str(env.get("VERBOSE") ?? "") ?? false
 match bool.from_str(env.get("DRY_RUN") ?? "false") {
-  Ok(dry) => $ ./deploy.sh --dry-run=#{bool.to_str(dry)} --verbose=#{verbose} --region 日本
+  Ok(dry) => {
+    $ ./deploy.sh --dry-run=#{bool.to_str(dry)} --verbose=#{bool.to_str(verbose)} --region 日本
+  }
   Err(err) => fail("DRY_RUN: #{err.message}")
 }
 ```
@@ -7002,6 +7019,7 @@ A row read whole, its optional seats `nil` where the answer leaves them out:
 
 ```afk
 import "ai:claude"
+import "std:int"
 import "std:json"
 import "svc:manual"
 
@@ -7028,7 +7046,8 @@ catalog :: service(manual) {
     }
     for row in rows {
       if row.level == High {
-        match ask researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
+        seats := int.to_str(row.seats ?? 0)
+        match ask researcher("Fill row #{row.id}, #{row.title}: #{seats} seats.") {
           Ok(_) => {}
           Err(e) => fail("researcher: #{e.message}")
         }
@@ -7122,10 +7141,11 @@ main :: proc() {
 - They open no node in the run tree and narrate nothing.
 
 ```afk
+import "std:int"
 import "std:io"
 
 main :: proc(args: list[str]) {
-  io.println("reviewing #{len(args)} branches")
+  io.println("reviewing #{int.to_str(len(args))} branches")
   for branch in args {
     io.println("- #{branch}")
   }
@@ -7310,16 +7330,18 @@ main :: proc() {
 - **No math function returns an error.** Each failure fails the run (§4.13), with the messages below. A result too small for a float is `0.0`, which is no failure. A call opens no node in the run tree.
 
 ```afk
+import "std:float"
+import "std:int"
 import "std:math"
 
 main :: proc() {
   oere := [1250, 87, 3, 4999]
   total := math.sum(oere)
   kronor := math.round(float(total) / 100.0, places=2)
-  $ echo spent #{kronor} kr — 日本 ✓, the dearest run #{math.max(oere)} öre
+  $ echo spent #{float.to_str(kronor)} kr — 日本 ✓, the dearest run #{int.to_str(math.max(oere))} öre
   ratios := [0.25, 1.5, 0.75]
-  $ echo spread #{math.max(ratios) - math.min(ratios)}, drift #{math.abs(-0.125)}
-  $ echo grows to #{math.pow(1.05, 10.0)}, pages #{int(math.ceil(float(total) / 50.0))}
+  $ echo spread #{float.to_str(math.max(ratios) - math.min(ratios))}, drift #{float.to_str(math.abs(-0.125))}
+  $ echo grows to #{float.to_str(math.pow(1.05, 10.0))}, pages #{int.to_str(int(math.ceil(float(total) / 50.0)))}
 }
 ```
 
@@ -7382,13 +7404,13 @@ main :: proc() {
       Ok(oere) => {
         if !list.contains(skip, name) {
           total = total + oere
-          list.push(mut report, [name, "#{oere}"])
+          list.push(mut report, [name, int.to_str(oere)])
         }
       }
       Err(nan) => fail("#{name}: #{nan.message}")
     }
   }
-  list.push(mut report, ["totalt", "#{total}"])
+  list.push(mut report, ["totalt", int.to_str(total)])
   io.print(csv.encode(report))
 }
 ```
@@ -7438,6 +7460,7 @@ A script that lists a ticket API's open tickets and comments on one with the cou
 
 ```afk
 import "std:env"
+import "std:int"
 import "std:io"
 import "std:json"
 import "std:net"
@@ -7454,17 +7477,17 @@ main :: proc() {
   mut tickets: list[Ticket] = []
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     Ok(found) => {
-      if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
+      if found.status != 200 { fail("acme answered #{int.to_str(found.status)}: #{found.body}") }
       page := ok(json.decode[Ticket_Page](found.body)) ?? fail("acme sent no tickets")
       tickets = page.items
     }
     Err(err) => fail("acme: #{err.message}")
   }
   for ticket in tickets { io.print("· #{ticket.title}") }
-  note := "{\"body\": \"#{len(tickets)} öppna ärenden — 日本 ✓\"}"
+  note := "{\"body\": \"#{int.to_str(len(tickets))} öppna ärenden — 日本 ✓\"}"
   match net.http_post("#{API}/v1/tickets/1/comments", note, headers=auth) {
     Ok(posted) => {
-      if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
+      if posted.status >= 400 { fail("acme refused the comment: #{int.to_str(posted.status)}") }
     }
     Err(perr) => fail("acme: #{perr.message}")
   }
@@ -7637,6 +7660,7 @@ describe :: proc(t: Target, b: Build) -> str {
 - **No local, parameter or declaration is named `rnd`** in a file that imports `std:rnd` (§4.3, §12.6): it is `` `rnd` is already the package std:rnd ``, and so is a local definition (§5.4). To keep the name for a local, import the package `as` another name, `import "std:rnd" as chance`, and call `chance.int(…)`.
 
 ```afk
+import "std:int"
 import "std:rnd"
 
 main :: proc() {
@@ -7645,7 +7669,7 @@ main :: proc() {
   if rnd.float() < 0.1 {
     $ echo sampled #{id} — 日本 ✓
   }
-  $ echo #{id}: retry in #{wait}s
+  $ echo #{id}: retry in #{int.to_str(wait)}s
 }
 ```
 
@@ -7768,6 +7792,8 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - **At load** (§5.2), each of the six runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc a `list` function calls at load is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). So is a proc written inline, which is made when code runs.
 
 ```afk
+import "std:bool"
+import "std:int"
 import "std:io"
 import "std:list"
 
@@ -7788,7 +7814,9 @@ main :: proc() {
   for p in list.slice(list.sort(list.unique(everything)), 0, to=3) {
     io.println(p)
   }
-  io.println("#{len(card.labels)} labels on #{card.title} #{list.contains(card.labels, "bug")}")
+  io.println(
+    "#{int.to_str(len(card.labels))} labels on #{card.title} #{bool.to_str(list.contains(card.labels, "bug"))}",
+  )
 }
 ```
 
@@ -7801,7 +7829,7 @@ ordered := list.sort(list.unique(steps))
 for step in list.slice(list.reverse(ordered), 0, to=2) {
   $ echo #{step}
 }
-$ echo #{len(ordered)} #{list.contains(ordered, "ship")}
+$ echo #{int.to_str(len(ordered))} #{bool.to_str(list.contains(ordered, "ship"))}
 ```
 
 The loop prints `test` and `ship`, and the last line `4 true`: `ordered` is `[ "build", "lint", "ship", "test" ]`.
@@ -7844,7 +7872,7 @@ Card :: struct { title: str, age: int }
 
 older_titles :: proc(cards: list[Card], min: int) -> list[str] {
   older := list.filter(cards, proc(c) { c.age > min })
-  list.map(list.sort_by(older, proc(c) { c.age }), proc(c) { "#{c.title} (#{c.age})" })
+  list.map(list.sort_by(older, proc(c) { c.age }), proc(c) { "#{c.title} (#{int.to_str(c.age)})" })
 }
 ```
 
@@ -7892,6 +7920,8 @@ older_titles :: proc(cards: list[Card], min: int) -> list[str] {
 - **`map` stays the type's name** in a file that imports `std:map`: `map[str, int]` is the type where a type is written, which the parser reads only where a `[` follows it, and `map.keys` the package's function, as `list` is beside `std:list` (§14.24). A local named `map` is refused where the file imports the package.
 
 ```afk
+import "std:bool"
+import "std:int"
 import "std:io"
 import "std:map"
 
@@ -7911,7 +7941,7 @@ main :: proc() {
   mut counts: map[Target, int] = { Staging: 1, Production: 2 }
   map.delete(mut counts, Production)
   io.println(
-    "#{len(map.values(dirs))} dirs, #{map.has_key(counts, Staging)} #{map.has_key(counts, Production)}",
+    "#{int.to_str(len(map.values(dirs)))} dirs, #{bool.to_str(map.has_key(counts, Staging))} #{bool.to_str(map.has_key(counts, Production))}",
   )
 }
 ```

@@ -1078,6 +1078,7 @@ the reply's `value` and the `words` your manifest declares:
 <!-- example: worker-config -->
 ```conf
 import "std:env"
+import "std:int"
 import "svc:interval"
 
 import "@local/echoer"
@@ -1095,7 +1096,7 @@ nightly :: service(interval) {
 
   on_run proc(_run) {
     match ask reviewer("review the デプロイ notes") {
-      Ok(review) => $ echo #{review.words} words: #{review.value}
+      Ok(review) => $ echo #{int.to_str(review.words)} words: #{review.value}
       Err(e) => fail("the review did not finish: #{e.message}")
     }
   }

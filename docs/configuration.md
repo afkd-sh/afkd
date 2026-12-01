@@ -250,7 +250,7 @@ agent:
 ```conf
 consult :: proc(a: claude.Agent, prompt: str) -> str {
   reply: result[str, claude.Error] = ask a(prompt)
-  "#{ok(reply) ?? ""} ($#{a.cost})"
+  "#{ok(reply) ?? ""} ($#{float.to_str(a.cost)})"
 }
 ```
 
@@ -714,6 +714,7 @@ trigger's first, a blank line, the service's, then the slots.
 ```conf
 import "std:env"
 import "std:fs"
+import "std:str"
 import "svc:daily"
 
 REPO :: "/home/user/Projects/widgets"
@@ -730,7 +731,7 @@ heavy :: queue { capacity 2 }
 Target :: enum { Staging, Production }
 
 ship :: proc(target: Target) {
-  with env.vars({ DEPLOY_ENV: "#{target}" }) {
+  with env.vars({ DEPLOY_ENV: str.from_enum(target) }) {
     if Err(e) := sh("./deploy.sh", timeout=15m, capture=false) {
       fail("command failed: ./deploy.sh (#{e.message})")
     }
@@ -1516,6 +1517,7 @@ parked, waiting for a human's reply.
 ```conf
 import "afkd"
 import "ai:claude"
+import "std:duration"
 
 import "@afkd/trello"
 
@@ -1566,7 +1568,7 @@ develop :: service(trello) {
       Ok() => {}
       Err(moved) => fail("trello.move_to: #{moved.message}")
     }
-    _ = trello.comment(card, "landed in #{outcome.duration}")
+    _ = trello.comment(card, "landed in #{duration.to_str(outcome.duration)}")
   }
 
   on_fail proc(_run, card, outcome) {

@@ -146,6 +146,7 @@ Full rules: [packages](reference.md#121-packages), [`import`](reference.md#124-i
 ```afk
 // The nightly build. A line comment runs to the end of the line.
 
+import "std:int"
 import "svc:daily"
 
 /* A block comment spans lines,
@@ -153,7 +154,7 @@ import "svc:daily"
    and ends here. */
 
 BUILD :: 42
-TAG   :: "build #{BUILD}" // `#` opens interpolation and nothing else
+TAG   :: "build #{int.to_str(BUILD)}" // `#` opens interpolation and nothing else
 
 nightly :: service(daily) {
   at "02:30"
@@ -175,13 +176,15 @@ A string is `"..."` on one line, with the escapes `\"`, `\\`, `\n` and `\t`. `#{
 `+` joins no strings: a string is built with `#{…}`, as in `"#{BASE}/api"`.
 
 ```afk
+import "std:duration"
+import "std:int"
 import "svc:manual"
 
 CITY     :: "Zürich"
 TRIES    :: 3
 GREETING :: "Grüezi from #{CITY}\n"
 QUOTED   :: "say \"done\" when done\tthen stop"
-PROGRESS :: "try #{TRIES - 1} of #{TRIES}, every #{90s}"
+PROGRESS :: "try #{int.to_str(TRIES - 1)} of #{int.to_str(TRIES)}, every #{duration.to_str(90s)}"
 TEMPLATE :: "write ##{CITY} to get #{CITY}"
 SCRATCH  :: "ls -la $AFKD_SCRATCH_DIR"
 
@@ -204,12 +207,13 @@ A run of backticks on its own line opens a multi-line string, and the same run o
 
 ```afk
 import "ai:claude"
+import "std:int"
 import "svc:manual"
 
 TRIES :: 3
 
 TASK :: `
-  Implement task/README.md, try #{TRIES}.
+  Implement task/README.md, try #{int.to_str(TRIES)}.
   Keep the change small, and run the tests before you stop.
   `
 
@@ -244,6 +248,8 @@ Full rules: [strings](reference.md#18-strings).
 Integers are decimal, with `_` allowed between digits; negative ones use `-`. A duration is one or more parts, each an integer and a unit, with nothing between them: the units are `d` (24 hours), `h`, `m`, `s` and `ms`, largest first and each once, as in `500ms`, `7d` or `1h30m`. A part may exceed the next unit up, so `90m` and `1h30m` are the same length. Out of order (`30m1h`), repeated (`1h2h`) or with a blank inside (`1h 30m`) is an error whose hint writes the right spelling. Where a schedule allows it, `lo~hi` is a jitter range, and each wait is picked at random inside it.
 
 ```afk
+import "std:duration"
+import "std:int"
 import "svc:interval"
 
 MAX_LINES :: 1_000
@@ -255,7 +261,7 @@ poller :: service(interval) {
   every 1m~3m
 
   on_run proc(_run) {
-    $ ./poll --max #{MAX_LINES} --offset #{OFFSET} --grace #{GRACE} --budget #{BUDGET}
+    $ ./poll --max #{int.to_str(MAX_LINES)} --offset #{int.to_str(OFFSET)} --grace #{duration.to_str(GRACE)} --budget #{duration.to_str(BUDGET)}
   }
 }
 ```
@@ -316,6 +322,7 @@ Full rules: [literals](reference.md#17-literals), [lists and maps](reference.md#
 A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. A constant may call a top-level proc or a std function that computes, which runs at load: `USER :: str.lower(env.get("USER") ?? "afkd")` ([calls at load](reference.md#52-constants)). Inside a slot or a proc, `name := value` declares a local. A name is immutable unless it is declared `mut`: `mut name := value` declares one that `=` assigns again, `attempt = attempt + 1`, and a change to a name without the `mut` is a load error, `` `name` is not mut ``. No name a program declares, a local, a parameter, a loop variable, a name a `match` arm binds, a local definition or a top-level declaration, may reuse a name already in scope, whether a local's, the package's, an import's or the prelude's, so nothing is ever shadowed.
 
 ```afk
+import "std:int"
 import "svc:manual"
 
 REPO   :: "/srv/app"
@@ -334,7 +341,7 @@ deploy :: service(manual) {
         Err(_) => {}
       }
       attempt = attempt + 1
-      target = "#{TARGET}-#{attempt}"
+      target = "#{TARGET}-#{int.to_str(attempt)}"
     }
     fail("no target took the deploy")
   }
@@ -348,6 +355,7 @@ Full rules: [constants](reference.md#52-constants), [locals](reference.md#43-loc
 Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: result[str, claude.Error] = ask coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
 ```afk
+import "std:int"
 import "std:time"
 import "svc:manual"
 
@@ -368,7 +376,7 @@ tests :: service(manual) {
   on_run proc(_run) {
     passed := retry("cargo test", pause=30s)
     if !passed {
-      fail("cargo test failed #{RETRIES} times")
+      fail("cargo test failed #{int.to_str(RETRIES)} times")
     }
   }
 }
@@ -381,13 +389,14 @@ Full rules: [inference and annotation](reference.md#211-inference-and-annotation
 Every value is copied when it is assigned and when it is passed, so nothing is shared between two names. A proc changes its caller's variable only through a parameter declared `mut`, which the caller passes with `mut`, `note(mut steps)`: the call copies the variable in and, when it returns, copies the parameter's final value back out. A collection is changed through the `mut` name that holds it, and `mut` covers the whole value, its fields and items at any depth: `m["key"] =` for any key, `m[name] =` for a computed one, `map.delete(mut m, key)` to remove one, `list.push(mut xs, item)` to append and `xs[i] =` to replace.
 
 ```afk
+import "std:int"
 import "std:list"
 import "std:map"
 import "svc:manual"
 
 note :: proc(mut steps: list[str]) {
   list.push(mut steps, "bench")
-  $ echo #{len(steps)} steps in the caller's list
+  $ echo #{int.to_str(len(steps))} steps in the caller's list
 }
 
 tidy :: service(manual) {
@@ -404,7 +413,7 @@ tidy :: service(manual) {
     dirs[name] = "/srv/docs"
     map.delete(mut dirs, "shop")
 
-    $ echo #{len(a)} #{len(b)} #{len(dirs)} #{dirs["blog"] ?? "none"}
+    $ echo #{int.to_str(len(a))} #{int.to_str(len(b))} #{int.to_str(len(dirs))} #{dirs["blog"] ?? "none"}
   }
 }
 ```
@@ -429,6 +438,9 @@ Every expression has a type, known at load. Six are built in:
 | `map[K, V]` | keys of type `K`, a `str` or an enum, to values of type `V` | `{ blog: "/srv/blog" }` |
 
 ```afk
+import "std:bool"
+import "std:duration"
+import "std:int"
 import "svc:manual"
 
 OWNERS :: { blog: "ada", shop: "grace" }
@@ -441,7 +453,7 @@ announce :: proc(
   ~tags: list[str],
   ~owners: map[str, str],
 ) {
-  $ echo #{title} #{attempt} #{took} #{passed} #{len(tags)} #{owners["blog"] ?? "nobody"}
+  $ echo #{title} #{int.to_str(attempt)} #{duration.to_str(took)} #{bool.to_str(passed)} #{int.to_str(len(tags))} #{owners["blog"] ?? "nobody"}
 }
 
 release :: service(manual) {
@@ -460,13 +472,14 @@ Full rules: [the types](reference.md#21-the-types), [primitive types](reference.
 An enum is a closed set of names, declared with `Name :: enum { ... }`, its members cased as a type, `Ada_Case` by style. A value is `Member` wherever its type is known, as an argument, a return or one side of a comparison, and `Name.Member` anywhere else. An enum value is not a string: passing a string, or a member the enum does not have, is a load error, so a typo such as `ship(Prodution)` never reaches a run. A value interpolates as its member's name.
 
 ```afk
+import "std:str"
 import "svc:manual"
 
 Target :: enum { Staging, Production }
 Verdict :: enum { Approved, Rejected }
 
 ship :: proc(target: Target) {
-  $ ./deploy #{target}
+  $ ./deploy #{str.from_enum(target)}
 }
 
 judge :: proc(passed: bool) -> Verdict {
@@ -575,6 +588,7 @@ Reading a map key gives a `T?`, since the key may be missing, a constant's map t
 
 ```afk
 import "std:env"
+import "std:int"
 import "svc:manual"
 
 HOOK  :: env.get("HOOK_URL") ?? "http://localhost:8788"
@@ -584,7 +598,7 @@ Problem :: struct { reason: str }
 
 check :: proc(port: int) -> Problem? {
   if port < 1024 {
-    return Problem{ reason: "port #{port} needs root" }
+    return Problem{ reason: "port #{int.to_str(port)} needs root" }
   }
   nil
 }
@@ -598,7 +612,7 @@ probe :: service(manual) {
     if problem != nil {
       fail(problem.reason)
     }
-    $ echo #{HOOK} #{port} #{PORTS["web"] ?? 80}
+    $ echo #{HOOK} #{int.to_str(port)} #{int.to_str(PORTS["web"] ?? 80)}
   }
 }
 ```
@@ -739,6 +753,7 @@ Full rules: [`if`](reference.md#45-if), [conditions and logical operators](refer
 `for` walks a list, a map or a range. One name binds the item, or a map's value; a second name in front binds the index or the key, and `_` stands in for a name you do not need. Maps run in key order. `a..<b` counts from `a` up to `b - 1`, and it is the only range. There is no `while`, so every loop is bounded.
 
 ```afk
+import "std:int"
 import "std:time"
 import "svc:daily"
 
@@ -753,7 +768,7 @@ nightly :: service(daily) {
       $ cargo #{check}
     }
     for i, check in CHECKS {
-      $ echo step #{i + 1} of #{len(CHECKS)}: #{check}
+      $ echo step #{int.to_str(i + 1)} of #{int.to_str(len(CHECKS))}: #{check}
     }
     for path in SITES {
       $ du -sh #{path}
@@ -765,7 +780,7 @@ nightly :: service(daily) {
       $ echo #{name}
     }
     for n in 1..<4 {
-      $ echo pass #{n}
+      $ echo pass #{int.to_str(n)}
     }
     for _ in 0..<3 {
       time.sleep(1s)
@@ -912,10 +927,11 @@ A proc is a named, typed sequence of statements, declared as `name :: proc(param
 Every parameter has a type, a default, or both, and the ones with defaults come after the ones without. A parameter is the proc's own copy: changing it never changes the caller's value, unless it is declared `mut`, which makes it the variable the caller passes with `mut` (see [value semantics](#value-semantics)).
 
 ```afk
+import "std:bool"
 import "svc:manual"
 
 notify :: proc(channel: str, text: str, urgent := false) {
-  $ ./notify --urgent=#{urgent} #{channel} #{text}
+  $ ./notify --urgent=#{bool.to_str(urgent)} #{channel} #{text}
 }
 
 backup :: service(manual) {
@@ -939,10 +955,12 @@ Full rules: [parameters](reference.md#62-parameters).
 A `~` before a parameter makes it named-only, so the caller names it, `via="slack"`. A named-only parameter may be required, like `~via: str`, or have a default, like `~retries := 2`. The standard library works the same way: `sh("./smoke-test", timeout=10m)`.
 
 ```afk
+import "std:bool"
+import "std:int"
 import "svc:manual"
 
 notify :: proc(channel: str, text: str, urgent := false, ~via: str, ~retries := 2) {
-  $ ./notify --via #{via} --retries #{retries} --urgent=#{urgent} #{channel} #{text}
+  $ ./notify --via #{via} --retries #{int.to_str(retries)} --urgent=#{bool.to_str(urgent)} #{channel} #{text}
 }
 
 release :: service(manual) {
@@ -966,6 +984,7 @@ Full rules: [parameters](reference.md#62-parameters), [calls](reference.md#37-ca
 `-> T` names the type a proc returns, and the body's last line is the value it returns, as `failed` below. `return value` leaves early with one, and every path ends on its value, a `return` or a `fail`. A last line that gives nothing, such as a `$` line, is a load error, and `afkd fmt` drops a `return` that ends the body. An enum works as a return type too. A proc without `-> T` returns nothing, so it can only be called as a statement.
 
 ```afk
+import "std:int"
 import "svc:manual"
 
 CHECKS :: ["cargo fmt --check", "cargo clippy", "cargo test"]
@@ -994,7 +1013,7 @@ release :: service(manual) {
   on_run proc(_run) {
     failed := count_failures(CHECKS)
     if verdict(failed) == Hold {
-      fail("#{failed} of #{len(CHECKS)} checks failed")
+      fail("#{int.to_str(failed)} of #{int.to_str(len(CHECKS))} checks failed")
     }
     $ ./ship
   }
@@ -1036,6 +1055,7 @@ Full rules: [fallback](reference.md#35-fallback), [optional types and nil](refer
 A proc whose work can fail returns a `result[T, E]`: `Ok(value)` when it worked and `Err(error)` when it did not, where `E` is any type, a `str` here. The caller reads it with `match`, one arm for each case, or with `ok(…) ??`, where `ok` gives the `Ok` value, or `nil` on an `Err`, and `??` a fallback for that `nil`, so the error is dropped where it shows. A result has no fields and never compares, and `??` takes no result on its left, so those two are how it is read.
 
 ```afk
+import "std:int"
 import "svc:manual"
 
 PORTS :: { blog: 8789, shop: 8790 }
@@ -1051,11 +1071,11 @@ port_of :: proc(site: str) -> result[int, str] {
 serve :: service(manual) {
   on_run proc(_run) {
     match port_of("blog") {
-      Ok(port) => $ ./serve --port #{port}
+      Ok(port) => $ ./serve --port #{int.to_str(port)}
       Err(e) => fail(e)
     }
     fallback := ok(port_of("ドキュメント")) ?? 9100
-    $ echo docs on #{fallback}
+    $ echo docs on #{int.to_str(fallback)}
   }
 }
 ```
@@ -1378,6 +1398,8 @@ Full rules: [prelude](reference.md#142-prelude).
 `sh` returns a result: `Ok` of an `afkd.Process_Result`, its `stdout`, `stderr` and `duration`, when the program exited 0, and `Err` of an `afkd.Process_Error`, which has those three and a `message` and a `code` too, when it did not. It never fails the run by itself: match the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout (`message` is `timed out after 10m`), `127` when the program does not exist, and `capture=false` leaves `stdout` and `stderr` empty.
 
 ```afk
+import "std:duration"
+import "std:int"
 import "svc:manual"
 
 tidy_check :: service(manual) {
@@ -1387,7 +1409,9 @@ tidy_check :: service(manual) {
     status := sh("git status --porcelain", timeout=30s)
     r := match status {
       Ok(p) => p
-      Err(e) => fail("git status exited #{e.code} after #{e.duration}: #{e.message}\n#{e.stderr}")
+      Err(e) => fail(
+        "git status exited #{int.to_str(e.code)} after #{duration.to_str(e.duration)}: #{e.message}\n#{e.stderr}",
+      )
     }
     if len(r.stdout) == 0 {
       $ echo the tree is clean
@@ -1469,6 +1493,7 @@ Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings]
 ```afk
 import "ai:claude"
 import "std:fs"
+import "std:int"
 import "svc:manual"
 
 PROMPTS :: "/srv/prompts"
@@ -1487,7 +1512,7 @@ develop :: service(manual) {
         Ok(_) => break
         Err(_) => {}
       }
-      _ = ask coder("The tests fail. Implement task/README.md, try #{attempt} of 3.")
+      _ = ask coder("The tests fail. Implement task/README.md, try #{int.to_str(attempt)} of 3.")
     }
     match ask coder(`
       Write a commit message for the staged diff.
@@ -1518,6 +1543,9 @@ A call's `Ok` holds the agent's final message, and its `Err` why it did not fini
 
 ```afk
 import "ai:claude"
+import "std:duration"
+import "std:float"
+import "std:int"
 import "svc:manual"
 
 critic :: agent(claude) {
@@ -1538,8 +1566,8 @@ review :: service(manual) {
       `
     ) {
       Ok(said) => {
-        $ echo #{critic.cost} #{critic.turns} \
-          #{critic.duration} \
+        $ echo #{float.to_str(critic.cost)} #{int.to_str(critic.turns)} \
+          #{duration.to_str(critic.duration)} \
           >> #{run.scratch_dir}/critic.log
         if said != "yes" { fail("it said: #{said}") }
       }
@@ -1554,6 +1582,7 @@ An agent may declare the type of its answer in brackets after the call's name, `
 
 ```afk
 import "ai:claude"
+import "std:int"
 import "svc:manual"
 
 /// How much the finding matters: high for a crash waiting to happen.
@@ -1589,7 +1618,7 @@ audit :: service(manual) {
     }
     for finding in findings {
       if finding.severity == High {
-        $ echo #{finding.file}:#{finding.line} #{finding.why} >> #{run.scratch_dir}/findings.txt
+        $ echo #{finding.file}:#{int.to_str(finding.line)} #{finding.why} >> #{run.scratch_dir}/findings.txt
       }
     }
   }
@@ -1650,6 +1679,7 @@ The setting governs every call to the agent. Code that picks which calls share a
 
 ```afk
 import "ai:claude"
+import "std:int"
 import "svc:manual"
 
 pairing :: agent(claude) { timeout 30m }
@@ -1679,7 +1709,7 @@ change :: service(manual) {
 
     notes := claude.session(pairing, key="release-notes")
     _ = ask notes("Add today's change to the notes — 変更点.")
-    $ echo "the change took #{chat.turns} turns, #{pairing.turns} in all"
+    $ echo "the change took #{int.to_str(chat.turns)} turns, #{int.to_str(pairing.turns)} in all"
   }
 }
 ```
@@ -1940,6 +1970,7 @@ Full rules: [`with`](reference.md#412-with), [stops, timeouts and teardown](refe
 In `parallel { ... }` each statement is a branch, and a bare `{ ... }` groups several statements into one. The statement finishes when every branch has. A branch reads outer locals as they were when it started, and its `:=` locals are its own. Assigning an outer local, or `break`, `continue` or `return` in a branch, is a load error.
 
 ```afk
+import "std:duration"
 import "svc:manual"
 
 ci :: service(manual) {
@@ -1956,7 +1987,7 @@ ci :: service(manual) {
       {
         r := sh("cargo test --workspace", timeout=30m)
         match r {
-          Ok(done) => $ echo tests took #{done.duration} >> #{log_file}
+          Ok(done) => $ echo tests took #{duration.to_str(done.duration)} >> #{log_file}
           Err(e) => fail("cargo test: #{e.message}")
         }
       }
@@ -2413,6 +2444,8 @@ Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds).
 A tracker kind adds code slots around the run. `on_claim proc(card)` runs before it and is passed the card alone; if it fails, the claim is released and the run fails without starting. `on_done`, `on_park` and `on_fail` run after it and get its `outcome` last: `duration`, and `error`, an `afkd.Error` in `on_fail` and `nil` in the other two. `on_park` is a run that ended waiting on a human's reply. A failing `on_done`, `on_park` or `on_fail` is logged and never changes the outcome.
 
 ```afk
+import "std:duration"
+
 import "@acme/kanban"
 
 develop :: service(kanban) {
@@ -2443,7 +2476,7 @@ develop :: service(kanban) {
       Ok() => {}
       Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
-    _ = kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
+    _ = kanban.comment(card, "Done in #{duration.to_str(outcome.duration)}, run #{run.id}.")
   }
 
   on_park proc(_run, card, _outcome) {
@@ -2453,7 +2486,8 @@ develop :: service(kanban) {
   on_fail proc(_run, card, outcome) {
     _ = kanban.move_to(card, "Backlog", at=Bottom)
     if outcome.error != nil {
-      _ = kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error.message}")
+      took := duration.to_str(outcome.duration)
+      _ = kanban.comment(card, "Failed after #{took}:\n#{outcome.error.message}")
     }
   }
 }
@@ -2716,6 +2750,7 @@ Full rules: [capacity at run time](reference.md#93-capacity-at-run-time), [`afkd
 ```afk
 import "afkd"
 import "std:env"
+import "std:int"
 import "svc:fswatch"
 import "svc:manual"
 
@@ -2731,7 +2766,8 @@ config_watch :: service(fswatch) {
     match check {
       Ok(_) => {}
       Err(e) => {
-        fail("#{len(changes)} changed file(s), and the config does not load:\n#{e.stdout}")
+        count := int.to_str(len(changes))
+        fail("#{count} changed file(s), and the config does not load:\n#{e.stdout}")
       }
     }
     match afkd.reload() {
