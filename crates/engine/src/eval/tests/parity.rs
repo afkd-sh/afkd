@@ -208,6 +208,16 @@ fn cases() -> Vec<(&'static str, Row)> {
             "time.parse",
             args([text("31.02.2026 — 日本"), text("%d.%m.%Y")]),
         ),
+        // The text `#{t}` inserts: the zone's reading of a time with none of its own.
+        ("time.to_str", one(time(0))),
+        ("time.to_str", one(time(-1))),
+        ("time.to_str", one(time(1_791_551_765))),
+        // `duration` (§14.27): the text `#{d}` inserts, as the table of §1.8 has it.
+        ("duration.to_str", one(Value::Duration(0))),
+        ("duration.to_str", one(Value::Duration(150))),
+        ("duration.to_str", one(Value::Duration(59_600))),
+        ("duration.to_str", one(Value::Duration(-90_000))),
+        ("duration.to_str", one(Value::Duration(138_120_000))),
         // The number and bool packages (§14.9).
         ("int.from_str", one(text(" 1_000\n"))),
         ("int.from_str", one(text("x — 日本"))),
@@ -347,6 +357,16 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("str.upper", one(text("straße ﬁ"))),
         ("str.sha256", one(text(""))),
         ("str.sha256", one(text("日本 ✓"))),
+        // An enum member that carries nothing is its name; one that carries values gives its
+        // name alone.
+        ("str.from_enum", one(text("Staging"))),
+        (
+            "str.from_enum",
+            one(Value::Member {
+                name: "Failed".to_owned(),
+                values: vec![text("red — 日本 ✓"), Value::Int(101)],
+            }),
+        ),
         // `fn` (§14.21), over the harness's procs and std values.
         (
             "fn.compose",

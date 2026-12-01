@@ -54,7 +54,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [checksums](#1413-checksums), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`net`](#1417-net), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages), [`list`](#1424-list), [`map`](#1425-map)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [checksums](#1413-checksums), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`net`](#1417-net), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages), [`list`](#1424-list), [`map`](#1425-map), [`result`](#1426-result), [`duration`](#1427-duration)
 15. [Daemon configuration](#15-daemon-configuration): [the `daemon` block](#151-the-daemon-block)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -457,7 +457,7 @@ fence         = '`' { '`' }
 - A float is the shortest decimal that reads back as the same value. It is never written with an exponent, and always with a `.`: `2.0`, `0.92`, `1250.5`.
 - A duration is written in at most its two largest units, the second left out when it is zero. It is rounded half up to the smaller unit it shows, and a value that rounds up into the next unit is written in that one, so 59.5 seconds is `1m`. A measured time, such as a result's `duration`, is first rounded half up to the millisecond. A negative duration is its size after a `-`, as in `-1m30s`, and zero is `0ms`. The text reads back as a duration literal of the rounded value.
 - A `time.Time` is written as RFC 3339 in the run's local time zone, the daemon's or a jail's, with whole seconds, `2026-10-09T15:16:00+02:00`. Its offset is always numeric: `+00:00` in UTC (§14.8).
-- A string that is nothing but one `#{x}` is how an int, float, duration, bool, time or enum value becomes a string.
+- A string that is nothing but one `#{x}` is how an int, float, duration, bool, time or enum value becomes a string, and each has a named call that gives the same text: `int.to_str`, `float.to_str`, `bool.to_str`, `duration.to_str`, `time.to_str` and `str.from_enum`.
 - `##{` is a literal `#{`, and `$NAME` is never touched: it reaches the shell or the agent as written.
 - The text is inserted as it is in every string, including the one `sh(…)` runs. Only on a `$` line is it shell-quoted (§4.10).
 
@@ -566,7 +566,7 @@ qualified_name = identifier [ '.' identifier ]
 | `str` | UTF-8 text | built with `#{…}` (§3.2), comparison, byte-wise ordering |
 | `duration` | whole milliseconds, 64-bit, negative too | `+` and `-` with a duration, unary `-`, comparison and ordering |
 
-- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `int.from_str` and `float.from_str`, and a `bool` through `bool.from_str` or the more lenient `bool.parse_str` (§14.9), and anything that interpolates becomes text through `"#{x}"` (§1.8), a number or a `bool` also through `int.to_str`, `float.to_str` and `bool.to_str`.
+- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `int.from_str` and `float.from_str`, and a `bool` through `bool.from_str` or the more lenient `bool.parse_str` (§14.9), and anything that interpolates becomes text through `"#{x}"` (§1.8), a number or a `bool` also through `int.to_str`, `float.to_str` and `bool.to_str`, a duration through `duration.to_str` (§14.27), a `time.Time` through `time.to_str` (§14.8) and an enum value through `str.from_enum` (§14.19).
 - `len(s)` counts a string's characters, its Unicode scalar values, not its bytes.
 - **`str` is the text type, and `str.` the text package.** `str` is read as the type wherever a type is written, and `str` the package only before a `.` in code (§14.19), so the two never meet: a file that imports `std:str` still writes `name: str`, and so does one that imports it `as text`. Neither word is reserved (§1.6), and nor is `string`, which is free for a local or a parameter. Nor are `list`, `map` and `result`: each is a type only where a type is written (§2.1), and free for a local or a parameter, which is read and indexed as any other.
 - The operators are §3.
@@ -640,7 +640,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - The enum's name and its members are cased as a type (§1.5), `Target` and `In_Review`, or `In_review` and `InReview`, which load as written. It has at least one member, no member twice, and no two members that differ only in case.
 - **`Member`**, written bare, is a value wherever the expected enum is known: an argument by position or by name, a return value, a parameter's or a field's default, a typed local, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `list.contains` over a list of it, a key or a value of a map of it, `counts[Staging]` and `map.has_key(counts, Staging)`, an item of a list whose item type is known, a setting, and a match arm's pattern (§4.14). There the bare word is that enum's member before any other name of its spelling, a local, a constant or a type's included: with a struct `Staging` beside `Target`, `t: Target = Staging` is the member. Elsewhere the value is written in full, `Target.Staging`, or `shared.Target.Staging` for another package's enum, and a bare member's name where no enum is expected is an unknown name (below).
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
-- An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
+- An enum and a `str` never convert into each other: `"#{t}"` and `str.from_enum(t)` (§14.19) are the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
 - **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=Bottom`, and so does the call that makes an agent, `effort=High` (§7.2). A setting in a body takes the bare word, `keep_runs On_Fail` (§5.3), and a member of a config's own enum in a struct constant's settings is written as code writes it (§5.3).
 - **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above, its members `Ada_Case` as a config's own are and a manifest that spells one otherwise refused (§13.3): `Urgent` where its type is known and `desk.Priority.Urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority High`, or the member in full or a constant of it, `min_priority desk.Priority.High`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.Urgent` beside `Prio :: desk.Priority` (§2.14).
@@ -652,7 +652,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - **Building.** `Failed("clippy is red", 101)` builds one, its values in the member's order, wherever `Member` stands, and `Build.Failed(…)` or `shared.Build.Failed(…)` elsewhere. Each value is checked against its place's type. A constant and a parameter's default may be one, `X :: Build.Running(2)`.
 - **Reading.** Only `match` reads the values, by position: `Failed(why, code)` binds each as a local of the arm, and `_` in a place binds nothing (§4.14). There is no field or index on such a value.
 - **Comparing.** Two values compare with `==` and `!=`, member and values both, when every place's type compares, as a struct's fields do (§2.5). A member that carries nothing is unequal to one that carries values.
-- **Text and keys.** An enum with a member that carries values does not interpolate and keys no map; match it first and use what an arm reads. It is still a list item.
+- **Text and keys.** An enum with a member that carries values does not interpolate and keys no map; match it first and use what an arm reads, or take the member's name alone with `str.from_enum`, which leaves the values out (§14.19). It is still a list item.
 - **Descriptions.** `///` lines above a member describe it (§1.2), which is where it says what its places mean. A typed reply's schema carries them (§7.4).
 - **Settings.** An enum is set in a struct constant's settings bare, `stage Canary`, or as `stage Stage.Canary` or a constant of it (§5.3). One with a member that carries values is set as code writes it, `stage Running(2)` or `state Queued`, in full, `Build.Running(2)`, or as a constant of it.
 - **`Ok` and `Err`.** A member named `Ok` or `Err` carries no values: `Ok(…)` and `Err(…)` build a result (§2.13), wherever they stand. A plain `Ok` member, as in `Verdict :: enum { Ok, No }`, is an ordinary member, and `Ok` where a `Verdict` is expected is that member, not a result.
@@ -5570,10 +5570,11 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.sha256`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3, §14.13 |
 | `import "std:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
 | `import "std:env"` | `env` | `env.get`, `env.vars` | §14.5 |
-| `import "std:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Weekday`, `time.Error` | §14.8 |
+| `import "std:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.to_str`, `time.Time`, `time.Weekday`, `time.Error` | §14.8 |
 | `import "std:int"` | `int` | `int.from_str`, `int.to_str`, `int.Error` | §14.9 |
 | `import "std:float"` | `float` | `float.from_str`, `float.to_str`, `float.Error` | §14.9 |
 | `import "std:bool"` | `bool` | `bool.from_str`, `bool.to_str`, `bool.parse_str`, `bool.Error` | §14.9 |
+| `import "std:duration"` | `duration` | `duration.to_str` | §14.27 |
 | `import "std:json"` | `json` | `json.decode`, `json.encode`, `json.Error` | §14.10 |
 | `import "std:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
 | `import "std:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
@@ -5582,7 +5583,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
 | `import "std:net"` | `net` | `net.http_get`, `net.http_post`, `net.http_request`, `net.Http_Response`, `net.Http_Error` | §14.17 |
 | `import "std:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
-| `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.trim_start`, `str.trim_end`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.slice`, `str.sha256` | §14.19, §14.13 |
+| `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.trim_start`, `str.trim_end`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.slice`, `str.sha256`, `str.from_enum` | §14.19, §14.13 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
 | `import "std:fn"` | `fn` | `fn.compose`, `fn.partial` | §14.21 |
 | `import "std:list"` | `list` | `list.push`, `list.concat`, `list.contains`, `list.sort`, `list.reverse`, `list.unique`, `list.slice`, `list.map`, `list.filter`, `list.any`, `list.all`, `list.find`, `list.sort_by` | §14.24 |
@@ -5606,7 +5607,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **A recognised misspelling** is the unknown type it is, whose hint names the spelling to write and the import it needs: the bare `Process_Result` is `unknown type "Process_Result"`, hint `write afkd.Process_Result, and add import "afkd" at the top of the file`.
 - **`core` names no package.** `import "core"` and `import "core:daemon"`, with or without `as`, are each the unknown collection `core` at the whole import, whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other misspellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is an unknown type whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type with the hint any qualified type gets.
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is the unknown collection `core`, whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
-- **The library is the `std` collection.** `import "core:fs"`, or any other of the twenty library packages imported as `core:<name>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- **The library is the `std` collection.** `import "core:fs"`, or any other of the twenty-two library packages imported as `core:<name>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - **A service kind is a `svc` package.** `import "core:daily"`, or any other of the seven kinds imported as `core:<kind>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `svc` import in its place, `as` and all: `write import "svc:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afk
@@ -5656,14 +5657,14 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path, and `unknown collection "vendor"` for any `vendor:` path, each with this hint but the paths below, whose hint writes the import they mean. Hint: `the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map, std:result`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:duration, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map, std:result`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "svc:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `unknown type "core.Run"`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the hint is `write rt.Run`.
 - `unknown collection "core"`, for `import "core"` and `import "core:daemon"`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`.
-- `unknown collection "core"`, for each of the twenty library packages imported as `core:<name>`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- `unknown collection "core"`, for each of the twenty-two library packages imported as `core:<name>`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `unknown collection "core"`, for any of the seven kinds imported as `core:<kind>`. Hint: `write import "svc:daily"`, with the import's `as` when it has one.
 - `unknown collection "vendor"`, for `import "vendor:claude"` and the same for `codex`, at the whole import. Hint: `write import "ai:claude"`, with the import's `as` when it has one, as in `write import "ai:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `unknown collection "core"`, for `import "core:schedule"` (§11.1).
@@ -6101,10 +6102,11 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:fs` | `fs` | files and directories, and their checksums | §14.3, §14.13 |
 | `std:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
 | `std:env` | `env` | the environment of the process the code runs in, the daemon's or a jail's, and overlays for child processes | §14.5 |
-| `std:time` | `time` | the clock, waiting, and dates: formatting, parsing and arithmetic | §14.8 |
+| `std:time` | `time` | the clock, waiting, and dates: formatting, parsing, arithmetic and a time as text | §14.8 |
 | `std:int` | `int` | text to an `int`, and an `int` to text | §14.9 |
 | `std:float` | `float` | text to a `float`, and a `float` to text | §14.9 |
 | `std:bool` | `bool` | text to a `bool`, a `bool` to text, and a flag read leniently | §14.9 |
+| `std:duration` | `duration` | a duration to text | §14.27 |
 | `std:json` | `json` | values out of JSON text, and JSON text of values | §14.10 |
 | `std:io` | `io` | the terminal: reading a line, printing | §14.11 |
 | `std:os` | `os` | the host: its platform, its name and the programs on its `PATH` | §14.12 |
@@ -6113,7 +6115,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:csv` | `csv` | text: comma-separated values, read and written | §14.16 |
 | `std:net` | `net` | the network: requests to HTTP APIs | §14.17 |
 | `std:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
-| `std:str` | `str` | text: splitting, joining, trimming, replacing, searching, cutting, changing case and hashing | §14.19, §14.13 |
+| `std:str` | `str` | text: splitting, joining, trimming, replacing, searching, cutting, changing case, hashing and the name of an enum member | §14.19, §14.13 |
 | `std:rnd` | `rnd` | randomness: a whole number in a range, a fraction and a version 4 UUID | §14.20 |
 | `std:fn` | `fn` | procs: composing two and setting some of one's parameters | §14.21 |
 | `std:list` | `list` | lists: adding an item to a variable's list, joining two lists, finding an item, sorting, reversing, removing repeats and cutting, and calling a proc on each item to map, filter, test, find and sort by a key | §14.24 |
@@ -6675,14 +6677,15 @@ $ echo "heavy on lab: #{on_lab}"
 | `time.weekday(t: time.Time) -> time.Weekday` | `t`'s day of the week in the run's zone, `Mon` to `Sun` | yes |
 | `time.format(t: time.Time, layout: str) -> str` | `t` written by the strftime `layout` in the run's zone | yes |
 | `time.parse(text: str, layout: str) -> result[time.Time, time.Error]` | the time `text` names when read by the strftime `layout`; or the error of why it names none | yes |
+| `time.to_str(t: time.Time) -> str` | `t` as text, the text `#{t}` gives | yes |
 
 - A stop of the service, or a drain of the daemon, wakes `time.sleep` at once, and that is not a fault: the code goes on with its next statement (§17.6).
 - `sleep` is not a prelude function, and no other `time` function is either. A bare `sleep(…)` is an error whose hint writes the call as `time.sleep(…)`, with its import when the file lacks one.
 - A `time.Time` is a moment. It has no literal and no fields, and `+` and `-` do not apply to it: `time.add` moves it. It is held like any value: in a local, a parameter, a struct field, a list or a map, and as a `time.Time?` (§2.8).
-- **Two readings.** A time holds a wall-clock reading in whole seconds. One `time.now` read also holds a monotonic reading, and so does one `time.add` moved from such a time; `time.from_unix`, `time.today` and `time.parse` make a time without one. Two times that both hold a monotonic reading compare by it, under `==`, `!=`, `<`, `<=`, `>` and `>=`, so a change to the system clock during a run moves neither, and two readings of the clock are `==` only when they are the same reading. Any other two times compare by their wall seconds, so `time.from_unix(5) == time.from_unix(5)`. `time.to_unix`, `time.format`, `time.weekday` and `#{t}` use the wall reading.
+- **Two readings.** A time holds a wall-clock reading in whole seconds. One `time.now` read also holds a monotonic reading, and so does one `time.add` moved from such a time; `time.from_unix`, `time.today` and `time.parse` make a time without one. Two times that both hold a monotonic reading compare by it, under `==`, `!=`, `<`, `<=`, `>` and `>=`, so a change to the system clock during a run moves neither, and two readings of the clock are `==` only when they are the same reading. Any other two times compare by their wall seconds, so `time.from_unix(5) == time.from_unix(5)`. `time.to_unix`, `time.format`, `time.weekday`, `time.to_str` and `#{t}` use the wall reading.
 - `time.since` is rounded half up to the millisecond, as every measured duration is, and is never negative. It is a plain duration: `time.since(start) > 30m` and `30m - time.since(start)` need nothing more. For a time without a monotonic reading it is the whole seconds from it to the wall clock's now.
-- `#{t}` writes RFC 3339 in the run's zone with whole seconds, `2026-10-09T15:16:00+02:00`, and `+00:00` in UTC (§1.8).
-- **The zone** of `time.format`, `time.today`, `time.weekday` and `#{t}` is the local zone of the process the code runs in, which `TZ` sets: the daemon's, and in a jailed block (§8.2) `TZ` when the jail's `env` lists it, else the `/etc/localtime` the jail binds, else UTC. It is `time.parse`'s too when the text gives no offset or zone of its own.
+- `#{t}` writes RFC 3339 in the run's zone with whole seconds, `2026-10-09T15:16:00+02:00`, and `+00:00` in UTC (§1.8). **`time.to_str(t)`** is that text, the call `#{t}` has a name for: `time.to_str(t) == "#{t}"` for every `t`, and it cannot fail.
+- **The zone** of `time.format`, `time.today`, `time.weekday`, `time.to_str` and `#{t}` is the local zone of the process the code runs in, which `TZ` sets: the daemon's, and in a jailed block (§8.2) `TZ` when the jail's `env` lists it, else the `/etc/localtime` the jail binds, else UTC. It is `time.parse`'s too when the text gives no offset or zone of its own.
 - **`time.add`** moves the wall reading by `d`'s whole seconds, rounded down, so `time.add(t, 1500ms)` moves `time.to_unix(t)` on by 1 and `time.add(t, -500ms)` back by 1. It moves a monotonic reading by `d` exactly. A day is `24h` of elapsed time, so on the day summer time starts or ends, `time.add(time.today(), 24h)` is 01:00 or 23:00.
 - **`time.today`** is the first second of today's date: its midnight, or, where a change of offset skips midnight, the first second after it.
 - **`time.weekday`** gives a `time.Weekday` (§2.8), Monday first as ISO 8601 counts, the enum a `daily` or `hourly` service's `day` takes, so `time.weekday(time.now()) == PAYDAY` compares with a setting's day (§11.3). It is not ordered, so the weekend is `day == Sat || day == Sun`; `#{day}` writes `Sat`, and `time.format(t, "%u")` gives the number, Monday 1.
@@ -6707,7 +6710,7 @@ $ echo "heavy on lab: #{on_lab}"
 - **A parse's error** has one field, its `message`: `cannot read "<text>" as "<layout>": <why>`, the text as it was given and the layout each quoted as a string literal writes them, and `<why>` the parser's own reason, such as `strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12`. It is the `Err` of `time.parse`'s result, read with `match`, and `ok(…) ??` gives the time or a fallback (§4.13).
 - **The range** of a time is -377705023201 to 253402207200 seconds, about the years -9999 to 9999. `time.from_unix` outside it fails the run, and so does `time.add` moving a time out of it.
 - None of the calls opens a node in the run's tree (§17.7).
-- **At load.** `time.to_unix`, `time.from_unix`, `time.add`, `time.weekday`, `time.format` and `time.parse` run at load (§5.2), in the daemon's zone, which `TZ` sets, and compute what a run computes. A time made at load holds no monotonic reading, and `#{t}` at load writes its RFC 3339 text. `time.now`, `time.since`, `time.today` and `time.sleep` read the clock and do not run at load.
+- **At load.** `time.to_unix`, `time.from_unix`, `time.add`, `time.weekday`, `time.format`, `time.parse` and `time.to_str` run at load (§5.2), in the daemon's zone, which `TZ` sets, and compute what a run computes. A time made at load holds no monotonic reading, and `#{t}` at load writes its RFC 3339 text. `time.now`, `time.since`, `time.today` and `time.sleep` read the clock and do not run at load.
 
 <!-- validate: steps -->
 ```afk
@@ -6724,6 +6727,15 @@ for round in 0..<12 {
 }
 $ echo took #{time.since(start)}, #{10m - time.since(start)} to spare
 ```
+
+<!-- validate: steps -->
+```afk
+stamp := time.to_str(time.from_unix(1_791_551_765))
+label := "built at #{stamp} — ビルド ✓"
+$ echo #{label}
+```
+
+With `TZ=Europe/Oslo` the `$` line prints `built at 2026-10-09T15:16:05+02:00 — ビルド ✓`, and with `TZ=UTC` `built at 2026-10-09T13:16:05+00:00 — ビルド ✓`.
 
 <!-- validate: decl -->
 ```afk
@@ -6790,7 +6802,7 @@ main :: proc() {
 - `time.Time has no field "year"`. Hint: `a field is read off a struct, a handle, a map or an afkd value`.
 - `time.Error has no field "path"`. Hint: `its fields are message`.
 - `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats or two durations`.
-- `std namespace time has no member "<name>"`. Hint: the member it is close to, `did you mean "from_unix"?` for `time.fromunix`, or else `its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and parse`, as for `time.unix` and `time.strftime`.
+- `std namespace time has no member "<name>"`. Hint: the member it is close to, `did you mean "from_unix"?` for `time.fromunix`, or else `its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format, parse and to_str`, as for `time.unix` and `time.strftime`.
 - `time.format is a function`, for `time.format` read without a call. Hint: `call it: time.format(…)`.
 - `unknown name "today"`, for a bare `today()`. Hint: `did you mean "time.today()"?`.
 - `time is not imported in this file` (§12.5).
@@ -6854,6 +6866,7 @@ match int.from_str(count) {
 - **`bool.parse_str` returns a `bool?`, not a result**, since a text that holds no flag has no reason worth giving. Its `nil` says no flag is there (§5.7). Read it with `??`, as in `bool.parse_str(s) ?? false`, or compare it with `nil`. `match` takes no `bool?`.
 - **`bool.to_str(b)` is the text `"#{b}"` gives**, `true` or `false`, and it is a value of type `proc(b: bool) -> str`, as `int.to_str` is one. `bool.from_str` and `bool.parse_str` are only called.
 - **No local, parameter or declaration is named `bool`** in a file that imports `std:bool` (§4.3, §12.6), as with `str` (§14.19): it is `` `bool` is already the package std:bool ``, while `bool` where a type is written stays the type. To keep the name for a local, import the package `as` another name, `import "std:bool" as flag`.
+- **`duration` has a package of this shape too**, `std:duration`, which binds `duration` beside the type and writes a duration as text: `duration.to_str` (§14.27). It is §14.27's, not this section's.
 
 | Text | `bool.from_str` | `bool.parse_str` |
 | --- | --- | --- |
@@ -7528,6 +7541,7 @@ main :: proc() {
 | `str.upper(s: str) -> str` | `s` in upper case, by Unicode's case mapping | yes |
 | `str.slice(s: str, from: int, ~to: int? = nil) -> str` | the characters of `s` from `from` up to `to`, clamped to its length | yes |
 | `str.sha256(text: str) -> str` | the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits | yes |
+| `str.from_enum(x) -> str` | the name of `x`'s member as declared, without the values it carries | yes |
 
 - **They keep every character.** A string is UTF-8, and a character is a Unicode scalar value, the unit `len` counts (§2.2). Matching is exact, with no case folding and no normalization: `str.contains("ABC", "b")` is `false`, and a precomposed `é` does not match `e` followed by U+0301.
 - **`str.split` cuts at every `sep`**, left to right and without overlap, and gives one more item than `sep` occurs: `str.split("a,b,,c", ",")` is `[ "a", "b", "", "c" ]`, and `str.split("", ",")` is `[ "" ]`. So `str.join(str.split(s, sep), sep)` is `s` again. An empty `sep` gives the characters: `str.split("日本ü", "")` is `[ "日", "本", "ü" ]`, and `str.split("", "")` is `[ ]`. A run of spaces is not one separator, so `str.split("a  b", " ")` is `[ "a", "", "b" ]`.
@@ -7539,7 +7553,8 @@ main :: proc() {
 - **`str.lower` and `str.upper` use Unicode's default case mapping**, with no locale's: `str.upper("straße")` is `"STRASSE"`, longer than what it was given, `str.lower("ΟΔΟΣ")` is `"οδος"` with a final sigma, and `str.lower("İ")` is `"i̇"`, an `i` and a combining dot.
 - **`str.slice` takes the characters of `s`** as `len` counts them, not its bytes, from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `""`. Nothing counts from the end. `str.slice("naïve — 素朴", 0, to=5)` is `"naïve"`, and `str.slice("naïve — 素朴", 8)` is `"素朴"`. `list.slice` is the same cut of a list (§14.24).
 - **`str.sha256`** gives the checksum of the string's UTF-8 bytes (§14.13).
-- **None of the fourteen can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
+- **`str.from_enum`** gives the name of the member `x` is, as the enum declares it: `str.from_enum(Target.Staging)` is `"Staging"`, the text `"#{x}"` gives. Its `x` is a value of any enum, one the file declares, afkd's (`afkd.Priority`), a std package's (`time.Weekday`) or a plugin's own (§13.3), and it has no one type, so the table writes it untyped, as `len(x)` is (§14.2). Written where no enum is expected, the member is written in full, `str.from_enum(Target.Staging)`, since a bare `Staging` is an unknown name there (§2.4). A member that carries values, `Failed("red", 101)`, gives its name alone, `"Failed"`, with the values left out, though it does not interpolate. Any value of another type is an error.
+- **None of the fifteen can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
 - **No local, parameter or declaration is named `str`** in a file that imports `std:str` (§4.3, §12.6): it is `` `str` is already the package std:str ``, and so is a local definition (§5.4); `str` where a type is written stays the type. To keep the name for a local, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
 
 ```afk
@@ -7557,8 +7572,26 @@ main :: proc() {
 }
 ```
 
+An enum member becomes the text of its name, with or without the values it carries:
+
+```afk
+import "std:str"
+
+Target :: enum { Staging, Production }
+
+Build :: enum {
+  Queued,
+  Failed(str, int),
+}
+
+describe :: proc(t: Target, b: Build) -> str {
+  "#{str.from_enum(t)} is #{str.from_enum(b)} — 日本 ✓"
+}
+```
+
 **Errors**
 
+- `str.from_enum takes an enum value, not an int`, for `str.from_enum(3)`, and the same for any other type, `not a str`, `not a duration`, `not a time.Time`, `not a Repo` for a struct, `not a list[str]`. Hint: `int.to_str writes an int as text`, and the same with `float`, `bool`, `duration` and `time` for those types, under the file's `as` name for each package; for a `T?`, `<name> may be nil: check it first with if <name> != nil { … }, or give a fallback: <name> ?? …`; for any other type, `it writes the name of an enum value's member`.
 - `missing argument sep of str.split`, for `str.split("a")`; `missing argument new of str.replace`, for `str.replace("a", "b")`; `missing argument sub of str.contains`, `missing argument prefix of str.starts_with` and `missing argument suffix of str.ends_with` for one argument to those; and `missing argument s of str.trim`, for `str.trim()`, with `str.trim_start`, `str.trim_end`, `str.lines`, `str.lower` and `str.upper` reading the same. `str.join()` gives `missing arguments xs and sep of str.join`, and `str.slice("abc")` gives `missing argument from of str.slice`.
 - `expected str, found list[str]`, with the note `parameter s of str.slice takes a str`, for `str.slice(names, 0)`; and `to is named-only` for `str.slice("abc", 0, 2)`, with the hint `pass it by name: to=2` (§3.7).
 - `expected list[str], found str`, with the note `parameter xs of str.join takes a list[str]`, for one string given to `str.join`, such as `str.join("a, 日本", ", ")`. Hint: `write [ "a, 日本" ]` for that literal.
@@ -7566,7 +7599,7 @@ main :: proc() {
 - `expected str, found int`, with the note `parameter s of str.split takes a str`, for text of another type, such as `str.split(42, ",")`. Hint: `write "42"` for that literal.
 - `str.trim takes 1 positional argument`, for a second argument to `str.trim`, and `str.trim_start takes 1 positional argument` and `str.trim_end takes 1 positional argument` for one to those. Hint: `remove the extra argument`.
 - `expected int, found list[str]`, for `n: int = str.lines(s)`, with the note `local n is declared here (<file>:<line>)`.
-- `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, trim_start, trim_end, replace, contains, starts_with, ends_with, lower, upper, slice and sha256`.
+- `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, trim_start, trim_end, replace, contains, starts_with, ends_with, lower, upper, slice, sha256 and from_enum`.
 - `str.trim is a function`, for `str.trim` read without a call. Hint: `call it: str.trim(…)`.
 - `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `trim_start`, `trim_end`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `std:str` and not `std:path`, `did you mean "path.join()"?` in one that imports only `std:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `did you mean "re.replace()" or "str.replace()"?`. A bare `sha256(…)` hints `did you mean "str.sha256()"?` (§14.13).
 - `unknown name "contains"`, for a bare `contains` or `slice` call, which `str` and `list` both hold. Hint: `did you mean "str.contains()" or "list.contains()"?`, each under the file's `as` name, and only the package the file imports where it imports one of them (§14.24).
@@ -7923,6 +7956,35 @@ It reports each argument that is not a number on stderr, then writes `notes — 
 - `result is not imported in this file` (§12.5). Hint: `add import "std:result"`.
 - `expected a result, found int`, for `result.is_ok(3)`; for a `result[int, str]?` the type reads `result[int, str]?`, with the hint a missing value gets.
 - `std namespace result has no member "is_okay"`, whose hint is the member it is close to, `did you mean "is_ok"?`; `result.is_ok is a function`, for `result.is_ok` read without a call. Hint: `call it: result.is_ok(…)`.
+
+### 14.27 `duration`
+
+| Signature | Does | At load |
+| --- | --- | --- |
+| `duration.to_str(d: duration) -> str` | `d` as text, the text `#{d}` gives | yes |
+
+- **A `duration`'s own package.** `import "std:duration"` binds `duration` beside the type, as `import "std:bool"` binds `bool` (§14.9). Where a type is written, `duration` is the type, imported or not; `duration.<name>` in an expression is the package. Imported `as span`, the package is read as `span.to_str`, and `duration` is still the type. Without the import, `duration.to_str(d)` is §12.5's missing-import error. The section is numbered after the others so that no section moves (§14.9 holds the packages of the other primitives).
+- **`duration.to_str(d)` is the text `"#{d}"` gives** (§1.8): at most the two largest units, rounded half up to the smaller one it shows, `0ms` for zero and a `-` before a negative one, so `duration.to_str(1h + 59m + 31s)` is `"2h"`, `duration.to_str(59600ms)` is `"1m"` and `duration.to_str(-90s)` is `"-1m30s"`. The text is the same at load and in a run, and it reads back as a duration literal of the rounded value. It cannot fail, so it returns no error.
+- **It is only called**, never a value (§6.4): of the conversions to text, `int.to_str`, `float.to_str` and `bool.to_str` alone are also procs (§14.1).
+- **No local, parameter or declaration is named `duration`** in a file that imports `std:duration` (§4.3, §12.6), as with `bool` (§14.9): it is `` `duration` is already the package std:duration ``, while `duration` where a type is written stays the type. To keep the name for a local, import the package `as` another name, `import "std:duration" as span`.
+- It runs at load (§5.2): `TOOK :: duration.to_str(1h + 59m + 31s)` is a constant of `"2h"`. It opens no node in the run tree.
+
+<!-- validate: steps -->
+```afk
+took := 1h + 59m + 31s
+label := duration.to_str(took)
+$ echo took #{label}, or #{duration.to_str(-90s)} short — 日本 ✓
+```
+
+The `$` line prints `took 2h, or -1m30s short — 日本 ✓`.
+
+**Errors**
+
+- `duration is not imported in this file` (§12.5). Hint: `add import "std:duration" at the top of the file`.
+- `expected duration, found int`, with the note `parameter d of duration.to_str takes a duration`, for `duration.to_str(90)`. Hint: `a duration has a unit: write 90s or 90m`.
+- `missing argument d of duration.to_str`, for `duration.to_str()`.
+- `std namespace duration has no member "parse"`. Hint: `its members are to_str`, or the member it is close to, `did you mean "to_str"?`.
+- `duration.to_str is a function`, for `duration.to_str` read without a call. Hint: `call it: duration.to_str(…)`.
 
 ## 15. Daemon configuration
 

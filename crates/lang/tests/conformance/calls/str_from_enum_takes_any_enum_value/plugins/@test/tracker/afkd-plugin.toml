@@ -1,0 +1,19 @@
+# `@test/tracker`, which declares an enum of its own and an action that returns it.
+name = "@test/tracker"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-tracker"
+
+[[enum]]
+name = "Priority"
+values = ["Urgent", "High", "Normal", "Low"]
+
+[[action]]
+name = "rank"
+returns = "Priority"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true

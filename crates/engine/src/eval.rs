@@ -1573,12 +1573,17 @@ impl Evaluator<'_, '_> {
     /// plugin sent.
     fn interp(&self, frame: &Frame, value: &Val) -> Result<String, Fault> {
         match value {
-            Val::Time(time) => Ok(time
-                .text
-                .clone()
-                .unwrap_or_else(|| self.seams.unix.at(time.unix).rfc3339)),
+            Val::Time(time) => Ok(self.time_text(time)),
             value => value.interp_text().map_err(|m| frame.fault(m)),
         }
+    }
+
+    /// The text of `time` (§14.8): the RFC 3339 reading it holds, or the clock's for a time a
+    /// plugin sent. What `#{time}` inserts and `time.to_str` gives.
+    fn time_text(&self, time: &value::Time) -> String {
+        time.text
+            .clone()
+            .unwrap_or_else(|| self.seams.unix.at(time.unix).rfc3339)
     }
 
     fn text(&self, frame: &mut Frame, expr: &ir::Expr, ctx: &RunContext) -> Result<String, Fault> {

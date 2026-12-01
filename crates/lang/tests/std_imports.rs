@@ -772,6 +772,44 @@ fn bool_is_std_bool() {
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
+#[test]
+fn duration_is_std_duration() {
+    // `duration.to_str` is `std:duration`'s (§14.27), read off the name the file binds, while
+    // `duration` where a type is written stays the type. Without the import it is an error:
+    // `packages/duration_not_imported`.
+    let reads = [(Some("duration"), "to_str")];
+    let imported = config_dir(&[(
+        "daemon.afk",
+        &spans("; import \"std:duration\"", "duration"),
+    )]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afk",
+        &spans("; import \"std:duration\" as span", "span"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that writes a duration as text with `std:duration`, the file's std imports
+/// `imports` and the package read off `ns`; its `took` is typed `duration`, the type.
+fn spans(imports: &str, ns: &str) -> String {
+    format!(
+        r##"import "afkd"; import "svc:manual"{imports}
+
+spans :: service(manual) {{
+  on_run proc(_run: afkd.Run) {{
+    took: duration = 1h + 59m + 31s
+    label := {ns}.to_str(took)
+    $ echo "#{{label}} 日本 ✓"
+  }}
+}}
+"##
+    )
+}
+
 /// A service that reads its flags from text with `std:bool`, the file's std imports
 /// `imports` and the package read off `ns`.
 fn flags(imports: &str, ns: &str) -> String {

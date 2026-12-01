@@ -58,6 +58,7 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
                              import \"std:env\"\n\
                              import \"std:time\"\nimport \"std:int\"\nimport \"std:float\"\n\
                              import \"std:bool\"\n\
+                             import \"std:duration\"\n\
                              import \"std:json\"\nimport \"std:io\"\nimport \"std:os\"\n\
                              import \"std:re\"\nimport \"std:math\"\nimport \"std:csv\"\n\
                              import \"std:net\"\nimport \"std:path\"\nimport \"std:str\"\n\

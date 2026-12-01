@@ -25,7 +25,7 @@ stamp :: service(manual) {
     if time.parse("02.11.26", "%d.%m.%y") == nil { return } // error: result[time.Time, time.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(time.parse("02.11.26", "%d.%m.%y")) ?? …
     l := time.fromunix(0) // error: std namespace time has no member "fromunix" // hint: did you mean "from_unix"?
     m := time.formatt(t, "%F") // error: std namespace time has no member "formatt" // hint: did you mean "format"?
-    n := time.strftime(t, "%F") // error: std namespace time has no member "strftime" // hint: its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and parse
+    n := time.strftime(t, "%F") // error: std namespace time has no member "strftime" // hint: its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format, parse and to_str
     o := time.format // error: time.format is a function // hint: call it: time.format(…)
     p := today() // error: unknown name "today" // hint: did you mean "time.today()"?
     q := time.weekday(t) >= 6 // error: cannot compare time.Weekday with int // hint: compare values of one type

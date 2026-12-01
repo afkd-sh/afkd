@@ -2578,6 +2578,11 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message names what is wanted and what was found"),
         main_case(
+            "check/expected_an_enum_value",
+            "str.from_enum takes an enum value, not an int",
+            "import \"std:str\"\n\ngo :: proc() {\n  name := str.from_enum(3)\n  _ = name\n}\n",
+        ),
+        main_case(
             "check/missing_argument",
             "missing argument target of deploy",
             "deploy :: proc(target: str) { _ = target\n}\n\ngo :: proc() {\n  deploy()\n}\n",
@@ -4200,8 +4205,8 @@ fn a_changed_name_is_found_only_where_a_message_says_so() {
         "unknown type \"string\"",
         "write str",
         "call time.now in a slot",
-        "its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and \
-         parse",
+        "its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format, \
+         parse and to_str",
         "time.now() cannot run at load",
         "std namespace fs has no member \"read\"",
         "\"List\" is read as the global type list and cannot be declared",
@@ -4242,7 +4247,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 530;
+const SITES: usize = 531;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -1,0 +1,15 @@
+// case: fail
+// spec: 12.5, 14.27
+// `duration.` is `std:duration`'s (§14.27): without the import it is an error like every std
+// namespace's, once, at the file's first use. `duration` where a type is written is the type,
+// which needs no import.
+import "afkd"; import "svc:manual"
+
+waits :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    took := duration.to_str(1h + 59m + 31s) // error: duration is not imported in this file // hint: add import "std:duration" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    span: duration = 90s
+    again := duration.to_str(span)
+    $ echo "#{took} #{again} — 日本 ✓"
+  }
+}

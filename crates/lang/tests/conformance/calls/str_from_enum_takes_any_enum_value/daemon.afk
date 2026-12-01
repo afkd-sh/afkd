@@ -1,0 +1,40 @@
+// case: check
+// spec: 14.19, 2.4, 13.3
+// `str.from_enum` takes a value of any enum and gives its member's name as a `str`: a plugin's
+// own enum, `tracker.Priority`, afkd's `afkd.Priority`, a std package's `time.Weekday`, an enum
+// the file declares that carries nothing and one whose member carries values, each as a literal,
+// a local, a parameter and a call's result, and in a constant.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:str"; import "std:time"
+import "@test/tracker"
+
+Target :: enum { Staging, Production }
+
+Build :: enum {
+  Queued,
+  Failed(str, int),
+}
+
+URGENT :: str.from_enum(tracker.Priority.Urgent)
+HIGH :: str.from_enum(afkd.Priority.High)
+FRIDAY :: str.from_enum(time.Weekday.Fri)
+SHIP :: str.from_enum(Target.Production)
+RED :: str.from_enum(Build.Failed("red — 日本 ✓", 101))
+
+describe :: proc(p: tracker.Priority, q: afkd.Priority, d: time.Weekday) -> str {
+  name: str = str.from_enum(p)
+  "#{name} #{str.from_enum(q)} #{str.from_enum(d)}"
+}
+
+state :: proc(t: Target, b: Build) -> str {
+  "#{str.from_enum(t)} #{str.from_enum(b)}"
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    ranked := ok(tracker.rank("T-1")) ?? tracker.Priority.Low
+    io.println(str.from_enum(ranked))
+    io.println(describe(ranked, afkd.Priority.Low, time.Weekday.Mon))
+    io.println(state(Target.Staging, Build.Queued))
+    io.println("#{URGENT} #{HIGH} #{FRIDAY} #{SHIP} #{RED}")
+  }
+}

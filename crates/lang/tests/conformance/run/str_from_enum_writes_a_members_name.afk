@@ -1,0 +1,33 @@
+// case: run
+// spec: 14.19, 2.4
+// `str.from_enum` is the name of an enum member as declared. A member that carries nothing gives
+// the text `#{t}` gives, a member that carries values gives its name alone, and an enum of
+// a std package, `time.Weekday`, is one too. Each is computed in a constant at load and in a run,
+// and the two agree.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:str"; import "std:time"
+
+Target :: enum { Staging, Production }
+
+Build :: enum {
+  Queued,
+  Running(int),
+  Failed(str, int),
+}
+
+SHIP :: str.from_enum(Target.Production)
+WAITING :: str.from_enum(Build.Queued)
+RED :: str.from_enum(Build.Failed("red — 日本 ✓", 101))
+DAY :: str.from_enum(time.Weekday.Fri)
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    t := Target.Production
+    io.println("#{SHIP} #{str.from_enum(t)} #{t}")
+    b := Build.Queued
+    io.println("#{WAITING} #{str.from_enum(b)}")
+    failed := Build.Failed("red — 日本 ✓", 101)
+    io.println("#{RED} #{str.from_enum(failed)}")
+    day := time.Weekday.Fri
+    io.println("#{DAY} #{str.from_enum(day)} #{day}")
+  }
+}

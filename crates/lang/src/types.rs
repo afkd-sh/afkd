@@ -1653,6 +1653,8 @@ pub(crate) enum ParamTy {
     /// A result of any value and error type: `ok`'s `r` (§3.5), `result.is_ok`'s and
     /// `result.is_err`'s `r` (§14.26).
     AnyResult,
+    /// A value of any enum: `str.from_enum`'s `x` (§14.19).
+    Enum,
 }
 
 impl SigParam {
@@ -1688,7 +1690,8 @@ impl ParamTy {
             | Self::JsonData
             | Self::Tools
             | Self::Higher
-            | Self::AnyResult => Type::Unknown,
+            | Self::AnyResult
+            | Self::Enum => Type::Unknown,
             Self::ServiceName | Self::LaneName | Self::Command => Type::String,
             Self::Argv => Type::List(Box::new(Type::String)),
         }

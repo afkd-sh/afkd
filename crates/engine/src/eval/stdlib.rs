@@ -671,6 +671,23 @@ impl Evaluator<'_, '_> {
                 Ok(Val::Str(self.seams.unix.format(t.unix, &layout)))
             }
             (Some("time"), "parse") => self.time_parse(frame, args, ctx),
+            // The text `#{t}` inserts (§14.8).
+            (Some("time"), "to_str") => {
+                let [t] = self.bind(frame, args, ["t"], ctx)?;
+                let t = time(frame, t, "time.to_str's time")?;
+                Ok(Val::Str(self.time_text(&t)))
+            }
+            (Some("duration"), "to_str") => {
+                let [d] = self.bind(frame, args, ["d"], ctx)?;
+                match d {
+                    Some(d @ Val::Duration(_)) => {
+                        Ok(Val::Str(d.interp_text().map_err(|m| frame.fault(m))?))
+                    }
+                    other => {
+                        Err(frame.fault(expected_opt("duration.to_str's d", "a duration", other)))
+                    }
+                }
+            }
             (Some("int"), "from_str") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "int.from_str's argument")?;
@@ -723,6 +740,15 @@ impl Evaluator<'_, '_> {
                 let [text] = self.bind(frame, args, ["text"], ctx)?;
                 let text = string(frame, text, "str.sha256's text")?;
                 Ok(Val::Str(stdcore::hash::sha256_text(&text)))
+            }
+            // A member that carries nothing is its name; one that carries values, a `Member`.
+            (Some("str"), "from_enum") => {
+                let [x] = self.bind(frame, args, ["x"], ctx)?;
+                match x {
+                    Some(Val::Str(name)) => Ok(Val::Str(name)),
+                    Some(Val::Member(member)) => Ok(Val::Str(member.name)),
+                    _ => Err(frame.fault("str.from_enum takes an enum value".to_owned())),
+                }
             }
             (Some("re"), "match") => {
                 let [pattern, text] = self.bind(frame, args, ["pattern", "s"], ctx)?;
@@ -1641,6 +1667,7 @@ fn std_section(ns: Option<&str>, name: &str) -> &'static str {
         (Some("list"), _) => "14.24",
         (Some("map"), _) => "14.25",
         (Some("result"), _) => "14.26",
+        (Some("duration"), _) => "14.27",
         _ => "14",
     }
 }
@@ -1709,6 +1736,7 @@ mod tests {
             "int",
             "float",
             "bool",
+            "duration",
             "json",
             "io",
             "os",

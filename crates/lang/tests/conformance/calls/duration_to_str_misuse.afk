@@ -1,0 +1,16 @@
+// case: fail
+// spec: 14.27
+// `duration.to_str` takes one duration: a bare int has no unit, an argument left out is
+// missing, a member the package lacks is the std namespace's no-member error, and a function is
+// called, not read.
+import "afkd"; import "svc:manual"; import "std:duration"
+
+waits :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    a := duration.to_str(90) // error: expected duration, found int // note: parameter d of duration.to_str takes a duration // hint: a duration has a unit: write 90s or 90m
+    b := duration.to_str() // error: missing argument d of duration.to_str
+    c := duration.parse("1h30m") // error: std namespace duration has no member "parse" // hint: its members are to_str
+    _f := duration.to_str // error: duration.to_str is a function // hint: call it: duration.to_str(…)
+    $ echo #{a} #{b} #{c} 日本 ✓
+  }
+}

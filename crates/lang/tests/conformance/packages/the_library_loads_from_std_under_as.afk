@@ -1,9 +1,10 @@
 // case: check
 // spec: 12.5, 14
-// Each of the library's twenty-one packages loads from its `std:` path under an `as` name,
+// Each of the library's twenty-two packages loads from its `std:` path under an `as` name,
 // which reads the package's functions and names its types as its own name would.
 import "std:bool" as flag
 import "std:csv" as sheet
+import "std:duration" as span
 import "std:env" as environ
 import "std:float" as real
 import "std:fn" as each
@@ -64,6 +65,7 @@ main :: proc() {
   term.println("#{whole.to_str(n)} #{real.to_str(x)}")
   b := ok(flag.from_str("true")) ?? false
   term.println("#{flag.to_str(b)} #{flag.parse_str("ON") ?? false}")
+  term.println("#{span.to_str(90s)} #{clock.to_str(clock.now())}")
   term.println("#{num.abs(n)} #{files.is_file(dir)} #{clock.now()}")
   term.println(ok(repo.rev_parse("HEAD")) ?? "")
   term.println("#{chance.int(1, 7)} #{chance.float()} #{chance.uuid_v4()}")

@@ -243,7 +243,7 @@ const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
 
 /// The packages of `afkd`, `std` and `svc`, in that order; the `ai` packages, which
 /// come after them, are the load's declared kinds'.
-pub const PACKAGES: [StdPackage; 29] = [
+pub const PACKAGES: [StdPackage; 30] = [
     std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
     std_package(
         "std:fs",
@@ -328,6 +328,7 @@ pub const PACKAGES: [StdPackage; 29] = [
         )],
         true,
     ),
+    std_package("std:duration", "duration", &[], true),
     std_package(
         "std:json",
         "json",
@@ -1383,6 +1384,7 @@ mod tests {
                 "std:int",
                 "std:float",
                 "std:bool",
+                "std:duration",
                 "std:json",
                 "std:io",
                 "std:os",
@@ -1411,10 +1413,10 @@ mod tests {
         assert_eq!(
             std_names(agents()),
             [
-                "afkd", "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os",
-                "re", "math", "csv", "net", "path", "str", "rnd", "fn", "list", "map", "result",
-                "interval", "daily", "hourly", "monthly", "manual", "fswatch", "webhook", "claude",
-                "codex"
+                "afkd", "fs", "git", "env", "time", "int", "float", "bool", "duration", "json",
+                "io", "os", "re", "math", "csv", "net", "path", "str", "rnd", "fn", "list", "map",
+                "result", "interval", "daily", "hourly", "monthly", "manual", "fswatch", "webhook",
+                "claude", "codex"
             ]
         );
         let kinds: Vec<&str> = all(agents())
@@ -1559,8 +1561,8 @@ mod tests {
         assert_eq!(
             near.labels[1].message,
             "the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, \
-             std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, \
-             std:str, std:rnd, std:fn, std:list, std:map, std:result"
+             std:bool, std:duration, std:json, std:io, std:os, std:re, std:math, std:csv, \
+             std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map, std:result"
         );
         // Hashing is `str`'s and `fs`'s, so `std:hash` is a path like any other unknown one.
         let hash = find("std:hash", Span::default(), agents()).unwrap_err();
@@ -1706,8 +1708,8 @@ mod tests {
     #[test]
     fn a_library_package_imported_from_core_means_its_std_package() {
         for leaf in [
-            "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os", "re", "math",
-            "csv", "net", "path", "str", "rnd", "fn", "list", "map", "result",
+            "fs", "git", "env", "time", "int", "float", "bool", "duration", "json", "io", "os",
+            "re", "math", "csv", "net", "path", "str", "rnd", "fn", "list", "map", "result",
         ] {
             let package = moved_std(&format!("core:{leaf}")).unwrap();
             assert_eq!(package.path, format!("std:{leaf}"));

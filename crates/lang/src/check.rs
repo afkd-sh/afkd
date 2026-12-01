@@ -8604,6 +8604,40 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                // Any enum value, a user's, afkd's or a plugin's: `str.from_enum`'s (§14.19).
+                ParamTy::Enum => {
+                    let ty = self.expr(sc, &arg.value, None, pos);
+                    if !matches!(ty, Type::Enum(_) | Type::Never | Type::Unknown) {
+                        let hint = if ty.is_optional() {
+                            self.nil_use_hint(sc, &arg.value)
+                        } else {
+                            let ns = match ty {
+                                Type::Int => Some("int"),
+                                Type::Float => Some("float"),
+                                Type::Bool => Some("bool"),
+                                Type::Duration => Some("duration"),
+                                Type::Time => Some("time"),
+                                _ => None,
+                            };
+                            match ns {
+                                Some(ns) => {
+                                    let std = self.resolved.files.get(&sc.file).map(|f| &f.std);
+                                    let name = std.map_or(ns, |std| std.namespace_name(ns));
+                                    format!("{name}.to_str writes {} as text", a(&ty))
+                                }
+                                None => "it writes the name of an enum value's member".to_owned(),
+                            }
+                        };
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                arg.value.span,
+                                format!("{shown} takes an enum value, not {}", a(&ty)),
+                            )
+                            .hint(hint),
+                        );
+                    }
+                }
                 ParamTy::Sized
                 | ParamTy::AnyMap
                 | ParamTy::AnyList

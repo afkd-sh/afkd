@@ -1,0 +1,18 @@
+// case: run spec: 14.8, 1.8 zone: UTC0 `time.to_str` is the text `#{t}` gives: RFC 3339 in the
+// daemon's zone, with whole seconds and a numeric offset, `+00:00` in UTC and never `Z`.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:time"
+
+STAMP :: time.to_str(time.from_unix(1_791_551_765))
+EPOCH :: time.to_str(time.from_unix(0))
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    t := time.from_unix(1_791_551_765)
+    io.println("#{STAMP} #{time.to_str(t)} #{t}")
+    zero := time.from_unix(0)
+    io.println("#{EPOCH} #{time.to_str(zero)} #{zero}")
+    now := time.now()
+    same := time.to_str(now) == "#{now}"
+    io.println("now #{same}")
+  }
+}

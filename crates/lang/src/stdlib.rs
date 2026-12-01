@@ -133,6 +133,8 @@ enum StdTy {
     Fallible,
     /// `T?`: `ok`'s, the `Ok` value of the call's result, or `nil`.
     OkValue,
+    /// A value of any enum: `str.from_enum`'s `x` (§14.19).
+    Enum,
 }
 
 impl StdTy {
@@ -157,6 +159,7 @@ impl StdTy {
             Self::ServiceName => ParamTy::ServiceName,
             Self::LaneName => ParamTy::LaneName,
             Self::Fallible => ParamTy::AnyResult,
+            Self::Enum => ParamTy::Enum,
             ty => ParamTy::Is(ty.ty(agent)),
         }
     }
@@ -229,7 +232,8 @@ impl StdTy {
             | Self::Value
             | Self::Composed
             | Self::Fallible
-            | Self::OkValue => Type::Unknown,
+            | Self::OkValue
+            | Self::Enum => Type::Unknown,
         }
     }
 
@@ -1876,6 +1880,18 @@ static FUNCTIONS: &[StdFn] = &[
             ),
         )
     },
+    loads(
+        fun(
+            Some("time"),
+            "to_str",
+            &[pos("t", StdTy::Time).described("The moment to write.")],
+            Some(StdTy::Str),
+            "`t` as text, the text `#{t}` gives",
+        )
+        .giving(
+            "`t` as RFC 3339 in the run's zone with whole seconds, the text `#{t}` gives.",
+        ),
+    ),
     // §14.9
     StdFn {
         error: Some(StdError::Of("int")),
@@ -1985,6 +2001,17 @@ static FUNCTIONS: &[StdFn] = &[
             "`s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one",
         )
         .giving("The flag the text writes, or `nil` when it holds none."),
+    ),
+    // §14.27
+    loads(
+        fun(
+            Some("duration"),
+            "to_str",
+            &[pos("d", StdTy::Duration).described("The duration to write.")],
+            Some(StdTy::Str),
+            "`d` as text, the text `#{d}` gives",
+        )
+        .giving("The text of `d`, which cannot fail."),
     ),
     // §14.10
     StdFn {
@@ -2650,6 +2677,19 @@ static FUNCTIONS: &[StdFn] = &[
             "the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits",
         )
         .giving("The SHA-256 of `text` as 64 lowercase hex digits."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "from_enum",
+            &[pos("x", StdTy::Enum).described(
+                "A value of any enum: a user's, afkd's or a plugin's, as a member that carries \
+                 values too.",
+            )],
+            Some(StdTy::Str),
+            "the name of `x`'s member as declared, without the values it carries",
+        )
+        .giving("The name of `x`'s member as declared, without the values it carries."),
     ),
     // §14.20
     fun(
@@ -3464,7 +3504,8 @@ mod tests {
                 "add",
                 "weekday",
                 "format",
-                "parse"
+                "parse",
+                "to_str"
             ]
         );
         assert!(lookup(None, "sleep").is_none());
@@ -3477,6 +3518,7 @@ mod tests {
             members("bool", agent::fixture()),
             ["from_str", "to_str", "parse_str"]
         );
+        assert_eq!(members("duration", agent::fixture()), ["to_str"]);
         assert!(lookup(None, "from_str").is_none());
         assert_eq!(members("json", agent::fixture()), ["decode", "encode"]);
         assert!(lookup(None, "decode").is_none());
@@ -3562,6 +3604,7 @@ mod tests {
             "upper",
             "slice",
             "sha256",
+            "from_enum",
         ];
         assert_eq!(members("str", agent::fixture()), text);
         for name in text {
@@ -4672,6 +4715,7 @@ mod tests {
                 "time.weekday",
                 "time.format",
                 "time.parse",
+                "time.to_str",
                 "int.from_str",
                 "int.to_str",
                 "float.from_str",
@@ -4679,6 +4723,7 @@ mod tests {
                 "bool.from_str",
                 "bool.to_str",
                 "bool.parse_str",
+                "duration.to_str",
                 "json.decode",
                 "json.encode",
                 "os.platform",
@@ -4715,6 +4760,7 @@ mod tests {
                 "str.upper",
                 "str.slice",
                 "str.sha256",
+                "str.from_enum",
                 "fn.compose",
                 "fn.partial",
                 "list.concat",

@@ -1,0 +1,23 @@
+// case: run
+// spec: 14.8, 1.8
+// zone: IST-5:30
+// `time.to_str` writes a time in the daemon's zone, as `#{t}` does, and the zone here is five and
+// a half hours east of UTC: 2026-10-09 13:16:05 UTC reads 18:46:05 with the offset `+05:30`.
+// The constant computed at load, the run's call and the interpolation agree, and so do the call
+// and the interpolation of a time read off the clock.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:time"
+
+STAMP :: time.to_str(time.from_unix(1_791_551_765))
+EPOCH :: time.to_str(time.from_unix(0))
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    t := time.from_unix(1_791_551_765)
+    io.println("#{STAMP} #{time.to_str(t)} #{t}")
+    zero := time.from_unix(0)
+    io.println("#{EPOCH} #{time.to_str(zero)} #{zero}")
+    now := time.now()
+    same := time.to_str(now) == "#{now}"
+    io.println("now #{same}")
+  }
+}

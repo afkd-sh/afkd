@@ -125,6 +125,11 @@ pub fn call_with_procs_at_load(
         }
         (Some("time"), _) => time(name, args, host),
         (Some(ns @ ("int" | "float" | "bool")), _) => number(ns, name, args),
+        // The text `#{d}` gives (§1.8, §14.27).
+        (Some("duration"), "to_str") => match bind(args, ["d"])? {
+            [Some(d @ Value::Duration(_))] => Some(Ok(Value::Str(d.interp_text()?))),
+            _ => None,
+        },
         (Some("re"), _) => re(name, args),
         (Some("math"), _) => math(name, args),
         (Some("csv"), _) => csv(name, args),
@@ -572,6 +577,17 @@ fn time(name: &str, args: Args<'_>, host: &LoadHost<'_>) -> Given {
             };
             Value::Str(host.zone?.format(unix, &layout))
         }
+        // The text `#{t}` gives: the zone's RFC 3339 reading of the second, which a time made
+        // here holds already.
+        "to_str" => {
+            let [Some(Value::Time { unix, text })] = bind(args, ["t"])? else {
+                return None;
+            };
+            Value::Str(match text {
+                Some(text) => text,
+                None => host.zone?.rfc3339(unix),
+            })
+        }
         "parse" => {
             let [Some(Value::Str(text)), Some(Value::Str(layout))] =
                 bind(args, ["text", "layout"])?
@@ -777,6 +793,11 @@ fn str(name: &str, args: Args<'_>) -> Given {
             let [text] = bind(args, ["text"])?;
             Value::Str(stdcore::hash::sha256_text(&string(text)?))
         }
+        // An enum member is its name, or a `Member` of it and the values it carries (§14.19).
+        "from_enum" => match bind(args, ["x"])? {
+            [Some(Value::Str(name) | Value::Member { name, .. })] => Value::Str(name),
+            _ => return None,
+        },
         _ => return None,
     };
     Some(Ok(value))
@@ -1326,6 +1347,106 @@ mod tests {
                 "time.{name} has a value in a zone"
             );
         }
+    }
+
+    #[test]
+    fn to_str_writes_a_time_as_interpolation_does() {
+        let to_str = |t: Value| time_call("to_str", vec![(None, t)]);
+        assert_eq!(to_str(at(5)), Some(Ok(text("@5"))), "the time's own text");
+        assert_eq!(
+            to_str(Value::Time {
+                unix: -1,
+                text: None
+            }),
+            Some(Ok(text("@-1"))),
+            "the zone's text of a time with none"
+        );
+        assert_eq!(
+            call(
+                Some("time"),
+                "to_str",
+                vec![(
+                    None,
+                    Value::Time {
+                        unix: 0,
+                        text: None
+                    }
+                )]
+            ),
+            None,
+            "no zone, no text"
+        );
+        assert_eq!(
+            call(Some("time"), "to_str", vec![(Some("t"), at(7))]),
+            Some(Ok(text("@7"))),
+            "by name, from the text it holds"
+        );
+        assert_eq!(to_str(Value::Int(0)), None);
+        assert_eq!(time_call("to_str", Vec::new()), None);
+    }
+
+    #[test]
+    fn duration_to_str_writes_what_interpolation_writes() {
+        let to_str = |d: Value| call(Some("duration"), "to_str", vec![(None, d)]);
+        for ms in [0, 150, 59_600, -90_000, 138_120_000, i64::MIN, i64::MAX] {
+            let d = Value::Duration(ms);
+            assert_eq!(
+                to_str(d.clone()),
+                Some(Ok(Value::Str(d.interp_text().unwrap()))),
+                "{ms}ms"
+            );
+        }
+        assert_eq!(to_str(Value::Duration(0)), Some(Ok(text("0ms"))));
+        assert_eq!(to_str(Value::Duration(-90_000)), Some(Ok(text("-1m30s"))));
+        assert_eq!(to_str(Value::Duration(59_600)), Some(Ok(text("1m"))));
+        assert_eq!(
+            to_str(Value::Duration(138_120_000)),
+            Some(Ok(text("1d14h")))
+        );
+        assert_eq!(
+            call(
+                Some("duration"),
+                "to_str",
+                vec![(Some("d"), Value::Duration(150))]
+            ),
+            Some(Ok(text("150ms"))),
+            "by name"
+        );
+        assert_eq!(to_str(Value::Int(150)), None);
+        assert_eq!(call(Some("duration"), "to_str", Vec::new()), None);
+        assert_eq!(
+            call(
+                Some("duration"),
+                "to_str",
+                vec![(Some("x"), Value::Duration(1))]
+            ),
+            None,
+            "a parameter it does not have"
+        );
+    }
+
+    #[test]
+    fn from_enum_gives_a_members_name_without_its_values() {
+        let from_enum = |x: Value| call(Some("str"), "from_enum", vec![(None, x)]);
+        assert_eq!(from_enum(text("Staging")), Some(Ok(text("Staging"))));
+        let failed = Value::Member {
+            name: "Failed".to_owned(),
+            values: vec![text("red — 日本 ✓"), Value::Int(101)],
+        };
+        assert_eq!(from_enum(failed), Some(Ok(text("Failed"))));
+        let queued = Value::Member {
+            name: "Queued".to_owned(),
+            values: Vec::new(),
+        };
+        assert_eq!(from_enum(queued), Some(Ok(text("Queued"))));
+        assert_eq!(
+            call(Some("str"), "from_enum", vec![(Some("x"), text("Fri"))]),
+            Some(Ok(text("Fri"))),
+            "by name"
+        );
+        assert_eq!(from_enum(Value::Int(3)), None);
+        assert_eq!(from_enum(Value::Nil), None);
+        assert_eq!(call(Some("str"), "from_enum", Vec::new()), None);
     }
 
     #[test]

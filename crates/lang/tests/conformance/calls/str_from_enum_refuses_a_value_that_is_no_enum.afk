@@ -1,0 +1,25 @@
+// case: fail
+// spec: 14.19
+// `str.from_enum` takes an enum value and nothing else: an int, a str and a struct are each
+// `str.from_enum takes an enum value, not <a type>`, whose hint is the call that writes the
+// value, or, for a struct, what the call does. A `Target?` is a `T?`, whose hint is the one every
+// optional gets.
+import "afkd"; import "svc:manual"; import "std:str"
+
+Target :: enum { Staging, Production }
+
+Repo :: struct { branch: str, path: str }
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    count := 3
+    repo := Repo{ branch: "main — 日本", path: "/srv" }
+    maybe: Target? = nil
+    a := str.from_enum(count) // error: str.from_enum takes an enum value, not an int // hint: int.to_str writes an int as text
+    b := str.from_enum("Staging") // error: str.from_enum takes an enum value, not a str // hint: it writes the name of an enum value's member
+    c := str.from_enum(repo) // error: str.from_enum takes an enum value, not a Repo // hint: it writes the name of an enum value's member
+    d := str.from_enum(maybe) // error: str.from_enum takes an enum value, not a Target? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
+    e := str.from_enum(30s) // error: str.from_enum takes an enum value, not a duration // hint: duration.to_str writes a duration as text
+    $ echo #{a} #{b} #{c} #{d} #{e} 日本
+  }
+}
