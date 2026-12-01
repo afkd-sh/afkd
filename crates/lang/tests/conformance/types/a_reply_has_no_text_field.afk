@@ -4,7 +4,7 @@
 // `text`. A typed agent's call gives a result, so it does not stand where the type is
 // wanted.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
-import "@test/scribe"
+import "@test/scribe"; import "std:int"
 
 Bad_File :: struct { path: str, reason: str }
 
@@ -29,6 +29,6 @@ site :: service(manual) {
     // error-next: scribe.Reply has no field "text" // hint: its fields are value, score, tags and verdict
     $ echo "#{w.text}"
     n := keep(r) // error: expected list[Bad_File], found result[list[Bad_File], claude.Error]
-    $ echo "#{n}"
+    $ echo "#{int.to_str(n)}"
   }
 }

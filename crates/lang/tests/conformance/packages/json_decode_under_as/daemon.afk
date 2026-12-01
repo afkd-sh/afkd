@@ -2,7 +2,7 @@
 // spec: 14.10, 12.5
 // Under `as`, json.decode is called by the file's own name for its package, and the type in
 // its brackets names a struct of another package as a parameter's type does.
-import "afkd"; import "svc:manual"; import "std:json" as j
+import "afkd"; import "svc:manual"; import "std:json" as j; import "std:int"; import "std:bool"
 import "shared"
 
 stars :: service(manual) {
@@ -11,12 +11,12 @@ stars :: service(manual) {
     match j.decode[list[shared.Repo]](page.stdout) {
       Ok(repos) => {
         for repo in repos {
-          $ echo #{repo.url} #{repo.stars}
+          $ echo #{repo.url} #{int.to_str(repo.stars)}
         }
       }
       Err(err) => fail("#{err.path}: #{err.message}")
     }
     first: shared.Repo? = ok(j.decode[shared.Repo?](page.stdout))
-    $ echo #{first == nil}
+    $ echo #{bool.to_str(first == nil)}
   }
 }

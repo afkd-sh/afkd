@@ -2,12 +2,12 @@
 // spec: 4.9, 4.10, 4
 // Two lines, one from a `$` line and one an `exec` call wrote and the run read back, then
 // a failure: its reason after them, on a line of its own.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     $ echo "Zoë: 日本 🦀"
     r := ok(exec(["printf", "%s|%s\n", "line two", "from exec ✓"])) ?? fail("exec failed")
-    fail("stopped after #{len(r.stdout)} bytes of exec's stdout ✗")
+    fail("stopped after #{int.to_str(len(r.stdout))} bytes of exec's stdout ✗")
   }
 }

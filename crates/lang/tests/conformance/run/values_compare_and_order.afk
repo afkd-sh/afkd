@@ -2,18 +2,18 @@
 // spec: 3.3
 // `==` compares lists and maps item by item and structs field by field, `-0.0` equals
 // `0.0`, a duration is its length however it is written, and strings order byte-wise.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 Repo :: struct { path: str, checks: list[str] }
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{"Z" < "a"} #{"é" > "z"} #{"release/1.9" < "release/2.0"} #{"日本" >= "日"}
-    $ echo #{[ 1, 2 ] == [ 1, 2 ]} #{[ 1, 2 ] != [ 2, 1 ]} #{{ a: 1, b: 2 } == { b: 2, a: 1 }}
-    $ echo #{-0.0 == 0.0} #{90m == 1h30m} #{7d == 168h} #{1s500ms > 1s}
+    $ echo #{bool.to_str("Z" < "a")} #{bool.to_str("é" > "z")} #{bool.to_str("release/1.9" < "release/2.0")} #{bool.to_str("日本" >= "日")}
+    $ echo #{bool.to_str([ 1, 2 ] == [ 1, 2 ])} #{bool.to_str([ 1, 2 ] != [ 2, 1 ])} #{bool.to_str({ a: 1, b: 2 } == { b: 2, a: 1 })}
+    $ echo #{bool.to_str(-0.0 == 0.0)} #{bool.to_str(90m == 1h30m)} #{bool.to_str(7d == 168h)} #{bool.to_str(1s500ms > 1s)}
     a := Repo{ path: "/srv/日本", checks: [ "cargo test" ] }
     b := Repo{ path: "/srv/日本", checks: [ "cargo test" ] }
     c := Repo{ path: "/srv/日本", checks: [ ] }
-    $ echo #{a == b} #{a != c}
+    $ echo #{bool.to_str(a == b)} #{bool.to_str(a != c)}
   }
 }

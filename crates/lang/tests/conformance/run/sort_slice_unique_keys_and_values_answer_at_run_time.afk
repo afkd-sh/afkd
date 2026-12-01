@@ -8,38 +8,38 @@
 // `map.values` read a map in its byte-wise key order, `map.keys` of a map keyed by an enum
 // giving back its members. A `math` sum of what `list.sort` or `list.slice` gives is of its
 // item type, so an empty `list[float]` sums to `0.0`.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:map"; import "std:math"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:map"; import "std:math"; import "std:int"; import "std:float"; import "std:bool"
 import "std:str"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     words := list.sort([ "Émile", "apple", "Zebra", "日本", "", "apple" ])
-    $ echo #{len(words)} #{join(words)}
+    $ echo #{int.to_str(len(words))} #{join(words)}
     ns := list.sort([ 3, 9_223_372_036_854_775_807, -1, 0, -42 ])
-    $ echo #{ns[0] ?? 0} #{ns[1] ?? 0} #{ns[2] ?? 0} #{ns[3] ?? 0} #{ns[4] ?? 0}
+    $ echo #{int.to_str(ns[0] ?? 0)} #{int.to_str(ns[1] ?? 0)} #{int.to_str(ns[2] ?? 0)} #{int.to_str(ns[3] ?? 0)} #{int.to_str(ns[4] ?? 0)}
     zs := list.sort([ 2.5, -0.0, 0.0, -1.5 ])
-    $ echo #{zs[0] ?? 0.0} #{zs[1] ?? 0.0} #{zs[2] ?? 0.0} #{zs[3] ?? 0.0}
+    $ echo #{float.to_str(zs[0] ?? 0.0)} #{float.to_str(zs[1] ?? 0.0)} #{float.to_str(zs[2] ?? 0.0)} #{float.to_str(zs[3] ?? 0.0)}
     none: list[str] = [ ]
-    $ echo #{len(list.reverse(none))} #{join(list.reverse([ "only" ]))} #{join(list.reverse(words))}
+    $ echo #{int.to_str(len(list.reverse(none)))} #{join(list.reverse([ "only" ]))} #{join(list.reverse(words))}
     branches := [ "fix/login", "feat/日本", "chore/deps", "docs" ]
     $ echo #{join(list.slice(branches, 1, to=3))} + #{join(list.slice(branches, 2))} + #{join(list.slice(branches, 3, to=99))} + #{join(list.slice(branches, 9))} + #{join(list.slice(branches, 3, to=1))} + #{join(list.slice(branches, -5, to=2))} + #{join(list.slice(branches, 0, to=nil))}
     title := "naïve — 素朴 🦀"
     $ echo [#{str.slice(title, 0, to=5)}] [#{str.slice(title, 6, to=7)}] [#{str.slice(title, 8)}] [#{str.slice(title, 11, to=50)}] [#{str.slice(title, 20)}] [#{str.slice(title, 4, to=2)}] [#{str.slice(title, -3, to=1)}] [#{str.slice("", 0)}]
     $ echo #{join(list.unique([ "b", "a", "b", "", "日本", "a", "" ]))}
     once := list.unique([ 0.0, -0.0, 1.0, 1.0 ])
-    $ echo #{len(once)} #{once[0] ?? 0.0} #{once[1] ?? 0.0}
+    $ echo #{int.to_str(len(once))} #{float.to_str(once[0] ?? 0.0)} #{float.to_str(once[1] ?? 0.0)}
     targets := list.unique([ Target.Production, Staging, Production ])
-    $ echo #{len(targets)} #{targets[0] == Production} #{targets[1] == Staging}
+    $ echo #{int.to_str(len(targets))} #{bool.to_str(targets[0] == Production)} #{bool.to_str(targets[1] == Staging)}
     mirrors := list.unique([ Mirror{ name: "日本", port: 1 }, Mirror{ name: "web", port: 2 }, Mirror{ name: "日本", port: 1 } ])
-    $ echo #{len(mirrors)} #{(mirrors[0] ?? fail("no mirror")).name} #{(mirrors[1] ?? fail("no mirror")).name}
+    $ echo #{int.to_str(len(mirrors))} #{(mirrors[0] ?? fail("no mirror")).name} #{(mirrors[1] ?? fail("no mirror")).name}
     $ echo #{join(map.keys(OWNERS))} + #{join(map.values(OWNERS))}
     mut seen: map[Target, int] = { }
     seen[Staging] = 1
     seen[targets[0] ?? Production] = 2
-    $ echo #{map.keys(seen)[0] ?? Staging},#{map.keys(seen)[1] ?? Staging} #{map.values(seen)[0] ?? 0} #{map.values(seen)[1] ?? 0}
+    $ echo #{str.from_enum(map.keys(seen)[0] ?? Target.Staging)},#{str.from_enum(map.keys(seen)[1] ?? Target.Staging)} #{int.to_str(map.values(seen)[0] ?? 0)} #{int.to_str(map.values(seen)[1] ?? 0)}
     nothing: map[str, int] = { }
-    $ echo #{len(map.keys(nothing))} #{len(map.values(nothing))}
-    $ echo #{math.sum(list.sort([ 2.5, -1.25, 0.5 ]))} #{math.sum(list.slice(list.sort([ 2.5 ]), 1))} #{math.max(list.unique([ 3, 9, 3 ]))}
+    $ echo #{int.to_str(len(map.keys(nothing)))} #{int.to_str(len(map.values(nothing)))}
+    $ echo #{float.to_str(math.sum(list.sort([ 2.5, -1.25, 0.5 ])))} #{float.to_str(math.sum(list.slice(list.sort([ 2.5 ]), 1)))} #{int.to_str(math.max(list.unique([ 3, 9, 3 ])))}
   }
 }
 

@@ -4,11 +4,11 @@
 // value, an argument and an interpolation, through an `else if` chain, and from a block
 // whose last line is its value, the lines above it run first. A typed local gives its
 // type to each branch, so one branch's `nil` fits a `T?`.
-import "std:io"
+import "std:io"; import "std:int"
 
 sign :: proc(n: int) -> str {
   word := if n < 0 { "minus" } else if n == 0 { "zero" } else { "plus" }
-  "#{n} is #{word}"
+  "#{int.to_str(n)} is #{word}"
 }
 
 banner :: proc(title: str, wide: bool) -> str {
@@ -18,12 +18,12 @@ banner :: proc(title: str, wide: bool) -> str {
   } else {
     len(title)
   }
-  "#{title} (#{width})"
+  "#{title} (#{int.to_str(width)})"
 }
 
 owner :: proc(name: str, claimed: bool) -> str {
   io.println(if claimed { "claimed by #{name}" } else { "free — 空き" })
-  io.println("lane #{if claimed { 1 } else { 0 }}")
+  io.println("lane #{int.to_str(if claimed { 1 } else { 0 })}")
   who: str? = if claimed { name } else { nil }
   who ?? "nobody"
 }

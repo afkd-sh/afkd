@@ -3,11 +3,11 @@
 // A slot whose parameters leave out their types runs with what its kind or its struct passes:
 // the run's own slot reads the run, and a struct constant's proc fields take an int, a string
 // and a list as their struct types them.
-import "svc:manual"
+import "svc:manual"; import "std:bool"; import "std:int"
 
 site :: service(manual) {
   on_run proc(run) {
-    $ echo #{run.id != ""}
+    $ echo #{bool.to_str(run.id != "")}
     STAGING.label(41, "Zoë — 本番 ✓")
     $ echo #{STAGING.pick([ "a.example", "b.example" ])}
   }
@@ -20,7 +20,7 @@ Target :: struct {
 
 STAGING :: Target {
   label proc(n, name) {
-    $ echo #{n + 1} #{name}
+    $ echo #{int.to_str(n + 1)} #{name}
   }
   pick proc(hosts) {
     return hosts[len(hosts) - 1] ?? ""

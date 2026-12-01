@@ -3,7 +3,7 @@
 // A `jailed` block reads the locals and parameters around it as copies, so it changes none:
 // not by assignment, nor as a `mut` argument, nor by `map.delete`. A local it declares itself
 // is its own, and it gives a new value back as its own value.
-import "afkd"; import "std:list"; import "std:map"
+import "afkd"; import "std:list"; import "std:map"; import "std:int"
 
 work_jail :: jail { network [ ] }
 
@@ -18,5 +18,5 @@ go :: proc(dir: str, key: str) -> str {
     own = "#{own}/y"
     own
   }
-  "#{moved} #{len(xs)} #{len(m)}"
+  "#{moved} #{int.to_str(len(xs))} #{int.to_str(len(m))}"
 }

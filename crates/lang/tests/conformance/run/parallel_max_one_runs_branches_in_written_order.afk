@@ -1,12 +1,12 @@
 // case: run
 // spec: 4.11
 // Under `max=1` the branches of a `parallel for` run one at a time, in the order written.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     parallel(max=1) for n in [ 3, 1, 2 ] {
-      $ echo #{n}
+      $ echo #{int.to_str(n)}
     }
   }
 }

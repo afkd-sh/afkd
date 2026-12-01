@@ -2,7 +2,7 @@
 // spec: 1.5, 5.4
 // Each kind a block may declare (§4.4), a local proc's parameters and its own local
 // definitions included; correctly named ones report nothing.
-import "ai:claude"
+import "ai:claude"; import "std:int"
 
 review :: proc(_diff: str) {
   maxTries :: 3 // error: constant "maxTries" is not UPPER_SNAKE // hint: rename it to "MAX_TRIES"
@@ -24,5 +24,5 @@ fine :: proc(diff: str) {
     $ echo #{text}
   }
   helper(diff)
-  ask critic("review #{diff}, at most #{MAX_TRIES} times") // error: the result[str, claude.Error] that ask critic(…) returns is never used // hint: match it, as in match ask critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask critic(…)
+  ask critic("review #{diff}, at most #{int.to_str(MAX_TRIES)} times") // error: the result[str, claude.Error] that ask critic(…) returns is never used // hint: match it, as in match ask critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask critic(…)
 }

@@ -5,7 +5,7 @@
 // result's `Err(e)` and `Ok(v)`, and on an enum member with places. An `if` with an `else`
 // is a value, as the last line of a proc or the right of a `:=`. The same procs run at load,
 // through the constants, and in the run, and give the same.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 Step :: enum { Passed, Failed(str, int) }
 
@@ -42,7 +42,7 @@ ok_or :: proc(name: str) -> str {
 detail :: proc(step: Step) -> str {
   mut out := "skipped"
   if Failed(why, code) := step {
-    out = "#{why} #{code}"
+    out = "#{why} #{int.to_str(code)}"
   }
   out
 }
@@ -82,11 +82,11 @@ site :: service(manual) {
     $ echo #{grade("ops", Failed("赤", 2))}
     $ echo #{grade("ops", Passed)}
     $ echo #{grade("web", Passed)}
-    $ echo #{lane("ops")} #{lane("web")}
+    $ echo #{int.to_str(lane("ops"))} #{int.to_str(lane("web"))}
     $ echo #{LOADED_ERR}
     $ echo #{LOADED_OK}
     $ echo #{LOADED_DETAIL}
     $ echo #{LOADED_GRADE}
-    $ echo #{LOADED_LANE}
+    $ echo #{int.to_str(LOADED_LANE)}
   }
 }

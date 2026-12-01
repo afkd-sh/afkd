@@ -3,7 +3,7 @@
 // A reply type after an arrow is an error from the arrow to the type's end, whose hint
 // writes the brackets: the name and the reply type as written, an optional one included.
 // It still reads as the brackets would, so the uses report nothing more.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 
 Bad_File :: struct { path: str, reason: str }
 
@@ -24,6 +24,6 @@ site :: service(manual) {
     first := files(finder)
     again := tally()
     n := ok(ask again("count"))
-    $ echo "#{first} #{n ?? 0}"
+    $ echo "#{int.to_str(first)} #{int.to_str(n ?? 0)}"
   }
 }

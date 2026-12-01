@@ -12,7 +12,7 @@ import "afkd"; import "std:io"
 import "ai:claude"; import "ai:codex"
 import "svc:manual"
 import "@test/kanban"
-import "std:fn"
+import "std:fn"; import "std:int"; import "std:float"
 
 /// How sure a finding is.
 Level :: enum { Low, High }
@@ -77,7 +77,7 @@ file_finding :: proc(
   ~reviewer: str? = nil,
   ~urgent: bool,
 ) -> str {
-  "#{path}:#{line}:#{score}"
+  "#{path}:#{int.to_str(line)}:#{float.to_str(score)}"
 }
 
 /// Posts a comment on a card.

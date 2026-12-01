@@ -4,7 +4,7 @@
 // skips the rest of its body and runs on, the outer loop is untouched. One in a match arm
 // skips as well, and one inside a `with` ends the scope first, so its variables are gone
 // and its lane place is given back to the next block that waits for it.
-import "afkd"; import "svc:manual"; import "std:env"
+import "afkd"; import "svc:manual"; import "std:env"; import "std:int"
 
 heavy :: queue
 
@@ -15,9 +15,9 @@ site :: service(manual) {
         if word == "skip" {
           continue
         }
-        $ echo #{i} #{word}
+        $ echo #{int.to_str(i)} #{word}
       }
-      $ echo after #{i}
+      $ echo after #{int.to_str(i)}
     }
     for code in [ "0", "1", "0" ] {
       exited := $ exit #{code}
@@ -28,7 +28,7 @@ site :: service(manual) {
       $ echo exited #{code}
     }
     for n in [ 1, 2 ] {
-      with env.vars({ CASE_C: "loop #{n}" }) {
+      with env.vars({ CASE_C: "loop #{int.to_str(n)}" }) {
         $ echo "[$CASE_C]"
         continue
       }
@@ -36,7 +36,7 @@ site :: service(manual) {
     $ echo "[${CASE_C-unset}]"
     for n in [ 1, 2 ] {
       with queue(heavy) {
-        $ echo lane #{n}
+        $ echo lane #{int.to_str(n)}
         continue
       }
     }

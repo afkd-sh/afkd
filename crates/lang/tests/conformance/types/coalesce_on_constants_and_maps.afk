@@ -3,7 +3,7 @@
 // `PORTS["api"]` and `(PORTS)["api"]` are map reads, an `int?` whatever their
 // parentheses, so `??` takes them, and a key the constant lacks is a load error, `??` or
 // not. `m["blog"] ?? m["api"]` is a `str?`, which chains.
-import "std:env"
+import "std:env"; import "std:int"
 
 PORTS :: { blog: 8788, api: 8789 }
 API   :: env.get("HOOK_API") ?? "dev-hook"
@@ -13,7 +13,7 @@ MIXED :: env.get("HOOK_API") ?? 1 // error: expected str, found int // hint: wri
 LOOSE :: (PORTS)["api"] ?? 8000
 
 hook :: proc(n: int, m: map[str, str]) {
-  a := env.get("HOOK_#{n}") ?? ""
+  a := env.get("HOOK_#{int.to_str(n)}") ?? ""
   b := m["blog"] ?? "x"
   c := m["web-ui"] ?? "y"
   d := (m["api"]) ?? "z"
@@ -23,5 +23,5 @@ hook :: proc(n: int, m: map[str, str]) {
   h := m["blog"] ?? m["api"] ?? "日本 none"
   _i := m["blog"] ?? nil // error: expected str, found nil // hint: only a str? holds nil; a str never does
   _j := (PORTS)["api"] ?? 1
-  $ echo #{a} #{b} #{c} #{d} #{e} #{h} #{LOOSE}
+  $ echo #{a} #{b} #{c} #{d} #{e} #{h} #{int.to_str(LOOSE)}
 }

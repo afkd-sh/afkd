@@ -3,7 +3,7 @@
 // A string is built with `#{…}` and `x = "#{x}…"` appends to any string place (§3.2, §7.3);
 // `+` joins no strings. An interpolated string is a `str` wherever it stands, beside `==`
 // too.
-import "std:env"
+import "std:env"; import "std:int"; import "std:bool"
 
 BASE :: "/srv/日本"
 URL  :: "#{BASE}/api"
@@ -16,7 +16,7 @@ joins :: proc(first: str, last: str, mut name: str, ~n: int, ~key: str) {
   full: str = "#{first} #{last}"
   same: bool = "a#{first}" == last
   mut label := "#{name}-日本 🦀"
-  label = "#{label} (#{n})"
+  label = "#{label} (#{int.to_str(n)})"
   name = "#{name}\n"
   mut m: map[str, str] = { k: "v" }
   m["k"] = "#{m["k"] ?? ""}x"
@@ -27,5 +27,5 @@ joins :: proc(first: str, last: str, mut name: str, ~n: int, ~key: str) {
   if t != nil {
     $ echo #{"#{t}/x"}
   }
-  $ echo #{full} #{same} #{label} #{name} #{join(URL, label)} #{xs[0] ?? ""}
+  $ echo #{full} #{bool.to_str(same)} #{label} #{name} #{join(URL, label)} #{xs[0] ?? ""}
 }

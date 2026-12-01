@@ -3,18 +3,18 @@
 // `map.has_key` reads a map's keys, string or enum, after a `map.delete` too; `list.contains`
 // finds an item by `==`, `-0.0` equal to `0.0`, and an empty list holds nothing. `!` negates
 // either.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:map"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:map"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     mut m := { keep: 1, "日本": 2 }
     map.delete(mut m, "keep")
-    $ echo #{map.has_key(m, "keep")} #{map.has_key(m, "日本")} #{!map.has_key(m, "keep")} #{map.has_key(SITES, "web-ui")} #{map.has_key({ a: 1 }, "b")}
+    $ echo #{bool.to_str(map.has_key(m, "keep"))} #{bool.to_str(map.has_key(m, "日本"))} #{bool.to_str(!map.has_key(m, "keep"))} #{bool.to_str(map.has_key(SITES, "web-ui"))} #{bool.to_str(map.has_key({ a: 1 }, "b"))}
     names := [ "naïve — 素朴", "日本 🦀" ]
-    $ echo #{list.contains(names, "日本 🦀")} #{list.contains(names, "日本")} #{!list.contains(names, "x")} #{list.contains([ 1, 2, 3 ], 3)} #{list.contains([ -0.0 ], 0.0)} #{list.contains([ ], "x")}
+    $ echo #{bool.to_str(list.contains(names, "日本 🦀"))} #{bool.to_str(list.contains(names, "日本"))} #{bool.to_str(!list.contains(names, "x"))} #{bool.to_str(list.contains([ 1, 2, 3 ], 3))} #{bool.to_str(list.contains([ -0.0 ], 0.0))} #{bool.to_str(list.contains([ ], "x"))}
     t := Target.Production
     counts: map[Target, int] = { Production: 2 }
-    $ echo #{list.contains(TARGETS, Staging)} #{list.contains(TARGETS, t)} #{map.has_key(counts, t)} #{map.has_key(counts, Staging)}
+    $ echo #{bool.to_str(list.contains(TARGETS, Staging))} #{bool.to_str(list.contains(TARGETS, t))} #{bool.to_str(map.has_key(counts, t))} #{bool.to_str(map.has_key(counts, Staging))}
   }
 }
 

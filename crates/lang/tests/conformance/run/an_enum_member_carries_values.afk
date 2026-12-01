@@ -4,7 +4,7 @@
 // match binds its values by position, `_` binding nothing. `==` and `!=` compare member
 // and values both, and a member that carries nothing never equals one that carries
 // values, whichever side holds it, in code, in a constant and inside `list.contains`.
-import "afkd"; import "svc:manual"; import "std:io"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:list"; import "std:bool"; import "std:int"; import "std:duration"
 
 Ran :: struct { sha: str, took: duration }
 
@@ -30,12 +30,12 @@ site :: service(manual) {
     report("constant", LANE)
     q: Build = Queued
     red := Build.Failed("x", 1)
-    io.println("#{q == red} #{q != red} #{red == q} #{red != q}")
-    io.println("#{Q} #{NOT} #{SAME}")
-    io.println("#{list.contains([ Build.Failed("x", 1) ], Queued)} #{list.contains([ Build.Queued, red ], Failed("x", 1))}")
-    io.println("#{red == Failed("x", 2)} #{red == Failed("y", 1)} #{red == Running(1)}")
-    io.println("#{state_of("web") == Done(Ran{ sha: "a1b2c3", took: 90s })}")
-    io.println("#{state_of("docs") != Changes([ "rename x" ])}")
+    io.println("#{bool.to_str(q == red)} #{bool.to_str(q != red)} #{bool.to_str(red == q)} #{bool.to_str(red != q)}")
+    io.println("#{bool.to_str(Q)} #{bool.to_str(NOT)} #{bool.to_str(SAME)}")
+    io.println("#{bool.to_str(list.contains([ Build.Failed("x", 1) ], Queued))} #{bool.to_str(list.contains([ Build.Queued, red ], Failed("x", 1)))}")
+    io.println("#{bool.to_str(red == Failed("x", 2))} #{bool.to_str(red == Failed("y", 1))} #{bool.to_str(red == Running(1))}")
+    io.println("#{bool.to_str(state_of("web") == Done(Ran{ sha: "a1b2c3", took: 90s }))}")
+    io.println("#{bool.to_str(state_of("docs") != Changes([ "rename x" ]))}")
   }
 }
 
@@ -58,13 +58,13 @@ state_of :: proc(name: str) -> Build {
 report :: proc(name: str, b: Build = Running(7)) {
   match b {
     Queued => io.println("#{name} waits")
-    Running(lane) => io.println("#{name} on lane #{lane}")
+    Running(lane) => io.println("#{name} on lane #{int.to_str(lane)}")
     Failed(why, _) => io.println("#{name}: #{why}")
     Changes(items) => {
       for item in items {
         io.println("#{name} changes: #{item}")
       }
     }
-    Done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
+    Done(ran) => $ echo #{name} #{ran.sha} #{duration.to_str(ran.took)}
   }
 }

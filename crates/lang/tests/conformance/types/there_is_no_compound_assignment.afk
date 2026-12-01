@@ -4,6 +4,8 @@
 // whatever its place holds, and its hint writes the assignment out. A value that is itself a
 // binary expression is written in parentheses. On a list, `xs += [ item ]` with one item written
 // in place gets `list.push`, and any other `xs += ys` gets `list.concat`.
+import "std:int"; import "std:duration"; import "std:bool"
+
 numbers :: proc(mut n: int, mut pause: duration) {
   n += 1 // error: there is no += // hint: write n = n + 1
   n -= 1 // error: there is no -= // hint: write n = n - 1
@@ -14,7 +16,7 @@ numbers :: proc(mut n: int, mut pause: duration) {
   pause -= 5s // error: there is no -= // hint: write pause = pause - 5s
   pause *= 2 // error: there is no *= // hint: write pause = pause * 2
   pause /= 2 // error: there is no /= // hint: write pause = pause / 2
-  $ echo #{n} #{pause}
+  $ echo #{int.to_str(n)} #{duration.to_str(pause)}
 }
 
 texts :: proc(mut label: str, mut hint: str?) {
@@ -36,7 +38,7 @@ lists :: proc(mut xs: list[str], ys: list[str]) {
   xs += [ "日本 ✓" ] // error: there is no += // hint: write list.push(mut xs, "日本 ✓")
   xs += ys // error: there is no += // hint: write xs = list.concat(xs, ys)
   xs += [ "a", "b" ] // error: there is no += // hint: write xs = list.concat(xs, [ "a", "b" ])
-  $ echo #{len(xs)}
+  $ echo #{int.to_str(len(xs))}
 }
 
 maps :: proc(mut m: map[str, int], mut flag: bool) {
@@ -46,5 +48,5 @@ maps :: proc(mut m: map[str, int], mut flag: bool) {
   m["k"] /= 2 // error: there is no /= // hint: write m["k"] = m["k"] / 2
   flag &&= true // error: there is no &&= // hint: write flag = flag && true
   flag ||= false // error: there is no ||= // hint: write flag = flag || false
-  $ echo #{len(m)} #{flag}
+  $ echo #{int.to_str(len(m))} #{bool.to_str(flag)}
 }

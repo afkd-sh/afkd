@@ -4,7 +4,7 @@
 // are functions of `std:list`, `std:map` and `std:str`, so a bare call is an unknown name whose
 // hint names the package's function, `str` and `list` both for `contains` and `slice`, however
 // the file imports.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -19,6 +19,6 @@ site :: service(manual) {
     g := values(m) // error: unknown name "values" // hint: did you mean "map.values()"?
     h := has_key(m, "blog") // error: unknown name "has_key" // hint: did you mean "map.has_key()"?
     delete_key(m, "blog") // error: unknown name "delete_key"
-    $ echo #{a} #{len(b)} #{len(c)} #{len(d)} #{len(e)} #{len(f)} #{len(g)} #{h}
+    $ echo #{a} #{int.to_str(len(b))} #{int.to_str(len(c))} #{int.to_str(len(d))} #{int.to_str(len(e))} #{int.to_str(len(f))} #{int.to_str(len(g))} #{h}
   }
 }

@@ -1,5 +1,6 @@
 // case: check
 // spec: 14.20
+import "std:int"
 import "std:rnd"
 
 main :: proc() {
@@ -8,5 +9,5 @@ main :: proc() {
   if rnd.float() < 0.1 {
     $ echo sampled #{id} — 日本 ✓
   }
-  $ echo #{id}: retry in #{wait}s
+  $ echo #{id}: retry in #{int.to_str(wait)}s
 }

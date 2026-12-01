@@ -2,7 +2,7 @@
 // spec: 7.5
 // `key: str? = nil` (§9.5): `nil`, written or passed on from a `str?`, loads as a
 // left-out key does.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:bool"
 
 coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -17,6 +17,6 @@ site :: service(manual) {
     none := claude.session(coder, key=nil)
     passed := open_with()
     keyed := open_with("card — カード #{run.id}")
-    $ echo "#{fresh == none} #{passed == keyed}"
+    $ echo "#{bool.to_str(fresh == none)} #{bool.to_str(passed == keyed)}"
   }
 }

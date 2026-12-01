@@ -3,7 +3,7 @@
 // A proc with type parameters runs through each value read at load that holds it, as the
 // type each fits: a constant's struct field as a list of strings and as a list of ints, a
 // parameter's default left out at the call, a struct constant's setting and its proc field.
-import "afkd"; import "svc:manual"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:int"
 
 Check :: struct { name: str, pick: proc(xs: list[str]) -> str? }
 
@@ -43,7 +43,7 @@ site :: service(manual) {
     count := COUNTS[0] ?? fail("no count")
     hosts := STAGING.checks[0] ?? fail("no hosts check")
     io.println("#{check.name}: #{check.pick(words) ?? "-"}")
-    io.println("#{count.name}: #{count.pick([ 3, 4 ]) ?? 0}")
+    io.println("#{count.name}: #{int.to_str(count.pick([ 3, 4 ]) ?? 0)}")
     io.println("default: #{pick_one([ "日本 ✓", "x" ])}")
     io.println("#{hosts.name}: #{hosts.pick([ "a.example", "b" ]) ?? "-"}")
     io.println("slot: #{STAGING.pick([ "staging.example.com" ]) ?? "-"}")

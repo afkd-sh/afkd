@@ -4,7 +4,7 @@
 // the daemon afkd.connect names, its password written or, as nil, none.
 import "afkd"
 import "std:env"
-import "std:io"
+import "std:io"; import "std:int"
 
 main :: proc(args: list[str]) {
   orion := afkd.connect("orion")
@@ -15,9 +15,9 @@ main :: proc(args: list[str]) {
   }
   _ = afkd.start("selfdev.develop", daemon=lab, wait=false)
   _ = afkd.restart(args[1] ?? "selfdev.develop", wait=true, daemon=lab)
-  _ = afkd.run("develop.#{len(args)}", wait=true, daemon=orion)
+  _ = afkd.run("develop.#{int.to_str(len(args))}", wait=true, daemon=orion)
   match afkd.get_capacity("ops.heavy", daemon=lab) {
-    Ok(now) => io.println("ops.heavy: #{now}")
+    Ok(now) => io.println("ops.heavy: #{int.to_str(now)}")
     Err(err) => io.eprintln("#{err.message}")
   }
   _ = afkd.set_capacity("ops.heavy", 1, daemon=lab)

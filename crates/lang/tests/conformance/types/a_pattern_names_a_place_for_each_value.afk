@@ -3,6 +3,8 @@
 // A member pattern writes one place for each value its member carries, and a member that
 // carries none is matched without parentheses. Coverage, `_` last and one arm per member
 // hold as for any enum, and two places of one pattern never bind one name.
+import "std:int"
+
 Build :: enum { Queued, Running(int), Failed(str, int) }
 
 route :: proc(b: Build) {
@@ -18,7 +20,7 @@ route :: proc(b: Build) {
   }
   match b { // error: match does not cover Failed // hint: add an arm for it: Failed(_, _) => …, or _ => … for the rest
     Queued => $ echo waits
-    Running(lane) => $ echo #{lane}
+    Running(lane) => $ echo #{int.to_str(lane)}
   }
   match b {
     _ => $ echo any
@@ -26,11 +28,11 @@ route :: proc(b: Build) {
   }
   match b {
     Failed(why, _) => $ echo #{why}
-    Failed(_, code) => $ echo #{code} // error: Failed has two arms // note: the first is here (daemon.afk:28) // hint: merge them into one arm
+    Failed(_, code) => $ echo #{int.to_str(code)} // error: Failed has two arms // note: the first is here (daemon.afk:30) // hint: merge them into one arm
     _ => $ echo rest
   }
   match b {
-    Failed(why, why) => $ echo #{why} // error: "why" is already declared // note: the first is here (daemon.afk:33) // hint: rename one
+    Failed(why, why) => $ echo #{int.to_str(why)} // error: "why" is already declared // note: the first is here (daemon.afk:35) // hint: rename one
     _ => $ echo rest
   }
   match b {

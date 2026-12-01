@@ -5,7 +5,7 @@
 // a return, a local, a struct field, a list's item, and an optional in parentheses, and a
 // call through one returns a result of its type. `claude.Agent[str]` is the text agent,
 // and a typed one fits the same type with an optional reply type.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 
 Bad_File :: struct { path: str, reason: str, lines: map[str, int] }
 Crew :: struct { finder: claude.Agent[list[Bad_File]], count: codex.Agent[int] }
@@ -84,23 +84,23 @@ site :: service(manual) {
     t: codex.Session[int] = codex.session(b)
     r: result[list[Bad_File], claude.Error] = ask a("find the invalid files — 日本")
     q: result[int, codex.Error] = ask b("how many?")
-    $ echo "#{review(a)} #{tally(b)} #{len(follow(s))} #{follow_count(t)} #{found(r)} #{counted(q)}"
+    $ echo "#{int.to_str(review(a))} #{int.to_str(tally(b))} #{int.to_str(len(follow(s)))} #{int.to_str(follow_count(t))} #{int.to_str(found(r))} #{int.to_str(counted(q))}"
     picked: list[Bad_File] = ok(ask (pick())("go")) ?? []
     n: int = ok(ask (pick_count())("go")) ?? 0
     more: list[Bad_File] = ok(ask (open_files())("and now?")) ?? []
     total: int = ok(ask (open_count())("and now?")) ?? 0
     asked: list[Bad_File] = ok(consult()) ?? []
     k: int = ok(ask_count()) ?? 0
-    $ echo "#{len(picked)} #{n} #{len(more)} #{total} #{len(asked)} #{k}"
+    $ echo "#{int.to_str(len(picked))} #{int.to_str(n)} #{int.to_str(len(more))} #{int.to_str(total)} #{int.to_str(len(asked))} #{int.to_str(k)}"
     agents: list[claude.Agent[list[Bad_File]]] = [ a, pick() ]
     for each in agents {
-      $ echo "#{review(each)}"
+      $ echo "#{int.to_str(review(each))}"
     }
     crew := Crew{ finder, count }
     maybe: claude.Agent[list[Bad_File]]? = nil
     if maybe != nil {
-      $ echo "#{review(maybe)}"
+      $ echo "#{int.to_str(review(maybe))}"
     }
-    $ echo "#{review(crew.finder)} #{tally(crew.count)} #{loose(finder)} #{text(plain)}"
+    $ echo "#{int.to_str(review(crew.finder))} #{int.to_str(tally(crew.count))} #{int.to_str(loose(finder))} #{text(plain)}"
   }
 }

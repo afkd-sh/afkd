@@ -3,6 +3,8 @@
 // A case no arm takes, an arm after `_`, two arms for one case, a pattern of the other
 // kind of value, a member the enum lacks, and a value that is no result or enum: each is
 // the one error, naming the case.
+import "std:int"
+
 Level :: enum { Low, Medium, High }
 
 lane_of :: proc(name: str) -> result[int, str] {
@@ -11,7 +13,7 @@ lane_of :: proc(name: str) -> result[int, str] {
 
 route :: proc(name: str, level: Level, maybe: Level?) {
   match lane_of(name) { // error: match does not cover Err // hint: add an arm for it: Err(e) => …, or _ => … for the rest
-    Ok(lane) => $ echo #{lane}
+    Ok(lane) => $ echo #{int.to_str(lane)}
   }
   match lane_of(name) { // error: match does not cover Ok // hint: add an arm for it: Ok(v) => …, or _ => … for the rest
     Err(e) => $ echo #{e}
@@ -28,13 +30,13 @@ route :: proc(name: str, level: Level, maybe: Level?) {
     Low => $ echo calm // error: this arm never runs: _ above takes every case // hint: move _ last, or drop this arm
   }
   match lane_of(name) {
-    Ok(lane) => $ echo #{lane}
-    Ok(other) => $ echo #{other} // error: Ok has two arms // note: the first is here (daemon.afk:31) // hint: merge them into one arm
+    Ok(lane) => $ echo #{int.to_str(lane)}
+    Ok(other) => $ echo #{int.to_str(other)} // error: Ok has two arms // note: the first is here (daemon.afk:33) // hint: merge them into one arm
     Err(_) => $ echo none
   }
   match level {
     Low => $ echo calm
-    Low => $ echo again // error: Low has two arms // note: the first is here (daemon.afk:36) // hint: merge them into one arm
+    Low => $ echo again // error: Low has two arms // note: the first is here (daemon.afk:38) // hint: merge them into one arm
     _ => $ echo rest
   }
   match lane_of(name) {

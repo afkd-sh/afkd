@@ -5,7 +5,7 @@
 // writes the block, with its reply type after `->` and each named argument as a setting. The
 // call is still bound and checked, so the agent is what it was and nothing else is
 // reported. A local whose settings the code works out is `writer := claude.agent(…)`.
-import "afkd"; import "svc:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:bool"
 import "@test/kanban"
 
 Verdict :: struct { pass: bool, notes: str }
@@ -39,6 +39,6 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     slotted :: claude.agent[Verdict](model="sonnet") // error: an agent declared with :: is a block: agent(claude) { … } // hint: write slotted :: agent(claude) -> Verdict { model "sonnet" }
     verdict: Verdict = ok(ask slotted("review")) ?? Verdict{ pass: false, notes: "" }
-    $ echo "#{verdict.pass} #{review("diff", true)}"
+    $ echo "#{bool.to_str(verdict.pass)} #{review("diff", true)}"
   }
 }

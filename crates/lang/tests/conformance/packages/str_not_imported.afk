@@ -4,7 +4,7 @@
 // namespace's, and a bare `split`, `trim` or another of its calls is an unknown name whose
 // hint is the std one. A bare `join` or `replace` names both packages that hold one. A
 // `list.contains` without `std:list` is the missing import, as `str.split` is.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 
 tidy :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -21,6 +21,6 @@ tidy :: service(manual) {
     k := list.contains("rapport — 日本", "日本") // error: list is not imported in this file // hint: add import "std:list" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: expected a list, found str // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
     l := trim_start("  a b \n") // error: unknown name "trim_start" // hint: did you mean "str.trim_start()"?
     m := trim_end("  a b \n") // error: unknown name "trim_end" // hint: did you mean "str.trim_end()"?
-    $ echo #{len(a)} #{len(b)} #{c} #{len(d)} #{e} #{f} #{g} #{h} #{i} #{j} #{k} #{l} #{m}
+    $ echo #{int.to_str(len(a))} #{int.to_str(len(b))} #{c} #{int.to_str(len(d))} #{e} #{f} #{g} #{h} #{i} #{j} #{bool.to_str(k)} #{l} #{m}
   }
 }

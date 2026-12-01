@@ -2,12 +2,12 @@
 // spec: 14.15, 4.13
 // A float is never NaN, so a negative base to a fractional power fails the run, its
 // operands written as floats are.
-import "afkd"; import "svc:manual"; import "std:math"
+import "afkd"; import "svc:manual"; import "std:math"; import "std:float"
 
 ledger :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{math.pow(-8.0, 3.0)} — 日本 ✓
+    $ echo #{float.to_str(math.pow(-8.0, 3.0))} — 日本 ✓
     root := math.pow(-8.0, 0.5)
-    $ echo never #{root}
+    $ echo never #{float.to_str(root)}
   }
 }

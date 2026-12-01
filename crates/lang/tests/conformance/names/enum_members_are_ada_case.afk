@@ -5,7 +5,7 @@
 // `result`, `list` or `map` is a member, so it is reported like any other, a local enum's
 // members are held to it too, and members cased as a type report nothing, written bare in
 // code and in a setting.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:str"
 
 Step :: enum { Fetch, on_fail } // error: enum member "on_fail" is not cased as a type // hint: an enum member's name starts with a capital and holds a small letter: rename it to "On_Fail"
 Review :: enum { Open, InReview }
@@ -32,6 +32,6 @@ advance :: proc(stage: Stage) -> Stage {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     next := advance(Canary)
-    $ echo #{next} #{STAGING.stage} #{run.id}
+    $ echo #{str.from_enum(next)} #{str.from_enum(STAGING.stage)} #{run.id}
   }
 }

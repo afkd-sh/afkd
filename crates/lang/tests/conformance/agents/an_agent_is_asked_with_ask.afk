@@ -6,7 +6,7 @@
 // settings its kind lets a call set. `ask` binds to the call alone, so `??` takes the reply,
 // `match` reads it as a statement and as a value, and a multi-line prompt stays in the
 // parentheses.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 
 import "@test/scribe"
 
@@ -90,7 +90,7 @@ site :: service(manual) {
       #{p}
       `
     )
-    $ echo "#{said} #{set} #{checked} #{drafted.value} #{field} #{again} #{value} #{len(listed)} #{wrapped} #{ok(long) ?? ""}"
-    $ echo "#{held(critic, p)} #{made("sonnet", p)} #{counted(p)} #{verdict(p)}"
+    $ echo "#{said} #{set} #{checked} #{drafted.value} #{field} #{again} #{value} #{int.to_str(len(listed))} #{wrapped} #{ok(long) ?? ""}"
+    $ echo "#{held(critic, p)} #{made("sonnet", p)} #{int.to_str(counted(p))} #{verdict(p)}"
   }
 }

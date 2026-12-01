@@ -4,7 +4,7 @@
 // counted and a `~` one never: once per proc at its name, once per proc type at the name
 // it is the type of, through a `?`, and where it starts when nested with no name. A slot
 // written in place has the signature its kind or its struct sets, so it is not counted.
-import "afkd"
+import "afkd"; import "std:int"; import "std:bool"; import "std:duration"
 import "@test/kanban"
 
 KANBAN_BOARD   :: "b0ard1d"
@@ -16,15 +16,15 @@ sync_dir :: proc(from: str, to: str, mode: str) {
 }
 
 release :: proc(tag: str, site: str, dir: str, ~notes: list[str] = [ ], ~dry := false, ~via: str) {
-  $ echo #{tag} #{site} #{dir} #{len(notes)} #{dry} #{via}
+  $ echo #{tag} #{site} #{dir} #{int.to_str(len(notes))} #{bool.to_str(dry)} #{via}
 }
 
 ship :: proc(t: str, m: map[str, int], site: str, names: list[str]) { // warning: `ship` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
-  $ echo "#{t} → #{site} 日本" #{len(m)} #{len(names)}
+  $ echo "#{t} → #{site} 日本" #{int.to_str(len(m))} #{int.to_str(len(names))}
 }
 
 retry :: proc(cmd: str, dir: str, tries: int, pause := 5s) { // warning: `retry` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
-  $ echo #{cmd} #{dir} #{tries} #{pause}
+  $ echo #{cmd} #{dir} #{int.to_str(tries)} #{duration.to_str(pause)}
 }
 
 deploy :: proc(host: str) {
@@ -43,7 +43,7 @@ walk :: proc(
   step: proc(a: str, b: str, c: str, d: str)?, // warning: `step` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
   steps: list[proc(a: str, b: str, c: str, d: str)], // warning: a proc type takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
 ) {
-  $ echo "#{root} #{len(steps)} #{step != nil}"
+  $ echo "#{root} #{int.to_str(len(steps))} #{bool.to_str(step != nil)}"
 }
 
 Job :: struct {
@@ -75,6 +75,6 @@ develop :: service(kanban) {
     $ echo working on #{card.title} #{card.id}
   }
   on_done proc(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    $ echo "#{card.title} landed in #{outcome.duration} ✓"
+    $ echo "#{card.title} landed in #{duration.to_str(outcome.duration)} ✓"
   }
 }

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.3
-
+import "std:str"
 
 MIXED  :: [ "Bash(git push *)", 3, true ] // error: list items share one type: expected str, found int // hint: write "3" // error: list items share one type: expected str, found bool // hint: write "true"
 NESTED :: [ [ 1, 2 ], [ "a" ] ] // error: list items share one type: expected list[int], found list[str] // hint: every item has the first item's type, list[int]
@@ -14,6 +14,6 @@ pick :: proc() -> Site { Api }
 join :: proc() {
   names := [ pick(), Blog ]
   for name in names {
-    $ echo #{name}
+    $ echo #{str.from_enum(name)}
   }
 }

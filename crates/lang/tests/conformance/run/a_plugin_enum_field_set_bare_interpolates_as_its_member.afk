@@ -1,9 +1,9 @@
 // case: run
 // spec: 5.3, 13.3
 // A struct field typed with `@test/tracker`'s enum `Priority`, a list of it, a map of it and its
-// optional take a member bare, and a `$` line interpolates each as the member's name, read off
-// the struct constant in code and through a constant.
-import "afkd"; import "svc:manual"
+// optional take a member bare, and a `$` line writes each as the member's name with
+// `str.from_enum`, read off the struct constant in code and through a constant.
+import "afkd"; import "svc:manual"; import "std:str"
 import "@test/tracker"
 
 Target :: struct {
@@ -25,11 +25,11 @@ DOCS :: PINNED.by["docs — 日本"]
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo prio #{PRIO} #{PINNED.prio}
+    $ echo prio #{str.from_enum(PRIO)} #{str.from_enum(PINNED.prio)}
     for rank in PINNED.ranks {
-      $ echo rank #{rank}
+      $ echo rank #{str.from_enum(rank)}
     }
-    $ echo docs #{DOCS ?? Low}
-    $ echo maybe #{PINNED.maybe ?? Low}
+    $ echo docs #{str.from_enum(DOCS ?? Low)}
+    $ echo maybe #{str.from_enum(PINNED.maybe ?? Low)}
   }
 }

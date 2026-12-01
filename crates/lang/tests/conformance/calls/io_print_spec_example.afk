@@ -1,9 +1,10 @@
 // case: check
 // spec: 14.11, 18.2
+import "std:int"
 import "std:io"
 
 main :: proc(args: list[str]) {
-  io.println("reviewing #{len(args)} branches")
+  io.println("reviewing #{int.to_str(len(args))} branches")
   for branch in args {
     io.println("- #{branch}")
   }

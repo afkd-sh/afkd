@@ -3,7 +3,7 @@
 // A random value is only known at run time, so no `rnd` call runs at load: a constant, a
 // setting and a parameter's default that call one are each one error that says so, and a
 // constant that calls a top-level proc names the `rnd` call the proc reaches.
-import "afkd"; import "svc:manual"; import "std:rnd"
+import "afkd"; import "svc:manual"; import "std:rnd"; import "std:int"
 
 N  :: rnd.int(0, 10) // error: rnd.int() cannot run at load: its value is only known at run time // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.int in a slot
 F  :: rnd.float() // error: rnd.float() cannot run at load: its value is only known at run time // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.float in a slot
@@ -30,6 +30,6 @@ site :: service(manual) {
   work_dir "/srv/#{rnd.uuid_v4()}" // error: rnd.uuid_v4() cannot run at load: its value is only known at run time // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.uuid_v4 in a slot
   on_run proc(_run: afkd.Run) {
     pause()
-    $ echo #{N} #{F} #{ID} #{FACE} #{rnd.int(0, 10)}
+    $ echo #{N} #{F} #{ID} #{int.to_str(FACE)} #{int.to_str(rnd.int(0, 10))}
   }
 }

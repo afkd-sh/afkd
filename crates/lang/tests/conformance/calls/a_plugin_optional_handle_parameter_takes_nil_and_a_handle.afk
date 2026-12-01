@@ -5,7 +5,7 @@
 // leaves it alone. `find` returns an `Issue?`, `nil` when the tracker has no such issue, so
 // its `Ok` value is read after a check. The handle's `estimate` is an `int?` and its `due`
 // a `time?`: each narrows once copied into a local, and `lookup` takes either or `nil`.
-import "afkd"; import "std:time"; import "svc:interval"
+import "afkd"; import "std:time"; import "svc:interval"; import "std:int"
 import "@test/tracker"
 
 WS :: tracker.Workspace{ api_key: "lin_api_日本 ✓" }
@@ -34,13 +34,13 @@ nightly :: service(interval) {
     estimate := issue.estimate
     if estimate != nil {
       n: int = estimate
-      $ echo "estimate #{n + 1}"
+      $ echo "estimate #{int.to_str(n + 1)}"
     }
     due := parent.due
     if due != nil && due <= time.now() {
-      $ echo "due #{due}"
+      $ echo "due #{time.to_str(due)}"
     }
     points: int = issue.estimate ?? 0
-    $ echo "#{points}"
+    $ echo "#{int.to_str(points)}"
   }
 }

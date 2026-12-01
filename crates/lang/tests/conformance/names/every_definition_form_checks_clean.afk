@@ -3,7 +3,7 @@
 // Every definition form of §4.2's table, each used, with a struct type beside them:
 // a queue bare and with a body, a jail, an agent, a proc, a service, a struct and
 // a struct constant of it.
-import "afkd"; import "svc:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"
 
 light :: queue
 heavy :: queue {
@@ -35,7 +35,7 @@ STAGING :: Target {
 }
 
 describe :: proc(t: Target, n: Note) -> str {
-  "#{t.host} — #{n.title} ×#{n.tries}"
+  "#{t.host} — #{n.title} ×#{int.to_str(n.tries)}"
 }
 
 publish :: service(manual) {

@@ -3,6 +3,8 @@
 // `+` takes no lists: `list.concat(a, b)` joins two. Each `+` of two lists is one error at the
 // `+`, on list literals, on locals, on lists of procs and in a constant at load, and its hint
 // writes the call. A string is built with `#{…}`, which loads clean.
+import "std:int"
+
 shout :: proc(cmd: str) -> str {
   "#{cmd}!"
 }
@@ -14,6 +16,6 @@ joins :: proc(xs: list[str], ys: list[str], fs: list[proc(cmd: str) -> str]) {
   a := [ "日本" ] + [ "✓" ] // error: + takes no lists // hint: write list.concat([ "日本" ], [ "✓" ])
   b := xs + ys // error: + takes no lists // hint: write list.concat(xs, ys)
   c := fs + [ shout ] // error: + takes no lists // hint: write list.concat(fs, [ shout ])
-  d := "#{len(a)}日本 ✓"
-  $ echo #{len(a)} #{len(b)} #{len(c)} #{d}
+  d := "#{int.to_str(len(a))}日本 ✓"
+  $ echo #{int.to_str(len(a))} #{int.to_str(len(b))} #{int.to_str(len(c))} #{d}
 }

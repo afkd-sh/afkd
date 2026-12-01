@@ -3,7 +3,7 @@
 // `map.delete` changes the caller's map, so the call passes it with `mut` and the map is a
 // `mut` place: a local that is not `mut`, a constant and a call that leaves the `mut` out are
 // each an error.
-import "std:map"
+import "std:map"; import "std:int"
 
 OWNERS :: { blog: "ada", "日本": "花子" }
 
@@ -14,5 +14,5 @@ go :: proc() {
   mut n := { k: 1 }
   n["z"] = 3
   map.delete(n, "k") // error: m of map.delete is mut, so the call changes it // hint: write map.delete(mut n, …)
-  $ echo #{len(m)} #{len(n)}
+  $ echo #{int.to_str(len(m))} #{int.to_str(len(n))}
 }

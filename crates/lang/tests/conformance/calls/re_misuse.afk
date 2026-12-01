@@ -3,7 +3,7 @@
 // Each call takes its pattern and its text as strings, and `re.replace` its replacement too;
 // a misspelt member is the std namespace's no-member error, near a member or not, and a
 // function is called, not read.
-import "afkd"; import "svc:manual"; import "std:re"
+import "afkd"; import "svc:manual"; import "std:re"; import "std:int"; import "std:bool"
 
 scanner :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -15,9 +15,9 @@ scanner :: service(manual) {
     f := re.split(",", "a,b") ?? fail() // error: std namespace re has no member "split" // hint: its members are match, find_all and replace
     _g := re.match // error: re.match is a function // hint: call it: re.match(…)
     match re.find_all("\\d+", "1 2") {
-      Ok(found) => $ echo #{len(found)}
+      Ok(found) => $ echo #{int.to_str(len(found))}
       Err(err) => $ echo #{err.pattern} // error: re.Error has no field "pattern" // hint: its fields are message
     }
-    $ echo #{a} #{b} #{len(c)} #{d} #{e} #{len(f)} 日本
+    $ echo #{bool.to_str(a)} #{b} #{int.to_str(len(c))} #{bool.to_str(d)} #{bool.to_str(e)} #{int.to_str(len(f))} 日本
   }
 }

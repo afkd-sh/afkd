@@ -1,16 +1,16 @@
 // case: run
 // spec: 2.2, 3.2
 // A quota check over its budget: the ratio's text is the reason.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:float"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     done := 19
     total := 20
     ratio := float(done) / float(total)
-    if ratio >= PARK_AT { fail("over budget: #{ratio}") }
+    if ratio >= PARK_AT { fail("over budget: #{float.to_str(ratio)}") }
     capacity := int(ratio * 7.0)
-    $ echo #{0.92} #{2.0} #{ratio} #{capacity} #{BUDGET} #{-REARM_AT}
+    $ echo #{float.to_str(0.92)} #{float.to_str(2.0)} #{float.to_str(ratio)} #{int.to_str(capacity)} #{float.to_str(BUDGET)} #{float.to_str(-REARM_AT)}
   }
 }
 

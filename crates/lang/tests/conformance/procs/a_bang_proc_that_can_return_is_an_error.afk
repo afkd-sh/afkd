@@ -3,6 +3,7 @@
 // A proc declared `-> !` must never return: a path that reaches the end of its body is an
 // error at the body's end, and a `return` anywhere in it, bare or with a value, is an
 // error on its line.
+import "std:int"
 
 stop :: proc(why: str) -> ! {
   fail(why)
@@ -30,7 +31,7 @@ early :: proc(n: int) -> ! {
   if n > 0 {
     return // error: proc "early" returns !, so it never returns // hint: end this path with fail(…) or a call to a proc that returns !, not return
   }
-  stop("n is #{n}")
+  stop("n is #{int.to_str(n)}")
 }
 
 handed :: proc(flag: bool) -> ! {

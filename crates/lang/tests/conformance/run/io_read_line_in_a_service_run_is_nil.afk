@@ -2,11 +2,11 @@
 // spec: 14.11
 // A service run has no user: `io.read_line` is `nil` at once, as at end of input, and the
 // run goes on.
-import "afkd"; import "svc:manual"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{io.read_line("名前 — branch to review: ") == nil}
+    $ echo #{bool.to_str(io.read_line("名前 — branch to review: ") == nil)}
     $ echo #{io.read_line() ?? "none"}
     $ echo goes on
   }

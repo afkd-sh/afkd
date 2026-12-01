@@ -6,7 +6,7 @@
 // gives is checked against the parameter's type. A default still calls no std function that
 // does not run at load, and a local constant no local proc.
 import "afkd"; import "svc:manual"
-import "std:env"
+import "std:env"; import "std:int"
 
 probe :: proc() -> str {
   r := ok(sh("uname -n")) ?? fail("uname failed")
@@ -53,7 +53,7 @@ site :: service(manual) {
       80
     }
     WIDTH :: cols() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
-    $ echo #{ROOT} #{WIDTH} #{stamped()} #{again()} #{titled()}
+    $ echo #{ROOT} #{WIDTH} #{stamped()} #{int.to_str(again())} #{titled()}
     dated()
   }
 }

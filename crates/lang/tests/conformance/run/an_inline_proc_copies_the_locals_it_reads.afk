@@ -6,7 +6,7 @@
 // in a struct field. One that reads a `mut` local and a parameter, called after the local
 // changes, sees the value the local had when it was made. One that reads nothing of the code
 // around it loads and runs, and is the `proc-reads-no-locals` warning.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:str"; import "std:bool"; import "std:int"
 
 Matcher :: struct { name: str, test: proc(text: str) -> bool }
 
@@ -31,7 +31,7 @@ kept :: proc(words: list[str], min: int) -> list[str] {
   mut prefix := "är"
   keep := proc(n: str) -> bool { str.starts_with(n, prefix) && len(n) > min }
   prefix = "ü"
-  $ echo called after the change: #{keep("ärger")} #{keep("ümlaut")} #{prefix}
+  $ echo called after the change: #{bool.to_str(keep("ärger"))} #{bool.to_str(keep("ümlaut"))} #{prefix}
   list.filter(words, keep)
 }
 
@@ -50,10 +50,10 @@ site :: service(manual) {
     $ echo echoed: #{str.join(echoed, ", ")}
     $ echo kept: #{str.join(kept(words, 3), ", ")}
     begins := starting("ö")
-    $ echo returned: #{begins("önsker")} #{begins("ärger")}
+    $ echo returned: #{bool.to_str(begins("önsker"))} #{bool.to_str(begins("ärger"))}
     matcher := Matcher{ name: "umlaut", test: proc(text: str) -> bool { str.starts_with(text, prefix) } }
-    $ echo field: #{matcher.name} #{matcher.test("ümlaut")} #{matcher.test("ärger")}
+    $ echo field: #{matcher.name} #{bool.to_str(matcher.test("ümlaut"))} #{bool.to_str(matcher.test("ärger"))}
     double := proc(x: int) -> int { x * 2 } // warning: double reads nothing of the code around it, so name it with :: // hint: double :: proc(x: int) -> int { x * 2 }
-    $ echo double: #{double(21)}
+    $ echo double: #{int.to_str(double(21))}
   }
 }

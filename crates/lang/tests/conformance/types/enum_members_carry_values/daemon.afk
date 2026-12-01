@@ -4,9 +4,9 @@
 // order: `Member(…)` builds one wherever a `Member` stands, `Enum.Member(…)` and
 // `pkg.Enum.Member(…)` anywhere, a constant or a default included, and a match reads the
 // values by position, `_` binding nothing. Two values compare, member and values both,
-// and an enum of plain members still interpolates and keys a map.
+// and an enum of plain members is still written by `str.from_enum` and keys a map.
 import "std:io"
-import "std:list"
+import "std:list"; import "std:int"; import "std:duration"; import "std:bool"; import "std:str"
 import "shared"
 
 Ran :: struct { sha: str, took: duration }
@@ -50,14 +50,14 @@ state_of :: proc(name: str) -> Build {
 report :: proc(name: str, b: Build = Running(7)) {
   match b {
     Queued => io.println("#{name} waits")
-    Running(lane) => io.println("#{name} on lane #{lane}")
+    Running(lane) => io.println("#{name} on lane #{int.to_str(lane)}")
     Failed(why, _) => io.println("#{name}: #{why}")
     Changes(items) => {
       for item in items {
         io.println("#{name} changes: #{item}")
       }
     }
-    Done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
+    Done(ran) => $ echo #{name} #{ran.sha} #{duration.to_str(ran.took)}
   }
 }
 
@@ -68,7 +68,7 @@ lane_of :: proc(b: Build) -> int {
 review :: proc(verdict: shared.Verdict) -> str {
   match verdict {
     Approve => "merge"
-    Change(items) => "#{len(items)} to change"
+    Change(items) => "#{int.to_str(len(items))} to change"
     Reject(why) => "no: #{why}"
   }
 }
@@ -85,10 +85,10 @@ go :: proc(name: str, level: Level) {
   report(name, Done(Ran{ sha: "d4e5f6", took: 2m }))
   job := Job{ name, state: Running(lane_of(state_of(name))) }
   states: list[Build] = [ Queued, Running(1), RED, job.state ]
-  io.println("#{list.contains(states, Running(1))} #{b == Failed("timed out — タイムアウト", 124)}")
-  io.println("#{b != RED} #{SAME} #{state_of(name) == state_of("ops")}")
+  io.println("#{bool.to_str(list.contains(states, Running(1)))} #{bool.to_str(b == Failed("timed out — タイムアウト", 124))}")
+  io.println("#{bool.to_str(b != RED)} #{bool.to_str(SAME)} #{bool.to_str(state_of(name) == state_of("ops"))}")
   io.println(review(shared.Verdict.Reject("unsafe — 危険")))
   io.println(review(shared.Verdict.Change([ "rename x" ])))
   counts: map[Level, int] = { Low: 1, High: 2 }
-  io.println("#{level} #{counts[level] ?? 0}")
+  io.println("#{str.from_enum(level)} #{int.to_str(counts[level] ?? 0)}")
 }

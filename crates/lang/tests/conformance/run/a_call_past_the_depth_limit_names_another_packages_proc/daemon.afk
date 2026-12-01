@@ -2,13 +2,13 @@
 // spec: 6.3
 // The fault of a call past the depth limit names the proc by its identity, here another
 // package's, at the call in that package's file.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 import "shared"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     $ echo start
-    $ echo #{shared.spin(0)}
+    $ echo #{int.to_str(shared.spin(0))}
   }
 }

@@ -5,7 +5,7 @@
 // typed local, an optional, nested in one another, an alias, a typed agent's reply as its
 // declaration and as a parameter, and json.decode's type.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:fs"
-import "std:json"; import "std:io"; import "std:list"; import "std:map"
+import "std:json"; import "std:io"; import "std:list"; import "std:map"; import "std:int"
 
 Bad_File :: struct { path: str, reason: str }
 
@@ -71,11 +71,11 @@ site :: service(manual) {
     raw := "[{\"path\": \"a.rs\", \"reason\": \"🦀\"}]"
     rows := ok(json.decode[list[Bad_File]](raw)) ?? [ ]
     match lane {
-      Ok(n) => io.println("lane #{n}, #{len(rows)} rows, #{count(finder)} files")
+      Ok(n) => io.println("lane #{int.to_str(n)}, #{int.to_str(len(rows))} rows, #{int.to_str(count(finder))} files")
       Err(e) => io.println("✗ #{e}")
     }
     match listing(repo.path) {
-      Ok(found) => io.println("#{len(found)} found, #{deepest([ ], nil, nil)} deep")
+      Ok(found) => io.println("#{int.to_str(len(found))} found, #{int.to_str(deepest([ ], nil, nil))} deep")
       Err(e) => io.println(e.message)
     }
   }

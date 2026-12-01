@@ -3,6 +3,8 @@
 // An arm with a literal place covers nothing: a match whose only arm for a member has one
 // does not cover it, and an arm with literals after the member's full arm is the second
 // arm for it. A full arm after the arms with literals is reachable, and no error.
+import "std:int"
+
 Build :: enum { Queued, Failed(str, int) }
 
 lane_of :: proc(name: str) -> result[list[str], str] {
@@ -19,8 +21,8 @@ route :: proc(name: str, build: Build) {
     Failed(_, 1) => $ echo one
   }
   match lane_of(name) {
-    Ok(items) => $ echo #{len(items)}
-    Ok([ ]) => $ echo empty // error: Ok has two arms // note: the first is here (daemon.afk:22) // hint: merge them into one arm
+    Ok(items) => $ echo #{int.to_str(len(items))}
+    Ok([ ]) => $ echo empty // error: Ok has two arms // note: the first is here (daemon.afk:24) // hint: merge them into one arm
     Err(_) => $ echo none
   }
   match build {

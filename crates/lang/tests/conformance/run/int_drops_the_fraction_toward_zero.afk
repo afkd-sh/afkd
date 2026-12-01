@@ -2,12 +2,12 @@
 // spec: 14.2
 // `int` drops a float's fraction toward zero, down to the least int, and `float` gives an
 // int's float.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:float"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     f := -2.9
     least := -9_223_372_036_854_775_808.0
-    $ echo #{int(f)} #{int(least)} #{float(-3)}
+    $ echo #{int.to_str(int(f))} #{int.to_str(int(least))} #{float.to_str(float(-3))}
   }
 }

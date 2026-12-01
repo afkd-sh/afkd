@@ -75,7 +75,7 @@ undescribed :: proc(name: str) -> str {
 ///
 /// Returns what it says.
 half :: proc(first: str, second: int) -> str { // warning: the description of half has no item for second
-  "#{first} #{second}"
+  "#{first} #{int.to_str(second)}"
 }
 
 /// Gives a count.

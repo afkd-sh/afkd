@@ -5,7 +5,7 @@
 // as a list of ints, a constant copied from another, a parameter's default left out at the call,
 // a default under the enclosing proc's own type parameter and one made by a call at load, each
 // called as two types, and a struct constant's proc field.
-import "afkd"; import "svc:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"; import "std:int"; import "std:bool"
 
 Word_Reader :: struct { name: str, read: proc(text: str) -> result[list[str], json.Error] }
 
@@ -58,18 +58,18 @@ site :: service(manual) {
     word_reader := WORDS[0] ?? fail("no words reader")
     count_reader := COUNTS[0] ?? fail("no counts reader")
     words := ok(word_reader.read("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
-    $ echo #{word_reader.name}: #{len(words)} #{words[1] ?? ""}
+    $ echo #{word_reader.name}: #{int.to_str(len(words))} #{words[1] ?? ""}
     nums := ok(count_reader.read("[3, 4, 5]")) ?? [ ]
-    $ echo #{count_reader.name}: #{(nums[0] ?? 0) + (nums[2] ?? 0)}
+    $ echo #{count_reader.name}: #{int.to_str((nums[0] ?? 0) + (nums[2] ?? 0))}
     also := ok(ALSO.read("[\"日本 ✓\"]")) ?? [ ]
     $ echo #{ALSO.name}: #{also[0] ?? ""}
-    $ echo default: #{count("[1, 2, 3, 4]")}
+    $ echo default: #{int.to_str(count("[1, 2, 3, 4]"))}
     flags: list[bool] = ok(read_all("[true, false]")) ?? [ ]
     names: list[str] = ok(read_all("[\"a\", \"b\", \"c\"]")) ?? [ ]
-    $ echo defaults: #{len(flags)} #{flags[0] ?? false} #{len(names)}
+    $ echo defaults: #{int.to_str(len(flags))} #{bool.to_str(flags[0] ?? false)} #{int.to_str(len(names))}
     seats: list[int] = ok(read_each("[7, 8]")) ?? [ ]
     marks: list[str] = ok(read_each("[\"夜間 ✓\"]")) ?? [ ]
-    $ echo made at load: #{(seats[0] ?? 0) + (seats[1] ?? 0)} #{marks[0] ?? ""}
+    $ echo made at load: #{int.to_str((seats[0] ?? 0) + (seats[1] ?? 0))} #{marks[0] ?? ""}
     slot := ok(NIGHT.read("[\"夜\"]")) ?? [ ]
     $ echo #{NIGHT.name}: #{slot[0] ?? ""}
   }

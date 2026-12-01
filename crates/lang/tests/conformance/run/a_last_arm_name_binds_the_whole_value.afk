@@ -3,7 +3,7 @@
 // A last arm that is a bare name no enum has as a member takes every case no arm above it
 // names and binds the value whole: a result handed on as it is, an enum's member as it is,
 // and a `mut` name the arm changes. A member's name in the last arm is still the member.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 Level :: enum { Low, Medium, High }
 
@@ -48,7 +48,7 @@ last_member :: proc(level: Level) -> str {
 
 show :: proc(r: result[int, str]) -> str {
   match r {
-    Ok(v) => "ok #{v}"
+    Ok(v) => "ok #{int.to_str(v)}"
     Err(why) => "err #{why}"
   }
 }

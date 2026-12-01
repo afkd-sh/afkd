@@ -5,7 +5,7 @@
 // multi-line text. A pattern made at run time gives an `Err` of its error, with the message a
 // literal one gets at load, and the run goes on. A pattern that
 // would hang a backtracking engine finishes at once.
-import "afkd"; import "svc:manual"; import "std:re"
+import "afkd"; import "svc:manual"; import "std:re"; import "std:int"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -13,22 +13,22 @@ site :: service(manual) {
     a := ok(re.match("(?m)^fix\\(", log)) ?? false
     b := ok(re.match("^fix\\(", log)) ?? true
     c := ok(re.match("\\d+ \\d+$", "٤٢ ٧")) ?? false
-    $ echo #{a} #{b} #{c}
+    $ echo #{bool.to_str(a)} #{bool.to_str(b)} #{bool.to_str(c)}
     ids := ok(re.find_all("PROJ-\\d+", log)) ?? [ ]
     nums := ok(re.find_all("(?i)proj-(\\d+)", log)) ?? [ ]
     opt := ok(re.find_all("(x)?(\\d)", "x1 2")) ?? [ ]
-    $ echo #{len(ids)} #{ids[0] ?? ""} #{ids[1] ?? ""} #{len(nums)} #{nums[0] ?? ""} #{nums[1] ?? ""} #{nums[2] ?? ""} #{len(opt)} [#{opt[0] ?? ""}] [#{opt[1] ?? ""}]
+    $ echo #{int.to_str(len(ids))} #{ids[0] ?? ""} #{ids[1] ?? ""} #{int.to_str(len(nums))} #{nums[0] ?? ""} #{nums[1] ?? ""} #{nums[2] ?? ""} #{int.to_str(len(opt))} [#{opt[0] ?? ""}] [#{opt[1] ?? ""}]
     subjects := ok(re.replace("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] ${1}x:")) ?? ""
     $ printf '%s' #{subjects}
     dollars := ok(re.replace("\\d+", "3 of 4 — 日本", "$$")) ?? ""
     $ echo #{dollars}
     open := "("
     match re.match("#{open}日本", log) {
-      Ok(m) => $ echo #{m}
+      Ok(m) => $ echo #{bool.to_str(m)}
       Err(merr) => $ echo #{merr.message}
     }
     match re.find_all(open, log) {
-      Ok(f) => $ echo #{len(f)}
+      Ok(f) => $ echo #{int.to_str(len(f))}
       Err(ferr) => $ echo #{ferr.message}
     }
     match re.replace(open, log, "x") {
@@ -38,6 +38,6 @@ site :: service(manual) {
     mut long := "a"
     for _ in 0..<15 { long = "#{long}#{long}" }
     hang := ok(re.match("(a+)+$", "#{long}!")) ?? true
-    $ echo #{len(long)} #{hang}
+    $ echo #{int.to_str(len(long))} #{bool.to_str(hang)}
   }
 }

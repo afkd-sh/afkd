@@ -46,7 +46,7 @@ split :: proc() -> str {
   "done"
 }
 stamp :: proc() -> str {
-  "#{time.now()}"
+  "#{time.to_str(time.now())}"
 }
 local_def :: proc() -> int {
   WIDTH :: 3

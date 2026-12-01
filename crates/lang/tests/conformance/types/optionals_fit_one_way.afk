@@ -2,11 +2,11 @@
 // spec: 2.6
 // A `T` fits a `T?` (`branch: s`); a `T?` fits no `T`, as a field, a list item, an
 // argument and a return. A `map[str, str?]`'s read is a `str?`, never `str??`.
-import "std:fs"
+import "std:fs"; import "std:int"
 Repo :: struct { path: str, branch: str? }
 
 names :: proc(xs: list[str]) {
-  $ echo #{len(xs)}
+  $ echo #{int.to_str(len(xs))}
 }
 
 takes :: proc(s: str) {

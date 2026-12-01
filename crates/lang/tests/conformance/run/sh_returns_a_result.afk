@@ -3,20 +3,20 @@
 // `sh` hands back what the command did: on a non-zero exit, `Err` of an error naming the
 // status, with its exit code and its stdout and stderr verbatim; a command killed by a signal
 // reads code -1 and the signal's name. Its stdout is printed as it runs, its stderr is not.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     match sh("printf '%s\\n' 'first line' \"日本語 ✓ it's\"; echo 'warn: ünïcode' >&2; exit 3") {
       Ok(_) => $ echo worked
       Err(r) => {
-        $ printf '<%s>\n' failed #{r.code} #{r.stdout} #{r.stderr}
+        $ printf '<%s>\n' failed #{int.to_str(r.code)} #{r.stdout} #{r.stderr}
         $ printf '<%s>\n' #{r.message}
       }
     }
     match sh("kill -TERM $$") {
       Ok(_) => { }
-      Err(k) => $ echo #{k.code} #{k.message}
+      Err(k) => $ echo #{int.to_str(k.code)} #{k.message}
     }
   }
 }

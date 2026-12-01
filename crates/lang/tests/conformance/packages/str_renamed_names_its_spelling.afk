@@ -4,7 +4,7 @@
 // name is no longer bound. The file imports `std:str` and not `std:path`, so a bare `join`
 // names only the imported package's, and a `list.contains` given a string names
 // `text.contains()` too.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:str" as text
+import "afkd"; import "svc:manual"; import "std:list"; import "std:str" as text; import "std:bool"
 
 tidy :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -12,6 +12,6 @@ tidy :: service(manual) {
     j := join([ "a", "✓" ], ", ") // error: unknown name "join" // hint: did you mean "text.join()"?
     u := str.trim("  ü ") // error: unknown name "str" // hint: this file imports "std:str" as text: write text.trim
     c := list.contains("rapport — 日本", "日本") // error: expected a list, found str // hint: did you mean "text.contains()"?
-    $ echo #{t} #{j} #{u} #{c}
+    $ echo #{t} #{j} #{u} #{bool.to_str(c)}
   }
 }

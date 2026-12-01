@@ -9,21 +9,21 @@
 // zero-width space as `trim` does, `replace` replaces every match left to right, the
 // predicates match exactly, and the case calls map by Unicode. A string literal has no `\r`,
 // so the CRs come from `printf`, on stderr, which the golden does not keep.
-import "afkd"; import "svc:manual"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:str"; import "std:int"; import "std:bool"
 
 tidy :: service(manual) {
   on_run proc(_run: afkd.Run) {
     out := (ok(sh("printf 'ünï — 日本\\r\\n  b ✓\\t\\n\\nc\\n' >&2")) ?? fail("no output")).stderr
-    $ echo #{len(str.lines(out))} #{str.join(str.lines(out), "|")}
-    $ echo #{str.join(str.split("a,b,,c", ","), "|")} #{len(str.split("", ","))} #{str.join(str.split("日本ü", ""), "|")} #{len(str.split("", ""))}
+    $ echo #{int.to_str(len(str.lines(out)))} #{str.join(str.lines(out), "|")}
+    $ echo #{str.join(str.split("a,b,,c", ","), "|")} #{int.to_str(len(str.split("", ",")))} #{str.join(str.split("日本ü", ""), "|")} #{int.to_str(len(str.split("", "")))}
     s := "rapport,,— 日本,"
-    $ echo [#{str.join([], ",")}] #{str.join([ "ü" ], ",")} #{str.join(str.split(s, ","), ",") == s}
+    $ echo [#{str.join([], ",")}] #{str.join([ "ü" ], ",")} #{bool.to_str(str.join(str.split(s, ","), ",") == s)}
     crlf := (ok(sh("printf ' x\\r\\n' >&2")) ?? fail("no output")).stderr
     $ echo [#{str.trim("　\t x ✓ \n")}] [#{str.trim(crlf)}] [#{str.trim(" 日本 ")}] [#{str.trim("​ü")}]
-    $ echo #{str.trim_start("  a b \n") == "a b \n"} #{str.trim_end("  a b \n") == "  a b"} #{str.trim_start("　\t x ✓ \n") == "x ✓ \n"} #{str.trim_end("　\t x ✓ \n") == "　\t x ✓"} #{str.trim_start(" 日本 ") == "日本 "} #{str.trim_end(" 日本 ") == " 日本"}
-    $ echo [#{str.trim_end(crlf)}] #{len(str.trim_start(crlf))} [#{str.trim_start(" ​ü ")}] [#{str.trim_end(" ü​ ")}]
+    $ echo #{bool.to_str(str.trim_start("  a b \n") == "a b \n")} #{bool.to_str(str.trim_end("  a b \n") == "  a b")} #{bool.to_str(str.trim_start("　\t x ✓ \n") == "x ✓ \n")} #{bool.to_str(str.trim_end("　\t x ✓ \n") == "　\t x ✓")} #{bool.to_str(str.trim_start(" 日本 ") == "日本 ")} #{bool.to_str(str.trim_end(" 日本 ") == " 日本")}
+    $ echo [#{str.trim_end(crlf)}] #{int.to_str(len(str.trim_start(crlf)))} [#{str.trim_start(" ​ü ")}] [#{str.trim_end(" ü​ ")}]
     $ echo #{str.replace("aaa", "aa", "b")} #{str.replace("abc", "", "-")} #{str.replace("rapport — 日本 日本", "日本", "ü")}
-    $ echo #{str.contains("rapport — 日本", "日本")} #{str.contains("ABC", "b")} #{str.contains("", "")} #{str.starts_with("afk-12", "afk-")} #{str.starts_with("afk", "afk-")} #{str.ends_with("notes — 日本.md", "日本.md")} #{str.ends_with("x", "")}
+    $ echo #{bool.to_str(str.contains("rapport — 日本", "日本"))} #{bool.to_str(str.contains("ABC", "b"))} #{bool.to_str(str.contains("", ""))} #{bool.to_str(str.starts_with("afk-12", "afk-"))} #{bool.to_str(str.starts_with("afk", "afk-"))} #{bool.to_str(str.ends_with("notes — 日本.md", "日本.md"))} #{bool.to_str(str.ends_with("x", ""))}
     $ echo #{str.upper("straße — ü")} #{str.lower("ΟΔΟΣ")} #{str.lower("ÅSA ✓")}
   }
 }

@@ -4,7 +4,7 @@
 // of case, whose note says the value is no type and whose hint writes the constant, a short
 // value of one line as written and any other as `…`. An alias is a type: read as a value,
 // called or assigned to, it is an error.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 retry :: proc(cmd: str) -> bool {
   match sh(cmd) {
@@ -31,6 +31,6 @@ site :: service(manual) {
     _dirs := Paths // error: type alias "Paths" is a type, not a value // hint: write a value of the type it names
     _ok := Step("make") // error: type alias "Step" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: declare a parameter of type Step and call that
     Paths = [ "a" ] // error: cannot assign to type alias "Paths" // hint: a type alias is a type
-    $ echo "#{Again("make")} #{run.id}"
+    $ echo "#{bool.to_str(Again("make"))} #{run.id}"
   }
 }

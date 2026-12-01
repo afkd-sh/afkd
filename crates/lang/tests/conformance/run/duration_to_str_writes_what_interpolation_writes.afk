@@ -1,9 +1,9 @@
 // case: run
 // spec: 1.8, 14.27
-// `duration.to_str` is the text `#{d}` gives. Each row of §1.8's table, and a negative duration,
-// is written three ways, side by side: the constant computed at load, the run's call and `#{d}`.
-// The three agree: at most two units, rounded half up, `0ms` for zero and a `-` before a
-// negative one.
+// `duration.to_str` writes a duration as text. Each row of §1.8's table, and a negative duration,
+// is written three ways, side by side: the constant computed at load, the run's call and the
+// call on the duration read back from a list. The three agree: at most two units, rounded half
+// up, `0ms` for zero and a `-` before a negative one.
 import "afkd"; import "svc:manual"; import "std:duration"; import "std:io"
 
 DAY_AND_A_HALF :: duration.to_str(1d14h22m)
@@ -17,7 +17,8 @@ QUICK :: duration.to_str(150ms)
 NONE :: duration.to_str(0ms)
 BEHIND :: duration.to_str(-90s)
 
-/// One row: the text computed at load, the run's call of `duration.to_str` and the interpolation.
+/// One row: the text computed at load, the run's call of `duration.to_str` and its call on the
+/// duration read back from a list.
 ///
 /// Parameters:
 ///   load : The text a constant holds.
@@ -25,7 +26,8 @@ BEHIND :: duration.to_str(-90s)
 ///
 /// Returns nothing; the three texts are printed.
 row :: proc(load: str, d: duration) {
-  io.println("#{load} #{duration.to_str(d)} #{d}")
+  kept := [ d ]
+  io.println("#{load} #{duration.to_str(d)} #{duration.to_str(kept[0] ?? 0ms)}")
 }
 
 table :: service(manual) {

@@ -2,13 +2,13 @@
 // spec: 3.1
 // One level's operators associate left to right, `+` binds tighter than `??`, and `??`
 // binds tighter than a comparison.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     n: int? = 5
     none: int? = nil
-    $ echo #{10 - 3 - 2} #{12 / 3 / 2} #{n ?? 0 + 1} #{none ?? 0 + 1} #{n ?? 0 > 3} #{none ?? 0 > 3}
+    $ echo #{int.to_str(10 - 3 - 2)} #{int.to_str(12 / 3 / 2)} #{int.to_str(n ?? 0 + 1)} #{int.to_str(none ?? 0 + 1)} #{bool.to_str(n ?? 0 > 3)} #{bool.to_str(none ?? 0 > 3)}
     a: str? = nil
     b: str? = nil
     $ echo #{a ?? b ?? "c — 日本"}

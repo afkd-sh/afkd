@@ -2,7 +2,7 @@
 // spec: 2.10, 3.3
 // Two handles with one `id` but two keys are two items: afkd holds an item under its key, so
 // they are `!=` and neither is found in a list of the other.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:bool"
 
 import "@test/items"
 
@@ -11,7 +11,7 @@ site :: service(manual) {
     first := ok(items.card("c-7", "items:c-7", title="Fix the login page")) ?? fail("no card")
     other := ok(items.card("c-7", "items:c-8", title="Fix the login page")) ?? fail("no card")
     $ echo ids #{first.id} and #{other.id} keys #{first.key} and #{other.key}
-    $ echo equal #{first == other} unequal #{first != other}
-    $ echo found #{list.contains([first], other)} #{list.contains([other], first)}
+    $ echo equal #{bool.to_str(first == other)} unequal #{bool.to_str(first != other)}
+    $ echo found #{bool.to_str(list.contains([first], other))} #{bool.to_str(list.contains([other], first))}
   }
 }

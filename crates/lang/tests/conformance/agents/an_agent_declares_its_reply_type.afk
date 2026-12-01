@@ -5,7 +5,7 @@
 // depth, recursive structs included. Without the brackets, and with `[str]`, the reply
 // is text. A call returns a result of the reply type, through a local or a loop variable,
 // and on a session opened on a typed agent too.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"; import "std:float"; import "std:bool"; import "std:str"
 
 Level :: enum { Low, High }
 Bad_File :: struct { path: str, reason: str, level: Level, lines: map[str, int] }
@@ -40,19 +40,19 @@ site :: service(manual) {
     files: list[Bad_File] = ok(found) ?? []
     m: map[str, int] = ok(ask counts("count them")) ?? {}
     d := ok(ask deep("group them")) ?? {}
-    $ echo "#{label} #{same} #{n} #{x} #{safe} #{l} #{len(files)} #{len(m)} #{len(d)}"
+    $ echo "#{label} #{same} #{int.to_str(n)} #{float.to_str(x)} #{bool.to_str(safe)} #{str.from_enum(l)} #{int.to_str(len(files))} #{int.to_str(len(m))} #{int.to_str(len(d))}"
     match ask one("the worst one") {
-      Ok(worst) => $ echo "#{worst.path} #{worst.level}"
+      Ok(worst) => $ echo "#{worst.path} #{str.from_enum(worst.level)}"
       Err(e) => fail(e.message)
     }
     match ask mapper("the tree") {
-      Ok(tree) => $ echo "#{tree.name} #{len(tree.kids)}"
+      Ok(tree) => $ echo "#{tree.name} #{int.to_str(len(tree.kids))}"
       Err(e) => fail(e.message)
     }
     match ask reporter("report") {
       Ok(rep) => {
         if rep != nil {
-          $ echo "#{rep.note ?? ""} #{len(rep.files)}"
+          $ echo "#{rep.note ?? ""} #{int.to_str(len(rep.files))}"
         }
       }
       Err(e) => fail(e.message)
@@ -60,7 +60,7 @@ site :: service(manual) {
     a := finder
     for each in [ finder, a ] {
       for bad in ok(ask each("again")) ?? [] {
-        $ echo "#{bad.path} #{bad.reason} #{bad.level} #{bad.lines["日本"] ?? 0}"
+        $ echo "#{bad.path} #{bad.reason} #{str.from_enum(bad.level)} #{int.to_str(bad.lines["日本"] ?? 0)}"
       }
     }
     chat := claude.session(finder, key="files")
@@ -68,6 +68,6 @@ site :: service(manual) {
     more: list[Bad_File] = ok(turn) ?? []
     tally := codex.session(count)
     total: int = ok(ask tally("and now?")) ?? 0
-    $ echo "#{len(more)} #{total}"
+    $ echo "#{int.to_str(len(more))} #{int.to_str(total)}"
   }
 }

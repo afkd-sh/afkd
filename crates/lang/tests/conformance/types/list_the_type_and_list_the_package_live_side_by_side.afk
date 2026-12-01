@@ -5,7 +5,7 @@
 // are lists, and the package adds to them by name.
 import "std:io"
 import "std:json"
-import "std:list"
+import "std:list"; import "std:int"
 
 names_of :: proc(text: str) -> list[str] {
   ok(json.decode[list[str]](text)) ?? [ ]
@@ -21,5 +21,5 @@ main :: proc() {
   mut names := names_of("[\"日本\", \"✓\"]")
   list.push(mut names, "ünï")
   more := grown(names, "end")
-  io.println("#{len(names)} #{len(list.concat(names, more))}")
+  io.println("#{int.to_str(len(names))} #{int.to_str(len(list.concat(names, more)))}")
 }

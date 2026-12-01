@@ -4,7 +4,7 @@
 // list, a struct, two type parameters written in brackets, a type read from a local
 // through `??`, a proc passed to a `list` function, which reads its type off the list, and
 // one passed for a parameter of a proc type, read off an argument after it.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:io"; import "std:int"
 
 Row :: struct { name: str, seats: int }
 
@@ -45,18 +45,18 @@ rows :: service(manual) {
     nothing: list[str] = [ ]
     seats := [ Row{ name: "日本 ✓", seats: 3 } ]
     io.println(first(names) ?? "-")
-    io.println("#{first[int]([ 7, 8 ]) ?? 0}")
+    io.println("#{int.to_str(first[int]([ 7, 8 ]) ?? 0)}")
     io.println(first(nothing) ?? "(empty)")
     row := first(seats) ?? Row{ name: "nobody", seats: 0 }
-    io.println("#{row.name} #{row.seats}")
+    io.println("#{row.name} #{int.to_str(row.seats)}")
     pair := both("a — 甲", "b")
-    io.println("#{len(pair)} #{pair[0] ?? ""}")
+    io.println("#{int.to_str(len(pair))} #{pair[0] ?? ""}")
     n, word := swap[str, int]("x", 2)
-    io.println("#{n} #{word}")
+    io.println("#{int.to_str(n)} #{word}")
     gone: str = none() ?? "none read"
     io.println(gone)
     wrapped := list.map(names, wrap)
-    io.println("#{len(wrapped)} #{(wrapped[1] ?? [ ])[0] ?? ""}")
-    io.println("#{apply(same, 41) + 1} #{apply(same, "夜")}")
+    io.println("#{int.to_str(len(wrapped))} #{(wrapped[1] ?? [ ])[0] ?? ""}")
+    io.println("#{int.to_str(apply(same, 41) + 1)} #{apply(same, "夜")}")
   }
 }

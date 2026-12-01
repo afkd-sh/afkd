@@ -5,7 +5,7 @@
 // at the proc's name. So is a `Returns` paragraph that is not the last, and a missing blank
 // line before `Parameters:` or `Returns`. An undescribed proc and a proc that returns
 // nothing or `!` are not held to a `Returns` paragraph.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 
 /// Takes two things, and says one.
 ///
@@ -14,7 +14,7 @@ import "afkd"; import "svc:manual"
 ///
 /// Returns what it says.
 missing_item :: proc(first: str, second: int) -> str { // warning: the description of missing_item has no item for second // hint: add ///   second : <what it is> to its Parameters block
-  "#{first} #{second}"
+  "#{first} #{int.to_str(second)}"
 }
 
 /// Takes a thing, and gives nothing back — 日本 ✓.
@@ -99,8 +99,8 @@ site :: service(manual) {
     }
     whole()
     left, right := split("b")
-    $ echo "#{missing_item("a", 1)} #{missing_returns()} #{left} #{right} #{returns_first("so")}"
-    $ echo "#{returns_then_a_note()} #{no_blank_before_returns()} #{undescribed(1, 2)}"
+    $ echo "#{missing_item("a", 1)} #{int.to_str(missing_returns())} #{left} #{right} #{bool.to_str(returns_first("so"))}"
+    $ echo "#{bool.to_str(returns_then_a_note())} #{no_blank_before_returns()} #{int.to_str(undescribed(1, 2))}"
     missing_block("c"); no_blank_before_block("d")
     if local_missing(true) || local_complete(false) { dies("done") }
   }

@@ -1,9 +1,9 @@
 import "env"
 import "daemon"
-import "lib/core"
+import "lib/core"; import "std:int"
 
 shown :: proc(afkd: str) {
-  $ echo #{afkd} #{homed()} #{daemon.NAME} #{core.LEVEL}
+  $ echo #{afkd} #{homed()} #{daemon.NAME} #{int.to_str(core.LEVEL)}
 }
 
 homed :: proc() -> str {

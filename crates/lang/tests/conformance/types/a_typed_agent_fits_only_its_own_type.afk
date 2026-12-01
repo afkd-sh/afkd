@@ -3,7 +3,7 @@
 // A written `claude.Agent` or `claude.Session` replies with text, so an agent made with
 // another reply type, a session made on it and its call's result do not fit one. An agent
 // without the brackets still does.
-import "afkd"; import "svc:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:bool"
 
 Bad_File :: struct { path: str, reason: str }
 
@@ -30,6 +30,6 @@ site :: service(manual) {
     c := read(claude.session(finder)) // error: expected claude.Session, found claude.Session[list[Bad_File]]
     d := worked(ask finder("go")) // error: expected result[str, claude.Error], found result[list[Bad_File], claude.Error]
     e := read(claude.session(plain))
-    $ echo "#{a} #{b} #{c} #{d} #{e}"
+    $ echo "#{a} #{b} #{c} #{bool.to_str(d)} #{e}"
   }
 }

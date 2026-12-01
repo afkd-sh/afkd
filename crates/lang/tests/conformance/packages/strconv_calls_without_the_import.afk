@@ -2,13 +2,13 @@
 // spec: 12.5, 14.9
 // Without an import, `strconv.parse_int(…)` and `strconv.parse_float(…)` are the unknown
 // name `strconv`, whose hints write the parse each means.
-import "afkd"; import "svc:manual"; import "std:int"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:float"
 
 tally :: service(manual) {
   on_run proc(_run: afkd.Run) {
     n := strconv.parse_int(" 42\n") ?? 0 // error: unknown name "strconv" // hint: write int.from_str(…)
     m := ok(int.from_str("四二")) ?? -1
     f := strconv.parse_float("0.5") ?? 0.0 // error: unknown name "strconv" // hint: write float.from_str(…)
-    $ echo "#{n} #{m} #{f}"
+    $ echo "#{int.to_str(n)} #{int.to_str(m)} #{float.to_str(f)}"
   }
 }

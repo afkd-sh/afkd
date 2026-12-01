@@ -2,7 +2,7 @@
 // spec: 4.11, 2.12, 17.5
 // Each branch gets its own copy of the outer locals: growing one changes neither the
 // other branch's nor the outer one.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -11,10 +11,10 @@ site :: service(manual) {
       {
         mut ys := xs
         list.push(mut ys, "日本")
-        $ echo #{len(ys)}
+        $ echo #{int.to_str(len(ys))}
       }
-      $ echo #{len(xs)}
+      $ echo #{int.to_str(len(xs))}
     }
-    $ echo #{len(xs)}
+    $ echo #{int.to_str(len(xs))}
   }
 }

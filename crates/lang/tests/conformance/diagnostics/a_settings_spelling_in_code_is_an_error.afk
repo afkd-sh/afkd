@@ -5,7 +5,7 @@
 // argument, a proc's argument, a typed local or a struct field. Where the enum is an agent's
 // or a plugin's, the hint writes its nearest member, and where it is the config's own, the
 // resolver's hint writes the member in full.
-import "afkd"; import "svc:manual"; import "@test/kanban"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "@test/kanban"; import "ai:claude"; import "std:str"
 
 Stage :: enum { Canary, Stable }
 
@@ -28,6 +28,6 @@ site :: service(manual) {
     promote(Canry) // error: unknown name "Canry" // hint: did you mean Stage.Canary?
     s: Stage = Canry // error: unknown name "Canry" // hint: did you mean Stage.Canary?
     r := Repo{ name: "web — ウェブ", stage: Canry } // error: unknown name "Canry" // hint: did you mean Stage.Canary?
-    $ echo "#{s} #{r.name}"
+    $ echo "#{str.from_enum(s)} #{r.name}"
   }
 }

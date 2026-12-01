@@ -1,11 +1,11 @@
 // case: run
 // spec: 3.2
 // An int divided by zero fails the run.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     zero := 0
-    $ echo #{1 / zero}
+    $ echo #{int.to_str(1 / zero)}
   }
 }

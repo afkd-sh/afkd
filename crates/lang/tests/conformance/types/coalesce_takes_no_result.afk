@@ -35,6 +35,6 @@ site :: service(manual) {
     five := ok(5) // error: expected a result, found int
     named := ok(env.get("HOME")) // error: expected a result, found str? // hint: env.get("HOME") may be nil: give a fallback with env.get("HOME") ?? …, or copy it into a local and check that: x := env.get("HOME"), then if x != nil { … }
     _ = kept
-    $ echo #{len(x)} #{n} #{reply} #{again} #{home} #{five} #{named}
+    $ echo #{int.to_str(len(x))} #{int.to_str(n)} #{reply} #{int.to_str(again)} #{home} #{five} #{named}
   }
 }

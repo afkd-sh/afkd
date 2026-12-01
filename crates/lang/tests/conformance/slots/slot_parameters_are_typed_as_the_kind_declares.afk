@@ -1,7 +1,7 @@
 // case: fail
 // spec: 10.3
 import "afkd"; import "svc:fswatch"; import "svc:webhook"
-import "@test/kanban"
+import "@test/kanban"; import "std:duration"; import "std:bool"
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
@@ -28,7 +28,7 @@ cards :: service(kanban) {
     kanban.move_to(item, "進行中 🚧", at=Top) // error: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
   }
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    kanban.comment(card, "landed in #{outcome.duration}: #{outcome.error == nil}") // error: the result[nil, kanban.Error] that kanban.comment returns is never used // hint: match it, as in match kanban.comment(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)
+    kanban.comment(card, "landed in #{duration.to_str(outcome.duration)}: #{bool.to_str(outcome.error == nil)}") // error: the result[nil, kanban.Error] that kanban.comment returns is never used // hint: match it, as in match kanban.comment(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)
     if card == card {
       // error-next: cannot interpolate a kanban.Card // hint: interpolate one of its fields: #{card.<field>}
       $ echo #{card}

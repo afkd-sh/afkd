@@ -3,7 +3,7 @@
 // A parameter's default may name a proc or a struct constant, written with its type or
 // with `:=`: a call that leaves it out gets the default, and one that passes it gets its
 // own.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 lint :: proc(dir: str) -> bool { dir != "" }
 
@@ -25,7 +25,7 @@ host2 :: proc(t := STAGING) -> str { t.host }
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{check("日本")} #{check("日本", strict)} #{check2("")}
+    $ echo #{bool.to_str(check("日本"))} #{bool.to_str(check("日本", strict))} #{bool.to_str(check2(""))}
     $ echo #{host()} #{host2()} #{host(PROD)}
   }
 }

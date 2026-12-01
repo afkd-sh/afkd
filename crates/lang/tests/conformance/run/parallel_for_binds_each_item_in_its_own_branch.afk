@@ -2,18 +2,18 @@
 // spec: 4.11
 // A `parallel for` binds each item, its index or key, in a branch of its own: over a
 // list, a map and a range.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     parallel(max=1) for i, v in [ "ünï 日本", "two\nlines" ] {
-      $ printf '[%s] [%s]\n' #{i} #{v}
+      $ printf '[%s] [%s]\n' #{int.to_str(i)} #{v}
     }
     parallel(max=1) for k, v in { b: "", a: "x y" } {
       $ printf '[%s] [%s]\n' #{k} #{v}
     }
     parallel(max=1) for n in 2..<4 {
-      $ echo #{n}
+      $ echo #{int.to_str(n)}
     }
   }
 }

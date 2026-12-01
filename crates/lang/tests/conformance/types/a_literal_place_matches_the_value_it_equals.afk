@@ -4,7 +4,7 @@
 // `true` or `false`, `nil`, the empty list `[ ]` or the empty map `{ }`. The arm takes the
 // value when each literal equals what the member carries there. Such an arm covers
 // nothing, so a later arm without literals, or `_`, takes the rest.
-import "std:io"
+import "std:io"; import "std:int"
 
 Build :: enum {
   Queued,
@@ -59,7 +59,7 @@ by_member :: proc(build: Build) -> int {
 
 go :: proc() {
   count, webms := early("/srv")
-  io.println("#{count} #{len(webms)}")
+  io.println("#{int.to_str(count)} #{int.to_str(len(webms))}")
   io.println(by_value(Ok("done"), Ok(nil)))
-  io.println("#{by_member(Failed("x", 1))}")
+  io.println("#{int.to_str(by_member(Failed("x", 1)))}")
 }

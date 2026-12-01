@@ -6,7 +6,7 @@
 // it and still reads the values that reach it: sh's result, and a slot's run handed over in
 // a struct of ops/.
 import "afkd"
-import "svc:manual"
+import "svc:manual"; import "std:int"
 
 import "ops"
 import "plain"
@@ -42,7 +42,7 @@ upkeep :: service(manual) {
     _ = afkd.run("web", wait=false)
     _ = afkd.stop(self)
     match afkd.get_capacity("heavy") {
-      Ok(n) => $ echo "容量 #{n}"
+      Ok(n) => $ echo "容量 #{int.to_str(n)}"
       Err(err) => show(err)
     }
     _ = afkd.set_capacity("heavy", 1)

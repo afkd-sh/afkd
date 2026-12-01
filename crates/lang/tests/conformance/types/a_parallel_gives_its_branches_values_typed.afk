@@ -3,7 +3,7 @@
 // A `parallel` gives each branch's own type, in written order, to a destructuring with `:=`,
 // `=` and `_ =`; one branch is a value where an expression stands, and a `parallel for` gives
 // a `list[T]` of its body's last line.
-import "std:io"
+import "std:io"; import "std:int"
 
 size :: proc(name: str) -> int {
   len(name)
@@ -38,6 +38,6 @@ pair :: proc(sites: list[str]) -> int {
     first := label(site)
     first
   }
-  io.println("#{one} #{note} #{len(names)}")
+  io.println("#{one} #{note} #{int.to_str(len(names))}")
   n + count + len(lens)
 }

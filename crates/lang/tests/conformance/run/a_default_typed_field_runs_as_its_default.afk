@@ -4,12 +4,12 @@
 // field left out is its default, one set is the value written, a lone tag is a list of
 // it, and a bare word is the enum's member, beside a proc and a struct constant named like
 // it in upper case.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:duration"; import "std:str"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     for t in [ STAGING, PRODUCTION ] {
-      $ echo #{t.host} #{t.retries} #{t.pause} #{t.label} #{t.mode} #{t.stage} #{len(t.tags)} #{t.tags[0] ?? Canary}
+      $ echo #{t.host} #{int.to_str(t.retries)} #{duration.to_str(t.pause)} #{t.label} #{str.from_enum(t.mode)} #{str.from_enum(t.stage)} #{int.to_str(len(t.tags))} #{str.from_enum(t.tags[0] ?? Canary)}
     }
   }
 }

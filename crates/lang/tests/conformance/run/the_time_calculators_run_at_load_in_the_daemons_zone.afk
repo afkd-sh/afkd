@@ -6,7 +6,7 @@
 // run's own call of it. The zone is five and a half hours east of UTC, so the epoch reads 05:30
 // and the second before it is already a Thursday, where UTC says Wednesday.
 import "afkd"; import "svc:manual"
-import "std:time"
+import "std:time"; import "std:str"; import "std:int"
 
 EPOCH :: time.from_unix(0)
 STAMP :: time.format(EPOCH, "%H:%M %Z — 日本 ✓")
@@ -27,7 +27,7 @@ describe :: proc(seconds: int) -> str {
   t := time.from_unix(seconds)
   next := time.add(t, 24h)
   shown := time.format(next, "%a %d %b %Y — 日本")
-  "#{t} #{time.weekday(t)} #{shown} #{time.to_unix(next)}"
+  "#{time.to_str(t)} #{str.from_enum(time.weekday(t))} #{shown} #{int.to_str(time.to_unix(next))}"
 }
 
 WEEK :: describe(604_800)
@@ -35,11 +35,11 @@ WEEK :: describe(604_800)
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     $ echo stamp #{STAMP} #{time.format(time.from_unix(0), "%H:%M %Z — 日本 ✓")}
-    $ echo day #{DAY} #{time.weekday(time.from_unix(-1))}
-    $ echo back #{BACK} #{time.add(time.from_unix(0), -500ms)}
-    $ echo moved #{MOVED} #{time.to_unix(time.add(time.from_unix(0), 90m))}
-    $ echo parsed #{PARSED} #{time.to_unix(ok(time.parse(" 1970-01-01 05:30 ", "%F %H:%M")) ?? time.from_unix(1))}
-    $ echo missed #{MISSED} #{time.to_unix(ok(time.parse("31.02.1970 — 日本", "%d.%m.%Y")) ?? time.from_unix(7))}
+    $ echo day #{str.from_enum(DAY)} #{str.from_enum(time.weekday(time.from_unix(-1)))}
+    $ echo back #{time.to_str(BACK)} #{time.to_str(time.add(time.from_unix(0), -500ms))}
+    $ echo moved #{int.to_str(MOVED)} #{int.to_str(time.to_unix(time.add(time.from_unix(0), 90m)))}
+    $ echo parsed #{int.to_str(PARSED)} #{int.to_str(time.to_unix(ok(time.parse(" 1970-01-01 05:30 ", "%F %H:%M")) ?? time.from_unix(1)))}
+    $ echo missed #{int.to_str(MISSED)} #{int.to_str(time.to_unix(ok(time.parse("31.02.1970 — 日本", "%d.%m.%Y")) ?? time.from_unix(7)))}
     $ echo week #{WEEK}
     $ echo week #{describe(604_800)}
   }

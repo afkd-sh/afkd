@@ -1,10 +1,10 @@
 // case: run
 // spec: 14.2
 // `len` of a string counts its Unicode scalar values, not its bytes.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{len("日本語✓é")} #{len("café")} #{len("")} #{len("🦀 ok")}
+    $ echo #{int.to_str(len("日本語✓é"))} #{int.to_str(len("café"))} #{int.to_str(len(""))} #{int.to_str(len("🦀 ok"))}
   }
 }

@@ -4,7 +4,7 @@
 // proc declares them: a type word, a list, an optional, a struct and two types for two type
 // parameters. Brackets may write a type the arguments would give too, and a word in them is
 // the type even where a local of that name is in scope.
-import "std:io"
+import "std:io"; import "std:int"
 
 Row :: struct { name: str }
 
@@ -31,5 +31,5 @@ report :: proc() {
   who := first[Row](people) ?? Row{ name: "nobody" }
   word := first[str](list) ?? "-"
   tag, items := tagged[int, str](n, "夜間")
-  io.println("#{n} #{len(row)} #{m} #{who.name} #{word} #{tag} #{len(items)}")
+  io.println("#{int.to_str(n)} #{int.to_str(len(row))} #{m} #{who.name} #{word} #{int.to_str(tag)} #{int.to_str(len(items))}")
 }

@@ -1,12 +1,12 @@
 // case: run
 // spec: 3.6, 4.4
 // A read past a list's end is `nil`, but a write to it fails the run, naming the index.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     mut xs := [ 1, 2 ]
-    $ echo #{xs[5] ?? 0}
+    $ echo #{int.to_str(xs[5] ?? 0)}
     xs[5] = 3
     $ echo after
   }

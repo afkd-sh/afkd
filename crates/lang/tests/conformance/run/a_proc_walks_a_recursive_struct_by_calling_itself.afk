@@ -2,7 +2,7 @@
 // spec: 6.3, 14.10
 // A proc may call itself: here two walk a recursive struct that `json.decode` fills, as a typed
 // reply would, one counting its nodes and one writing them out, a call for each level.
-import "afkd"; import "svc:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"; import "std:int"
 
 Tree :: struct {
   name: str,
@@ -25,7 +25,7 @@ count :: proc(tree: Tree) -> int {
 }
 
 render :: proc(tree: Tree, depth: int) -> str {
-  mut line := "#{depth}:#{tree.name}"
+  mut line := "#{int.to_str(depth)}:#{tree.name}"
   for child in tree.children {
     line = "#{line} #{render(child, depth + 1)}"
   }
@@ -36,7 +36,7 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     match json.decode[Tree](DOC) {
       Ok(tree) => {
-        $ echo #{count(tree)}
+        $ echo #{int.to_str(count(tree))}
         $ echo #{render(tree, 0)}
       }
       Err(e) => fail(e.message)

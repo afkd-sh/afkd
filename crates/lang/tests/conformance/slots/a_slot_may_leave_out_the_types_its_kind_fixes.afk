@@ -4,7 +4,7 @@
 // a plugin's hook or a struct passes in its place, and is checked as if it were written. A
 // head may mix written and left-out types, and `_` skips one either way.
 import "afkd"; import "svc:daily"; import "svc:fswatch"; import "svc:interval"; import "svc:manual"; import "svc:webhook"
-import "@test/kanban"
+import "@test/kanban"; import "std:int"; import "std:duration"; import "std:bool"
 
 by_hand :: service(manual) {
   on_start proc() {
@@ -40,7 +40,7 @@ watch :: service(fswatch) {
       $ echo #{run.id} changed #{c}
     }
     n := len(changes) + 1
-    $ echo #{n}
+    $ echo #{int.to_str(n)}
   }
 }
 
@@ -63,7 +63,7 @@ cards :: service(kanban) {
     $ echo #{run.id} #{card.title}
   }
   on_done proc(run, card, outcome) {
-    _ = kanban.comment(card, "landed in #{outcome.duration}: #{outcome.error == nil}")
+    _ = kanban.comment(card, "landed in #{duration.to_str(outcome.duration)}: #{bool.to_str(outcome.error == nil)}")
     report(run)
   }
   on_park proc(_, card, _) {
@@ -94,6 +94,6 @@ STAGING :: Target {
     return hosts[0] ?? ""
   }
   label proc(n, name) {
-    $ echo #{n + 1} #{name}
+    $ echo #{int.to_str(n + 1)} #{name}
   }
 }

@@ -4,7 +4,7 @@
 // to `list.map`, and may compose itself with `fn.compose` and call the value: each calls
 // itself, and loads.
 import "std:fn"; import "std:list"
-import "std:io"
+import "std:io"; import "std:int"
 
 loop :: proc(x: int) -> int {
   list.map([ x ], loop)[0] ?? 0
@@ -14,9 +14,9 @@ back :: proc(s: str) -> int { len(s) }
 
 to_text :: proc(n: int) -> str {
   h := fn.compose(back, to_text)
-  h("#{n} — 日本")
+  h("#{int.to_str(n)} — 日本")
 }
 
 main :: proc() {
-  io.println("#{loop(1)} #{to_text(2)}")
+  io.println("#{int.to_str(loop(1))} #{to_text(2)}")
 }

@@ -5,6 +5,8 @@
 // ordinary error at the name. A `mut` name takes every case wherever it stands, so an arm
 // after it, and a second catch-all, are the errors `_` gets; a member's name in the last
 // arm stays the member, and a name above the last arm is judged as a member.
+import "std:str"
+
 Level :: enum { Low, Medium, High }
 
 lane_of :: proc(name: str) -> result[str, str] {
@@ -14,7 +16,7 @@ lane_of :: proc(name: str) -> result[str, str] {
 hand_on :: proc(name: str) -> result[nil, str] {
   match lane_of(name) {
     Ok(_) => Ok()
-    e => e // error: expected result[nil, str], found result[str, str] // note: hand_on returns result[nil, str] (daemon.afk:14) // note: "e" is a result[str, str], declared here (daemon.afk:17)
+    e => e // error: expected result[nil, str], found result[str, str] // note: hand_on returns result[nil, str] (daemon.afk:16) // note: "e" is a result[str, str], declared here (daemon.afk:19)
   }
 }
 
@@ -31,7 +33,7 @@ after :: proc(level: Level) {
     Low => $ echo calm
     Medium => $ echo watch
     High => $ echo loud
-    rest => $ echo #{rest}
+    rest => $ echo #{str.from_enum(rest)}
   }
 }
 

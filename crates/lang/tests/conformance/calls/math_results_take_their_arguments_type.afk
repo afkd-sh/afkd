@@ -3,7 +3,7 @@
 // `round`, `floor`, `ceil` and `pow` give a float; `abs` gives the type it takes, and
 // `min`, `max` and `sum` their list's item type, so each result is assigned where that type
 // is wanted.
-import "afkd"; import "svc:manual"; import "std:math"
+import "afkd"; import "svc:manual"; import "std:math"; import "std:float"; import "std:int"
 
 ledger :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -20,6 +20,6 @@ ledger :: service(manual) {
     low: float = math.min(costs)
     t: float = math.sum(costs)
     pages: int = int(math.ceil(float(total) / 50.0)) + math.abs(n)
-    $ echo #{r} #{f} #{c} #{p} #{n} #{x} #{top} #{low} #{t} #{pages} — 日本 ✓
+    $ echo #{float.to_str(r)} #{float.to_str(f)} #{float.to_str(c)} #{float.to_str(p)} #{int.to_str(n)} #{float.to_str(x)} #{int.to_str(top)} #{float.to_str(low)} #{float.to_str(t)} #{int.to_str(pages)} — 日本 ✓
   }
 }

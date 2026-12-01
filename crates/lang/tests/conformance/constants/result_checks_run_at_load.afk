@@ -2,13 +2,13 @@
 // spec: 5.2, 14.26
 // `result.is_ok` and `result.is_err` run at load: a constant says whether a parse of a
 // constant text worked, and a slot reads the constants as a run does.
-import "afkd"; import "svc:manual"; import "std:int"; import "std:result"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:result"; import "std:bool"
 
 GOOD :: result.is_ok(int.from_str("443"))
 BAD :: result.is_err(int.from_str("x"))
 
 echo :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{GOOD} #{BAD}
+    $ echo #{bool.to_str(GOOD)} #{bool.to_str(BAD)}
   }
 }

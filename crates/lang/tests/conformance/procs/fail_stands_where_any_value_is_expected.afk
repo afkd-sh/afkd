@@ -3,7 +3,7 @@
 // `fail(…)` is `!` (reference §4.9): it fits every expected type, and where it
 // meets another type the result is that type, so `?? fail(…)` gives a plain `T`.
 import "std:list"
-import "std:map"
+import "std:map"; import "std:int"
 
 greet :: proc(_name: str) { }
 names :: proc(_xs: list[str]) { }
@@ -26,12 +26,12 @@ go :: proc(state: map[str, str], flag: bool, n: int) {
   if n == fail() { }
   if fail("first") < n { }
   total := n + fail()
-  $ echo #{fail("in a command")} #{total}
+  $ echo #{fail("in a command")} #{int.to_str(total)}
   y: int = fail()
   mut z := 1
   z = fail()
   w := len(fail())
-  $ echo "#{fail()} #{y} #{z} #{w}"
+  $ echo "#{fail()} #{int.to_str(y)} #{int.to_str(z)} #{int.to_str(w)}"
   if list.contains(ys, fail()) || map.has_key(state, fail()) { }
 }
 

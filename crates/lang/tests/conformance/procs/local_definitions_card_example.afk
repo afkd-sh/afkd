@@ -3,7 +3,7 @@
 // The §4.4 example, verbatim, with a service that calls it.
 import "afkd"
 import "svc:interval"
-import "ai:claude"
+import "ai:claude"; import "std:bool"
 
 review :: proc(_run: afkd.Run, diff: str) -> bool {
   critic :: agent(claude) { model "opus"; effort High }
@@ -21,6 +21,6 @@ site :: service(interval) {
   every 30m
   on_run proc(run: afkd.Run) {
     safe := review(run, "rename ünï — 日本")
-    $ echo #{safe}
+    $ echo #{bool.to_str(safe)}
   }
 }

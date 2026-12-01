@@ -4,7 +4,7 @@
 // and in a setting, whatever parentheses wrap it, so one the list does not have is a load
 // error whose hint lists its indexes, on the left of `??` too. The fallback stands in only
 // for an index read at run time.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:int"
 
 PORTS :: [ 80, 443, 8080 ]
 ONE   :: [ 80 ]
@@ -12,7 +12,7 @@ NONE  :: list.slice(PORTS, 0, to=0)
 NAMES :: [ "日本", "ünï" ]
 
 need :: proc(n: int) {
-  $ echo #{n}
+  $ echo #{int.to_str(n)}
 }
 
 label :: proc(s: str) {

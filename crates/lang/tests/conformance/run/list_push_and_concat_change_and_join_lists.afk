@@ -6,7 +6,7 @@
 // list's item, so a member takes the list's enum. `list.concat` gives a new list of the
 // first list's items and then the second's, and an empty `[ ]` on either side takes the other's
 // type; both inputs are left as they were.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 import "std:list"
 
 Level :: enum { Low, High }
@@ -27,7 +27,7 @@ site :: service(manual) {
     mut labels := [ "a" ]
     list.push(mut labels, "日本")
     list.push(mut labels, "ünï")
-    $ echo #{len(labels)} #{labels[1] ?? ""} #{labels[2] ?? ""}
+    $ echo #{int.to_str(len(labels))} #{labels[1] ?? ""} #{labels[2] ?? ""}
 
     mut card := Card{ id: "c-1", labels: [ ] }
     list.push(mut card.labels, "first — 日本")
@@ -36,27 +36,27 @@ site :: service(manual) {
     mut cards := [ Card{ id: "x", labels: [ ] }, Card{ id: "y", labels: [ "b" ] } ]
     list.push(mut cards[0].labels, "deep")
     list.push(mut cards[1].labels, "deeper")
-    $ echo #{len((cards[0] ?? card).labels)} #{(cards[0] ?? card).labels[0] ?? ""} #{len((cards[1] ?? card).labels)} #{(cards[1] ?? card).labels[1] ?? ""}
+    $ echo #{int.to_str(len((cards[0] ?? card).labels))} #{(cards[0] ?? card).labels[0] ?? ""} #{int.to_str(len((cards[1] ?? card).labels))} #{(cards[1] ?? card).labels[1] ?? ""}
 
     mut notes: list[str] = [ ]
     note_twice(mut notes, "日本")
-    $ echo #{len(notes)} #{notes[0] ?? ""} #{notes[1] ?? ""}
+    $ echo #{int.to_str(len(notes))} #{notes[0] ?? ""} #{notes[1] ?? ""}
 
     mut levels: list[Level] = [ Low ]
     list.push(mut levels, High)
-    $ echo #{len(levels)} #{levels[1] == High}
+    $ echo #{int.to_str(len(levels))} #{bool.to_str(levels[1] == High)}
 
     base := [ "日本", "✓" ]
     more := [ "ünï" ]
     joined := list.concat(base, more)
-    $ echo #{len(joined)} #{joined[2] ?? ""} #{len(base)} #{len(more)}
+    $ echo #{int.to_str(len(joined))} #{joined[2] ?? ""} #{int.to_str(len(base))} #{int.to_str(len(more))}
 
     left := list.concat([ ], more)
     right := list.concat(more, [ ])
-    $ echo #{len(left)} #{left[0] ?? ""} #{len(right)} #{right[0] ?? ""} #{len(more)}
+    $ echo #{int.to_str(len(left))} #{left[0] ?? ""} #{int.to_str(len(right))} #{right[0] ?? ""} #{int.to_str(len(more))}
 
     mut grown := list.concat([ "start" ], [ "日本 ✓" ])
     list.push(mut grown, "end")
-    $ echo #{len(grown)} #{grown[1] ?? ""} #{grown[2] ?? ""}
+    $ echo #{int.to_str(len(grown))} #{grown[1] ?? ""} #{grown[2] ?? ""}
   }
 }

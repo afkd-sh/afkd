@@ -4,7 +4,7 @@
 // parameter and a map or list item; `+` joins no strings.
 // `URL` is folded at load and `"#{BASE}/api"` at run time, by the one interpolation, so they
 // agree. A `+` in a `$` line is shell text.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -20,7 +20,7 @@ site :: service(manual) {
     m[key] = "#{m[key] ?? ""}2"
     mut xs := [ "x", "y" ]
     xs[1] = "#{xs[1] ?? ""}🦀"
-    $ printf '[%s]\n' #{full} #{label} #{m["k"] ?? "?"} #{m[key] ?? "?"} #{xs[1] ?? ""} #{URL} #{"#{BASE}/api"} #{"a#{first}" == "aZoë"}
+    $ printf '[%s]\n' #{full} #{label} #{m["k"] ?? "?"} #{m[key] ?? "?"} #{xs[1] ?? ""} #{URL} #{"#{BASE}/api"} #{bool.to_str("a#{first}" == "aZoë")}
     $ echo #{first} + #{last}
   }
 }
@@ -30,6 +30,6 @@ URL  :: "#{BASE}/api"
 
 tag :: proc(name: str, n: int) -> str {
   mut tagged := name
-  tagged = "#{tagged} (#{n})"
+  tagged = "#{tagged} (#{int.to_str(n)})"
   "#{tagged}\n✓"
 }

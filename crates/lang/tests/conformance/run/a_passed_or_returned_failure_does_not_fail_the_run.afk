@@ -2,7 +2,7 @@
 // spec: 4.13
 // Passing a result on, or returning it, is a use: the receiver decides what its failure
 // means.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -13,14 +13,14 @@ site :: service(manual) {
       Ok(_) => 0
       Err(e) => e.code
     }
-    $ echo #{passed} #{n} #{code}
+    $ echo #{bool.to_str(passed)} #{int.to_str(n)} #{int.to_str(code)}
   }
 }
 
 report :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) {
   match r {
     Ok(_) => { }
-    Err(e) => $ echo report: #{e.code} #{e.message}
+    Err(e) => $ echo report: #{int.to_str(e.code)} #{e.message}
   }
 }
 

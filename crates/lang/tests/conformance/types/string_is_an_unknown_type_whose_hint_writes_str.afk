@@ -4,7 +4,7 @@
 // item, an optional, a typed agent's reply or json.decode's type, it is the unknown type
 // any misspelling is, as `strng` shows, at the word, whose hint writes `str`, and the file
 // is checked on as if it said `str`.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"; import "std:int"
 
 Card :: struct {
   title: string, // error: unknown type "string" // hint: write str
@@ -39,6 +39,6 @@ site :: service(manual) {
     one := ok(json.decode[string](raw)) ?? "" // error: unknown type "string" // hint: write str
     all := ok(json.decode[list[string]](raw)) ?? [] // error: unknown type "string" // hint: write str
     string := len(all)
-    $ echo "#{greet(one)} #{string} #{consult(writer)}"
+    $ echo "#{greet(one)} #{int.to_str(string)} #{consult(writer)}"
   }
 }

@@ -2,7 +2,7 @@
 // spec: 2.12, 4.4
 // Every value is copied, so a collection a call returns is a copy no name holds: it
 // changes only through the name that holds it.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:int"
 
 make :: proc() -> map[str, str] {
   return { "日本": "✓" }
@@ -20,6 +20,6 @@ mutate :: service(manual) {
     mut held := items()
     held[0] = "z"
     list.push(mut held, "c")
-    $ echo #{len(held)}
+    $ echo #{int.to_str(len(held))}
   }
 }

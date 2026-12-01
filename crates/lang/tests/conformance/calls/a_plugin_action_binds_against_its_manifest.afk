@@ -4,7 +4,7 @@
 // and `comment(card: kanban.Card, text: str)`, each returning a result of `nil` and a
 // kanban.Error, which compares with nothing and has no fields; an action it does not declare is
 // an error. `at` is an enum of its words, written `Top`.
-import "afkd"
+import "afkd"; import "std:bool"
 import "@test/kanban"
 
 develop :: service(kanban) {
@@ -25,7 +25,7 @@ develop :: service(kanban) {
     r := kanban.comment(card, "landed ✓\nsecond line `$(id)`")
     // error-next: result[nil, kanban.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(r) ?? …
     // error-next: result[nil, kanban.Error] has no field "message" // hint: read the error with match: match r { Ok() => { }; Err(e) => … }
-    $ echo #{r == nil} #{r.message}
+    $ echo #{bool.to_str(r == nil)} #{r.message}
   }
   on_run proc(run: afkd.Run, _card: kanban.Card) {
     kanban.move_to(run, "x") // error: expected kanban.Card, found afkd.Run // note: parameter card of kanban.move_to takes a kanban.Card // note: "run" is an afkd.Run, declared here (daemon.afk:30) // error: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)

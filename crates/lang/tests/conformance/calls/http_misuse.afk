@@ -3,7 +3,7 @@
 // Each call takes its URL first, `net.http_post` its body and `net.http_request` its method;
 // headers, a timeout and `net.http_request`'s body are named-only. A misspelt member is the std
 // namespace's no-member error, near a member or not, and a function is called, not read.
-import "afkd"; import "svc:manual"; import "std:net"
+import "afkd"; import "svc:manual"; import "std:net"; import "std:int"
 
 pinger :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -18,6 +18,6 @@ pinger :: service(manual) {
     h := net.http_gett("https://api.example.com") ?? fail() // error: std namespace net has no member "http_gett" // hint: did you mean "http_get"?
     i := net.fetch("https://api.example.com") ?? fail() // error: std namespace net has no member "fetch" // hint: its members are http_get, http_post and http_request
     _j := net.http_get // error: net.http_get is a function // hint: call it: net.http_get(…)
-    $ echo #{a.status} #{b.status} #{c.status} #{d.status} #{e.status} #{f.status} #{g.status} #{h} #{i} 日本
+    $ echo #{int.to_str(a.status)} #{int.to_str(b.status)} #{int.to_str(c.status)} #{int.to_str(d.status)} #{int.to_str(e.status)} #{int.to_str(f.status)} #{int.to_str(g.status)} #{h} #{i} 日本
   }
 }

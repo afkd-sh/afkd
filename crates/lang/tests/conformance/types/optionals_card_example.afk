@@ -1,6 +1,6 @@
 // case: check
 // spec: 2.6
-import "std:env"; import "std:fs"
+import "std:env"; import "std:fs"; import "std:int"
 SITES :: { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
 HOME  :: env.get("HOME") ?? "/root"
 
@@ -14,7 +14,7 @@ go :: proc(p: str, name: str?, hooks: map[str, str], ~key: str) {
     fail(problem.reason)
   }
   label := name ?? "unnamed"
-  $ echo #{n} #{label} #{HOME} "#{HOME}/x"
+  $ echo #{int.to_str(n)} #{label} #{HOME} "#{HOME}/x"
   api := env.get("HOOK_API") ?? "dev-hook"
   h := env.get(key)
   if h != nil {

@@ -1,3 +1,5 @@
+import "std:bool"
+import "std:int"
 import "std:list"
 import "std:map"
 
@@ -10,13 +12,13 @@ TARGETS :: [Target.Staging]
 OWNERS  :: { blog: "ada", "web-ui": "グレース", "日本": "花子" }
 
 report :: proc(found: bool) {
-  $ echo found=#{found}
+  $ echo found=#{bool.to_str(found)}
 }
 
 ship :: proc(t: Target, m: map[str, int], site: Site, ~names: list[str]) {
   mut counts: map[Target, int] = { Staging: 1, Production: 2 }
   if map.has_key(counts, t) {
-    $ echo #{counts[t] ?? 0}
+    $ echo #{int.to_str(counts[t] ?? 0)}
   }
   if !list.contains(TARGETS, t) && list.contains(TARGETS, Staging) {
     $ echo not listed
@@ -29,6 +31,6 @@ ship :: proc(t: Target, m: map[str, int], site: Site, ~names: list[str]) {
   report(!list.contains([Target.Production, Staging], t))
   map.delete(mut counts, t)
   if !map.has_key(counts, t) || list.contains([Target.Production], Production) {
-    $ echo #{found}
+    $ echo #{bool.to_str(found)}
   }
 }

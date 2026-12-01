@@ -7,7 +7,7 @@
 // is one, and a local of the same name in a sibling block, assigned there, is another local.
 import "afkd"; import "svc:manual"
 import "ai:claude"; import "ai:codex"
-import "std:fn"
+import "std:fn"; import "std:int"
 import "kit"
 
 /// Adds two whole numbers — 足し算.
@@ -66,7 +66,7 @@ daily :: service(manual) {
     } else {
       mut step := fn.partial(scale, by=2)
       step = fn.partial(scale, by=3)
-      $ echo "#{step(4)}"
+      $ echo "#{int.to_str(step(4))}"
     }
   }
 }

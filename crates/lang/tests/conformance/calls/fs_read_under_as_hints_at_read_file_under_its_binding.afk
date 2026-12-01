@@ -2,7 +2,7 @@
 // spec: 14, 14.3
 // Under `as`, the hint writes `read_file` under the file's own binding, and nothing
 // warns.
-import "afkd"; import "svc:daily"; import "ai:claude"; import "std:fs" as std_fs
+import "afkd"; import "svc:daily"; import "ai:claude"; import "std:fs" as std_fs; import "std:bool"
 
 builder :: agent(claude)
 
@@ -14,6 +14,6 @@ nightly :: service(daily) {
     notes := std_fs.read("#{run.scratch_dir}/メモ — notes ✓.md") // error: std namespace std_fs has no member "read" // hint: write std_fs.read_file
     text, err := std_fs.read("/srv/ノート/40 commit ✓.md") // error: std namespace std_fs has no member "read" // hint: write std_fs.read_file
     _ = ask builder(std_fs.read("#{run.scratch_dir}/prompt.md")) // error: std namespace std_fs has no member "read" // hint: write std_fs.read_file
-    $ echo #{notes} #{text} #{err == nil}
+    $ echo #{notes} #{text} #{bool.to_str(err == nil)}
   }
 }

@@ -5,7 +5,7 @@
 // call gives the list, followed through untyped locals, constants and type aliases. T, F, S
 // and D are summed at load and total(), added([ ]), sums() and math.sum(none()) in the run,
 // so the two lines agree.
-import "afkd"; import "svc:manual"; import "std:math"
+import "afkd"; import "svc:manual"; import "std:math"; import "std:int"; import "std:float"
 
 Cents :: int
 Costs :: list[float]
@@ -45,7 +45,7 @@ sums :: proc() -> str {
   costs: Costs = [ ]
   copied := cents
   fetched := none()
-  "#{math.sum(cents)} #{math.sum(costs)} #{math.sum(copied)} #{math.sum((none()))} #{math.sum(NO_COSTS)} #{math.sum(fetched)}"
+  "#{int.to_str(math.sum(cents))} #{float.to_str(math.sum(costs))} #{int.to_str(math.sum(copied))} #{float.to_str(math.sum((none())))} #{float.to_str(math.sum(NO_COSTS))} #{float.to_str(math.sum(fetched))}"
 }
 
 T :: total()
@@ -55,7 +55,7 @@ D :: math.sum(NO_COSTS)
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{T} #{F} #{S} #{D}
-    $ echo #{total()} #{added([ ])} #{sums()} #{math.sum(none())}
+    $ echo #{int.to_str(T)} #{float.to_str(F)} #{S} #{float.to_str(D)}
+    $ echo #{int.to_str(total())} #{float.to_str(added([ ]))} #{sums()} #{float.to_str(math.sum(none()))}
   }
 }

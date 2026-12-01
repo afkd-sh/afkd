@@ -66,7 +66,8 @@ fn the_struct_example_prints_folds_and_formats() {
     let src = case_source(EXAMPLE);
     assert_text(
         &tree(src),
-        r#"Target :: struct { host: str, retries: int = 3, notify: str?, on_done: proc()? }
+        r#"import "std:int" Std
+Target :: struct { host: str, retries: int = 3, notify: str?, on_done: proc()? }
 STAGING :: Target
   host "staging.example.com"
   on_done()
@@ -87,7 +88,7 @@ ship_all :: proc()
   if (hook != nil)
     hook()
   for t in TARGETS
-    $ echo #{t.host} #{t.retries} #{(t.notify ?? "–")}
+    $ echo #{t.host} #{int.to_str(t.retries)} #{(t.notify ?? "–")}
 "#,
     );
     // `PRODUCTION.retries` is 5 and `STAGING.retries` 3, its default; `notify`, left
@@ -105,7 +106,9 @@ TARGETS = [ Target{ host: "staging.example.com", notify: nil, on_done: STAGING::
     let formatted = format(src, support::agents()).expect("the example formats");
     assert_text(
         &formatted,
-        r#"Target :: struct {
+        r#"import "std:int"
+
+Target :: struct {
   host: str,
   retries: int = 3,
   notify: str?,
@@ -143,7 +146,7 @@ ship_all :: proc() {
     hook()
   }
   for t in TARGETS {
-    $ echo #{t.host} #{t.retries} #{t.notify ?? "–"}
+    $ echo #{t.host} #{int.to_str(t.retries)} #{t.notify ?? "–"}
   }
 }
 "#,

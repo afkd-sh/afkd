@@ -4,7 +4,7 @@
 // holding its one value or its values keyed by position, and a member that carries none as
 // its name; json.decode reads each back as the member it was, and a text that names no
 // member or misses a value as an `Err` whose path says where.
-import "afkd"; import "svc:manual"; import "std:io"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:json"; import "std:bool"
 
 Ran :: struct { sha: str, took: int }
 Build :: enum { Queued, Running(int), Failed(str, int), Done(Ran), Changes(list[str]) }
@@ -21,7 +21,7 @@ site :: service(manual) {
     for b in builds {
       text := json.encode(b)
       back := ok(json.decode[Build](text)) ?? fail("#{text} does not read back")
-      io.println("#{text} #{back == b}")
+      io.println("#{text} #{bool.to_str(back == b)}")
     }
     io.println(json.encode(builds[2], indent=true))
     for text in [ "\"merge\"", "{\"Failed\":{\"0\":\"red\"}}", "{\"Running\":2,\"Queued\":1}", "{\"Queued\":1}" ] {

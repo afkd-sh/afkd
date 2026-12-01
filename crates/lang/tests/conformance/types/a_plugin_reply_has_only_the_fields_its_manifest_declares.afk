@@ -4,7 +4,7 @@
 // every reply has and the fields its manifest's `[[kind.reply]]` declares, each of its
 // declared type. Any other field is refused at load, an afkd extra like `turns`, `cost` or
 // `duration` too, and a kind that declares none replies with text.
-import "afkd"; import "svc:manual"; import "@test/scribe"
+import "afkd"; import "svc:manual"; import "@test/scribe"; import "std:int"
 
 writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier Large }
@@ -20,7 +20,7 @@ site :: service(manual) {
     count: int = r.score
     tags: list[str] = r.tags
     verdict: str = r.verdict
-    $ echo #{count} #{len(tags)} #{verdict} #{r.value}
+    $ echo #{int.to_str(count)} #{int.to_str(len(tags))} #{verdict} #{r.value}
     _ = r.verdikt // error: scribe.Reply has no field "verdikt" // hint: did you mean "verdict"?
     _ = r.turns // error: scribe.Reply has no field "turns" // hint: its fields are value, score, tags and verdict
     _ = r.cost // error: scribe.Reply has no field "cost" // hint: its fields are value, score, tags and verdict

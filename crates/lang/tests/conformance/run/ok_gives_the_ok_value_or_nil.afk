@@ -14,21 +14,21 @@ lane_of :: proc(name: str) -> result[int, str] {
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{ok(lane_of("ops")) ?? 0} #{ok(lane_of("ウェブ")) ?? -1}
+    $ echo #{int.to_str(ok(lane_of("ops")) ?? 0)} #{int.to_str(ok(lane_of("ウェブ")) ?? -1)}
     sure := ok(lane_of("ops")) ?? fail("no ops lane")
-    $ echo ops is #{sure}
-    $ echo #{ok(int.from_str(" 42\n")) ?? 0} #{ok(int.from_str("四二")) ?? -1}
+    $ echo ops is #{int.to_str(sure)}
+    $ echo #{int.to_str(ok(int.from_str(" 42\n")) ?? 0)} #{int.to_str(ok(int.from_str("四二")) ?? -1)}
     piped := "7" |> int.from_str |> ok ?? 0
-    $ echo piped #{piped}
+    $ echo piped #{int.to_str(piped)}
     notes := ok(fs.read_file("ノート — gone ✓.md")) ?? "no notes"
     $ echo #{notes}
     match lane_of("夜間") {
-      Ok(found) => $ echo lane #{found}
+      Ok(found) => $ echo lane #{int.to_str(found)}
       Err(e) => $ echo read #{e}
     }
     n := ok(int.from_str("42")) ?? fail("not a number")
-    $ echo #{n + 1}
+    $ echo #{int.to_str(n + 1)}
     lane := ok(lane_of("db")) ?? fail("no lane for db")
-    $ echo never #{lane}
+    $ echo never #{int.to_str(lane)}
   }
 }

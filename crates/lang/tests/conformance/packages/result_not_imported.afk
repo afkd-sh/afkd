@@ -2,7 +2,7 @@
 // spec: 12.5, 14.26
 // `result` is `std:result`'s (14.26): without the import `result.is_err` is an error like every
 // std namespace's, once per file, though `result[int, str]` written as a type needs no import.
-import "afkd"; import "svc:manual"; import "std:int"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -10,6 +10,6 @@ site :: service(manual) {
     if result.is_err(parsed) { // error: result is not imported in this file
       $ echo not a number
     }
-    $ echo #{result.is_ok(parsed)}
+    $ echo #{bool.to_str(result.is_ok(parsed))}
   }
 }

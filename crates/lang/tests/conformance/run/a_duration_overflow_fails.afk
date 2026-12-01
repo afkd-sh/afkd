@@ -1,12 +1,12 @@
 // case: run
 // spec: 3.2
 // A duration sum past the 64-bit range of milliseconds fails the run.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:duration"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     d := 106751991167d
-    $ echo #{d - d}
-    $ echo #{d + d}
+    $ echo #{duration.to_str(d - d)}
+    $ echo #{duration.to_str(d + d)}
   }
 }

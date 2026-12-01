@@ -1,7 +1,7 @@
 // case: run
 // spec: 4.7
 // `break` leaves the innermost `for` alone.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -10,9 +10,9 @@ site :: service(manual) {
         if j == 1 {
           break
         }
-        $ echo #{i} #{j}
+        $ echo #{int.to_str(i)} #{int.to_str(j)}
       }
-      $ echo after #{i}
+      $ echo after #{int.to_str(i)}
     }
   }
 }

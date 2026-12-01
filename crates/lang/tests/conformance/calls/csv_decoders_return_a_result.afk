@@ -3,7 +3,7 @@
 // `csv.decode` returns a result holding a `list[map[str, str]]` and `csv.decode_rows` one holding
 // a `list[list[str]]`, or a `csv.Error` whose `line` and `column` are ints; `csv.encode`
 // gives a `str` alone.
-import "std:csv"
+import "std:csv"; import "std:int"
 
 COMMA :: ","
 
@@ -13,7 +13,7 @@ tally :: proc(text: str) -> list[map[str, str]], list[list[str]], str {
     Ok(decoded) => maps = decoded
     Err(err) => {
       at: int = err.line * 1000 + err.column
-      fail("#{at}: #{err.message}")
+      fail("#{int.to_str(at)}: #{err.message}")
     }
   }
   rows := ok(csv.decode_rows(text, sep=(";"))) ?? [ ]

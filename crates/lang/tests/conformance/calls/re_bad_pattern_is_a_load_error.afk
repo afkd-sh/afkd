@@ -4,7 +4,7 @@
 // literal with the message the call would give, its character counted in characters: a
 // syntax error, a backreference or look-around the linear-time engine cannot run, an unknown
 // Unicode class and a pattern past the size limit. A pattern made at run time is not judged.
-import "std:re"
+import "std:re"; import "std:bool"; import "std:int"
 
 scan :: proc(text: str) -> str {
   a := ok(re.match("日本(語", text)) ?? false // error: invalid pattern "日本(語" at character 3: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
@@ -13,5 +13,5 @@ scan :: proc(text: str) -> str {
   d := ok(re.match("\\p{Klingon}+", text)) ?? false // error: invalid pattern "\p{Klingon}+" at character 1: Unicode property not found
   e := ok(re.find_all("\\w{1000}{1000}", text)) ?? [ ] // error: the pattern compiles past the 10 MiB size limit // hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
   f := ok(re.match("(#{text}", text)) ?? false
-  "#{a} #{len(b)} #{c} #{d} #{len(e)} #{f}"
+  "#{bool.to_str(a)} #{int.to_str(len(b))} #{c} #{bool.to_str(d)} #{int.to_str(len(e))} #{bool.to_str(f)}"
 }

@@ -2,7 +2,7 @@
 // spec: 1.8, 3.2, 2.12
 // The language reference's examples of strings, primitive types, arithmetic and value
 // semantics, each run as written, print what the reference says they print.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:map"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:map"; import "std:int"; import "std:float"; import "std:duration"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -19,12 +19,12 @@ strings :: proc() {
   ratio := 0.75
   took := 1h + 59m + 31s
   prompt := ``
-    Implement "#{title}", try #{1 + 1} of 3.
+    Implement "#{title}", try #{int.to_str(1 + 1)} of 3.
     Start your answer with `## Plan`, and write ##{name} as it is.
     Leave $AFKD_SCRATCH_DIR to the shell.
     ``
   $ printf '%s\n' #{prompt} #{quote}
-  $ echo #{ratio} #{took}
+  $ echo #{float.to_str(ratio)} #{duration.to_str(took)}
 }
 
 primitives :: proc() {
@@ -33,9 +33,9 @@ primitives :: proc() {
   ratio := float(done) / float(total)
   budget := int(ratio * 7.0)
   pause := 1m30s + 500ms
-  label := "#{done}/#{total} — 進捗"
+  label := "#{int.to_str(done)}/#{int.to_str(total)} — 進捗"
   if ratio >= 0.5 && pause < 2m {
-    $ echo #{label} #{ratio} #{budget} #{pause}
+    $ echo #{label} #{float.to_str(ratio)} #{int.to_str(budget)} #{duration.to_str(pause)}
   }
 }
 
@@ -45,9 +45,9 @@ arithmetic :: proc() {
   percent := done * 100 / total
   ratio := float(done) / float(total)
   eta := 4m30s - 30s + 1h
-  label := "build #{done} of #{total} — ビルド"
+  label := "build #{int.to_str(done)} of #{int.to_str(total)} — ビルド"
   checks := list.concat([ "cargo fmt --check" ], [ "cargo test --workspace" ])
-  $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
+  $ echo #{int.to_str(percent)} #{float.to_str(ratio)} #{duration.to_str(eta)} #{label} #{int.to_str(len(checks))}
 }
 
 copies :: proc() {
@@ -57,5 +57,5 @@ copies :: proc() {
   mut ports := { blog: 8789 }
   ports["web-ui"] = 8788
   map.delete(mut ports, "blog")
-  $ echo #{len(sites)} #{len(mirror)} #{len(ports)}
+  $ echo #{int.to_str(len(sites))} #{int.to_str(len(mirror))} #{int.to_str(len(ports))}
 }

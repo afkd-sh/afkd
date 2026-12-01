@@ -3,6 +3,8 @@
 // A name declared `mut` that nothing changes warns: a local, a parameter and a name an arm
 // binds. One that something changes, as `count` is, does not, nor does a `mut` parameter the
 // proc passes on `mut`, as `passes` does.
+import "std:int"
+
 lookup :: proc(word: str) -> result[int, str] {
   Ok(len(word))
 }
@@ -23,5 +25,5 @@ tally :: proc(mut tries: int, ~step := 1) { // warning: `tries` is mut but never
     Ok(mut v) => count = count + v // warning: `v` is mut but never changed // hint: drop the mut
     Err(_) => { }
   }
-  $ echo #{tries} #{step} #{seen} #{count}
+  $ echo #{int.to_str(tries)} #{int.to_str(step)} #{int.to_str(seen)} #{int.to_str(count)}
 }

@@ -3,6 +3,8 @@
 // `mut` marks a local, a name an arm binds or a parameter, and nothing else: on a top-level or
 // a local constant, a loop variable, a struct field or `_` it is one error, whose
 // hint says what to write without it, and what it marks still parses.
+import "std:int"
+
 mut LIMIT :: 3 // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: what :: declares never changes
 Repo :: struct { mut url: str } // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: a field changes through the mut name that holds its struct
 Target :: struct { mut host: str } // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: a field changes through the mut name that holds its struct
@@ -14,10 +16,10 @@ pair :: proc() -> int, int {
 go :: proc(xs: list[int]) {
   mut LOCAL :: 2 // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: what :: declares never changes
   for mut x in xs { // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>
-    $ echo #{x} #{LOCAL} 日本
+    $ echo #{int.to_str(x)} #{int.to_str(LOCAL)} 日本
   }
   first, mut _ := pair() // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: _ binds nothing
-  $ echo #{first}
+  $ echo #{int.to_str(first)}
 }
 
 pick :: proc(r: result[int, str]) {

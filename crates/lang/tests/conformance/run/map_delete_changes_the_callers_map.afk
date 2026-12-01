@@ -4,7 +4,7 @@
 // `mut` local, a field of one, and a proc's own `mut` parameter, which it passes on with
 // `mut`. A key the map lacks is no fault, an enum's member is a key by its name, and a copy
 // the caller kept is left as it was.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 import "std:map"
 
 Target :: enum { Staging, Production }
@@ -25,19 +25,19 @@ site :: service(manual) {
     mut dirs := { shop: "ada", blog: "grace", "日本": "花子" }
     map.delete(mut dirs, "shop")
     map.delete(mut dirs, "nobody")
-    $ echo #{len(dirs)} #{map.has_key(dirs, "shop")} #{map.has_key(dirs, "blog")}
+    $ echo #{int.to_str(len(dirs))} #{bool.to_str(map.has_key(dirs, "shop"))} #{bool.to_str(map.has_key(dirs, "blog"))}
 
     mut found := Shop{ name: "web", owners: { a: "x", b: "y" } }
     map.delete(mut found.owners, "a")
-    $ echo #{found.name} #{len(found.owners)} #{map.has_key(found.owners, "b")}
+    $ echo #{found.name} #{int.to_str(len(found.owners))} #{bool.to_str(map.has_key(found.owners, "b"))}
 
     mut owners := { blog: "ada", "日本": "花子", docs: "chen" }
     kept := owners
     forget_twice(mut owners, "blog")
-    $ echo #{len(owners)} #{len(kept)} #{map.has_key(owners, "docs")}
+    $ echo #{int.to_str(len(owners))} #{int.to_str(len(kept))} #{bool.to_str(map.has_key(owners, "docs"))}
 
     mut counts: map[Target, int] = { Staging: 1, Production: 2 }
     map.delete(mut counts, Production)
-    $ echo #{len(counts)} #{map.has_key(counts, Staging)} #{map.has_key(counts, Production)}
+    $ echo #{int.to_str(len(counts))} #{bool.to_str(map.has_key(counts, Staging))} #{bool.to_str(map.has_key(counts, Production))}
   }
 }

@@ -5,7 +5,7 @@
 // exactly what their signatures write, so an argument to `time.now` or a number or a string
 // in place of a time is a type error. As with `int.Error`, the type read as a value is
 // no member of the namespace, and there is no `time.unix`: `time.from_unix` makes a time.
-import "afkd"; import "svc:manual"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:time"; import "std:duration"; import "std:int"; import "std:bool"
 
 clock :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -17,6 +17,6 @@ clock :: service(manual) {
     e := t < 5 // error: cannot compare time.Time with int // hint: compare values of one type
     f := time.Time // error: time.Time is a type, not a value // hint: write it where a type goes, as in p: time.Time
     g := time.unix(0) // error: std namespace time has no member "unix" // hint: its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format, parse and to_str
-    $ echo "#{a} #{b} #{c} #{d} #{e} #{f} #{g}"
+    $ echo "#{duration.to_str(a)} #{int.to_str(b)} #{c} #{d} #{bool.to_str(e)} #{f} #{g}"
   }
 }

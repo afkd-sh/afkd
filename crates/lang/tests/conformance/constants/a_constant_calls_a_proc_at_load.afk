@@ -6,7 +6,7 @@
 // /home/you, and its machine is afkd-docs. SUMMARY is worked out at load and worked_out() in
 // the run, and the last line prints both, so the two agree.
 import "afkd"; import "svc:manual"
-import "std:env"; import "std:list"; import "std:map"; import "std:os"
+import "std:env"; import "std:list"; import "std:map"; import "std:os"; import "std:int"; import "std:bool"; import "std:duration"; import "std:float"
 
 Tier :: enum { Small, Large }
 
@@ -47,7 +47,7 @@ labelled :: proc(dirs: list[str]) -> list[str] {
       Small => "small"
       Large => "large"
     }
-    out = list.concat(out, [ "#{i}:#{dir}:#{word}" ])
+    out = list.concat(out, [ "#{int.to_str(i)}:#{dir}:#{word}" ])
   }
   out
 }
@@ -77,7 +77,7 @@ worked_out :: proc() -> str {
   ratio := 0.1 + 0.2
   sites := { blog: 1, "web-ui": 2 }
   known := os.platform() == "linux" || os.platform() == "macos"
-  "#{len("日本 ✓")} #{list.contains([ -0.0 ], 0.0)} #{map.has_key(sites, "web-ui")} #{total} #{wait} #{ratio} #{ok(parse_port("8080")) ?? 0} #{ok(parse_port("")) ?? 0} #{known}"
+  "#{int.to_str(len("日本 ✓"))} #{bool.to_str(list.contains([ -0.0 ], 0.0))} #{bool.to_str(map.has_key(sites, "web-ui"))} #{int.to_str(total)} #{duration.to_str(wait)} #{float.to_str(ratio)} #{int.to_str(ok(parse_port("8080")) ?? 0)} #{int.to_str(ok(parse_port("")) ?? 0)} #{bool.to_str(known)}"
 }
 
 DIRS    :: repo_dirs()
@@ -92,7 +92,7 @@ site :: service(manual) {
       $ echo #{label}
     }
     match PORT {
-      Ok(n) => $ echo port #{n}
+      Ok(n) => $ echo port #{int.to_str(n)}
       Err(why) => $ echo #{why}
     }
     $ echo #{SUMMARY}

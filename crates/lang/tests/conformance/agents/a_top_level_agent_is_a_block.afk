@@ -5,7 +5,7 @@
 // argument as a setting, an enum's member as its word, a list as its items and a value over
 // more than one line as `…`. The error sits on the call's first line, its callee and
 // brackets, and the call is still bound and checked, so the agent is what it was.
-import "afkd"; import "svc:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:bool"; import "std:int"
 import "ai:codex" as ai_codex
 import "@test/kanban"
 
@@ -42,9 +42,9 @@ site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
     verdict: Verdict = ok(ask critic("review this")) ?? Verdict{ pass: false, notes: "" }
-    $ echo "#{verdict.pass} #{ok(ask reader("r")) ?? ""} #{ok(ask checker("c")) ?? ""} #{ok(ask quick("q")) ?? ""}"
+    $ echo "#{bool.to_str(verdict.pass)} #{ok(ask reader("r")) ?? ""} #{ok(ask checker("c")) ?? ""} #{ok(ask quick("q")) ?? ""}"
     $ echo "#{ok(ask fast("f")) ?? ""} #{ok(ask writer("w")) ?? ""}"
     words: list[str] = ok(ask lister("name three")) ?? []
-    $ echo "#{len(words)}"
+    $ echo "#{int.to_str(len(words))}"
   }
 }

@@ -3,7 +3,8 @@
 // A script is a single file: it imports no package, even one that is there to load,
 // and its directory is not listed for a suggestion.
 import "shared" // error: a script is a single file: it cannot import the package "shared" // hint: copy what it needs into this file
+import "std:int"
 
 main :: proc(args: list[str]) {
-  $ echo #{len(args)}
+  $ echo #{int.to_str(len(args))}
 }

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.2, 3.2
-
+import "std:bool"; import "std:int"; import "std:float"
 
 mixes :: proc(n: int, a: int, b: int, ~x: float) {
   p := 1 + 0.5 // error: cannot apply + to int and float // hint: write `float(1) + 0.5`
@@ -17,5 +17,5 @@ mixes :: proc(n: int, a: int, b: int, ~x: float) {
   y = y + 1 // error: cannot apply + to float and int // hint: write `y + float(1)`
   k := (n + // error: cannot apply + to int and float // hint: convert the int side with `float(…)`
     x)
-  $ echo #{p} #{q} #{r} #{s} #{t} #{u} #{v} #{w} #{z} #{zf} #{y} #{k}
+  $ echo #{p} #{bool.to_str(q)} #{r} #{s} #{t} #{u} #{int.to_str(v)} #{float.to_str(w)} #{z} #{zf} #{float.to_str(y)} #{k}
 }

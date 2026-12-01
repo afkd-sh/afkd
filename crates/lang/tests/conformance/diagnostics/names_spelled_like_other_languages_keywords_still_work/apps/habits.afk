@@ -1,6 +1,6 @@
-
+import "std:int"
 while :: proc(n: int) {
-  $ echo "#{n} ✓"
+  $ echo "#{int.to_str(n)} ✓"
 }
 
 go :: proc(n: int) {
@@ -13,5 +13,5 @@ go :: proc(n: int) {
   var := [
     "長い",
   ]
-  $ echo #{len(var)}
+  $ echo #{int.to_str(len(var))}
 }

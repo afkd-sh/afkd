@@ -6,7 +6,7 @@
 // takes the bare word. A list setting takes a list. `::` makes no constant by the call:
 // the call is the value of a `:=` local, which is passed, called and given to
 // `claude.session` as any agent is.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:str"; import "std:bool"; import "std:int"
 
 Level :: enum { Low, High }
 Bad_File :: struct { path: str, reason: str, level: Level }
@@ -52,6 +52,6 @@ site :: service(manual) {
     total := count(finder) + n
     chat := claude.session(finder)
     kept := audit("card — カード ✓")
-    $ echo "#{level} #{said} #{same} #{report == nil} #{len(nested)} #{total} #{chat == kept}"
+    $ echo "#{str.from_enum(level)} #{said} #{same} #{bool.to_str(report == nil)} #{int.to_str(len(nested))} #{int.to_str(total)} #{bool.to_str(chat == kept)}"
   }
 }

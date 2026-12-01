@@ -5,7 +5,7 @@
 // whose hint writes the imports of the parses the file's calls mean, and each call is the
 // unknown name `strconv`, whose hint writes the parse it means. Nothing else read off the
 // import is reported.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:float"
 import "std:strconv" // error: unknown std package "std:strconv" // hint: write import "std:int"; import "std:float"
 
 tally :: service(manual) {
@@ -15,6 +15,6 @@ tally :: service(manual) {
     f := strconv.parse_float(text) ?? 0.0 // error: unknown name "strconv" // hint: write float.from_str(…)
     e: strconv.Error? = nil
     m := strconv.parse_number(text)
-    $ echo "#{n} #{f} #{e} #{m}"
+    $ echo "#{int.to_str(n)} #{float.to_str(f)} #{e} #{m}"
   }
 }

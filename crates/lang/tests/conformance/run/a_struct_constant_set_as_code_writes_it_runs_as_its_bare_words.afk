@@ -3,7 +3,7 @@
 // A struct constant whose enum fields are set with the member in full, `Stage.Canary`, or a
 // constant that holds one runs as one set with their bare words: a member, a list of them and
 // a map of them hold the same values, and each field of the two compares equal.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:str"; import "std:bool"
 
 Stage :: enum { Canary, Stable }
 
@@ -30,8 +30,8 @@ CODED :: Target {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     for t in [ BARE, CODED ] {
-      $ echo #{t.stage} #{t.order[0] ?? Canary} #{t.order[1] ?? Canary} #{t.by["web"] ?? Canary} #{t.by["docs — 日本"] ?? Stable}
+      $ echo #{str.from_enum(t.stage)} #{str.from_enum(t.order[0] ?? Canary)} #{str.from_enum(t.order[1] ?? Canary)} #{str.from_enum(t.by["web"] ?? Canary)} #{str.from_enum(t.by["docs — 日本"] ?? Stable)}
     }
-    $ echo #{BARE.stage == CODED.stage} #{BARE.order == CODED.order} #{BARE.by == CODED.by}
+    $ echo #{bool.to_str(BARE.stage == CODED.stage)} #{bool.to_str(BARE.order == CODED.order)} #{bool.to_str(BARE.by == CODED.by)}
   }
 }

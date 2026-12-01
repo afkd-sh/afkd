@@ -4,7 +4,7 @@
 // gives a `result[T, meter.Error]` of that type, read with `match`, or with `ok(…) ??` into a local of it:
 // `links` a `list[str]`, `estimate` an `int?` that narrows once checked, `opened` a
 // `time.Time`, `size` an `int`, `tally` a `map[str, int]` and `label` a `str`.
-import "afkd"; import "svc:interval"; import "std:time"
+import "afkd"; import "svc:interval"; import "std:time"; import "std:int"
 import "@test/meter"
 
 nightly :: service(interval) {
@@ -16,7 +16,7 @@ nightly :: service(interval) {
     }
     estimate: int? = ok(meter.estimate("T-1"))
     if estimate != nil {
-      $ echo estimate #{estimate + 1}
+      $ echo estimate #{int.to_str(estimate + 1)}
     }
     opened: time.Time = match meter.opened("T-1") {
       Ok(t) => t
@@ -26,7 +26,7 @@ nightly :: service(interval) {
     n: int = ok(meter.size("T-1")) ?? 0
     tally: map[str, int] = ok(meter.tally()) ?? { }
     for name, count in tally {
-      $ echo #{name} #{count + n}
+      $ echo #{name} #{int.to_str(count + n)}
     }
     label := match meter.label("T-1") {
       Ok(label) => label

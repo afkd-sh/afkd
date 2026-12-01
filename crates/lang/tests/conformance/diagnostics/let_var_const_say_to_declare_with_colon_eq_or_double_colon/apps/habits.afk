@@ -1,4 +1,4 @@
-
+import "std:int"
 const LIMIT = 3 // error: `const` is not a keyword // hint: a constant is declared with `::`: write `LIMIT :: 3`
 let limit = 3 // error: `let` is not a keyword // hint: a constant is declared with `::`: write `LIMIT :: 3`
 var banner = [ // error: `var` is not a keyword // hint: a constant is declared with `::`: write `BANNER :: …`
@@ -14,5 +14,5 @@ announce :: proc(name: str) {
     443,
   ]
   let motd := "a long message of the day that runs well past sixty characters — 長い ✓" // error: `let` is not a keyword // hint: a local is declared with `:=`: write `motd := "a long message of the day that runs well past sixty charact…`
-  $ echo #{label} #{tries} #{X} #{len(ports)} #{motd}
+  $ echo #{label} #{int.to_str(tries)} #{int.to_str(X)} #{int.to_str(len(ports))} #{motd}
 }

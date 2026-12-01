@@ -4,7 +4,7 @@
 // hints the `str` call of its name. A list, of any item type, takes no such hint, nor does a
 // `str?`, whose nil hint is the fix, nor `list.reverse`, which `str` has no twin of.
 import "std:list"
-import "std:str"
+import "std:str"; import "std:bool"; import "std:int"
 
 go :: proc(name: str, maybe: str?, xs: list[str]) {
   a := list.contains("rapport — 日本", "日本") // error: expected a list, found str // hint: did you mean "str.contains()"?
@@ -17,5 +17,5 @@ go :: proc(name: str, maybe: str?, xs: list[str]) {
   h := list.reverse("abc") // error: expected a list, found str
   i := list.slice("abc", 0) // error: expected a list, found str // hint: did you mean "str.slice()"?
   j := str.slice(name, 0, to=2)
-  $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{g} #{len(h)} #{len(i)} #{j}
+  $ echo #{bool.to_str(a)} #{bool.to_str(b)} #{bool.to_str(c)} #{bool.to_str(d)} #{bool.to_str(e)} #{bool.to_str(f)} #{bool.to_str(g)} #{int.to_str(len(h))} #{int.to_str(len(i))} #{j}
 }

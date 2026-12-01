@@ -4,13 +4,13 @@
 // members' names, bare or quoted, an index, map.has_key and map.delete with a `Member`, a
 // `for`'s key, map.keys, which gives the members back, map.values, len, and an empty literal
 // and a literal beside `==`, which take their key type from where they stand.
-import "afkd"; import "svc:manual"; import "std:map"
+import "afkd"; import "svc:manual"; import "std:map"; import "std:str"; import "std:int"
 
 /// Where a build ships — 出荷先.
 Target :: enum { Staging, Production }
 
 ship :: proc(t: Target) {
-  $ echo deploy --target #{t}
+  $ echo deploy --target #{str.from_enum(t)}
 }
 
 tally :: proc(counts: map[Target, int]) -> list[Target] {
@@ -33,7 +33,7 @@ site :: service(manual) {
     }
     for t, n in counts {
       ship(t)
-      $ echo #{t} #{n} 日本
+      $ echo #{str.from_enum(t)} #{int.to_str(n)} 日本
     }
     if map.has_key(counts, Staging) {
       counts[Staging] = 3
@@ -46,6 +46,6 @@ site :: service(manual) {
     total: list[int] = map.values(counts)
     mut fresh: map[Target, int] = { }
     fresh[Production] = len(counts) + n + len(total) + len(targets)
-    $ echo #{len(tally(fresh))} #{fresh[Production] ?? 0}
+    $ echo #{int.to_str(len(tally(fresh)))} #{int.to_str(fresh[Production] ?? 0)}
   }
 }

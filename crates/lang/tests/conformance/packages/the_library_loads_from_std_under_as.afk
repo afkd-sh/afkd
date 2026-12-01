@@ -64,15 +64,15 @@ main :: proc() {
   x := ok(real.from_str("0.5")) ?? 0.0
   term.println("#{whole.to_str(n)} #{real.to_str(x)}")
   b := ok(flag.from_str("true")) ?? false
-  term.println("#{flag.to_str(b)} #{flag.parse_str("ON") ?? false}")
+  term.println("#{flag.to_str(b)} #{flag.to_str(flag.parse_str("ON") ?? false)}")
   term.println("#{span.to_str(90s)} #{clock.to_str(clock.now())}")
-  term.println("#{num.abs(n)} #{files.is_file(dir)} #{clock.now()}")
+  term.println("#{whole.to_str(num.abs(n))} #{flag.to_str(files.is_file(dir))} #{clock.to_str(clock.now())}")
   term.println(ok(repo.rev_parse("HEAD")) ?? "")
-  term.println("#{chance.int(1, 7)} #{chance.float()} #{chance.uuid_v4()}")
+  term.println("#{whole.to_str(chance.int(1, 7))} #{real.to_str(chance.float())} #{chance.uuid_v4()}")
   term.println(text.join(lists.map([ n, 7 ], each.compose(whole.to_str, loud)), " — "))
   term.println(text.join(lists.concat([ "日本" ], [ text.upper(dir) ]), " — "))
   term.println(text.join(maps.keys({ "日本": 1 }), " — "))
-  term.println("#{results.is_ok(whole.from_str("42"))}")
+  term.println("#{flag.to_str(results.is_ok(whole.from_str("42")))}")
   errors := Errors{
     files: nil,
     repo:  nil,
@@ -85,5 +85,5 @@ main :: proc() {
     sheet: nil,
     web:   nil,
   }
-  term.println("#{errors.files == nil && errors.web == nil}")
+  term.println("#{flag.to_str(errors.files == nil && errors.web == nil)}")
 }

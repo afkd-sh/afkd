@@ -8,7 +8,7 @@
 import "std:list"
 import "std:map"
 import "std:math"
-import "std:str"
+import "std:str"; import "std:int"; import "std:float"
 
 Target :: enum { Staging, Production }
 
@@ -17,7 +17,7 @@ Site :: struct { name: str, owners: map[str, str] }
 OWNERS :: { blog: "ada", "web-ui": "グレース", "日本": "花子" }
 
 report :: proc(names: list[str]) {
-  $ echo #{len(names)}
+  $ echo #{int.to_str(len(names))}
 }
 
 ship :: proc(names: list[str], counts: map[str, int], sites: list[Site], ~title: str) {
@@ -30,7 +30,7 @@ ship :: proc(names: list[str], counts: map[str, int], sites: list[Site], ~title:
   ks: list[str] = map.keys(OWNERS)
   vs: list[float] = map.values({ a: 1.5 })
   for k in map.keys(counts) {
-    $ echo #{k} #{counts[k] ?? 0}
+    $ echo #{k} #{int.to_str(counts[k] ?? 0)}
   }
   mut total := 0
   for n in map.values(counts) {
@@ -41,5 +41,5 @@ ship :: proc(names: list[str], counts: map[str, int], sites: list[Site], ~title:
   top: int = math.max(list.unique(ns))
   report(list.slice(list.sort(list.unique(names)), 0, to=3))
   report(list.slice(names, 1, to=nil))
-  $ echo #{len(ns)} #{len(zs)} #{len(ws)} #{t} #{head} #{len(xs)} #{len(ks)} #{len(vs)} #{total} #{len(firsts)} #{low} #{top}
+  $ echo #{int.to_str(len(ns))} #{int.to_str(len(zs))} #{int.to_str(len(ws))} #{t} #{head} #{int.to_str(len(xs))} #{int.to_str(len(ks))} #{int.to_str(len(vs))} #{int.to_str(total)} #{int.to_str(len(firsts))} #{float.to_str(low)} #{int.to_str(top)}
 }

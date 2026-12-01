@@ -6,7 +6,7 @@
 // nothing more, and `~effort` or `~at` with nothing of that name in scope reports what
 // `effort=effort` would, on a local agent and a plugin action; `~f()` has no name to
 // bind and is dropped.
-import "afkd"
+import "afkd"; import "std:duration"
 import "svc:manual"
 import "ai:claude"
 import "@test/kanban"
@@ -14,7 +14,7 @@ import "@test/kanban"
 Config :: struct { pause: duration, tries: int }
 
 deploy :: proc(name: str, ~pause := 5s) -> str {
-  "#{name} #{pause}"
+  "#{name} #{duration.to_str(pause)}"
 }
 
 pick :: proc() -> duration {

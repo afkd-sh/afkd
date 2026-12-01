@@ -37,6 +37,6 @@ plain :: proc(_r: result[int, str]) -> int {
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{len(paths("*"))} #{count("42")} #{branch()} #{len(rows("[]"))} #{plain(Ok(1))}
+    $ echo #{int.to_str(len(paths("*")))} #{int.to_str(count("42"))} #{branch()} #{int.to_str(len(rows("[]")))} #{int.to_str(plain(Ok(1)))}
   }
 }

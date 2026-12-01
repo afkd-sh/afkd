@@ -12,6 +12,6 @@ began :: proc(_t: time.Time) -> int { // error: time is not imported in this fil
 poll :: service(manual) {
   on_run proc(_run: afkd.Run) {
     t := time.now()
-    $ echo "開始 — #{t} ✓"
+    $ echo "開始 — #{time.to_str(t)} ✓"
   }
 }

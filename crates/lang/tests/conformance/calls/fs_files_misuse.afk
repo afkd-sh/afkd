@@ -3,7 +3,7 @@
 // Each call takes its paths by position; a read returns a result, which its value cannot
 // stand for, and `ok(…) ??` reads the value. A misspelt member is the std namespace's
 // no-member error, near a member or not. The withables are valid only directly after `with`.
-import "afkd"; import "svc:manual"; import "std:fs"
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:int"
 
 packer :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -18,7 +18,7 @@ packer :: service(manual) {
     _t := fs.temp_dir() // error: an afkd.Scope is valid only directly after with // hint: enter it: with fs.temp_dir() { … }
     fs.lock("build.lock") // error: an afkd.Scope is valid only directly after with // hint: enter it: with fs.lock("build.lock") { … }
     with fs.lock(1) { // error: expected str, found int // note: parameter path of fs.lock takes a str // hint: write "1"
-      $ echo #{len(c)} #{len(e)} #{f} 日本
+      $ echo #{int.to_str(len(c))} #{int.to_str(len(e))} #{f} 日本
     }
   }
 }

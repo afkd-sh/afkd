@@ -7,7 +7,7 @@
 // named-only one included once that one is set, a local proc's and another package's.
 import "afkd"; import "svc:manual"
 import "deploy"
-import "std:fn"
+import "std:fn"; import "std:int"
 
 Card :: struct { id: str, title: str }
 
@@ -44,11 +44,11 @@ site :: service(manual) {
     card := Card{ id: "c-2", title: "日本 ✓" }
     f := fn.partial(comment, card=card)
     g: proc(text: str) -> str = fn.partial(notify, via="mail", loud=false)
-    label :: proc(n: int, unit: str) -> str { "#{n} #{unit}" }
+    label :: proc(n: int, unit: str) -> str { "#{int.to_str(n)} #{unit}" }
     h := fn.partial(label, unit="files")
     whole := fn.partial(comment)
     $ echo "#{f("hello")} #{apply(g, "ünï")} #{GREETING("hi")} #{h(3)} #{pick(card)("x")}"
-    $ echo "#{whole(card, "all")} #{len(HOOKS)}"
+    $ echo "#{whole(card, "all")} #{int.to_str(len(HOOKS))}"
     for hook in HOOKS {
       $ echo "#{hook.name}: #{hook.run("go")}"
     }

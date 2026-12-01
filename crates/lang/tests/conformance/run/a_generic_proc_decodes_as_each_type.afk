@@ -6,7 +6,7 @@
 // that passes its type on in brackets, and a text that falls short taking `Err` with its path
 // and message. A call of one is named by its instance, so a recursion past the call limit
 // names count_down[int].
-import "afkd"; import "svc:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"; import "std:int"; import "std:str"
 
 Level :: enum { Low, High }
 
@@ -30,17 +30,17 @@ count_down[T] :: proc(n: int, x: T) -> T {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     nums: list[int] = ok(parse("[1, 2, 3]")) ?? [ ]
-    $ echo #{len(nums)} #{nums[2] ?? 0}
+    $ echo #{int.to_str(len(nums))} #{int.to_str(nums[2] ?? 0)}
     rows := ok(parse[list[Row]](
       "[{\"name\":\"夜間 ✓\",\"level\":\"High\"},{\"name\":\"Zoë 🦀\",\"level\":\"Low\",\"note\":\"日本\"}]",
     )) ?? [ ]
     for row in rows {
-      $ echo #{row.name} / #{row.level} / #{row.note ?? "no note"}
+      $ echo #{row.name} / #{str.from_enum(row.level)} / #{row.note ?? "no note"}
     }
     seats: map[str, int] = ok(again("{\"ünï\": 7, \"\": -1}")) ?? { }
-    $ echo #{seats["ünï"] ?? 0} #{seats[""] ?? 0}
+    $ echo #{int.to_str(seats["ünï"] ?? 0)} #{int.to_str(seats[""] ?? 0)}
     match parse[list[Row]]("[{\"name\":\"a\",\"level\":\"huge\"}]") {
-      Ok(got) => $ echo #{len(got)}
+      Ok(got) => $ echo #{int.to_str(len(got))}
       Err(why) => $ echo path=#{why.path} #{why.message}
     }
     _ = count_down(300, 7)

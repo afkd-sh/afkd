@@ -2,7 +2,7 @@
 // spec: 12.5, 14.21
 // `fn` is `std:fn`'s (14.21): without the import it is an error like every std namespace's,
 // and a bare `sort_by` is an unknown name whose hint is the std one, `std:list`'s.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 age :: proc(n: int) -> int { n }
 
@@ -10,6 +10,6 @@ order :: service(manual) {
   on_run proc(_run: afkd.Run) {
     a := fn.compose(age, age) // error: fn is not imported in this file // hint: add import "std:fn" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     b := sort_by([ 3, 1 ], age) // error: unknown name "sort_by" // hint: did you mean "list.sort_by()"?
-    $ echo #{a(1)} #{len(b)} — 日本
+    $ echo #{int.to_str(a(1))} #{int.to_str(len(b))} — 日本
   }
 }

@@ -5,25 +5,27 @@
 // naming the first, or the note of the type the context expects. With no type from the
 // context, blocks that give one type `X` and `nil`, or `X` and `X?`, in any order, give an
 // `X?`, which a `str` parameter does not take; `nil` alone has no type to take.
+import "std:int"
+
 shout :: proc(s: str) -> str {
   "#{s}!"
 }
 
 label :: proc(n: int, r: result[int, str], c: bool) -> str {
-  word := if n > 1 { "many" } else if n == 1 { "one" } else { 0 } // error: expected str, found int // note: the first branch gives str (daemon.afk:13)
+  word := if n > 1 { "many" } else if n == 1 { "one" } else { 0 } // error: expected str, found int // note: the first branch gives str (daemon.afk:15)
   lane := match r {
     Ok(v) => v
-    Err(e) => e // error: expected int, found str // note: the first arm gives int (daemon.afk:15)
+    Err(e) => e // error: expected int, found str // note: the first arm gives int (daemon.afk:17)
   }
-  count: int = if n > 0 { n } else { "none — なし" } // error: expected int, found str // note: local count is declared here (daemon.afk:18)
+  count: int = if n > 0 { n } else { "none — なし" } // error: expected int, found str // note: local count is declared here (daemon.afk:20)
   nested := if n > 0 {
     n
   } else {
-    if n < -5 { "ok" } else { "日本" } // error: expected int, found str // note: the first branch gives int (daemon.afk:20)
+    if n < -5 { "ok" } else { "日本" } // error: expected int, found str // note: the first branch gives int (daemon.afk:22)
   }
   maybe := if c { "あり" } else { nil }
-  loud := shout(maybe) // error: expected str, found str? // note: parameter s of shout is declared here (daemon.afk:8) // note: "maybe" is a str?, declared here (daemon.afk:24) // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
-  mixed := if c { nil } else if n > 0 { "ü" } else { 1 } // error: expected str, found int // note: the first branch gives str (daemon.afk:26)
+  loud := shout(maybe) // error: expected str, found str? // note: parameter s of shout is declared here (daemon.afk:10) // note: "maybe" is a str?, declared here (daemon.afk:26) // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
+  mixed := if c { nil } else if n > 0 { "ü" } else { 1 } // error: expected str, found int // note: the first branch gives str (daemon.afk:28)
   none := if c { nil } else { nil } // error: nil has no type here // hint: nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place // error: nil has no type here // hint: nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place
-  "#{word} #{lane} #{count} #{nested} #{loud} #{mixed} #{none}"
+  "#{word} #{lane} #{int.to_str(count)} #{nested} #{loud} #{mixed} #{none}"
 }

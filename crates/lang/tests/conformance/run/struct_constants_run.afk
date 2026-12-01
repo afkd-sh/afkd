@@ -3,13 +3,13 @@
 // The struct example of §5.11: `deploy(STAGING)` runs its `on_done`, and
 // `deploy(PRODUCTION)` leaves it out, so calling it after a nil check does nothing. A field
 // left out takes its default.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     deploy(STAGING)
     deploy(PRODUCTION)
-    $ echo #{PRODUCTION.retries} #{STAGING.retries}
+    $ echo #{int.to_str(PRODUCTION.retries)} #{int.to_str(STAGING.retries)}
   }
 }
 

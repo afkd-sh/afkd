@@ -4,12 +4,14 @@
 // message, the callee named as written: a missing argument, a name the proc has no
 // parameter of, a positional argument passed by name or a named-only one in a place, and
 // an argument of another type.
+import "std:bool"
+
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   tries > 0 && cmd != "" && pause > 0s
 }
 
 notify :: proc(text: str, ~via: str, ~loud := false) -> str {
-  "#{via}: #{text} (loud #{loud})"
+  "#{via}: #{text} (loud #{bool.to_str(loud)})"
 }
 
 Hooks :: struct {

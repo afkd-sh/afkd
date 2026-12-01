@@ -5,7 +5,7 @@
 // `effort` on claude and codex, each of the type the call that makes the agent gives it. An
 // effort is written as an expression writes the kind's words: a member, a constant, a
 // parameter.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 
 import "@test/scribe"
 
@@ -50,6 +50,6 @@ site :: service(manual) {
       `
     , model="opus")
     said := review(critic, "+ one line", "opus", effort=High, t=30m)
-    $ echo "#{len(files)} #{said} #{ok(a) ?? ""}#{ok(b) ?? ""}#{ok(c) ?? ""}#{ok(d) ?? ""}#{ok(e) ?? ""}#{ok(f) ?? ""}#{ok(g) ?? ""}#{ok(h) ?? ""}#{ok(i) ?? ""}#{ok(j) ?? ""}#{ok(l) ?? ""}#{ok(m) ?? ""}#{ok(n) ?? ""}"
+    $ echo "#{int.to_str(len(files))} #{said} #{ok(a) ?? ""}#{ok(b) ?? ""}#{ok(c) ?? ""}#{ok(d) ?? ""}#{ok(e) ?? ""}#{ok(f) ?? ""}#{ok(g) ?? ""}#{ok(h) ?? ""}#{ok(i) ?? ""}#{ok(j) ?? ""}#{ok(l) ?? ""}#{ok(m) ?? ""}#{ok(n) ?? ""}"
   }
 }

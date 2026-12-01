@@ -1,13 +1,13 @@
 // case: run
 // spec: 14.2
 // A detached `sh` worked once it is launched: its result is `Ok`, with no output.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     match sh("true", detached=true) {
       Ok(r) => $ printf '[%s]\n' launched #{r.stdout}
-      Err(e) => $ printf '[%s]\n' #{e.message} #{e.code}
+      Err(e) => $ printf '[%s]\n' #{e.message} #{int.to_str(e.code)}
     }
   }
 }

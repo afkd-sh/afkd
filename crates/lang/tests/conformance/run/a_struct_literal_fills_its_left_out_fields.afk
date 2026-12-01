@@ -6,7 +6,7 @@
 // literal is built at load, in a proc called at load, in code, and as a local struct
 // builds it, and each holds the same. A local struct's default may be a local proc, which
 // the literal in code calls by its name.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:duration"; import "std:str"
 
 Stage :: enum { Canary, Stable }
 
@@ -38,7 +38,7 @@ MADE :: make()
 
 show :: proc(job: Job) {
   label := job.label ?? "none"
-  $ echo #{job.name} #{job.retries} #{job.pause} #{job.stage} #{label}
+  $ echo #{job.name} #{int.to_str(job.retries)} #{duration.to_str(job.pause)} #{str.from_enum(job.stage)} #{label}
 }
 
 finish :: proc(job: Job) {
@@ -57,7 +57,7 @@ site :: service(manual) {
     Local :: struct { n := 2 }
     FIXED :: Local{ }
     here := Local{ }
-    $ echo local #{FIXED.n} #{here.n}
+    $ echo local #{int.to_str(FIXED.n)} #{int.to_str(here.n)}
     show(LOADED)
     finish(LOADED)
     show(MADE)

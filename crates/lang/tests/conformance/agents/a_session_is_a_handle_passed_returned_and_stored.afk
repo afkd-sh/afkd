@@ -2,7 +2,7 @@
 // spec: 7.5
 // A session is a handle: passed, returned, and stored in a list, a map, a struct and a
 // `T?`, called through each, and compared with `==`.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:float"; import "std:int"; import "std:bool"
 
 coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -40,7 +40,7 @@ site :: service(manual) {
     t := ask second("again")
     u := critique(codex.session(reviewer, key="review"))
     same := chat == keyed && both[0] != chat
-    $ echo "#{ok(r) ?? ""} #{ok(t) ?? ""} #{ok(u) ?? ""} #{chat.cost} #{keyed.turns} #{same} #{pair.label}"
+    $ echo "#{ok(r) ?? ""} #{ok(t) ?? ""} #{ok(u) ?? ""} #{float.to_str(chat.cost)} #{int.to_str(keyed.turns)} #{bool.to_str(same)} #{pair.label}"
     _ = ask s("and once more")
   }
 }

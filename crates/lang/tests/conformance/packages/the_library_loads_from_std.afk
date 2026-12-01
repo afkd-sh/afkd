@@ -64,15 +64,15 @@ main :: proc() {
   x := ok(float.from_str("0.5")) ?? 0.0
   io.println("#{int.to_str(n)} #{float.to_str(x)}")
   b := ok(bool.from_str("true")) ?? false
-  io.println("#{bool.to_str(b)} #{bool.parse_str("ON") ?? false}")
+  io.println("#{bool.to_str(b)} #{bool.to_str(bool.parse_str("ON") ?? false)}")
   io.println("#{duration.to_str(90s)} #{time.to_str(time.now())}")
-  io.println("#{math.abs(n)} #{fs.is_file(dir)} #{time.now()}")
+  io.println("#{int.to_str(math.abs(n))} #{bool.to_str(fs.is_file(dir))} #{time.to_str(time.now())}")
   io.println(ok(git.rev_parse("HEAD")) ?? "")
-  io.println("#{rnd.int(1, 7)} #{rnd.float()} #{rnd.uuid_v4()}")
+  io.println("#{int.to_str(rnd.int(1, 7))} #{float.to_str(rnd.float())} #{rnd.uuid_v4()}")
   io.println(str.join(list.map([ n, 7 ], fn.compose(int.to_str, loud)), " — "))
   io.println(str.join(list.concat([ "日本" ], [ str.upper(dir) ]), " — "))
   io.println(str.join(map.keys({ "日本": 1 }), " — "))
-  io.println("#{result.is_ok(int.from_str("42"))}")
+  io.println("#{bool.to_str(result.is_ok(int.from_str("42")))}")
   errors := Errors{
     fs:      nil,
     git:     nil,
@@ -85,5 +85,5 @@ main :: proc() {
     csv:     nil,
     net:     nil,
   }
-  io.println("#{errors.fs == nil && errors.net == nil}")
+  io.println("#{bool.to_str(errors.fs == nil && errors.net == nil)}")
 }

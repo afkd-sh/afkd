@@ -4,7 +4,7 @@
 // spelling, a type's included: a struct `Staging` beside `Target :: enum { Staging, Production }`
 // is no `Staging` there, and a struct `Ok` beside a result is no `Ok` where a result is expected.
 // Each struct is still built where a struct is, with its literal.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:str"; import "std:int"; import "std:bool"
 
 Staging :: struct { replicas: int }
 
@@ -31,9 +31,9 @@ site :: service(manual) {
     t: Target = Staging
     copies := Staging{ replicas: 2 }
     targets: list[Target] = [ Staging, Production ]
-    $ echo #{ship(Staging)} #{ship(Production, fallback=Staging)} #{copies.replicas} #{t == Staging} #{len(targets)}
+    $ echo #{str.from_enum(ship(Staging))} #{str.from_enum(ship(Production, fallback=Staging))} #{int.to_str(copies.replicas)} #{bool.to_str(t == Staging)} #{int.to_str(len(targets))}
     match lane_of(3) {
-      Ok(found) => $ echo #{found.lane}
+      Ok(found) => $ echo #{int.to_str(found.lane)}
       Err(why) => $ echo #{why}
     }
   }

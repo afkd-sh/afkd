@@ -4,7 +4,7 @@
 // or an item target and `map.delete(mut …)` on one that is not are each an error at the
 // target. Its hint declares a local `mut` with `x := …`, sends a parameter to a local it is
 // copied into, and gives the arm's place for a name an arm binds.
-import "std:map"
+import "std:map"; import "std:int"
 
 Point :: struct { x: int, y: int }
 
@@ -27,14 +27,14 @@ local :: proc() {
   xs[0] = 4 // error: `xs` is not mut // hint: declare it mut xs := …
   m["k"] = 5 // error: `m` is not mut // hint: declare it mut m := …
   map.delete(mut m, "k") // error: `m` is not mut // hint: declare it mut m := …
-  $ echo #{n} #{label} #{a} #{b} #{s.x} #{xs[0] ?? 0} #{len(m)}
+  $ echo #{int.to_str(n)} #{label} #{int.to_str(a)} #{int.to_str(b)} #{int.to_str(s.x)} #{int.to_str(xs[0] ?? 0)} #{int.to_str(len(m))}
 }
 
 count :: proc(n: int, total: int, ~step: int = 1) {
   n = 1 // error: `n` is not mut // hint: copy it into a local with mut copy := n, and change that
   total = total + 2 // error: `total` is not mut // hint: copy it into a local with mut copy := total, and change that
   step = step - 1 // error: `step` is not mut // hint: copy it into a local with mut copy := step, and change that
-  $ echo #{n} #{total} #{step} 日本
+  $ echo #{int.to_str(n)} #{int.to_str(total)} #{int.to_str(step)} 日本
 }
 
 fill :: proc(s: Point, xs: list[int], m: map[str, int]) {
@@ -42,12 +42,12 @@ fill :: proc(s: Point, xs: list[int], m: map[str, int]) {
   xs[0] = 4 // error: `xs` is not mut // hint: copy it into a local with mut copy := xs, and change that
   m["k"] = 5 // error: `m` is not mut // hint: copy it into a local with mut copy := m, and change that
   map.delete(mut m, "k") // error: `m` is not mut // hint: declare it mut m: map[str, int]
-  $ echo #{s.x} #{xs[0] ?? 0} #{len(m)}
+  $ echo #{int.to_str(s.x)} #{int.to_str(xs[0] ?? 0)} #{int.to_str(len(m))}
 }
 
 swap :: proc(a: int, b: int) {
   a, b = pair() // error: `a` is not mut // hint: copy it into a local with mut copy := a, and change that // error: `b` is not mut // hint: copy it into a local with mut copy := b, and change that
-  $ echo #{a} #{b} ✓
+  $ echo #{int.to_str(a)} #{int.to_str(b)} ✓
 }
 
 arm :: proc(r: result[int, str]) {

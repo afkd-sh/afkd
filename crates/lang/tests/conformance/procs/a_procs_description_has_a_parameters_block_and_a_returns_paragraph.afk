@@ -8,7 +8,7 @@
 // a word and a colon, `Default: 30 when nil.`, goes on with its item when it is indented
 // deeper. A proc with no parameters has no block, one that returns nothing or `!` has no
 // `Returns` paragraph, and a type parameter and an undescribed proc need no item. A struct's `///` text is plain text, whatever its lines start with.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 /// Parameters: and Returns mean nothing here, a struct takes no block — 日本 ✓.
 Card :: struct {
@@ -130,7 +130,7 @@ site :: service(manual) {
     if lint(false) {
       comment(Card{ title: "ünï", done: true }, "linted")
     }
-    $ echo "#{free_memory()} #{keep(undescribed(1, 2))}"
+    $ echo "#{int.to_str(free_memory())} #{int.to_str(keep(undescribed(1, 2)))}"
     _ = fetch("https://example.com/", nil)
     _ = fetch_waiting("https://example.com/", 30, retries=2)
     _ = convert_webm_to_mp4("a.webm", "a.mp4")

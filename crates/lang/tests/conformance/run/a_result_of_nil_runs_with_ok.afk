@@ -3,7 +3,7 @@
 // A result that gives nothing is built `Ok()` and matched `Ok()`: a proc returns `Ok()` or
 // `Err(…)`, and a run reads it with a match, as a constant computed at load does, with
 // `result.is_ok` and `result.is_err` too. The load runner, the IR and the engine agree.
-import "afkd"; import "svc:manual"; import "std:io"; import "std:result"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:result"; import "std:bool"
 
 tidy :: proc(dir: str) -> result[nil, str] {
   if dir == "" {
@@ -37,7 +37,7 @@ site :: service(manual) {
       Ok() => io.println("matched ✓")
       Err(e) => fail(e)
     }
-    io.println("#{result.is_ok(r)} #{result.is_err(r)} #{result.is_ok(tidy(""))} #{result.is_err(tidy(""))}")
-    io.println("#{LOADED_DONE} | #{LOADED_FAILED} | #{LOADED_OK} | #{LOADED_ERR}")
+    io.println("#{bool.to_str(result.is_ok(r))} #{bool.to_str(result.is_err(r))} #{bool.to_str(result.is_ok(tidy("")))} #{bool.to_str(result.is_err(tidy("")))}")
+    io.println("#{LOADED_DONE} | #{LOADED_FAILED} | #{bool.to_str(LOADED_OK)} | #{bool.to_str(LOADED_ERR)}")
   }
 }

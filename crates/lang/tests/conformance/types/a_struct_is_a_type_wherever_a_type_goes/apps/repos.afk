@@ -1,4 +1,4 @@
-import "afkd"; import "svc:daily"
+import "afkd"; import "svc:daily"; import "std:int"
 import "shared"
 
 MASTER :: "master"
@@ -59,6 +59,6 @@ site :: service(daily) {
   at [ "09:00" ]
   on_run proc(_run: afkd.Run) {
     built := nightly(primary(PROD_FLEET), dry=true)
-    $ echo "#{built.path} #{built.branch} #{len(remotes())}"
+    $ echo "#{built.path} #{built.branch} #{int.to_str(len(remotes()))}"
   }
 }

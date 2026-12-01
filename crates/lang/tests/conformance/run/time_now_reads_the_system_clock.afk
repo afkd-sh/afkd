@@ -1,26 +1,26 @@
 // case: run
 // spec: 14.8, 1.7
 // `time.now` reads the real clock: `time.to_unix` is within two seconds of `date +%s`, and
-// the reading interpolates as `date` writes the same second in RFC 3339 in the local zone.
+// `time.to_str` writes the reading as `date` writes the same second in RFC 3339 in the local zone.
 // A later reading orders after an earlier one, and `time.since` is under a second here and
 // never negative.
-import "afkd"; import "svc:manual"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:time"; import "std:int"; import "std:bool"
 
 clock :: service(manual) {
   on_run proc(_run: afkd.Run) {
     start := time.now()
     unix := time.to_unix(start)
     near_check := "d=$(( $(date +%s) - $UNIX )); [ \"$d\" -ge 0 ] && [ \"$d\" -le 2 ]"
-    match sh(near_check, env={ UNIX: "#{unix}" }) {
+    match sh(near_check, env={ UNIX: "#{int.to_str(unix)}" }) {
       Ok(_) => { }
-      Err(_) => fail("time.to_unix is not the system clock: #{unix}")
+      Err(_) => fail("time.to_unix is not the system clock: #{int.to_str(unix)}")
     }
     rfc_check := "test \"$(date -d \"@$UNIX\" +%Y-%m-%dT%H:%M:%S%:z)\" = \"$START\""
-    match sh(rfc_check, env={ UNIX: "#{unix}", START: "#{start}" }) {
+    match sh(rfc_check, env={ UNIX: "#{int.to_str(unix)}", START: "#{time.to_str(start)}" }) {
       Ok(_) => { }
-      Err(_) => fail("#{start} is not RFC 3339 in the local zone")
+      Err(_) => fail("#{time.to_str(start)} is not RFC 3339 in the local zone")
     }
     later := time.now()
-    $ echo #{start <= later} #{later >= start} #{time.since(start) < 1s} #{time.since(later) >= 0s}
+    $ echo #{bool.to_str(start <= later)} #{bool.to_str(later >= start)} #{bool.to_str(time.since(start) < 1s)} #{bool.to_str(time.since(later) >= 0s)}
   }
 }

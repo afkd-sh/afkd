@@ -5,12 +5,12 @@
 // files it reads, so `main_test.afk` and `shared/commits_test.afk`, both broken, never affect
 // this one, and the test block in `shared/commits.afk` that calls `sh`, which no test may,
 // is dropped with them.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 import "shared"
 
 report :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{shared.LIMIT}
+    $ echo #{int.to_str(shared.LIMIT)}
   }
 }

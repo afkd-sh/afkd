@@ -2,7 +2,7 @@
 // spec: 2.5
 // A struct is copied on assignment, call and return, compares by its fields, and reads
 // and writes its fields as a map's keys.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:int"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -11,9 +11,9 @@ site :: service(manual) {
     rename(local)
     $ echo #{AFKD_REPO.branch} #{local.branch}
     same := Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
-    $ echo #{same == AFKD_REPO} #{local != AFKD_REPO} #{list.contains([ same ], AFKD_REPO)}
+    $ echo #{bool.to_str(same == AFKD_REPO)} #{bool.to_str(local != AFKD_REPO)} #{bool.to_str(list.contains([ same ], AFKD_REPO))}
     grown := grow(AFKD_REPO)
-    $ echo #{len(grown.checks)} #{len(AFKD_REPO.checks)} #{grown == AFKD_REPO}
+    $ echo #{int.to_str(len(grown.checks))} #{int.to_str(len(AFKD_REPO.checks))} #{bool.to_str(grown == AFKD_REPO)}
     built := Repo{ path: "#{AFKD_REPO.path}/sub dir", branch: local.branch, checks: grown.checks }
     $ printf '[%s]\n' #{built.path} #{built.checks[1] ?? ""}
   }

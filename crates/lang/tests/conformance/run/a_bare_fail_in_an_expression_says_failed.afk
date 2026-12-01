@@ -1,13 +1,13 @@
 // case: run
 // spec: 4.9, 3.5
 // A bare `fail()` deep in an expression fails the run as `failed`, at its statement.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     m := { "web-ui": "日本 ✓" }
     $ echo before
     z := len(m["api-v2"] ?? fail())
-    $ echo never #{z}
+    $ echo never #{int.to_str(z)}
   }
 }

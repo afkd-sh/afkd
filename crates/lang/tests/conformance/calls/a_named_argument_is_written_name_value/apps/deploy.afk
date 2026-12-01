@@ -1,5 +1,7 @@
+import "std:duration"; import "std:int"
+
 Target :: struct { host: str }
 
 deploy :: proc(name: str, ~staging: Target, ~pause := 5s, ~notes: list[str] = [ ]) -> str {
-  "#{name} #{staging.host} #{pause} #{len(notes)}"
+  "#{name} #{staging.host} #{duration.to_str(pause)} #{int.to_str(len(notes))}"
 }

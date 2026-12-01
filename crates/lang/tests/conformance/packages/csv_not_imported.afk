@@ -4,7 +4,7 @@
 // namespace's, and a bare `decode`, `decode_rows` or `encode` is an unknown name whose hint is
 // the std one, which names `json.decode` or `json.encode` too for a `decode` or an `encode`
 // when neither package is imported.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 prices :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -12,6 +12,6 @@ prices :: service(manual) {
     all, _ := decode_rows("a,b\n") // error: unknown name "decode_rows" // hint: did you mean "csv.decode_rows()"?
     text := encode([ [ "日本", "✓" ] ]) // error: unknown name "encode" // hint: did you mean "json.encode()" or "csv.encode()"?
     maps, _ := decode("a\n") // error: unknown name "decode" // hint: did you mean "json.decode()" or "csv.decode()"?
-    $ echo #{len(rows)} #{len(all)} #{text} #{len(maps)}
+    $ echo #{int.to_str(len(rows))} #{int.to_str(len(all))} #{text} #{int.to_str(len(maps))}
   }
 }

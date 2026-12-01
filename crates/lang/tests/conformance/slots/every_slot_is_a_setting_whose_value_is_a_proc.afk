@@ -4,7 +4,7 @@
 // on_run, a plugin kind's hooks and a struct constant's proc field, each written
 // `key proc(params) { … }`, with its parameter list on one line or over several.
 import "afkd"; import "svc:manual"
-import "@test/kanban"
+import "@test/kanban"; import "std:duration"
 
 warm :: service(manual) {
   description "Warms the cache — 日本語 ✓"
@@ -38,7 +38,7 @@ cards :: service(kanban) {
     card: kanban.Card,
     outcome: afkd.Outcome,
   ) {
-    _ = kanban.comment(card, "#{run.id} landed in #{outcome.duration} ✓")
+    _ = kanban.comment(card, "#{run.id} landed in #{duration.to_str(outcome.duration)} ✓")
   }
 
   on_park proc(_: afkd.Run, card: kanban.Card, _: afkd.Outcome) {

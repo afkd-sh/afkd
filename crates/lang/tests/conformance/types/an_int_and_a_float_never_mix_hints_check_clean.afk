@@ -2,18 +2,19 @@
 // spec: 2.2, 3.2
 // Each `write …` hint of `an_int_and_a_float_never_mix.afk` is valid source that
 // type-checks clean.
+import "std:float"; import "std:bool"
 
 fixed :: proc(n: int, a: int, b: int, ~x: float) {
   h0 := float(1) + 0.5
-  $ echo #{h0}
+  $ echo #{float.to_str(h0)}
   h1 := float(n) < 0.5
-  $ echo #{h1}
+  $ echo #{bool.to_str(h1)}
   h2 := 0.5 * float(2)
-  $ echo #{h2}
+  $ echo #{float.to_str(h2)}
   h3 := float(a + b) + 0.5
-  $ echo #{h3}
+  $ echo #{float.to_str(h3)}
   h4 := float(a + b) * 0.5
-  $ echo #{h4}
+  $ echo #{float.to_str(h4)}
   h5 := float(n) * (x + 0.5)
-  $ echo #{h5}
+  $ echo #{float.to_str(h5)}
 }

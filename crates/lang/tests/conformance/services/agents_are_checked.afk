@@ -1,6 +1,6 @@
 // case: fail
 // spec: 7.2, 7.1
-import "afkd"; import "svc:interval"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:interval"; import "ai:claude"; import "ai:codex"; import "std:bool"; import "std:duration"
 
 import "@test/kanban"
 
@@ -49,7 +49,7 @@ note :: proc(run: afkd.Run) {
 }
 
 report :: proc(outcome: afkd.Outcome) {
-  $ echo "ok #{outcome.error == nil} after #{outcome.duration}"
+  $ echo "ok #{bool.to_str(outcome.error == nil)} after #{duration.to_str(outcome.duration)}"
   if outcome.error != nil {
     $ echo "failed: #{outcome.error.message}"
   }
@@ -80,6 +80,6 @@ cards :: service(kanban) {
   }
   on_done proc(_: afkd.Run, _card: kanban.Card, outcome: afkd.Outcome) {
     report(outcome)
-    $ echo "done in #{outcome.duration}"
+    $ echo "done in #{duration.to_str(outcome.duration)}"
   }
 }

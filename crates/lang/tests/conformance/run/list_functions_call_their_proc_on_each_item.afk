@@ -6,7 +6,7 @@
 // and `all` whether some or every item does. On an empty list none calls its proc. A composed
 // proc runs its first proc, then its second on what the first gave, through `list.map` and
 // directly, and a std value is a proc too.
-import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:list"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:list"; import "std:str"; import "std:bool"
 
 Card :: struct { title: str, age: int, rank: float }
 
@@ -54,9 +54,9 @@ site :: service(manual) {
     if found != nil {
       $ echo found #{found.title}
     }
-    $ echo #{list.any(cards, old)} #{list.all(cards, old)} #{list.all(cards, fn.partial(title_set))}
+    $ echo #{bool.to_str(list.any(cards, old))} #{bool.to_str(list.all(cards, old))} #{bool.to_str(list.all(cards, fn.partial(title_set)))}
     none: list[Card] = [ ]
-    $ echo empty #{len(list.map(none, said))} #{len(list.filter(none, never))} #{len(list.sort_by(none, age))} #{list.any(none, never)} #{list.all(none, never)} #{list.find(none, never) == nil}
+    $ echo empty #{int.to_str(len(list.map(none, said)))} #{int.to_str(len(list.filter(none, never)))} #{int.to_str(len(list.sort_by(none, age)))} #{bool.to_str(list.any(none, never))} #{bool.to_str(list.all(none, never))} #{bool.to_str(list.find(none, never) == nil)}
     loud := fn.compose(title, shout)
     $ echo #{str.join(list.map(cards, loud), ", ")} — #{loud(cards[1] ?? cards[0] ?? fail("no cards"))}
     $ echo #{str.join(list.map([ 3, -1 ], int.to_str), ", ")}

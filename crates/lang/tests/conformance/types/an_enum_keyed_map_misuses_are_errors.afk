@@ -5,7 +5,7 @@
 // is no member is the enum's own error, map.keys gives a list of the enum, a `map.delete` key
 // of another type is the same mismatch, and a dot on the map is hinted as the member in
 // brackets.
-import "afkd"; import "svc:manual"; import "std:map"
+import "afkd"; import "svc:manual"; import "std:map"; import "std:int"
 
 Target :: enum { Staging, Production }
 
@@ -25,6 +25,6 @@ site :: service(manual) {
       $ echo same
     }
     m := counts.Staging // error: a map key is read with brackets // hint: write counts[Staging]
-    $ echo #{n} #{len(typo)} #{len(labels)} #{m ?? 0}
+    $ echo #{int.to_str(n)} #{int.to_str(len(typo))} #{int.to_str(len(labels))} #{int.to_str(m ?? 0)}
   }
 }

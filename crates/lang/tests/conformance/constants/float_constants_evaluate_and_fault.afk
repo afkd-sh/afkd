@@ -1,12 +1,14 @@
 // case: fail
 // spec: 5.2, 3.2
+import "std:float"
+
 PARK_AT :: 0.92
 BUDGET  :: 1_250.50
 SUM     :: 0.1 + 0.2
 NEG     :: -0.5 * 3.0
 HALVES  :: [ 7.0 / 2.0, 1.0 / 3.0 ]
 ORDER   :: [ PARK_AT >= 0.92, -0.0 == 0.0 ]
-TEXT    :: "#{2.0} #{PARK_AT} #{BUDGET} #{SUM}"
+TEXT    :: "#{float.to_str(2.0)} #{float.to_str(PARK_AT)} #{float.to_str(BUDGET)} #{float.to_str(SUM)}"
 E50     :: 100_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000.0
 FDIV    :: 1.0 / 0.0 // error: division by zero
 NAN     :: 0.0 / 0.0 // error: division by zero

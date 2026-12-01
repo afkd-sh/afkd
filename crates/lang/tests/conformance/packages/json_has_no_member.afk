@@ -3,7 +3,7 @@
 // A name `std:json` does not hold is the std namespace's no-member error, whose hint lists
 // its members. `json.string` and `json.strings` are such names, since JSON is read whole
 // with `json.decode`.
-import "afkd"; import "svc:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"; import "std:int"
 
 Page :: struct { ids: list[str], total: int }
 
@@ -13,6 +13,6 @@ catalog :: service(manual) {
     found := ok(json.decode[Page](page.stdout)) ?? fail("no catalog")
     _ = json.string(page.stdout, "ids[0]") // error: std namespace json has no member "string" // hint: its members are decode and encode
     _ = json.strings(page.stdout, "ids") // error: std namespace json has no member "strings" // hint: its members are decode and encode
-    $ echo #{len(found.ids)} #{found.total}
+    $ echo #{int.to_str(len(found.ids))} #{int.to_str(found.total)}
   }
 }

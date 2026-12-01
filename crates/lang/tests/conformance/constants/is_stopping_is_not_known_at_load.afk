@@ -3,7 +3,7 @@
 // No run exists at load, so afkd.is_stopping() does not run there: a constant, a setting and a
 // parameter's default that call it are each one error that says so, and a constant that calls
 // a top-level proc names the call the proc reaches.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 STOPPING :: afkd.is_stopping() // error: afkd.is_stopping() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot
 
@@ -25,9 +25,9 @@ report :: proc(drained := afkd.is_stopping()) { // error: afkd.is_stopping() can
 }
 
 site :: service(manual) {
-  work_dir "/srv/#{afkd.is_stopping()}" // error: afkd.is_stopping() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot
+  work_dir "/srv/#{bool.to_str(afkd.is_stopping())}" // error: afkd.is_stopping() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot
   on_run proc(_run: afkd.Run) {
     report()
-    $ echo #{STOPPING} #{READ}
+    $ echo #{STOPPING} #{bool.to_str(READ)}
   }
 }

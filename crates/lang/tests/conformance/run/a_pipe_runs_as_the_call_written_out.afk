@@ -5,10 +5,10 @@
 // trim-then-parse chain is a `match` subject, `list.concat` joins before `|>` sorts with
 // `list.sort`, `??` falls back on the parse, `==` compares the length, and `!` negates a pipe
 // in parentheses.
-import "afkd"; import "svc:manual"; import "std:int"; import "std:list"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:list"; import "std:str"; import "std:bool"
 
 label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
-  "#{name}#{sep}#{n}"
+  "#{name}#{sep}#{int.to_str(n)}"
 }
 
 tidy :: service(manual) {
@@ -25,13 +25,13 @@ tidy :: service(manual) {
       Ok(kib) => kib
       Err(_) => -1
     }
-    $ echo #{piped} / #{written}
-    $ echo #{"7" |> int.from_str |> ok ?? 0} #{"x — 日本" |> int.from_str |> ok ?? 0} / #{ok(int.from_str("7")) ?? 0} #{ok(int.from_str("x — 日本")) ?? 0}
+    $ echo #{int.to_str(piped)} / #{int.to_str(written)}
+    $ echo #{int.to_str("7" |> int.from_str |> ok ?? 0)} #{int.to_str("x — 日本" |> int.from_str |> ok ?? 0)} / #{int.to_str(ok(int.from_str("7")) ?? 0)} #{int.to_str(ok(int.from_str("x — 日本")) ?? 0)}
     names := [ "b", "ü" ]
     more := [ "a" ]
     $ echo #{str.join(list.concat(names, more) |> list.sort, ",")} / #{str.join(list.sort(list.concat(names, more)), ",")}
     empty: list[str] = [ ]
-    $ echo #{names |> len == 0} #{empty |> len == 0} / #{len(names) == 0} #{len(empty) == 0}
-    $ echo #{!(names |> list.contains("ü"))} #{!(names |> list.contains("x"))} / #{!list.contains(names, "ü")} #{!list.contains(names, "x")}
+    $ echo #{bool.to_str(names |> len == 0)} #{bool.to_str(empty |> len == 0)} / #{bool.to_str(len(names) == 0)} #{bool.to_str(len(empty) == 0)}
+    $ echo #{bool.to_str(!(names |> list.contains("ü")))} #{bool.to_str(!(names |> list.contains("x")))} / #{bool.to_str(!list.contains(names, "ü"))} #{bool.to_str(!list.contains(names, "x"))}
   }
 }

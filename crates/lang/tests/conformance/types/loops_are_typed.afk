@@ -1,12 +1,12 @@
 // case: fail
 // spec: 4.6
-import "afkd"
+import "afkd"; import "std:int"
 
 ROOTS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
 
 deploy :: proc(n: int, _site: afkd.Service) {
   for i in 0..<"3" { // error: expected int, found str // hint: write 3 without quotes
-    $ echo #{i}
+    $ echo #{int.to_str(i)}
   }
   for name, root in ROOTS {
     $ echo #{name} #{root}
@@ -16,6 +16,6 @@ deploy :: proc(n: int, _site: afkd.Service) {
     $ echo #{x}
   }
   for i, _j in 0..<n { // error: a range binds one name // hint: bind one name: for i in …
-    $ echo #{i}
+    $ echo #{int.to_str(i)}
   }
 }

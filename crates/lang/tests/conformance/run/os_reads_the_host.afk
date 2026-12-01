@@ -3,7 +3,7 @@
 // `os.platform` is the system afkd was built for, `os.hostname` the name `uname -n` gives,
 // and `os.which` the path of a program on `PATH`, one that runs; a missing program, an
 // empty name and a path are `nil`.
-import "afkd"; import "svc:manual"; import "std:os"
+import "afkd"; import "svc:manual"; import "std:os"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -12,6 +12,6 @@ site :: service(manual) {
     shell := os.which("sh") ?? ""
     $ test -x #{shell} && echo sh runs
     $ echo #{os.which("afkd-no-such-program-日本") ?? "none"}
-    $ echo #{os.which("") == nil} #{os.which("/bin/sh") == nil}
+    $ echo #{bool.to_str(os.which("") == nil)} #{bool.to_str(os.which("/bin/sh") == nil)}
   }
 }

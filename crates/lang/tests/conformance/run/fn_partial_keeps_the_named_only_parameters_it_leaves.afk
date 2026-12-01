@@ -4,13 +4,13 @@
 // writes it, its default included: a call through the partial that leaves it out takes the
 // default, and one may set it by name, an enum's member by its shorthand.
 import "afkd"; import "svc:manual"
-import "std:fn"
+import "std:fn"; import "std:int"
 
 Effort :: enum { Low, High }
 
 add :: proc(x: int, y: int, ~prompt := "Sum", ~effort := Effort.High) -> str {
-  if effort == Effort.Low { return "#{prompt}: #{x + y}, low" }
-  "#{prompt}: #{x + y}, high"
+  if effort == Effort.Low { return "#{prompt}: #{int.to_str(x + y)}, low" }
+  "#{prompt}: #{int.to_str(x + y)}, high"
 }
 
 site :: service(manual) {

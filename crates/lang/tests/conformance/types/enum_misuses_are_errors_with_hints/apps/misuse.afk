@@ -1,4 +1,4 @@
-import "afkd"; import "ai:claude"
+import "afkd"; import "ai:claude"; import "std:str"
 import "shared"
 import "@test/kanban"
 
@@ -10,7 +10,7 @@ Twice :: enum { A, B, A } // error: member "A" is declared twice // note: the fi
 Cased :: enum { Draft, DRAFT } // error: "DRAFT" and "Draft" differ only in case // note: "Draft" is declared here (apps/misuse.afk:10) // hint: names are case-sensitive but must not differ only in case; rename one
 
 ship :: proc(target: Target) {
-  $ ./deploy #{target}
+  $ ./deploy #{str.from_enum(target)}
 }
 
 label :: proc(text: str) {

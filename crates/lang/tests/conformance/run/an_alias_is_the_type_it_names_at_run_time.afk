@@ -4,7 +4,7 @@
 // of a proc type is called with its own defaults filled, a struct built through an alias is
 // the struct, an enum's members named through an alias match the enum's, and a local
 // alias's value is read as its type's.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 
 Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
 Job :: Check
@@ -18,7 +18,7 @@ JOBS :: [ Job{ name: "lint — 日本", step: retry } ]
 LATER :: Mood.No
 
 retry :: proc(cmd: str, tries := 2, ~pause := 1s) -> bool {
-  $ echo "#{cmd} tries=#{tries}"
+  $ echo "#{cmd} tries=#{int.to_str(tries)}"
   cmd != "fail"
 }
 
@@ -33,10 +33,10 @@ site :: service(manual) {
     for job in [ JOBS[0] ?? fail("no job"), Job{ name: "fail", step: retry } ] {
       mood := feel(job.step(job.name, pause=0s))
       match mood {
-        Yes => $ echo "#{job.name} passed, #{mood == Verdict.Yes}"
-        No =>$ echo "#{job.name} failed, later is #{LATER == mood}"
+        Yes => $ echo "#{job.name} passed, #{bool.to_str(mood == Verdict.Yes)}"
+        No =>$ echo "#{job.name} failed, later is #{bool.to_str(LATER == mood)}"
       }
     }
-    $ echo "lanes=#{len(lanes["Zoë"] ?? [ ])}"
+    $ echo "lanes=#{int.to_str(len(lanes["Zoë"] ?? [ ]))}"
   }
 }

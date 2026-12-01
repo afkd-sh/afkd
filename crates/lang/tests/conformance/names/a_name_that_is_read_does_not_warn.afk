@@ -4,7 +4,7 @@
 // value, in an interpolation, in a `$` line, in the body of a proc written inline, which
 // copies it, or in a `jailed` block. A name changed only through a `mut` parameter or passed
 // on with `mut` is used too, and so is a `~` parameter, whose name is part of its proc's type.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:int"
 
 lookup :: proc(word: str) -> result[str, str] {
   Ok(word)
@@ -19,7 +19,7 @@ Note :: struct { lines: list[str] }
 cage :: jail { network [ ] }
 
 main :: proc(args: list[str]) {
-  $ echo #{len(args)}
+  $ echo #{int.to_str(len(args))}
 }
 
 reads :: proc(card: str) -> str {
@@ -31,10 +31,10 @@ reads :: proc(card: str) -> str {
   mut note := Note{ lines: [ "日本" ] }
   note.lines = [ head ]
   for item in [ tail, "✓" ] {
-    $ echo #{item} #{n} #{len(note.lines)}
+    $ echo #{item} #{int.to_str(n)} #{int.to_str(len(note.lines))}
   }
   shout := proc(times: int) {
-    $ echo #{card} #{times}
+    $ echo #{card} #{int.to_str(times)}
   }
   shout(2)
   here :: proc(place: str) {
@@ -42,7 +42,7 @@ reads :: proc(card: str) -> str {
   }
   here(title)
   jailed cage {
-    $ echo #{count}
+    $ echo #{int.to_str(count)}
   }
   match lookup(card) {
     Ok(found) => {

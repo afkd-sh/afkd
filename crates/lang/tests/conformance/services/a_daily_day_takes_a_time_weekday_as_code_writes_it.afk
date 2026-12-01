@@ -4,7 +4,7 @@
 // written bare, `Fri`, as `time.Weekday.Fri`, or as a constant or a call at load that gives
 // one or a list of them, mixed, with brackets or without. Code reads the day
 // with `time.weekday` and compares it with `==` against the constant the setting names.
-import "afkd"; import "std:list"; import "std:time"; import "svc:daily"; import "svc:hourly"
+import "afkd"; import "std:list"; import "std:time"; import "svc:daily"; import "svc:hourly"; import "std:str"
 
 PAYDAY  :: time.Weekday.Fri
 WEEKEND :: [ time.Weekday.Sat, time.Weekday.Sun ]
@@ -19,11 +19,11 @@ payroll :: service(daily) {
   on_run proc(_run: afkd.Run) {
     today := time.weekday(time.now())
     if today == PAYDAY && today != Sat &&!list.contains(WEEKEND, today) {
-      $ ./run-payroll.sh --team 経理 --day #{today}
+      $ ./run-payroll.sh --team 経理 --day #{str.from_enum(today)}
     }
     match today {
       Mon => $ echo "週の始まり — the week starts ✓"
-      _ => $ echo "#{today}"
+      _ => $ echo "#{str.from_enum(today)}"
     }
   }
 }

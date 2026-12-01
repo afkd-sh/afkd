@@ -2,6 +2,8 @@
 // spec: 4.14, 1.5
 // A last arm's word that names no member binds the whole value (§4.14), so it is a local
 // and written lower_snake: a member misspelled there is an error, not a silent catch-all.
+import "std:str"
+
 Level :: enum { Low, High }
 
 lane_of :: proc(name: str) -> result[str, str] {
@@ -11,7 +13,7 @@ lane_of :: proc(name: str) -> result[str, str] {
 typo :: proc(level: Level) {
   match level {
     Low => $ echo low
-    Hgh => $ echo high #{Hgh} // error: local "Hgh" is not lower_snake // hint: rename it to "hgh"
+    Hgh => $ echo high #{str.from_enum(Hgh)} // error: local "Hgh" is not lower_snake // hint: rename it to "hgh"
   }
 }
 
@@ -32,6 +34,6 @@ member_last :: proc(level: Level) {
 named_last :: proc(level: Level) {
   match level {
     High => $ echo high
-    rest => $ echo #{rest}
+    rest => $ echo #{str.from_enum(rest)}
   }
 }

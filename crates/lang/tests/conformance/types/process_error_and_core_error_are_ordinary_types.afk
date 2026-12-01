@@ -3,7 +3,7 @@
 // A failure's error types, `afkd.Process_Error`, `afkd.Error`, `claude.Error` and
 // `codex.Error`, are ordinary types: a parameter's, a return's, a struct field's and a
 // list item's, each `T?` where it may be nil.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 
 writer :: agent(claude)
 reviewer :: agent(codex)
@@ -16,7 +16,7 @@ Failures :: struct {
 }
 
 why :: proc(e: afkd.Process_Error) -> str {
-  "#{e.message} (exit #{e.code})"
+  "#{e.message} (exit #{int.to_str(e.code)})"
 }
 
 first :: proc(errors: list[afkd.Process_Error?]) -> afkd.Process_Error? {

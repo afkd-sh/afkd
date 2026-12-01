@@ -4,7 +4,7 @@
 // expected to have, with no brackets: an annotated local, an assignment to a local and to a
 // field, a `return` and a tail value, an argument, a struct literal's field, an item of a
 // list and a value of a map, and `??` into an annotated local.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 Fault :: struct { message: str }
 Seats :: struct { names: list[str], note: str? }
@@ -41,7 +41,7 @@ site :: service(manual) {
     rows: list[str] = empty()
     r: result[int, Fault] = parse("1")
     message := match r {
-      Ok(n) => "ok #{n}"
+      Ok(n) => "ok #{int.to_str(n)}"
       Err(e) => e.message
     }
     mut seen: list[int] = [ 7 ]
@@ -52,9 +52,9 @@ site :: service(manual) {
     groups: list[list[str]] = [ empty(), [ "Zoë" ] ]
     by: map[str, list[str]] = { "日本": empty() }
     name: str = none() ?? "夜間"
-    $ echo #{len(rows)} #{message}
-    $ echo #{len(seen)} #{len(card.names)} #{seats.note ?? "no note"} #{len(seats.names)}
-    $ echo #{count(empty())} #{len(groups[0] ?? [ ])} #{len(groups[1] ?? [ ])} #{len(by["日本"] ?? [ "x" ])}
-    $ echo returned #{len(returned(true))} #{len(returned(false))} tail #{len(tail())} #{name}
+    $ echo #{int.to_str(len(rows))} #{message}
+    $ echo #{int.to_str(len(seen))} #{int.to_str(len(card.names))} #{seats.note ?? "no note"} #{int.to_str(len(seats.names))}
+    $ echo #{int.to_str(count(empty()))} #{int.to_str(len(groups[0] ?? [ ]))} #{int.to_str(len(groups[1] ?? [ ]))} #{int.to_str(len(by["日本"] ?? [ "x" ]))}
+    $ echo returned #{int.to_str(len(returned(true)))} #{int.to_str(len(returned(false)))} tail #{int.to_str(len(tail()))} #{name}
   }
 }

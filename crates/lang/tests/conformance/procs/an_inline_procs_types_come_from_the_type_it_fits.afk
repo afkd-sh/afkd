@@ -4,7 +4,7 @@
 // type it fits gives them: a `list` function's, a struct field's, a declared return's, a list
 // item's, a typed local's and the place an `=` changes. It reads the open letter of `list.map`,
 // `list.sort_by` and `fn.compose` off its body's last expression. Each is also written out.
-import "std:fn"; import "std:list"; import "std:str"
+import "std:fn"; import "std:list"; import "std:str"; import "std:int"
 
 Matcher :: struct { name: str, test: proc(text: str) -> bool }
 
@@ -25,7 +25,7 @@ go :: proc(words: list[str], min: int) -> list[str] {
   upper := list.map(words, proc(n: str) -> str { str.upper(n) })
   ordered := list.sort_by(words, proc(n) { len(n) + min })
   keyed := list.sort_by(words, proc(n: str) -> int { len(n) * min })
-  pipe := fn.compose(proc(n: str) -> int { len(n) + min }, proc(k) { "#{k}!" })
+  pipe := fn.compose(proc(n: str) -> int { len(n) + min }, proc(k) { "#{int.to_str(k)}!" })
   matcher := Matcher{ name: "日本", test: proc(text) { len(text) > min } }
   tests: list[proc(text: str) -> bool] = [ proc(t) { len(t) > min }, longer(min) ]
   mut step: proc(x: int) -> int = proc(x) { x }

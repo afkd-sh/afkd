@@ -3,7 +3,7 @@
 // One error per `in`, whatever its operands, whose hint is the call written with
 // their text; `!(x in xs)` is one error over the whole negation.
 import "std:list"
-import "std:map"
+import "std:map"; import "std:int"
 
 Target :: enum { Staging, Production }
 
@@ -16,7 +16,7 @@ Site :: struct { name: str, owners: map[str, str] }
 ship :: proc(t: Target, xs: list[str], x: str, ~site: Site) {
   counts: map[Target, int] = { Staging: 1, Production: 2 }
   if t in counts { // error: in is not an operator; test membership with a call // hint: write map.has_key(counts, t)
-    $ echo #{counts[t] ?? 0}
+    $ echo #{int.to_str(counts[t] ?? 0)}
   }
   if !(x in xs) { // error: in is not an operator; test membership with a call // hint: write !list.contains(xs, x)
     $ echo missing

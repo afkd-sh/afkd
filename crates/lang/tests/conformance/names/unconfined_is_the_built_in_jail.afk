@@ -2,7 +2,7 @@
 // spec: 8.3, 12.6
 // `unconfined` is the built-in jail (§8.3), so no declaration, local, parameter, loop variable
 // or binding takes the name (§12.6).
-import "std:fs"
+import "std:fs"; import "std:int"
 
 unconfined :: jail { network [] } // error: `unconfined` is already the built-in jail unconfined // hint: give it another name
 
@@ -12,7 +12,7 @@ as_param :: proc(unconfined: str) { // error: `unconfined` is already the built-
 
 as_local :: proc() {
   unconfined := 1 // error: `unconfined` is already the built-in jail unconfined // hint: give it another name
-  $ echo #{unconfined}
+  $ echo #{int.to_str(unconfined)}
 }
 
 as_loop :: proc() {

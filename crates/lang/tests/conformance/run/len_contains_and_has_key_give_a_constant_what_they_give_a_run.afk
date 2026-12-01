@@ -3,7 +3,7 @@
 // `len`, `list.contains` and `map.has_key` give a constant, top-level or local, at load what
 // they give a run: each line prints the value worked out at load, then the same call made in
 // the run.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:map"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:map"; import "std:int"; import "std:bool"
 
 Target :: enum { Staging, Production }
 
@@ -23,17 +23,17 @@ site :: service(manual) {
     IN_SLOT_COUNT :: len(SITES)
     IN_SLOT_HAS   :: map.has_key(SITES, "日本")
     IN_SLOT_ANY   :: list.contains([ Target.Staging ], Staging)
-    $ echo #{CHARS} #{len("日本 ✓")}
-    $ echo #{EMPTY} #{len("")}
-    $ echo #{ITEMS} #{len([ [ 1 ], [ 2, 3 ] ])}
-    $ echo #{ENTRIES} #{len(SITES)}
-    $ echo #{ZERO} #{list.contains([ -0.0 ], 0.0)}
-    $ echo #{STAGED} #{list.contains([ Target.Staging ], Production)}
-    $ echo #{NESTED} #{list.contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ])}
-    $ echo #{HAS} #{map.has_key(SITES, "日本")}
-    $ echo #{LACKS} #{map.has_key(SITES, "web")}
-    $ echo #{IN_SLOT_COUNT} #{len(SITES)}
-    $ echo #{IN_SLOT_HAS} #{map.has_key(SITES, "日本")}
-    $ echo #{IN_SLOT_ANY} #{list.contains([ Target.Staging ], Staging)}
+    $ echo #{int.to_str(CHARS)} #{int.to_str(len("日本 ✓"))}
+    $ echo #{int.to_str(EMPTY)} #{int.to_str(len(""))}
+    $ echo #{int.to_str(ITEMS)} #{int.to_str(len([ [ 1 ], [ 2, 3 ] ]))}
+    $ echo #{int.to_str(ENTRIES)} #{int.to_str(len(SITES))}
+    $ echo #{bool.to_str(ZERO)} #{bool.to_str(list.contains([ -0.0 ], 0.0))}
+    $ echo #{bool.to_str(STAGED)} #{bool.to_str(list.contains([ Target.Staging ], Production))}
+    $ echo #{bool.to_str(NESTED)} #{bool.to_str(list.contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ]))}
+    $ echo #{bool.to_str(HAS)} #{bool.to_str(map.has_key(SITES, "日本"))}
+    $ echo #{bool.to_str(LACKS)} #{bool.to_str(map.has_key(SITES, "web"))}
+    $ echo #{int.to_str(IN_SLOT_COUNT)} #{int.to_str(len(SITES))}
+    $ echo #{bool.to_str(IN_SLOT_HAS)} #{bool.to_str(map.has_key(SITES, "日本"))}
+    $ echo #{bool.to_str(IN_SLOT_ANY)} #{bool.to_str(list.contains([ Target.Staging ], Staging))}
   }
 }

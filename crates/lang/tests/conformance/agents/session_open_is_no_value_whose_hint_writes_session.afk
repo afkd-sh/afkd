@@ -5,7 +5,7 @@
 // the call to `session` with the key named, `key=key` as written. A value
 // over several lines is `…` in the hint. The call is typed as `session`'s, so its uses
 // report nothing more.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex" as cx
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex" as cx; import "std:int"; import "std:bool"
 
 Bad_File :: struct { path: str, reason: str }
 
@@ -24,6 +24,6 @@ site :: service(manual) {
       "a",
     ][0])
     found := ok(ask chat("find")) ?? []
-    $ echo "#{len(found)} #{len(ok(ask notes("again")) ?? [])} #{ok(ask review("go")) ?? ""} #{ok(ask again("go")) ?? ""} #{long == notes}"
+    $ echo "#{int.to_str(len(found))} #{int.to_str(len(ok(ask notes("again")) ?? []))} #{ok(ask review("go")) ?? ""} #{ok(ask again("go")) ?? ""} #{bool.to_str(long == notes)}"
   }
 }

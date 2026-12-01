@@ -5,7 +5,7 @@
 // has taken the value: `trace`'s guards print when they run. The same procs run at load,
 // through the constants, and in the run, and give the same.
 import "afkd"; import "svc:manual"
-import "std:list"
+import "std:list"; import "std:int"
 
 Card :: struct { title: str }
 Board_Error :: struct { message: str }
@@ -16,7 +16,7 @@ cards :: proc(n: int) -> result[list[Card], Board_Error] {
   }
   mut out: list[Card] = [ ]
   for i in 0..<n {
-    out = list.concat(out, [ Card{ title: "card #{i + 1}" } ])
+    out = list.concat(out, [ Card{ title: "card #{int.to_str(i + 1)}" } ])
   }
   Ok(out)
 }

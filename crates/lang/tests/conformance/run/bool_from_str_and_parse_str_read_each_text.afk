@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"; import "std:bool"; import "std:io"; import "
 
 strict :: proc(text: str) -> str {
   match bool.from_str(text) {
-    Ok(b) => "#{b}"
+    Ok(b) => "#{bool.to_str(b)}"
     Err(e) => e.message
   }
 }
@@ -26,7 +26,7 @@ rows :: service(manual) {
     ]
     for text in texts {
       lenient := bool.parse_str(text)
-      io.println("#{json.encode(text)}: #{strict(text)} ?? #{ok(bool.from_str(text)) ?? false} | nil #{bool.parse_str(text) == nil} ?? #{lenient ?? false}")
+      io.println("#{json.encode(text)}: #{strict(text)} ?? #{bool.to_str(ok(bool.from_str(text)) ?? false)} | nil #{bool.to_str(bool.parse_str(text) == nil)} ?? #{bool.to_str(lenient ?? false)}")
     }
   }
 }

@@ -2,12 +2,12 @@
 // spec: 3.2
 // An int `/` drops the fraction toward zero on either sign, and a float `/` is true
 // division.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:float"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     done := 7
     total := 9
-    $ echo #{-7 / 2} #{7 / -2} #{-7 / -2} #{done * 100 / total} #{7.0 / 2.0}
+    $ echo #{int.to_str(-7 / 2)} #{int.to_str(7 / -2)} #{int.to_str(-7 / -2)} #{int.to_str(done * 100 / total)} #{float.to_str(7.0 / 2.0)}
   }
 }

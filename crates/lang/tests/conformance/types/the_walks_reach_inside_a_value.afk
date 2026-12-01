@@ -3,7 +3,7 @@
 // The blocks of an `if`, `match` or `with` value are code like any other: a local
 // declared in one is named as one, an assignment in one inside a loop ends narrowing in
 // the whole loop, and a name declared in one is out of scope after it.
-import "std:env"; import "std:io"
+import "std:env"; import "std:io"; import "std:int"
 
 again :: proc(mut n: int?, names: list[str]) -> int {
   if n == nil {
@@ -19,7 +19,7 @@ again :: proc(mut n: int?, names: list[str]) -> int {
       Pad := 2 // error: local "Pad" is not lower_snake // hint: rename it to "pad"
       len(name) + Pad
     }
-    io.println("#{width}")
+    io.println("#{int.to_str(width)}")
   }
   total := with env.vars({ LANE: "3" }) {
     lane := 3

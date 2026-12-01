@@ -3,7 +3,7 @@
 // A `$` value is `sh`'s captured call, each `#{…}` one quoted word and a `//` the shell's;
 // assigned, discarded or returned, its failure is used rather than failing the run. Its
 // stdout is printed as it runs and kept in the result too.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -14,7 +14,7 @@ site :: service(manual) {
     match r {
       Ok(_) => { }
       Err(e) => match t {
-        Ok(done) => $ printf '<%s>\n' #{e.code} #{e.message} #{e.stdout} passed #{done.stdout}
+        Ok(done) => $ printf '<%s>\n' #{int.to_str(e.code)} #{e.message} #{e.stdout} passed #{done.stdout}
         Err(_) => fail("the tests failed")
       }
     }

@@ -21,13 +21,13 @@ hint_of :: proc(_name: str) -> result[str?, str] {
 
 main :: proc(args: list[str]) {
   lane := ok(lane_of("ウェブ")) ?? 0
-  io.println("lane #{lane + 1}")
+  io.println("lane #{int.to_str(lane + 1)}")
   sure := ok(lane_of("ops")) ?? fail("no ops lane")
-  io.println("ops is lane #{sure}")
+  io.println("ops is lane #{int.to_str(sure)}")
   hint := ok(hint_of("ops")) ?? "none"
   io.println(hint)
   notes: str = ok(fs.read_file("ノート — 日本.md")) ?? ""
   n: int = ok(int.from_str(args[0] ?? "")) ?? fail("not a number")
   branch: str? = ok(git.current_branch())
-  io.println("#{len(notes)} #{n} #{branch ?? "detached"}")
+  io.println("#{int.to_str(len(notes))} #{int.to_str(n)} #{branch ?? "detached"}")
 }

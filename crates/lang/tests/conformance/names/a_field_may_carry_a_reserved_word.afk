@@ -4,7 +4,7 @@
 // definition kind `service`: a struct declares it, a struct literal, a map
 // literal and a settings line write it, and it is read after a `.`, where no name is
 // looked up.
-
+import "std:int"
 Row :: struct { keys: list[str], len: int, service: str }
 
 Limits :: struct { len: int, queue: str }
@@ -17,6 +17,6 @@ LANE_LIMITS :: Limits {
 show :: proc(r: Row) -> int {
   m := { keys: 1, len: 2 }
   copy := Row{ keys: r.keys, len: r.len + LANE_LIMITS.len, service: r.service }
-  $ echo #{len(copy.keys)} #{copy.len} #{copy.service} #{m["keys"] ?? 0} #{LANE_LIMITS.queue}
+  $ echo #{int.to_str(len(copy.keys))} #{int.to_str(copy.len)} #{copy.service} #{int.to_str(m["keys"] ?? 0)} #{LANE_LIMITS.queue}
   copy.len
 }

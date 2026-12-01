@@ -4,7 +4,7 @@
 // takes `fs.write_file(…)`, a `result[nil, fs.Error]`, and `fs.read_file(…)`, a `result[str,
 // fs.Error]`, alike. The body matches it with `Ok(_)` and `Err(e)` and passes it on to another
 // `result[_, fs.Error]` parameter. The paths and the text hold non-ASCII.
-import "afkd"; import "std:fs"; import "svc:manual"
+import "afkd"; import "std:fs"; import "svc:manual"; import "std:bool"
 
 /// Whether `res` failed.
 ///
@@ -28,8 +28,8 @@ failed :: proc(res: result[_, fs.Error]) -> bool {
 /// Returns the line.
 check :: proc(label: str, res: result[_, fs.Error]) -> str {
   match res {
-    Ok(_) => "#{label}: ✓ #{failed(res)}"
-    Err(e) => "#{label}: ✗ #{failed(res)} #{e.path != ""}"
+    Ok(_) => "#{label}: ✓ #{bool.to_str(failed(res))}"
+    Err(e) => "#{label}: ✗ #{bool.to_str(failed(res))} #{bool.to_str(e.path != "")}"
   }
 }
 

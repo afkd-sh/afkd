@@ -2,7 +2,7 @@
 // spec: 14.16, 4.13
 // A separator made at run time is judged when the call runs, so one that is not one character
 // other than a quote or a line break fails the run at its statement; it is no load error.
-import "afkd"; import "svc:manual"; import "std:csv"
+import "afkd"; import "svc:manual"; import "std:csv"; import "std:int"
 
 count :: proc(text: str, sep: str) -> int {
   len(ok(csv.decode_rows(text, sep=sep)) ?? [ ])
@@ -10,8 +10,8 @@ count :: proc(text: str, sep: str) -> int {
 
 prices :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{count("a;b\n日本;✓\n", ";")} rows — 日本 ✓
-    $ echo #{count("a;b\n", ";;")}
+    $ echo #{int.to_str(count("a;b\n日本;✓\n", ";"))} rows — 日本 ✓
+    $ echo #{int.to_str(count("a;b\n", ";;"))}
     $ echo never
   }
 }

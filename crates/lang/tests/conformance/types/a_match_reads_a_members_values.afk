@@ -3,7 +3,7 @@
 // A member pattern binds each value the member carries, by position, a local of its
 // arm: an int, a string, a list, a struct and another enum each keep their type there, `_`
 // binds nothing, and two arms may each bind one name.
-import "std:io"; import "std:str"
+import "std:io"; import "std:str"; import "std:int"; import "std:duration"
 
 Repo :: struct { path: str, branch: str }
 
@@ -20,10 +20,10 @@ Event :: enum {
 describe :: proc(event: Event) -> str {
   match event {
     Ping => "ping"
-    Pushed(repo, shas) => "#{repo.path}@#{repo.branch}: #{len(shas)} — #{str.join(shas, ", ")}"
-    Failed(why, code) => "exit #{code + 1 - 1}: #{why}"
+    Pushed(repo, shas) => "#{repo.path}@#{repo.branch}: #{int.to_str(len(shas))} — #{str.join(shas, ", ")}"
+    Failed(why, code) => "exit #{int.to_str(code + 1 - 1)}: #{why}"
     Paged(level, why) => match level { Low => "quiet: #{why}"; High => "loud: #{why}" }
-    Waited(took) => "waited #{took + 1s}"
+    Waited(took) => "waited #{duration.to_str(took + 1s)}"
   }
 }
 
@@ -38,6 +38,6 @@ code_of :: proc(event: Event) -> int {
 go :: proc() {
   repo := Repo{ path: "/srv/日本/afkd", branch: "main" }
   for event in [ Event.Ping, Pushed(repo, [ "a1", "b2" ]), Failed("red — 赤", 101), Waited(90s) ] {
-    io.println("#{describe(event)} #{code_of(event)}")
+    io.println("#{describe(event)} #{int.to_str(code_of(event))}")
   }
 }

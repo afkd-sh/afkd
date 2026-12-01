@@ -1,7 +1,7 @@
 // case: run
 // spec: 4.13
 // Storing a result in a list, a struct or a map is a use.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -11,7 +11,7 @@ site :: service(manual) {
     l := by["lint"]
     first := rs[0]
     if l != nil && first != nil {
-      $ echo #{code(first)} #{code(ran.result)} #{worked(l)}
+      $ echo #{int.to_str(code(first))} #{int.to_str(code(ran.result))} #{bool.to_str(worked(l))}
     }
   }
 }

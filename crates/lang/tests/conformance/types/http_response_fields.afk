@@ -2,7 +2,7 @@
 // spec: 14.17, 2.9
 // A `net.Http_Response`'s `status` is an int, its `headers` a `map[str, str]` and its `body` a
 // string; it has no other field. A `net.Http_Error` has its `message` alone.
-import "std:net"
+import "std:net"; import "std:int"
 
 fetch :: proc(url: str) -> str {
   match net.http_get(url) {
@@ -10,7 +10,7 @@ fetch :: proc(url: str) -> str {
       next: int = resp.status + 1
       kind: str = resp.headers["content-type"] ?? "text/plain; charset=utf-8"
       _size: str = len(resp.body) // error: expected str, found int // note: local _size is declared here (daemon.afk:12) // hint: interpolate it: "#{len(resp.body)}"
-      "#{next} #{kind} #{resp.ok} 日本 ✓" // error: net.Http_Response has no field "ok" // hint: its fields are status, headers and body
+      "#{int.to_str(next)} #{kind} #{resp.ok} 日本 ✓" // error: net.Http_Response has no field "ok" // hint: its fields are status, headers and body
     }
     Err(err) => "#{err.message} #{err.url}" // error: net.Http_Error has no field "url" // hint: its fields are message
   }

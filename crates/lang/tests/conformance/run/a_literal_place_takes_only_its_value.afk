@@ -5,7 +5,7 @@
 // code 1, `Ok(nil)` the nothing a `str?` holds. Arms are tried top to bottom, so the arm
 // without the literal beneath takes every other value. A constant that calls the same
 // procs at load matches as a run does.
-import "afkd"; import "svc:manual"; import "std:io"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:str"; import "std:int"
 
 Build :: enum { Queued, Failed(str, int) }
 
@@ -40,7 +40,7 @@ verdict :: proc(b: Build) -> str {
   match b {
     Queued => "queued"
     Failed(_, 1) => "retry — 再試行"
-    Failed(why, code) => "#{why} #{code}"
+    Failed(why, code) => "#{why} #{int.to_str(code)}"
   }
 }
 
@@ -77,7 +77,7 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     for root in [ "/empty", "/srv/動画", "" ] {
       count, items := scan(root)
-      io.println("#{root}: #{count} [#{str.join(items, ", ")}]")
+      io.println("#{root}: #{int.to_str(count)} [#{str.join(items, ", ")}]")
     }
     io.println("#{word(Ok("done"))} | #{word(Ok("done "))} | #{word(Ok("未完"))} | #{word(Err("壊れた"))}")
     io.println("#{verdict(Queued)} | #{verdict(Failed("赤", 1))} | #{verdict(Failed("赤", 2))}")

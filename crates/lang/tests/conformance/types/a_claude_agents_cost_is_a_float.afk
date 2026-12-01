@@ -1,14 +1,14 @@
 // case: fail
 // spec: 2.8, 7.4
 // A claude agent's cost, what its sends have spent this run, is a float.
-import "afkd"; import "svc:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:float"
 
 coder :: agent(claude) { model "opus" }
 
 work :: proc(a: claude.Agent, tasks: list[str]) {
   for task in tasks {
     _ = ask a(task)
-    if a.cost > 5.0 { fail("over budget: #{a.cost}") }
+    if a.cost > 5.0 { fail("over budget: #{float.to_str(a.cost)}") }
   }
 }
 
@@ -21,7 +21,7 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     work(coder, ["plan the 日本語 docs", "build it"])
     _ = ask coder("go")
-    $ echo "#{coder.cost} \$#{price(coder)}"
+    $ echo "#{float.to_str(coder.cost)} \$#{float.to_str(price(coder))}"
     // error-next: cannot compare float with str // hint: compare values of one type
     if coder.cost == "$0.00" { fail("free") }
     _label: str = coder.cost // error: expected str, found float // note: local _label is declared here (daemon.afk:27) // hint: interpolate it: "#{coder.cost}"

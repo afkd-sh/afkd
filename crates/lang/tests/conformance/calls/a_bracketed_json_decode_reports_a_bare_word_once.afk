@@ -4,7 +4,7 @@
 // the argument of a std function, which takes no bare enum word, with a hint that quotes it. The
 // call reports it the same whether its brackets name the type or the local it goes to does.
 import "std:io"
-import "std:json"
+import "std:json"; import "std:int"
 
 Card :: struct { title: str, labels: list[str] }
 
@@ -13,5 +13,5 @@ main :: proc() {
   c: int = ok(json.decode(raw)) ?? 0 // error: unknown name "raw" // note: std functions take no bare enum words // hint: a string is quoted: "raw"
   rows := ok(json.decode[list[Card]](body)) ?? [ ] // error: unknown name "body" // note: std functions take no bare enum words // hint: a string is quoted: "body"
   kept: list[Card] = ok(json.decode(body)) ?? [ ] // error: unknown name "body" // note: std functions take no bare enum words // hint: a string is quoted: "body"
-  io.println("#{b} #{c} #{len(rows)} #{len(kept)} — 日本 ✓")
+  io.println("#{int.to_str(b)} #{int.to_str(c)} #{int.to_str(len(rows))} #{int.to_str(len(kept))} — 日本 ✓")
 }

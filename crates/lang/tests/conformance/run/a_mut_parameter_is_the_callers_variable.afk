@@ -8,7 +8,7 @@
 // `mut`, and an early `return` still gives the change back. A parameter that is not `mut` is
 // a copy.
 import "afkd"; import "svc:manual"
-import "std:fn"; import "std:list"
+import "std:fn"; import "std:list"; import "std:int"; import "std:bool"
 
 Card :: struct { id: str, labels: list[str] }
 
@@ -46,15 +46,15 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     mut labels := [ "a" ]
     push(mut labels, "日本 ✓")
-    $ echo #{len(labels)} #{labels[1] ?? ""}
+    $ echo #{int.to_str(len(labels))} #{labels[1] ?? ""}
     again := push_once(mut labels, "a")
     fresh := push_once(mut labels, "ünï")
-    $ echo #{again} #{fresh} #{len(labels)}
+    $ echo #{bool.to_str(again)} #{bool.to_str(fresh)} #{int.to_str(len(labels))}
     f := push
     f(mut labels, "via a value")
     g := fn.partial(push_tagged, tag="🦀")
     g(mut labels, "partial")
-    $ echo #{len(labels)} #{labels[3] ?? ""} #{labels[4] ?? ""}
+    $ echo #{int.to_str(len(labels))} #{labels[3] ?? ""} #{labels[4] ?? ""}
 
     mut card := Card{ id: "c-1", labels: [ ] }
     push(mut card.labels, "ünï")
@@ -64,7 +64,7 @@ site :: service(manual) {
     mut tally := { a: 1 }
     count(mut tally, "a")
     count(mut tally, "日本")
-    $ echo #{tally["a"] ?? 0} #{tally["日本"] ?? 0}
+    $ echo #{int.to_str(tally["a"] ?? 0)} #{int.to_str(tally["日本"] ?? 0)}
 
     mut cards := [ Card{ id: "x", labels: [ ] }, Card{ id: "y", labels: [ ] } ]
     retitle(mut cards[1], "y-2")
@@ -72,6 +72,6 @@ site :: service(manual) {
     $ echo #{(cards[0] ?? card).id} #{(cards[1] ?? card).id} #{(cards[0] ?? card).labels[0] ?? ""}
 
     kept := [ "a", "b" ]
-    $ echo #{shrunk(kept)} #{len(kept)}
+    $ echo #{int.to_str(shrunk(kept))} #{int.to_str(len(kept))}
   }
 }

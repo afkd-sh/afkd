@@ -1,4 +1,4 @@
-import "afkd" as rt
+import "afkd" as rt; import "std:int"
 
 Held :: struct {
   run: rt.Run,
@@ -23,7 +23,7 @@ restart_all :: proc(s: rt.Service, q: str) {
   _ = rt.restart(s.name, wait=true, timeout=1m)
   _ = rt.run(s.name, wait=false)
   match rt.get_capacity(q) {
-    Ok(n) => $ echo "容量 #{n}"
+    Ok(n) => $ echo "容量 #{int.to_str(n)}"
     Err(err) => show(err)
   }
   _ = rt.set_capacity(q, 3)

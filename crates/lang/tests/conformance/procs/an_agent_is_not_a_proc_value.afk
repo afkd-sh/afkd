@@ -2,7 +2,7 @@
 // spec: 6.4, 2.8
 // An agent is a value of its own type: a list holds one, and a parameter of a proc type
 // does not take one, since an agent is called with a prompt and returns a result.
-import "afkd"; import "svc:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"
 
 reviewer :: agent(claude) { model "opus" }
 
@@ -11,7 +11,7 @@ g :: proc(_h: proc(x: str) -> result[str, claude.Error]) { }
 review :: service(manual) {
   on_run proc(_run: afkd.Run) {
     xs := [ reviewer ]
-    $ echo "#{len(xs)} — レビュー"
+    $ echo "#{int.to_str(len(xs))} — レビュー"
     g(reviewer) // error: expected proc(x: str) -> result[str, claude.Error], found claude.Agent // note: parameter _h of g is declared here
   }
 }

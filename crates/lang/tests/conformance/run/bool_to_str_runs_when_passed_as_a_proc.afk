@@ -1,7 +1,7 @@
 // case: run
 // spec: 2.7, 14.9
 // `bool.to_str` called, passed as a proc, held in a local and in a struct field, writes each
-// bool as `#{…}` does.
+// bool the same text, `true` or `false`.
 import "afkd"; import "svc:manual"; import "std:bool"; import "std:io"; import "std:list"
 
 Label :: struct {
@@ -17,7 +17,7 @@ rows :: service(manual) {
   on_run proc(_run: afkd.Run) {
     xs := [ true, false, 1 < 2, "日本" == "日本 ✓" ]
     shown := apply(xs, bool.to_str)
-    for i, b in xs { io.println("bool 日本 ✓ #{shown[i] ?? ""} | #{b}") }
+    for i, b in xs { io.println("bool 日本 ✓ #{shown[i] ?? ""} | #{bool.to_str(b)}") }
     write := bool.to_str
     label := Label{ name: "乾燥", show: bool.to_str }
     io.println("#{bool.to_str(true)} | #{write(false)} | #{label.name}: #{label.show(true)}")

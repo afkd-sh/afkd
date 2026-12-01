@@ -4,7 +4,7 @@
 // was written, in a proc type or a list too, with a note for each alias it names that
 // writes out the type it stands for and where it is declared: a parameter's, a field's, a
 // local's, a return's and a default's. A place written with no alias reads as before.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"; import "std:int"
 
 Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
 Paths :: list[str]
@@ -63,6 +63,6 @@ site :: service(manual) {
     gone: Step = nil; _ = gone // error: expected Step, found nil // note: local gone is declared here (daemon.afk:63) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afk:9) // hint: make local gone a Step? to hold nil
     counts := [ 2 ]
     k := count_dirs(counts) // error: expected Dirs, found list[int] // note: parameter dirs of count_dirs is declared here (daemon.afk:37) // note: Dirs is list[str] (daemon.afk:11) // note: "counts" is a list[int], declared here (daemon.afk:64)
-    $ echo "#{one} #{each} #{check.name} #{len(dirs)} #{n} #{m} #{k} #{run.id}"
+    $ echo "#{bool.to_str(one)} #{int.to_str(each)} #{check.name} #{int.to_str(len(dirs))} #{int.to_str(n)} #{int.to_str(m)} #{int.to_str(k)} #{run.id}"
   }
 }

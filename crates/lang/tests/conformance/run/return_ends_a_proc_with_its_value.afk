@@ -2,11 +2,11 @@
 // spec: 4.8
 // `return` ends a proc with its value, from inside a `for` and an `if` too; a bare one
 // ends a proc that returns nothing.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{first_big([ 3, 12, 40 ])} #{first_big([ 1 ])}
+    $ echo #{int.to_str(first_big([ 3, 12, 40 ]))} #{int.to_str(first_big([ 1 ]))}
     maybe(false)
     maybe(true)
   }

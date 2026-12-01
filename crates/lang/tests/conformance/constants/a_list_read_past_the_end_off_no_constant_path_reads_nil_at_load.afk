@@ -3,7 +3,7 @@
 // Only a literal index off a constant's own path is checked at load. A list literal's read,
 // a computed index, an index taken from a name and a copy of the constant in a local read
 // `nil` past the end, as a map's key does, so `??` gives the fallback at load.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 PORTS :: [ 1, 2, 3 ]
 N     :: 7
@@ -21,6 +21,6 @@ copy :: proc() -> int {
 
 echo :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{LIT} #{NAMED} #{SUM} #{LAST} #{NAME} #{copy()}
+    $ echo #{int.to_str(LIT)} #{int.to_str(NAMED)} #{int.to_str(SUM)} #{int.to_str(LAST)} #{NAME} #{int.to_str(copy())}
   }
 }

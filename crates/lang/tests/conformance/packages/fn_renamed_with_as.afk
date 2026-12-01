@@ -3,7 +3,7 @@
 // `import "std:fn" as each` binds the package under its `as` name, which reads `compose` and
 // `partial`, so a local may be named `fn`.
 import "std:fn" as each; import "std:list"
-import "std:io"
+import "std:io"; import "std:int"; import "std:bool"
 
 Card :: struct { title: str, age: int }
 
@@ -19,5 +19,5 @@ main :: proc() {
   marked := each.partial(named, mark="#")
   titles := list.map(list.sort_by(list.filter(cards, old), age), fn)
   first := list.find(cards, old)
-  io.println("#{len(titles)} #{list.any(cards, old)} #{list.all(cards, old)} #{first != nil} #{marked(cards[1] ?? Card{ title: "", age: 0 })}")
+  io.println("#{int.to_str(len(titles))} #{bool.to_str(list.any(cards, old))} #{bool.to_str(list.all(cards, old))} #{bool.to_str(first != nil)} #{marked(cards[1] ?? Card{ title: "", age: 0 })}")
 }

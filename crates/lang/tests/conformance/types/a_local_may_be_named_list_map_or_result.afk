@@ -5,7 +5,7 @@
 // too, as an index, as an argument or as json.decode's text. In json.decode's brackets a
 // word is a type whatever local of that name is in scope, so the decodes below read
 // `list[…]` and `map[…, …]` with the locals `list` and `map` declared before them.
-import "afkd"; import "svc:manual"; import "std:json"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:json"; import "std:io"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -19,7 +19,7 @@ site :: service(manual) {
     total := map["a"] ?? 0
     sizes := len(list) + len(map) + len(rows) + len(counts) + len(nested)
     match result {
-      Ok(n) => io.println("#{n + total} — #{sizes} #{night}")
+      Ok(n) => io.println("#{int.to_str(n + total)} — #{int.to_str(sizes)} #{night}")
       Err(e) => io.println("✗ #{e}")
     }
   }

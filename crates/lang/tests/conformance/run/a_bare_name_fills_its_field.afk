@@ -2,7 +2,7 @@
 // spec: 2.5
 // A field written alone takes the value of the local or parameter of its own name, never a
 // neighbour's, whatever order the fields are written in.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 Check :: struct { name: str, ok: bool, log: str }
 
@@ -21,5 +21,5 @@ build :: proc(name: str, passed: bool) -> Check {
 }
 
 show :: proc(c: Check) {
-  $ echo "name=#{c.name} | ok=#{c.ok} | log=#{c.log}"
+  $ echo "name=#{c.name} | ok=#{bool.to_str(c.ok)} | log=#{c.log}"
 }

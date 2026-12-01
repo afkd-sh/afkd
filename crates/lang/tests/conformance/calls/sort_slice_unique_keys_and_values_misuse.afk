@@ -8,7 +8,7 @@
 // and one in a constant, typed as in code. `str.slice` takes a string, not a list.
 import "std:list"
 import "std:map"
-import "std:str"
+import "std:str"; import "std:int"
 
 Target :: enum { Staging, Production }
 
@@ -55,5 +55,5 @@ go :: proc(names: list[str], counts: map[str, int]) {
 }
 
 report :: proc(names: list[str]) {
-  $ echo #{len(names)}
+  $ echo #{int.to_str(len(names))}
 }

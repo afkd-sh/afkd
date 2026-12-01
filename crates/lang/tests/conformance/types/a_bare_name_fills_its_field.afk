@@ -4,7 +4,7 @@
 // name, typed as any field value is, and bare and written fields mix in any order, on one
 // line or over lines. A `{` after a type's name opens the literal however it is spaced,
 // while `if good { … }` after a value stays a block.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:bool"; import "std:int"
 
 Check :: struct { name: str, good: bool, log: str }
 
@@ -51,6 +51,6 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     c := run_check("café — カフェ")
     d := either_order("api", c.good)
-    $ echo "#{same(c, d.name, d.good, log=d.log)} #{len(uploads([ "a b", "ü" ]))}"
+    $ echo "#{bool.to_str(same(c, d.name, d.good, log=d.log))} #{int.to_str(len(uploads([ "a b", "ü" ])))}"
   }
 }

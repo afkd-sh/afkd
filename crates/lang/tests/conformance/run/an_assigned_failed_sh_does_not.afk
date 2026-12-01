@@ -1,14 +1,14 @@
 // case: run
 // spec: 4.13, 2.13
 // An assigned `sh` is used: its failure is the result's to read.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     r := sh("exit 1")
     match r {
       Ok(_) => { }
-      Err(e) => $ echo #{e.code} #{e.message}
+      Err(e) => $ echo #{int.to_str(e.code)} #{e.message}
     }
   }
 }

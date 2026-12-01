@@ -4,7 +4,7 @@
 // wrote it, with a note that writes out the type it stands for and where it is declared: a
 // missing field, an unknown field, a member that is not one, through a package too, and an
 // alias of an alias. A literal or a member written with no alias reads as before.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 import "shared"
 
 Verdict :: enum { Yes, No, Failed(int) }
@@ -30,6 +30,6 @@ site :: service(manual) {
     _w := Mood.Failed(1, 2) // error: Mood.Failed takes 1 value, found 2 // note: Mood is Verdict (daemon.afk:11) // hint: write a value for each of Failed(int)
     z := Pt{ y: 1 } // error: Pt is missing field "x" // hint: add x: … to the literal // error: Pt has no field "y" // hint: its fields are x
     _v := Verdict.Maybe // error: Verdict has no member "Maybe" // hint: its members are Verdict.Yes, Verdict.No and Verdict.Failed
-    $ echo "#{p.x} #{b.x} #{z.x} #{run.id}"
+    $ echo "#{int.to_str(p.x)} #{int.to_str(b.x)} #{int.to_str(z.x)} #{run.id}"
   }
 }

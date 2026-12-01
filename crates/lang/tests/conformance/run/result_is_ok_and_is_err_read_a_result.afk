@@ -5,7 +5,7 @@
 // is not one, and of the `result[nil, fs.Error]` an effect such as `fs.write_file` gives, which
 // is an `Err` where its parent directory does not exist. `result[int, str]` written beside
 // `import "std:result"` is still the type.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 import "std:fs"
 import "std:int"
 import "std:result"
@@ -14,11 +14,11 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     good: result[int, str] = Ok(7)
     bad: result[int, str] = Err("日本 ✗")
-    $ echo #{result.is_ok(good)} #{result.is_err(good)}
-    $ echo #{result.is_ok(bad)} #{result.is_err(bad)}
+    $ echo #{bool.to_str(result.is_ok(good))} #{bool.to_str(result.is_err(good))}
+    $ echo #{bool.to_str(result.is_ok(bad))} #{bool.to_str(result.is_err(bad))}
 
-    $ echo #{result.is_ok(int.from_str("42"))} #{result.is_err(int.from_str("42"))}
-    $ echo #{result.is_ok(int.from_str("四十二"))} #{result.is_err(int.from_str("四十二"))}
+    $ echo #{bool.to_str(result.is_ok(int.from_str("42")))} #{bool.to_str(result.is_err(int.from_str("42")))}
+    $ echo #{bool.to_str(result.is_ok(int.from_str("四十二")))} #{bool.to_str(result.is_err(int.from_str("四十二")))}
 
     with fs.temp_dir() {
       w := fs.write_file("notes — 日本.md", "✓")
@@ -29,7 +29,7 @@ site :: service(manual) {
       if result.is_err(lost) {
         $ echo lost the note
       }
-      $ echo #{result.is_ok(w)} #{result.is_err(w)} #{result.is_ok(lost)} #{result.is_err(lost)}
+      $ echo #{bool.to_str(result.is_ok(w))} #{bool.to_str(result.is_err(w))} #{bool.to_str(result.is_ok(lost))} #{bool.to_str(result.is_err(lost))}
     }
   }
 }

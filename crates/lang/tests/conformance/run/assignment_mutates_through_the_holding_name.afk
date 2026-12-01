@@ -3,7 +3,7 @@
 // Assignment writes through the name that holds the value: a map key, a list item, a
 // nested item, `n + 2` and `d - 1500ms` on an int and a duration, and `map.delete`, which
 // ignores a missing key.
-import "afkd"; import "svc:manual"; import "std:map"
+import "afkd"; import "svc:manual"; import "std:map"; import "std:int"; import "std:duration"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -22,6 +22,6 @@ site :: service(manual) {
     d = d - 1500ms
     map.delete(mut m, "k")
     map.delete(mut m, "gone")
-    $ echo #{m["keep"] ?? "?"} #{m[name] ?? "?"} #{len(m)} #{xs[0] ?? 0} #{(grid["row"] ?? [ ])[1] ?? 0} #{n} #{d}
+    $ echo #{m["keep"] ?? "?"} #{m[name] ?? "?"} #{int.to_str(len(m))} #{int.to_str(xs[0] ?? 0)} #{int.to_str((grid["row"] ?? [ ])[1] ?? 0)} #{int.to_str(n)} #{duration.to_str(d)}
   }
 }

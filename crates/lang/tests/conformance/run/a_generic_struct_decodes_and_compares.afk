@@ -4,7 +4,7 @@
 // Box[int] and as a list of Pair[str, int], by a generic proc as two types read from the
 // locals, compared with ==, a misfit taking Err, and a Tree[str] walked by a proc that calls
 // itself.
-import "afkd"; import "svc:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"; import "std:int"; import "std:bool"
 
 Box[T] :: struct { value: T, seen: list[T] }
 
@@ -27,22 +27,22 @@ count[T] :: proc(tree: Tree[T]) -> int {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     one := ok(json.decode[Box[int]]("{\"value\": 7, \"seen\": [1, 2]}")) ?? Box{ value: 0, seen: [ ] }
-    $ echo #{one.value} #{len(one.seen)}
+    $ echo #{int.to_str(one.value)} #{int.to_str(len(one.seen))}
     pairs := ok(json.decode[list[Pair[str, int]]]("[{\"first\": \"夜間\", \"second\": 2}]")) ?? [ ]
-    $ echo #{(pairs[0] ?? fail("no pair")).first} #{(pairs[0] ?? fail("no pair")).second}
+    $ echo #{(pairs[0] ?? fail("no pair")).first} #{int.to_str((pairs[0] ?? fail("no pair")).second)}
     words: Box[str] = ok(parse("{\"value\": \"Zoë 🦀\", \"seen\": []}")) ?? Box{ value: "-", seen: [ ] }
     nums: Box[int] = ok(parse("{\"value\": 3, \"seen\": [3]}")) ?? Box{ value: 0, seen: [ ] }
-    $ echo #{words.value} #{nums.value}
+    $ echo #{words.value} #{int.to_str(nums.value)}
     same := Box{ value: 3, seen: [ 3 ] }
-    $ echo #{nums == same} #{one == same}
+    $ echo #{bool.to_str(nums == same)} #{bool.to_str(one == same)}
     leaf := Tree{ value: "c", kids: [ ] }
     tree := Tree{
       value: "root",
       kids: [ Tree{ value: "a", kids: [ ] }, Tree{ value: "b", kids: [ leaf ] } ],
     }
-    $ echo #{count(tree)}
+    $ echo #{int.to_str(count(tree))}
     match json.decode[Box[int]]("{\"value\": \"x\", \"seen\": []}") {
-      Ok(got) => $ echo #{got.value}
+      Ok(got) => $ echo #{int.to_str(got.value)}
       Err(why) => $ echo path=#{why.path} #{why.message}
     }
   }

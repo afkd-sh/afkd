@@ -9,7 +9,7 @@
 // written: a constant, an untyped parameter's default, a default whose proc type gives no
 // `T`, and a slot whose signature gives none or two, each with a hint of its own. A slot whose
 // signature names a type already reported reads no type, and is reported only as itself.
-import "afkd"; import "svc:manual"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:int"
 
 none[T] :: proc() -> T? {
   nil
@@ -92,5 +92,5 @@ report :: proc() {
   z := first(nope) ?? 0 // error: unknown name "nope"
   o := only(same) // error: cannot tell which type T of only is // hint: write it in brackets, only[str](…)
   a := apply(same, nope) // error: unknown name "nope"
-  io.println("#{len(rows)} #{len(rows2)} #{e} #{z} #{o} #{a}")
+  io.println("#{int.to_str(len(rows))} #{int.to_str(len(rows2))} #{int.to_str(e)} #{int.to_str(z)} #{int.to_str(o)} #{a}")
 }

@@ -1,7 +1,7 @@
 // case: fail
 // spec: 2.8, 7.4
 // A codex agent has no cost, whether it is read off its definition or a parameter.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:float"; import "std:int"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -15,9 +15,9 @@ site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
     _ = ask builder("build it")
-    $ echo "#{builder.cost} #{builder.turns} #{consult(reviewer)}"
+    $ echo "#{float.to_str(builder.cost)} #{int.to_str(builder.turns)} #{float.to_str(consult(reviewer))}"
     _ = ask reviewer("review it — レビュー")
     // error-next: codex.Agent has no field "cost" // hint: its fields are turns and duration
-    $ echo "#{reviewer.turns} #{reviewer.cost}"
+    $ echo "#{int.to_str(reviewer.turns)} #{reviewer.cost}"
   }
 }

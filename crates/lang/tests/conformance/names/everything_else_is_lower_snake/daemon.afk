@@ -1,6 +1,6 @@
 // case: fail
 // spec: 1.5
-import "afkd"; import "svc:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"
 import "Tools" // error: directory "Tools/" cannot be a package: "Tools" is not a lower_snake name // hint: rename the directory to "tools"
 import "@test/kanban"
 import "@acme/kanban" as acmeKanban // error: plugin name "acmeKanban" is not lower_snake // hint: rename it to "acme_kanban"
@@ -11,10 +11,10 @@ DoThing :: proc(phaseName: str) { // error: proc "DoThing" is not lower_snake //
     $ echo #{Item} #{Verdict}
   }
   parallel for Job in [ 1, 2 ] { // error: loop variable "Job" is not lower_snake // hint: rename it to "job"
-    $ echo #{Job}
+    $ echo #{int.to_str(Job)}
   }
   for _, v in { k: 1 } {
-    $ echo #{v}
+    $ echo #{int.to_str(v)}
   }
 }
 

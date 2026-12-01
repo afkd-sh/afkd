@@ -3,7 +3,7 @@
 // The first arm whose pattern takes the value runs, with the name it binds in scope: an
 // `Ok` arm, an `Err` arm, an enum's member and `_`. A `return` inside an arm returns from
 // the proc, and an arm's statement may assign a local outside the match.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 Level :: enum { Low, Medium, High }
 
@@ -37,14 +37,14 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     for name in [ "ops", "ウェブ" ] {
       match lane_of(name) {
-        Ok(lane) => $ echo lane #{lane}
+        Ok(lane) => $ echo lane #{int.to_str(lane)}
         Err(e) => $ echo #{e}
       }
     }
     $ echo #{word(Low)} #{word(Medium)} #{word(High)}
-    $ echo first #{first_lane([ "web", "ops", "db" ])}
+    $ echo first #{int.to_str(first_lane([ "web", "ops", "db" ]))}
     mut lane := 5
     match lane_of("db") { Ok(found) => lane = found; Err(_) => lane = 0 }
-    $ echo lane is #{lane}
+    $ echo lane is #{int.to_str(lane)}
   }
 }

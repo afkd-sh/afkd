@@ -3,7 +3,7 @@
 // A plugin trigger kind that claims work takes `every`, a duration or a jitter range,
 // and `max_attempts`, at least 1, which afkd reads itself. A kind that claims nothing
 // takes neither.
-import "afkd"
+import "afkd"; import "std:int"
 import "@acme/ticker"
 import "@test/kanban"
 
@@ -13,7 +13,7 @@ reviews :: service(kanban.pr) {
   max_attempts 2
 
   on_run proc(_run: afkd.Run, pr: kanban.Pull_Request) {
-    $ echo #{pr.number}
+    $ echo #{int.to_str(pr.number)}
   }
 }
 

@@ -5,7 +5,7 @@
 // local, a list, a struct field or a parameter, and two compare. A name sent to another
 // daemon is that daemon's to judge, so a literal this config does not declare loads.
 import "afkd"; import "svc:manual"
-import "std:env"
+import "std:env"; import "std:int"; import "std:bool"
 
 heavy :: queue {
   capacity 2
@@ -33,7 +33,7 @@ upkeep :: service(manual) {
     _ = afkd.start("lunchbox.develop", wait=true, daemon=orion)
     _ = afkd.stop("web", daemon=vega, wait=true, timeout=2h)
     _ = afkd.restart("ウェブ.サービス", wait=true, timeout=5m, daemon=daemons[1])
-    _ = afkd.run("web.#{len(daemons)}", wait=false, daemon=fleet.daemon)
+    _ = afkd.run("web.#{int.to_str(len(daemons))}", wait=false, daemon=fleet.daemon)
     _ = afkd.run("upkeep", wait=true, daemon=orion)
     _ = afkd.stop("devlop", wait=true, daemon=orion)
     n := ok(afkd.get_capacity(fleet.lane, daemon=fleet.daemon)) ?? 0
@@ -47,6 +47,6 @@ upkeep :: service(manual) {
     _ = afkd.stop("web", wait=true, daemon=nil)
     _ = afkd.set_capacity("heavy", 1)
     _ = afkd.reload()
-    $ echo "#{orion == vega} #{orion != fleet.daemon} #{n}"
+    $ echo "#{bool.to_str(orion == vega)} #{bool.to_str(orion != fleet.daemon)} #{int.to_str(n)}"
   }
 }

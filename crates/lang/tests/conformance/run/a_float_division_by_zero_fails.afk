@@ -1,11 +1,11 @@
 // case: run
 // spec: 3.2
 // A float divided by zero fails the run, as an int does.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:float"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     zero := 0.0
-    $ echo #{1.0 / zero}
+    $ echo #{float.to_str(1.0 / zero)}
   }
 }

@@ -3,7 +3,7 @@
 // A slot written without its proc, `key(params) { … }`, is an error, not a warning,
 // and its hint writes the proc in, a parameter list over several lines on one.
 import "afkd"; import "svc:manual"
-import "@test/kanban"
+import "@test/kanban"; import "std:duration"
 
 warm :: service(manual) {
   on_start() { // error: slot "on_start" needs proc before its parameters // hint: write on_start proc() { … }
@@ -22,6 +22,6 @@ cards :: service(kanban) {
     card: kanban.Card,
     outcome: afkd.Outcome,
   ) {
-    _ = kanban.comment(card, "landed in #{outcome.duration} ✓")
+    _ = kanban.comment(card, "landed in #{duration.to_str(outcome.duration)} ✓")
   }
 }

@@ -4,7 +4,7 @@
 // and `changed`, its ctime, now, since the `touch` itself changed the entry; `size` and the kind
 // read as ever. A link's `changed` is its own, so it stays put when the file it points to is
 // changed later.
-import "afkd"; import "svc:manual"; import "std:fs"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:time"; import "std:int"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -13,9 +13,9 @@ site :: service(manual) {
     $ touch -m -d "7 days ago" #{name}
     match fs.stat(name) {
       Ok(stat) => {
-        $ echo modified a week back #{time.since(stat.modified) > 6d && time.since(stat.modified) < 8d}
-        $ echo changed just now #{time.since(stat.changed) < 1m}
-        $ echo size #{stat.size} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
+        $ echo modified a week back #{bool.to_str(time.since(stat.modified) > 6d && time.since(stat.modified) < 8d)}
+        $ echo changed just now #{bool.to_str(time.since(stat.changed) < 1m)}
+        $ echo size #{int.to_str(stat.size)} #{bool.to_str(stat.is_file)} #{bool.to_str(stat.is_dir)} #{bool.to_str(stat.is_link)}
       }
       Err(serr) => $ echo #{serr.path} — #{serr.message}
     }
@@ -25,8 +25,8 @@ site :: service(manual) {
     match fs.stat(name) {
       Ok(file) => match fs.stat("alias ✓") {
         Ok(link) => {
-          $ echo link changed before file #{time.since(link.changed) > time.since(file.changed)}
-          $ echo link is a link #{link.is_link}
+          $ echo link changed before file #{bool.to_str(time.since(link.changed) > time.since(file.changed))}
+          $ echo link is a link #{bool.to_str(link.is_link)}
         }
         Err(serr) => $ echo #{serr.path} — #{serr.message}
       }

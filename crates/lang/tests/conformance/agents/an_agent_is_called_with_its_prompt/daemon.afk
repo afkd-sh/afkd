@@ -5,7 +5,7 @@
 // held in a parameter, a local, a loop variable or a struct's field. A session is asked
 // the same way, and continues its conversation. A typed agent's result keeps its type.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
-import "@test/scribe"; import "review"
+import "@test/scribe"; import "review"; import "std:int"
 
 coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) -> int { model "gpt-5.1-codex" }
@@ -50,7 +50,7 @@ site :: service(manual) {
     turn := ask crew.chat("from a field's session")
     more := ask chat("and now?")
     said := consult(coder, chat, "from a parameter")
-    $ echo "#{n} #{verdict.value} #{scored} #{ok(l) ?? ""} #{ok(h) ?? ""} #{ok(c) ?? ""}"
+    $ echo "#{int.to_str(n)} #{verdict.value} #{int.to_str(scored)}#{ok(l) ?? ""} #{ok(h) ?? ""} #{ok(c) ?? ""}"
     $ echo "#{ok(turn) ?? ""} #{ok(more) ?? ""} #{said}"
   }
 }

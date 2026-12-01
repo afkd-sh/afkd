@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.8
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:bool"
 
 coder :: agent(claude) { model "opus"; effort High }
 
@@ -22,6 +22,6 @@ nightly :: service(manual) {
       `
     done := implement(coder, task)
     checked := implement(reviewer, "review the diff ✓") // error: expected claude.Agent, found codex.Agent // note: parameter a of implement is declared here (daemon.afk:7)
-    $ echo "#{done} #{checked}"
+    $ echo "#{bool.to_str(done)} #{bool.to_str(checked)}"
   }
 }

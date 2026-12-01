@@ -3,7 +3,7 @@
 // `list`, `map` and `result` are global types, and no struct or enum takes one of
 // their names, at the top level or in a block. Nor does one take `List`, `Map` or
 // `Result`, which every written type reads as the global one.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 list :: struct { items: list[str] } // error: "list" is a global type and cannot be declared // hint: pick another name
 
@@ -19,6 +19,6 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     result :: struct { ok: bool } // error: "result" is a global type and cannot be declared // hint: pick another name
     lanes: list[str] = [ "日本", "Zoë" ]
-    $ echo "#{len(lanes)}"
+    $ echo "#{int.to_str(len(lanes))}"
   }
 }

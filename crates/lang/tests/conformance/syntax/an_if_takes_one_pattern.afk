@@ -5,7 +5,7 @@
 // a `match` arm takes: a result's `Ok(v)`, `Err(e)` and `Ok()`, an enum member with or
 // without its places, `_` for a place, a literal place, `mut` on a place. It chains with
 // `else` and `else if` either way round with a plain `if`, and is a value with an `else`.
-import "std:io"
+import "std:io"; import "std:int"
 
 Step :: enum { Passed, Failed(str, int) }
 
@@ -42,7 +42,7 @@ report :: proc(name: str, step: Step) {
     io.println(why)
   }
   if Failed("red", code) := step {
-    io.println("red #{code}")
+    io.println("red #{int.to_str(code)}")
   } else if Failed(_, 2) := step {
     io.println("failed twice")
   } else {

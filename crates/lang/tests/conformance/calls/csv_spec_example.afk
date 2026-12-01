@@ -23,12 +23,12 @@ main :: proc() {
       Ok(oere) => {
         if !list.contains(skip, name) {
           total = total + oere
-          list.push(mut report, [ name, "#{oere}" ])
+          list.push(mut report, [ name, int.to_str(oere) ])
         }
       }
       Err(nan) => fail("#{name}: #{nan.message}")
     }
   }
-  list.push(mut report, [ "totalt", "#{total}" ])
+  list.push(mut report, [ "totalt", int.to_str(total) ])
   io.print(csv.encode(report))
 }

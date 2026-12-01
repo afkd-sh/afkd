@@ -7,7 +7,7 @@
 // they are or swapped, and reaches another with types that do not grow. A generic proc
 // takes and returns one, json.decode reads one, an agent replies with one, and a struct
 // field holds one.
-import "ai:claude"; import "std:json"
+import "ai:claude"; import "std:json"; import "std:float"; import "std:int"; import "std:bool"
 
 Box[T] :: struct { value: T, seen: list[T] }
 
@@ -67,7 +67,7 @@ read :: proc() -> int {
   rows := ok(json.decode[list[Box[int]]]("[]")) ?? [ ]
   again := unbox[Box[int]](wrap(nums))
   n := take(Bag{ items: [ ] })
-  $ echo "#{unbox(name)} #{later.value} #{len(empty.items)} #{sure.value} #{swapped.here}"
-  $ echo "#{(tree.kids[0] ?? tree).value} #{holder.pair.second} #{left.right == nil} #{len(rows)}"
+  $ echo "#{unbox(name)} #{float.to_str(later.value)} #{int.to_str(len(empty.items))} #{sure.value} #{int.to_str(swapped.here)}"
+  $ echo "#{(tree.kids[0] ?? tree).value} #{holder.pair.second} #{bool.to_str(left.right == nil)} #{int.to_str(len(rows))}"
   unbox(decoded) + again.value + n + PROD.sample.value + pair.first
 }

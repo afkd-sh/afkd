@@ -1,11 +1,11 @@
 // case: run
 // spec: 14.2
 // `int` of 2^63, the first float past the greatest int, fails the run.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     f := 9_223_372_036_854_775_808.0
-    $ echo #{int(f)}
+    $ echo #{int.to_str(int(f))}
   }
 }

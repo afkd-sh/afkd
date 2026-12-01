@@ -5,7 +5,7 @@
 // load, and from a struct field. The values are copied when `fn.partial` runs, so a change to
 // the local after it does not reach the proc.
 import "afkd"; import "svc:manual"
-import "std:fn"
+import "std:fn"; import "std:int"
 
 Card :: struct { id: str, title: str }
 
@@ -44,7 +44,7 @@ site :: service(manual) {
     $ echo "#{MAIL("from a proc at load")}"
     hook := Hook{ name: "pager", run: fn.partial(notify, via="pager", loud=true) }
     $ echo "#{hook.name}: #{hook.run("from a field")}"
-    label :: proc(n: int, unit: str) -> str { "#{n} #{unit}" }
+    label :: proc(n: int, unit: str) -> str { "#{int.to_str(n)} #{unit}" }
     count := fn.partial(label, unit="files")
     $ echo "#{count(3)} #{card.id}"
   }

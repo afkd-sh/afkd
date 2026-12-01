@@ -2,7 +2,7 @@
 // spec: 17.2, 10.6
 // A run's `instance` is the copy's string, a str: its index under `n(N)`, its own string under
 // `each(LIST)`; its `machine` and `service` are strings too.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 develop :: service(manual) {
   instances n(2) // warning: a pool of up to 2 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
@@ -11,6 +11,6 @@ develop :: service(manual) {
     copy: int = run.instance // error: expected int, found str // note: local copy is declared here (daemon.afk:11)
     host := run.machin // error: afkd.Run has no field "machin" // hint: did you mean "machine"?
     cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
-    $ echo #{name} #{copy} #{host} #{cost}
+    $ echo #{name} #{int.to_str(copy)} #{host} #{cost}
   }
 }

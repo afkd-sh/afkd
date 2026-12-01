@@ -4,7 +4,7 @@
 // any values of their types: a model the code picked, a `claude.Effort` a local or a field
 // holds, a duration a parameter passed, a plugin kind's settings alike. It is passed as a
 // `claude.Agent[T]`, called with its reply type, and given to `claude.session` with no key.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 
 import "@test/scribe"
 
@@ -28,7 +28,7 @@ pick :: proc(model: str, t: duration, plan: Plan) -> str {
   chat := claude.session(writer)
 
   n := count(finder) + (ok(ask sums("add 2 and 3")) ?? 0)
-  _ = ask chat("remember #{n}")
+  _ = ask chat("remember #{int.to_str(n)}")
   _ = ask planned("plan it")
   _ = ask notes("draft")
   _ = ok(ask thinker("think")) ?? ""

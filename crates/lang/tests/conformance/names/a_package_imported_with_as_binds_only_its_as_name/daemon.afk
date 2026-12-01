@@ -4,7 +4,7 @@
 // sibling file importing it without `as` reaches it as `acme`. The identity stays
 // `clients/acme.QUOTA` (§3.6), its types and enum members read through the `as` name,
 // and a renamed import that failed reports nothing more.
-import "clients/acme" as acme_client
+import "clients/acme" as acme_client; import "std:str"
 import "missing" as gone // error: no package directory "missing" under the config root // hint: create the directory, or import one the note lists // note: the config root has no package directories
 
 LIMIT :: acme_client.QUOTA + 1
@@ -12,7 +12,7 @@ OTHER :: acme.QUOTA // error: unknown name "acme" // hint: this file imports "cl
 GONE  :: gone.Y
 
 charge :: proc(tier: acme_client.Tier) -> acme_client.Invoice {
-  acme_client.Invoice{ amount: LIMIT, note: "請求 — #{tier}" }
+  acme_client.Invoice{ amount: LIMIT, note: "請求 — #{str.from_enum(tier)}" }
 }
 
 bill :: proc() -> acme_client.Invoice {

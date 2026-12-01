@@ -2,7 +2,7 @@
 // spec: 4.14
 // An arm whose `=>` ends its line takes its statement from the next line: an `if` gives
 // the value it picks, and a `$` line runs, as when they sit on the `=>`'s line.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
@@ -18,7 +18,7 @@ describe :: proc(name: str) -> str {
   match lane_of(name) {
     Ok(lane) =>
       if lane > 0 {
-        "lane #{lane} — 日本"
+        "lane #{int.to_str(lane)} — 日本"
       } else {
         "an idle lane"
       }
@@ -34,7 +34,7 @@ site :: service(manual) {
       $ echo #{text}
       match lane_of(name) {
         Ok(lane) =>
-          $ echo ran #{lane}
+          $ echo ran #{int.to_str(lane)}
         Err(_) =>
           $ echo skipped #{name}
       }

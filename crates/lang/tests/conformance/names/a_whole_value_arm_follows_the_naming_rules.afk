@@ -2,6 +2,8 @@
 // spec: 4.14, 4.3
 // The name a last arm binds the whole value to is a local of that arm, as `Ok(v)`'s is: it
 // reuses no parameter's or local's name of its proc, and changing it takes `mut`.
+import "std:int"
+
 lane_of :: proc(name: str) -> result[str, str] {
   Ok(name)
 }
@@ -9,16 +11,16 @@ lane_of :: proc(name: str) -> result[str, str] {
 reuse :: proc(name: str) -> result[str, str] {
   seen := 1
   match lane_of(name) {
-    Ok(v) => Ok("#{v}#{seen}")
-    name => name // error: `name` is already a parameter // note: declared here (daemon.afk:9) // hint: give it another name
+    Ok(v) => Ok("#{v}#{int.to_str(seen)}")
+    name => name // error: `name` is already a parameter // note: declared here (daemon.afk:11) // hint: give it another name
   }
 }
 
 again :: proc(name: str) -> result[str, str] {
   seen := 1
   match lane_of(name) {
-    Ok(v) => Ok("#{v}#{seen}")
-    seen => seen // error: `seen` is already a local // note: declared here (daemon.afk:18)
+    Ok(v) => Ok("#{v}#{int.to_str(seen)}")
+    seen => seen // error: `seen` is already a local // note: declared here (daemon.afk:20)
   }
 }
 

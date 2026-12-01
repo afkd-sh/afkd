@@ -4,7 +4,7 @@
 // its unix milliseconds and comes back in its handle as the same whole second, a
 // `time.Time` that compares with `time.now()` and with another time, and a `due` sent as
 // `null` is `nil`.
-import "afkd"; import "std:time"; import "svc:manual"
+import "afkd"; import "std:time"; import "svc:manual"; import "std:bool"; import "std:int"
 import "@test/tracker"
 
 site :: service(manual) {
@@ -18,14 +18,14 @@ site :: service(manual) {
       if d == nil {
         $ echo #{issue.key}: no due date
       } else if d <= time.now() {
-        $ echo #{issue.key}: due, the same second #{time.to_unix(d) == time.to_unix(start)}
+        $ echo #{issue.key}: due, the same second #{bool.to_str(time.to_unix(d) == time.to_unix(start))}
       } else {
-        $ echo #{issue.key}: due in 48h #{time.to_unix(d) - time.to_unix(start) == 172_800}
+        $ echo #{issue.key}: due in 48h #{bool.to_str(time.to_unix(d) - time.to_unix(start) == 172_800)}
       }
     }
     when := time.from_unix(1_767_268_800)
     fixed := ok(tracker.lookup("6", "tracker:ENG-6", due=when)) ?? fail("no issue")
     back := fixed.due ?? fail("no due date")
-    $ echo #{time.to_unix(back)} #{back == when}
+    $ echo #{int.to_str(time.to_unix(back))} #{bool.to_str(back == when)}
   }
 }

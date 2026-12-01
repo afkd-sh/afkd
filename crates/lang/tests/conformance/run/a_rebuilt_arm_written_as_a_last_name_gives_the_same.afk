@@ -3,7 +3,7 @@
 // Each arm of `a_rebuilt_arm_is_warned_and_gives_what_it_took` written as its warning says,
 // `name => name` as the last arm, loads with no warning and prints the same lines: the arm
 // that takes the rest gives back the value it took.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 Build :: enum { Queued, Running(int), Failed(str, int) }
 
@@ -64,8 +64,8 @@ show_result :: proc(r: result[str, str]) -> str {
 show_build :: proc(b: Build) -> str {
   match b {
     Queued => "queued"
-    Running(n) => "running #{n}"
-    Failed(why, code) => "failed #{why} #{code}"
+    Running(n) => "running #{int.to_str(n)}"
+    Failed(why, code) => "failed #{why} #{int.to_str(code)}"
   }
 }
 

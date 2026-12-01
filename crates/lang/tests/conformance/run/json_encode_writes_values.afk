@@ -4,7 +4,7 @@
 // order, a map's keys byte-wise, an enum as its name, nil as null, an int whole, a float
 // with a fraction or an exponent, a string escaped with its unicode kept, and with indent
 // two spaces per level. json.decode reads the text back as the value it was.
-import "afkd"; import "svc:manual"; import "std:io"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:json"; import "std:bool"
 
 Level :: enum { Low, High }
 Row :: struct { title: str, id: int, level: Level, note: str?, seats: map[str, int], price: float, kids: list[Row] }
@@ -30,6 +30,6 @@ site :: service(manual) {
     io.println(json.encode([ [ ] , [ 1 ] ], indent=true))
     back := ok(json.decode[Row](json.encode(row))) ?? leaf
     pretty := ok(json.decode[Row](json.encode(row, indent=true))) ?? leaf
-    io.println("#{back == row} #{pretty == row}")
+    io.println("#{bool.to_str(back == row)} #{bool.to_str(pretty == row)}")
   }
 }

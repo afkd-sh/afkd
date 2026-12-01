@@ -9,7 +9,7 @@
 // `list[str]` a `Paths`. An alias of a struct builds it and one of an enum names its
 // members, in code and constants.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"
-import "std:time"; import "std:list"
+import "std:time"; import "std:list"; import "std:int"; import "std:bool"
 import "@test/kanban"
 
 /// One step of a check: a command, tried until it passes.
@@ -70,7 +70,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
 }
 
 count_dirs :: proc(dirs: list[str]) -> str {
-  "#{len(dirs)}"
+  "#{int.to_str(len(dirs))}"
 }
 
 first_dir :: proc(dirs: Dirs) -> Text {
@@ -147,7 +147,7 @@ maybe :: proc(step: Step?, dirs: Paths?) -> bool {
 
 steps :: proc(jobs: list[Job], moods: map[str, Mood], held: list[Card_Of], ~places: map[str, Place]) -> list[Step] {
   out: list[Step] = list.map(jobs, proc(job) { job.step })
-  $ echo "#{len(moods)} #{len(held)} #{len(places)}"
+  $ echo "#{int.to_str(len(moods))} #{int.to_str(len(held))} #{int.to_str(len(places))}"
   out
 }
 
@@ -163,13 +163,13 @@ site :: service(manual) {
     fine := maybe(retry, nil) && maybe(nil, [ "a" ]) && apply(try_step)
     decoded := ok(json.decode[Paths]("[\"a\"]")) ?? [ ]
     verdict := asked(judge)
-    $ echo "#{n} #{first} #{job.name} #{mood == Verdict.Yes} #{len(picked)} #{fine}"
-    $ echo "#{each_dir(count_dirs)} #{len(decoded)} #{verdict == mood} #{run_id(run)}"
-    $ echo "#{len(dirs_of(STAGING))} #{len(owners_of(nil) ?? { })}"
+    $ echo "#{n} #{first} #{job.name} #{bool.to_str(mood == Verdict.Yes)} #{int.to_str(len(picked))} #{bool.to_str(fine)}"
+    $ echo "#{each_dir(count_dirs)} #{int.to_str(len(decoded))} #{bool.to_str(verdict == mood)} #{run_id(run)}"
+    $ echo "#{int.to_str(len(dirs_of(STAGING)))} #{int.to_str(len(owners_of(nil) ?? { }))}"
     batch := Batch{ job, names: [ "a", "日本" ], sets: [ dirs, [ "b" ] ], owned: { lint: { "a": "Zoë" }, none: nil } }
     step := step_of(batch.job, mood)
     more := paths_of(batch.names, { src: [ "src" ] })
-    $ echo "#{step("make")} #{len(batch.sets)} #{len(batch.owned)} #{said(listed(more))}"
+    $ echo "#{bool.to_str(step("make"))} #{int.to_str(len(batch.sets))} #{int.to_str(len(batch.owned))} #{said(listed(more))}"
   }
 }
 

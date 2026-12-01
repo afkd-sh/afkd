@@ -14,6 +14,6 @@ tally :: service(manual) {
     real := float(n)
     half := flot(n) / 2.0 // error: unknown name "flot" // hint: did you mean "float"?
     again := ok(int.from_str("7")) ?? 0
-    $ echo "#{n} #{f} #{whole} #{real} #{again} #{half} #{int.to_str(n)}"
+    $ echo "#{int.to_str(n)} #{float.to_str(f)} #{int.to_str(whole)} #{float.to_str(real)} #{int.to_str(again)} #{half} #{int.to_str(n)}"
   }
 }

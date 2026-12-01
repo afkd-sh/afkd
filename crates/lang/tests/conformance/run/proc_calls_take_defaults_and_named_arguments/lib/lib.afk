@@ -1,7 +1,9 @@
+import "std:int"
+
 tidy :: proc() {
   $ echo lib
   match sh("exit 2 # make lint") {
     Ok(_) => { }
-    Err(r) => $ echo lint #{r.code}
+    Err(r) => $ echo lint #{int.to_str(r.code)}
   }
 }

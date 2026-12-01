@@ -3,7 +3,7 @@
 // A service of several instances is addressed whole by its name, one copy as
 // `develop.1`, and a computed copy as `develop[i]`. A pool grows with claimed work, so the
 // service is of a kind that claims.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 import "@test/kanban"
 
@@ -23,7 +23,7 @@ upkeep :: service(manual) {
     _ = afkd.stop("develop", wait=true)
     _ = afkd.start("develop.1", wait=true)
     for i in 0..<3 {
-      _ = afkd.restart("develop.#{i}", wait=true)
+      _ = afkd.restart("develop.#{int.to_str(i)}", wait=true)
     }
     _ = afkd.run("develop.0", wait=true)
   }

@@ -5,7 +5,7 @@
 // argument by position and by name, a parameter's and a field's default, a typed local, a
 // comparison with a value of the enum, a struct field, a list item, a map's key and value, a
 // setting and a match arm's pattern.
-import "afkd"; import "svc:manual"; import "std:time"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "std:time"; import "ai:claude"; import "std:str"; import "std:bool"; import "std:int"
 
 heavy :: queue { capacity 2 }
 
@@ -53,8 +53,8 @@ site :: service(manual) {
     shift := Shift{ day: Mon, level: High, effort: Max }
     days: list[time.Weekday] = [ Mon, Tue, Sat ]
     writer := claude.agent(effort=High, model="sonnet")
-    $ echo #{next_day(Sat)} #{next_day(Sun, level=High)} #{is_weekend(Sun)} #{day} #{level}
-    $ echo #{shift.day} #{shift.effort} #{rank()[Mon] ?? Low} #{len(days)} #{MONDAY.effort}
+    $ echo #{str.from_enum(next_day(Sat))} #{str.from_enum(next_day(Sun, level=High))} #{bool.to_str(is_weekend(Sun))} #{str.from_enum(day)} #{str.from_enum(level)}
+    $ echo #{str.from_enum(shift.day)} #{str.from_enum(shift.effort)} #{str.from_enum(rank()[Mon] ?? Low)} #{int.to_str(len(days))} #{str.from_enum(MONDAY.effort)}
     _ = ask writer("go")
   }
 }

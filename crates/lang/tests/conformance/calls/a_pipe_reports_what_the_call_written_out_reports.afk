@@ -5,7 +5,7 @@
 // same diagnostic: a piped value of the wrong type, a wrong argument after `|>`, a missing
 // argument and a named-only parameter passed in its place. An agent or a session is asked
 // with `ask`, so it takes no pipe.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:str"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -18,6 +18,6 @@ site :: service(manual) {
     f := str.split("a,b") // error: missing argument sep of str.split
     _ = names |> list.slice(0, 2) // error: to is named-only // hint: pass it by name: to=2
     _ = list.slice(names, 0, 2) // error: to is named-only // hint: pass it by name: to=2
-    $ echo #{len(a)} #{len(b)} #{len(c)} #{len(d)} #{len(e)} #{len(f)}
+    $ echo #{int.to_str(len(a))} #{int.to_str(len(b))} #{int.to_str(len(c))} #{int.to_str(len(d))} #{int.to_str(len(e))} #{int.to_str(len(f))}
   }
 }

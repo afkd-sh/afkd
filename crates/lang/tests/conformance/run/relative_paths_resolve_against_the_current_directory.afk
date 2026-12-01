@@ -3,7 +3,7 @@
 // A run starts in its working directory, and `sh`, `$` lines and `fs.*` resolve a
 // relative path against it; `fs.read_file` reads when its line runs, so it sees what
 // the run wrote before it.
-import "afkd"; import "std:fs"; import "svc:manual"
+import "afkd"; import "std:fs"; import "svc:manual"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -21,6 +21,6 @@ site :: service(manual) {
       Ok(text) => $ printf '[%s]\n' #{text}
       Err(read) => fail(read.message)
     }
-    $ printf '%s\n' #{fs.is_file("ノート/note.txt")} #{fs.is_dir("ノート")} #{fs.is_file("note.txt")}
+    $ printf '%s\n' #{bool.to_str(fs.is_file("ノート/note.txt"))} #{bool.to_str(fs.is_dir("ノート"))} #{bool.to_str(fs.is_file("note.txt"))}
   }
 }

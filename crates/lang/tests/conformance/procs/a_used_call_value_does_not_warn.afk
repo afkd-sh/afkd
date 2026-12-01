@@ -3,14 +3,14 @@
 // Assigned, to a name or to `_`, read in a condition, passed, returned or stored: each
 // is a use, so none warns (§7.9).
 import "afkd"; import "std:fs"; import "std:git"; import "ai:claude"
-import "@test/kanban"
+import "@test/kanban"; import "std:int"
 
 critic :: agent(claude) { model "opus" }
 
 report :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) {
   match r {
     Ok(done) => $ echo #{done.stdout}
-    Err(e) => $ echo #{e.code}
+    Err(e) => $ echo #{int.to_str(e.code)}
   }
 }
 
@@ -44,6 +44,6 @@ uses :: proc(p: str, card: kanban.Card) -> result[afkd.Process_Result, afkd.Proc
     Err(_) => report(sh("make clean"))
   }
   rs := [ sh("a"), sh("b") ]
-  $ echo #{len(rs)}
+  $ echo #{int.to_str(len(rs))}
   return sh("make")
 }

@@ -3,8 +3,9 @@
 // `@test/tracker` declares the enum `Priority`, so `tracker.Priority` is a type as a config's
 // own enum is: a handle field of it compares with `Urgent`, a member is written
 // `tracker.Priority.High` where no type is known, in a constant too, and a value of it is a
-// parameter, a local, a `match`'s subject, an interpolation, a map's key and a list's item.
-import "afkd"; import "std:list"
+// parameter, a local, a `match`'s subject, an argument of `str.from_enum`, a map's key and a
+// list's item.
+import "afkd"; import "std:list"; import "std:str"; import "std:int"
 import "@test/tracker"
 
 FLOOR :: tracker.Priority.High
@@ -26,7 +27,7 @@ triage :: service(tracker) {
   team "ENG — エンジニア"
   on_run proc(_run: afkd.Run, _workspace: tracker.Workspace, issue: tracker.Issue) {
     if issue.priority == Urgent && issue.priority != Low {
-      $ echo "#{issue.title}: #{issue.priority} (#{rank(issue.priority)})"
+      $ echo "#{issue.title}: #{str.from_enum(issue.priority)} (#{int.to_str(rank(issue.priority))})"
     }
     stage: tracker.State_Type = issue.state_type
     if stage == Started {
@@ -37,7 +38,7 @@ triage :: service(tracker) {
     mut counts: map[tracker.Priority, int] = { Urgent: 0 }
     counts[issue.priority] = (counts[issue.priority] ?? 0) + 1
     if list.contains(seen, issue.priority) || list.contains(FIRST, picked) || loud(picked) {
-      $ echo "#{picked} #{counts[picked] ?? 0}"
+      $ echo "#{str.from_enum(picked)} #{int.to_str(counts[picked] ?? 0)}"
     }
     weight := issue.weights["design — 設計"] ?? Low
     if weight == tracker.Priority.Low {

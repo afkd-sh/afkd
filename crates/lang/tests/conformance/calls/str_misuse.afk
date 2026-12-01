@@ -3,7 +3,7 @@
 // Each call takes its text as strings and `str.join` a list of strings, each item checked as
 // one; a missing argument is named, a misspelt member is the std namespace's no-member error,
 // near a member or not, and a function is called, not read.
-import "afkd"; import "svc:manual"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:str"; import "std:int"; import "std:bool"
 
 tidy :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -25,6 +25,6 @@ tidy :: service(manual) {
     p := str.uper("straße") // error: std namespace str has no member "uper" // hint: did you mean "upper"?
     q := str.format("x") // error: std namespace str has no member "format" // hint: its members are split, join, lines, trim, trim_start, trim_end, replace, contains, starts_with, ends_with, lower, upper, slice, sha256 and from_enum
     r := str.trim // error: str.trim is a function // hint: call it: str.trim(…)
-    $ echo #{len(a)} #{b} #{len(c)} #{d} #{e} #{f} #{g} #{h} #{i} #{j} #{k} #{l} #{len(m)} #{n} #{o} #{p} #{q} #{r}
+    $ echo #{int.to_str(len(a))} #{b} #{int.to_str(len(c))} #{d} #{e} #{bool.to_str(f)} #{bool.to_str(g)} #{bool.to_str(h)} #{i} #{j} #{k} #{l} #{int.to_str(len(m))} #{n} #{int.to_str(o)} #{p} #{q} #{r}
   }
 }

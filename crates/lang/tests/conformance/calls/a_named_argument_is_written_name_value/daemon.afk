@@ -6,7 +6,7 @@
 // of a proc, a std call, a plugin action, a withable, the call that makes an agent or a
 // session, and a call to either.
 import "afkd"
-import "std:json"
+import "std:json"; import "std:int"
 import "svc:manual"
 import "ai:claude"
 import "apps"
@@ -48,7 +48,7 @@ site :: service(manual) {
     a := apps.deploy("café — カフェ", staging=STAGING, pause=1m)
     b := apps.deploy(name, staging=PROD, notes=notes)
     c := paced(90s)
-    $ make deploy NAME="#{a} #{b} #{c} #{pick("opus")}"
+    $ make deploy NAME="#{a} #{b} #{c} #{int.to_str(pick("opus"))}"
     _ = sh("make", timeout=5m)
     timeout := 2m
     _ = sh("make test", timeout=timeout)

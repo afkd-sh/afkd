@@ -1,17 +1,17 @@
 // case: fail
 // spec: 2.8, 2.9
-import "afkd"; import "std:fs"; import "std:git"; import "svc:manual"
+import "afkd"; import "std:fs"; import "std:git"; import "svc:manual"; import "std:duration"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     match sh("cargo test") {
       Ok(r) => {
-        $ echo "#{r.stdout} #{r.stderr} #{r.duration}"
+        $ echo "#{r.stdout} #{r.stderr} #{duration.to_str(r.duration)}"
         // error-next: afkd.Process_Result has no field "error" // hint: it is what worked: the failure is its call's Err, as in Err(e) => … e.message …
         $ echo #{r.error}
       }
       Err(r) => {
-        $ echo "#{r.message} #{r.code} #{r.stdout} #{r.stderr} #{r.duration}"
+        $ echo "#{r.message} #{int.to_str(r.code)} #{r.stdout} #{r.stderr} #{duration.to_str(r.duration)}"
         // error-next: afkd.Process_Error has no field "path" // hint: its fields are message, code, stdout, stderr and duration
         $ echo #{r.path}
       }

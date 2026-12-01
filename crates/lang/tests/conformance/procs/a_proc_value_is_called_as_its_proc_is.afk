@@ -6,7 +6,7 @@
 // unset. A proc fits a type that marks fewer of its defaults, as every call through that
 // type passes the rest.
 import "std:time"
-import "std:fn"
+import "std:fn"; import "std:bool"
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
@@ -20,7 +20,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
 }
 
 notify :: proc(text: str, ~via: str, ~loud := false) -> str {
-  "#{via}: #{text} (loud #{loud})"
+  "#{via}: #{text} (loud #{bool.to_str(loud)})"
 }
 
 Hooks :: struct {

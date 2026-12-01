@@ -2,14 +2,14 @@
 // spec: 3.5
 // `??` gives a missing key its fallback, and leaves the right side unevaluated when the
 // key is there: the `sh` never runs, so `never` is never printed.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     m := { a: 1 }
     name := "b"
-    $ echo #{m["k"] ?? 3} #{m[name] ?? 4} #{m["a"] ?? 9}
+    $ echo #{int.to_str(m["k"] ?? 3)} #{int.to_str(m[name] ?? 4)} #{int.to_str(m["a"] ?? 9)}
     r := m["a"] ?? len((ok(sh("echo never")) ?? fail("no echo")).stdout)
-    $ echo #{r}
+    $ echo #{int.to_str(r)}
   }
 }

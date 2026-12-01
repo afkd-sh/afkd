@@ -1,6 +1,6 @@
 // case: check
 // spec: 2.8, 7.4
-import "afkd"; import "std:fs"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "std:fs"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:bool"; import "std:int"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -64,6 +64,6 @@ site :: service(manual) {
     made["logs"] = fs.make_dir("/var/log/ログ 📦")
     ran := Ran{ result: sh("make lint"), replies: [ draft("fix the lint"), ask builder("again") ], last: ask reviewer("review it") }
     plain := consult(reviewer, "summarise #{run.id}")
-    $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{ok(plain) ?? ""} #{check(ran.result)}"
+    $ echo "#{bool.to_str(passed)} #{int.to_str(n)} #{settle(r)} #{settle()} #{int.to_str(tally([ ran ], made))} #{ok(plain) ?? ""} #{bool.to_str(check(ran.result))}"
   }
 }

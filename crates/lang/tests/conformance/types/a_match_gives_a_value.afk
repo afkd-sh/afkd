@@ -3,7 +3,7 @@
 // A `match` gives the value of the arm that runs (§7.12): each arm's `=> v`, or the last
 // line of its `=> { … }` block, all of one type, one arm per line or separated by `;`. A
 // block arm may declare what it uses, a local proc among them.
-import "std:io"
+import "std:io"; import "std:int"
 
 Level :: enum { Low, Medium, High }
 
@@ -30,8 +30,8 @@ route :: proc(name: str, level: Level) -> str {
     }
   }
   io.println(match lane_of(name) {
-    Ok(v) => "lane #{v}"
+    Ok(v) => "lane #{int.to_str(v)}"
     Err(e) => "✗ #{e}"
   })
-  "#{word} on #{lane}"
+  "#{word} on #{int.to_str(lane)}"
 }

@@ -7,7 +7,7 @@
 // error at the line, whatever else the proc is used for. An item with no text is the one
 // error no marker can claim here: its line must hold nothing after the colon, and a
 // marker above it would end the description, so the catalogue and the unit tests hold it.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 /// Runs one make target — 日本 ✓.
 ///
@@ -63,7 +63,7 @@ misplaced :: proc(x: int, y: int) { _ = x; _ = y }
 ///   _ : What it drops. // error: "_" in the Parameters block names no parameter of drops // hint: its parameters are n
 ///   n : What it takes.
 drops :: proc(_: int, n: int) { // error: "_" discards a value and declares nothing // hint: give it a name
-  $ echo "#{n}"
+  $ echo "#{int.to_str(n)}"
 }
 
 site :: service(manual) {
@@ -76,7 +76,7 @@ site :: service(manual) {
     /// Returns whether it passed.
     lint :: proc() -> bool { run_check("lint") }
     if lint() { greet("ünï") }
-    $ echo "#{count()}"
+    $ echo "#{int.to_str(count())}"
     tick(); misplaced(1, 2); drops(0, 1)
   }
 }

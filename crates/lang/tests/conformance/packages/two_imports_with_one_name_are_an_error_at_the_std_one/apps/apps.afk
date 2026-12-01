@@ -1,9 +1,9 @@
 import "std:git"
-import "afkd"
+import "afkd"; import "std:int"
 
 git :: proc() { } // error: `git` is already the package std:git // note: imported here (apps/apps.afk:1) // hint: give it another name
 
 go :: proc() {
   afkd := 1 // error: `afkd` is already the package afkd // note: imported here (apps/apps.afk:2)
-  $ echo #{afkd}
+  $ echo #{int.to_str(afkd)}
 }

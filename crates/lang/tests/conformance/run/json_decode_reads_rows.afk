@@ -4,7 +4,7 @@
 // optional at the root and in a field, a key its struct has no field for skipped, and, for a
 // text that falls short, an `Err` of an error whose path says where and whose message says
 // why. Without brackets it reads the type the local it goes to through `ok(…) ??` declares.
-import "afkd"; import "svc:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"; import "std:int"; import "std:str"; import "std:bool"
 
 Level :: enum { Low, High }
 Row :: struct { name: str, level: Level, seats: int, note: str?, tags: map[str, int] }
@@ -15,19 +15,19 @@ site :: service(manual) {
     match json.decode[list[Row]](page.stdout) {
       Ok(rows) => {
         for row in rows {
-          $ echo #{row.name} / #{row.level} / #{row.seats} / #{row.note ?? "no note"} / #{len(row.tags)}
+          $ echo #{row.name} / #{str.from_enum(row.level)} / #{int.to_str(row.seats)} / #{row.note ?? "no note"} / #{int.to_str(len(row.tags))}
         }
       }
       Err(err) => fail("#{err.path}: #{err.message}")
     }
     counts := ok(json.decode[map[str, int]]("{\"ünï\": 9223372036854775807, \"\": -1}")) ?? fail("no counts")
-    $ echo #{counts["ünï"] ?? 0} #{counts[""] ?? 0}
+    $ echo #{int.to_str(counts["ünï"] ?? 0)} #{int.to_str(counts[""] ?? 0)}
     level := ok(json.decode[Level]("\"High\"")) ?? Level.Low
-    $ echo #{level}
+    $ echo #{str.from_enum(level)}
     names: list[str] = ok(json.decode("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
-    $ echo #{len(names)} #{names[1] ?? ""}
+    $ echo #{int.to_str(len(names))} #{names[1] ?? ""}
     match json.decode[Row?]("null") {
-      Ok(none) => $ echo #{none == nil}
+      Ok(none) => $ echo #{bool.to_str(none == nil)}
       Err(nothing) => $ echo #{nothing.message}
     }
     for text in [
@@ -40,7 +40,7 @@ site :: service(manual) {
       "[1, 2",
     ] {
       match json.decode[list[Row]](text) {
-        Ok(rows) => $ echo #{len(rows)}
+        Ok(rows) => $ echo #{int.to_str(len(rows))}
         Err(why) => $ echo path=#{why.path} #{why.message}
       }
     }

@@ -3,7 +3,7 @@
 // An alias that reaches itself through the aliases its type names is an error naming the
 // chain, once, at its first alias in source order, top-level or in a block. A struct on the
 // way ends the chain, so a struct may hold a list of itself through an alias.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 A :: list[A] // error: alias cycle: A -> A // hint: an alias names a type that already exists; declare a struct for a type that holds itself
 Left :: Right // error: alias cycle: Left -> Right -> Left // hint: an alias names a type that already exists; declare a struct for a type that holds itself
@@ -21,6 +21,6 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     Loop :: map[str, Loop]? // error: alias cycle: Loop -> Loop // hint: an alias names a type that already exists; declare a struct for a type that holds itself
     tree := Tree{ name: "根", kids: [ Tree{ name: "leaf", kids: [ ] } ] }
-    $ echo "#{len(tree.kids)} #{run.id}"
+    $ echo "#{int.to_str(len(tree.kids))} #{run.id}"
   }
 }

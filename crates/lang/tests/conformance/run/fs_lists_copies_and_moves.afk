@@ -4,7 +4,7 @@
 // `?` and `**`, never a hidden name; `copy` takes a file or a tree, `move` renames, and
 // `append_file` adds to a file it makes; `symlink` re-points a link; `stat` reads a file, a
 // directory and a link itself. Each failure is an `fs.Error` naming the path it concerns.
-import "afkd"; import "svc:manual"; import "std:fs"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:time"; import "std:int"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -21,14 +21,14 @@ site :: service(manual) {
       _ = fs.write_file(file, "# 計画 ✓\n")
     }
     names := ok(fs.list_dir("docs — 日本")) ?? fail("cannot list docs — 日本")
-    $ echo list #{len(names)}
+    $ echo list #{int.to_str(len(names))}
     for name in names {
       $ echo "  " #{name}
     }
     for pattern in [ "**/*.md", "docs — 日本/?.md", ".git/*", "none/*", "a**" ] {
       match fs.glob(pattern) {
         Ok(paths) => {
-          $ echo glob #{pattern} #{len(paths)}
+          $ echo glob #{pattern} #{int.to_str(len(paths))}
           for p in paths {
             $ echo "  " #{p}
           }
@@ -39,14 +39,14 @@ site :: service(manual) {
     copied := fs.copy("top.md", "copie ✓.md")
     tree := fs.copy("docs — 日本", "backup")
     again := fs.copy("docs — 日本", "backup")
-    $ echo copy #{worked(copied)} #{worked(tree)} #{fs.is_file("backup/深い/c.md")}
+    $ echo copy #{bool.to_str(worked(copied))} #{bool.to_str(worked(tree))} #{bool.to_str(fs.is_file("backup/深い/c.md"))}
     match again {
       Ok() => { }
       Err(e) => $ echo "  " #{e.path} — #{e.message}
     }
     moved := fs.move("copie ✓.md", "docs — 日本/moved.md")
     gone := fs.move("gone", "x")
-    $ echo move #{worked(moved)} #{fs.exists("copie ✓.md")} #{fs.is_file("docs — 日本/moved.md")}
+    $ echo move #{bool.to_str(worked(moved))} #{bool.to_str(fs.exists("copie ✓.md"))} #{bool.to_str(fs.is_file("docs — 日本/moved.md"))}
     match gone {
       Ok() => { }
       Err(e) => $ echo "  " #{e.path} — #{e.message}
@@ -59,7 +59,7 @@ site :: service(manual) {
     linked := fs.symlink("backup", "current")
     taken := fs.symlink("backup", "top.md")
     through := ok(fs.list_dir("current")) ?? [ ]
-    $ echo symlink #{worked(linked)} #{len(through)} $(readlink current)
+    $ echo symlink #{bool.to_str(worked(linked))} #{int.to_str(len(through))} $(readlink current)
     match taken {
       Ok() => { }
       Err(e) => $ echo "  " #{e.path} — #{e.message}
@@ -68,11 +68,11 @@ site :: service(manual) {
       match fs.stat(path) {
         Ok(stat) => {
           // A directory's size is the filesystem's own, so only a file's and a link's show.
-          mut size := "#{stat.size}"
+          mut size := "#{int.to_str(stat.size)}"
           if stat.is_dir {
             size = "-"
           }
-          $ echo stat #{path} #{size} #{stat.is_file} #{stat.is_dir} #{stat.is_link} #{time.since(stat.modified) < 1m}
+          $ echo stat #{path} #{size} #{bool.to_str(stat.is_file)} #{bool.to_str(stat.is_dir)} #{bool.to_str(stat.is_link)} #{bool.to_str(time.since(stat.modified) < 1m)}
         }
         Err(serr) => $ echo stat #{serr.path} — #{serr.message}
       }

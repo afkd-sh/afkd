@@ -6,7 +6,7 @@
 // runs a `$` line, since holding it runs nothing; the run calls it through `list.map` and
 // directly, and passes a std value, which only a run knows.
 import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:list"
-import "std:str"
+import "std:str"; import "std:bool"
 
 Card :: struct { title: str, labels: list[str], age: int }
 
@@ -48,7 +48,7 @@ load :: service(manual) {
     $ echo #{str.join(BY_AGE, ", ")}
     found := FOUND
     if found != nil {
-      $ echo #{ANY_OLD} #{ALL_OLD} #{found.title} #{NONE == nil}
+      $ echo #{bool.to_str(ANY_OLD)} #{bool.to_str(ALL_OLD)} #{found.title} #{bool.to_str(NONE == nil)}
     }
     $ echo #{str.join(DOCS, ", ")}
     $ echo #{str.join(LOUD, ", ")}

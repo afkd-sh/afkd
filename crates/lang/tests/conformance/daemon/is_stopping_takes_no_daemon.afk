@@ -2,7 +2,7 @@
 // spec: 14.7
 // afkd.is_stopping() reads the run it is called in, not a daemon, so it takes no daemon and
 // no other argument.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -11,6 +11,6 @@ site :: service(manual) {
       return
     }
     stopping: bool = afkd.is_stopping(orion) // error: afkd.is_stopping takes 0 positional arguments // hint: remove the extra argument
-    $ echo #{stopping}
+    $ echo #{bool.to_str(stopping)}
   }
 }

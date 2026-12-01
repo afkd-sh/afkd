@@ -4,7 +4,7 @@
 // parameter can take, every call of the running daemon with its wait, a service and a lane
 // named by a string, a lane's capacity read with match, and a daemon error's fields.
 import "afkd"
-import "std:io"
+import "std:io"; import "std:int"; import "std:duration"
 
 halt :: proc(s: afkd.Service, lane: str, _q: afkd.Queue, ~r: afkd.Run, ~o: afkd.Outcome, ~j: afkd.Jail, ~pr: afkd.Process_Result, ~pe: afkd.Process_Error, ~e: afkd.Error) {
   _ = afkd.start(s.name, wait=true)
@@ -15,10 +15,10 @@ halt :: proc(s: afkd.Service, lane: str, _q: afkd.Queue, ~r: afkd.Run, ~o: afkd.
   _ = afkd.set_capacity(lane, 2)
   _ = afkd.reset_capacity("ops.重い")
   match afkd.get_capacity(lane) {
-    Ok(n) => io.println("容量 #{n}")
+    Ok(n) => io.println("容量 #{int.to_str(n)}")
     Err(err) => show(err)
   }
-  io.println("#{r.id} #{o.duration} #{pr.stdout} — #{pe.message} #{pe.code} / #{e.message}")
+  io.println("#{r.id} #{duration.to_str(o.duration)} #{pr.stdout} — #{pe.message} #{int.to_str(pe.code)} / #{e.message}")
 }
 
 show :: proc(err: afkd.Daemon_Error) {

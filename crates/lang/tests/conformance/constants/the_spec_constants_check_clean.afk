@@ -4,7 +4,7 @@
 // names are order-independent within a package.
 import "std:env"
 import "std:path"
-import "std:str"
+import "std:str"; import "std:int"
 
 REPO       :: "/home/user/Projects/webshop"
 TRIES      :: 3
@@ -20,4 +20,4 @@ SITES      :: {
 
 LATER   :: EARLIER + TRIES
 EARLIER :: 1
-LABEL   :: "#{REPO} — 日本 ✓ #{LATER}"
+LABEL   :: "#{REPO} — 日本 ✓ #{int.to_str(LATER)}"

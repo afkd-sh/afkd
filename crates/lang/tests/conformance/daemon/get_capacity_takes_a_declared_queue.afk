@@ -3,7 +3,7 @@
 // afkd.get_capacity reads a declared lane by its name, so a jail is the ordinary type
 // error, a literal that names no queue of the config is an error, and a misspelt name gets
 // the nearest afkd member.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 work_jail :: jail {
   read_write "/srv/afkd"
@@ -18,6 +18,6 @@ probe :: service(manual) {
     a := ok(afkd.get_capacity(work_jail)) ?? 0 // error: expected str, found afkd.Jail // note: parameter q of afkd.get_capacity takes a str
     b := ok(afkd.get_capacity("重い")) ?? 0 // error: no queue is named "重い" // hint: name a queue of this config, as in "heavy"
     c := afkd.get_capcity(heavy) ?? 0 // error: std namespace afkd has no member "get_capcity" // hint: did you mean "get_capacity"?
-    $ echo "容量 #{a} #{b} #{c}"
+    $ echo "容量 #{int.to_str(a)} #{int.to_str(b)} #{int.to_str(c)}"
   }
 }

@@ -2,7 +2,7 @@
 // spec: 2.14, 5.4
 // An alias declared in a block is a local definition: it names its type in that block and
 // the blocks inside it, a proc type's as well as a list's, and its values are the type's.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:int"
 
 positive :: proc(n: int) -> bool {
   n > 0
@@ -20,6 +20,6 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     Lanes :: map[str, list[str]]
     lanes: Lanes = { "日本": [ "a" ], "Zoë": [ ] }
-    $ echo "#{count([ 1, -2, 3 ], positive)} #{len(lanes)}"
+    $ echo "#{int.to_str(count([ 1, -2, 3 ], positive))} #{int.to_str(len(lanes))}"
   }
 }

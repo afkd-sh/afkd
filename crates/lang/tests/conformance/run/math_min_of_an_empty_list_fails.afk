@@ -2,7 +2,7 @@
 // spec: 14.15, 4.13
 // `math.min` of an empty list has no value, so it fails the run at its statement; a list
 // made empty at run time is no load error.
-import "afkd"; import "svc:manual"; import "std:math"
+import "afkd"; import "svc:manual"; import "std:math"; import "std:int"
 
 cheapest :: proc(costs: list[int]) -> int {
   math.min(costs)
@@ -10,9 +10,9 @@ cheapest :: proc(costs: list[int]) -> int {
 
 ledger :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo cheapest #{cheapest([ 1250, 87 ])} öre — 日本 ✓
+    $ echo cheapest #{int.to_str(cheapest([ 1250, 87 ]))} öre — 日本 ✓
     none: list[int] = []
-    $ echo cheapest #{cheapest(none)}
+    $ echo cheapest #{int.to_str(cheapest(none))}
     $ echo never
   }
 }

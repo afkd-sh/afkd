@@ -2,7 +2,7 @@
 // spec: 2.8, 7.3
 // Parity: a call straight to the definition and one through a `claude.Agent`
 // parameter read the same type, as the checker reports each.
-import "afkd"; import "svc:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"
 
 builder :: agent(claude) { model "opus" }
 
@@ -21,6 +21,6 @@ site :: service(manual) {
       Straight to the definition — 定義へ直接.
       `
     // error-next: expected int, found result[str, claude.Error] // note: parameter n of count is declared here (daemon.afk:9)
-    $ echo "#{count(ask builder(prompt))} #{through(builder)}"
+    $ echo "#{int.to_str(count(ask builder(prompt)))} #{int.to_str(through(builder))}"
   }
 }

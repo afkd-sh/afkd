@@ -2,7 +2,7 @@
 // spec: 6.2, 6.3
 // A proc call binds its arguments by position, then by name, a default filling what is
 // not passed; another package's proc is called by its qualified name.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 
 import "lib"
 
@@ -15,5 +15,5 @@ site :: service(manual) {
 }
 
 tidy :: proc(dir: str, tries := 2, ~verbose: bool = false) {
-  $ echo #{dir} #{tries} #{verbose}
+  $ echo #{dir} #{int.to_str(tries)} #{bool.to_str(verbose)}
 }

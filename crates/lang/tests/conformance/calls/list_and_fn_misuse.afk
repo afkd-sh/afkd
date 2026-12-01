@@ -8,7 +8,7 @@
 // signature writes, a missing argument is named, a misspelt member is the namespace's
 // no-member error, a function is called and not read, an empty `[ ]` gives no `T`, an agent is
 // no proc, and a composed value is no tool.
-import "afkd"; import "ai:claude"; import "svc:manual"; import "std:fn"; import "std:list"
+import "afkd"; import "ai:claude"; import "svc:manual"; import "std:fn"; import "std:list"; import "std:int"
 
 Card :: struct { title: str, labels: list[str], age: int }
 Stage :: enum { Draft, Review, Done }
@@ -60,6 +60,6 @@ misuse :: service(manual) {
     helper := claude.agent(tools=[ fn.compose(title, size) ]) // error: tools takes procs
     _ = each
     _ = helper
-    $ echo #{n} #{n2} #{t} #{s}
+    $ echo #{int.to_str(n)} #{int.to_str(n2)} #{t} #{s}
   }
 }

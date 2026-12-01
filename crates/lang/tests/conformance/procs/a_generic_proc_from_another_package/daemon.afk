@@ -3,12 +3,12 @@
 // A proc with type parameters of another package is called through its package, its types
 // read off the arguments or written in brackets, and passed as a value of the proc type it
 // fits.
-import "shared"; import "std:list"; import "std:io"
+import "shared"; import "std:list"; import "std:io"; import "std:int"
 
 report :: proc() {
   names := [ "夜間", "Zoë 🦀" ]
   top := shared.first(names) ?? "-"
   n := shared.first[int]([ 1, 2 ]) ?? 0
   wrapped := list.map(names, shared.wrap)
-  io.println("#{top} #{n} #{len(wrapped)}")
+  io.println("#{top} #{int.to_str(n)} #{int.to_str(len(wrapped))}")
 }

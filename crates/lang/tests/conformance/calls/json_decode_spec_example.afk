@@ -3,7 +3,7 @@
 import "afkd"
 import "std:json"
 import "svc:manual"
-import "ai:claude"
+import "ai:claude"; import "std:int"
 
 Level :: enum { Low, High }
 
@@ -26,7 +26,7 @@ catalog :: service(manual) {
     }
     for row in rows {
       if row.level == High {
-        match ask researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
+        match ask researcher("Fill row #{row.id}, #{row.title}: #{int.to_str(row.seats ?? 0)} seats.") {
           Ok(_) => { }
           Err(e) => fail("researcher: #{e.message}")
         }

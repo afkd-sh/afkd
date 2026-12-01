@@ -7,7 +7,7 @@
 // builds, a missing optional `nil`, text with unicode kept. The run prints what each constant
 // holds, then decodes the same texts in the run, so the lines match and the last is all true.
 // It prints through io.println, as a shell's echo may rewrite the text.
-import "afkd"; import "svc:manual"; import "std:io"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:json"; import "std:int"; import "std:str"; import "std:bool"
 
 Level :: enum { Low, High }
 Row :: struct { name: str, level: Level, seats: int? }
@@ -40,7 +40,7 @@ rows_of :: proc(text: str) -> list[Row] {
 /// Returns the count, or the path and the message of the fault.
 why :: proc(text: str) -> str {
   match json.decode[list[Row]](text) {
-    Ok(rows) => "ok #{len(rows)}"
+    Ok(rows) => "ok #{int.to_str(len(rows))}"
     Err(e) => "path=#{e.path} #{e.message}"
   }
 }
@@ -60,16 +60,16 @@ site :: service(manual) {
     run_first := rows[0] ?? fail("no first row")
     run_second := rows[1] ?? fail("no second row")
     loaded := LOADED[1] ?? fail("no loaded row")
-    io.println("load rows: #{len(ROWS)} #{first.name} #{first.level} #{first.seats ?? -1} #{second.name} #{second.level} #{second.seats ?? -1}")
-    io.println("run  rows: #{len(rows)} #{run_first.name} #{run_first.level} #{run_first.seats ?? -1} #{run_second.name} #{run_second.level} #{run_second.seats ?? -1}")
-    io.println("load called: #{len(LOADED)} #{loaded.name} #{len(NONE)}")
-    io.println("load nobody: #{NOBODY == nil}")
-    io.println("load levels: #{len(LEVELS)}")
+    io.println("load rows: #{int.to_str(len(ROWS))} #{first.name} #{str.from_enum(first.level)} #{int.to_str(first.seats ?? -1)} #{second.name} #{str.from_enum(second.level)} #{int.to_str(second.seats ?? -1)}")
+    io.println("run  rows: #{int.to_str(len(rows))} #{run_first.name} #{str.from_enum(run_first.level)} #{int.to_str(run_first.seats ?? -1)} #{run_second.name} #{str.from_enum(run_second.level)} #{int.to_str(run_second.seats ?? -1)}")
+    io.println("load called: #{int.to_str(len(LOADED))} #{loaded.name} #{int.to_str(len(NONE))}")
+    io.println("load nobody: #{bool.to_str(NOBODY == nil)}")
+    io.println("load levels: #{int.to_str(len(LEVELS))}")
     io.println("load ok: #{FINE_WHY}")
     io.println("load err: #{HALF_WHY}")
     io.println("run  err: #{why(HALF)}")
     io.println("load err: #{BROKEN_WHY}")
     io.println("run  err: #{why(BROKEN)}")
-    io.println("same: #{ROWS == rows} #{LOADED == rows} #{FINE_WHY == why(TEXT)} #{HALF_WHY == why(HALF)} #{BROKEN_WHY == why(BROKEN)}")
+    io.println("same: #{bool.to_str(ROWS == rows)} #{bool.to_str(LOADED == rows)} #{bool.to_str(FINE_WHY == why(TEXT))} #{bool.to_str(HALF_WHY == why(HALF))} #{bool.to_str(BROKEN_WHY == why(BROKEN))}")
   }
 }

@@ -5,7 +5,7 @@
 // of it. It is one value, so a destructuring and a two-value `return` are count errors, and
 // a bare statement is the unused-value warning. A destructuring by assignment is hinted with
 // arms that assign its targets, which are declared already.
-import "std:fs"; import "ai:claude"
+import "std:fs"; import "ai:claude"; import "std:int"
 NOTES :: "/srv/notes ünï"
 
 builder :: agent(claude)
@@ -37,7 +37,7 @@ go :: proc(p: str) {
   n := wc(fs.read_file(p)) // error: expected str, found result[str, fs.Error] // note: parameter text of wc is declared here (daemon.afk:25)
   // error-next: cannot interpolate a result[str, fs.Error] // hint: match it first, then interpolate the value
   // error-next: cannot interpolate a result[str, fs.Error] // hint: match it first, then interpolate the value
-  $ echo #{fs.read_file(p)} #{x} #{n}
+  $ echo #{fs.read_file(p)} #{x} #{int.to_str(n)}
   mut why: fs.Error? = nil; _ = why
   s, why = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(e) => why = e }
   s, _ = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(_) => … }

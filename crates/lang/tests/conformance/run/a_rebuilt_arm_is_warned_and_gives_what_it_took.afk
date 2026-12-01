@@ -4,7 +4,7 @@
 // took, and is warned: a last `e => e` does the same. It runs as written. Its twin,
 // `a_rebuilt_arm_written_as_a_last_name_gives_the_same`, writes each as the warning says and
 // prints the same lines. Where a name is taken the warning picks the next, `e2`.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 Build :: enum { Queued, Running(int), Failed(str, int) }
 
@@ -68,8 +68,8 @@ show_result :: proc(r: result[str, str]) -> str {
 show_build :: proc(b: Build) -> str {
   match b {
     Queued => "queued"
-    Running(n) => "running #{n}"
-    Failed(why, code) => "failed #{why} #{code}"
+    Running(n) => "running #{int.to_str(n)}"
+    Failed(why, code) => "failed #{why} #{int.to_str(code)}"
   }
 }
 

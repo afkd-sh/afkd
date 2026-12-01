@@ -1,15 +1,15 @@
 // case: run
 // spec: 4.1, 4.3
 // A local declared in a bare block is gone at its end, so the outer `x` is a new one.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     {
       x := 1
-      $ echo #{x}
+      $ echo #{int.to_str(x)}
     }
     x := 2
-    $ echo #{x}
+    $ echo #{int.to_str(x)}
   }
 }

@@ -1,9 +1,9 @@
 // case: run
 // spec: 2.4, 2.5, 14.10
-// A bare member is its name, whether a proc worked it out at load or the run did: a plain member
-// interpolates as its name, a member that carries values and a result built at load or in the
-// run encode as JSON, and each compares equal to the one the other side built.
-import "afkd"; import "svc:manual"; import "std:json"
+// A bare member is its name, whether a proc worked it out at load or the run did: `str.from_enum`
+// writes a plain member as its name, a member that carries values and a result built at load or in
+// the run encode as JSON, and each compares equal to the one the other side built.
+import "afkd"; import "svc:manual"; import "std:json"; import "std:str"; import "std:bool"
 
 Build :: enum { Queued, Running(int), Failed(str, int) }
 
@@ -53,10 +53,10 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     level: Level = High
     now := state_of(2)
-    $ echo #{level} #{LEVELS[0] ?? Low} #{LEVELS[1] ?? Low} #{now == AT_LOAD} #{level == LEVELS[1]} #{level != Low}
+    $ echo #{str.from_enum(level)} #{str.from_enum(LEVELS[0] ?? Low)} #{str.from_enum(LEVELS[1] ?? Low)} #{bool.to_str(now == AT_LOAD)} #{bool.to_str(level == LEVELS[1])} #{bool.to_str(level != Low)}
     $ echo #{json.encode(now)} #{json.encode(AT_LOAD)} #{json.encode(state_of(0))}
     match check(3) {
-      Ok(built) => $ echo built #{json.encode(built)} #{built == AT_LOAD}
+      Ok(built) => $ echo built #{json.encode(built)} #{bool.to_str(built == AT_LOAD)}
       Err(why) => $ echo #{why}
     }
     match CHECKED {

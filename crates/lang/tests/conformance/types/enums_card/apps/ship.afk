@@ -1,6 +1,8 @@
 import "afkd"
+import "std:int"
 import "std:list"
 import "std:map"
+import "std:str"
 
 import "@test/kanban"
 
@@ -31,7 +33,7 @@ ship :: proc(target: Target) {
   if target == Production {
     $ ./deploy --prod
   }
-  $ ./deploy --target #{target} --label "出荷 — #{target}"
+  $ ./deploy --target #{str.from_enum(target)} --label "出荷 — #{str.from_enum(target)}"
 }
 
 ship_all :: proc(targets: list[Target], ~locale: Locale = Ja_Jp) {
@@ -58,7 +60,7 @@ develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     ship(Staging)
     t := Target.Production
-    $ echo shipped to #{t}
+    $ echo shipped to #{str.from_enum(t)}
     _ = kanban.move_to(card, "Review — 着地", at=Bottom)
     ship_all([Staging, Production], locale=Pt_Br)
     mixed := [Target.Staging, Production]
@@ -70,15 +72,15 @@ develop :: service(kanban) {
     }
     mut counts: map[Target, int] = { Staging: 1, Production: 2 }
     if map.has_key(counts, t) {
-      $ echo #{counts[t] ?? 0} on #{PORTS["#{t}"] ?? 0}
+      $ echo #{int.to_str(counts[t] ?? 0)} on #{int.to_str(PORTS["#{str.from_enum(t)}"] ?? 0)}
     }
     if list.contains(mixed, Staging) && !list.contains(mixed, x) {
       $ echo listed
     }
     counts[t] = 3
     map.delete(mut counts, t)
-    label := "#{t}"
-    $ echo #{label} #{len(mixed)} #{PROD}
+    label := "#{str.from_enum(t)}"
+    $ echo #{label} #{int.to_str(len(mixed))} #{str.from_enum(PROD)}
     if shared.roll(Canary) && shared.Stage.Stable != Canary {
       $ echo rolled
     }

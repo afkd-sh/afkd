@@ -5,7 +5,7 @@
 // at their declaration when they take a top-level name of the package, a package, plugin or
 // std import of the file (an `as` name included) or a prelude function (§12.6). Each is
 // bound all the same, so its reads report nothing more.
-import "afkd"; import "svc:manual"; import "std:path"; import "std:str" as text
+import "afkd"; import "svc:manual"; import "std:path"; import "std:str" as text; import "std:int" as digits
 import "shared"
 import "@test/kanban"
 
@@ -114,7 +114,7 @@ tested :: proc(name: str) {
     $ echo #{report}
   }
   if Ok(shared) := lookup(name) { // error: `shared` is already the package shared
-    $ echo #{shared}
+    $ echo #{digits.to_str(shared)}
   }
   if Err(len) := lookup(name) { // error: `len` is already the prelude function len
     $ echo #{len}

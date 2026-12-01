@@ -2,7 +2,7 @@
 // spec: 14.2, 4.13
 // `sh` and `exec` hand a missing command back the same failed result: assigned or dropped
 // with `_ =`, neither fails the run.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -14,7 +14,7 @@ site :: service(manual) {
       Ok(_) => { }
       Err(ae) => match b {
         Ok(_) => { }
-        Err(be) => $ echo #{ae.code} #{ae.message} / #{be.code} #{be.message}
+        Err(be) => $ echo #{int.to_str(ae.code)} #{ae.message} / #{int.to_str(be.code)} #{be.message}
       }
     }
   }

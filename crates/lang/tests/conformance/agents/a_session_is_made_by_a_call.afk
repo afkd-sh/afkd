@@ -4,7 +4,7 @@
 // a new one without a key and the one kept under the key with it, for codex alike. A
 // session of a typed agent is a `claude.Session[T]`, and a call to it returns a result of a
 // `T`.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"; import "std:bool"
 
 Bad_File :: struct { path: str, reason: str }
 
@@ -23,6 +23,6 @@ site :: service(manual) {
     review: codex.Session = codex.session(reviewer, key="review")
     found: list[Bad_File] = ok(ask fresh("find every invalid file")) ?? []
     again := ok(ask kept("and again")) ?? []
-    $ echo "#{len(found)} #{len(again)} #{ok(ask review("go")) ?? ""} #{fresh == kept}"
+    $ echo "#{int.to_str(len(found))} #{int.to_str(len(again))} #{ok(ask review("go")) ?? ""} #{bool.to_str(fresh == kept)}"
   }
 }

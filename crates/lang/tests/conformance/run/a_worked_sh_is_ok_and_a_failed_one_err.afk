@@ -3,7 +3,7 @@
 // A command that worked is `Ok` of its result. One that failed is `Err` of an
 // `afkd.Process_Error` whose message names the status and whose code is the exit status,
 // read in the `Err` arm.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -14,7 +14,7 @@ site :: service(manual) {
     d := $ exit 7
     match d {
       Ok(_) => fail("exit 7 worked")
-      Err(e) => $ echo #{e.message} / #{e.code}
+      Err(e) => $ echo #{e.message} / #{int.to_str(e.code)}
     }
   }
 }

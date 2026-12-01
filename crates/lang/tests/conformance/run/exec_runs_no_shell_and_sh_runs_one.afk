@@ -2,7 +2,7 @@
 // spec: 14.2
 // `exec` hands `a; echo b` to `echo` as one argument, so it prints one line; `sh` gives the
 // same text to the shell, which runs two commands.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -15,6 +15,6 @@ site :: service(manual) {
       }
       Err(_) => false
     }
-    $ echo #{worked}
+    $ echo #{bool.to_str(worked)}
   }
 }

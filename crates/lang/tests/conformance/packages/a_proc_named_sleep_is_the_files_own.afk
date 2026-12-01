@@ -1,10 +1,10 @@
 // case: check
 // spec: 14.2, 14.8
 // `sleep` is not reserved: a proc a config names so is called like any other.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:duration"
 
 sleep :: proc(d: duration) {
-  $ sleep #{d}
+  $ sleep #{duration.to_str(d)}
 }
 
 nightly :: service(manual) {

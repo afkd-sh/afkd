@@ -4,7 +4,7 @@
 // a setting, whatever parentheses wrap it, so one the constant does not have is a load
 // error whose hint names the nearest key or lists them, on the left of `??` too. The
 // fallback stands in only for a key read at run time.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 SITES :: { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
 
@@ -17,7 +17,7 @@ need :: proc(s: str) {
 }
 
 port :: proc(n: int) {
-  $ echo #{n}
+  $ echo #{int.to_str(n)}
 }
 
 reads :: proc(name: str) {

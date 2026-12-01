@@ -3,7 +3,7 @@
 // An arm whose `=>` ends its line takes its one statement from the next line: an `if`, a
 // call, a literal, a `{ … }` block, a `$` line or a `return`. The arm after it starts at
 // the next pattern, and the same `if` on the `=>`'s line still loads.
-import "std:io"
+import "std:io"; import "std:int"
 
 cards :: proc(label: str) -> result[list[str], str] {
   if label == "" {
@@ -36,7 +36,7 @@ same_line :: proc(label: str) -> str? {
 in_a_statement :: proc(label: str) -> int {
   match cards(label) {
     Ok(c) =>
-      io.println("cards: #{len(c)}")
+      io.println("cards: #{int.to_str(len(c))}")
     Err(e) =>
       io.println("✗ #{e}")
   }
@@ -75,7 +75,7 @@ in_a_value :: proc(label: str) -> str {
     Ok(c) =>
       {
         n := len(c)
-        "あ #{n}"
+        "あ #{int.to_str(n)}"
       }
     Err(e) =>
       "ü #{e}"
@@ -86,7 +86,7 @@ in_a_value :: proc(label: str) -> str {
     Err(_) =>
       return "none — 無"
   }
-  "#{a} #{b} #{third} #{d}"
+  "#{a} #{int.to_str(b)} #{third} #{d}"
 }
 
 // A `/* */` that spans lines ends its line where it closes, so the value is the next
@@ -104,6 +104,6 @@ after_a_block_comment :: proc(label: str) -> int {
 
 main :: proc() {
   io.println("#{first_card("ops") ?? "—"} #{same_line("ops") ?? "—"}")
-  io.println("#{in_a_statement("ウェブ")} #{in_a_value("ops")}")
-  io.println("#{after_a_block_comment("ops")}")
+  io.println("#{int.to_str(in_a_statement("ウェブ"))} #{in_a_value("ops")}")
+  io.println("#{int.to_str(after_a_block_comment("ops"))}")
 }

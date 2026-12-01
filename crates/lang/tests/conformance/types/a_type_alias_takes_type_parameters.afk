@@ -12,7 +12,7 @@
 // names its type parameter alone. An alias's type is held to 256 types and no depth, so
 // Deep, 33 lists deep, loads as the type written out in a parameter does, and so does
 // Slot[Deep].
-import "ai:claude"; import "std:json"
+import "ai:claude"; import "std:json"; import "std:int"
 
 Box[T] :: struct { value: T, seen: list[T] }
 
@@ -92,7 +92,7 @@ read :: proc() -> int {
   wrapped := Wrapped{ value: [ 9 ], seen: [ ] }
   expected: Wrapped[str] = Wrapped{ value: [ ], seen: [ ] }
   job := named(Job{ name: "Ålesund" })
-  $ echo "#{(many[0] ?? fail("no slot")).value} #{swapped.first} #{fixed.second} #{given.second} #{len(forest)} #{job}"
+  $ echo "#{(many[0] ?? fail("no slot")).value} #{swapped.first} #{fixed.second} #{given.second} #{int.to_str(len(forest))} #{job}"
   total := unslot(one) + written.value + swapped.second + fixed.first + ints.value
   kept := keep(3) + hold(4) + first_of([ 5 ], "夜", [ ]) + held(Box{ value: [ ], seen: [ ] })
   total + len(ok(parsed) ?? [ ]) + dup.second + (wrapped.value[0] ?? 0) + len(expected.seen) + kept

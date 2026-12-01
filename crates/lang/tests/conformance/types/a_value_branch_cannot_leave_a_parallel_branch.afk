@@ -2,12 +2,12 @@
 // spec: 4.5, 4.11
 // A `return`, `break` or `continue` inside an `if` used as a value leaves the statement
 // around it, so inside a `parallel` branch it is the error it is on a line of its own (§7.7).
-import "std:io"
+import "std:io"; import "std:int"
 
 fan :: proc(names: list[str]) -> int {
   parallel for name in names {
     lane := if name == "" { return 0 } else { len(name) } // error: return cannot leave a parallel branch // hint: return after the parallel
-    io.println("#{lane}")
+    io.println("#{int.to_str(lane)}")
   }
   parallel {
     for name in names {

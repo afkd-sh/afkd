@@ -2,7 +2,7 @@
 // spec: 12.5, 14.10
 // `json` is `std:json`'s (§14.10): without the import it is an error like every
 // std namespace's, once, at the file's first use.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 Page :: struct { ids: list[str], total: int }
 
@@ -11,6 +11,6 @@ catalog :: service(manual) {
     page := ok(sh("printf '%s' '{\"ids\":[\"6ac7…\",\"日本 ✓\"],\"total\":690}'")) ?? fail("no page")
     found := ok(json.decode[Page](page.stdout)) ?? fail("no page") // error: json is not imported in this file // hint: add import "std:json" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     text := json.encode([ "6ac7…", "日本 ✓" ])
-    $ echo #{len(found.ids)} #{text}
+    $ echo #{int.to_str(len(found.ids))} #{text}
   }
 }

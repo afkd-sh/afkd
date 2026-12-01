@@ -3,7 +3,7 @@
 // An alias is a top-level name of its package, reached from another as `shared.Step`, as a
 // struct is: a parameter's, a return's, a field's and a list item's type, the type of another
 // alias, and the name of a struct literal through an alias of `shared.Check`. A proc of this package fits the other's proc type.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 import "shared"
 
@@ -41,8 +41,8 @@ site :: service(manual) {
     mine: Mine = [ retry ]
     job := Job{ name: "lint", step: retry }
     first := shared.first_of(mine)
-    $ echo "#{run_one(retry, "src")} #{job.name} #{first("make", 2)} #{run.id}"
+    $ echo "#{bool.to_str(run_one(retry, "src"))} #{job.name} #{bool.to_str(first("make", 2))} #{run.id}"
     plan := Plan{ step: retry, rest: mine }
-    $ echo "#{pick(plan)("make", 1)}"
+    $ echo "#{bool.to_str(pick(plan)("make", 1))}"
   }
 }

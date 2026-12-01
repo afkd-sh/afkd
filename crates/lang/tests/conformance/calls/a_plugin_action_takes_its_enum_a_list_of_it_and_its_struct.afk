@@ -6,7 +6,7 @@
 // it acts on. The struct is built in a constant or in a proc and passed whole. An action may
 // return one of the plugin's types: `me` its `Workspace`, `ranks` a `list[Priority]`, each a
 // result read with `match`, or with `ok(…) ??` to drop the error.
-import "afkd"; import "std:env"; import "svc:interval"
+import "afkd"; import "std:env"; import "svc:interval"; import "std:int"; import "std:str"
 import "@test/tracker"
 
 WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "" }
@@ -27,13 +27,13 @@ nightly :: service(interval) {
     _ = tracker.filter(workspace("k"), [ ])
     _ = tracker.weigh(issue, { design: Low, "bug fix": Urgent })
     match tracker.me(WS) {
-      Ok(me) => $ echo "#{me.base_url} #{len(me.watch)}"
+      Ok(me) => $ echo "#{me.base_url} #{int.to_str(len(me.watch))}"
       Err(e) => fail(e.message)
     }
     ranks: list[tracker.Priority] = ok(tracker.ranks(WS)) ?? [ ]
     for p in ranks {
       if p == issue.priority {
-        $ echo "#{p}"
+        $ echo "#{str.from_enum(p)}"
       }
     }
   }

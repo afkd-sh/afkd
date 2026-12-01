@@ -3,7 +3,7 @@
 // A proc called at load runs `continue` as a run does: the constant it builds and the same
 // call made in the run print the same list, the skipped items left out of both, and a
 // `continue` in an inner loop leaves the outer loop running.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:str"; import "std:int"
 
 LABELS :: [ "bug", "", "docs", "wip — 作業中", "", "日本語" ]
 
@@ -39,7 +39,7 @@ PAIRS :: count_pairs(4)
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo load: #{str.join(KEPT, ",")} #{PAIRS}
-    $ echo run: #{str.join(keep_labels(LABELS), ",")} #{count_pairs(4)}
+    $ echo load: #{str.join(KEPT, ",")} #{int.to_str(PAIRS)}
+    $ echo run: #{str.join(keep_labels(LABELS), ",")} #{int.to_str(count_pairs(4))}
   }
 }

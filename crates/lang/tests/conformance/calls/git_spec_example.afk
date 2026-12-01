@@ -2,6 +2,7 @@
 // spec: 14.4
 import "std:fs"
 import "std:git"
+import "std:int"
 import "std:io"
 
 main :: proc() {
@@ -33,5 +34,5 @@ main :: proc() {
     Err(pushed) => fail("the push was refused: #{pushed.message}")
   }
   sha := ok(git.rev_parse("HEAD")) ?? "HEAD"
-  io.println("pushed #{sha}, #{len(files)} files changed")
+  io.println("pushed #{sha}, #{int.to_str(len(files))} files changed")
 }

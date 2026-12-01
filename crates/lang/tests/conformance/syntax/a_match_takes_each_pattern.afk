@@ -3,7 +3,7 @@
 // Every pattern: `Ok(v)`, `Err(e)`, each with `_` for its name, an enum's members and `_`
 // alone. Arms stand one per line or after a `;`, a `{ … }` holds several statements, and
 // a `$` line is the statement of an arm that starts its line.
-import "std:io"
+import "std:io"; import "std:int"
 
 Level :: enum { Low, Medium, High }
 
@@ -16,7 +16,7 @@ lane_of :: proc(name: str) -> result[int, str] {
 
 route :: proc(name: str, level: Level) {
   match lane_of(name) {
-    Ok(lane) => io.println("lane #{lane}")
+    Ok(lane) => io.println("lane #{int.to_str(lane)}")
     Err(e) => {
       io.println("✗ #{e}")
       io.println("falling back to the default lane")

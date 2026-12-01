@@ -4,7 +4,7 @@
 // narrowing of the variable from there on: a `str?` that a check narrowed to `str`, in a loop
 // the whole loop, and the `error` of an outcome that a check narrowed. Reading `n + 1` keeps
 // one, as it does without a call.
-import "afkd"
+import "afkd"; import "std:int"
 Box :: struct { label: str }
 
 clear :: proc(mut s: str?) {
@@ -29,8 +29,8 @@ again :: proc(mut x: str?, mut n: int?, mut outcome: afkd.Outcome) {
   if n == nil {
     return
   }
-  $ echo #{n + 1}
-  $ echo #{n}
+  $ echo #{int.to_str(n + 1)}
+  $ echo #{int.to_str(n)}
   for _i in 0..<3 {
     // error-next: cannot interpolate an int? // hint: n may be nil: #{n ?? "…"}, or check it first: if n != nil { … }
     $ echo #{n}

@@ -3,7 +3,7 @@
 // afkd.is_stopping() reads the drain of the run it is called in: a proc's polling loop checks
 // it before each try, a slot binds it to a typed local, a parallel branch and on_stop branch
 // on it.
-import "afkd"; import "std:fs"; import "std:time"; import "svc:manual"
+import "afkd"; import "std:fs"; import "std:time"; import "svc:manual"; import "std:bool"
 
 /// Whether `path` appears within `tries` tries 30s apart; `false` once a stop drains the run.
 ///
@@ -30,7 +30,7 @@ site :: service(manual) {
     stopping: bool = afkd.is_stopping()
     ready := poll("#{run.scratch_dir}/ready — 準備.flag")
     parallel {
-      $ echo #{stopping} #{ready}
+      $ echo #{bool.to_str(stopping)} #{bool.to_str(ready)}
       if !afkd.is_stopping() {
         $ echo still running
       }

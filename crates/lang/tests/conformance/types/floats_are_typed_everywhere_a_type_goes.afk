@@ -1,6 +1,6 @@
 // case: check
 // spec: 2.1, 2
-import "std:list"
+import "std:list"; import "std:float"; import "std:bool"; import "std:int"
 
 Ratio :: struct { value: float, parts: list[float] }
 
@@ -21,5 +21,5 @@ floats :: proc(n: int, x: float, xs: list[float], ~m: map[str, float]) {
   mut y := x
   y = y + 1.5
   y = y - 0.5
-  $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{r.value} #{y} #{xs[0] ?? 0.0} #{m["k"] ?? 0.0} #{LIMITS["hard"] ?? 0.0}
+  $ echo #{float.to_str(a)} #{float.to_str(b)} #{bool.to_str(c)} #{float.to_str(d)} #{float.to_str(e)} #{int.to_str(f)} #{float.to_str(r.value)} #{float.to_str(y)} #{float.to_str(xs[0] ?? 0.0)} #{float.to_str(m["k"] ?? 0.0)} #{float.to_str(LIMITS["hard"] ?? 0.0)}
 }

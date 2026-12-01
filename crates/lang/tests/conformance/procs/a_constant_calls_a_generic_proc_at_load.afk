@@ -2,7 +2,7 @@
 // spec: 6.7, 5.2
 // A constant calls a proc with type parameters at load, as it calls any proc: its types
 // read off the arguments or written in brackets.
-import "afkd"; import "svc:manual"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:io"; import "std:int"
 
 first[T] :: proc(xs: list[T]) -> T? {
   for x in xs {
@@ -16,6 +16,6 @@ COUNT :: first[int]([ 3, 4 ]) ?? 0
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    io.println("#{NIGHT} #{COUNT}")
+    io.println("#{NIGHT} #{int.to_str(COUNT)}")
   }
 }

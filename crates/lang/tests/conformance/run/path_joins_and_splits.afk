@@ -4,7 +4,7 @@
 // empty parts, `base`, `dir` and `ext` take a path apart, and every character of a name is
 // kept. `abs` joins onto the directory a `$` line starts in, and `home` is the daemon's
 // `HOME`.
-import "afkd"; import "svc:manual"; import "std:path"
+import "afkd"; import "svc:manual"; import "std:path"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -15,7 +15,7 @@ site :: service(manual) {
     $ echo #{report}
     $ echo #{path.base(report)} / #{path.dir(report)} / #{path.ext(report)}
     $ test #{path.abs("notes/今日.md")} = "$(pwd)/notes/今日.md" && echo abs ok
-    $ echo #{path.abs("/etc/hosts")} #{path.abs("../x") == path.join([ path.abs(""), "../x" ])}
+    $ echo #{path.abs("/etc/hosts")} #{bool.to_str(path.abs("../x") == path.join([ path.abs(""), "../x" ]))}
     $ test #{path.home() ?? ""} = "$HOME" && echo home ok
   }
 }

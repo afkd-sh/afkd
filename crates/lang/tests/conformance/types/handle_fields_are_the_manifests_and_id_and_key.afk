@@ -4,7 +4,7 @@
 // and a `map[str, str]` `labels`, beyond the `id` and `key` every handle has: each reads
 // as its declared type, and any other field is an error with the nearest. A map field
 // is a map, read with brackets.
-import "afkd"
+import "afkd"; import "std:int"
 import "@test/kanban"
 
 limit :: proc(_text: str) -> int {
@@ -29,7 +29,7 @@ reviews :: service(kanban.pr) {
   repo "acme/web"
   on_merged proc(_run: afkd.Run, pr: kanban.Pull_Request, _outcome: afkd.Outcome) {
     next := pr.number + 1
-    $ echo #{next} #{pr.key}
+    $ echo #{int.to_str(next)} #{pr.key}
     _n := limit(pr.number) // error: expected str, found int // note: parameter _text of limit is declared here (daemon.afk:10) // hint: interpolate it: "#{pr.number}"
     bug := pr.labels.bug ?? "—" // error: a map key is read with brackets // hint: write pr.labels["bug"]
     area := pr.labels["área 🧭"] ?? pr.labels["bug"] ?? ""

@@ -3,7 +3,7 @@
 // A parameter's default and a setting run their calls at load, where a local proc is not
 // bound: a call of one, written directly or inside another call or a string, is one error
 // whose hint moves the proc to the top level.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -21,7 +21,7 @@ site :: service(manual) {
       read_only  "#{near()}/キャッシュ" // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
     }
     jailed box {
-      $ echo #{tag()} #{span()}
+      $ echo #{tag()} #{int.to_str(span())}
     }
   }
 }

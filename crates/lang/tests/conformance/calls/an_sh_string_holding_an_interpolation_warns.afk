@@ -6,7 +6,7 @@
 // a note at the `#{…}` the local is given, by `:=`, `=` or a `#{local}` of another, through
 // other locals and rings of them. A local in a nested block is not followed, and a
 // `#{local}` given no `#{…}` is a paste: `plain`.
-
+import "std:int"
 
 SITE :: "/srv/日本"
 
@@ -49,8 +49,8 @@ built :: proc(pkg: str, jobs: int) {
   args = "#{args} -p #{pkg}"
   _ = sh(args, timeout=30m) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:49) // hint: build it as a list for exec, which passes each item as one argument: exec([ "cargo", "test", "-p", pkg ], timeout=30m)
   mut cmd := "make"
-  cmd = "#{cmd} -j #{jobs}"
-  _ = sh(cmd) // warning: sh pastes #{jobs} // note: cmd is given #{jobs} here (daemon.afk:52) // hint: exec([ "make", "-j", "#{jobs}" ])
+  cmd = "#{cmd} -j #{int.to_str(jobs)}"
+  _ = sh(cmd) // warning: sh pastes #{int.to_str(jobs)} // note: cmd is given #{int.to_str(jobs)} here (daemon.afk:52) // hint: build cmd as a list
 }
 
 conditional :: proc(pkg: str, all: bool) {

@@ -2,7 +2,7 @@
 // spec: 14.24, 4.9
 // A `fail` in a proc a `list` function calls fails the run as at a direct call, at the line
 // of the `fail` and with its reason, and nothing after it runs.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:int"
 
 /// The length of `name`, which must not be empty.
 ///
@@ -21,6 +21,6 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     $ echo before
     sizes := list.map([ "a", "", "b" ], size)
-    $ echo never #{len(sizes)}
+    $ echo never #{int.to_str(len(sizes))}
   }
 }

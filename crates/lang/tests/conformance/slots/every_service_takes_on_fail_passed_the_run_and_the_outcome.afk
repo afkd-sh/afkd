@@ -3,7 +3,7 @@
 // Every service takes an on_fail slot, run once after each run that faults and passed the run and
 // its outcome: a compiled-in kind and a plugin kind that declares none alike.
 import "afkd"; import "svc:fswatch"; import "svc:interval"; import "svc:manual"; import "svc:webhook"
-import "@test/kanban"
+import "@test/kanban"; import "std:duration"; import "std:int"
 
 tick :: service(interval) {
   every 1h
@@ -12,7 +12,7 @@ tick :: service(interval) {
   }
   on_fail proc(run, outcome) {
     if outcome.error != nil {
-      $ echo #{run.id} failed: #{outcome.error.message} after #{outcome.duration}
+      $ echo #{run.id} failed: #{outcome.error.message} after #{duration.to_str(outcome.duration)}
     }
   }
 }
@@ -32,7 +32,7 @@ hook :: service(webhook) {
 watch :: service(fswatch) {
   paths [ "src" ]
   on_run proc(_, changes) {
-    $ echo #{len(changes)}
+    $ echo #{int.to_str(len(changes))}
   }
   on_fail proc(run, outcome) {
     if outcome.error != nil {

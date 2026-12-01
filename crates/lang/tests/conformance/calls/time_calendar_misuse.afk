@@ -6,7 +6,7 @@
 // member is the no-member error, near a member or not, a function is called, not read, and
 // `today` is no prelude function. `time.weekday` gives a `time.Weekday`, an enum, which is no
 // int and is not ordered; `Fri` alone is hinted with it, and the type is no value.
-import "afkd"; import "svc:manual"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:time"; import "std:str"; import "std:int"; import "std:bool"
 
 stamp :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -33,7 +33,7 @@ stamp :: service(manual) {
     s: int = time.weekday(t) // error: expected int, found time.Weekday // note: local s is declared here (daemon.afk:33)
     u := Fri // error: unknown name "Fri" // hint: did you mean time.Weekday.Fri?
     v := time.Weekday // error: time.Weekday is a type, not a value // hint: write it where a type goes, as in p: time.Weekday
-    $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{g} #{h} #{i} #{j} #{k} #{l} #{m} #{n} #{o} #{p}
-    $ echo #{q} #{r} #{s} #{u} #{v}
+    $ echo #{a} #{time.to_str(b)} #{time.to_str(c)} #{time.to_str(d)} #{str.from_enum(e)} #{time.to_str(f)} #{time.to_str(g)} #{time.to_str(h)} #{i} #{time.to_str(j)} #{time.to_str(k)} #{l} #{m} #{n} #{o} #{p}
+    $ echo #{bool.to_str(q)} #{bool.to_str(r)} #{int.to_str(s)} #{u} #{v}
   }
 }

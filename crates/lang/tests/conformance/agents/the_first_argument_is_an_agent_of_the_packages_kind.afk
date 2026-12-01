@@ -2,7 +2,7 @@
 // spec: 7.5
 // `session`'s first argument is an agent of its own package's kind, and its key a
 // `str?`.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:bool"
 
 coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -14,6 +14,6 @@ site :: service(manual) {
     c := claude.session("coder") // error: expected claude.Agent, found str // note: parameter agent of claude.session takes a claude.Agent
     d := claude.session(coder, key=3) // error: expected str?, found int // note: parameter key of claude.session takes a str?
     e := claude.session() // error: missing argument agent of claude.session
-    $ echo "#{a == a} #{b == b} #{c == c} #{d == d} #{e == e}"
+    $ echo "#{bool.to_str(a == a)} #{bool.to_str(b == b)} #{bool.to_str(c == c)} #{bool.to_str(d == d)} #{bool.to_str(e == e)}"
   }
 }

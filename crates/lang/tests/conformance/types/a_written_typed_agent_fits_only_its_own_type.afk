@@ -4,7 +4,7 @@
 // own, and a call through it returns a result of that type. Another reply type, a text one
 // and another kind are refused, naming both types; so is a typed one where a written text
 // codex type is wanted, and a call's result where its type's is.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"; import "std:bool"
 
 Bad_File :: struct { path: str, reason: str }
 
@@ -69,10 +69,10 @@ site :: service(manual) {
     o := text_session(codex.session(count)) // error: expected codex.Session, found codex.Session[int]
     p := text_reply(ask count("go")) // error: expected result[str, codex.Error], found result[int, codex.Error]
     q := numbers(count) // error: expected claude.Agent[int], found codex.Agent[int]
-    $ echo "#{review(finder)} #{follow(claude.session(finder))} #{found(ask finder("go"))}"
+    $ echo "#{int.to_str(review(finder))} #{int.to_str(follow(claude.session(finder)))} #{int.to_str(found(ask finder("go")))}"
     $ echo "#{tally(count)} #{tally_on(codex.session(count))} #{counted(ask count("go"))}"
-    $ echo "#{a == a} #{b == b} #{c == c} #{d == d} #{len(ok(e) ?? [])} #{len(ok(f) ?? [])}"
-    $ echo "#{g == g} #{h == h} #{i == i} #{j == j} #{ok(k) ?? 0} #{ok(l) ?? 0}"
-    $ echo "#{m} #{o} #{p} #{q}"
+    $ echo "#{bool.to_str(a == a)} #{bool.to_str(b == b)} #{bool.to_str(c == c)} #{bool.to_str(d == d)} #{int.to_str(len(ok(e) ?? []))} #{int.to_str(len(ok(f) ?? []))}"
+    $ echo "#{bool.to_str(g == g)} #{bool.to_str(h == h)} #{bool.to_str(i == i)} #{bool.to_str(j == j)} #{int.to_str(ok(k) ?? 0)} #{int.to_str(ok(l) ?? 0)}"
+    $ echo "#{bool.to_str(m)} #{bool.to_str(o)} #{bool.to_str(p)} #{bool.to_str(q)}"
   }
 }

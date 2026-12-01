@@ -3,7 +3,7 @@
 // A call to an agent of a plugin's worker kind returns `result[<leaf>.Reply, <leaf>.Error]`
 // when the manifest declares reply fields, the reply holding its `value` and those fields,
 // and `result[str, <leaf>.Error]` when it declares none.
-import "afkd"; import "svc:manual"; import "@test/scribe"
+import "afkd"; import "svc:manual"; import "@test/scribe"; import "std:int"
 
 writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier Large }
@@ -21,7 +21,7 @@ site :: service(manual) {
       `
     )
     match r {
-      Ok(reply) => $ echo "#{reply.value} #{reply.verdict} #{reply.score} #{len(reply.tags)} #{kept(reply)}"
+      Ok(reply) => $ echo "#{reply.value} #{reply.verdict} #{int.to_str(reply.score)} #{int.to_str(len(reply.tags))} #{kept(reply)}"
       Err(e) => fail(e.message)
     }
     t: result[str, scribe.Error] = ask thinker("think it over ✓")

@@ -1,11 +1,11 @@
 // case: run
 // spec: 3.2
 // An int sum past the 64-bit range fails the run.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     big := 9_223_372_036_854_775_807
-    $ echo #{big + 1}
+    $ echo #{int.to_str(big + 1)}
   }
 }

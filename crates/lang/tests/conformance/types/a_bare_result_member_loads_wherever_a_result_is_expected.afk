@@ -13,7 +13,7 @@
 // Ok(1)`, "a default is a load-time value"; and a map key, since a result keys no map,
 // `map[result[int, str], int]` being "result[int, str] cannot key a map" and `{ Ok(1): 1 }`
 // "expected `:` after the map key, found `(`".
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 /// A port read from `text`, or why there is none.
 ///
@@ -85,10 +85,10 @@ site :: service(manual) {
     kept: result[int, str] = Ok(3)
     lane := Lane{ port: Err("closed"), retries: [ Ok(1), Err("x"), half(4) ] }
     total := value_of(Ok(5)) + value_of(Err("no"), backup=Ok(7)) + value_of(PORT)
-    $ echo total #{total}
-    $ echo #{ok(half(8)) ?? 0} #{read(kept)} #{read(lane.port)} #{len(lane.retries)} #{len(by_lane(2))}
+    $ echo total #{int.to_str(total)}
+    $ echo #{int.to_str(ok(half(8)) ?? 0)} #{int.to_str(read(kept))} #{int.to_str(read(lane.port))} #{int.to_str(len(lane.retries))} #{int.to_str(len(by_lane(2)))}
     match PORT {
-      Ok(p) => $ echo port #{p}
+      Ok(p) => $ echo port #{int.to_str(p)}
       Err(why) => $ echo #{why}
     }
   }

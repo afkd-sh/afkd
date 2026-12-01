@@ -4,7 +4,7 @@
 // escaped, an unknown flag is one of the flags the syntax knows, a group name keeps to its
 // letters and is not repeated, a count range runs low to high, and an unknown escape is a
 // backslash written twice or an escape the syntax knows.
-import "std:re"
+import "std:re"; import "std:bool"
 
 scan :: proc(text: str) -> str {
   a := ok(re.match("(ab", text)) ?? false // error: invalid pattern "(ab" at character 1: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
@@ -13,5 +13,5 @@ scan :: proc(text: str) -> str {
   d := ok(re.match("(?P<n>a)(?P<n>b)", text)) ?? false // error: invalid pattern "(?P<n>a)(?P<n>b)" at character 13: duplicate capture group name // hint: give each group a name of its own: "(?P<n>a)(?P<m>b)"
   e := ok(re.match("x{2,1}", text)) ?? false // error: invalid pattern "x{2,1}" at character 2: invalid repetition count range, the start must be <= the end // hint: write the smaller count first: "x{1,2}"
   f := ok(re.match("\\q", text)) ?? false // error: invalid pattern "\q" at character 1: unrecognized escape sequence // hint: write a backslash as "\\\\" to match it, or use an escape the syntax knows, such as "\\d" for a digit
-  "#{a} #{b} #{c} #{d} #{e} #{f}"
+  "#{bool.to_str(a)} #{bool.to_str(b)} #{bool.to_str(c)} #{bool.to_str(d)} #{bool.to_str(e)} #{bool.to_str(f)}"
 }

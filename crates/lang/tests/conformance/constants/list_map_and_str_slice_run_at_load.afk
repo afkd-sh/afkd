@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"
 import "std:list"
 import "std:map"
-import "std:str"
+import "std:str"; import "std:int"; import "std:bool"
 
 Target :: enum { Staging, Production }
 
@@ -28,14 +28,14 @@ PREFIX     :: str.slice("naïve — 素朴", 0, to=5)
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{HAS_TARGET} #{list.contains(TARGETS, Production)}
+    $ echo #{bool.to_str(HAS_TARGET)} #{bool.to_str(list.contains(TARGETS, Production))}
     $ echo #{str.join(SORTED, ",")} / #{str.join(list.sort(WORDS), ",")}
     $ echo #{str.join(REVERSED, ",")} / #{str.join(list.reverse(WORDS), ",")}
     $ echo #{str.join(UNIQUE, ",")} / #{str.join(list.unique(WORDS), ",")}
     $ echo #{str.join(MIDDLE, ",")} / #{str.join(list.slice(WORDS, 1, to=3), ",")}
     $ echo #{str.join(KEYS, ",")} / #{str.join(map.keys(AGES), ",")}
-    $ echo #{VALUES[0] ?? 0} #{VALUES[1] ?? 0} / #{map.values(AGES)[0] ?? 0} #{map.values(AGES)[1] ?? 0}
-    $ echo #{HAS} #{LACKS} / #{map.has_key(AGES, "日本")} #{map.has_key(AGES, "bob")}
+    $ echo #{int.to_str(VALUES[0] ?? 0)} #{int.to_str(VALUES[1] ?? 0)} / #{int.to_str(map.values(AGES)[0] ?? 0)} #{int.to_str(map.values(AGES)[1] ?? 0)}
+    $ echo #{bool.to_str(HAS)} #{bool.to_str(LACKS)} / #{bool.to_str(map.has_key(AGES, "日本"))} #{bool.to_str(map.has_key(AGES, "bob"))}
     $ echo #{PREFIX} / #{str.slice("naïve — 素朴", 0, to=5)}
   }
 }

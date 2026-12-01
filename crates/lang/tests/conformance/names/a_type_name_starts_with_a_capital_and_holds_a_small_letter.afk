@@ -7,7 +7,7 @@
 // constants' case, `HTTP_REQUEST` or `HTTPREQUEST`, or one that starts with a small letter is
 // an error whose hint names the rule, and a name cased as a type with a value after `::` is a
 // constant out of case whose note says so.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 Repo :: struct { path: str }
 Git_Request :: struct { url: str }
@@ -127,6 +127,6 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     bundle := build()
     verbs := [ Method.Http_put, Method.HTTP_patch, Method.HTTPDelete ]
-    $ echo #{bundle.repo.path} #{bundle.pair.value} #{len(verbs)} #{T0.host} #{T1.host} #{T2.host} #{T3.host} #{T4.host} #{T5.host} #{run.id}
+    $ echo #{bundle.repo.path} #{int.to_str(bundle.pair.value)} #{int.to_str(len(verbs))} #{T0.host} #{T1.host} #{T2.host} #{T3.host} #{T4.host} #{T5.host} #{run.id}
   }
 }

@@ -4,7 +4,7 @@
 // argument by position and by name, a parameter's and a field's default, a typed local, a
 // comparison with a value of the enum, a struct field, a list item, a map's key and value, a
 // setting and a match arm's pattern, a member that carries values included: `Running(2)`.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"; import "std:str"
 
 Target :: enum { Staging, Production }
 
@@ -41,7 +41,7 @@ pick :: proc(t: Target) -> Target {
 label :: proc(b: Build) -> str {
   match b {
     Queued => "queued"
-    Running(n) => "running #{n}"
+    Running(n) => "running #{int.to_str(n)}"
     Failed(why, _) => why
   }
 }
@@ -57,7 +57,7 @@ site :: service(manual) {
     b: Build = Failed("red", 101)
     d := Deploy{ target: Production, builds: [ Queued, Running(1), b ] }
     next := pick(Production)
-    $ echo #{weight(Staging)} #{weight(Production, fallback=Staging)} #{next} #{label(Running(2))}
-    $ echo #{label(b)} #{d.target} #{targets_of()[Staging] ?? Staging} #{NIGHTLY.target}
+    $ echo #{int.to_str(weight(Staging))} #{int.to_str(weight(Production, fallback=Staging))} #{str.from_enum(next)} #{label(Running(2))}
+    $ echo #{label(b)} #{str.from_enum(d.target)} #{str.from_enum(targets_of()[Staging] ?? Staging)} #{str.from_enum(NIGHTLY.target)}
   }
 }

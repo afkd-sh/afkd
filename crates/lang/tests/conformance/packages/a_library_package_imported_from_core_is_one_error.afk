@@ -61,8 +61,8 @@ main :: proc() {
   n := ok(whole.from_str("42")) ?? 0
   x := ok(float.from_str("0.5")) ?? 0.0
   io.println("#{whole.to_str(n)} #{float.to_str(x)}")
-  io.println("#{ok(flag.from_str("true")) ?? false}")
-  io.println("#{math.abs(n)} #{files.is_file(dir)} #{time.now()}")
+  io.println("#{flag.to_str(ok(flag.from_str("true")) ?? false)}")
+  io.println("#{whole.to_str(math.abs(n))} #{flag.to_str(files.is_file(dir))} #{time.to_str(time.now())}")
   io.println(ok(git.rev_parse("HEAD")) ?? "")
   io.println(chance.uuid_v4())
   errors := Errors{
@@ -77,5 +77,5 @@ main :: proc() {
     sheet: nil,
     net:   nil,
   }
-  io.println("#{errors.files == nil && errors.net == nil}")
+  io.println("#{flag.to_str(errors.files == nil && errors.net == nil)}")
 }

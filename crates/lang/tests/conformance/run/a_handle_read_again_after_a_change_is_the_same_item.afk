@@ -3,7 +3,7 @@
 // A plugin hands one item out twice, its title changed between: the two handles name one item,
 // so they are `==` and not `!=`, either is found in a list of the other, and lists and structs
 // holding them are equal too, while each still reads the fields it was sent.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:bool"
 
 import "@test/items"
 
@@ -14,9 +14,9 @@ site :: service(manual) {
     claimed := ok(items.card("c-7", "items:c-7", title="Fix the login page")) ?? fail("no card")
     again := ok(items.card("c-7", "items:c-7", title="Fixed — 看板 ✓")) ?? fail("no card")
     $ echo titles #{claimed.title} and #{again.title}
-    $ echo equal #{claimed == again} unequal #{claimed != again}
-    $ echo found #{list.contains([claimed], again)} #{list.contains([again], claimed)}
+    $ echo equal #{bool.to_str(claimed == again)} unequal #{bool.to_str(claimed != again)}
+    $ echo found #{bool.to_str(list.contains([claimed], again))} #{bool.to_str(list.contains([again], claimed))}
     pinned := Pinned{ card: claimed, note: "a" }
-    $ echo lists #{[claimed] == [again]} structs #{pinned == Pinned{ card: again, note: "a" }}
+    $ echo lists #{bool.to_str([claimed] == [again])} structs #{bool.to_str(pinned == Pinned{ card: again, note: "a" })}
   }
 }

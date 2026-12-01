@@ -3,14 +3,14 @@
 // `&&` and `||` evaluate their right side only when the left does not decide: a division
 // by zero on the right is never run after a deciding left, and fails the run after one that
 // does not decide.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     zero := 0
     a := false && 1 / zero == 1
     b := true || 1 / zero == 1
-    $ echo #{a} #{b}
-    $ echo #{true && 4 / 2 == 2} #{false || 1 / zero == 1}
+    $ echo #{bool.to_str(a)} #{bool.to_str(b)}
+    $ echo #{bool.to_str(true && 4 / 2 == 2)} #{bool.to_str(false || 1 / zero == 1)}
   }
 }

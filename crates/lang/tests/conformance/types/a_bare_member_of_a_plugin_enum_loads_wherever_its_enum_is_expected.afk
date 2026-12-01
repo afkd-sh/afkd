@@ -5,7 +5,7 @@
 // argument by position and by name, a parameter's and a field's default, a typed local, a
 // comparison with a value of the enum, a struct field, a list item, a map's key and value, a
 // setting and a match arm's pattern.
-import "afkd"; import "svc:interval"
+import "afkd"; import "svc:interval"; import "std:bool"; import "std:int"; import "std:str"
 import "@test/tracker"; import "@test/kanban"
 
 WS :: tracker.Workspace{ api_key: "lin_api_0123456789", watch: [ Urgent, High ] }
@@ -51,10 +51,10 @@ nightly :: service(interval) {
     alert := Alert{ level: High, history: [ Low, Normal ] }
     _ = tracker.filter(WS, [ Urgent, High ])
     match tracker.create(WS, "ship it — 日本", priority=Urgent) {
-      Ok(issue) => $ echo #{issue.title} #{issue.priority == Urgent}
+      Ok(issue) => $ echo #{issue.title} #{bool.to_str(issue.priority == Urgent)}
       Err(e) => fail(e.message)
     }
-    $ echo #{rank(Low)} #{rank(p, floor=Normal)} #{describe(High)} #{weights()[Urgent] ?? Low} #{alert.level} #{len(levels)}
+    $ echo #{str.from_enum(rank(Low))} #{str.from_enum(rank(p, floor=Normal))} #{describe(High)} #{str.from_enum(weights()[Urgent] ?? Low)} #{str.from_enum(alert.level)} #{int.to_str(len(levels))}
   }
 }
 

@@ -3,7 +3,7 @@
 // A `jailed` block reads the locals and parameters around it as copies taken when it starts,
 // and where a value stands it gives its last line: a local assigned inside it is its own, and
 // the new value of one around it comes back as the block's value.
-import "afkd"; import "std:fs"; import "svc:interval"
+import "afkd"; import "std:fs"; import "svc:interval"; import "std:int"
 
 WORK :: "/srv/作業"
 
@@ -34,7 +34,7 @@ build :: proc(dir: str, count: int) -> str {
   mut note := "準備 ✓"
   report := jailed work_jail {
     $ cargo test --manifest-path #{dir}/Cargo.toml
-    mut own := "#{note} — #{count}"
+    mut own := "#{note} — #{int.to_str(count)}"
     own = "#{own} ✓"
     own
   }

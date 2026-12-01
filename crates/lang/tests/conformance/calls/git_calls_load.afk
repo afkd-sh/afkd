@@ -5,7 +5,7 @@
 // holds like any result (§5.4). Every call but `clone` takes the checkout it acts on as `repo`,
 // a str, a `str?` or `nil`.
 import "std:git"
-import "std:list"
+import "std:list"; import "std:int"; import "std:bool"
 
 ship :: proc(branch: str, notes: list[str]) -> str {
   mut sha := ""
@@ -60,7 +60,7 @@ ship :: proc(branch: str, notes: list[str]) -> str {
     Ok() => { }
     Err(cloned) => fail(cloned.message)
   }
-  "#{sha} #{len(files)}"
+  "#{sha} #{int.to_str(len(files))}"
 }
 
 // Reads and writes the checkout beside this one, and a worktree of it.
@@ -79,6 +79,6 @@ beside :: proc(dir: str?) {
   _ = git.commit("chore: bump ✓", repo=plugins)
   _ = git.push("origin", "HEAD:refs/heads/main", force=true, repo=plugins)
   with git.worktree("origin/main", repo=plugins) {
-    $ echo #{sha} #{on ?? "detached"} #{merged} #{clean} #{len(files)}
+    $ echo #{sha} #{on ?? "detached"} #{bool.to_str(merged)} #{bool.to_str(clean)} #{int.to_str(len(files))}
   }
 }

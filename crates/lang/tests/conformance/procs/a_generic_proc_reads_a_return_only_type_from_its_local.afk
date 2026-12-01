@@ -4,7 +4,7 @@
 // local the call's value goes to through `??`, as json.decode's is: out of a `T?` and out of
 // a `result[T, E]` through `ok(…)`, from a call in parentheses, and whichever way a chain of
 // `??` nests.
-import "std:io"
+import "std:io"; import "std:int"
 
 Fault :: struct { message: str }
 
@@ -27,5 +27,5 @@ report :: proc() {
   cached: str? = nil
   left: str = none() ?? cached ?? "Zoë"
   right: str = none() ?? (cached ?? "Zoë")
-  io.println("#{name} #{len(nums)} #{count} #{left} #{right}")
+  io.println("#{name} #{int.to_str(len(nums))} #{int.to_str(count)} #{left} #{right}")
 }

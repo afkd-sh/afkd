@@ -4,7 +4,7 @@
 // `Err(…)`, on an enum member with places, on `_`, on an arm after a `;`, and before a
 // `=>` that ends its line. A guarded arm covers nothing, so each member has an arm
 // without one, or `_` takes the rest.
-import "std:io"
+import "std:io"; import "std:int"
 
 Build :: enum { Queued, Failed(str, int) }
 
@@ -26,7 +26,7 @@ first_lane :: proc(name: str) -> str {
 
 report :: proc(name: str, build: Build) {
   match build {
-    Failed(why, code) if code > 1 => io.println("failed #{code}: #{why}")
+    Failed(why, code) if code > 1 => io.println("failed #{int.to_str(code)}: #{why}")
     Failed(_, _) => io.println("failed")
     Queued => io.println("queued")
   }
@@ -38,7 +38,7 @@ report :: proc(name: str, build: Build) {
   }
   match lanes_of(name) {
     Ok(lanes) if len(lanes) > 0 =>
-      io.println("first of #{len(lanes)}: #{lanes[0] ?? ""}")
+      io.println("first of #{int.to_str(len(lanes))}:#{lanes[0] ?? ""}")
     _ => io.println("no lanes — 日本")
   }
 }

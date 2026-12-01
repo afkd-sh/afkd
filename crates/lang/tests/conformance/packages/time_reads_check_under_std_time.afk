@@ -2,9 +2,9 @@
 // spec: 12.5, 14.8
 // `time.Time` and the three reads of the clock resolve under `import "std:time"`. A
 // reading is a value like any other: a parameter, a struct field, an optional, a list's
-// item. It compares and orders against another reading and interpolates, and what
+// item. It compares and orders against another reading and `time.to_str` writes it, and what
 // `time.since` and `time.to_unix` give is a plain duration and int.
-import "afkd"; import "svc:manual"; import "std:list"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:time"; import "std:bool"; import "std:duration"; import "std:int"
 
 Stamp :: struct {
   began: time.Time,
@@ -29,9 +29,9 @@ clock :: service(manual) {
     over := time.since(t) > 30m
     left := 30m - elapsed(t)
     next := time.to_unix(t) + 1
-    $ echo began #{t}
-    $ echo "開始 — #{t} ✓ #{same} #{order} #{over} #{left} #{next}"
-    line := "#{t}"
+    $ echo began #{time.to_str(t)}
+    $ echo "開始 — #{time.to_str(t)} ✓ #{bool.to_str(same)} #{bool.to_str(order)} #{bool.to_str(over)} #{duration.to_str(left)} #{int.to_str(next)}"
+    line := "#{time.to_str(t)}"
     $ echo #{line}
   }
 }

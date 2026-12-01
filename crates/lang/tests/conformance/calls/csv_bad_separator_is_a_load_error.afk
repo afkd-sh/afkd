@@ -4,7 +4,7 @@
 // not one character other than a quote or a line break is an error at the literal, for each
 // function. A tab and a character past ASCII are separators, and one made at run time, from a
 // constant, a local or an interpolation, is judged when the call runs.
-import "std:csv"
+import "std:csv"; import "std:int"
 
 SEP :: ";;"
 
@@ -19,5 +19,5 @@ report :: proc(text: str, wide: str) -> str {
   h := ok(csv.decode(text, sep=SEP)) ?? [ ]
   i := ok(csv.decode_rows(text, sep=wide)) ?? [ ]
   j := csv.encode([ [ "a" ] ], sep="#{wide}")
-  "#{len(a)} #{len(b)} #{c} #{len(d)} #{len(e)} #{len(f)} #{len(g)} #{len(h)} #{len(i)} #{j}"
+  "#{int.to_str(len(a))} #{int.to_str(len(b))} #{c} #{int.to_str(len(d))} #{int.to_str(len(e))} #{int.to_str(len(f))} #{int.to_str(len(g))} #{int.to_str(len(h))} #{int.to_str(len(i))} #{j}"
 }

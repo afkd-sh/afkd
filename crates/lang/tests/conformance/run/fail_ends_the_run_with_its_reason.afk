@@ -2,12 +2,12 @@
 // spec: 4.9, 10.4
 // `fail` ends the run with its reason, any string expression: here one held in a local.
 // Nothing after it runs.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     n := 3
-    reason := "#{n} tests failed: ünï 😀"
+    reason := "#{int.to_str(n)} tests failed: ünï 😀"
     $ echo before
     fail(reason)
     // warning-next: code after fail(…) never runs // note: fail(…) ends the run here

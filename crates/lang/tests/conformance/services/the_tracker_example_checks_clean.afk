@@ -3,7 +3,7 @@
 // §13.8's tracker service, against the made-up `@test/kanban`: the tracker's own keys
 // and afkd's two, its hooks calling the plugin's actions under its import name, and
 // its handle read for its id, its key and a declared field.
-import "afkd"
+import "afkd"; import "std:duration"
 import "@test/kanban"
 
 KANBAN_BOARD   :: "b0ard1d"
@@ -30,7 +30,7 @@ develop :: service(kanban) {
   }
   on_run proc(run: afkd.Run, card: kanban.Card) { task(run, card) }
   on_done proc(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    match kanban.comment(card, "landed in #{outcome.duration} ✓") {
+    match kanban.comment(card, "landed in #{duration.to_str(outcome.duration)} ✓") {
       Ok() => { }
       Err(err) => fail("kanban.comment: #{err.message}")
     }

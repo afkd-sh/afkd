@@ -3,7 +3,7 @@
 // `list` is `std:list`'s (14.24): without the import `list.push` is an error like every std
 // namespace's, and a bare `push` or `concat` is an unknown name whose hint is the std one; with
 // `import "std:list" as lists` the hint writes the file's name for it.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -11,6 +11,6 @@ site :: service(manual) {
     list.push(mut names, "日本") // error: list is not imported in this file
     push(names, "b") // error: unknown name "push" // hint: did you mean "list.push()"?
     more := concat(names, [ "c" ]) // error: unknown name "concat" // hint: did you mean "list.concat()"?
-    $ echo #{len(more)}
+    $ echo #{int.to_str(len(more))}
   }
 }

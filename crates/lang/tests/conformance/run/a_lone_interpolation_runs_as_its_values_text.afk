@@ -1,8 +1,9 @@
 // case: run
 // spec: 1.8
-// `"#{x}"` is `x`'s text whatever the type: a string is itself, a quote and a `$(…)`
-// included, and an enum is still its member's name.
-import "afkd"; import "svc:manual"
+// `"#{x}"` is `x`'s text for a `str`: a string is itself, a quote and a `$(…)` included. A lone
+// `"#{…}"` of the proc that writes an enum member or a duration is that text too, and an enum
+// is still its member's name.
+import "afkd"; import "svc:manual"; import "std:str"; import "std:duration"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -14,8 +15,8 @@ Target :: enum { Staging, Production }
 
 label :: proc(name: str, t: Target, d: duration) {
   same := "#{name}"
-  member := "#{t}"
-  took := "#{d}"
+  member := "#{str.from_enum(t)}"
+  took := "#{duration.to_str(d)}"
   if same == name {
     $ echo same
   }

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.8, 7.4
-import "afkd"; import "std:fs"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "std:fs"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"; import "std:bool"
 
 builder :: agent(claude) { model "opus" }
 
@@ -28,12 +28,12 @@ site :: service(manual) {
     // error-next: expected result[str, codex.Error], found result[str, claude.Error] // note: parameter r of said is declared here (daemon.afk:9)
     $ echo #{said(ask builder("plan the release"))}
     // error-next: expected afkd.Process_Result, found result[nil, fs.Error] // note: parameter r of exited is declared here (daemon.afk:13)
-    $ echo #{exited(fs.make_dir("/srv/キャッシュ"))}
+    $ echo #{int.to_str(exited(fs.make_dir("/srv/キャッシュ")))}
     a := Ran{ result: sh("make") }
     b := Ran{ result: sh("make") }
     if a == b { // error: Ran values cannot be compared // hint: compare their fields one by one
       $ echo same
     }
-    $ echo "#{made() == nil} #{stopped() == nil}"
+    $ echo "#{bool.to_str(made() == nil)} #{bool.to_str(stopped() == nil)}"
   }
 }

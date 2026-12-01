@@ -3,7 +3,7 @@
 // A typed agent's value is read off its call's result with `match` or `ok(…) ??`, and once read
 // it is an ordinary value: a list iterates and indexes, a struct's fields read, and an
 // optional one in a local narrows on its own nil check.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 
 Bad_File :: struct { path: str, reason: str, lines: map[str, int] }
 
@@ -27,10 +27,10 @@ site :: service(manual) {
     match ask finder("find all invalid files in the dir — 日本") {
       Ok(found) => {
         for bad in found {
-          $ echo "#{bad.path}: #{bad.reason} #{bad.lines["日本"] ?? 0}"
+          $ echo "#{bad.path}: #{bad.reason} #{int.to_str(bad.lines["日本"] ?? 0)}"
         }
         if len(found) > 1 {
-          $ echo "#{(found[1] ?? fail("no second file")).path} of #{count(found)}"
+          $ echo "#{(found[1] ?? fail("no second file")).path} of #{int.to_str(count(found))}"
         }
       }
       Err(e) => fail("finder: #{e.message}")

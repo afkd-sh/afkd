@@ -1,23 +1,23 @@
 // case: run
 // spec: 1.8
-// `#{…}` writes a float as its shortest text with a `.`, a bool and an enum value as
-// written, and a time as RFC 3339 in the local zone, the `date` of the same second. `##{`
-// is a literal `#{`, and `$NAME` reaches the output as written.
-import "afkd"; import "svc:manual"; import "std:io"; import "std:time"
+// `float.to_str` writes a float as its shortest text with a `.`, `bool.to_str` a bool and
+// `str.from_enum` an enum value as written, and `time.to_str` a time as RFC 3339 in the local
+// zone, the `date` of the same second. `##{` is a literal `#{`, and `$NAME` reaches the output as written.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:time"; import "std:float"; import "std:bool"; import "std:str"
 
 Target :: enum { Staging, Production }
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     t: Target = Production
-    $ echo #{0.1 + 0.2} #{3.0} #{1_250.50} #{-1.5} #{1.0 / 3.0} #{true} #{t}
+    $ echo #{float.to_str(0.1 + 0.2)} #{float.to_str(3.0)} #{float.to_str(1_250.50)} #{float.to_str(-1.5)} #{float.to_str(1.0 / 3.0)} #{bool.to_str(true)} #{str.from_enum(t)}
     io.println("##{x} stays, and so does $HOME — 日本")
     at := time.from_unix(1_793_379_907)
     date_check := "test \"$AT\" = \"$(date -d @1793379907 +%Y-%m-%dT%H:%M:%S%:z)\""
-    same := match sh(date_check, env={ AT: "#{at}" }) {
+    same := match sh(date_check, env={ AT: "#{time.to_str(at)}" }) {
       Ok(_) => true
       Err(_) => false
     }
-    $ echo time #{same}
+    $ echo time #{bool.to_str(same)}
   }
 }

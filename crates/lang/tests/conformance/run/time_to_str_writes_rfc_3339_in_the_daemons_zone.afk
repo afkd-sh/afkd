@@ -1,11 +1,12 @@
 // case: run
 // spec: 14.8, 1.8
 // zone: IST-5:30
-// `time.to_str` writes a time in the daemon's zone, as `#{t}` does, and the zone here is five and
+// `time.to_str` writes a time in the daemon's zone, and the zone here is five and
 // a half hours east of UTC: 2026-10-09 13:16:05 UTC reads 18:46:05 with the offset `+05:30`.
-// The constant computed at load, the run's call and the interpolation agree, and so do the call
-// and the interpolation of a time read off the clock.
-import "afkd"; import "svc:manual"; import "std:io"; import "std:time"
+// The constant computed at load, the run's call on a local and the call on the time made in
+// place agree, and a time read off the clock is written to whole seconds, as the same second
+// given to `time.from_unix` is.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:time"; import "std:bool"
 
 STAMP :: time.to_str(time.from_unix(1_791_551_765))
 EPOCH :: time.to_str(time.from_unix(0))
@@ -13,11 +14,11 @@ EPOCH :: time.to_str(time.from_unix(0))
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     t := time.from_unix(1_791_551_765)
-    io.println("#{STAMP} #{time.to_str(t)} #{t}")
+    io.println("#{STAMP} #{time.to_str(t)} #{time.to_str(time.from_unix(1_791_551_765))}")
     zero := time.from_unix(0)
-    io.println("#{EPOCH} #{time.to_str(zero)} #{zero}")
+    io.println("#{EPOCH} #{time.to_str(zero)} #{time.to_str(time.from_unix(0))}")
     now := time.now()
-    same := time.to_str(now) == "#{now}"
-    io.println("now #{same}")
+    same := time.to_str(now) == time.to_str(time.from_unix(time.to_unix(now)))
+    io.println("now #{bool.to_str(same)}")
   }
 }

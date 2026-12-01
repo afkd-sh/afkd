@@ -3,19 +3,19 @@
 // `int.from_str` and `float.from_str` read each row of §14.9's table: the number an `Ok`
 // holds, or the bare reason an `Err`'s `message` gives. Only real numbers read: `nan`, an
 // infinity and hex are not numbers, in any case and with any sign. `int.to_str` and
-// `float.to_str` write a number as `#{…}` does.
+// `float.to_str` write a number as text, called or held in a local.
 import "afkd"; import "svc:manual"; import "std:float"; import "std:int"; import "std:io"; import "std:json"
 
 show_int :: proc(text: str) -> str {
   match int.from_str(text) {
-    Ok(n) => "#{n}"
+    Ok(n) => "#{int.to_str(n)}"
     Err(e) => e.message
   }
 }
 
 show_float :: proc(text: str) -> str {
   match float.from_str(text) {
-    Ok(x) => "#{x}"
+    Ok(x) => "#{float.to_str(x)}"
     Err(e) => e.message
   }
 }
@@ -33,6 +33,8 @@ rows :: service(manual) {
     n := -7
     x := 0.5
     tiny := -0.0025
-    io.println("#{int.to_str(n)} #{n} #{float.to_str(x)} #{x} #{float.to_str(tiny)} #{tiny}")
+    held_int := int.to_str
+    held_float := float.to_str
+    io.println("#{int.to_str(n)} #{held_int(n)} #{float.to_str(x)} #{held_float(x)} #{float.to_str(tiny)} #{held_float(tiny)}")
   }
 }

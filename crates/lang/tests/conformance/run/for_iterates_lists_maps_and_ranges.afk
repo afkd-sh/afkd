@@ -3,7 +3,7 @@
 // `for` walks a list's items, with or without their index, a map's keys and values in
 // byte-wise key order (`B` < `a` < `b` < `日本`), and a half-open range `a..<b`, which runs
 // zero times when `b <= a`.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -11,25 +11,25 @@ site :: service(manual) {
       $ echo #{v}
     }
     for i, v in [ "x", "y" ] {
-      $ echo #{i} #{v}
+      $ echo #{int.to_str(i)} #{v}
     }
     for k, v in { b: 1, B: 2, a: 3, "日本": 4 } {
-      $ echo #{k} #{v}
+      $ echo #{k} #{int.to_str(v)}
     }
     for v in { b: 1, a: 3 } {
-      $ echo #{v}
+      $ echo #{int.to_str(v)}
     }
     for _ in 0..<3 {
       $ echo tick
     }
     for i in 2..<4 {
-      $ echo #{i}
+      $ echo #{int.to_str(i)}
     }
     for i in 5..<5 {
-      $ echo never #{i}
+      $ echo never #{int.to_str(i)}
     }
     for i in 4..<2 {
-      $ echo never #{i}
+      $ echo never #{int.to_str(i)}
     }
   }
 }

@@ -1,8 +1,8 @@
-import "std:time" as clock
+import "std:time" as clock; import "std:int"
 
 backoff :: proc(tries: int) {
   for i in 0..<tries {
-    $ echo "再試行 #{i} — retry ✓"
+    $ echo "再試行 #{int.to_str(i)} — retry ✓"
     sleep(1m) // error: unknown name "sleep" // hint: write clock.sleep(1m)
   }
 }

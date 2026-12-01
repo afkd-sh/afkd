@@ -4,7 +4,7 @@
 // call, its settings as named arguments, an enum's word as its member, a list as a list, a
 // `tools` of strings in `allow` and the reply type in brackets. The local is still the
 // agent, read as the code around it reads, so what uses it reports nothing more.
-import "afkd"; import "svc:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"
 
 import "@test/kanban"
 
@@ -22,7 +22,7 @@ site :: service(manual) {
     fast := agent(kanban.fast) { tier Large } // error: a local agent is made by a call: kanban.fast_agent(…) // hint: write fast := kanban.fast_agent(tier=Large)
     quick := agent(claude) // error: a local agent is made by a call: claude.agent(…) // hint: write quick := claude.agent()
     files: list[Bad_File] = ok(ask finder("find every invalid file")) ?? []
-    $ echo "#{len(files)} #{ok(ask writer("w")) ?? ""} #{ok(ask fast("f")) ?? ""} #{ok(ask quick("q")) ?? ""}"
+    $ echo "#{int.to_str(len(files))} #{ok(ask writer("w")) ?? ""} #{ok(ask fast("f")) ?? ""} #{ok(ask quick("q")) ?? ""}"
   }
 }
 

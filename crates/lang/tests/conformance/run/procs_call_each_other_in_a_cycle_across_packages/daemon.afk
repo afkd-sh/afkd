@@ -3,7 +3,7 @@
 // Procs call each other in cycles of every kind, and run: a proc that calls itself, two that
 // call each other, a call through a value in a list, through `fn.partial`, through a struct
 // constant's proc field, and a cycle through another package that calls a proc value back.
-import "afkd"; import "svc:manual"; import "std:fn"
+import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:bool"
 
 import "shared"
 
@@ -11,7 +11,7 @@ countdown :: proc(n: int) -> str {
   if n == 0 {
     return "0"
   }
-  "#{n} #{countdown(n - 1)}"
+  "#{int.to_str(n)} #{countdown(n - 1)}"
 }
 
 is_even :: proc(n: int) -> bool {
@@ -71,9 +71,9 @@ ping :: proc(n: int) -> str {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     $ echo #{countdown(3)}
-    $ echo #{is_even(10)} #{is_odd(7)}
-    $ echo #{halve(16)}
-    $ echo #{sum_to(4, 0)}
+    $ echo #{bool.to_str(is_even(10))} #{bool.to_str(is_odd(7))}
+    $ echo #{int.to_str(halve(16))}
+    $ echo #{int.to_str(sum_to(4, 0))}
     $ echo #{RELAY.hop(3)}
     $ echo #{ping(2)}
   }

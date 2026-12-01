@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.8, 4.3
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:list"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:list"; import "std:float"; import "std:int"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -10,10 +10,10 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     mut a := builder
     _ = ask a("go")
-    $ echo #{a.cost}
+    $ echo #{float.to_str(a.cost)}
     for w in [builder] {
       _ = ask w("x")
-      $ echo #{w.turns}
+      $ echo #{int.to_str(w.turns)}
     }
     a = reviewer // error: expected claude.Agent, found codex.Agent // note: a is declared here (daemon.afk:11)
     mut m := { x: builder }
@@ -21,6 +21,6 @@ site :: service(manual) {
     mut l := [builder]
     list.push(mut l, reviewer) // error: expected claude.Agent, found codex.Agent
     _ = ask builder("go")
-    $ echo "#{builder.cost} #{len(m)} #{len(l)}"
+    $ echo "#{float.to_str(builder.cost)} #{int.to_str(len(m))} #{int.to_str(len(l))}"
   }
 }

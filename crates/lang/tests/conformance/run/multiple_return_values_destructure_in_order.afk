@@ -2,7 +2,7 @@
 // spec: 4.8, 4.3
 // Each value reaches its own name, `_` drops one, and an existing local and a map key
 // take theirs; a return from inside a `for` or an `if` gives its values too.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -17,7 +17,7 @@ site :: service(manual) {
     n, names := counted([ "it's", "" ])
     $ echo #{head} #{tail} #{head2} #{a} #{m["k"] ?? "?"}
     $ printf '[%s]\n' #{q} #{u} #{rest}
-    $ printf '[%s]\n' #{n} #{names[0] ?? ""} #{names[1] ?? ""}
+    $ printf '[%s]\n' #{int.to_str(n)} #{names[0] ?? ""} #{names[1] ?? ""}
   }
 }
 

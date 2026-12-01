@@ -4,7 +4,7 @@
 // free, and removes it after, a `return` out of the block included. `with fs.lock(…)` runs
 // its block holding the lock; one inside it on the same file goes straight through, and the
 // lock file is left.
-import "afkd"; import "svc:manual"; import "std:fs"; import "std:path"
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:path"; import "std:bool"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -17,15 +17,15 @@ site :: service(manual) {
         $ test "$(pwd)" = #{path.join([ run.scratch_dir, "temp-2" ])} && echo nested in temp-2
       }
     }
-    $ echo #{fs.exists(path.join([ run.scratch_dir, "temp-1" ]))} #{fs.exists(path.join([ run.scratch_dir, "temp-2" ]))} #{fs.is_file("kept — 日本.txt")}
+    $ echo #{bool.to_str(fs.exists(path.join([ run.scratch_dir, "temp-1" ])))} #{bool.to_str(fs.exists(path.join([ run.scratch_dir, "temp-2" ])))} #{bool.to_str(fs.is_file("kept — 日本.txt"))}
     leave(run.scratch_dir)
-    $ echo after return #{fs.exists(path.join([ run.scratch_dir, "temp-1" ]))}
+    $ echo after return #{bool.to_str(fs.exists(path.join([ run.scratch_dir, "temp-1" ])))}
     with fs.lock("build — 日本.lock") {
       with fs.lock(path.abs("build — 日本.lock")) {
         $ echo locked once
       }
     }
-    $ echo lock file left #{fs.is_file("build — 日本.lock")}
+    $ echo lock file left #{bool.to_str(fs.is_file("build — 日本.lock"))}
   }
 }
 

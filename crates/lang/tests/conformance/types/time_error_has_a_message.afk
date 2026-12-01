@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"; import "std:time"
 stamp :: service(manual) {
   on_run proc(_run: afkd.Run) {
     match time.parse("2026-11-02 — 日本 ✓", "%F") {
-      Ok(t) => $ echo #{t}
+      Ok(t) => $ echo #{time.to_str(t)}
       Err(err) => {
         $ echo "#{err.message} ✓"
         // error-next: time.Error has no field "path" // hint: its fields are message

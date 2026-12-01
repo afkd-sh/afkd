@@ -1,7 +1,7 @@
 // case: check
 // spec: 4.10
 // The `// …` after each command is the shell's text.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
   status := $ git status --porcelain
   match status {
@@ -21,7 +21,7 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     match ship("web 日本") {
       Ok(r) => $ echo #{r.stdout}
-      Err(e) => $ echo #{e.code} #{e.stdout}
+      Err(e) => $ echo #{int.to_str(e.code)} #{e.stdout}
     }
   }
 }

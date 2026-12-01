@@ -4,7 +4,7 @@
 // field, an item, a return, a typed agent's reply, an alias or json.decode's type, each is
 // the unknown type any misspelling is, at its word, whose hint writes `list`, `map` or
 // `result`, and the file is checked on as if it said so. As names `list`, `map` and `result` stay free, for a local as for anything else.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"; import "std:int"
 
 Card :: struct {
   labels: List[str], // error: unknown type "List" // hint: write list
@@ -36,7 +36,7 @@ site :: service(manual) {
     map := { "夜間": count(list) }
     result := lane_of(all[0] ?? "")
     match result {
-      Ok(n) => $ echo "#{n} #{len(map)}"
+      Ok(n) => $ echo "#{int.to_str(n)} #{int.to_str(len(map))}"
       Err(e) => $ echo "#{e}"
     }
   }

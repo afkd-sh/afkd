@@ -1,14 +1,14 @@
 // case: run
 // spec: 1.8, 2.2
-// A duration reads as its two largest units, rounded to the nearest of the smaller, in a
-// string and as a `$` line's word alike: a day past 23h59m30s, `0ms` for none, a minus
-// sign for a negative one.
-import "afkd"; import "svc:manual"
+// A duration reads as its two largest units, rounded to the nearest of the smaller, as
+// `duration.to_str` writes it, in a string and as a `$` line's word alike: a day past
+// 23h59m30s, `0ms` for none, a minus sign for a negative one.
+import "afkd"; import "svc:manual"; import "std:duration"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    t := "took #{24h + 14h + 22m} #{48h + 5m} #{3h + 5m + 40s} #{1m + 30s + 900ms} #{59s + 600ms} #{1h + 59m + 31s} #{30s + 400ms} #{150ms} #{0s} #{59s + 400ms} #{59m + 59s + 500ms} #{23h + 59m + 30s} #{30s - 2m} ✓"
+    t := "took #{duration.to_str(24h + 14h + 22m)} #{duration.to_str(48h + 5m)} #{duration.to_str(3h + 5m + 40s)} #{duration.to_str(1m + 30s + 900ms)} #{duration.to_str(59s + 600ms)} #{duration.to_str(1h + 59m + 31s)} #{duration.to_str(30s + 400ms)} #{duration.to_str(150ms)} #{duration.to_str(0s)} #{duration.to_str(59s + 400ms)} #{duration.to_str(59m + 59s + 500ms)} #{duration.to_str(23h + 59m + 30s)} #{duration.to_str(30s - 2m)} ✓"
     $ echo #{t}
-    $ echo #{24h + 14h + 22m} #{48h + 5m} #{3h + 5m + 40s} #{1m + 30s + 900ms} #{59s + 600ms} #{1h + 59m + 31s} #{30s + 400ms} #{150ms} #{0s} #{59s + 400ms} #{59m + 59s + 500ms} #{23h + 59m + 30s} #{30s - 2m}
+    $ echo #{duration.to_str(24h + 14h + 22m)} #{duration.to_str(48h + 5m)} #{duration.to_str(3h + 5m + 40s)} #{duration.to_str(1m + 30s + 900ms)} #{duration.to_str(59s + 600ms)} #{duration.to_str(1h + 59m + 31s)} #{duration.to_str(30s + 400ms)} #{duration.to_str(150ms)} #{duration.to_str(0s)} #{duration.to_str(59s + 400ms)} #{duration.to_str(59m + 59s + 500ms)} #{duration.to_str(23h + 59m + 30s)} #{duration.to_str(30s - 2m)}
   }
 }

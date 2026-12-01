@@ -1,5 +1,6 @@
 // case: fail
 // spec: 4.3, 3.7
+import "std:int"
 
 one :: proc() -> int {
   1
@@ -11,10 +12,10 @@ go :: proc(x: str) {
   mut n := 0
   mut s := ""
   s, n = one() // error: 2 names, but one() gives 1 value // hint: give one name per value; _ drops one
-  s, n = split(x) // error: expected int, found str // note: n is declared here (daemon.afk:11)
+  s, n = split(x) // error: expected int, found str // note: n is declared here (daemon.afk:12)
   p, q = split(x) // error: "p" is not declared // hint: declare it with `:=`: write `p, q := split(x)` // error: "q" is not declared // hint: declare it with `:=`: write `p, q := split(x)`
-  t, t := split(x) // error: "t" is already declared in this block // note: the first is here (daemon.afk:16) // hint: declare the first mut, mut t := …, and assign it with `=`
-  $ echo #{a} #{b} #{c} #{d} #{e} #{n} #{s} #{p} #{q} #{t}
+  t, t := split(x) // error: "t" is already declared in this block // note: the first is here (daemon.afk:17) // hint: declare the first mut, mut t := …, and assign it with `=`
+  $ echo #{a} #{b} #{c} #{d} #{e} #{int.to_str(n)} #{s} #{p} #{q} #{t}
 }
 
 split :: proc(s: str) -> str, str {

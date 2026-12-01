@@ -5,7 +5,7 @@
 // default, and the value is a `tracker.Workspace` in both directions. An alias of a plugin's
 // enum names its members, `Prio.Urgent`, in a constant too, and types a parameter that takes
 // `High`.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:str"; import "std:int"
 import "@test/tracker"
 
 Acct :: tracker.Workspace
@@ -26,7 +26,7 @@ site :: service(manual) {
     near := Local{ api_key: "lin_api_local" }
     direct: tracker.Workspace = ws
     if ws.base_url == HOME_WS.base_url && near.base_url == direct.base_url && loud(Prio.Urgent) {
-      $ echo "#{ws.watch[0] ?? Prio.Urgent} #{len(BOTH)} #{FLOOR}"
+      $ echo "#{str.from_enum(ws.watch[0] ?? Prio.Urgent)} #{int.to_str(len(BOTH))} #{str.from_enum(FLOOR)}"
     }
   }
 }

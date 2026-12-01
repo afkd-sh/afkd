@@ -59,7 +59,7 @@ pick_two :: proc() -> proc(n: int) -> int, proc(n: int) -> int {
 }
 
 title :: proc(n: int) -> str {
-  "#{n}"
+  "#{int.to_str(n)}"
 }
 
 size :: proc(text: str) -> int {

@@ -5,12 +5,12 @@
 // pipe has that call's type, so each local takes the type it is annotated with. An agent or
 // a session is asked with `ask`, so it is no right side. `|>` sits between `+ -` and `??`,
 // and `!` binds tighter, and a chain trims and then parses as the `match` subject it reads as.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"; import "std:list"; import "std:str"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"; import "std:list"; import "std:str"; import "std:bool"
 
 critic :: agent(claude) { model "opus" }
 
 label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
-  "#{name}#{sep}#{n}"
+  "#{name}#{sep}#{int.to_str(n)}"
 }
 
 shout :: proc(s: str) -> str {
@@ -47,9 +47,9 @@ site :: service(manual) {
     out := (ok(sh("df -k .")) ?? fail("no df")).stdout
     lines := str.lines(out)
     match (lines[1] ?? "") |> str.trim |> int.from_str {
-      Ok(kib) => $ echo free #{kib} KiB
+      Ok(kib) => $ echo free #{int.to_str(kib)} KiB
       Err(_) => fail("df printed no figure: #{out}")
     }
-    $ echo #{named} #{plain} #{loud} #{trimmed} #{whole} #{stepped} #{reply} #{chained} #{len(joined)} #{both} #{n} #{empty} #{missing}
+    $ echo #{named} #{plain} #{loud} #{trimmed} #{int.to_str(whole)} #{stepped} #{reply} #{chained} #{int.to_str(len(joined))} #{int.to_str(both)} #{int.to_str(n)} #{bool.to_str(empty)} #{bool.to_str(missing)}
   }
 }

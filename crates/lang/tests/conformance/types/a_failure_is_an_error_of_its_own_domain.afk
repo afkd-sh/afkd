@@ -6,7 +6,7 @@
 // nil when the run worked: tested against nil, never interpolated, never compared, and
 // narrowed read off a local or parameter, never off an item. A failed agent call's error is
 // its result's `Err`, of its kind's domain.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"; import "std:duration"
 
 import "@test/kanban"
 
@@ -22,10 +22,10 @@ typed :: proc(fast: kanban.Fast_Agent, outcome: afkd.Outcome) {
   k: result[str, kanban.Error] = ask fast("triage")
   o: afkd.Error? = outcome.error
   match r {
-    Ok(p) => $ echo "#{p.stdout}#{p.stderr} #{p.duration}"
+    Ok(p) => $ echo "#{p.stdout}#{p.stderr} #{duration.to_str(p.duration)}"
     Err(e) => {
       w: claude.Error = e // error: expected claude.Error, found afkd.Process_Error
-      $ echo "#{e.message} #{e.code} #{e.stdout}#{e.stderr} #{e.duration} #{w.message}"
+      $ echo "#{e.message} #{int.to_str(e.code)} #{e.stdout}#{e.stderr} #{duration.to_str(e.duration)} #{w.message}"
     }
   }
   if o != nil { fail(o.message) }
@@ -62,7 +62,7 @@ checked :: proc() {
   match sh("exit 3") {
     Ok(_) => $ echo worked
     Err(e) => {
-      if e.code > 1 { fail("exit #{e.code}: #{e.message}") }
+      if e.code > 1 { fail("exit #{int.to_str(e.code)}: #{e.message}") }
     }
   }
   match ask writer("go") {

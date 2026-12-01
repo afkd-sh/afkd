@@ -3,7 +3,7 @@
 // The optional types program: a proc that may have no problem to hand back returns
 // `nil` in a multi-value return, the caller narrows it with `!= nil`, and `??` gives a
 // `str?` parameter its fallback. The file is there, so there is no problem.
-import "afkd"; import "svc:manual"; import "std:fs"
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -28,5 +28,5 @@ go :: proc(p: str, name: str?) {
     fail(problem.reason)
   }
   label := name ?? "unnamed"
-  $ echo #{n} #{label}
+  $ echo #{int.to_str(n)} #{label}
 }

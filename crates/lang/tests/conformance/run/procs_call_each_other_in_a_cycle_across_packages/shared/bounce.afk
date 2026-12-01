@@ -1,6 +1,8 @@
+import "std:int"
+
 bounce :: proc(n: int, back: proc(n: int) -> str) -> str {
   if n == 0 {
     return "landed ✓"
   }
-  "#{n}>#{back(n - 1)}"
+  "#{int.to_str(n)}>#{back(n - 1)}"
 }

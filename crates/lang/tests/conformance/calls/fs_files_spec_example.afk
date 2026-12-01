@@ -2,7 +2,7 @@
 // spec: 14.3, 13.8
 import "std:fs"
 import "std:io"
-import "std:path"
+import "std:path"; import "std:int"; import "std:time"
 
 main :: proc() {
   site := path.abs("site — 日本")
@@ -27,11 +27,11 @@ main :: proc() {
       }
     }
     match fs.stat("#{site}/releases/pages.tgz") {
-      Ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")
+      Ok(stat) => io.println("#{int.to_str(stat.size)} bytes at #{time.to_str(stat.modified)}")
       Err(err) => fail(err.message)
     }
     _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
     names := ok(fs.list_dir("#{site}/releases")) ?? [ ]
-    _ = fs.append_file("#{site}/deploy.log", "#{len(names)} releases ✓\n")
+    _ = fs.append_file("#{site}/deploy.log", "#{int.to_str(len(names))} releases ✓\n")
   }
 }

@@ -4,7 +4,7 @@
 // `return` above it leaves early. A last `if`/`else`, `match` or `with` returns the value
 // of the block that runs, and a last `Ok(…)`, `nil` or a member takes the return type as
 // its context, as a `return`'s value does.
-import "std:fs"; import "std:git"
+import "std:fs"; import "std:git"; import "std:int"
 
 Lane :: enum { Fast, Slow }
 
@@ -50,7 +50,7 @@ owner :: proc(name: str) -> str? {
 
 doubled :: proc(n: int) -> result[int, str] {
   if n < 0 {
-    return Err("negative: #{n} — 負")
+    return Err("negative: #{int.to_str(n)} — 負")
   }
   Ok(n * 2)
 }

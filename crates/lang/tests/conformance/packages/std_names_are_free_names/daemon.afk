@@ -5,22 +5,22 @@
 // not import it: all clean.
 import "afkd"
 import "svc:manual"
-import "git"
+import "git"; import "std:int"
 
 daemon_of :: proc(fs: str, env: map[str, str], time: int) -> str {
-  io := "#{fs} #{time}"
+  io := "#{fs} #{int.to_str(time)}"
   daily := env["home"] ?? "~"
   webhook := [ io, daily ]
-  "#{len(webhook)}"
+  "#{int.to_str(len(webhook))}"
 }
 
 every_std_name :: proc(os: str, rnd: int) -> str {
-  re := "#{os} #{rnd}"
+  re := "#{os} #{int.to_str(rnd)}"
   math := [ re ]
   csv := len(math)
   net := { path: re }
   path := net["path"] ?? "日本"
-  str := "#{csv} #{path}"
+  str := "#{int.to_str(csv)} #{path}"
   json := str
   claude := json
   codex := claude

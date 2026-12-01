@@ -5,16 +5,16 @@
 // list of one, an enum member is written bare, and a proc written in place is the proc
 // `DEV_TEAM::on_done`. The header may name the struct through an alias that gives its types.
 // A struct with a proc field is not compared, so the two written alike are a struct without.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:bool"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{ING_SQUAD == SQUAD_LITERAL} #{ING_SQUAD != SQUAD_LITERAL}
-    $ echo #{DEV_TEAM.key} #{DEV_TEAM.labels[0] ?? ""} #{DEV_TEAM.tier} #{DEV_TEAM.note ?? "–"}
+    $ echo #{bool.to_str(ING_SQUAD == SQUAD_LITERAL)} #{bool.to_str(ING_SQUAD != SQUAD_LITERAL)}
+    $ echo #{DEV_TEAM.key} #{DEV_TEAM.labels[0] ?? ""} #{int.to_str(DEV_TEAM.tier)} #{DEV_TEAM.note ?? "–"}
     DEV_TEAM.on_done()
     ship(DEV_TEAM)
     ship(LITERAL)
-    $ echo #{BOXED == Box{ value: 7 }} #{BOXED.value}
+    $ echo #{bool.to_str(BOXED == Box{ value: 7 })} #{int.to_str(BOXED.value)}
   }
 }
 

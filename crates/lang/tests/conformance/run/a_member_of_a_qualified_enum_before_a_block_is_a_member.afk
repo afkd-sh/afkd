@@ -5,19 +5,19 @@
 // not a struct literal. The matching branch runs and the non-matching `time.Weekday.Fri` one does
 // not.
 import "afkd"; import "svc:manual"
-import "std:time"
+import "std:time"; import "std:str"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     day := time.Weekday.Mon
     if day == time.Weekday.Mon {
-      $ echo "月曜 ✓ #{day}"
+      $ echo "月曜 ✓ #{str.from_enum(day)}"
     }
     if day == time.Weekday.Fri {
-      $ echo "金曜 ✗ #{day}"
+      $ echo "金曜 ✗ #{str.from_enum(day)}"
     }
     if day != time.Weekday.Fri {
-      $ echo "not Fri: #{day}"
+      $ echo "not Fri: #{str.from_enum(day)}"
     }
   }
 }

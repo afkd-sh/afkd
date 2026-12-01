@@ -4,7 +4,7 @@
 // a proc passed for a parameter of a proc type, and from two arguments of one type
 // parameter. A proc with type parameters calls another with its own, and gives the type the
 // call reads.
-import "std:io"
+import "std:io"; import "std:int"
 
 Row :: struct { name: str, done: bool }
 
@@ -55,5 +55,5 @@ report :: proc() {
   age: int = value_of(ages, "Zoë") ?? 0
   kept := or_else(row, Row{ name: "-", done: false })
   top := head(names) ?? "-"
-  io.println("#{name} #{kept.name} #{len(pair)} #{count + 1} #{label} #{loud} #{age} #{top}")
+  io.println("#{name} #{kept.name} #{int.to_str(len(pair))} #{int.to_str(count + 1)} #{label} #{loud} #{int.to_str(age)} #{top}")
 }

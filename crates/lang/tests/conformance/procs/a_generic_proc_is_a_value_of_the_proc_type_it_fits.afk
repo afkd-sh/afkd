@@ -4,7 +4,7 @@
 // fits: a `list` function's proc, whose parameter is the list's item type, an annotated
 // local, an argument for a parameter of a proc type, whether the call's types are read
 // before or after it, a list item of a known type and a return.
-import "std:list"; import "std:io"
+import "std:list"; import "std:io"; import "std:int"
 
 first[T] :: proc(xs: list[T]) -> T? {
   for x in xs {
@@ -50,5 +50,5 @@ report :: proc() {
   who := pick(names, first)
   n := picker()([ 3, 4 ]) ?? 0
   m := apply(same, 1) + applied(2, same)
-  io.println("#{len(wrapped)} #{len(kept)} #{g(names) ?? "-"} #{len(picks)} #{who} #{n} #{m}")
+  io.println("#{int.to_str(len(wrapped))} #{int.to_str(len(kept))} #{g(names) ?? "-"} #{int.to_str(len(picks))} #{who} #{int.to_str(n)} #{int.to_str(m)}")
 }

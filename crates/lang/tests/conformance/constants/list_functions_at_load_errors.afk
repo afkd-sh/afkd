@@ -14,7 +14,7 @@ shout :: proc(s: str) -> str {
   s
 }
 refuse :: proc(n: int) -> int {
-  if n > 2 { fail("too many — #{n}") }
+  if n > 2 { fail("too many — #{int.to_str(n)}") }
   n
 }
 spin :: proc(n: int) -> int {
@@ -24,7 +24,7 @@ spin :: proc(n: int) -> int {
   }
   total
 }
-title :: proc(n: int) -> str { "#{n}" }
+title :: proc(n: int) -> str { "#{int.to_str(n)}" }
 apply :: proc(f: proc(x: int) -> str) -> list[str] {
   list.map([ 1, 2 ], f)
 }

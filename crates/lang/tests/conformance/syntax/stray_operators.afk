@@ -1,6 +1,8 @@
 // case: fail
 // spec: 1.7, 3.4
 // Spaced apart, `. 5` is a stray `.`, not a number.
+import "std:bool"
+
 X :: . 5 // error: expected an expression, found `.`
 Y :: 0..<3 // error: unexpected `..<` // hint: `..<` makes a range only in a `for` head: `for i in 0..<n`
 Z :: 1m~2m // error: unexpected `~` // hint: `~` makes a jitter range only as a setting's value, `every 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
@@ -10,5 +12,5 @@ gate :: proc(a: bool, _b: bool) {
 }
 f :: proc(flag: bool) {
   n := flag ? 1 : 2 // error: unexpected `?` // hint: `??` gives a fallback for nil; `T?` is an optional type
-  $ echo "日本 #{n}"
+  $ echo "日本 #{bool.to_str(n)}"
 }

@@ -1,9 +1,9 @@
-import "ops"
+import "ops"; import "std:int"
 
 ran :: proc(it: ops.Ran) -> str {
   r := match sh("git -C /srv/リポジトリ status --short") {
     Ok(p) => p
-    Err(e) => return "#{it.label} #{it.run.id}: #{e.message} (#{e.code})"
+    Err(e) => return "#{it.label} #{it.run.id}: #{e.message} (#{int.to_str(e.code)})"
   }
   "#{it.label} #{it.run.id} in #{it.run.scratch_dir}: #{r.stdout}"
 }

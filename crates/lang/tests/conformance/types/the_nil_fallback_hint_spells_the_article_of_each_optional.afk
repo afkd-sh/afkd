@@ -1,9 +1,11 @@
 // case: fail
 // spec: 3.5
 // `x ?? nil` over a float? keeps the article a, and over an optional struct writes an.
+import "std:float"; import "std:int"
+
 Entry :: struct { n: int }
 go :: proc(f: float?, e: Entry?) {
   y := f ?? nil // error: expected float, found nil // hint: only a float? holds nil; a float never does
   z := e ?? nil // error: expected Entry, found nil // hint: only an Entry? holds nil; an Entry never does
-  $ echo #{y} #{z.n}
+  $ echo #{float.to_str(y)} #{int.to_str(z.n)}
 }

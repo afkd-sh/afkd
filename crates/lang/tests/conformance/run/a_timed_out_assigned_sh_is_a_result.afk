@@ -1,14 +1,14 @@
 // case: run
 // spec: 14.2, 2.13
 // A timed-out `sh` hands back a result: code -1, and an error naming its bound.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     r := sh("sleep 5", timeout=200ms)
     match r {
       Ok(_) => { }
-      Err(e) => $ echo #{e.code} #{e.message}
+      Err(e) => $ echo #{int.to_str(e.code)} #{e.message}
     }
   }
 }

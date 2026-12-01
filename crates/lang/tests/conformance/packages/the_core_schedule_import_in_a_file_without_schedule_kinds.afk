@@ -1,7 +1,7 @@
 // case: fail
 // spec: 12.5, 14.22
 // A file with no schedule kind deletes it.
-import "afkd"
+import "afkd"; import "std:int"
 import "svc:fswatch"
 import "core:schedule" // error: unknown collection "core" // hint: delete this import // note: the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual
 
@@ -9,6 +9,6 @@ notes :: service(fswatch) {
   paths [ "/srv/ノート" ]
 
   on_run proc(_run: afkd.Run, changes: list[str]) {
-    $ echo #{len(changes)}
+    $ echo #{int.to_str(len(changes))}
   }
 }

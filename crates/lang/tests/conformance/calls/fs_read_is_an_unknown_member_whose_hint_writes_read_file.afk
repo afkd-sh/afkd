@@ -3,7 +3,7 @@
 // `fs.read` is no member of `fs`: each call is the error any member `fs` lacks is, as
 // `fs.read_fle` shows, but its hint writes `fs.read_file` under the file's own binding rather
 // than a did-you-mean, and the program does not lower.
-import "afkd"; import "svc:daily"; import "ai:claude"; import "std:fs"
+import "afkd"; import "svc:daily"; import "ai:claude"; import "std:fs"; import "std:bool"
 
 builder :: agent(claude)
 
@@ -16,6 +16,6 @@ nightly :: service(daily) {
     text, err := fs.read("/srv/ノート/40 commit ✓.md") // error: std namespace fs has no member "read" // hint: write fs.read_file
     _ = ask builder(fs.read("#{run.scratch_dir}/prompt.md")) // error: std namespace fs has no member "read" // hint: write fs.read_file
     _draft := fs.read_fle("#{run.scratch_dir}/draft — 下書き.md") // error: std namespace fs has no member "read_fle" // hint: did you mean "read_file"?
-    $ echo #{notes} #{text} #{err == nil}
+    $ echo #{notes} #{text} #{bool.to_str(err == nil)}
   }
 }

@@ -4,7 +4,7 @@
 // `import "std:list"`, in a constant, where they run at load, and in code. `T` is read off
 // the list, so a bare `Draft` in `[ Stage.Review, Draft, Done ]` takes the list's enum, and
 // each call gives the type its signature writes.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:int"; import "std:bool"
 
 Stage :: enum { Draft, Review, Done }
 
@@ -29,17 +29,17 @@ FOUND :: list.find([ Stage.Review, Draft, Done ], is_done)
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo load #{len(OPEN)} #{OPEN[0] == Review} #{OPEN[1] == Draft}
-    $ echo load #{ORDER[0] == Draft} #{ORDER[2] == Done} #{TAGS[2] ?? ""}
-    $ echo load #{ANY_DONE} #{ALL_OPEN} #{FOUND != nil}
+    $ echo load #{int.to_str(len(OPEN))} #{bool.to_str(OPEN[0] == Review)} #{bool.to_str(OPEN[1] == Draft)}
+    $ echo load #{bool.to_str(ORDER[0] == Draft)} #{bool.to_str(ORDER[2] == Done)} #{TAGS[2] ?? ""}
+    $ echo load #{bool.to_str(ANY_DONE)} #{bool.to_str(ALL_OPEN)} #{bool.to_str(FOUND != nil)}
     open: list[Stage] = list.filter([ Stage.Review, Draft, Done ], is_open)
     ordered: list[Stage] = list.sort_by([ Stage.Review, Draft, Done ], rank)
     tags: list[str] = list.map([ Stage.Review, Draft, Done ], tag)
     some: bool = list.any([ Stage.Review, Draft, Done ], is_done)
     every: bool = list.all([ Stage.Review, Draft, Done ], is_open)
     found: Stage? = list.find([ Stage.Review, Draft, Done ], is_done)
-    $ echo code #{len(open)} #{open[0] == Review} #{open[1] == Draft}
-    $ echo code #{ordered[0] == Draft} #{ordered[2] == Done} #{tags[2] ?? ""}
-    $ echo code #{some} #{every} #{found != nil}
+    $ echo code #{int.to_str(len(open))} #{bool.to_str(open[0] == Review)} #{bool.to_str(open[1] == Draft)}
+    $ echo code #{bool.to_str(ordered[0] == Draft)} #{bool.to_str(ordered[2] == Done)} #{tags[2] ?? ""}
+    $ echo code #{bool.to_str(some)} #{bool.to_str(every)} #{bool.to_str(found != nil)}
   }
 }

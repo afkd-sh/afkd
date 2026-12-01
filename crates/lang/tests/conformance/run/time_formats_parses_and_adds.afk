@@ -4,7 +4,7 @@
 // same second in the same zone, and only what no zone moves is echoed: a parse of a text
 // that gives its offset, `%s` both ways, a move of whole hours, an unknown conversion
 // written as it is, and a parse's `Err`.
-import "afkd"; import "svc:manual"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:time"; import "std:int"; import "std:str"; import "std:bool"
 
 stamp :: service(manual) {
   on_run proc(_run: afkd.Run) {
@@ -13,39 +13,39 @@ stamp :: service(manual) {
     layout := "%Y-%m-%d %H:%M:%S %:z %u %j %a %b — 日本 ✓"
     shown := time.format(t, layout)
     text_check := "test \"$(LC_ALL=C date -d \"@$N\" \"+$LAYOUT\")\" = \"$SHOWN\""
-    match sh(text_check, env={ N: "#{n}", LAYOUT: layout, SHOWN: shown }) {
+    match sh(text_check, env={ N: "#{int.to_str(n)}", LAYOUT: layout, SHOWN: shown }) {
       Ok(_) => { }
       Err(_) => fail("#{shown} is not what date writes")
     }
     weekday_check := "test \"$(LC_ALL=C date -d \"@$N\" +%a)\" = \"$DAY\""
-    match sh(weekday_check, env={ N: "#{n}", DAY: "#{time.weekday(t)}" }) {
+    match sh(weekday_check, env={ N: "#{int.to_str(n)}", DAY: "#{str.from_enum(time.weekday(t))}" }) {
       Ok(_) => { }
-      Err(_) => fail("weekday #{time.weekday(t)} is not date's")
+      Err(_) => fail("weekday #{str.from_enum(time.weekday(t))} is not date's")
     }
     today := time.to_unix(time.today())
     midnight_check := "test \"$(date -d \"$(date +%F)\" +%s)\" = \"$TODAY\""
-    match sh(midnight_check, env={ TODAY: "#{today}" }) {
+    match sh(midnight_check, env={ TODAY: "#{int.to_str(today)}" }) {
       Ok(_) => { }
-      Err(_) => fail("today #{today} is not date's midnight")
+      Err(_) => fail("today #{int.to_str(today)} is not date's midnight")
     }
     local := ok(time.parse("2026-10-30 18:05", "%Y-%m-%d %H:%M")) ?? fail("a local parse failed")
     local_check := "test \"$(date -d '2026-10-30 18:05' +%s)\" = \"$LOCAL\""
-    match sh(local_check, env={ LOCAL: "#{time.to_unix(local)}" }) {
+    match sh(local_check, env={ LOCAL: "#{int.to_str(time.to_unix(local))}" }) {
       Ok(_) => { }
       Err(_) => fail("a local parse is not date's")
     }
 
     match time.parse(" 2026-10-30 18:05 +01:00\n", "%Y-%m-%d %H:%M %:z") {
-      Ok(p) => $ echo #{time.to_unix(p)}
+      Ok(p) => $ echo #{int.to_str(time.to_unix(p))}
       Err(err) => fail(err.message)
     }
     q := ok(time.parse(time.format(t, "%s"), "%s")) ?? time.from_unix(0)
     r := ok(time.parse(time.format(t, "%F %T %:z"), "%F %T %:z")) ?? time.from_unix(0)
-    $ echo #{time.format(t, "%s")} #{q == t} #{r == t} #{time.format(time.from_unix(0), "%s")}
-    $ echo #{time.to_unix(time.add(time.from_unix(0), 36h))} #{time.to_unix(time.add(t, -1500ms))}
+    $ echo #{time.format(t, "%s")} #{bool.to_str(q == t)} #{bool.to_str(r == t)} #{time.format(time.from_unix(0), "%s")}
+    $ echo #{int.to_str(time.to_unix(time.add(time.from_unix(0), 36h)))} #{int.to_str(time.to_unix(time.add(t, -1500ms)))}
     $ echo #{time.format(t, "%Y %Ö 100%%")}
     match time.parse("2026-13-01", "%F") {
-      Ok(bad) => $ echo #{time.to_unix(bad)}
+      Ok(bad) => $ echo #{int.to_str(time.to_unix(bad))}
       Err(berr) => $ echo #{berr.message}
     }
   }

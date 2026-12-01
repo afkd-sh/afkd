@@ -3,6 +3,8 @@
 // A match that has an arm for every case, or ends in `_` or a name that takes the rest, loads
 // clean: an enum naming every member, an enum ending in `_`, a result with `Ok` and `Err`, a
 // result whose last arm is a name, and an optional narrowed before its match.
+import "std:int"
+
 Level :: enum { Low, Medium, High }
 
 lane_of :: proc(name: str) -> result[int, str] {
@@ -27,11 +29,11 @@ route :: proc(name: str, level: Level, maybe: Level?) {
     _ => $ echo busy
   }
   match lane_of(name) {
-    Ok(lane) => $ echo #{lane}
+    Ok(lane) => $ echo #{int.to_str(lane)}
     Err(e) => $ echo #{e}
   }
   match next_lane(name) {
-    Ok(lane) => $ echo #{lane}
+    Ok(lane) => $ echo #{int.to_str(lane)}
     Err(e) => $ echo #{e}
   }
   match maybe ?? Low {

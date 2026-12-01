@@ -4,7 +4,7 @@
 // `turns` and `duration`, a codex one its `turns` and `duration`, and an agent of a plugin's
 // worker kind its `duration`. A typed agent, a local one and a copy of a session read them
 // alike.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:float"; import "std:int"; import "std:duration"
 
 import "@test/scribe"
 
@@ -26,29 +26,29 @@ site :: service(manual) {
     c: float = critic.cost
     t: int = critic.turns
     d: duration = critic.duration
-    $ echo "critic: \$#{c} in #{t} turns over #{d}"
+    $ echo "critic: \$#{float.to_str(c)} in #{int.to_str(t)} turns over #{duration.to_str(d)}"
 
     _ = ask rev("review it again")
     rt: int = rev.turns
     rd: duration = rev.duration
-    $ echo "rev: #{rt} turns over #{rd}"
+    $ echo "rev: #{int.to_str(rt)} turns over #{duration.to_str(rd)}"
 
     chat := claude.session(critic, key="notes — メモ")
     _ = ask chat("remember the plan")
     copy := chat
-    $ echo "chat: \$#{chat.cost} in #{chat.turns} turns over #{chat.duration}, copy #{copy.turns}"
+    $ echo "chat: \$#{float.to_str(chat.cost)} in #{int.to_str(chat.turns)} turns over #{duration.to_str(chat.duration)}, copy #{int.to_str(copy.turns)}"
 
     pair := codex.session(rev)
     _ = ask pair("pair on it")
-    $ echo "pair: #{pair.turns} turns over #{pair.duration}"
+    $ echo "pair: #{int.to_str(pair.turns)} turns over #{duration.to_str(pair.duration)}"
 
     local := claude.agent(timeout=5m)
     finder := claude.agent[list[Bad_File]](timeout=5m)
     _ = ask local("one line")
-    $ echo "local: #{local.turns} turns, finder: \$#{spent(finder)}"
+    $ echo "local: #{int.to_str(local.turns)} turns, finder: \$#{float.to_str(spent(finder))}"
 
     _ = ask writer("draft the notes")
     wd: duration = writer.duration
-    $ echo "writer: #{wd}"
+    $ echo "writer: #{duration.to_str(wd)}"
   }
 }

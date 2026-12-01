@@ -5,7 +5,7 @@
 // team.Team{ … }` and a literal of a struct through an alias that gives its types. A body, a
 // literal in a proc, a call, a list of literals, a literal inside an expression, a generic
 // struct's literal and a plugin's struct are not.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 import "@test/tracker"
 import "team"
 
@@ -45,6 +45,6 @@ WS :: tracker.Workspace{ api_key: "lin_api_0123456789" }
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     t := Team{ key: "RUN", labels: [] }
-    $ echo #{t.key} #{MADE.key} #{KEY} #{GENERIC.value} #{BOX_OF_INT.value} #{(TEAMS[0] ?? t).key} #{SETTLED.key}
+    $ echo #{t.key} #{MADE.key} #{KEY} #{int.to_str(GENERIC.value)} #{int.to_str(BOX_OF_INT.value)} #{(TEAMS[0] ?? t).key} #{SETTLED.key}
   }
 }

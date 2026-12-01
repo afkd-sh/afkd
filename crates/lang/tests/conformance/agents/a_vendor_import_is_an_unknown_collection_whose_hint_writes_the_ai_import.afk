@@ -4,7 +4,7 @@
 // import, whose hint is the `ai` import to write in its place, `as` and all. The import
 // still binds the kind's package, so the agents of both kinds, a typed one, its session and
 // its call's result report nothing more.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 import "vendor:claude" // error: unknown collection "vendor" // hint: write import "ai:claude"
 import "vendor:codex" as cx // error: unknown collection "vendor" // hint: write import "ai:codex" as cx
 
@@ -21,7 +21,7 @@ site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
     notes := claude.session(finder, key="files")
-    review: result[str, cx.Error] = ask reviewer("review #{count(finder)} files")
-    $ echo "#{len(ok(ask notes("again")) ?? [])} #{ok(review) ?? ""}"
+    review: result[str, cx.Error] = ask reviewer("review #{int.to_str(count(finder))} files")
+    $ echo "#{int.to_str(len(ok(ask notes("again")) ?? []))} #{ok(review) ?? ""}"
   }
 }

@@ -5,7 +5,7 @@
 // item and a `T?`, and a match takes `Ok(v)`, `Err(e)`, `Ok(_)`, `Err(_)` and `_`.
 // `ok(…) ??` still reads the value, and an enum's own plain `Ok` member, which carries no value,
 // is built and matched alone.
-import "std:fs"; import "std:io"
+import "std:fs"; import "std:io"; import "std:int"; import "std:bool"
 
 Lookup :: struct {
   name: str,
@@ -30,7 +30,7 @@ listing :: proc(path: str) -> result[str, fs.Error]? {
 
 report :: proc(r: result[int, str]) -> str {
   match r {
-    Ok(lane) => "lane #{lane + 1 - 1}"
+    Ok(lane) => "lane #{int.to_str(lane + 1 - 1)}"
     Err(e) => "✗ #{e}"
   }
 }
@@ -62,12 +62,12 @@ main :: proc() {
   lookup := Lookup{ name: "web", lane: Err("not yet") }
   lanes: list[result[int, str]] = [ Ok(2), Err("down — 停止"), first, missing, lookup.lane ]
   for r in lanes {
-    io.println("#{report(r)} #{worked(r)} #{first_lane(r)}")
+    io.println("#{report(r)} #{bool.to_str(worked(r))} #{int.to_str(first_lane(r))}")
   }
   io.println(report(Ok(7)))
   io.println(report(Err("by hand — 手作業")))
   fallback := ok(lane_of("web")) ?? 0
-  io.println("#{fallback}")
+  io.println("#{int.to_str(fallback)}")
   found := listing("/srv/ノート")
   if found != nil {
     match found {

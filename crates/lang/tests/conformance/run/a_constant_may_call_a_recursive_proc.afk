@@ -1,7 +1,7 @@
 // case: run
 // spec: 5.2, 6.3
 // A constant may call a proc that calls itself: it runs at load, under the load's own limit.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:int"
 
 fact :: proc(n: int) -> int {
   if n <= 1 {
@@ -14,6 +14,6 @@ FACTORIAL :: fact(5)
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{FACTORIAL}
+    $ echo #{int.to_str(FACTORIAL)}
   }
 }

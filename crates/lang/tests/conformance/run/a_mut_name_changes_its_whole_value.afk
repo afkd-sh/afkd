@@ -4,7 +4,7 @@
 // destructuring `=`, a field, an item and `map.delete` change it, a field of a field and an
 // item of an item through it too, and so does a name an arm binds. A proc changes what it is
 // passed through a local it copies it into, `mut t := tries`.
-import "afkd"; import "svc:manual"; import "std:map"
+import "afkd"; import "svc:manual"; import "std:map"; import "std:int"; import "std:duration"
 
 Point :: struct { x: int, y: int }
 Box :: struct { name: str, at: Point }
@@ -46,23 +46,23 @@ site :: service(manual) {
     xs[0] = 9
     m["k"] = 4
     map.delete(mut m, "gone")
-    $ echo #{n} #{label} #{left} #{a} #{b} #{s.x} #{xs[0] ?? 0} #{len(m)} #{m["k"] ?? 0}
+    $ echo #{int.to_str(n)} #{label} #{duration.to_str(left)} #{int.to_str(a)} #{int.to_str(b)} #{int.to_str(s.x)} #{int.to_str(xs[0] ?? 0)} #{int.to_str(len(m))} #{int.to_str(m["k"] ?? 0)}
 
     mut box := Box{ name: "角 ✓", at: Point{ x: 0, y: 0 } }
     mut grid := [ [ 1, 2 ], [ 3, 4 ] ]
     box.at.x = 6
     grid[1][0] = 8
-    $ echo #{box.name} #{box.at.x} #{(grid[1] ?? [ ])[0] ?? 0}
+    $ echo #{box.name} #{int.to_str(box.at.x)} #{int.to_str((grid[1] ?? [ ])[0] ?? 0)}
 
     match lookup("日本語") {
       Ok(mut v) => {
         v = v + 1
-        $ echo arm #{v}
+        $ echo arm #{int.to_str(v)}
       }
       Err(_) => { }
     }
 
     tries, pause := wait(1, pause=9s)
-    $ echo #{tries} #{pause}
+    $ echo #{int.to_str(tries)} #{duration.to_str(pause)}
   }
 }

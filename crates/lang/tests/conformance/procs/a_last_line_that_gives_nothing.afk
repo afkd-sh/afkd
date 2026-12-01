@@ -2,10 +2,10 @@
 // spec: 4.8, 4.10
 // A proc that declares a return type and ends on a line that gives no value, a call that
 // returns nothing or a `$` line, which is never a value, is told so at that line.
-import "afkd"; import "std:io"
+import "afkd"; import "std:io"; import "std:int"
 
 report :: proc(n: int) -> int {
-  io.println("✓ 完了 #{n}") // error: proc "report" returns int, but its last line gives nothing // hint: end the body on an int, or return one with return …
+  io.println("✓ 完了 #{int.to_str(n)}") // error: proc "report" returns int, but its last line gives nothing // hint: end the body on an int, or return one with return …
 }
 
 verify :: proc(dir: str) -> afkd.Process_Result {
