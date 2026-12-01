@@ -72,9 +72,10 @@ const BOUNDS: Bounds = Bounds {
 };
 
 /// The bounds of a case that fills a whole file with literals nested 100 deep: 10 s of CPU
-/// time, and 60 s of wall clock. Such a case takes under 0.75 s idle on a 32-core host, 1.9 s
-/// at a load of twice its cores, and 2.8 s on a loaded 8-core host: past half of [`BOUNDS`],
-/// but inside half of this. A pass quadratic in the file's million literals runs far past it.
+/// time, and 60 s of wall clock. Such a case takes 1.6 to 1.9 s of CPU on an 8-core host at
+/// its usual load, and more as the host's load grows: that leaves little of half of
+/// [`BOUNDS`] spare, and plenty of half of this. A pass quadratic in the file's million
+/// literals runs far past it.
 const FULL_FILE_BOUNDS: Bounds = Bounds {
     cpu: Duration::from_secs(10),
     wall: Duration::from_secs(60),
@@ -726,8 +727,9 @@ fn expansion() -> Vec<Adversary> {
         ),
         // Written without spaces, it holds the most values a file can. It ran the load out
         // of the address space before maps were held as sorted lists and the parser cut
-        // each literal's spare room. It and its struct twin take over a quarter of
-        // `BOUNDS` idle on a slow host, so both are held to `FULL_FILE_BOUNDS`.
+        // each literal's spare room. It and its struct twin take 1.6 and 1.9 s of CPU on an
+        // 8-core host at its usual load, over a third of `BOUNDS`, so both are held to
+        // `FULL_FILE_BOUNDS`.
         Adversary::new(
             "expansion/a_4_mib_file_of_tight_map_literals_100_deep",
             entry(tight_maps),

@@ -360,6 +360,21 @@ impl<'a> Checker<'a> {
         ty: &Type,
         expected: Option<&Type>,
     ) -> Option<(Reading, Type)> {
+        // A literal with no brackets of a struct that takes no type parameters, named by a
+        // word `named_type` found to be that struct, reads no types: the declaration is not
+        // looked up again.
+        if let (true, Type::Struct { args, .. }, [word]) =
+            (written.is_empty(), ty, name.segments.as_slice())
+        {
+            let plain = self
+                .named_structs
+                .borrow()
+                .get(&sc.file)
+                .is_some_and(|names| names.contains_key(word.name.as_str()));
+            if args.is_empty() && plain {
+                return None;
+            }
+        }
         // The declaration is looked up once, where `generic_struct` and then `generic_alias`
         // would each look it up again.
         let found = self

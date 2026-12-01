@@ -398,9 +398,7 @@ fn expr_names(names: &mut Names<'_>, expr: &Expr) {
         }
         _ => {}
     }
-    for inner in expr.subexprs() {
-        expr_names(names, inner);
-    }
+    expr.each_subexpr(|inner| expr_names(names, inner));
 }
 
 /// The names declared in the branches of a `parallel`, a statement or a value.

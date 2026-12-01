@@ -1469,6 +1469,34 @@ impl Expr {
         }
     }
 
+    /// Calls `visit` on each of [`Expr::subexprs`], in its order. A list, a map and a struct
+    /// literal, which a file may write by the hundred thousand, are walked in place; a walk of
+    /// them makes no list of the parts of each.
+    pub fn each_subexpr<'s>(&'s self, mut visit: impl FnMut(&'s Self)) {
+        match &self.kind {
+            ExprKind::List(items) => {
+                for item in items {
+                    visit(item);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for entry in entries {
+                    visit(&entry.value);
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    visit(&field.value);
+                }
+            }
+            _ => {
+                for sub in self.subexprs() {
+                    visit(sub);
+                }
+            }
+        }
+    }
+
     /// [`Expr::subexprs`], to change.
     pub fn subexprs_mut(&mut self) -> Vec<&mut Self> {
         match &mut self.kind {

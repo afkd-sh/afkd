@@ -484,6 +484,9 @@ struct Checker<'a> {
     binds_past: bool,
     /// Each struct's fields, once typed: [`Checker::struct_fields`].
     struct_fields: RefCell<HashMap<DeclKey, Rc<[StructField<'a>]>>>,
+    /// The struct type each one-word name written in a file named, once: [`Checker::named_type`]
+    /// of the name of a struct literal, which every literal of a file asks again.
+    named_structs: RefCell<HashMap<FileId, HashMap<String, Type>>>,
     /// Every service and queue of the program, in declaration order.
     daemon_names: Vec<DaemonName>,
     /// Each enum's members, once typed: [`Checker::enum_members`].
@@ -1105,6 +1108,7 @@ impl<'a> Checker<'a> {
             binds: HashMap::new(),
             binds_past: false,
             struct_fields: RefCell::default(),
+            named_structs: RefCell::default(),
             daemon_names: Vec::new(),
             enum_members: RefCell::default(),
             alias_types: RefCell::default(),
@@ -1941,7 +1945,6 @@ impl<'a> Checker<'a> {
             return Type::Unknown;
         }
         let mut frames = vec![(decl, self.const_deps(decl), 0)];
-        let mut ty = Type::Unknown;
         while let Some((decl, deps, next)) = frames.last_mut() {
             if let Some(&dep) = deps.get(*next) {
                 *next += 1;
@@ -1954,9 +1957,10 @@ impl<'a> Checker<'a> {
             }
             let decl = *decl;
             frames.pop();
-            ty = self.type_const(decl);
+            self.type_const(decl);
         }
-        ty
+        // Only the root's type is asked for; each constant it read below it was kept as typed.
+        self.consts.get(&k).cloned().unwrap_or(Type::Unknown)
     }
 
     /// Types constant `decl`, being typed until now, from its value. A type that nests
@@ -1965,7 +1969,7 @@ impl<'a> Checker<'a> {
     /// reported only for a type that grew past the bound alone: a value that crossed it
     /// was reported by the evaluator and has none, and an `Unknown` inside was reported
     /// at a cut below.
-    fn type_const(&mut self, decl: &'a ast::Decl) -> Type {
+    fn type_const(&mut self, decl: &'a ast::Decl) {
         let mut ty = match &decl.value {
             DeclValue::Const(value) => {
                 let mut sc = self.site_scope(decl, Site::LoadTime);
@@ -1983,8 +1987,7 @@ impl<'a> Checker<'a> {
         }
         let k = key(decl);
         self.typing.remove(&k);
-        self.consts.insert(k, ty.clone());
-        ty
+        self.consts.insert(k, ty);
     }
 
     /// The constants `decl`'s value reads, in the order typing it reads them.
@@ -2808,6 +2811,22 @@ impl<'a> Checker<'a> {
     ///
     /// [`StdBindings::std_type`]: crate::collection::StdBindings::std_type
     fn named_type(&self, file: FileId, name: &QName) -> Type {
+        // Where the program has no type parameter and no local definition, a name of one word
+        // names the same type wherever the file writes it, so the struct it names is looked up
+        // once.
+        let word = match name.segments.as_slice() {
+            [word]
+                if self.resolved.type_vars.is_empty() && self.resolved.locals.defs.is_empty() =>
+            {
+                Some(word.name.as_str())
+            }
+            _ => None,
+        };
+        let known =
+            word.and_then(|word| self.named_structs.borrow().get(&file)?.get(word).cloned());
+        if let Some(known) = known {
+            return known;
+        }
         if let Some(var) = self.resolved.type_vars.get(&(file, name.span)) {
             return Type::Var(Arc::clone(var));
         }
@@ -2816,12 +2835,20 @@ impl<'a> Checker<'a> {
                 // A struct that takes type parameters is named with an `Unknown` for each,
                 // which the brackets it is written with fill in (§5.8).
                 DeclValue::Struct(ref of) => {
-                    return Type::Struct {
+                    let ty = Type::Struct {
                         pkg: pkg.to_owned(),
                         name: decl.name.name.clone(),
                         local: self.local_key(file, decl),
                         args: vec![Type::Unknown; of.type_params.len()],
+                    };
+                    if let Some(word) = word {
+                        self.named_structs
+                            .borrow_mut()
+                            .entry(file)
+                            .or_default()
+                            .insert(word.to_owned(), ty.clone());
                     }
+                    return ty;
                 }
                 DeclValue::Enum(_) => return enum_type(pkg, decl, self.local_key(file, decl)),
                 // One that takes type parameters, named with none, is its type with each
@@ -4849,7 +4876,8 @@ impl<'a> Checker<'a> {
         }
         // Typed on demand too: a default that builds this struct is typed in a walk that
         // may reach it first.
-        if let Some((decl, _)) = self.struct_decl(&ty) {
+        let struct_decl = self.struct_decl(&ty);
+        if let Some((decl, _)) = struct_decl {
             self.type_struct_defaults(decl);
         }
         let Some(declared) = self.struct_fields(&ty) else {
@@ -4955,7 +4983,7 @@ impl<'a> Checker<'a> {
             }
         }
         // A field with a default, or written `T?`, may be left out (§2.5).
-        let decls = self.struct_decl(&ty).map(|(_, of)| &of.fields);
+        let decls = struct_decl.map(|(_, of)| &of.fields);
         let missing: Vec<&str> = declared
             .iter()
             .zip(&set)
@@ -5431,7 +5459,10 @@ impl<'a> Checker<'a> {
             let Some(names) = resolved.packages.get(pkg) else {
                 continue;
             };
-            for (name, top) in &names.names {
+            for name in &names.enums {
+                let Some(top) = names.names.get(name) else {
+                    continue;
+                };
                 if let DeclValue::Enum(decl) = &top.decl.value {
                     visit(format!("{prefix}{name}"), &declared_members(decl));
                 }

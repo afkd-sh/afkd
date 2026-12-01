@@ -94,18 +94,22 @@ impl CodeLines {
     fn new(source: &SourceFile) -> Self {
         let last = source.line(source.text().len());
         let mut code = vec![false; last + 1];
+        // The tokens come in order, so each line is found from the one before it.
+        let mut at = 1;
         for token in lexer::lex(source.text()).tokens {
             let (first, end) = match token.kind {
                 TokenKind::Newline | TokenKind::Eof => continue,
                 TokenKind::Str(_) | TokenKind::Fenced(_) => {
-                    let first = source.line(token.span.start);
+                    let first = source.line_from(at, token.span.start);
                     (first, first)
                 }
-                _ => (
-                    source.line(token.span.start),
-                    source.line(token.span.end.saturating_sub(1).max(token.span.start)),
-                ),
+                _ => {
+                    let first = source.line_from(at, token.span.start);
+                    let end = token.span.end.saturating_sub(1).max(token.span.start);
+                    (first, source.line_from(first, end))
+                }
             };
+            at = end;
             for line in &mut code[first..=end] {
                 *line = true;
             }

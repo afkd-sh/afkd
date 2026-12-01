@@ -648,6 +648,25 @@ impl SourceFile {
         self.line_starts.partition_point(|&start| start <= offset)
     }
 
+    /// [`line`](Self::line) of `offset`, found by walking on from `from`, the line of an offset
+    /// before it. A walk over offsets in order, as a file's tokens are, costs a step for each
+    /// line it passes and not a search of every line for each offset. An offset before the
+    /// line `from` starts is searched for as `line` does.
+    pub(crate) fn line_from(&self, from: usize, offset: usize) -> usize {
+        let mut line = from.clamp(1, self.line_starts.len());
+        if self.line_start(line) > offset {
+            return self.line(offset);
+        }
+        while self
+            .line_starts
+            .get(line)
+            .is_some_and(|&next| next <= offset)
+        {
+            line += 1;
+        }
+        line
+    }
+
     fn line_start(&self, line: usize) -> usize {
         self.line_starts[line - 1]
     }
@@ -733,6 +752,31 @@ mod tests {
         ];
         for diagnostic in &diagnostics {
             assert_eq!(diagnostic.to_json(&file), by_serde(diagnostic, &file));
+        }
+    }
+
+    #[test]
+    fn line_from_walks_on_from_a_line_and_agrees_with_line() {
+        // Lines start at bytes 0, 2, 5 and 6; the text ends at byte 9.
+        let file = SourceFile::new("a.afk", "a\nbb\n\nccc");
+        // A walk forward across lines, from the line the offset is on or an earlier one.
+        assert_eq!(file.line_from(1, 0), 1);
+        assert_eq!(file.line_from(1, 3), 2);
+        assert_eq!(file.line_from(2, 5), 3);
+        assert_eq!(file.line_from(1, 8), 4);
+        assert_eq!(file.line_from(4, 9), 4);
+        // An offset before the line `from` starts falls back to `line`.
+        assert_eq!(file.line_from(4, 0), 1);
+        assert_eq!(file.line_from(3, 3), 2);
+        // A `from` past the last line, or before the first, is clamped.
+        assert_eq!(file.line_from(99, 8), 4);
+        assert_eq!(file.line_from(99, 1), 1);
+        assert_eq!(file.line_from(0, 6), 4);
+        // Every offset, from every line, is on the line `line` gives.
+        for from in 0..=6 {
+            for offset in 0..=file.text().len() + 1 {
+                assert_eq!(file.line_from(from, offset), file.line(offset));
+            }
         }
     }
 

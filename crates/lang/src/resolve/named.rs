@@ -50,9 +50,28 @@ impl<'p> Resolver<'p, '_> {
         let [first, rest @ ..] = name.segments.as_slice() else {
             return;
         };
+        // A one-word name is recorded once for each file and owner, where no local definition
+        // is in scope.
+        let word = rest.is_empty() && self.written_memo_holds();
+        if word
+            && self
+                .written
+                .named
+                .get(&file)
+                .is_some_and(|named| named.contains(first.name.as_str()))
+        {
+            return;
+        }
         let Some(target) = self.lookup(file, &first.name) else {
             return;
         };
+        if word {
+            self.written
+                .named
+                .entry(file)
+                .or_default()
+                .insert(first.name.clone());
+        }
         self.name_target(file, &first.name, target);
         if let (Target::Package(pkg), [ty, ..]) = (target, rest) {
             self.name_member(file, pkg, &ty.name);

@@ -1280,9 +1280,7 @@ impl<'p> Resolver<'p, '_> {
                 _ => {}
             }
         }
-        for sub in expr.subexprs() {
-            self.called_procs(file, sub, out);
-        }
+        expr.each_subexpr(|sub| self.called_procs(file, sub, out));
     }
 
     /// Adds to `deps` what `proc`, called through `path`, reads, and what every proc it

@@ -1600,7 +1600,9 @@ impl<'p> Resolver<'p, '_> {
             }
         }
         // A literal of a plugin's struct takes the default of each field it leaves out (§16.3).
-        if let Some(of) = self.plugin_struct(cx.file, name) {
+        // A name that ends at a struct of the config's own names no plugin's.
+        let plugin = found.is_none().then(|| self.plugin_struct(cx.file, name));
+        if let Some(of) = plugin.flatten() {
             let count = written.len();
             let written = Entries::first_wins(written);
             return (whole && written.len() == count)

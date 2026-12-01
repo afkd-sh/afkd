@@ -294,6 +294,9 @@ pub(crate) struct LocalDef<'p> {
 pub struct PackageNames<'p> {
     /// By name.
     pub names: BTreeMap<String, Declared<'p>>,
+    /// The names of its enums, in name order, which a search for an enum's member walks
+    /// instead of every name.
+    pub enums: Vec<String>,
 }
 
 /// One top-level declaration: a constant, definition or proc.
@@ -863,6 +866,9 @@ pub(crate) struct Resolver<'p, 'o> {
     files: BTreeMap<FileId, FileScope>,
     /// Each package's top-level names, but for package main's `main` procs.
     pub(crate) tables: HashMap<&'p str, BTreeMap<&'p str, Top<'p>>>,
+    /// The names of each package's enums, in the order of its table, once the tables are
+    /// built: what a search for the enums that have a member walks instead of the table.
+    enum_names: HashMap<&'p str, Vec<&'p str>>,
     /// Package main's top-level `main` proc of each file that declares one: local to its
     /// file, so each file may declare its own and no other file can name it (§3.7).
     mains: BTreeMap<FileId, Top<'p>>,
@@ -956,6 +962,42 @@ pub(crate) struct Resolver<'p, 'o> {
     named: HashSet<(&'p str, &'p str)>,
     /// The import bindings some name reached, as `(file, binding)`.
     imports_named: HashSet<(FileId, String)>,
+    /// What the single-word type and literal names written outside any local definition
+    /// resolved to, once for each file, name and owner.
+    written: WrittenMemo<'p>,
+}
+
+/// What a name written outside every local definition's scope and every test names, which
+/// depends only on the file it is written in, the name and the owner being walked: a
+/// constant of 500,000 struct literals looks `W` up once, not 500,000 times.
+#[derive(Default)]
+struct WrittenMemo<'p> {
+    /// The owner the entries below were found under; an entry is dropped when it changes.
+    owner: Option<(&'p str, &'p str)>,
+    /// The struct each literal's name ends at, by file and name.
+    structs: HashMap<FileId, HashMap<String, (&'p str, &'p ast::Decl)>>,
+    /// The names recorded as named, by file.
+    named: HashMap<FileId, HashSet<String>>,
+    /// The names [`Resolver::check_type_name`] found to be a struct, enum or alias, by file.
+    types: HashMap<FileId, HashSet<String>>,
+}
+
+impl Resolver<'_, '_> {
+    /// Whether what a name resolves to may be read from [`WrittenMemo`]: no local definition
+    /// is in scope and no test is being walked, the two states that change an answer besides
+    /// the file and the name, and the owner, which clears the memo when it changes.
+    fn written_memo_holds(&mut self) -> bool {
+        if self.scope.is_some() || self.in_test.is_some() {
+            return false;
+        }
+        if self.written.owner != self.owner {
+            self.written = WrittenMemo {
+                owner: self.owner,
+                ..WrittenMemo::default()
+            };
+        }
+        true
+    }
 }
 
 impl<'p, 'o> Resolver<'p, 'o> {
@@ -972,6 +1014,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             names: HashMap::new(),
             files: BTreeMap::new(),
             tables: HashMap::new(),
+            enum_names: HashMap::new(),
             mains: BTreeMap::new(),
             folded: HashMap::new(),
             memo: Memo::default(),
@@ -1015,6 +1058,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             owner: None,
             named: HashSet::new(),
             imports_named: HashSet::new(),
+            written: WrittenMemo::default(),
         }
     }
 
@@ -1477,6 +1521,18 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 }
             }
         }
+        self.enum_names = self
+            .tables
+            .iter()
+            .map(|(&pkg, table)| {
+                let enums = table
+                    .iter()
+                    .filter(|(_, top)| matches!(top.decl.value, DeclValue::Enum(_)))
+                    .map(|(&name, _)| name)
+                    .collect();
+                (pkg, enums)
+            })
+            .collect();
         // Package main's `main` procs are not among its folded names. A name differing
         // from `main` only in case is one mistake however many files declare a `main`, so
         // it is reported once, at the first.
@@ -2486,6 +2542,15 @@ impl<'p> Resolver<'p, '_> {
         file: FileId,
         name: &QName,
     ) -> Option<(&'p str, &'p ast::Decl)> {
+        // A name of one word, written where no local definition is in scope, ends at the same
+        // struct each time, and has been recorded as named the first.
+        let word = match name.segments.as_slice() {
+            [ty] if self.written_memo_holds() => Some(ty.name.as_str()),
+            _ => None,
+        };
+        if let Some(known) = word.and_then(|word| self.written.structs.get(&file)?.get(word)) {
+            return Some(*known);
+        }
         let found = self
             .decl_named(file, name)
             .and_then(|(pkg, decl)| self.literal_end(file, pkg, decl));
@@ -2495,6 +2560,13 @@ impl<'p> Resolver<'p, '_> {
                 self.name_written(file, name);
             }
             _ => self.check_type_name(file, name, TypeUse::Literal),
+        }
+        if let (Some(word), Some(found)) = (word, found) {
+            self.written
+                .structs
+                .entry(file)
+                .or_default()
+                .insert(word.to_owned(), found);
         }
         found
     }
@@ -2508,6 +2580,27 @@ impl<'p> Resolver<'p, '_> {
     /// import, and the old spellings `core.Run` and `Process_Result`, are errors; the
     /// retired `afkd.Result` names its replacement.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
+        // A one-word name already found to be a struct, enum or alias, where no type parameter
+        // is in play and no local definition is in scope, is found again and checks nothing more.
+        let word = match name.segments.as_slice() {
+            [word]
+                if used != TypeUse::Header
+                    && self.type_params.is_empty()
+                    && self.hidden_type_params.is_empty()
+                    && self.written_memo_holds() =>
+            {
+                Some(word.name.as_str())
+            }
+            _ => None,
+        };
+        if word.is_some_and(|word| {
+            self.written
+                .types
+                .get(&file)
+                .is_some_and(|types| types.contains(word))
+        }) {
+            return;
+        }
         // A type parameter of the proc being walked, before any type of its name (§8.7).
         if let [word] = name.segments.as_slice() {
             if let Some(var) = self.type_params.iter().find(|var| var.name == word.name) {
@@ -2551,6 +2644,12 @@ impl<'p> Resolver<'p, '_> {
         {
             if used == TypeUse::Header {
                 self.not_a_struct(file, name, Some(value));
+            } else if let Some(word) = word {
+                self.written
+                    .types
+                    .entry(file)
+                    .or_default()
+                    .insert(word.to_owned());
             }
             return;
         }
@@ -3795,7 +3894,16 @@ impl<'p> Resolver<'p, '_> {
             let Some(table) = self.tables.get(pkg) else {
                 continue;
             };
-            for (declared, top) in table {
+            // Only the enums, which the table's names are indexed for once it is built: a
+            // package of 10,000 constants is not walked for each name a constant reads.
+            let declared: Vec<_> = match self.enum_names.get(pkg) {
+                Some(enums) => enums
+                    .iter()
+                    .filter_map(|name| table.get_key_value(name))
+                    .collect(),
+                None => table.iter().collect(),
+            };
+            for (declared, top) in declared {
                 if let DeclValue::Enum(decl) = &top.decl.value {
                     let members: Vec<&str> =
                         decl.members.iter().map(|m| m.name.name.as_str()).collect();
@@ -4891,7 +4999,9 @@ impl<'p> Resolver<'p, '_> {
                     (name.to_owned(), declared)
                 })
                 .collect();
-            packages.insert(pkg.to_owned(), PackageNames { names });
+            let enums = self.enum_names.get(pkg).cloned().unwrap_or_default();
+            let enums = enums.into_iter().map(str::to_owned).collect();
+            packages.insert(pkg.to_owned(), PackageNames { names, enums });
         }
         let mut struct_defaults = HashMap::new();
         for (&pkg, table) in &self.tables {

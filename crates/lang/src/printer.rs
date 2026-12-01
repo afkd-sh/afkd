@@ -161,6 +161,11 @@ pub fn droppable_returns(src: &str) -> Vec<Span> {
 /// each `return` [`fn@format`] drops is written. `file` is left as it is; the printer's
 /// own pass runs on a copy.
 pub(crate) fn needless_returns(file: &ast::File, src: &str) -> Vec<Span> {
+    // The pass drops only a `return` statement, so a file that never writes the word has
+    // none to find; the copy below, of every literal the file holds, is not made for it.
+    if !src.contains("return") {
+        return Vec::new();
+    }
     let mut file = file.clone();
     canon::apply(&mut file, src, &Markers::new(src), false, &|_| false)
 }
