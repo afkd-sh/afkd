@@ -1,5 +1,6 @@
-//! `std:test` and `test.fake_sh` (reference §14.28, §19.3, §19.6): a test that fakes `sh`,
-//! `exec` and `$` lines, what its fakes answer, and what a faked test may still not reach.
+//! `std:test`, `test.fake_sh` and `test.fake_http` (reference §14.28, §19.3, §19.6): a test
+//! that fakes `sh`, `exec` and `$` lines and the network, what its fakes answer, and what a
+//! faked test may still not reach.
 
 use afkd_lang::Tests;
 
@@ -440,6 +441,382 @@ test "an err as a value is read, not failed" {
                 at("$ echo 1\n}\n\ntest \"an err as a value")
             ),
             "main an err as a value is read, not failed: ok".to_owned(),
+        ]
+    );
+}
+
+/// The answers `test.fake_http` gives, as a test writes them.
+#[test]
+fn an_http_answer_is_an_ok_response_or_an_err_message() {
+    let src = r#"import "std:test"
+
+test "answers" {
+  test.fake_http("https://api.example.com/*", Ok({ status: 200, body: "v2 日本" }))
+  test.fake_http("https://api.example.com/h", Ok({ status: 404, body: "", headers: { etag: "x" } }))
+  test.fake_http("https://down.example.com/*", Err({ message: "refused — 日本" }))
+  test.fake_http("*", Ok({ body: "reordered", status: 201, headers: { } }))
+}
+"#;
+    assert_eq!(check(src), "");
+}
+
+#[test]
+fn a_wrong_http_answer_is_a_type_error() {
+    let cases = [
+        (
+            "Ok({ status: \"200\", body: \"\" })",
+            "error: expected int, found str\n",
+            "",
+            1,
+        ),
+        (
+            "Ok({ status: 200, body: 1 })",
+            "error: expected str, found int\n",
+            "",
+            1,
+        ),
+        (
+            "Ok({ status: 200, body: \"\", headers: { a: 1 } })",
+            "error: expected str, found int\n",
+            "hint: write \"1\"",
+            1,
+        ),
+        (
+            "Err({ message: 2 })",
+            "error: expected str, found int\n",
+            "",
+            1,
+        ),
+        (
+            "Ok({ stat: 200, body: \"\" })",
+            "error: net.Http_Response has no field \"stat\"\n",
+            "hint: did you mean \"status\"?",
+            1,
+        ),
+        (
+            "Ok({ status: 200, body: \"\", zzz: 1 })",
+            "error: net.Http_Response has no field \"zzz\"\n",
+            "hint: its fields are status, headers and body",
+            1,
+        ),
+        (
+            "Err({ code: 1 })",
+            "error: net.Http_Error has no field \"code\"\n",
+            "hint: its fields are message",
+            2,
+        ),
+        (
+            "Err({ mesage: \"x\" })",
+            "error: net.Http_Error has no field \"mesage\"\n",
+            "hint: did you mean \"message\"?",
+            1,
+        ),
+        (
+            "Ok({ body: \"\" })",
+            "error: net.Http_Response is missing field \"status\"\n",
+            "hint: add status: … to the literal",
+            1,
+        ),
+        (
+            "Ok({ status: 200 })",
+            "error: net.Http_Response is missing field \"body\"\n",
+            "hint: add body: … to the literal",
+            1,
+        ),
+        (
+            "Ok({ })",
+            "error: net.Http_Response is missing fields \"status\" and \"body\"\n",
+            "hint: add status: …, body: … to the literal",
+            1,
+        ),
+        (
+            "Err({ })",
+            "error: net.Http_Error is missing field \"message\"\n",
+            "hint: add message: … to the literal",
+            1,
+        ),
+        (
+            "Ok(\"text\")",
+            "error: expected net.Http_Response, found str\n",
+            "",
+            1,
+        ),
+        (
+            "Err(\"boom\")",
+            "error: expected net.Http_Error, found str\n",
+            "",
+            1,
+        ),
+    ];
+    for (answer, said, hint, errors) in cases {
+        let src = format!(
+            "import \"std:test\"\n\ntest \"t\" {{\n  test.fake_http(\"https://a.test/*\", {answer})\n}}\n"
+        );
+        let report = check(&src);
+        assert!(report.contains(said), "{answer}:\n{report}");
+        assert!(report.contains(hint), "{answer}:\n{report}");
+        assert_eq!(
+            report.matches(": error: ").count(),
+            errors,
+            "{answer}:\n{report}"
+        );
+    }
+}
+
+#[test]
+fn a_brace_literal_is_a_map_anywhere_but_a_fake_https_answer() {
+    let src = r#"import "std:net"
+
+refused :: proc() -> result[net.Http_Response, net.Http_Error] {
+  return Err({ message: "x" })
+}
+"#;
+    let report = check(src);
+    assert!(
+        report.contains("error: expected net.Http_Error, found map[str, str]"),
+        "{report}"
+    );
+    // A `test.fake_sh` answer is no response: its `Ok` takes text.
+    let report = check(
+        "import \"std:test\"\n\ntest \"t\" {\n  test.fake_sh(\"*\", Ok({ status: 200, body: \"\" }))\n}\n",
+    );
+    assert!(
+        report.contains("error: expected str, found map["),
+        "{report}"
+    );
+}
+
+#[test]
+fn test_fake_http_outside_a_test_block_is_the_one_error() {
+    let src = r#"import "std:test"
+
+go :: proc() {
+  test.fake_http("https://a.test/*", Ok({ status: 200, body: "日本" }))
+}
+
+piped :: proc() {
+  "https://a.test/*" |> test.fake_http(Ok({ status: 200, body: "" }))
+}
+
+LIMIT :: test.fake_http("https://a.test/*", Err({ message: "x" }))
+"#;
+    let report = check(src);
+    assert_eq!(
+        report
+            .matches("error: test.fake_http is only for tests\n")
+            .count(),
+        3,
+        "{report}"
+    );
+    assert_eq!(
+        report.matches("  hint: call it in a test block\n").count(),
+        3,
+        "{report}"
+    );
+    assert_eq!(report.matches(": error: ").count(), 3, "{report}");
+    assert!(!report.contains("cannot run at load"), "{report}");
+}
+
+/// A config with the procs a faked test reaches `net.http_get`, `net.http_post` and
+/// `net.http_request` through: each is read by a `match`, and `collect` calls them in turn.
+const NET_PROCS: &str = r##"import "std:test"
+import "std:net"
+import "std:int"
+
+page :: proc(url: str) -> str {
+  match net.http_get(url) {
+    Ok(r) => return "#{int.to_str(r.status)} #{r.body} #{int.to_str(len(r.headers))}"
+    Err(e) => return "err #{e.message}"
+  }
+}
+
+send :: proc(url: str) -> str {
+  match net.http_post(url, "{\"n\": 1}", headers={ X: "1" }, timeout=5s) {
+    Ok(r) => return "#{int.to_str(r.status)} #{r.body} #{int.to_str(len(r.headers))}"
+    Err(e) => return "err #{e.message}"
+  }
+}
+
+call :: proc(method: str, url: str) -> str {
+  match net.http_request(method, url, body="b") {
+    Ok(r) => return "#{int.to_str(r.status)} #{r.body} #{int.to_str(len(r.headers))}"
+    Err(e) => return "err #{e.message}"
+  }
+}
+
+collect :: proc(base: str) -> str {
+  a := page("#{base}/a")
+  b := send("#{base}/b")
+  c := call("PURGE", "#{base}/c")
+  return "#{a}|#{b}|#{c}"
+}
+"##;
+
+/// `NET_PROCS` and `tests`, as one source.
+fn with_net_tests(tests: &str) -> String {
+    format!("{NET_PROCS}\n{tests}")
+}
+
+#[test]
+fn a_faked_test_loads_and_passes_through_net_calls_in_a_chain_of_procs() {
+    let src = with_net_tests(
+        r#"test "a chain of procs is answered, whatever the method" {
+  test.fake_http("https://api.example.com/*", Ok({ status: 200, body: "v2 日本" }))
+  out := collect("https://api.example.com")
+  if out != "200 v2 日本 0|200 v2 日本 0|200 v2 日本 0" {
+    fail("got #{out}")
+  }
+}
+
+test "the last fake set answers, by the whole URL" {
+  test.fake_http("https://api.example.com/*", Ok({ status: 200, body: "first" }))
+  test.fake_http("https://api.example.com/b", Ok({ status: 201, body: "日本", headers: { etag: "x" } }))
+  a := page("https://api.example.com/a")
+  b := send("https://api.example.com/b")
+  c := call("DELETE", "https://api.example.com/b")
+  d := page("https://api.example.com/b")
+  test.fake_http("*", Ok({ status: 202, body: "all" }))
+  e := page("https://api.example.com/b")
+  if a != "200 first 0" || b != "201 日本 1" || c != b || d != b || e != "202 all 0" {
+    fail("got #{a} #{b} #{c} #{d} #{e}")
+  }
+}
+
+test "an err answer is read by a match" {
+  test.fake_http("https://down.example.com/*", Err({ message: "refused — 日本" }))
+  test.fake_http("https://api.example.com/*", Ok({ status: 500, body: "" }))
+  a := page("https://down.example.com/a")
+  b := send("https://down.example.com/b")
+  c := call("GET", "https://down.example.com/c")
+  d := page("https://api.example.com/a")
+  if a != "err refused — 日本" || b != a || c != a || d != "500  0" {
+    fail("got #{a} #{b} #{c} #{d}")
+  }
+}
+
+test "a call in the body is answered, a star takes slashes and the URL is matched whole" {
+  test.fake_http("https://x.test/*/v?", Ok({ status: 200, body: "q" }))
+  test.fake_http("https://x.test/*/v", Ok({ status: 200, body: "plain" }))
+  r := net.http_get("https://x.test/a/b c/v")
+  if Ok(resp) := r {
+    if resp.body != "plain" {
+      fail("got #{resp.body}")
+    }
+  }
+}
+
+test "a sh fake alone answers no URL" {
+  test.fake_sh("*", Ok(""))
+  out := collect("https://api.example.com")
+  fail("got #{out}")
+}
+"#,
+    );
+    let (report, ran) = run(&src);
+    assert_eq!(report, "");
+    let get_line = line_of(&src, "match net.http_get(url)");
+    assert_eq!(
+        ran,
+        [
+            "main a chain of procs is answered, whatever the method: ok".to_owned(),
+            "main the last fake set answers, by the whole URL: ok".to_owned(),
+            "main an err answer is read by a match: ok".to_owned(),
+            "main a call in the body is answered, a star takes slashes and the URL is matched whole: ok".to_owned(),
+            format!("main a sh fake alone answers no URL: FAIL no test.fake_http answers https://api.example.com/a (daemon.afk:{get_line})"),
+        ]
+    );
+}
+
+#[test]
+fn the_same_net_tests_without_their_fake_keep_the_load_error() {
+    let src = with_net_tests(
+        r#"test "unfaked get" {
+  _ = collect("https://api.example.com")
+}
+
+test "unfaked post" {
+  _ = send("https://api.example.com/b")
+}
+
+test "unfaked request" {
+  _ = call("GET", "https://api.example.com/c")
+}
+
+test "unfaked in the body" {
+  _ = net.http_get("https://api.example.com/a")
+}
+"#,
+    );
+    let report = check(&src);
+    let at = |needle: &str| line_of(&src, needle);
+    for (test, what, line, through) in [
+        (
+            "unfaked get",
+            "net.http_get",
+            at("net.http_get(url)"),
+            ", through collect -> page",
+        ),
+        ("unfaked post", "net.http_post", at("net.http_post(url"), ""),
+        (
+            "unfaked request",
+            "net.http_request",
+            at("net.http_request(method"),
+            "",
+        ),
+        (
+            "unfaked in the body",
+            "net.http_get",
+            at("_ = net.http_get("),
+            "",
+        ),
+    ] {
+        let said = format!(
+            "error: test \"{test}\" cannot run at load: it reaches {what} at daemon.afk:{line}{through}\n"
+        );
+        assert!(report.contains(&said), "{said}\n{report}");
+    }
+    assert_eq!(report.matches(": error: ").count(), 4, "{report}");
+}
+
+#[test]
+fn a_net_call_no_fake_matches_fails_the_test_at_its_line() {
+    let src = with_net_tests(
+        r#"test "nothing matches" {
+  test.fake_http("https://api.example.com/*", Ok({ status: 200, body: "" }))
+  _ = page("https://other.example.com/a?q=日本")
+}
+
+test "a post nothing matches" {
+  test.fake_http("https://api.example.com/b", Ok({ status: 200, body: "" }))
+  _ = send("https://api.example.com/b/")
+}
+
+test "a request nothing matches" {
+  test.fake_http("*/a", Ok({ status: 200, body: "" }))
+  _ = call("PURGE", "https://api.example.com/c")
+}
+
+test "before any fake" {
+  _ = page("https://api.example.com/a")
+  test.fake_http("*", Ok({ status: 200, body: "" }))
+}
+"#,
+    );
+    let (report, ran) = run(&src);
+    assert_eq!(report, "");
+    let at = |needle: &str| line_of(&src, needle);
+    let (get, post, request) = (
+        at("match net.http_get(url)"),
+        at("match net.http_post(url"),
+        at("match net.http_request(method"),
+    );
+    assert_eq!(
+        ran,
+        [
+            format!("main nothing matches: FAIL no test.fake_http answers https://other.example.com/a?q=日本 (daemon.afk:{get})"),
+            format!("main a post nothing matches: FAIL no test.fake_http answers https://api.example.com/b/ (daemon.afk:{post})"),
+            format!("main a request nothing matches: FAIL no test.fake_http answers https://api.example.com/c (daemon.afk:{request})"),
+            format!("main before any fake: FAIL no test.fake_http answers https://api.example.com/a (daemon.afk:{get})"),
         ]
     );
 }

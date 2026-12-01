@@ -2192,6 +2192,12 @@ fn cases() -> Vec<Case> {
         )
         .tests(),
         main_case(
+            "check/a_fake_https_ok_misses_a_field",
+            "net.Http_Response is missing field \"status\"",
+            "import \"std:test\"\n\ntest \"t\" {\n  test.fake_http(\"https://api.example.com/*\", Ok({ body: \"v2\" }))\n}\n",
+        )
+        .tests(),
+        main_case(
             "check/condition_not_a_bool",
             "a condition is a bool, found str",
             "go :: proc(name: str) {\n  if name {\n    $ echo #{name}\n  }\n}\n",
@@ -4266,7 +4272,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 534;
+const SITES: usize = 535;
 
 #[test]
 fn the_catalogue_covers_every_site() {

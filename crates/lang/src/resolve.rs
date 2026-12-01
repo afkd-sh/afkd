@@ -19,7 +19,7 @@ use crate::ast::{
 };
 use crate::check::{check, CheckOptions};
 use crate::collection::{self, PackageRef, StdBindings, StdFix, StdFixKey, StdType};
-use crate::consts::{LoadSite, Memo, ReadBudget, Size, Value, Zone};
+use crate::consts::{Fakes, LoadSite, Memo, ReadBudget, Size, Value, Zone};
 use crate::diag::{Diagnostic, Lint, Severity, Span};
 use crate::frames::{Folded, Frames, Named};
 use crate::inspected::Inspected;
@@ -952,9 +952,10 @@ pub(crate) struct Resolver<'p, 'o> {
     /// What each `inspect` the running test reached wrote, by file and the call's span, which
     /// a call reached again must write too.
     pub(crate) reached: HashMap<(FileId, Span), String>,
-    /// The fakes the running test has set so far (§19.6), each `test.fake_sh`'s command
-    /// pattern and its answer, in the order they were set; `None` outside a running test.
-    pub(crate) fakes: Option<Vec<(String, Value)>>,
+    /// The fakes the running test has set so far (§19.6): each `test.fake_sh`'s command
+    /// pattern and its answer, and each `test.fake_http`'s URL pattern and its answer, in the
+    /// order they were set; `None` outside a running test.
+    pub(crate) fakes: Option<Fakes>,
     /// The shape of what each `inspect` is passed, from the checker, so a `str` that is an
     /// enum's member is written as one (§3.8). Empty where the load was not checked first.
     pub(crate) inspected: Inspected,

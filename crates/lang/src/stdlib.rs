@@ -139,6 +139,9 @@ enum StdTy {
     /// `result[str, afkd.Process_Error]`: the answer `test.fake_sh` gives a command (§14.28),
     /// whose `Err` takes a brace literal of the error's fields.
     FakeAnswer,
+    /// `result[net.Http_Response, net.Http_Error]`: the answer `test.fake_http` gives a URL
+    /// (§14.28), whose `Ok` and `Err` take a brace literal of their fields.
+    FakeHttpAnswer,
 }
 
 impl StdTy {
@@ -210,6 +213,10 @@ impl StdTy {
             Self::FakeAnswer => Type::Result(
                 Box::new(Type::String),
                 Box::new(Type::Error(ErrorOf::Process)),
+            ),
+            Self::FakeHttpAnswer => Type::Result(
+                Box::new(Type::HttpResponse),
+                Box::new(Type::Error(ErrorOf::Http)),
             ),
             Self::Sized
             | Self::AnyMap
@@ -532,6 +539,12 @@ impl StdFn {
     /// calls and nothing else may.
     pub(crate) fn only_for_tests(&self) -> bool {
         self.ns == Some(TEST)
+    }
+
+    /// Whether a faked test's `test.fake_http` fakes answer it (§19.6): `net.http_get`,
+    /// `net.http_post` and `net.http_request`.
+    pub(crate) fn answered_by_http_fakes(&self) -> bool {
+        self.ns == Some("net") && matches!(self.name, "http_get" | "http_post" | "http_request")
     }
 
     /// Whether it draws a random value (§14.20), which is only known at run time.
@@ -3023,6 +3036,25 @@ static FUNCTIONS: &[StdFn] = &[
          and runs nothing (§19.6)",
     )
     .giving("Nothing: it is a statement only."),
+    fun(
+        Some(TEST),
+        "fake_http",
+        &[
+            pos("url", StdTy::Str).described(
+                "The URL the fake answers: text in which `*` matches any text, `/` and spaces \
+                 included, and every other character stands for itself. The whole URL must \
+                 match, whatever the call's method.",
+            ),
+            pos("answer", StdTy::FakeHttpAnswer).described(
+                "What the URL gives: `Ok({ status: 200, body: \"…\" })`, whose `headers` are \
+                 `{ }` by default, or `Err({ message: \"…\" })`.",
+            ),
+        ],
+        None,
+        "in a test, answers every `net.http_get`, `net.http_post` and `net.http_request` whose \
+         URL matches `url`, and sends nothing (§19.6)",
+    )
+    .giving("Nothing: it is a statement only."),
 ];
 
 /// Members no namespace has that the checker recognises as meaning another: each is the
@@ -4468,6 +4500,43 @@ mod tests {
             assert_eq!(shapes, want, "net.{name}");
             assert_eq!(sig.rets, rets, "net.{name}");
         }
+    }
+
+    #[test]
+    fn fake_http_takes_a_url_and_an_http_answer() {
+        let fake = lookup(Some(TEST), "fake_http").unwrap();
+        assert!(fake.only_for_tests());
+        let answer = Type::Result(
+            Box::new(Type::HttpResponse),
+            Box::new(Type::Error(ErrorOf::Http)),
+        );
+        let sig = fake.signature();
+        let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+        assert_eq!(
+            shapes,
+            [
+                ("url", Some(&Type::String), false, Presence::Required),
+                ("answer", Some(&answer), false, Presence::Required),
+            ]
+        );
+        assert_eq!(sig.rets, Vec::<Type>::new());
+    }
+
+    #[test]
+    fn the_http_fakes_answer_the_three_net_calls_only() {
+        let answered: Vec<_> = FUNCTIONS
+            .iter()
+            .filter(|f| f.answered_by_http_fakes())
+            .map(|f| (f.ns, f.name))
+            .collect();
+        assert_eq!(
+            answered,
+            [
+                (Some("net"), "http_get"),
+                (Some("net"), "http_post"),
+                (Some("net"), "http_request"),
+            ]
+        );
     }
 
     #[test]

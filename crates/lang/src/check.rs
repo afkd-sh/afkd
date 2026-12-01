@@ -54,8 +54,8 @@ use crate::tool::{ProcTool, TOOLS};
 use crate::types::{
     agent_field, agent_fields, article, builtin_field, failure_field, kind_text, same_type,
     show_types, type_vars, with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy,
-    Presence, ProcParam, ProcSig, SigParam, Signature, Type, AGENT_TYPES, INTERPOLATES_HINT,
-    SERVICE_FIELDS,
+    Presence, ProcParam, ProcSig, SigParam, Signature, Type, AGENT_TYPES, ERROR_FIELDS,
+    HTTP_RESPONSE_FIELDS, INTERPOLATES_HINT, SERVICE_FIELDS,
 };
 
 use generic::{type_param_hint, Reading};
@@ -422,9 +422,10 @@ struct Checker<'a> {
     /// Each call typed `!`, `fail(…)` or a call of a proc that returns `!` (§8.1), by file
     /// and span, so a statement that is one ends its path.
     never_calls: HashSet<(FileId, Span)>,
-    /// Each brace literal that is the error of a `test.fake_sh`'s `Err(…)` answer, by file and
-    /// span: typed as an `afkd.Process_Error`, not as a map (§14.28).
-    fake_errors: HashSet<(FileId, Span)>,
+    /// Each brace literal that is a fake's answer, by file and span, with the type it is typed
+    /// as, not as a map (§14.28): `test.fake_sh`'s `Err(…)` is an `afkd.Process_Error`, and
+    /// `test.fake_http`'s `Ok(…)` and `Err(…)` a `net.Http_Response` and a `net.Http_Error`.
+    fake_literals: HashMap<(FileId, Span), Type>,
     /// The read a `mut` argument passes (§6.6), by file and span, which is the place the call
     /// writes: a list's item, typed as it is, never as a `T?` the read may be.
     mut_reads: HashSet<(FileId, Span)>,
@@ -1101,7 +1102,7 @@ impl<'a> Checker<'a> {
             agent_calls: HashSet::new(),
             asked: HashSet::new(),
             never_calls: HashSet::new(),
-            fake_errors: HashSet::new(),
+            fake_literals: HashMap::new(),
             mut_reads: HashSet::new(),
             float_sums: HashSet::new(),
             inspected: Inspected::default(),
@@ -4491,8 +4492,11 @@ impl<'a> Checker<'a> {
                 let values = items.iter().collect();
                 self.collection(sc, expr.span, values, expected.map(Type::non_nil), true)
             }
-            ExprKind::Map(entries) if self.fake_errors.contains(&(sc.file, expr.span)) => {
-                self.fake_error(sc, entries)
+            ExprKind::Map(entries) if self.fake_literals.contains_key(&(sc.file, expr.span)) => {
+                match self.fake_literals[&(sc.file, expr.span)].clone() {
+                    Type::Error(ErrorOf::Process) => self.fake_error(sc, entries),
+                    ty => self.fake_http_literal(sc, expr.span, entries, ty),
+                }
             }
             ExprKind::Map(entries) => {
                 let expected = expected.map(Type::non_nil);
@@ -7380,10 +7384,19 @@ impl<'a> Checker<'a> {
                 return vec![Type::Unknown];
             }
         };
-        // The brace literal of a fake's `Err({ … })` answer is the error's fields (§14.28).
-        if std.is_some_and(|f| f.only_for_tests() && f.name == "fake_sh") {
-            if let Some(fields) = Self::fake_answer_error(args) {
-                self.fake_errors.insert((sc.file, fields.span));
+        // The brace literal of a fake's `Ok({ … })` or `Err({ … })` answer is the fields of
+        // what it builds (§14.28).
+        if let Some(f) = std.filter(StdFn::only_for_tests) {
+            if let Some((ok, fields)) = Self::fake_answer_literal(args) {
+                let ty = match (f.name, ok) {
+                    ("fake_sh", false) => Some(Type::Error(ErrorOf::Process)),
+                    ("fake_http", true) => Some(Type::HttpResponse),
+                    ("fake_http", false) => Some(Type::Error(ErrorOf::Http)),
+                    _ => None,
+                };
+                if let Some(ty) = ty {
+                    self.fake_literals.insert((sc.file, fields.span), ty);
+                }
             }
         }
         let shown = self.text(sc.file, callee.span);
@@ -7527,9 +7540,9 @@ impl<'a> Checker<'a> {
             .is_some_and(|f| f.ns == Some("env") && f.name == "get")
     }
 
-    /// The brace literal of the `Err({ … })` that `test.fake_sh`'s `answer`, by position or by
-    /// name, is written as, parentheses stripped (§14.28).
-    fn fake_answer_error(args: &[Arg]) -> Option<&Expr> {
+    /// The member a fake's `answer`, by position or by name, is written as, `Ok` (`true`) or
+    /// `Err`, and the brace literal it is called with, parentheses stripped (§14.28).
+    fn fake_answer_literal(args: &[Arg]) -> Option<(bool, &Expr)> {
         let answer = args
             .iter()
             .find(|arg| arg.name.as_ref().is_some_and(|n| n.name == "answer"))
@@ -7544,8 +7557,63 @@ impl<'a> Checker<'a> {
             return None;
         };
         let literal = strip_parens(&arg.value);
-        (parser::result_member(name) == Some(false) && matches!(literal.kind, ExprKind::Map(_)))
-            .then_some(literal)
+        let ok = parser::result_member(name)?;
+        matches!(literal.kind, ExprKind::Map(_)).then_some((ok, literal))
+    }
+
+    /// The brace literal `entries`, at `span`, of a `test.fake_http` answer, typed as the
+    /// `ty` it builds, a `net.Http_Response` or a `net.Http_Error` (§14.28): each key is one
+    /// of its fields, set to a value of its type, and every field but `headers` is written.
+    fn fake_http_literal(
+        &mut self,
+        sc: &mut Scope<'a>,
+        span: Span,
+        entries: &'a [MapEntry],
+        ty: Type,
+    ) -> Type {
+        let fields: &[&str] = match ty {
+            Type::HttpResponse => &HTTP_RESPONSE_FIELDS,
+            _ => &ERROR_FIELDS,
+        };
+        // The fields a misspelt key is nearest to, which it stands for.
+        let mut misspelt: HashSet<&str> = HashSet::new();
+        let mut set: HashSet<&str> = HashSet::new();
+        for entry in entries {
+            let key = entry.key.name.as_str();
+            let Some(want) = builtin_field(&ty, key).and_then(|(want, _)| want) else {
+                misspelt.extend(nearest(key, fields));
+                self.push(sc.file, no_field(entry.key.span, &ty, key, fields));
+                self.expr(sc, &entry.value, None, VALUE);
+                continue;
+            };
+            set.insert(key);
+            self.expect(sc, &entry.value, &want, VALUE, Why::Plain);
+        }
+        let missing: Vec<&str> = fields
+            .iter()
+            .copied()
+            .filter(|field| *field != "headers")
+            .filter(|field| !set.contains(field) && !misspelt.contains(field))
+            .collect();
+        if !missing.is_empty() {
+            let noun = if missing.len() == 1 {
+                "field"
+            } else {
+                "fields"
+            };
+            let quoted: Vec<String> = missing.iter().map(|name| format!("\"{name}\"")).collect();
+            let quoted: Vec<&str> = quoted.iter().map(String::as_str).collect();
+            let written: Vec<String> = missing.iter().map(|name| format!("{name}: …")).collect();
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    span,
+                    format!("{ty} is missing {noun} {}", and_list(&quoted)),
+                )
+                .hint(format!("add {} to the literal", written.join(", "))),
+            );
+        }
+        ty
     }
 
     /// The brace literal `entries` of a fake's `Err({ … })` answer, typed as the

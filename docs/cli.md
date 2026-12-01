@@ -575,16 +575,26 @@ interpolation, and `exec` its words joined by single spaces. An `Ok("text")` ans
 command that printed `text` and exited `0`; an `Err({ code: 2, message: "no rule" })`
 one that failed, whose `code` is `1`, `message` `exit status <code>` and output `""`
 unless the literal says. A command no fake answers fails the test at the line that ran
-it, and a `$` line that gets an `Err` fails it as a run would:
+it, and a `$` line that gets an `Err` fails it as a run would.
+
+`test.fake_http(url, answer)` fakes the network the same way: the `net.http_get`,
+`net.http_post` and `net.http_request` calls a faked test reaches, in its body and in the
+procs it calls, send nothing and are answered by the last fake whose `url` matches the
+whole URL, whatever the call's method, with `*` as in a command. An
+`Ok({ status: 200, body: "v2" })` answers with that response, its `headers` `{ }` unless
+the literal says, and an `Err({ message: "refused" })` with a `net.Http_Error`. A URL no
+fake answers fails the test at the call:
 
 ```text
 FAIL main  fetches the log: no test.fake_sh answers git status (daemon.afk:14)
 FAIL main  stamps: command failed: touch 'marker' (exit status 3) (daemon.afk:9)
+FAIL main  reads the latest: no test.fake_http answers https://other.example.com/v2 (daemon.afk:21)
 ```
 
 `afkd test -h` prints a screen of its own, the usage, `--update` and the fakes, where
-`afkd -h` prints the main one; `test.fake_sh` anywhere but a test block is a load error,
-`test.fake_sh is only for tests`.
+`afkd -h` prints the main one; `test.fake_sh` and `test.fake_http` anywhere but a test
+block are a load error, `test.fake_sh is only for tests` and `test.fake_http is only for
+tests`.
 
 ### `afkd doc [PATH] PACKAGE [NAME]` — look a name up
 

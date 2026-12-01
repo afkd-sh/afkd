@@ -33,6 +33,7 @@ use super::{
     ALIAS_DEPTH,
 };
 
+pub(crate) use fakes::Fakes;
 mod fakes;
 mod higher;
 mod inspect;
@@ -86,8 +87,13 @@ enum Callee<'p> {
     /// nothing at load.
     Fake(StdFn),
     /// A call a test's fakes answer, the prelude's `sh` or `exec` (§19.6): it does not run at
-    /// load, as [`NotAtLoad`](Self::NotAtLoad) says, and a faked test may reach it.
+    /// load, as [`NotAtLoad`](Self::NotAtLoad) says, and a faked test may reach it. A `$` line
+    /// is one too, which is no call.
     Effect(&'static str),
+    /// A call a test's HTTP fakes answer, `net.http_get`, `net.http_post` or
+    /// `net.http_request`, with the callee as the call writes it (§19.6): it does not run at
+    /// load, as [`Effect`](Self::Effect) says, and a faked test may reach it.
+    Http(StdFn, String),
     /// A top-level proc.
     Proc(ProcAt<'p>),
     /// What does not only compute, as the load error names it: `sh`, `fs.read_file`,
@@ -106,7 +112,8 @@ struct Found {
     local: Option<String>,
     /// The top-level definition it is a read of, by its file and where its name starts.
     def: Option<(FileId, usize)>,
-    /// Whether a faked test's fakes answer it: a call of `sh` or `exec`, or a `$` line.
+    /// Whether a faked test's fakes answer it: a call of `sh` or `exec`, or a `$` line, or a
+    /// call of `net.http_get`, `net.http_post` or `net.http_request`.
     fakeable: bool,
     file: FileId,
     span: Span,
@@ -118,7 +125,8 @@ struct Found {
 pub(super) enum ReachMode {
     /// Every thing found.
     All,
-    /// Every thing found but a [`fakeable`](Found::fakeable) one.
+    /// Every thing found but a [`fakeable`](Found::fakeable) one: a call of `sh`, `exec` or a
+    /// net call, or a `$` line.
     Unfaked,
 }
 
@@ -448,6 +456,7 @@ impl<'p> Scan<'_, 'p, '_> {
                         self.found(what, callee.span);
                     }
                     Callee::Effect(what) => self.found_fakeable(what, callee.span),
+                    Callee::Http(_, shown) => self.found_fakeable(shown, callee.span),
                     Callee::Fake(_) => self.fakes = true,
                     Callee::Proc(proc) => self.events.push(Event::Calls(proc, expr.span)),
                     // The procs a `list` function calls are called here (§14.24).
@@ -579,6 +588,9 @@ impl<'p> Resolver<'p, '_> {
                     self.push(file, std_not_at_load(expr.span, &name, random));
                 }
                 Callee::Effect(name) => self.push(file, std_not_at_load(expr.span, name, false)),
+                Callee::Http(_, shown) => {
+                    self.push(file, std_not_at_load(expr.span, &shown, false));
+                }
                 _ => {
                     if let Some(name) = self.local_proc(file, callee) {
                         self.push(file, local_proc_at_load(expr.span, name));
@@ -697,6 +709,10 @@ impl<'p> Resolver<'p, '_> {
                 self.push(cx.file, std_not_at_load(span, name, false));
                 return None;
             }
+            Callee::Http(_, shown) => {
+                self.push(cx.file, std_not_at_load(span, &shown, false));
+                return None;
+            }
             Callee::Builtin("fail") if !cx.setting => {
                 self.push(cx.file, fail_outside_a_fallback(span));
                 return None;
@@ -788,6 +804,7 @@ impl<'p> Resolver<'p, '_> {
             | Callee::Builtin(_)
             | Callee::NotAtLoad(..)
             | Callee::Effect(_)
+            | Callee::Http(..)
             | Callee::Fake(_)
             | Callee::Reaches(_)
             | Callee::Open => return None,
@@ -1012,6 +1029,11 @@ impl<'p> Resolver<'p, '_> {
             (Some(Target::Std(ns)), [Member::Name(member)]) => {
                 match stdlib::find(Some(ns), &member.name, self.program.agents) {
                     Some(f) if f.only_for_tests() => Callee::Fake(f),
+                    // What a faked test's HTTP fakes answer (§19.6); everywhere else it does not
+                    // run at load.
+                    Some(f) if f.answered_by_http_fakes() => {
+                        Callee::Http(f, self.text(file, callee.span).to_owned())
+                    }
                     Some(f) if f.at_load => Callee::Std(f),
                     Some(f) => {
                         Callee::NotAtLoad(self.text(file, callee.span).to_owned(), f.is_random())
@@ -1504,7 +1526,7 @@ impl<'p> Resolver<'p, '_> {
         let snapshots = self.snapshots.len();
         self.reached.clear();
         // A test sets its own fakes as it runs, and none outlives it (§19.6).
-        self.fakes = Some(Vec::new());
+        self.fakes = Some(Fakes::default());
         let out = self.at_top(|this| {
             let mut frame = Frame::new(file, false, None);
             this.run_block(&mut frame, &test.body, false)
@@ -2397,6 +2419,7 @@ impl<'p> Resolver<'p, '_> {
             Callee::NotAtLoad(..)
             | Callee::Fake(_)
             | Callee::Effect(_)
+            | Callee::Http(..)
             | Callee::Reaches(_)
             | Callee::Open => false,
         };
@@ -2428,13 +2451,17 @@ impl<'p> Resolver<'p, '_> {
                 return Ok(Vec::new());
             }
             // A faked test's fakes: one is set, and a call it answers runs nothing (§19.6).
-            Callee::Fake(f) if f.name == "fake_sh" => {
-                self.run_fake(frame, args)?;
+            Callee::Fake(f) if matches!(f.name, "fake_sh" | "fake_http") => {
+                self.run_fake(frame, &f, args)?;
                 return Ok(Vec::new());
             }
             Callee::Effect(name) => {
                 let text = self.effect_text(frame, name, args)?;
                 self.answer(&text)?
+            }
+            Callee::Http(f, _) => {
+                let url = self.http_url(frame, &f, args)?;
+                self.http_answer(&url)?
             }
             Callee::Builtin("partial") => {
                 let (first, rest) = args.split_first().ok_or(Stop::Stuck)?;

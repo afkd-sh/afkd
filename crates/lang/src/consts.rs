@@ -38,7 +38,7 @@ pub use library::{
     call_at_load, call_with_procs_at_load, json_decode_at_load, json_encode_at_load, CallProc,
     LoadHost, Zone,
 };
-pub(crate) use run::LoadSite;
+pub(crate) use run::{Fakes, LoadSite};
 
 mod decode;
 mod entries;

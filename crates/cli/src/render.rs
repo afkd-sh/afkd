@@ -386,11 +386,15 @@ fn write_test_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     header(out, "FAKES")?;
     writeln!(
         out,
-        "  A test that calls test.fake_sh is a faked test: the sh, exec and $ lines it reaches, in its"
+        "  A test that calls test.fake_sh or test.fake_http is a faked test: the sh, exec and $ lines and"
     )?;
     writeln!(
         out,
-        "  body and in the procs it calls, run nothing and are answered by its fakes."
+        "  the net.http_get, net.http_post and net.http_request calls it reaches, in its body and in the"
+    )?;
+    writeln!(
+        out,
+        "  procs it calls, run nothing and are answered by its fakes."
     )?;
     writeln!(out)?;
     writeln!(out, "    import \"std:test\"")?;
@@ -403,6 +407,10 @@ fn write_test_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     writeln!(
         out,
         "      test.fake_sh(\"git push *\", Err({{ code: 1, message: \"rejected\" }}))"
+    )?;
+    writeln!(
+        out,
+        "      test.fake_http(\"https://api.example.com/*\", Ok({{ status: 200, body: \"v2\" }}))"
     )?;
     writeln!(out, "      …")?;
     writeln!(out, "    }}")?;
@@ -431,6 +439,22 @@ fn write_test_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         (
             "Err({ code, message, stdout, stderr })",
             "The command failed: code is 1, message `exit status <code>` and the output \"\" unless given.",
+        ),
+        (
+            "test.fake_http(url, answer)",
+            "Answer the net.http_get, net.http_post and net.http_request calls whose url matches, whatever the method; * and the last fake set work as in a command.",
+        ),
+        (
+            "",
+            "No fake matching fails the test: no test.fake_http answers <url>.",
+        ),
+        (
+            "Ok({ status, body, headers })",
+            "The response: headers is { } unless given.",
+        ),
+        (
+            "Err({ message })",
+            "The call got no answer, and why.",
         ),
     ] {
         row(out, label, desc, FAKES_WIDTH)?;
@@ -1700,6 +1724,13 @@ mod tests {
             "Ok(text)",
             "Err({ code, message, stdout, stderr })",
             "`exit status <code>`",
+            "test.fake_http(\"https://api.example.com/*\", Ok({ status: 200, body: \"v2\" }))",
+            "test.fake_http(url, answer)",
+            "net.http_get, net.http_post and net.http_request calls whose url matches, whatever the method",
+            "no test.fake_http answers <url>",
+            "Ok({ status, body, headers })",
+            "headers is { } unless given",
+            "Err({ message })",
         ] {
             assert!(text.contains(want), "{want}\n{text}");
         }

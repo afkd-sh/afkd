@@ -1896,6 +1896,11 @@ daemon.afk:4:31: error: afkd.Process_Error has no field "cod"
   test.fake_sh("git *", Err({ cod: 2 }))
                               ^^^
   hint: did you mean "code"?
+== check/a_fake_https_ok_misses_a_field ==
+daemon.afk:4:50: error: net.Http_Response is missing field "status"
+  test.fake_http("https://api.example.com/*", Ok({ body: "v2" }))
+                                                 ^^^^^^^^^^^^^^
+  hint: add status: … to the literal
 == check/condition_not_a_bool ==
 daemon.afk:2:6: error: a condition is a bool, found str
   if name {

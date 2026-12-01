@@ -3446,6 +3446,36 @@ test "a missing branch reads as nothing yet" {
 
 `Ok("text")` answers as a command that printed that text, and `Err({ code: 128, message: "unknown revision" })` as one that failed: `code` is 1, `message` is `exit status <code>` and the output is `""` unless the literal says. `afkd test -h` shows it all.
 
+The network is faked the same way, with `test.fake_http(url, answer)`: each `net.http_get`, `net.http_post` and `net.http_request` the code reaches is answered by the last fake whose `url` matches the whole URL, whatever the method, and sends nothing. A URL no fake answers fails the test, `no test.fake_http answers https://api.example.com/v2/latest`, at the call:
+
+```afk fragment
+import "std:net"
+import "std:test"
+
+latest_tag :: proc() -> str {
+  match net.http_get("https://api.example.com/v2/latest") {
+    Ok(r) => r.body
+    Err(e) => "unreachable: #{e.message}"
+  }
+}
+
+test "the latest tag is read" {
+  test.fake_http("https://api.example.com/*", Ok({ status: 200, body: "v2 日本" }))
+  if latest_tag() != "v2 日本" {
+    fail("got #{latest_tag()}")
+  }
+}
+
+test "a refused connection reads as unreachable" {
+  test.fake_http("https://api.example.com/*", Err({ message: "connection refused" }))
+  if latest_tag() != "unreachable: connection refused" {
+    fail("got #{latest_tag()}")
+  }
+}
+```
+
+`Ok({ status: 200, body: "v2 日本" })` answers with a response whose `headers` are `{ }` unless the literal gives `headers`, and `Err({ message: "connection refused" })` with a `net.Http_Error`; a `status` of 404 or 500 is still an `Ok`, as it is for a real call.
+
 Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages), [tests](reference.md#19-tests), [snapshots](reference.md#195-snapshots-and-example-tests), [fakes](reference.md#196-fakes).
 
 ### 13.5 A struct or a map
