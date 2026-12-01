@@ -140,7 +140,7 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "digit-grouping",
             tree: entry(main(&manual(
-                "    limit := 20000\n    $ echo \"上限 #{limit} — 日本\"\n",
+                "    limit := 20000\n    $ echo \"上限 #{int.to_str(limit)} — 日本\"\n",
             ))),
             headline: "daemon.afk:5:14: warning: digit-grouping: 20000 has no _ between its \
                        thousands",
@@ -173,7 +173,7 @@ fn cases() -> Vec<Case> {
             rule: "needless-return",
             // A proc that ends on a `return` of its value, which a service calls.
             tree: entry(main(&format!(
-                "label :: proc(n: int) -> str {{\n  return \"#{{n}} 件 — 日本\"\n}}\n\n{}",
+                "label :: proc(n: int) -> str {{\n  return \"#{{int.to_str(n)}} 件 — 日本\"\n}}\n\n{}",
                 manual("    $ echo \"#{label(7)}\"\n")
             ))),
             headline: "daemon.afk:4:3: warning: needless-return: this return is the body's last \
@@ -191,7 +191,7 @@ fn cases() -> Vec<Case> {
                 "import \"std:str\"\n\n{}",
                 manual(
                     "    message_text := \"夜間 — 日本\\n✓ klart\\n\"\n    lines := \
-                     str.split(message_text, \"\\n\")\n    $ echo \"#{len(lines)} rader — 日本\"\n"
+                     str.split(message_text, \"\\n\")\n    $ echo \"#{int.to_str(len(lines))} rader — 日本\"\n"
                 )
             ))),
             headline: "daemon.afk:8:14: warning: split-duplicates-lines: str.split(…, \"\\n\") \
@@ -204,7 +204,7 @@ fn cases() -> Vec<Case> {
                 manual(
                     "    labels := [ \"日本\", \"Zoë\" ]\n    mut names: list[str] = [ ]\n    for l in \
                      labels {\n      list.push(mut names, \"#{l} ✓\")\n    }\n    $ echo \
-                     \"#{len(names)} — 日本\"\n"
+                     \"#{int.to_str(len(names))} — 日本\"\n"
                 )
             ))),
             headline: "daemon.afk:9:5: warning: push-loop: build names with list.map",
@@ -247,7 +247,7 @@ fn cases() -> Vec<Case> {
             tree: entry(main(&format!(
                 "ship :: proc(build: str, site: str, names: list[str], \
                  counts: map[str, int]) {{\n  \
-                 $ echo #{{build}} #{{site}} #{{len(names)}} #{{len(counts)}}\n}}\n\n{}",
+                 $ echo #{{build}} #{{site}} #{{int.to_str(len(names))}} #{{int.to_str(len(counts))}}\n}}\n\n{}",
                 manual("    ship(\"v1.4 — 日本\", \"/srv/リポ\", [ \"web\" ], { web: 1 })\n")
             ))),
             headline: "daemon.afk:3:1: warning: too-many-positionals: `ship` takes 4 positional \
@@ -271,9 +271,9 @@ fn cases() -> Vec<Case> {
             // A `mut` local that an `$ echo` only reads, and a `mut` parameter, the caller's
             // variable, that a proc only reads.
             tree: entry(main(&format!(
-                "{}\nreads :: proc(mut tally: int) {{\n  $ echo \"合計 #{{tally}}\"\n}}\n",
+                "{}\nreads :: proc(mut tally: int) {{\n  $ echo \"合計 #{{int.to_str(tally)}}\"\n}}\n",
                 manual(
-                    "    mut tries := 0\n    $ echo \"försök #{tries} — 日本 ✓\"\n    \
+                    "    mut tries := 0\n    $ echo \"försök #{int.to_str(tries)} — 日本 ✓\"\n    \
                      mut total := 3\n    reads(mut total)\n"
                 )
             ))),
@@ -312,7 +312,7 @@ fn cases() -> Vec<Case> {
             rule: "proc-reads-no-locals",
             // A proc written inline after `:=` that reads nothing of the slot around it.
             tree: entry(main(&manual(
-                "    double := proc(x: int) -> int { x * 2 }\n    $ echo \"dubbel #{double(21)} — 日本 ✓\"\n",
+                "    double := proc(x: int) -> int { x * 2 }\n    $ echo \"dubbel #{int.to_str(double(21))} — 日本 ✓\"\n",
             ))),
             headline: "daemon.afk:5:5: warning: proc-reads-no-locals: double reads nothing of \
                        the code around it, so name it with ::",

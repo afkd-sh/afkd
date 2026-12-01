@@ -173,7 +173,7 @@ hourly_thu :: service(hourly) {
 #[test]
 fn a_weekday_read_in_code_is_the_day_its_setting_names() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "std:time"; import "svc:daily"; import "svc:hourly"
+        r#"import "afkd"; import "std:bool"; import "std:str"; import "std:time"; import "svc:daily"; import "svc:hourly"
 
 MIDWEEK :: time.Weekday.Wed
 
@@ -186,7 +186,7 @@ payroll :: service(daily) {
     match sh("test ! -f done.marker") {
       Ok(_) => {
         today := time.weekday(time.now())
-        $ echo #{today} #{today == MIDWEEK} #{today == Wed} #{today != time.Weekday.Thu} 水曜 ✓ > result.txt
+        $ echo #{str.from_enum(today)} #{bool.to_str(today == MIDWEEK)} #{bool.to_str(today == Wed)} #{bool.to_str(today != time.Weekday.Thu)} 水曜 ✓ > result.txt
         $ sleep 1
         $ touch done.marker
       }

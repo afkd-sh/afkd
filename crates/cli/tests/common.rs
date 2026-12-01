@@ -360,11 +360,16 @@ pub(crate) fn std_imports(src: &str) -> String {
         );
         uses
     };
-    let packages: [(&str, Vec<String>); 14] = [
+    let packages: [(&str, Vec<String>); 19] = [
         ("afkd", vec!["afkd.".into()]),
+        ("std:bool", vec!["bool.to_str".into()]),
+        ("std:duration", vec!["duration.to_str".into()]),
         ("std:env", vec!["env.".into()]),
+        ("std:float", vec!["float.to_str".into()]),
         ("std:fs", vec!["fs.".into()]),
         ("std:git", vec!["git.".into()]),
+        ("std:int", vec!["int.to_str".into()]),
+        ("std:str", vec!["str.from_enum".into()]),
         ("std:time", vec!["time.".into()]),
         ("svc:daily", vec!["service(daily)".into()]),
         ("svc:fswatch", vec!["service(fswatch)".into()]),

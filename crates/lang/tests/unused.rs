@@ -276,9 +276,9 @@ fn a_declaration_something_names_is_not_a_finding() {
             vec![(
                 "daemon.afk",
                 format!(
-                    "import \"svc:manual\"\n\nDEFAULT_RETRIES :: 3\n\n\
+                    "import \"std:int\"; import \"svc:manual\"\n\nDEFAULT_RETRIES :: 3\n\n\
                      Job :: struct {{\n  retries: int = DEFAULT_RETRIES,\n}}\n\n{}",
-                    nightly("", "    job := Job{}\n    $ echo #{job.retries} 夜間 ✓\n")
+                    nightly("", "    job := Job{}\n    $ echo #{int.to_str(job.retries)} 夜間 ✓\n")
                 ),
             )],
         ),

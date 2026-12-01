@@ -306,7 +306,7 @@ fn a_bare_member_validates_and_one_where_no_enum_is_expected_is_an_unknown_name(
     };
 
     let dir = dir_with_config(&config(
-        "    day: time.Weekday = Fri\n    match ship(Production) {\n      Ok(_) => $ echo ok #{day}\n      \
+        "    day: time.Weekday = Fri\n    match ship(Production) {\n      Ok(_) => $ echo ok #{str.from_enum(day)}\n      \
          Err(why) => $ echo #{why}\n    }\n",
     ));
     let (stdout, stderr, code) = validate(dir.path());
@@ -1234,7 +1234,7 @@ fn a_setting_and_code_write_a_member_bare_and_no_dotted_form_is_left() {
         "docs",
         "fswatch",
         "  paths  \"docs — 日本\"\n  events [ Create ]",
-        "    $ echo \"#{len(changes)}\"\n",
+        "    $ echo \"#{int.to_str(len(changes))}\"\n",
     );
     let stages = "Stage :: enum { Canary, Stable }\n\nTarget :: struct {\n  stage: Stage,\n  order: list[Stage],\n}\n\nLIVE :: Stage.Canary\n\nSTAGING :: Target {\n  stage Stage.Canary\n  order [ Canary, LIVE ]\n}\n";
     let dir = dir_with_config(&main(&format!("{lane}\n{ship}\n{docs}\n{stages}")));
@@ -1582,9 +1582,9 @@ fn a_result_on_the_left_of_a_fallback_is_refused_and_ok_drops_it() {
     // config written with `ok(…)` is valid.
     let config = |left: &str| {
         format!(
-            "import \"afkd\"; import \"svc:manual\"; import \"std:fs\"\n\n\
+            "import \"afkd\"; import \"svc:manual\"; import \"std:fs\"; import \"std:int\"\n\n\
              site :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    \
-             x := {left} ?? [ ]\n    $ echo \"記録 #{{len(x)}}\"\n  }}\n}}\n"
+             x := {left} ?? [ ]\n    $ echo \"記録 #{{int.to_str(len(x))}}\"\n  }}\n}}\n"
         )
     };
     let dir = dir_with_config(&config("fs.glob(\"*\")"));

@@ -4,6 +4,7 @@
 
 import "afkd"
 import "ai:claude"
+import "std:duration"
 import "std:env"
 import "std:fs"
 import "std:git"
@@ -199,14 +200,15 @@ develop :: service(kanban) {
       Ok() => {}
       Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
-    match kanban.comment(card, "afkd landed this card in #{outcome.duration}.") {
+    match kanban.comment(card, "afkd landed this card in #{duration.to_str(outcome.duration)}.") {
       Ok() => {}
       Err(commented) => fail("kanban.comment: #{commented.message}")
     }
   }
 
   on_park proc(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    match kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.") {
+    took := duration.to_str(outcome.duration)
+    match kanban.comment(card, "parked after #{took}: waiting for a reply.") {
       Ok() => {}
       Err(commented) => fail("kanban.comment: #{commented.message}")
     }

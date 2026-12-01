@@ -242,6 +242,7 @@ fn a_test_file_formats_as_any_afk_file_does() {
 /// an `fn.partial` call, with comments in and around it.
 const LITERAL_CONSTANT: &str = r#"import "afkd"
 import "std:fn"
+import "std:int"
 import "svc:manual"
 
 Remote :: struct { name: str, url: str }
@@ -270,7 +271,7 @@ DEV_TEAM :: Team{
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{DEV_TEAM.key} #{DEV_TEAM.hook(2)}
+    $ echo #{DEV_TEAM.key} #{int.to_str(DEV_TEAM.hook(2))}
   }
 }
 "#;
@@ -298,7 +299,7 @@ fn a_struct_literal_constant_is_rewritten_as_a_body_that_lints_clean_and_validat
     assert_eq!(code, Some(1), "{err}");
     assert!(
         err.contains(
-            "daemon.afk:20:1: warning: struct-constant-body: write DEV_TEAM as a settings body"
+            "daemon.afk:21:1: warning: struct-constant-body: write DEV_TEAM as a settings body"
         ),
         "{err}"
     );
@@ -332,6 +333,7 @@ fn a_struct_literal_constant_is_rewritten_as_a_body_that_lints_clean_and_validat
 /// A config with two returns `afkd fmt` takes out: a block arm's of a tail `match`, and the
 /// bare one that ends a proc returning nothing, with a comment on its line.
 const NEEDLESS_RETURNS: &str = r#"import "afkd"
+import "std:int"
 import "svc:manual"
 
 parse_port :: proc(s: str) -> result[int, str] {
@@ -356,7 +358,7 @@ note :: proc(lane: str) {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     n := port("80")
-    $ echo "ポート #{n}"
+    $ echo "ポート #{int.to_str(n)}"
   }
 }
 "#;
@@ -364,6 +366,7 @@ site :: service(manual) {
 /// [`NEEDLESS_RETURNS`] as `afkd fmt` must write it, by hand: the value alone, and the comment
 /// on a line of its own.
 const NEEDLESS_RETURNS_TAKEN_OUT: &str = r#"import "afkd"
+import "std:int"
 import "svc:manual"
 
 parse_port :: proc(s: str) -> result[int, str] {
@@ -388,7 +391,7 @@ note :: proc(lane: str) {
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     n := port("80")
-    $ echo "ポート #{n}"
+    $ echo "ポート #{int.to_str(n)}"
   }
 }
 "#;
@@ -403,9 +406,9 @@ fn a_needless_return_is_flagged_taken_out_by_fmt_and_the_config_validates() {
     let (code, _, err) = afkd(root, &["lint", "daemon.afk"]);
     assert_eq!(code, Some(1), "{err}");
     for headline in [
-        "daemon.afk:13:7: warning: needless-return: this return is the body's last value; write \
+        "daemon.afk:14:7: warning: needless-return: this return is the body's last value; write \
          the value alone",
-        "daemon.afk:20:3: warning: needless-return: this return is the body's last value; write \
+        "daemon.afk:21:3: warning: needless-return: this return is the body's last value; write \
          the value alone",
     ] {
         assert!(err.contains(headline), "{err}");
@@ -435,6 +438,7 @@ fn a_needless_return_is_flagged_taken_out_by_fmt_and_the_config_validates() {
 /// The entry file of a tree whose literals only some of the structs' declarations place: a
 /// generic `Box` of the package and of `team`, and a plain `Team` of each.
 const TREE_DAEMON: &str = r#"import "afkd"
+import "std:int"
 import "svc:manual"
 
 import "team"
@@ -449,7 +453,7 @@ OPS :: team.Team{ key: "OPS" }
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{G.value} #{H.value} #{DEV.key} #{OPS.key}
+    $ echo #{int.to_str(G.value)} #{int.to_str(H.value)} #{DEV.key} #{OPS.key}
   }
 }
 "#;

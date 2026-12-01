@@ -66,7 +66,7 @@ const BAD_FILE_DESCRIPTION: &str =
 fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
     let prompts: Vec<String> = prompts.iter().map(|p| format!("\"{p}\"")).collect();
     format!(
-        r#"import "afkd"; import "svc:interval"; import "ai:{kind}"
+        r#"import "afkd"; import "std:int"; import "svc:interval"; import "ai:{kind}"
 
 {BAD_FILE}
 
@@ -85,7 +85,7 @@ worker :: service(interval) {{
           match ask finder(question) {{
             Ok(found) => {{
               for bad in found {{
-                $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+                $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{int.to_str(bad.lines["日本"] ?? 0)}} #{{int.to_str(len(bad.lines))}} >> {VALUES}
               }}
             }}
             Err(e) => $ echo #{{question}} #{{e.message}} >> {ERRORS}
@@ -289,7 +289,7 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
     let dir = dir_with_config("");
     let stub = claude_stub(dir.path());
     let config = format!(
-        r#"import "afkd"; import "svc:interval"; import "ai:claude"
+        r#"import "afkd"; import "std:int"; import "svc:interval"; import "ai:claude"
 
 {BAD_FILE}
 
@@ -312,7 +312,7 @@ worker :: service(interval) {{
         match relay(finder, question) {{
           Ok(found) => {{
             for bad in found {{
-              $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+              $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{int.to_str(bad.lines["日本"] ?? 0)}} #{{int.to_str(len(bad.lines))}} >> {VALUES}
             }}
           }}
           Err(e) => $ echo #{{question}} #{{e.message}} >> {ERRORS}

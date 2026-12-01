@@ -509,7 +509,7 @@ fn time_sleep_is_std_time() {
 /// package read off `ns`.
 fn stopwatch(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "afkd"; import "svc:manual"{imports}
+        r##"import "afkd"; import "std:bool"; import "std:duration"; import "std:int"; import "std:str"; import "svc:manual"{imports}
 
 later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
   return a < b
@@ -536,7 +536,7 @@ stopwatch :: service(manual) {{
     stamp := {ns}.format(then, "%y%m%d_%H%M — 日本 ✓")
     read := {ns}.parse(stamp, "%y%m%d_%H%M — 日本 ✓")
     match read {{
-      Ok(t) => $ echo "開始 —#{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}} #{{weekday == {ns}.Weekday.Sat}} #{{weekend(weekday)}}"
+      Ok(t) => $ echo "開始 —#{{{ns}.to_str(start)}} ✓ #{{duration.to_str(took)}} #{{int.to_str(unix)}} #{{bool.to_str(later(start, t))}} #{{str.from_enum(weekday)}} #{{bool.to_str(weekday == {ns}.Weekday.Sat)}} #{{bool.to_str(weekend(weekday))}}"
       Err(err) => $ echo "#{{why(err)}}"
     }}
   }}
@@ -682,7 +682,7 @@ tally :: service(manual) {{
     n := {int}.from_str(" 42\n")
     f := {float}.from_str("日本 — 0.5 ✓")
     t := {float}.to_str(float(ok(n) ?? 0))
-    $ echo "#{{int(ok(f) ?? 0.0)}} #{{t}} #{{{int}.to_str(1)}}"
+    $ echo "#{{{int}.to_str(int(ok(f) ?? 0.0))}} #{{t}} #{{{int}.to_str(1)}}"
   }}
 }}
 "##
@@ -821,7 +821,7 @@ flags :: service(manual) {{
     dry: result[bool, {ns}.Error] = {ns}.from_str(" false\n")
     loud: bool? = {ns}.parse_str("日本 — On ✓")
     t := {ns}.to_str(ok(dry) ?? false)
-    $ echo "#{{loud ?? false}} #{{t}}"
+    $ echo "#{{{ns}.to_str(loud ?? false)}} #{{t}}"
   }}
 }}
 "##
@@ -1005,7 +1005,7 @@ fn sha256_is_str_and_fs() {
 /// and the package read off `ns`.
 fn subjects(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "svc:manual"{imports}
+        r#"import "afkd"; import "std:bool"; import "std:int"; import "svc:manual"{imports}
 
 subjects :: service(manual) {{
   on_run proc(_run: afkd.Run) {{
@@ -1014,7 +1014,7 @@ subjects :: service(manual) {{
     breaking := {ns}.match("(?m)^\\w+!:", log.stdout)
     ids := {ns}.find_all("(?i)proj-(\\d+)", log.stdout)
     tidy := {ns}.replace("(?m)^(\\w+)\\(([^)]*)\\):", log.stdout, "[$2] $1:")
-    $ echo #{{ok(breaking) ?? false}} #{{len(ok(ids) ?? [ ])}} #{{ok(tidy) ?? ""}} — 日本 ✓
+    $ echo #{{bool.to_str(ok(breaking) ?? false)}} #{{int.to_str(len(ok(ids) ?? [ ]))}} #{{ok(tidy) ?? ""}} — 日本 ✓
   }}
 }}
 "#
@@ -1047,7 +1047,7 @@ fn re_is_std_re() {
 /// `imports` and the package read off `ns`.
 fn ledger(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "svc:manual"{imports}
+        r#"import "afkd"; import "std:float"; import "std:int"; import "svc:manual"{imports}
 
 ledger :: service(manual) {{
   on_run proc(_run: afkd.Run) {{
@@ -1061,7 +1061,7 @@ ledger :: service(manual) {{
     grows := {ns}.pow(1.05, 10.0)
     low := {ns}.min(costs)
     high := {ns}.max(oere)
-    $ echo #{{kronor}} #{{down}} #{{up}} #{{drift}} #{{grows}} #{{low}} #{{high}} — 日本 ✓
+    $ echo #{{float.to_str(kronor)}} #{{float.to_str(down)}} #{{float.to_str(up)}} #{{int.to_str(drift)}} #{{float.to_str(grows)}} #{{float.to_str(low)}} #{{int.to_str(high)}} — 日本 ✓
   }}
 }}
 "#
@@ -1113,14 +1113,14 @@ fn csv_is_std_csv() {
 /// imports `imports` and the package read off `ns`.
 fn price_list(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "svc:manual"{imports}
+        r#"import "afkd"; import "std:int"; import "svc:manual"{imports}
 
 prices :: service(manual) {{
   on_run proc(_run: afkd.Run) {{
     maps :={ns}.decode("vara;öre\nkaffe — 日本;1250\n", sep=";")
     rows := {ns}.decode_rows("\"a, b\",✓\n")
     report := {ns}.encode(ok(rows) ?? [ ], sep="\t")
-    $ echo #{{len(ok(maps) ?? [ ])}} #{{report}}
+    $ echo #{{int.to_str(len(ok(maps) ?? [ ]))}} #{{report}}
   }}
 }}
 "#
@@ -1153,7 +1153,7 @@ fn net_is_std_net() {
 /// `imports` and the package read off `ns`.
 fn api_caller(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "svc:manual"{imports}
+        r#"import "afkd"; import "std:int"; import "svc:manual"{imports}
 
 pinger :: service(manual) {{
   on_run proc(_run: afkd.Run) {{
@@ -1163,7 +1163,7 @@ pinger :: service(manual) {{
     match resp {{
       Ok(got) => {{
         t: {ns}.Http_Response = got
-        $ echo #{{t.status}}
+        $ echo #{{int.to_str(t.status)}}
       }}
       Err(err) => {{
         e: {ns}.Http_Error = err
@@ -1256,7 +1256,7 @@ fn str_is_std_str() {
 /// `imports` and the package read off `ns`.
 fn tidier(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "svc:manual"{imports}
+        r#"import "afkd"; import "std:bool"; import "svc:manual"{imports}
 
 tidy :: service(manual) {{
   on_run proc(_run: afkd.Run) {{
@@ -1270,7 +1270,7 @@ tidy :: service(manual) {{
     old := {ns}.ends_with(plain, "old — 日本")
     quiet := {ns}.lower(plain)
     loud := {ns}.upper(plain)
-    $ echo #{{wip}} #{{ours}} #{{old}} #{{quiet}} #{{loud}}
+    $ echo #{{bool.to_str(wip)}} #{{bool.to_str(ours)}} #{{bool.to_str(old)}} #{{quiet}} #{{loud}}
   }}
 }}
 "#
@@ -1303,14 +1303,14 @@ fn rnd_is_std_rnd() {
 /// imports `imports` and the package read off `ns`.
 fn sampler(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "svc:manual"{imports}
+        r#"import "afkd"; import "std:bool"; import "std:int"; import "svc:manual"{imports}
 
 sample :: service(manual) {{
   on_run proc(_run: afkd.Run) {{
     id :={ns}.uuid_v4()
     wait := {ns}.int(5, 30)
     roll := {ns}.float()
-    $ echo #{{id}} #{{wait}} #{{roll < 0.1}} — 日本 ✓
+    $ echo #{{id}} #{{int.to_str(wait)}} #{{bool.to_str(roll < 0.1)}} — 日本 ✓
   }}
 }}
 "#
@@ -1322,14 +1322,14 @@ fn a_list_function_given_no_string_takes_no_str_hint() {
     // `list.contains` given a str hints `str.contains()`, the case
     // `calls/a_list_contains_on_a_string_hints_str_contains`. A list of the wrong item type,
     // and `list.reverse`, which `str` has no twin of, keep their errors without it.
-    let src = r#"import "std:str"
+    let src = r#"import "std:bool"; import "std:int"; import "std:str"
 import "std:list"
 
 go :: proc(xs: list[str]) {
   a := list.contains([ 1, 2 ], "日本")
   b := list.contains(xs, "✓")
   c := list.reverse("rapport — 日本")
-  $ echo #{a} #{b} #{len(c)}
+  $ echo #{bool.to_str(a)} #{bool.to_str(b)} #{int.to_str(len(c))}
 }
 "#;
     assert_text(

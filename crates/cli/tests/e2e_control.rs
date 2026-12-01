@@ -67,22 +67,22 @@ develop :: service(interval) {
 /// read before it touches `polling.marker`, so a verb sent once the marker exists comes after
 /// that read; the next read follows an hour's `time.sleep` only a drain can cut short. `on_stop`
 /// appends its own read.
-const POLLER: &str = r#"import "afkd"; import "std:time"; import "svc:manual"
+const POLLER: &str = r#"import "afkd"; import "std:bool"; import "std:int"; import "std:time"; import "svc:manual"
 develop :: service(manual) {
   on_run proc(run: afkd.Run) {
     for i in 0..<5 {
       if afkd.is_stopping() {
-        $ echo poll #{i} stopping >> seen.txt
+        $ echo poll #{int.to_str(i)} stopping >> seen.txt
         break
       }
-      $ echo poll #{i} #{afkd.is_stopping()} >> seen.txt
+      $ echo poll #{int.to_str(i)} #{bool.to_str(afkd.is_stopping())} >> seen.txt
       $ touch polling.marker
       time.sleep(1h)
     }
   }
 
   on_stop proc() {
-    $ echo on_stop #{afkd.is_stopping()} >> seen.txt
+    $ echo on_stop #{bool.to_str(afkd.is_stopping())} >> seen.txt
   }
 }
 "#;

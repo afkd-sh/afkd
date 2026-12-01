@@ -44,7 +44,7 @@ fn an_http_call_sends_only_where_the_jail_network_lets_it() {
     let server = Loopback::builder().route("GET", "/ping", 200, PONG).start();
     let url = format!("{}/ping", server.base_url());
     let dir = dir_with_config(&format!(
-        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:net"
+        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:int"; import "std:net"
 
 URL :: "{url}"
 
@@ -62,7 +62,7 @@ local :: jail {{
 
 ping :: proc() -> str {{
   match net.http_get(URL, headers={{ accept: "application/json" }}) {{
-    Ok(resp) => return "#{{resp.status}}|#{{resp.body}}"
+    Ok(resp) => return "#{{int.to_str(resp.status)}}|#{{resp.body}}"
     Err(err) => return "Err|#{{err.message}}"
   }}
 }}

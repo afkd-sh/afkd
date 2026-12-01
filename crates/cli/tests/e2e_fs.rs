@@ -59,7 +59,7 @@ fn read(dir: &Path, name: &str) -> String {
 #[test]
 fn a_service_lists_copies_moves_links_and_locks_with_fs() {
     let dir = dir_with_config(
-        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:path"
+        r##"import "afkd"; import "svc:interval"; import "std:bool"; import "std:fs"; import "std:path"
 
 keeper :: service(interval) {
   every     100ms
@@ -85,7 +85,7 @@ keeper :: service(interval) {
       _ = fs.append_file("deploy.log", "二 — \"two\"\n")
       _ = fs.symlink("site — 日本", "current")
       match fs.stat("current") {
-        Ok(stat) => out = "#{out}stat #{stat.is_link} #{stat.is_dir}\n"
+        Ok(stat) => out = "#{out}stat #{bool.to_str(stat.is_link)} #{bool.to_str(stat.is_dir)}\n"
         Err(serr) => out = "#{out}stat failed: #{serr.message}\n"
       }
       outside := path.abs("from-temp.txt")

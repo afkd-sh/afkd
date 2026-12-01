@@ -194,8 +194,8 @@ fn lowered(src: &str, name: &str) -> afkd_lang::Agent {
 #[test]
 fn a_declared_kind_loads_from_the_seam() {
     let src = config(
-        "a :: agent(mock) { model \"m\"; effort High }\nb :: agent(stub) { model \"m\" }\n",
-        "    s := mock.session(a)\n    n := a.turns\n    $ echo #{n} #{s == s}\n",
+        "import \"std:bool\"; import \"std:int\"\na :: agent(mock) { model \"m\"; effort High }\nb :: agent(stub) { model \"m\" }\n",
+        "    s := mock.session(a)\n    n := a.turns\n    $ echo #{int.to_str(n)} #{bool.to_str(s == s)}\n",
     );
     let outcome = load(&src);
     assert!(outcome.errors.is_empty(), "{:#?}", outcome.errors);

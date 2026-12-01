@@ -450,7 +450,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/dollar_interpolation_in_an_arithmetic_bracket",
             "cannot tell how to quote",
-            "go :: proc() {\n  n := 1\n  $ echo $[#{n} + 1]\n}\n",
+            "import \"std:int\"; go :: proc() {\n  n := 1\n  $ echo $[#{int.to_str(n)} + 1]\n}\n",
         ),
         main_case(
             "parser/dollar_interpolation_in_backticks",
@@ -490,7 +490,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/named_argument_takes_no_tilde",
             "a named argument takes no ~",
-            "deploy :: proc(~pause := 5s) {\n  $ echo #{pause}\n}\n\ngo :: proc() {\n  deploy(~pause=1m)\n}\n",
+            "import \"std:duration\"; deploy :: proc(~pause := 5s) {\n  $ echo #{duration.to_str(pause)}\n}\n\ngo :: proc() {\n  deploy(~pause=1m)\n}\n",
         ),
         main_case(
             "parser/field_alone_takes_a_name",
@@ -711,7 +711,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/fail_written_as_a_keyword",
             "`fail` is a call",
-            "go :: proc(n: int) {\n  fail \"失敗 ✗ #{n} tests\"\n}\n",
+            "import \"std:int\"; go :: proc(n: int) {\n  fail \"失敗 ✗ #{int.to_str(n)} tests\"\n}\n",
         ),
         main_case(
             "parser/queue_slots_is_an_unknown_setting",
@@ -853,7 +853,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/two_expressions_in_an_interpolation",
             "in interpolation",
-            "A :: 1\nB :: 2\nX :: \"#{A B}\"\n",
+            "import \"std:int\"; A :: 1\nB :: 2\nX :: \"#{int.to_str(A) B}\"\n",
         ),
         main_case(
             "parser/type_params_only_on_a_proc",
@@ -888,7 +888,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parse/mut_on_a_loop_variable",
             "`mut` marks only a local",
-            "go :: proc(xs: list[int]) {\n  for mut x in xs {\n    $ echo #{x}\n  }\n}\n",
+            "import \"std:int\"; go :: proc(xs: list[int]) {\n  for mut x in xs {\n    $ echo #{int.to_str(x)}\n  }\n}\n",
         ),
         main_case(
             "parse/mut_on_a_struct_field",
@@ -1261,7 +1261,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/std_strconv_call",
             "unknown name \"strconv\"",
-            "go :: proc(text: str) {\n  n := strconv.parse_int(text) ?? 0\n  $ echo \"件数 — #{n}\"\n}\n",
+            "import \"std:int\"; go :: proc(text: str) {\n  n := strconv.parse_int(text) ?? 0\n  $ echo \"件数 — #{int.to_str(n)}\"\n}\n",
         ),
         main_case(
             "resolve/std_not_imported",
@@ -1497,7 +1497,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/a_pattern_binds_a_name_twice",
             "\"why\" is already declared",
-            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    Failed(why, why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
+            "import \"std:int\"; Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    Failed(why, why) => $ echo 失敗 #{int.to_str(why)}\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "resolve/shadowing",
@@ -1507,17 +1507,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/local_not_mut",
             "`tries` is not mut",
-            "go :: proc() {\n  tries := 0\n  tries = tries + 1\n  $ echo #{tries}\n}\n",
+            "import \"std:int\"; go :: proc() {\n  tries := 0\n  tries = tries + 1\n  $ echo #{int.to_str(tries)}\n}\n",
         ),
         main_case(
             "resolve/parameter_not_mut",
             "`tries` is not mut",
-            "go :: proc(~tries: int = 3) {\n  tries = tries - 1\n  $ echo #{tries}\n}\n",
+            "import \"std:int\"; go :: proc(~tries: int = 3) {\n  tries = tries - 1\n  $ echo #{int.to_str(tries)}\n}\n",
         ),
         main_case(
             "resolve/unused_mut",
             "`tries` is mut but never changed",
-            "go :: proc() {\n  mut tries := 0\n  $ echo #{tries}\n}\n",
+            "import \"std:int\"; go :: proc() {\n  mut tries := 0\n  $ echo #{int.to_str(tries)}\n}\n",
         ),
         main_case(
             "resolve/a_mut_argument_is_no_variable",
@@ -1942,7 +1942,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/range_binds_one_name",
             "a range binds one name",
-            "go :: proc() {\n  for i, j in 0..<3 {\n    $ echo #{i} #{j}\n  }\n}\n",
+            "import \"std:int\"; go :: proc() {\n  for i, j in 0..<3 {\n    $ echo #{int.to_str(i)} #{j}\n  }\n}\n",
         ),
         main_case(
             "check/cannot_iterate",
@@ -1977,7 +1977,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/proc_last_line_gives_nothing",
             "proc \"report\" returns int, but its last line gives nothing",
-            "import \"std:io\"\n\nreport :: proc(n: int) -> int {\n  io.println(\"✓ 完了 #{n}\")\n}\n",
+            "import \"std:int\"; import \"std:io\"\n\nreport :: proc(n: int) -> int {\n  io.println(\"✓ 完了 #{int.to_str(n)}\")\n}\n",
         ),
         main_case(
             "check/a_proc_field_can_reach_its_end",
@@ -2077,12 +2077,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/there_is_no_compound_assignment",
             "there is no +=",
-            "go :: proc() {\n  mut n := 0\n  n += 1\n  $ echo #{n}\n}\n",
+            "import \"std:int\"; go :: proc() {\n  mut n := 0\n  n += 1\n  $ echo #{int.to_str(n)}\n}\n",
         ),
         main_case(
             "check/plus_takes_no_lists",
             "+ takes no lists",
-            "go :: proc() {\n  xs := [ \"日本\" ] + [ \"✓\" ]\n  $ echo #{len(xs)}\n}\n",
+            "import \"std:int\"; go :: proc() {\n  xs := [ \"日本\" ] + [ \"✓\" ]\n  $ echo #{int.to_str(len(xs))}\n}\n",
         ),
         main_case(
             "check/read_only_fields",
@@ -2398,7 +2398,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/coalesce_on_a_result",
             "?? takes a T?, found result[list[str], fs.Error]",
-            "import \"std:fs\"\n\ngo :: proc() {\n  names := fs.glob(\"記録/*.md\") ?? [ ]\n  $ echo #{len(names)}\n}\n",
+            "import \"std:fs\"; import \"std:int\"\n\ngo :: proc() {\n  names := fs.glob(\"記録/*.md\") ?? [ ]\n  $ echo #{int.to_str(len(names))}\n}\n",
         ),
         main_case(
             "check/never_nil_coalesce",
@@ -2681,7 +2681,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/tools_take_procs_by_name",
             "tools takes procs by name, and check is a proc(x: int) -> int value",
-            "import \"ai:claude\"\nimport \"std:fn\"\n\ntitle :: proc(n: int) -> str { \"#{n}\" }\n\nsize :: proc(text: str) -> int { len(text) }\n\ngo :: proc() {\n  check := fn.compose(title, size)\n  fixer := claude.agent(tools=[ check ])\n  _ = ask fixer(\"fix it — 直して\")\n}\n",
+            "import \"ai:claude\"\nimport \"std:fn\"; import \"std:int\"\n\ntitle :: proc(n: int) -> str { \"#{int.to_str(n)}\" }\n\nsize :: proc(text: str) -> int { len(text) }\n\ngo :: proc() {\n  check := fn.compose(title, size)\n  fixer := claude.agent(tools=[ check ])\n  _ = ask fixer(\"fix it — 直して\")\n}\n",
         ),
         main_case(
             "check/tool_of_a_type_takes_json_data",
@@ -3127,27 +3127,27 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/a_misspelled_member_in_the_last_arm",
             "local \"Hgh\" is not lower_snake",
-            "Level :: enum { Low, High }\n\ngo :: proc(level: Level) {\n  match level {\n    Low => $ echo 日本\n    Hgh => $ echo #{Hgh}\n  }\n}\n",
+            "import \"std:str\"; Level :: enum { Low, High }\n\ngo :: proc(level: Level) {\n  match level {\n    Low => $ echo 日本\n    Hgh => $ echo #{str.from_enum(Hgh)}\n  }\n}\n",
         ),
         main_case(
             "check/a_match_case_with_two_arms",
             "Ok has two arms",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(v) => $ echo #{v}\n    Ok(w) => $ echo #{w}\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+            "import \"std:int\"\n\nhalf :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(v) => $ echo #{int.to_str(v)}\n    Ok(w) => $ echo #{int.to_str(w)}\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
             "parse/a_match_place_that_is_a_list_with_items",
             "a list place is the empty list [ ]",
-            "half :: proc(n: int) -> result[list[int], str] {\n  return Ok([ n ])\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok([ 1 ]) => $ echo one\n    Ok(w) => $ echo #{len(w)}\n    Err(e) => fail(e)\n  }\n}\n",
+            "import \"std:int\"; half :: proc(n: int) -> result[list[int], str] {\n  return Ok([ n ])\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok([ 1 ]) => $ echo one\n    Ok(w) => $ echo #{int.to_str(len(w))}\n    Err(e) => fail(e)\n  }\n}\n",
         ),
         main_case(
             "check/a_match_literal_of_another_type_than_its_place",
             "cannot compare int with str",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(\"half\") => $ echo half\n    Ok(v) => $ echo #{v}\n    Err(e) => fail(e)\n  }\n}\n",
+            "import \"std:int\"; half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(\"half\") => $ echo half\n    Ok(v) => $ echo #{int.to_str(v)}\n    Err(e) => fail(e)\n  }\n}\n",
         ),
         main_case(
             "check/a_match_nil_at_a_place_that_is_never_nil",
             "Ok's value is an int, which is never nil",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(nil) => $ echo nothing\n    Ok(v) => $ echo #{v}\n    Err(e) => fail(e)\n  }\n}\n",
+            "import \"std:int\"; half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(nil) => $ echo nothing\n    Ok(v) => $ echo #{int.to_str(v)}\n    Err(e) => fail(e)\n  }\n}\n",
         ),
         main_case(
             "check/a_result_of_nil_matched_with_a_value",
@@ -3309,7 +3309,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/named_proc_of_another_type",
             "is proc(run: afkd.Run), found",
-            "import \"afkd\"; import \"svc:manual\"\n\nbuild :: proc(run: afkd.Run, dry: bool) { _ = run\n  $ make #{dry}\n}\n\nsite :: service(manual) {\n  on_run build\n}\n",
+            "import \"afkd\"; import \"std:bool\"; import \"svc:manual\"\n\nbuild :: proc(run: afkd.Run, dry: bool) { _ = run\n  $ make #{bool.to_str(dry)}\n}\n\nsite :: service(manual) {\n  on_run build\n}\n",
         ),
         main_case(
             "settings/parameters_on_a_value",
@@ -3858,7 +3858,10 @@ fn cases() -> Vec<Case> {
             "warn/as_names_the_default",
             "renames nothing",
             &[
-                (D, "import \"shared\" as shared\nNOTE :: \"上限 #{shared.QUOTA}\"\n"),
+                (
+                    D,
+                    "import \"shared\" as shared\nimport \"std:int\"\nNOTE :: \"上限 #{int.to_str(shared.QUOTA)}\"\n",
+                ),
                 ("shared/q.afk", "QUOTA :: 3\n"),
             ],
         ),
@@ -3877,7 +3880,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/too_many_positionals",
             "takes 4 positional parameters",
-            "ship :: proc(target: str, site: str, names: list[str], counts: map[str, int]) {\n  $ echo \"#{target} → #{site} 日本\" #{len(names)} #{len(counts)}\n}\n",
+            "import \"std:int\"; ship :: proc(target: str, site: str, names: list[str], counts: map[str, int]) {\n  $ echo \"#{target} → #{site} 日本\" #{int.to_str(len(names))} #{int.to_str(len(counts))}\n}\n",
         ),
         main_case(
             "warn/too_many_lines",

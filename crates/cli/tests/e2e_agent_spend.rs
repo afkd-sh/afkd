@@ -21,13 +21,13 @@ const DONE: &str = "done.marker";
 /// the agent has spent after each.
 fn config(work: &Path) -> String {
     format!(
-        r#"import "afkd"; import "std:io"; import "svc:interval"; import "ai:claude"
+        r#"import "afkd"; import "std:float"; import "std:int"; import "std:io"; import "svc:interval"; import "ai:claude"
 
 adder :: agent(claude) -> int {{ timeout 5m }}
 
 double :: proc(x: int) -> int {{
-  sum := ok(ask adder("add #{{x}} and #{{x}}")) ?? fail("no sum")
-  io.println("adder has cost $#{{adder.cost}} in #{{adder.turns}} turns this run")
+  sum := ok(ask adder("add #{{int.to_str(x)}} and #{{int.to_str(x)}}")) ?? fail("no sum")
+  io.println("adder has cost $#{{float.to_str(adder.cost)}} in #{{int.to_str(adder.turns)}} turns this run")
   return sum
 }}
 
@@ -42,7 +42,7 @@ worker :: service(interval) {{
       Ok(_) => {{
         a := double(2)
         b := double(3)
-        io.println("doubled to #{{a}} and #{{b}} — 二倍 ✓")
+        io.println("doubled to #{{int.to_str(a)}} and #{{int.to_str(b)}} — 二倍 ✓")
         $ touch {DONE}
       }}
       Err(_) => {{ }}

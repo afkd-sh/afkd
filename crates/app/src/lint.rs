@@ -375,22 +375,22 @@ mod tests {
         // defaulted or not, and so is a proc type's; a hook afkd sets is not counted.
         let (_home, root) = write_tree(&[(
             "daemon.afk",
-            r#"import "afkd"; import "svc:fswatch"
+            r#"import "afkd"; import "svc:fswatch"; import "std:duration"; import "std:int"
 
 sync_dir :: proc(from: str, to: str, mode: str) {
   $ cp -#{mode} #{from} #{to}
 }
 
 ship :: proc(t: str, m: map[str, int], site: str, names: list[str]) {
-  $ echo #{t} #{len(m)} #{site} #{len(names)}
+  $ echo #{t} #{int.to_str(len(m))} #{site} #{int.to_str(len(names))}
 }
 
 deploy :: proc(target: str, site: str, tag: str, ~notes: list[str] = [ ], ~via: str) {
-  $ echo #{target} #{site} #{tag} #{len(notes)} #{via}
+  $ echo #{target} #{site} #{tag} #{int.to_str(len(notes))} #{via}
 }
 
 retry :: proc(cmd: str, dir: str, tries: int, pause := 5s) {
-  $ echo #{cmd} #{dir} #{tries} #{pause}
+  $ echo #{cmd} #{dir} #{int.to_str(tries)} #{duration.to_str(pause)}
 }
 
 Step :: proc(dir: str, tag: str, site: str, dry: bool) -> bool
@@ -398,14 +398,14 @@ Step :: proc(dir: str, tag: str, site: str, dry: bool) -> bool
 docs :: service(fswatch) {
   paths [ "docs/", "日本語/メモ.md" ]
   on_run proc(run: afkd.Run, changes: list[str]) {
-    $ echo #{run.id} #{len(changes)}
+    $ echo #{run.id} #{int.to_str(len(changes))}
     counts: map[str, int] = {}
     handlers: list[Step] = [ ]
     sync_dir("a", "b", "r")
     ship("t", counts, "s", [ ])
     deploy("t", "s", "g", via="v")
     retry("c", "d", 3)
-    $ echo #{len(handlers)}
+    $ echo #{int.to_str(len(handlers))}
   }
 }
 "#,
@@ -610,10 +610,10 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
             (
                 "daemon.afk",
                 format!(
-                    "import \"afkd\"; import \"svc:manual\"\nimport \"jobs\"\n\n{wide}\n\n\
+                    "import \"afkd\"; import \"svc:manual\"; import \"std:int\"\nimport \"jobs\"\n\n{wide}\n\n\
                      DeployTarget :: struct {{\n  path: str,\n}}\n\nmain :: proc() {{\n  \
                      $ echo 日本\n}}\n\nnotes :: service(manual) {{\n  on_run proc(_run: afkd.Run) \
-                     {{\n    // fmt: on\n    limit := 20000\n    $ echo 上限 #{{limit}}\n    \
+                     {{\n    // fmt: on\n    limit := 20000\n    $ echo 上限 #{{int.to_str(limit)}}\n    \
                      len(\"echo 媒体 ✓\")\n    target := DeployTarget{{ path: \"/srv/リポ\" }}\n    \
                      jobs.ship(target.path)\n  }}\n}}\n"
                 ),

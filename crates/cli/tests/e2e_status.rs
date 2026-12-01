@@ -330,7 +330,7 @@ fn a_busy_service_reports_its_run_in_flight_and_drops_it_once_idle() {
 /// A run's four lifecycle calls on a computed name the daemon has no service by. Each returns
 /// `nil` once, guarded by a marker so later runs return at once, and each waits, so its
 /// verdict is in before the run writes its line.
-const PROBER: &str = r##"import "afkd"; import "svc:interval"; import "std:fs"
+const PROBER: &str = r##"import "afkd"; import "svc:interval"; import "std:bool"; import "std:fs"
 
 prober :: service(interval) {
   every 200ms
@@ -341,10 +341,10 @@ prober :: service(interval) {
     }
     _ = fs.write_file("probed", "1")
     who := "nosuch"
-    _ = fs.append_file("probe.log", "stop: #{worked(afkd.stop("#{who}", wait=true))}\n")
-    _ = fs.append_file("probe.log", "start: #{worked(afkd.start("#{who}", wait=true))}\n")
-    _ = fs.append_file("probe.log", "restart: #{worked(afkd.restart("#{who}", wait=true))}\n")
-    _ = fs.append_file("probe.log", "run: #{worked(afkd.run("#{who}", wait=true))}\n")
+    _ = fs.append_file("probe.log", "stop: #{bool.to_str(worked(afkd.stop("#{who}", wait=true)))}\n")
+    _ = fs.append_file("probe.log", "start: #{bool.to_str(worked(afkd.start("#{who}", wait=true)))}\n")
+    _ = fs.append_file("probe.log", "restart: #{bool.to_str(worked(afkd.restart("#{who}", wait=true)))}\n")
+    _ = fs.append_file("probe.log", "run: #{bool.to_str(worked(afkd.run("#{who}", wait=true)))}\n")
   }
 }
 

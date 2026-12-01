@@ -31,7 +31,7 @@ depth :: proc(n: int) -> int {
 
 #[test]
 fn a_proc_that_calls_itself_opens_a_node_per_call_each_under_the_last() {
-    let h = Harness::new("$ echo #{depth(3)}", DEPTH);
+    let h = Harness::new("$ echo #{int.to_str(depth(3))}", DEPTH);
     assert_eq!(on_run_stack(|| h.run()), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo '3'"]);
     let calls: Vec<(u64, Option<u64>)> = h
@@ -54,12 +54,12 @@ fn a_proc_that_calls_itself_opens_a_node_per_call_each_under_the_last() {
 
 #[test]
 fn the_last_call_the_limit_allows_runs_and_the_next_one_faults() {
-    let at_limit = format!("$ echo #{{depth({MAX_CALL_DEPTH})}}");
+    let at_limit = format!("$ echo #{{int.to_str(depth({MAX_CALL_DEPTH}))}}");
     let h = Harness::new(&at_limit, DEPTH);
     assert_eq!(on_run_stack(|| h.run()), Signal::Proceed);
     assert_eq!(h.commands.seen(), [format!("echo '{MAX_CALL_DEPTH}'")]);
 
-    let past = format!("$ echo #{{depth({})}}", MAX_CALL_DEPTH + 1);
+    let past = format!("$ echo #{{int.to_str(depth({}))}}", MAX_CALL_DEPTH + 1);
     let h = Harness::new(&past, DEPTH);
     assert_eq!(
         on_run_stack(|| h.run()),
@@ -183,7 +183,7 @@ build :: proc(node: Node, n: int) -> Node {
   if n == 0 {
     return node
   }
-  build(Node{ name: "n#{n} — 節", children: [ node ] }, n - 1)
+  build(Node{ name: "n#{int.to_str(n)} — 節", children: [ node ] }, n - 1)
 }
 
 walk :: proc(node: Node) -> int {
@@ -202,7 +202,9 @@ fn the_run_stack_holds_the_deepest_walk_the_limit_allows() {
     // `build` opens as many calls as the tree has levels, and `walk` one per node, each the
     // deepest the limit allows, in the build the tests run, whose frames are the largest.
     let levels = MAX_CALL_DEPTH - 1;
-    let body = format!("$ echo #{{walk(build(Node{{ name: \"leaf\", children: [] }}, {levels}))}}");
+    let body = format!(
+        "$ echo #{{int.to_str(walk(build(Node{{ name: \"leaf\", children: [] }}, {levels})))}}"
+    );
     let h = Harness::new(&body, WALK);
     assert_eq!(on_run_stack(|| h.run()), Signal::Proceed);
     assert_eq!(h.commands.seen(), [format!("echo '{}'", levels + 1)]);

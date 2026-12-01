@@ -61,7 +61,7 @@ fn faulting_service(home: &Path, name: &str, fault: &str) -> String {
 
   on_fail proc(run: afkd.Run, outcome: afkd.Outcome) {{
     if outcome.error != nil {{
-      $ printf '%s|%s|%s|%s|%s\n' #{{run.id}} #{{outcome.error.message}} #{{outcome.duration}} "$PWD" "$WHERE" >> "{home}/{name}.fail"
+      $ printf '%s|%s|%s|%s|%s\n' #{{run.id}} #{{outcome.error.message}} #{{duration.to_str(outcome.duration)}} "$PWD" "$WHERE" >> "{home}/{name}.fail"
     }}
   }}
 }}
@@ -77,7 +77,7 @@ fn home_with(services: &[&str], body: impl Fn(&Path) -> String) -> tempfile::Tem
         std::fs::create_dir_all(dir.path().join(format!("work-{name}"))).expect("mk a work dir");
     }
     let text = format!(
-        "import \"afkd\"; import \"std:list\"; import \"svc:interval\"\n{}",
+        "import \"afkd\"; import \"std:duration\"; import \"std:list\"; import \"svc:interval\"\n{}",
         body(dir.path())
     );
     std::fs::write(daemon_afk(dir.path()), text).expect("write the config");

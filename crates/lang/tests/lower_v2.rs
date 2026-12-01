@@ -790,7 +790,7 @@ fn local_definitions_lower_under_their_hidden_identities() {
     write("daemon.afk", "\n\nimport \"apps\"\n");
     write(
         "apps/review.afk",
-        r#"import "afkd"; import "svc:interval"; import "ai:claude"
+        r#"import "afkd"; import "std:bool"; import "svc:interval"; import "ai:claude"
 
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: agent(claude) {
@@ -821,7 +821,7 @@ site :: service(interval) {
   jail  unconfined
   on_run proc(run: afkd.Run) {
     safe := review(run, "rename ünï — 日本")
-    $ echo #{safe}
+    $ echo #{bool.to_str(safe)}
   }
 }
 "#,
@@ -1216,13 +1216,13 @@ fn each_instances_form_lowers_to_its_copies() {
 #[test]
 fn trigger_hook_slots_lower_to_the_services_hooks() {
     let config = v2(
-        r#"import "afkd"
+        r#"import "afkd"; import "std:duration"
 
 import "@test/kanban"
 
 groom :: service(kanban) {
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    _ = kanban.comment(card, "landed — 着地 ✓ #{outcome.duration}")
+    _ = kanban.comment(card, "landed — 着地 ✓ #{duration.to_str(outcome.duration)}")
   }
   board     "https://kanban.example/b/42/看板"
   on_claim proc(card: kanban.Card) {

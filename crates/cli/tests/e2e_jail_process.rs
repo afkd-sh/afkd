@@ -46,7 +46,7 @@ fn a_jailed_block_runs_confined_in_its_own_process() {
     }
     let dir = dir_with_config("");
     let unbound = tempfile::TempDir::new().expect("a second, unbound dir");
-    let config = r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:env"; import "std:os"
+    let config = r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:env"; import "std:int"; import "std:os"
 
 box :: jail {
   network    []
@@ -86,7 +86,7 @@ worker :: service(interval) {
         outside := env.get("AFKD_E2E_DAEMON_ONLY") ?? "nil"
         outside_wrote := try_write("{unbound}/outside.txt")
         lines: list[str] = [
-          "sum=#{sum}",
+          "sum=#{int.to_str(sum)}",
           "wrote=#{wrote}",
           "inside=#{inside}",
           "channel=#{channel}",

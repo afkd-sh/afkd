@@ -215,11 +215,15 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
     );
     let links = 10_000;
     edit(home.path(), "daemon.afk", |s| {
-        let mut s = s.to_owned();
+        let mut s = s.replacen(
+            "import \"afkd\"\n",
+            "import \"afkd\"\nimport \"std:int\"\n",
+            1,
+        );
         for i in 0..links {
             let _ = writeln!(s, "C{i} :: C{} + 1", i + 1);
         }
-        let _ = writeln!(s, "C{links} :: 0\n\nchained :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo #{{C0}} ✓ 日本 > chained.txt\n  }}\n}}");
+        let _ = writeln!(s, "C{links} :: 0\n\nchained :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo #{{int.to_str(C0)}} ✓ 日本 > chained.txt\n  }}\n}}");
         s
     });
     let out = run_subcommand(home.path(), "reload");
@@ -314,9 +318,9 @@ walker :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut root := Node{ name: "葉", children: [] }
     for i in 1..<256 {
-      root = Node{ name: "n#{i}", children: [ root ] }
+      root = Node{ name: "n#{int.to_str(i)}", children: [ root ] }
     }
-    $ echo nodes #{walk(root)} ✓ 日本 > walked.txt
+    $ echo nodes #{int.to_str(walk(root))} ✓ 日本 > walked.txt
   }
 }
 "#;
@@ -331,7 +335,14 @@ fn a_service_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
         wait_for(&home.path().join(DONE), BUDGET),
         "the v2 service never finished a run"
     );
-    edit(home.path(), "daemon.afk", |s| format!("{s}{WALKER}"));
+    edit(home.path(), "daemon.afk", |s| {
+        let s = s.replacen(
+            "import \"afkd\"\n",
+            "import \"afkd\"\nimport \"std:int\"\n",
+            1,
+        );
+        format!("{s}{WALKER}")
+    });
     let out = run_subcommand(home.path(), "reload");
     let said = format!(
         "{}{}",
@@ -431,7 +442,11 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
     );
     edit(home.path(), "daemon.afk", |s| {
         let line = format!("{}1{}\n", "{ a: ".repeat(100), " }".repeat(100));
-        let mut s = s.to_owned();
+        let mut s = s.replacen(
+            "import \"afkd\"\n",
+            "import \"afkd\"\nimport \"std:int\"\n",
+            1,
+        );
         for i in 0..5_000 {
             let _ = write!(s, "X{i} :: {line}");
         }
@@ -444,7 +459,7 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
             };
             let _ = writeln!(s, "    a{i} := {base}[\"a\"] ?? fail(\"no key a\")");
         }
-        s += "    $ echo #{a100} ✓ 日本 > mapped.txt\n  }\n}\n";
+        s += "    $ echo #{int.to_str(a100)} ✓ 日本 > mapped.txt\n  }\n}\n";
         s
     });
     let out = run_subcommand(home.path(), "reload");

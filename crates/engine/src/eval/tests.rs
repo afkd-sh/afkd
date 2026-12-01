@@ -384,6 +384,7 @@ fn service(body: &str, rest: &str) -> String {
         ("std:int", &["int."]),
         ("std:float", &["float."]),
         ("std:bool", &["bool."]),
+        ("std:duration", &["duration."]),
         ("std:json", &["json."]),
         ("std:io", &["io."]),
         ("std:os", &["os."]),
@@ -1135,7 +1136,7 @@ const BOUND_POST: &str = r#"
 Card :: struct { id: str, title: str }
 
 post :: proc(card: Card, text: str, tries := 2, ~via: str, ~loud := false) {
-  $ echo #{card.id} #{text} #{tries} #{via} #{loud}
+  $ echo #{card.id} #{text} #{int.to_str(tries)} #{via} #{bool.to_str(loud)}
 }
 
 PAGER :: fn.partial(post, card=Card{ id: "c-0", title: "定数" }, via="pager", loud=true)
@@ -1186,12 +1187,12 @@ open(via="mail ✉")"#,
 /// parameter, and a proc that calls through a value of that type leaving them out.
 const OWN_DEFAULTS: &str = r#"
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
-  $ echo retry #{cmd} #{tries} #{pause}
+  $ echo retry #{cmd} #{int.to_str(tries)} #{duration.to_str(pause)}
   true
 }
 
 other :: proc(cmd: str, tries := 7, ~pause := 1m) -> bool {
-  $ echo other #{cmd} #{tries} #{pause}
+  $ echo other #{cmd} #{int.to_str(tries)} #{duration.to_str(pause)}
   true
 }
 
@@ -1309,7 +1310,7 @@ Row :: struct { name: str, count: int }
 ///
 /// Returns the row, counted once more.
 file_row :: proc(row: Row, tag := "none", ~loud := false) -> Row {
-  $ echo #{row.name} #{tag} #{loud}
+  $ echo #{row.name} #{tag} #{bool.to_str(loud)}
   Row{ name: row.name, count: row.count + 1 }
 }
 
@@ -2218,7 +2219,7 @@ lint :: proc(target: str) -> str {
 ///
 /// Returns what it built.
 build :: proc(target: str, jobs: int) -> str {
-  "built #{target} with #{jobs}"
+  "built #{target} with #{int.to_str(jobs)}"
 }
 
 kit :: agent(claude) { model "haiku" }
@@ -2356,7 +2357,7 @@ id[T] :: proc(x: T) -> T {
 }
 
 title :: proc(n: int) -> str {
-  "n=#{n}"
+  "n=#{int.to_str(n)}"
 }
 
 size :: proc(text: str) -> int {
@@ -2448,8 +2449,8 @@ fn lock_events(trace: &RecordingTrace) -> MutexGuard<'_, Vec<TraceEvent>> {
 #[test]
 fn what_no_checked_program_reaches_faults_instead_of_panicking() {
     let hooks = kanban(
-        "import \"@test/kanban\"",
-        "  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.error == nil}\n  }",
+        "import \"std:bool\"\nimport \"@test/kanban\"",
+        "  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{bool.to_str(outcome.error == nil)}\n  }",
     );
     let daemon = format!("{hooks}\ntidy :: proc(dir: str) {{\n  $ echo #{{dir}}\n}}\n");
     let h = Harness::files(&[("daemon.afk", &daemon)]);
@@ -2550,7 +2551,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
     assert_eq!(
         h.run_hook("on_done", &h.ctx().with_post_run(post_run)),
         h.fault(
-            "$ echo #{outcome.error == nil}",
+            "$ echo #{bool.to_str(outcome.error == nil)}",
             "slot parameter outcome is not passed to this run"
         )
     );
@@ -3088,7 +3089,7 @@ fn a_wound_down_run_runs_to_its_end() {
     // wound-down run is not cancelled, so `parallel` still launches every branch, one at
     // a time under `max=1`, and the statement passes.
     let h = Harness::new(
-        "n := 2\nif n > 1 {\n  $ echo #{\"review the ünï 日本 diff\"}\n}\nfor i in 0..<n {\n  $ echo #{i}\n}\nparallel(max=1) {\n  $ echo a\n  $ echo \"b ünï\"\n  $ echo c\n}\n$ echo done",
+        "n := 2\nif n > 1 {\n  $ echo #{\"review the ünï 日本 diff\"}\n}\nfor i in 0..<n {\n  $ echo #{int.to_str(i)}\n}\nparallel(max=1) {\n  $ echo a\n  $ echo \"b ünï\"\n  $ echo c\n}\n$ echo done",
         "",
     );
     let ctx = h.ctx();
@@ -3137,7 +3138,7 @@ fn a_wound_down_run_runs_to_its_end() {
 fn afkd_is_stopping_reads_whether_a_drain_has_wound_the_run_down() {
     // Read before the first command winds the run down, and after it.
     let h = Harness::new(
-        "$ echo 日本 #{afkd.is_stopping()}\n$ echo \"ünï ✓\" #{afkd.is_stopping()}",
+        "$ echo 日本 #{bool.to_str(afkd.is_stopping())}\n$ echo \"ünï ✓\" #{bool.to_str(afkd.is_stopping())}",
         "",
     );
     let stop = StopToken::new();
@@ -3157,7 +3158,7 @@ fn afkd_is_stopping_reads_whether_a_drain_has_wound_the_run_down() {
     // A `parallel` branch runs under a child of the run's token, born wound down under a
     // wound-down run.
     let h = Harness::new(
-        "parallel(max=1) {\n  $ echo a #{afkd.is_stopping()}\n  $ echo b #{afkd.is_stopping()}\n}",
+        "parallel(max=1) {\n  $ echo a #{bool.to_str(afkd.is_stopping())}\n  $ echo b #{bool.to_str(afkd.is_stopping())}\n}",
         "",
     );
     let ctx = h.ctx();
@@ -3167,7 +3168,7 @@ fn afkd_is_stopping_reads_whether_a_drain_has_wound_the_run_down() {
 
     // A tracker's hook runs under a live token of its own, which the drain of the run it
     // brackets never reaches; and a run no stop drains reads false.
-    let h = Harness::new("$ echo #{afkd.is_stopping()}", "");
+    let h = Harness::new("$ echo #{bool.to_str(afkd.is_stopping())}", "");
     let drained = h.ctx();
     drained.stop.wind_down();
     for ctx in [drained.with_live_stop(), h.ctx()] {
@@ -3181,7 +3182,7 @@ fn a_polling_loop_that_checks_is_stopping_ends_when_a_drain_wakes_its_sleep() {
     // The guide's idiom: the check at the top of each try ends the loop once the drain has
     // woken the sleep, where without it the four tries left would run back to back.
     let h = Harness::new(
-        "for i in 0..<5 {\n  if afkd.is_stopping() {\n    $ echo stopping at #{i}\n    break\n  }\n  $ echo poll #{i}\n  time.sleep(1h)\n}",
+        "for i in 0..<5 {\n  if afkd.is_stopping() {\n    $ echo stopping at #{int.to_str(i)}\n    break\n  }\n  $ echo poll #{int.to_str(i)}\n  time.sleep(1h)\n}",
         "",
     );
     let stop = StopToken::new();
@@ -3273,7 +3274,7 @@ fn every_scope_tears_down_however_its_block_ends() {
             signal: |_| Signal::Proceed,
         },
         WayOut {
-            body: "for _ in [ 1 ] {\n  n := with SCOPE {\n    if len(\"日本\") > 0 { continue } else { 1 }\n  }\n  $ echo never #{n}\n}\n$ echo after",
+            body: "for _ in [ 1 ] {\n  n := with SCOPE {\n    if len(\"日本\") > 0 { continue } else { 1 }\n  }\n  $ echo never #{int.to_str(n)}\n}\n$ echo after",
             rest: "",
             script: |_| {},
             stops: false,
@@ -3301,7 +3302,7 @@ fn every_scope_tears_down_however_its_block_ends() {
             signal: |_| Signal::Proceed,
         },
         WayOut {
-            body: "for _ in [ 1, 2 ] {\n  n := with SCOPE {\n    if len(\"日本\") > 0 { break } else { 1 }\n  }\n  $ echo never #{n}\n}\n$ echo after",
+            body: "for _ in [ 1, 2 ] {\n  n := with SCOPE {\n    if len(\"日本\") > 0 { break } else { 1 }\n  }\n  $ echo never #{int.to_str(n)}\n}\n$ echo after",
             rest: "",
             script: |_| {},
             stops: false,
@@ -4018,7 +4019,7 @@ fn a_parallel_gives_each_branchs_value_in_written_order_whichever_ends_first() {
     // The first branch trails until the second has closed, yet its value, a str, is the
     // first name's, the second's, an int, the second's.
     let h = Harness::new(
-        "a, b := parallel {\n  {\n    $ trail\n    \"日本 ✓\"\n  }\n  len(\"ünï\")\n}\n$ echo #{a} #{b}",
+        "a, b := parallel {\n  {\n    $ trail\n    \"日本 ✓\"\n  }\n  len(\"ünï\")\n}\n$ echo #{a} #{int.to_str(b)}",
         "",
     );
     let gate = Arc::default();
@@ -4043,7 +4044,7 @@ fn a_parallel_for_gives_its_list_in_loop_order_whichever_item_ends_first() {
     // Under `max=2` the first item trails until the second has closed, and the third starts
     // after: the list is still the items' values in the loop's order.
     let h = Harness::new(
-        "words := parallel(max=2) for w in [ \"trail\", \"日本\", \"ü\" ] {\n  $ #{w}\n  w\n}\n$ echo #{len(words)} #{words[0] ?? \"\"} #{words[1] ?? \"\"} #{words[2] ?? \"\"}",
+        "words := parallel(max=2) for w in [ \"trail\", \"日本\", \"ü\" ] {\n  $ #{w}\n  w\n}\n$ echo #{int.to_str(len(words))} #{words[0] ?? \"\"} #{words[1] ?? \"\"} #{words[2] ?? \"\"}",
         "",
     );
     let gate = Arc::default();
@@ -4681,7 +4682,7 @@ fn sh_returns_a_result() {
     assert_eq!(h.closed("kill -TERM $$").0, NodeStatus::Killed);
 
     let h = Harness::new(
-        "r := sh(\"cargo test\")\nf := sh(\"x\")\nmatch r {\n  Ok(ran) => match f {\n    Ok(_) => { }\n    Err(e) => {\n      $ echo #{ran.duration} #{e.code} #{e.message} #{e.stdout}\n    }\n  }\n  Err(_) => { }\n}",
+        "r := sh(\"cargo test\")\nf := sh(\"x\")\nmatch r {\n  Ok(ran) => match f {\n    Ok(_) => { }\n    Err(e) => {\n      $ echo #{duration.to_str(ran.duration)} #{int.to_str(e.code)} #{e.message} #{e.stdout}\n    }\n  }\n  Err(_) => { }\n}",
         "",
     );
     h.commands.push_shell(ShellOutcome {
@@ -4701,7 +4702,7 @@ fn sh_returns_a_result() {
 
     // A span rounds to the millisecond in the language; the node keeps its own whole ones.
     let h = Harness::new(
-        "up := ok(sh(\"x\")) ?? fail(\"x failed\")\ndown := ok(sh(\"y\")) ?? fail(\"y failed\")\n$ echo #{up.duration} #{down.duration}",
+        "up := ok(sh(\"x\")) ?? fail(\"x failed\")\ndown := ok(sh(\"y\")) ?? fail(\"y failed\")\n$ echo #{duration.to_str(up.duration)} #{duration.to_str(down.duration)}",
         "",
     );
     for micros in [999_600, 999_400] {
@@ -4888,7 +4889,7 @@ match a {
     Err(be) => match c {
       Ok(_) => { }
       Err(ce) => {
-        $ echo #{ae.code} #{ae.message} / #{be.message} / #{ce.code} #{ce.message}
+        $ echo #{int.to_str(ae.code)} #{ae.message} / #{be.message} / #{int.to_str(ce.code)} #{ce.message}
       }
     }
   }
@@ -5069,6 +5070,34 @@ const PARITY: [&str; 24] = [
     "[ 0.5, 1.0 ] == [ 0.5, 1.0 ]",
 ];
 
+/// The proc that writes each of [`PARITY`]'s values as text.
+const PARITY_TO_STR: [&str; 24] = [
+    "int.to_str",
+    "int.to_str",
+    "int.to_str",
+    "int.to_str",
+    "int.to_str",
+    "duration.to_str",
+    "duration.to_str",
+    "duration.to_str",
+    "bool.to_str",
+    "bool.to_str",
+    "bool.to_str",
+    "bool.to_str",
+    "bool.to_str",
+    "bool.to_str",
+    "float.to_str",
+    "float.to_str",
+    "float.to_str",
+    "float.to_str",
+    "float.to_str",
+    "float.to_str",
+    "float.to_str",
+    "bool.to_str",
+    "bool.to_str",
+    "bool.to_str",
+];
+
 #[test]
 fn runtime_arithmetic_matches_the_constant_folder() {
     let consts: String = PARITY
@@ -5078,13 +5107,16 @@ fn runtime_arithmetic_matches_the_constant_folder() {
             let _ = writeln!(out, "C{i} :: {expr}");
             out
         });
-    let body: String = PARITY
-        .iter()
-        .enumerate()
-        .fold(String::new(), |mut out, (i, expr)| {
-            let _ = writeln!(out, "v{i} := {expr}\n$ echo #{{C{i}}}\n$ echo #{{v{i}}}");
+    let body: String = PARITY.iter().zip(PARITY_TO_STR).enumerate().fold(
+        String::new(),
+        |mut out, (i, (expr, to_str))| {
+            let _ = writeln!(
+                out,
+                "v{i} := {expr}\n$ echo #{{{to_str}(C{i})}}\n$ echo #{{{to_str}(v{i})}}"
+            );
             out
-        });
+        },
+    );
     let h = Harness::new(&body, &consts);
     assert_eq!(h.run(), Signal::Proceed);
     let seen = h.commands.seen();
@@ -5101,23 +5133,26 @@ fn runtime_arithmetic_matches_the_constant_folder() {
     // The faults read the same at load and at run time.
     let huge = format!("1{}.0", "0".repeat(308));
     let (overflow_fold, overflow_local) = (format!("{huge} * 10.0"), format!("huge := {huge}"));
-    for (fold, local, run) in [
+    for (fold, local, run, to_str) in [
         (
             "9223372036854775807 + 1",
             "big := 9223372036854775807",
             "big + 1",
+            "int.to_str",
         ),
-        ("1 / 0", "zero := 0", "1 / zero"),
+        ("1 / 0", "zero := 0", "1 / zero", "int.to_str"),
         (
             "2562047788015h + 2562047788015h",
             "long := 2562047788015h",
             "long + long",
+            "duration.to_str",
         ),
-        ("1.0 / 0.0", "zero := 0.0", "1.0 / zero"),
+        ("1.0 / 0.0", "zero := 0.0", "1.0 / zero", "float.to_str"),
         (
             overflow_fold.as_str(),
             overflow_local.as_str(),
             "huge * 10.0",
+            "float.to_str",
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -5128,7 +5163,7 @@ fn runtime_arithmetic_matches_the_constant_folder() {
             .next()
             .and_then(|l| l.split("error: ").nth(1))
             .unwrap_or_else(|| panic!("{fold}: {errors}"));
-        let h = Harness::new(&format!("{local}\n$ echo #{{{run}}}"), "");
+        let h = Harness::new(&format!("{local}\n$ echo #{{{to_str}({run})}}"), "");
         assert_eq!(h.run(), h.fault("$ echo", at_load), "{fold}");
     }
 }
@@ -5416,7 +5451,7 @@ fn a_scripts_arguments_reach_its_main() {
     // §3.7: a script's `main` runs as a slot whose payload is its arguments, verbatim: an
     // empty one, a flag and CJK with spaces among them, under the name `main` gives them.
     let h = Harness::case(
-        "main :: proc(words: list[str]) {\n  $ echo #{len(words)}\n  for w in words {\n    $ echo #{w}\n  }\n}\n",
+        "import \"std:int\"\n\nmain :: proc(words: list[str]) {\n  $ echo #{int.to_str(len(words))}\n  for w in words {\n    $ echo #{w}\n  }\n}\n",
     );
     assert_eq!(
         run_script(&h, &["", "--log-format=json", "日本 語 ✓"]),
@@ -5442,13 +5477,13 @@ fn a_scripts_arguments_reach_its_main() {
 fn the_request_reaches_a_webhook_slot() {
     let h = Harness::files(&[(
         "daemon.afk",
-        r#"import "afkd"; import "svc:webhook"
+        r#"import "afkd"; import "std:int"; import "svc:webhook"
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
   on_run proc(run: afkd.Run, request: webhook.Request) {
     event := request.headers["x-forge-event"] ?? "none"
-    $ echo #{request.method} #{request.path} #{event} #{len(request.headers)}
+    $ echo #{request.method} #{request.path} #{event} #{int.to_str(len(request.headers))}
     $ echo #{request.body}
   }
 }
@@ -5492,16 +5527,16 @@ hook :: service(webhook) {
 #[test]
 fn outcome_and_item_reach_the_hooks() {
     let hooks = kanban(
-        "import \"@test/kanban\"",
+        "import \"std:bool\"\nimport \"std:duration\"\nimport \"@test/kanban\"",
         r"  on_claim proc(card: kanban.Card) {
     $ echo claimed #{card.id} #{card.key}
   }
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    $ echo done #{card.key} #{outcome.error == nil} #{outcome.duration}
+    $ echo done #{card.key} #{bool.to_str(outcome.error == nil)} #{duration.to_str(outcome.duration)}
   }
   on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     if outcome.error != nil {
-      $ echo failed #{card.key} after #{outcome.duration}: #{outcome.error.message}
+      $ echo failed #{card.key} after #{duration.to_str(outcome.duration)}: #{outcome.error.message}
     }
   }",
     );
@@ -5708,7 +5743,7 @@ fn finished(
 #[test]
 fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     let h = Harness::new(
-        "attempt := 2\nmatch ask builder(\"implement task/README.md\\ntry #{attempt} — it's ünï 日本\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo #{e.message}\n}",
+        "attempt := 2\nmatch ask builder(\"implement task/README.md\\ntry #{int.to_str(attempt)} — it's ünï 日本\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo #{e.message}\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -5753,7 +5788,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 #[test]
 fn a_local_agent_and_constant_run_inside_their_proc() {
     let h = Harness::new(
-        "approved := review(run, \"rename ünï — 日本\")\n$ echo #{approved}",
+        "approved := review(run, \"rename ünï — 日本\")\n$ echo #{bool.to_str(approved)}",
         REVIEW,
     );
     h.worker.push(finished(Some(1), None, "no", None));
@@ -5786,7 +5821,7 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
     // on) is what the agent has spent; its node closes at that span. A failed send gives
     // the fallback.
     let mut h = Harness::new(
-        "r := ask builder(\"is it safe?\")\n$ printf %s #{ok(r) ?? \"\"}\n$ echo #{builder.duration}\nf := ask builder(\"again\")\n$ printf %s #{ok(f) ?? \"(nil)\"}",
+        "r := ask builder(\"is it safe?\")\n$ printf %s #{ok(r) ?? \"\"}\n$ echo #{duration.to_str(builder.duration)}\nf := ask builder(\"again\")\n$ printf %s #{ok(f) ?? \"(nil)\"}",
         AGENTS,
     );
     h.clock = SteppingClock::new([], Duration::from_secs(2));
@@ -5814,7 +5849,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
     // The task carries the shape, the reply decodes whole, and `match` reads its value: an
     // absent or `null` optional is nil, a map key keeps its wide text.
     let h = Harness::new(
-        "match ask finder(\"find the invalid files\") {\n  Ok(files) => {\n    for bad in files {\n      $ echo #{bad.path} #{bad.level} #{bad.lines[\"日本\"] ?? -1} #{bad.note ?? \"none\"}\n    }\n    $ echo #{finder.turns} #{len(files)}\n  }\n  Err(e) => fail(e.message)\n}",
+        "match ask finder(\"find the invalid files\") {\n  Ok(files) => {\n    for bad in files {\n      $ echo #{bad.path} #{str.from_enum(bad.level)} #{int.to_str(bad.lines[\"日本\"] ?? -1)} #{bad.note ?? \"none\"}\n    }\n    $ echo #{int.to_str(finder.turns)} #{int.to_str(len(files))}\n  }\n  Err(e) => fail(e.message)\n}",
         FINDER,
     );
     let text = r#"{"value":[{"path":"src/ünï.rs","level":"High","lines":{"日本":7,"a":1},"note":null},{"path":"docs/a b.md","level":"Low","lines":{},"note":"line one\nline two ✓"},{"path":"x","level":"Low","lines":{"日本":-3}}]}"#;
@@ -5842,7 +5877,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
 fn a_local_typed_agent_replies_with_its_type() {
     // A typed agent declared inside the slot is hoisted with its reply's shape.
     let h = Harness::new(
-        "counter :: agent(codex) -> map[str, int] {\n  timeout 5m\n}\nr := ask counter(\"count the files — 日本\")\nm := ok(r) ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "counter :: agent(codex) -> map[str, int] {\n  timeout 5m\n}\nr := ask counter(\"count the files — 日本\")\nm := ok(r) ?? {}\n$ echo #{int.to_str(m[\"日本\"] ?? 0)} #{int.to_str(len(m))}",
         "",
     );
     h.worker.push(finished(
@@ -5945,7 +5980,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
     ];
     for (outcome, message) in rows {
         let h = Harness::new(
-            "match ask finder(\"find the invalid files\") {\n  Ok(_) => $ echo fits\n  Err(e) => $ echo #{e.message}\n}\n$ echo #{finder.turns} #{finder.cost}",
+            "match ask finder(\"find the invalid files\") {\n  Ok(_) => $ echo fits\n  Err(e) => $ echo #{e.message}\n}\n$ echo #{int.to_str(finder.turns)} #{float.to_str(finder.cost)}",
             FINDER,
         );
         h.worker.push(outcome);
@@ -6022,7 +6057,7 @@ fn a_failed_send_reaches_err_with_its_message() {
     assert_eq!(h.worker.tasks().len(), 7);
 
     let h = Harness::new(
-        "match ask finder(\"find the invalid files — 日本\") {\n  Ok(files) => $ echo #{len(files)}\n  Err(e) => $ echo #{e.message}\n}",
+        "match ask finder(\"find the invalid files — 日本\") {\n  Ok(files) => $ echo #{int.to_str(len(files))}\n  Err(e) => $ echo #{e.message}\n}",
         FINDER,
     );
     let text = r#"{"value":[{"path":"src/ünï.rs","level":"Urgent","lines":{}}]}"#;
@@ -6069,7 +6104,7 @@ fn a_typed_reply_decodes_into_the_member_it_names() {
     );
 
     let h = Harness::new(
-        "for _ in 0..<5 {\n  b := ok(ask builder(\"build it\")) ?? Build.Queued\n  match b {\n    Queued => $ echo queued\n    Running(lane) => $ echo running #{lane}\n    Failed(why, code) => $ echo failed #{why} #{code}\n    Done(ran) => $ echo done #{ran.sha} #{ran.took}\n  }\n}",
+        "for _ in 0..<5 {\n  b := ok(ask builder(\"build it\")) ?? Build.Queued\n  match b {\n    Queued => $ echo queued\n    Running(lane) => $ echo running #{int.to_str(lane)}\n    Failed(why, code) => $ echo failed #{why} #{int.to_str(code)}\n    Done(ran) => $ echo done #{ran.sha} #{int.to_str(ran.took)}\n  }\n}",
         VERDICTS,
     );
     for text in [
@@ -6447,7 +6482,7 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
     // two agents. Held in a map or a struct field, a session sends on the same
     // conversation.
     let h = Harness::new(
-        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{list.contains(both, b)} #{list.contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\n_ = ask a(\"one\")\n_ = ask (by_name[\"first\"] ?? a)(\"two\")\n_ = ask pair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
+        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{bool.to_str(a == copy)} #{bool.to_str(a == b)} #{bool.to_str(k1 == k2)} #{bool.to_str(k1 == other)} #{bool.to_str(list.contains(both, b))} #{bool.to_str(list.contains(both, k2))}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\n_ = ask a(\"one\")\n_ = ask (by_name[\"first\"] ?? a)(\"two\")\n_ = ask pair.chat(\"three\")\n$ echo #{bool.to_str(pair.chat == a)} #{pair.label}",
         &format!("{CODERS}\ncritic :: agent(claude) {{ timeout 5m }}\n\nPair :: struct {{\n  chat: claude.Session,\n  label: str,\n}}\n"),
     );
     for _ in 0..3 {
@@ -6733,7 +6768,7 @@ fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
 fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
     let h = Harness::new(
         "_ = ask builder(\"top\")\nconsult()",
-        &format!("{AGENTS}\nconsult :: proc() {{\n  _ = ask reviewer(\"from a proc\")\n  $ echo #{{reviewer.turns}}\n}}\n"),
+        &format!("{AGENTS}\nconsult :: proc() {{\n  _ = ask reviewer(\"from a proc\")\n  $ echo #{{int.to_str(reviewer.turns)}}\n}}\n"),
     );
     h.worker.push(RunOutcome::Finished {
         turns: Some(3),
@@ -6817,7 +6852,7 @@ fn an_agents_cost_and_turns_read_as_the_runs_cost_and_turns() {
         let label = format!("{reply:?}");
         let failed = matches!(reply, RunOutcome::NoReply { .. });
         let h = Harness::new(
-            "_ = ask builder(\"go\")\n$ echo #{builder.cost} #{builder.turns}",
+            "_ = ask builder(\"go\")\n$ echo #{float.to_str(builder.cost)} #{int.to_str(builder.turns)}",
             AGENTS,
         );
         h.worker.push(reply);
@@ -6838,7 +6873,7 @@ fn an_agent_and_its_session_sum_what_their_sends_spent() {
     // copy of it reads the same. Before the first send each reads zero, a duration `0s`,
     // which `#{…}` writes `0ms`.
     let mut h = Harness::new(
-        "chat := claude.session(builder, key=\"notes — メモ ✓\")\n$ echo #{builder.cost} #{builder.turns} #{builder.duration == 0s} #{chat.cost} #{chat.turns} #{chat.duration == 0s}\n_ = ask builder(\"one\")\n_ = ask chat(\"two — 二\")\ncopy := chat\n$ echo #{builder.cost} #{builder.turns} #{builder.duration} #{chat.cost} #{chat.turns} #{chat.duration} #{copy.cost} #{copy.turns}\n$ echo #{reviewer.turns} #{reviewer.duration}",
+        "chat := claude.session(builder, key=\"notes — メモ ✓\")\n$ echo #{float.to_str(builder.cost)} #{int.to_str(builder.turns)} #{bool.to_str(builder.duration == 0s)} #{float.to_str(chat.cost)} #{int.to_str(chat.turns)} #{bool.to_str(chat.duration == 0s)}\n_ = ask builder(\"one\")\n_ = ask chat(\"two — 二\")\ncopy := chat\n$ echo #{float.to_str(builder.cost)} #{int.to_str(builder.turns)} #{duration.to_str(builder.duration)} #{float.to_str(chat.cost)} #{int.to_str(chat.turns)} #{duration.to_str(chat.duration)} #{float.to_str(copy.cost)} #{int.to_str(copy.turns)}\n$ echo #{int.to_str(reviewer.turns)} #{duration.to_str(reviewer.duration)}",
         AGENTS,
     );
     h.clock = SteppingClock::new([], Duration::from_secs(2));
@@ -6861,7 +6896,7 @@ fn a_local_agent_sums_its_own_sends() {
     // A made agent's sums are its own, apart from the declared agent's, and a failed send
     // adds no usage.
     let h = Harness::new(
-        "w := claude.agent(timeout=5m)\n_ = ask w(\"one\")\n_ = ask w(\"two\")\n_ = ask builder(\"three\")\n_ = ask w(\"four\")\n$ echo #{w.cost} #{w.turns} #{builder.cost} #{builder.turns}",
+        "w := claude.agent(timeout=5m)\n_ = ask w(\"one\")\n_ = ask w(\"two\")\n_ = ask builder(\"three\")\n_ = ask w(\"four\")\n$ echo #{float.to_str(w.cost)} #{int.to_str(w.turns)} #{float.to_str(builder.cost)} #{int.to_str(builder.turns)}",
         AGENTS,
     );
     h.worker.push(finished(Some(2), Some(0.125), "", None));
@@ -6900,7 +6935,7 @@ fn a_plugin_reply_holds_its_value_and_declared_fields() {
     let h = Harness::files(&[(
         "daemon.afk",
         &scorer_program(
-            "match ask scorer(\"score it\") {\n  Ok(r) => $ echo #{r.value} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1] ?? \"\"}\n  Err(e) => fail(e.message)\n}",
+            "match ask scorer(\"score it\") {\n  Ok(r) => $ echo #{r.value} #{r.verdict} #{int.to_str(r.score)} #{int.to_str(r.turns)} #{int.to_str(len(r.tags))} #{r.tags[1] ?? \"\"}\n  Err(e) => fail(e.message)\n}",
         ),
     )]);
     h.worker
@@ -7059,7 +7094,7 @@ fn fs_predicates_answer_without_opening_a_node() {
     // absolute), `exists` for anything, `""` being the current directory itself. A
     // predicate is no node of its own.
     let h = Harness::new(
-        "$ echo #{fs.is_file(\"web/index.html\")} #{fs.is_file(\"notes ünï.txt\")} #{fs.is_file(\"web\")} #{fs.is_file(\"gone\")}\n$ echo #{fs.is_dir(\"web\")} #{fs.is_dir(\"/work/web\")} #{fs.is_dir(\"web/index.html\")} #{fs.is_dir(\"gone\")}\n$ echo #{fs.exists(\"web\")} #{fs.exists(\"notes ünï.txt\")} #{fs.exists(\"\")} #{fs.exists(\"gone ünï\")}",
+        "$ echo #{bool.to_str(fs.is_file(\"web/index.html\"))} #{bool.to_str(fs.is_file(\"notes ünï.txt\"))} #{bool.to_str(fs.is_file(\"web\"))} #{bool.to_str(fs.is_file(\"gone\"))}\n$ echo #{bool.to_str(fs.is_dir(\"web\"))} #{bool.to_str(fs.is_dir(\"/work/web\"))} #{bool.to_str(fs.is_dir(\"web/index.html\"))} #{bool.to_str(fs.is_dir(\"gone\"))}\n$ echo #{bool.to_str(fs.exists(\"web\"))} #{bool.to_str(fs.exists(\"notes ünï.txt\"))} #{bool.to_str(fs.exists(\"\"))} #{bool.to_str(fs.exists(\"gone ünï\"))}",
         "",
     );
     tree(&h);
@@ -7264,7 +7299,7 @@ wrote := match fs.write_file("notes ünï/plan ✓.md", text) {
   Err(_) => false
 }
 back := ok(fs.read_file("notes ünï/plan ✓.md")) ?? "unread"
-$ printf %s #{wrote} #{back == text} #{back}
+$ printf %s #{bool.to_str(wrote)} #{bool.to_str(back == text)} #{back}
 _ = fs.write_file("notes ünï/plan ✓.md", "second")
 again := ok(fs.read_file("notes ünï/plan ✓.md")) ?? "unread"
 $ printf %s #{again}"##,
@@ -7321,13 +7356,13 @@ for pattern in [ "docs/**/*.md", "*.md", "none/*", "a**", "" ] {
 }
 for path in [ "gone", "top.md", "secret", "odd" ] {
   match fs.list_dir(path) {
-    Ok(names) => $ echo #{len(names)}
+    Ok(names) => $ echo #{int.to_str(len(names))}
     Err(why) => $ echo #{why.path} — #{why.message}
   }
 }
 for path in [ "docs/rapport — 日本.md", "docs", "current", "gone ✓" ] {
   match fs.stat(path) {
-    Ok(stat) => $ echo #{stat.size} #{stat.modified} #{stat.changed} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
+    Ok(stat) => $ echo #{int.to_str(stat.size)} #{time.to_str(stat.modified)} #{time.to_str(stat.changed)} #{bool.to_str(stat.is_file)} #{bool.to_str(stat.is_dir)} #{bool.to_str(stat.is_link)}
     Err(serr) => $ echo #{serr.path} — #{serr.message}
   }
 }"#;
@@ -7685,7 +7720,7 @@ const NOTES_TEXT: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail
 #[test]
 fn git_calls_run_their_command_line_and_read_its_end() {
     let h = Harness::new(
-        "r := git.fetch(\"origin\", \"feat/ünï it's\")\nfetched := match r {\n  Ok(_) => true\n  Err(_) => false\n}\ncode := match r {\n  Ok(_) => 0\n  Err(e) => e.code\n}\n$ echo #{fetched} #{code}\n_ = git.fetch(\"origin\", \"feat/ünï it's\")\n$ echo after",
+        "r := git.fetch(\"origin\", \"feat/ünï it's\")\nfetched := match r {\n  Ok(_) => true\n  Err(_) => false\n}\ncode := match r {\n  Ok(_) => 0\n  Err(e) => e.code\n}\n$ echo #{bool.to_str(fetched)} #{int.to_str(code)}\n_ = git.fetch(\"origin\", \"feat/ünï it's\")\n$ echo after",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());
@@ -7738,7 +7773,7 @@ fn git_calls_run_their_command_line_and_read_its_end() {
     assert_eq!(statuses, [NodeStatus::Ok, NodeStatus::Failed]);
 
     let h = Harness::new(
-        "m1 := ok(git.is_merged(\"feat/ünï\", into=\"master\")) ?? false\nm2 := ok(git.is_merged(\"abc123\", into=\"master\")) ?? true\n$ echo #{m1} #{m2}\nmatch git.is_merged(\"nope\", into=\"master\") {\n  Ok(m3) => $ echo #{m3}\n  Err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", into=\"main\") {\n  Ok(m4) => $ echo #{m4}\n  Err(e4) => $ printf %s #{e4.message}\n}\nm5 := ok(git.is_merged(\"main\", into=\"feat/日本 it's\")) ?? false\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
+        "m1 := ok(git.is_merged(\"feat/ünï\", into=\"master\")) ?? false\nm2 := ok(git.is_merged(\"abc123\", into=\"master\")) ?? true\n$ echo #{bool.to_str(m1)} #{bool.to_str(m2)}\nmatch git.is_merged(\"nope\", into=\"master\") {\n  Ok(m3) => $ echo #{bool.to_str(m3)}\n  Err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", into=\"main\") {\n  Ok(m4) => $ echo #{bool.to_str(m4)}\n  Err(e4) => $ printf %s #{e4.message}\n}\nm5 := ok(git.is_merged(\"main\", into=\"feat/日本 it's\")) ?? false\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{bool.to_str(m5)} next",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());
@@ -7820,16 +7855,16 @@ match git.current_branch() {
 c1 := ok(git.is_clean()) ?? false
 c2 := ok(git.is_clean()) ?? true
 match git.is_clean() {
-  Ok(c3) => $ printf %s #{c3}
-  Err(e6) => $ printf %s #{c1} #{c2} #{e6.message}
+  Ok(c3) => $ printf %s #{bool.to_str(c3)}
+  Err(e6) => $ printf %s #{bool.to_str(c1)} #{bool.to_str(c2)} #{e6.message}
 }
 f1 := ok(git.changed_files("--hard")) ?? [ ]
 for f in f1 {
   $ printf '<%s>' #{f}
 }
 match git.changed_files("main", to="feat/日本 it's") {
-  Ok(f2) => $ printf %s #{len(f2)}
-  Err(e7) => $ printf %s #{len(f1)} #{e7.message}
+  Ok(f2) => $ printf %s #{int.to_str(len(f2))}
+  Err(e7) => $ printf %s #{int.to_str(len(f1))} #{e7.message}
 }"#,
         "",
     );
@@ -7952,7 +7987,7 @@ e10 := git.push("origin", "HEAD:refs/heads/main")
 e11 := git.push("--force", "feat/日本 it's", force=true)
 e12 := git.clone("https://example.com/r.git", "work — 日本")
 e13 := git.clone("https://example.com/r.git", "work — 日本")
-$ echo #{worked(e1)} #{worked(e3)} #{worked(e4)} #{worked(e6)} #{worked(e7)} #{worked(e8)} #{worked(e12)}
+$ echo #{bool.to_str(worked(e1))} #{bool.to_str(worked(e3))} #{bool.to_str(worked(e4))} #{bool.to_str(worked(e6))} #{bool.to_str(worked(e7))} #{bool.to_str(worked(e8))} #{bool.to_str(worked(e12))}
 $ printf '%s\n' #{why(e2)} #{why(e5)} #{why(e9)} #{why(e10)} #{why(e11)} #{why(e13)}"#,
         "",
     );
@@ -8149,7 +8184,7 @@ fn daemon_start_and_restart_send_their_control_and_wait() {
     ];
     for (verb, outcome, sent) in rows {
         let h = Harness::new(
-            &format!("r := match afkd.{verb}(\"web\", wait=true) {{\n  Ok() => true\n  Err(_) => false\n}}\n$ echo #{{r}}"),
+            &format!("r := match afkd.{verb}(\"web\", wait=true) {{\n  Ok() => true\n  Err(_) => false\n}}\n$ echo #{{bool.to_str(r)}}"),
             WEB,
         );
         let (signal, command, scope) = answered(&h, outcome);
@@ -8265,7 +8300,9 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
 
     // A written timeout replaces the default.
     let h = Harness::new(
-        &with_worked("r := afkd.stop(\"web\", wait=true, timeout=1h)\n$ echo #{worked(r)}"),
+        &with_worked(
+            "r := afkd.stop(\"web\", wait=true, timeout=1h)\n$ echo #{bool.to_str(worked(r))}",
+        ),
         WEB,
     );
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
@@ -8282,7 +8319,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
 #[test]
 fn calls_that_do_not_wait_never_use_the_default() {
     let mut h = Harness::new(
-        &with_worked("a := afkd.stop(self)\nb := afkd.run(self)\nc := afkd.restart(\"web\", wait=false)\nd := afkd.run(\"web\", wait=false)\ne := afkd.stop(\"web\")\n$ echo #{worked(a)} #{worked(b)} #{worked(c)} #{worked(d)} #{worked(e)}"),
+        &with_worked("a := afkd.stop(self)\nb := afkd.run(self)\nc := afkd.restart(\"web\", wait=false)\nd := afkd.run(\"web\", wait=false)\ne := afkd.stop(\"web\")\n$ echo #{bool.to_str(worked(a))} #{bool.to_str(worked(b))} #{bool.to_str(worked(c))} #{bool.to_str(worked(d))} #{bool.to_str(worked(e))}"),
         WEB,
     );
     // A wait would time out at once.
@@ -8325,7 +8362,7 @@ fn a_computed_name_the_daemon_has_no_service_by_is_a_no_op() {
         for wait in [false, true] {
             let mut h = Harness::new(
                 &format!(
-                    "who := \"nosuch\"\nr := match afkd.{verb}(\"#{{who}}\", wait={wait}) {{\n  Ok() => true\n  Err(_) => false\n}}\n$ echo #{{r}}"
+                    "who := \"nosuch\"\nr := match afkd.{verb}(\"#{{who}}\", wait={wait}) {{\n  Ok() => true\n  Err(_) => false\n}}\n$ echo #{{bool.to_str(r)}}"
                 ),
                 WEB,
             );
@@ -8352,7 +8389,7 @@ fn a_computed_name_of_a_service_the_daemon_runs_still_reaches_it() {
     // itself, the base of `pool`'s live copies, and one copy by its own name, each to its
     // whole family.
     let mut h = Harness::new(
-        "w := \"web\"\n_ = afkd.stop(\"#{w}\")\np := \"pool\"\n_ = afkd.restart(\"#{p}\")\ni := 1\n_ = afkd.run(\"pool.#{i}\")",
+        "w := \"web\"\n_ = afkd.stop(\"#{w}\")\np := \"pool\"\n_ = afkd.restart(\"#{p}\")\ni := 1\n_ = afkd.run(\"pool.#{int.to_str(i)}\")",
         WEB,
     );
     h.daemon_services
@@ -8376,7 +8413,7 @@ fn a_call_waits_only_when_it_says_wait_true() {
     // Another service, without `wait=true`, is sent to its whole family and not waited on:
     // the next line runs, and no clock wait starts…
     let mut h = Harness::new(
-        &with_worked("r := afkd.stop(\"web\")\n$ echo #{worked(r)}"),
+        &with_worked("r := afkd.stop(\"web\")\n$ echo #{bool.to_str(worked(r))}"),
         WEB,
     );
     // A wait would time out at once.
@@ -8393,7 +8430,7 @@ fn a_call_waits_only_when_it_says_wait_true() {
 
     // …with it, the call waits, bounded by the 10m default…
     let h = Harness::new(
-        &with_worked("r := afkd.stop(\"web\", wait=true)\n$ echo #{worked(r)}"),
+        &with_worked("r := afkd.stop(\"web\", wait=true)\n$ echo #{bool.to_str(worked(r))}"),
         WEB,
     );
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
@@ -8444,7 +8481,7 @@ impl CommandRunner for WatchesControl {
 #[test]
 fn daemon_on_self_is_deferred_until_the_slot_ends() {
     let h = Harness::new(
-        &with_worked("r := afkd.stop(self)\n$ echo after #{worked(r)}"),
+        &with_worked("r := afkd.stop(self)\n$ echo after #{bool.to_str(worked(r))}"),
         "",
     );
     let (ctx, rx) = h.controlled();
@@ -8499,7 +8536,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
 fn the_running_service_named_by_its_identity_is_deferred_as_self_is() {
     // A string naming the running copy itself reaches that copy alone, as `self` does.
     let h = Harness::new(
-        &with_worked("r := afkd.stop(\"site\")\n$ echo after #{worked(r)}"),
+        &with_worked("r := afkd.stop(\"site\")\n$ echo after #{bool.to_str(worked(r))}"),
         "",
     );
     let (ctx, rx) = h.controlled();
@@ -8519,7 +8556,7 @@ fn a_scripts_service_calls_go_to_its_daemon_through_the_reporter() {
     // computed copy sent without a wait, and one the daemon has no service by, whose
     // message is the call's error, `service` the name as written.
     let mut h = Harness::new(
-        &with_worked("svc := \"lunchbox.develop\"\na := afkd.stop(svc, wait=true, timeout=2h)\ni := 1\nb := afkd.run(\"develop.#{i}\", wait=false)\nweb := \"ウェブ\"\nc := afkd.restart(web)\nmatch c {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{worked(a)} #{worked(b)} [#{e.service}] #{e.message}\n  }\n}"),
+        &with_worked("svc := \"lunchbox.develop\"\na := afkd.stop(svc, wait=true, timeout=2h)\ni := 1\nb := afkd.run(\"develop.#{int.to_str(i)}\", wait=false)\nweb := \"ウェブ\"\nc := afkd.restart(web)\nmatch c {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{bool.to_str(worked(a))} #{bool.to_str(worked(b))} [#{e.service}] #{e.message}\n  }\n}"),
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().answering([
@@ -8562,7 +8599,7 @@ fn a_scripts_lane_calls_go_to_its_daemon_through_the_reporter() {
     // The read is the daemon's answer, the set and the reset are sent, and a capacity out
     // of range is refused before anything is sent, as in a daemon's run.
     let mut h = Harness::new(
-        &with_worked("lane := \"ops.重い\"\nn := ok(afkd.get_capacity(lane)) ?? -1\ns := afkd.set_capacity(lane, 2)\nr := afkd.reset_capacity(lane)\nwide := 40\nbig := afkd.set_capacity(lane, wide)\nnope := \"nope\"\nmissing := ok(afkd.get_capacity(nope)) ?? -1\nmatch r {\n  Ok() => { }\n  Err(r_err) => match big {\n    Ok() => { }\n    Err(big_err) => {\n      $ echo #{n} #{worked(s)} #{missing} [#{r_err.service}] #{r_err.message} / #{big_err.message}\n    }\n  }\n}"),
+        &with_worked("lane := \"ops.重い\"\nn := ok(afkd.get_capacity(lane)) ?? -1\ns := afkd.set_capacity(lane, 2)\nr := afkd.reset_capacity(lane)\nwide := 40\nbig := afkd.set_capacity(lane, wide)\nnope := \"nope\"\nmissing := ok(afkd.get_capacity(nope)) ?? -1\nmatch r {\n  Ok() => { }\n  Err(r_err) => match big {\n    Ok() => { }\n    Err(big_err) => {\n      $ echo #{int.to_str(n)} #{bool.to_str(worked(s))} #{int.to_str(missing)} [#{r_err.service}] #{r_err.message} / #{big_err.message}\n    }\n  }\n}"),
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().answering([
@@ -8605,7 +8642,7 @@ fn a_call_with_a_daemon_goes_to_that_daemon_even_from_a_daemons_run() {
     // on, never deferred.
     let mut h = Harness::new(
         &with_worked(&format!(
-            "orion := afkd.connect(\"orion\", password=\"{SECRET}\")\na := afkd.stop(\"site\", daemon=orion, wait=true, timeout=2h)\nb := afkd.set_capacity(\"ops.重い\", 2, daemon=orion)\nn := ok(afkd.get_capacity(\"ops.重い\", daemon=orion)) ?? -1\nr := afkd.reset_capacity(\"ops.重い\", daemon=orion)\nl := afkd.reload(daemon=orion)\nq := afkd.quit(daemon=orion)\nmatch l {{\n  Ok() => {{ }}\n  Err(e) => {{\n    $ echo #{{worked(a)}} #{{worked(b)}} #{{n}} #{{worked(r)}} #{{worked(q)}} [#{{e.service}}] #{{e.message}}\n  }}\n}}"
+            "orion := afkd.connect(\"orion\", password=\"{SECRET}\")\na := afkd.stop(\"site\", daemon=orion, wait=true, timeout=2h)\nb := afkd.set_capacity(\"ops.重い\", 2, daemon=orion)\nn := ok(afkd.get_capacity(\"ops.重い\", daemon=orion)) ?? -1\nr := afkd.reset_capacity(\"ops.重い\", daemon=orion)\nl := afkd.reload(daemon=orion)\nq := afkd.quit(daemon=orion)\nmatch l {{\n  Ok() => {{ }}\n  Err(e) => {{\n    $ echo #{{bool.to_str(worked(a))}} #{{bool.to_str(worked(b))}} #{{int.to_str(n)}} #{{bool.to_str(worked(r))}} #{{bool.to_str(worked(q))}} [#{{e.service}}] #{{e.message}}\n  }}\n}}"
         )),
         "",
     );
@@ -8708,7 +8745,7 @@ fn a_daemon_value_never_shows_its_password_and_compares_by_what_named_it() {
     // and a daemon does not interpolate.
     let h = Harness::new(
         &format!(
-            "a := afkd.connect(\"orion\", password=\"{SECRET}\")\nb := a\nc := afkd.connect(\"orion\")\nempty := \"\"\nbad := afkd.connect(empty)\n$ echo #{{a == b}} #{{a == c}} #{{bad == bad}}"
+            "a := afkd.connect(\"orion\", password=\"{SECRET}\")\nb := a\nc := afkd.connect(\"orion\")\nempty := \"\"\nbad := afkd.connect(empty)\n$ echo #{{bool.to_str(a == b)}} #{{bool.to_str(a == c)}} #{{bool.to_str(bad == bad)}}"
         ),
         "",
     );
@@ -8746,7 +8783,7 @@ fn a_run_that_reaches_no_daemon_says_so_in_its_error() {
 #[test]
 fn daemon_reload_and_quit_are_nodes_of_their_own() {
     let h = Harness::new(
-        "r := match afkd.reload() {\n  Ok() => true\n  Err(_) => false\n}\nq := match afkd.quit() {\n  Ok() => true\n  Err(_) => false\n}\n$ echo #{r} #{q}",
+        "r := match afkd.reload() {\n  Ok() => true\n  Err(_) => false\n}\nq := match afkd.quit() {\n  Ok() => true\n  Err(_) => false\n}\n$ echo #{bool.to_str(r)} #{bool.to_str(q)}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -8816,7 +8853,7 @@ fn io_read_line_in_a_service_run_is_nil_at_once() {
     // §14.11: a service run has no user, so the reporter's default answers `nil` without
     // a prompt, and the run goes on as at end of input.
     let h = Harness::new(
-        "a := io.read_line(\"名前: \")\nb := io.read_line()\n$ echo #{a == nil} #{b == nil}\n$ echo after",
+        "a := io.read_line(\"名前: \")\nb := io.read_line()\n$ echo #{bool.to_str(a == nil)} #{bool.to_str(b == nil)}\n$ echo after",
         "",
     );
     let ctx = h.ctx().with_report(ReportHandle::noop());
@@ -8829,7 +8866,7 @@ fn a_scripts_read_line_asks_its_reporter() {
     // A script's reporter reads the terminal: each call shows its prompt, `""` when left
     // out, and once the typed lines run out it is end of input. An empty line is `""`.
     let mut h = Harness::case(
-        "import \"std:io\"\n\nmain :: proc() {\n  a := io.read_line(\"branch: \")\n  b := io.read_line()\n  c := io.read_line(\"x\")\n  $ echo [#{a ?? \"nil\"}] [#{b ?? \"nil\"}] #{c == nil}\n}\n",
+        "import \"std:bool\"\nimport \"std:io\"\n\nmain :: proc() {\n  a := io.read_line(\"branch: \")\n  b := io.read_line()\n  c := io.read_line(\"x\")\n  $ echo [#{a ?? \"nil\"}] [#{b ?? \"nil\"}] #{bool.to_str(c == nil)}\n}\n",
     );
     h.reporter = Arc::new(RecordingReporter::new().typing(&["feature/日本 ✓", ""]));
     assert_eq!(run_script(&h, &[]), Signal::Proceed);
@@ -8955,7 +8992,7 @@ fn daemon_set_capacity_sets_a_lanes_capacity() {
 #[test]
 fn daemon_reset_capacity_restores_the_declared_capacity() {
     let h = Harness::new(
-        &with_worked("_ = afkd.set_capacity(\"heavy\", 1)\nr := afkd.reset_capacity(\"heavy\")\n$ echo #{worked(r)}"),
+        &with_worked("_ = afkd.set_capacity(\"heavy\", 1)\nr := afkd.reset_capacity(\"heavy\")\n$ echo #{bool.to_str(worked(r))}"),
         HEAVY,
     );
     assert_eq!(h.run_in_daemon(), Signal::Proceed);
@@ -8980,7 +9017,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 /// name spelling another configuration's, itself, and a proc that sends to an agent in a
 /// sandbox.
 const NAMED_WITHIN: [&str; 2] = [
-    "_ = afkd.start(\"builder\")\nother := \"ops/builder\"\n_ = afkd.stop(other)\n_ = afkd.set_capacity(\"heavy\", 3)\nn := ok(afkd.get_capacity(\"heavy\")) ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\n_ = afkd.restart(self)\n$ echo #{n} #{worked(r)}",
+    "_ = afkd.start(\"builder\")\nother := \"ops/builder\"\n_ = afkd.stop(other)\n_ = afkd.set_capacity(\"heavy\", 3)\nn := ok(afkd.get_capacity(\"heavy\")) ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\n_ = afkd.restart(self)\n$ echo #{int.to_str(n)} #{bool.to_str(worked(r))}",
     "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: jail {\n  network []\n}\n\nreviewer :: agent(claude) {\n  timeout 5m\n}\n\nhelper :: proc() {\n  jailed strict {\n    _ = ask reviewer(\"レビュー — 見直し\")\n  }\n}\n",
 ];
 
@@ -9097,7 +9134,7 @@ fn a_configurations_run_resolves_every_name_within_its_configuration() {
 
 #[test]
 fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
-    const READ: &str = "match afkd.get_capacity(\"heavy\") {\n  Ok(n) => $ echo #{n}\n  Err(err) => $ echo [#{err.service}] #{err.message}\n}";
+    const READ: &str = "match afkd.get_capacity(\"heavy\") {\n  Ok(n) => $ echo #{int.to_str(n)}\n  Err(err) => $ echo [#{err.service}] #{err.message}\n}";
     // Assert the call is a read: it opens no node and asks the daemon for nothing.
     #[track_caller]
     fn read_only(h: &Harness) {
@@ -9141,7 +9178,7 @@ fn daemon_capacity_calls_find_a_lane_written_in_another_case() {
     // The load check folds a lane's name, so a daemon's run finds the lane the same way and
     // names it as declared.
     let h = Harness::new(
-        &with_worked("a := afkd.set_capacity(\"HEAVY\", 1)\nb := ok(afkd.get_capacity(\"Heavy\")) ?? -1\nc := afkd.reset_capacity(\"hEAVY\")\n$ echo #{worked(a)} #{b} #{worked(c)}"),
+        &with_worked("a := afkd.set_capacity(\"HEAVY\", 1)\nb := ok(afkd.get_capacity(\"Heavy\")) ?? -1\nc := afkd.reset_capacity(\"hEAVY\")\n$ echo #{bool.to_str(worked(a))} #{int.to_str(b)} #{bool.to_str(worked(c))}"),
         HEAVY,
     );
     h.lane("heavy").set_capacity(2);
@@ -9250,13 +9287,13 @@ fn time_readings_compare_and_measure_on_the_monotonic_clock() {
         (
             quarter,
             None,
-            "$ echo #{time.since(time.now()) < 1s} #{time.since(time.now())}",
+            "$ echo #{bool.to_str(time.since(time.now()) < 1s)} #{duration.to_str(time.since(time.now()))}",
             &["echo 'true' '250ms'"],
         ),
         (
             quarter,
             None,
-            "a := time.now()\nb := time.now()\n$ echo #{a == b} #{a != b} #{a < b} #{a <= b} #{a > b} #{a >= b} #{[a] == [b]}\n$ echo #{b > a} #{b >= a} #{a == a} #{a <= a} #{a < a} #{time.since(a)}",
+            "a := time.now()\nb := time.now()\n$ echo #{bool.to_str(a == b)} #{bool.to_str(a != b)} #{bool.to_str(a < b)} #{bool.to_str(a <= b)} #{bool.to_str(a > b)} #{bool.to_str(a >= b)} #{bool.to_str([a] == [b])}\n$ echo #{bool.to_str(b > a)} #{bool.to_str(b >= a)} #{bool.to_str(a == a)} #{bool.to_str(a <= a)} #{bool.to_str(a < a)} #{duration.to_str(time.since(a))}",
             &[
                 "echo 'false' 'true' 'true' 'true' 'false' 'false' 'false'",
                 "echo 'true' 'true' 'true' 'true' 'false' '500ms'",
@@ -9265,13 +9302,13 @@ fn time_readings_compare_and_measure_on_the_monotonic_clock() {
         (
             Duration::ZERO,
             None,
-            "a := time.now()\nb := time.now()\n$ echo #{a == b} #{a <= b} #{a >= b} #{a < b} #{[a] == [b]}",
+            "a := time.now()\nb := time.now()\n$ echo #{bool.to_str(a == b)} #{bool.to_str(a <= b)} #{bool.to_str(a >= b)} #{bool.to_str(a < b)} #{bool.to_str([a] == [b])}",
             &["echo 'true' 'true' 'true' 'false' 'true'"],
         ),
         (
             Duration::from_secs(1),
             Some(jumped()),
-            "a := time.now()\nb := time.now()\n$ echo #{b > a} #{time.since(a)} #{time.since(b)} #{time.to_unix(b) < time.to_unix(a)}\n$ echo #{a} #{b}",
+            "a := time.now()\nb := time.now()\n$ echo #{bool.to_str(b > a)} #{duration.to_str(time.since(a))} #{duration.to_str(time.since(b))} #{bool.to_str(time.to_unix(b) < time.to_unix(a))}\n$ echo #{time.to_str(a)} #{time.to_str(b)}",
             &[
                 "echo 'true' '2s' '2s' 'true'",
                 "echo '2026-10-09T15:16:00+02:00' '2026-10-09T14:16:01+02:00'",
@@ -9301,10 +9338,10 @@ fn time_calendar_calls_go_through_the_unix_seam() {
     // now is 1 791 551 760, a Friday, whose day starts at 1 791 504 000.
     let h = Harness::new(
         r#"t := time.from_unix(5)
-$ echo #{t} #{time.to_unix(t)} #{time.format(t, "%A %-d — 日本 ✓")} #{time.format(t, "")}
-$ echo #{time.weekday(t)} #{time.weekday(time.from_unix(-1))} #{time.weekday(time.now())}
+$ echo #{time.to_str(t)} #{int.to_str(time.to_unix(t))} #{time.format(t, "%A %-d — 日本 ✓")} #{time.format(t, "")}
+$ echo #{str.from_enum(time.weekday(t))} #{str.from_enum(time.weekday(time.from_unix(-1)))} #{str.from_enum(time.weekday(time.now()))}
 d := time.today()
-$ echo #{d} #{time.to_unix(d)} #{time.format(d, "%F")}"#,
+$ echo #{time.to_str(d)} #{int.to_str(time.to_unix(d))} #{time.format(d, "%F")}"#,
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -9327,10 +9364,10 @@ fn time_weekday_gives_the_members_of_time_weekday() {
     // and a member in full.
     let h = Harness::new(
         r"for k in 0..<7 {
-  $ echo #{time.weekday(time.from_unix(k * 86400))}
+  $ echo #{str.from_enum(time.weekday(time.from_unix(k * 86400)))}
 }
 now := time.weekday(time.now())
-$ echo #{now == Fri} #{now == time.Weekday.Thu} #{now != Sat} #{now}",
+$ echo #{bool.to_str(now == Fri)} #{bool.to_str(now == time.Weekday.Thu)} #{bool.to_str(now != Sat)} #{str.from_enum(now)}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -9366,7 +9403,7 @@ $ echo #{now == Fri} #{now == time.Weekday.Thu} #{now != Sat} #{now}",
 const SHOW_PARSE: &str = r##"
 show_parse :: proc(text: str, layout: str) -> str {
   match time.parse(text, layout) {
-    Ok(t) => return "#{t}"
+    Ok(t) => return "#{time.to_str(t)}"
     Err(err) => return "Err: #{err.message}"
   }
 }
@@ -9401,11 +9438,11 @@ fn time_add_moves_both_readings() {
         r"now := time.now()
 later := time.add(now, 1500ms)
 earlier := time.add(now, -500ms)
-$ echo #{time.to_unix(later) - time.to_unix(now)} #{time.to_unix(earlier) - time.to_unix(now)} #{later}
-$ echo #{later > now} #{earlier < now} #{time.add(now, 0s) == now} #{time.add(later, -1500ms) == now}
-$ echo #{time.since(time.add(now, -2s))} #{time.since(time.add(now, -1ms))} #{time.since(later)}
+$ echo #{int.to_str(time.to_unix(later) - time.to_unix(now))} #{int.to_str(time.to_unix(earlier) - time.to_unix(now))} #{time.to_str(later)}
+$ echo #{bool.to_str(later > now)} #{bool.to_str(earlier < now)} #{bool.to_str(time.add(now, 0s) == now)} #{bool.to_str(time.add(later, -1500ms) == now)}
+$ echo #{duration.to_str(time.since(time.add(now, -2s)))} #{duration.to_str(time.since(time.add(now, -1ms)))} #{duration.to_str(time.since(later))}
 epoch := time.from_unix(0)
-$ echo #{time.to_unix(time.add(epoch, 24h))} #{time.add(epoch, -1ms)} #{time.add(epoch, 999ms)}",
+$ echo #{int.to_str(time.to_unix(time.add(epoch, 24h)))} #{time.to_str(time.add(epoch, -1ms))} #{time.to_str(time.add(epoch, 999ms))}",
         "",
     );
     h.clock = SteppingClock::new([], Duration::ZERO);
@@ -9429,9 +9466,9 @@ fn time_moments_without_a_monotonic_reading_compare_by_the_wall() {
         r"a := time.from_unix(5)
 b := time.from_unix(5)
 now := time.now()
-$ echo #{a == b} #{a != b} #{a <= b} #{a < b} #{[a] == [b]} #{list.contains([a], b)}
-$ echo #{a < now} #{now > a} #{time.from_unix(1791551760) == now} #{time.add(a, 1s) > b}
-$ echo #{time.since(time.from_unix(1791551700))} #{time.since(time.from_unix(1791551820))} #{time.since(time.today())}",
+$ echo #{bool.to_str(a == b)} #{bool.to_str(a != b)} #{bool.to_str(a <= b)} #{bool.to_str(a < b)} #{bool.to_str([a] == [b])} #{bool.to_str(list.contains([a], b))}
+$ echo #{bool.to_str(a < now)} #{bool.to_str(now > a)} #{bool.to_str(time.from_unix(1791551760) == now)} #{bool.to_str(time.add(a, 1s) > b)}
+$ echo #{duration.to_str(time.since(time.from_unix(1791551700)))} #{duration.to_str(time.since(time.from_unix(1791551820)))} #{duration.to_str(time.since(time.today()))}",
         "",
     );
     h.clock = SteppingClock::new([], Duration::from_secs(1));
@@ -9452,23 +9489,23 @@ fn time_from_unix_and_add_fault_outside_the_range() {
     let range = "-377705023201 to 253402207200";
     for (line, message) in [
         (
-            "$ echo #{time.from_unix(253402207201)}",
+            "$ echo #{time.to_str(time.from_unix(253402207201))}",
             format!("time.from_unix's seconds must be {range}, not 253402207201"),
         ),
         (
-            "$ echo #{time.from_unix(-377705023202)}",
+            "$ echo #{time.to_str(time.from_unix(-377705023202))}",
             format!("time.from_unix's seconds must be {range}, not -377705023202"),
         ),
         (
-            "$ echo #{time.add(time.from_unix(253402207200), 1s)}",
+            "$ echo #{time.to_str(time.add(time.from_unix(253402207200), 1s))}",
             format!("time.add's result must be {range} seconds, not 253402207201"),
         ),
         (
-            "$ echo #{time.add(time.from_unix(-377705023201), -1ms)}",
+            "$ echo #{time.to_str(time.add(time.from_unix(-377705023201), -1ms))}",
             format!("time.add's result must be {range} seconds, not -377705023202"),
         ),
         (
-            "$ echo #{time.add(time.from_unix(0), 9223372036854775807ms)}",
+            "$ echo #{time.to_str(time.add(time.from_unix(0), 9223372036854775807ms))}",
             format!("time.add's result must be {range} seconds, not 9223372036854775"),
         ),
     ] {
@@ -9477,7 +9514,7 @@ fn time_from_unix_and_add_fault_outside_the_range() {
         assert!(h.commands.seen().is_empty(), "{line}");
     }
     let h = Harness::new(
-        "$ echo #{time.from_unix(253402207200)} #{time.add(time.from_unix(-377705023201), 999ms)}",
+        "$ echo #{time.to_str(time.from_unix(253402207200))} #{time.to_str(time.add(time.from_unix(-377705023201), 999ms))}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -9578,7 +9615,7 @@ fn path_abs_makes_a_relative_work_dir_absolute() {
 
 #[test]
 fn path_home_reads_the_host() {
-    let body = "$ echo #{path.home() ?? \"none\"} #{path.home() == nil}";
+    let body = "$ echo #{path.home() ?? \"none\"} #{bool.to_str(path.home() == nil)}";
     let h = Harness::new(body, "");
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo 'none' 'true'"]);
@@ -9596,12 +9633,12 @@ fn str_calls_work_on_a_command_s_output_and_open_no_node() {
     let h = Harness::new(
         r#"out := (ok(sh("git branch --list")) ?? fail("no output")).stdout
 rows := str.lines(out)
-$ echo #{len(rows)} #{str.join(rows, "|")}
+$ echo #{int.to_str(len(rows))} #{str.join(rows, "|")}
 for row in rows {
   b := str.trim(str.replace(row, "*", ""))
-  $ echo #{b} #{str.starts_with(b, "afk-")} #{str.contains(str.lower(b), "wip")} #{str.ends_with(b, "日本")}
+  $ echo #{b} #{bool.to_str(str.starts_with(b, "afk-"))} #{bool.to_str(str.contains(str.lower(b), "wip"))} #{bool.to_str(str.ends_with(b, "日本"))}
 }
-$ echo #{str.join(str.split("afk-12 — 日本", "-"), " ")} #{len(str.split("", ","))} #{str.upper("straße")}"#,
+$ echo #{str.join(str.split("afk-12 — 日本", "-"), " ")} #{int.to_str(len(str.split("", ",")))} #{str.upper("straße")}"#,
         "",
     );
     h.commands.push_shell(git_said(
@@ -9628,7 +9665,7 @@ $ echo #{str.join(str.split("afk-12 — 日本", "-"), " ")} #{len(str.split("",
 #[test]
 fn since_a_reading_ahead_of_the_clock_is_zero() {
     let h = Harness::new(
-        "t := time.now()\n$ echo #{time.since(t)} #{time.since(t) >= 0s}",
+        "t := time.now()\n$ echo #{duration.to_str(time.since(t))} #{bool.to_str(time.since(t) >= 0s)}",
         "",
     );
     let rewinding = RewindingClock {
@@ -9688,14 +9725,14 @@ fn the_spec_example_stops_when_its_time_is_spent() {
 const SHOW_PARSES: &str = r##"
 show_int :: proc(text: str) -> str {
   match int.from_str(text) {
-    Ok(n) => return "#{n}"
+    Ok(n) => return "#{int.to_str(n)}"
     Err(err) => return "Err: #{err.message}"
   }
 }
 
 show_float :: proc(text: str) -> str {
   match float.from_str(text) {
-    Ok(f) => return "#{f}"
+    Ok(f) => return "#{float.to_str(f)}"
     Err(err) => return "Err: #{err.message}"
   }
 }
@@ -9711,7 +9748,7 @@ fn number_from_str_gives_a_result() {
 $ echo #{show_float("-2.5e-3")} #{show_float("nan")} #{show_float("1e309")}
 _ = int.from_str("x")
 x := ok(float.from_str("合計 — x")) ?? 0.0
-$ echo #{x}"#,
+$ echo #{float.to_str(x)}"#,
         SHOW_PARSES,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -9732,8 +9769,8 @@ fn number_to_str_gives_the_text_interpolation_gives() {
         r"n := -7
 x := 0.5
 big := 9223372036854775807
-$ echo #{int.to_str(n)} #{n}
-$ echo #{float.to_str(x)} #{x}
+$ echo #{int.to_str(n)} #{int.to_str(n)}
+$ echo #{float.to_str(x)} #{float.to_str(x)}
 $ echo #{int.to_str(big)} #{float.to_str(-0.0025)}",
         "",
     );
@@ -9779,7 +9816,7 @@ apply_float :: proc(x: float, f: proc(x: float) -> str) -> str { f(x) }
 const SHOW_RE: &str = r##"
 show_match :: proc(pattern: str, text: str) -> str {
   match re.match(pattern, text) {
-    Ok(matched) => return "#{matched}"
+    Ok(matched) => return "#{bool.to_str(matched)}"
     Err(err) => return "Err: #{err.message}"
   }
 }
@@ -9787,7 +9824,7 @@ show_match :: proc(pattern: str, text: str) -> str {
 show_found :: proc(pattern: str, text: str) -> str {
   match re.find_all(pattern, text) {
     Ok(found) => {
-      mut out := "#{len(found)}:"
+      mut out := "#{int.to_str(len(found))}:"
       for f in found { out = "#{out} <#{f}>" }
       return out
     }
@@ -9861,9 +9898,9 @@ fn math_gives_numbers_of_its_arguments_type() {
         r"oere := [ 1250, 87, 3, 4999 ]
 none: list[int] = []
 nothing: list[float] = []
-$ echo #{math.sum(oere)} #{math.min(oere)} #{math.max(oere)} #{math.sum(none)} #{math.sum(nothing)}
-$ echo #{math.round(float(math.sum(oere)) / 100.0, places=1)} #{math.round(-2.5)} #{math.floor(-2.7)} #{math.ceil(-0.5)}
-$ echo #{math.abs(-3)} #{math.abs(-2.5)} #{math.pow(2.0, 10.0)} #{math.sum([ 0.1, 0.2 ])} — 日本 ✓",
+$ echo #{int.to_str(math.sum(oere))} #{int.to_str(math.min(oere))} #{int.to_str(math.max(oere))} #{int.to_str(math.sum(none))} #{float.to_str(math.sum(nothing))}
+$ echo #{float.to_str(math.round(float(math.sum(oere)) / 100.0, places=1))} #{float.to_str(math.round(-2.5))} #{float.to_str(math.floor(-2.7))} #{float.to_str(math.ceil(-0.5))}
+$ echo #{int.to_str(math.abs(-3))} #{float.to_str(math.abs(-2.5))} #{float.to_str(math.pow(2.0, 10.0))} #{float.to_str(math.sum([ 0.1, 0.2 ]))} — 日本 ✓",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -9887,7 +9924,7 @@ fn rnd_draws_from_the_random_seam() {
     // `float` and 16 for `uuid_v4`, and opens no node. The word 5 is 2 in `0..<3`, the top
     // bit alone is 0.5, and the uuid keeps every bit but its version and variant.
     let mut h = Harness::new(
-        "$ echo #{rnd.int(0, 3)} #{rnd.float()} #{rnd.uuid_v4()} — 日本 ✓",
+        "$ echo #{int.to_str(rnd.int(0, 3))} #{float.to_str(rnd.float())} #{rnd.uuid_v4()} — 日本 ✓",
         "",
     );
     let mut bytes = vec![5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80];
@@ -9970,23 +10007,34 @@ fn a_fail_in_a_list_proc_fails_the_run_at_the_fail() {
 fn rnd_faults_fail_the_run() {
     // No rnd function hands back an error (§14.20): a range that holds no number, and a
     // source that cannot be read, fail the run, named for the function.
-    for (body, message) in [
-        ("x := rnd.int(5, 5)", "rnd.int: to 5 is not above from 5"),
-        ("x := rnd.int(2, -1)", "rnd.int: to -1 is not above from 2"),
+    for (body, message, shown) in [
+        (
+            "x := rnd.int(5, 5)",
+            "rnd.int: to 5 is not above from 5",
+            "int.to_str(x)",
+        ),
+        (
+            "x := rnd.int(2, -1)",
+            "rnd.int: to -1 is not above from 2",
+            "int.to_str(x)",
+        ),
         (
             "x := rnd.int(0, 10)",
             "rnd.int: the random source failed: the fake source has run dry",
+            "int.to_str(x)",
         ),
         (
             "x := rnd.float()",
             "rnd.float: the random source failed: the fake source has run dry",
+            "float.to_str(x)",
         ),
         (
             "x := rnd.uuid_v4()",
             "rnd.uuid_v4: the random source failed: the fake source has run dry",
+            "x",
         ),
     ] {
-        let h = Harness::new(&format!("{body}\n$ echo #{{x}}"), "");
+        let h = Harness::new(&format!("{body}\n$ echo #{{{shown}}}"), "");
         assert_eq!(h.run(), h.fault("x :=", message), "{body}");
         assert_eq!(h.commands.seen(), Vec::<String>::new(), "{body}");
     }
@@ -9996,39 +10044,54 @@ fn rnd_faults_fail_the_run() {
 fn math_faults_fail_the_run() {
     // No math function hands back an error (§14.15): each of these fails the run, its
     // message named for the function.
-    for (body, message) in [
+    for (body, message, to_str) in [
         (
             "costs: list[int] = []\nlow := math.min(costs)",
             "math.min: the list is empty",
+            "int.to_str",
         ),
         (
             "costs: list[float] = []\nlow := math.max(costs)",
             "math.max: the list is empty",
+            "float.to_str",
         ),
         (
             "big := [ 9223372036854775807, 1, -2 ]\nlow := math.sum(big)",
             "math.sum: integer overflow",
+            "int.to_str",
         ),
         (
             "big := math.pow(10.0, 308.0)\nlow := math.sum([ big, big ])",
             "math.sum: float overflow",
+            "float.to_str",
         ),
         (
             "least := -9223372036854775807 - 1\nlow := math.abs(least)",
             "math.abs: integer overflow",
+            "int.to_str",
         ),
-        ("low := math.pow(10.0, 400.0)", "math.pow: float overflow"),
-        ("low := math.pow(0.0, -1.0)", "math.pow: division by zero"),
+        (
+            "low := math.pow(10.0, 400.0)",
+            "math.pow: float overflow",
+            "float.to_str",
+        ),
+        (
+            "low := math.pow(0.0, -1.0)",
+            "math.pow: division by zero",
+            "float.to_str",
+        ),
         (
             "low := math.pow(-8.0, 0.5)",
             "math.pow: -8.0 to the power 0.5 is not a real number",
+            "float.to_str",
         ),
         (
             "n := -1\nlow := math.round(2.5, places=n)",
             "math.round: places cannot be negative, found -1",
+            "float.to_str",
         ),
     ] {
-        let h = Harness::new(&format!("{body}\n$ echo #{{low}}"), "");
+        let h = Harness::new(&format!("{body}\n$ echo #{{{to_str}(low)}}"), "");
         assert_eq!(h.run(), h.fault("low :=", message), "{body}");
         assert_eq!(h.commands.seen(), Vec::<String>::new(), "{body}");
     }
@@ -10040,22 +10103,22 @@ const SHOW_CSV: &str = r##"
 show_maps :: proc(text: str, sep: str) -> str {
   match csv.decode(text, sep=sep) {
     Ok(rows) => {
-      mut out := "#{len(rows)}:"
+      mut out := "#{int.to_str(len(rows))}:"
       for row in rows { out = "#{out} <#{row["vara"] ?? "?"}=#{row["öre"] ?? "?"}>" }
       return out
     }
-    Err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
+    Err(err) => return "#{int.to_str(err.line * 1000 + err.column)} #{err.message}"
   }
 }
 
 show_rows :: proc(text: str, sep: str) -> str {
   match csv.decode_rows(text, sep=sep) {
     Ok(rows) => {
-      mut out := "#{len(rows)}:"
+      mut out := "#{int.to_str(len(rows))}:"
       for row in rows { out = "#{out} [#{row[0] ?? "?"}|#{row[1] ?? "?"}]" }
       return out
     }
-    Err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
+    Err(err) => return "#{int.to_str(err.line * 1000 + err.column)} #{err.message}"
   }
 }
 "##;
@@ -10155,14 +10218,14 @@ fn http_calls_send_their_request_and_give_a_result() {
         r##"api := "https://api.example.com/v1"
 auth := { authorization: "Bearer s3cret", accept: "application/json" }
 resp := ok(net.http_get("#{api}/rader/日本", headers=auth)) ?? fail("no answer")
-$ echo #{resp.status} #{resp.body} #{resp.headers["content-type"] ?? "?"}
+$ echo #{int.to_str(resp.status)} #{resp.body} #{resp.headers["content-type"] ?? "?"}
 sent := ok(net.http_post(api, "{\"namn\": \"Åsa ✓\"}", timeout=5s)) ?? fail("no answer")
-$ echo #{sent.status} #{sent.body}
+$ echo #{int.to_str(sent.status)} #{sent.body}
 _ = net.http_post(api, "hej — 日本", headers={ "Content-Type": "text/csv" })
 patched := ok(net.http_request("patch", "#{api}/1", body="[1, 2]")) ?? fail("no answer")
-$ echo #{patched.status}
+$ echo #{int.to_str(patched.status)}
 match net.http_request("DELETE", "#{api}/1") {
-  Ok(gone) => $ echo #{gone.status}
+  Ok(gone) => $ echo #{int.to_str(gone.status)}
   Err(gerr) => $ echo #{gerr.message}
 }"##,
         "",
@@ -10381,7 +10444,7 @@ fn an_http_call_is_sent_with_the_sandboxes_it_runs_in() {
         r#"jailed lab {
   jailed offline {
     match net.http_get("https://api.example.com") {
-      Ok(resp) => $ echo #{resp.status}
+      Ok(resp) => $ echo #{int.to_str(resp.status)}
       Err(err) => $ echo #{err.message}
     }
   }
@@ -10594,9 +10657,9 @@ Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int] }
 show_rows :: proc(text: str) -> str {
   match json.decode[list[Seat_Row]](text) {
     Ok(rows) => {
-      mut out := "#{len(rows)}:"
+      mut out := "#{int.to_str(len(rows))}:"
       for row in rows {
-        out = "#{out} [#{row.name}|#{row.level}|#{row.seats ?? -1}|#{len(row.tags)}]"
+        out = "#{out} [#{row.name}|#{str.from_enum(row.level)}|#{int.to_str(row.seats ?? -1)}|#{int.to_str(len(row.tags))}]"
       }
       return out
     }
@@ -10693,7 +10756,7 @@ row := rows[0]
 $ echo #{json.encode(row)}
 $ echo #{json.encode(row, indent=true)}
 back := ok(json.decode[list[Seat_Row]](json.encode(rows))) ?? [ ]
-$ echo #{back == rows} #{json.encode([1.5, 690.0])}"#,
+$ echo #{bool.to_str(back == rows)} #{json.encode([1.5, 690.0])}"#,
         SHOW_ENCODED,
     );
     h.commands.push_shell(ShellOutcome {
@@ -10905,7 +10968,7 @@ fn kanban_run(body: &str, rest: &str) -> String {
         let _ = writeln!(out, "    {line}");
         out
     });
-    format!("import \"afkd\"; import \"std:list\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run proc(run: afkd.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
+    format!("import \"afkd\"; import \"std:bool\"; import \"std:duration\"; import \"std:int\"; import \"std:list\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run proc(run: afkd.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
 }
 
 impl Harness {
@@ -11342,7 +11405,7 @@ fn a_listing_action_is_ok_of_its_list_or_err_of_its_error() {
     // Over the per-call seam: each card the list holds reads as a received one and passes
     // to an action taking one, by position after a value or by name; a refused call is
     // `Err` with the plugin's text.
-    let program = r#"import "afkd"; import "svc:manual"
+    let program = r#"import "afkd"; import "std:int"; import "svc:manual"
 
 import "@test/kanban"
 
@@ -11350,7 +11413,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match kanban.cards("Todo — 未着手") {
       Ok(cards) => {
-        $ echo #{len(cards)}
+        $ echo #{int.to_str(len(cards))}
         for c in cards {
           $ echo #{c.key} #{c.title}
         }
@@ -11439,7 +11502,7 @@ fn a_time_a_plugin_sent_reads_as_a_time_and_a_time_reaches_a_plugin_as_one() {
     // time orders against `time.now()`, which has a monotonic reading it lacks, by its wall
     // second, and `#{…}` writes it through the calendar seam, as a time `time.from_unix`
     // made. A time passed to an action reaches the plugin as its wall second, `nil` as `nil`.
-    let program = r#"import "afkd"; import "std:time"; import "svc:manual"
+    let program = r#"import "afkd"; import "std:int"; import "std:time"; import "svc:manual"
 
 import "@test/tracker"
 
@@ -11448,7 +11511,7 @@ site :: service(manual) {
     issue := ok(tracker.lookup("ENG-1", "tracker:ENG-1")) ?? fail("no issue")
     due := issue.due
     if due != nil && due < time.now() {
-      $ echo due #{due} #{time.to_unix(due)} #{time.format(due, "%F — 日本")}
+      $ echo due #{time.to_str(due)} #{int.to_str(time.to_unix(due))} #{time.format(due, "%F — 日本")}
     }
     estimate := issue.estimate
     if estimate == nil {
@@ -12533,7 +12596,7 @@ fn an_unqueue_gives_back_a_blocks_place_in_a_called_proc_and_on_every_exit() {
     let h = Harness::new(
         "with queue(heavy) {\n  $ echo in\n  gap()\n  $ echo back\n}\n\
          leave()\n\
-         for i in [ 1, 2 ] {\n  with queue(heavy) {\n    with unqueue(heavy) {\n      $ echo loop #{i}\n      break\n    }\n  }\n}\n\
+         for i in [ 1, 2 ] {\n  with queue(heavy) {\n    with unqueue(heavy) {\n      $ echo loop #{int.to_str(i)}\n      break\n    }\n  }\n}\n\
          $ echo done",
         "heavy :: queue { capacity 1 }\n\
          gap :: proc() {\n  with unqueue(heavy) {\n    $ echo out\n  }\n}\n\
@@ -13049,7 +13112,7 @@ fn a_value_assigned_to_a_secret_field_is_masked_from_then_on() {
     // assigned a text is not a secret.
     let h = Harness::files(&[(
         "daemon.afk",
-        r##"import "afkd"; import "svc:manual"
+        r##"import "afkd"; import "std:int"; import "svc:manual"
 import "@test/tracker"
 
 WS :: tracker.Workspace{ api_key: "tok-first" }
@@ -13074,7 +13137,7 @@ site :: service(manual) {
     $ echo #{(wss[0] ?? ws).api_key}
     mut n := 0
     ws.api_key, n = pair()
-    $ echo #{ws.api_key} n=#{n}
+    $ echo #{ws.api_key} n=#{int.to_str(n)}
     match tracker.me(ws) {
       Ok(_) => { }
       Err(e) => fail(e.message)
@@ -13151,7 +13214,7 @@ fn a_struct_literal_registers_its_secret_and_a_plugin_returns_a_value_of_its_own
     // one of the plugin's own types gives `Ok` of the value it answered with (reference §13.3).
     let h = Harness::files(&[(
         "daemon.afk",
-        r#"import "afkd"; import "svc:manual"
+        r#"import "afkd"; import "std:str"; import "svc:manual"
 import "@test/tracker"
 
 site :: service(manual) {
@@ -13159,7 +13222,7 @@ site :: service(manual) {
     ws := tracker.Workspace{ api_key: "lin_api_#{run.id}-秘密" }
     ranks := ok(tracker.ranks(ws)) ?? [ tracker.Priority.Low ]
     for p in ranks {
-      $ echo #{p} via #{ws.api_key}
+      $ echo #{str.from_enum(p)} via #{ws.api_key}
     }
   }
 }
@@ -13195,7 +13258,7 @@ fn a_plugin_struct_through_an_alias_holds_its_defaults_and_masks_its_secret() {
     let h = Harness::files(&[
         (
             "daemon.afk",
-            r#"import "afkd"; import "svc:manual"
+            r#"import "afkd"; import "std:str"; import "svc:manual"
 import "@test/tracker"
 import "accounts"
 
@@ -13217,16 +13280,16 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     both := tracker.Workspace{ watch: watched(), api_key: keyed() }
     ws := Acct{ watch: [ High ], api_key: "tok-alias" }
-    $ echo #{ws.api_key} #{ws.base_url} #{ws.watch[0] ?? tracker.Priority.Low}
-    $ echo #{HOME_WS.api_key} #{HOME_WS.base_url} #{HOME_WS.watch[0] ?? tracker.Priority.Low}
+    $ echo #{ws.api_key} #{ws.base_url} #{str.from_enum(ws.watch[0] ?? tracker.Priority.Low)}
+    $ echo #{HOME_WS.api_key} #{HOME_WS.base_url} #{str.from_enum(HOME_WS.watch[0] ?? tracker.Priority.Low)}
     if ws.base_url == HOME_WS.base_url && both.base_url == ws.base_url {
       $ echo same
     }
     far := accounts.Acct{ api_key: "tok-package" }
-    $ echo #{far.api_key} #{far.watch[0] ?? accounts.Prio.Low} #{accounts.Prio.Low}
+    $ echo #{far.api_key} #{str.from_enum(far.watch[0] ?? accounts.Prio.Low)} #{str.from_enum(accounts.Prio.Low)}
     Local :: tracker.Workspace
     near := Local{ api_key: "tok-local" }
-    $ echo local #{near.api_key} #{near.base_url} #{near.watch[0] ?? tracker.Priority.Low}
+    $ echo local #{near.api_key} #{near.base_url} #{str.from_enum(near.watch[0] ?? tracker.Priority.Low)}
   }
 }
 "#,
@@ -13276,7 +13339,7 @@ fn an_alias_of_a_plugin_enum_names_its_members() {
     // in a constant and in code, each the member's name at run time.
     let h = Harness::files(&[(
         "daemon.afk",
-        r#"import "afkd"; import "svc:manual"
+        r#"import "afkd"; import "std:str"; import "svc:manual"
 import "@test/tracker"
 
 Prio :: tracker.Priority
@@ -13287,7 +13350,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     now := Prio.Urgent
     if FIRST == tracker.Priority.High && now != FIRST {
-      $ echo #{now} #{FIRST}
+      $ echo #{str.from_enum(now)} #{str.from_enum(FIRST)}
     }
   }
 }
@@ -13388,6 +13451,7 @@ fn a_slot_is_passed_its_units_values_between_the_run_and_the_item() {
     let h = Harness::files(&[(
         "daemon.afk",
         r#"import "afkd"
+import "std:str"
 import "@test/tracker"
 
 site :: service(tracker) {
@@ -13396,7 +13460,7 @@ site :: service(tracker) {
     $ echo claim #{issue.title} on #{workspace.base_url} as #{workspace.api_key}
   }
   on_run proc(run, workspace, issue) {
-    $ echo run #{run.id} #{issue.title} #{issue.priority} on #{workspace.base_url}
+    $ echo run #{run.id} #{issue.title} #{str.from_enum(issue.priority)} on #{workspace.base_url}
   }
 }
 "#,
@@ -13700,7 +13764,7 @@ fn branch_tokens_and_session_keys_stay_unique_across_a_jail() {
 #[test]
 fn a_jails_spending_and_usage_fold_into_the_run() {
     let h = Harness::new(
-        "_ = ask builder(\"before\")\njailed box {\n  _ = ask builder(\"inside\")\n  $ echo #{builder.turns}\n}\n$ echo #{builder.turns}",
+        "_ = ask builder(\"before\")\njailed box {\n  _ = ask builder(\"inside\")\n  $ echo #{int.to_str(builder.turns)}\n}\n$ echo #{int.to_str(builder.turns)}",
         &format!("{AGENTS}\nbox :: jail {{\n  network []\n}}\n"),
     );
     h.worker.push(finished(Some(3), Some(0.25), "", None));

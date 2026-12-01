@@ -3728,6 +3728,7 @@ fn fmt_prints_a_parallel_value_and_keeps_the_return_of_one() {
 fn fmt_drops_a_trailing_return_and_keeps_an_early_one() {
     let before = r##"import "afkd"
 import "std:fs"
+import "std:int"
 import "std:io"
 
 Repo :: struct { name: str, stars: int }
@@ -3747,7 +3748,7 @@ sign :: proc(n: int) -> str {
   } else if n == 0 {
     return "zero"
   } else {
-    io.println("plus #{n}")
+    io.println("plus #{int.to_str(n)}")
     return "plus"
   }
 }
@@ -3803,7 +3804,7 @@ leave :: proc(n: int) {
   if n > 0 {
     return
   }
-  io.println("#{n}")
+  io.println("#{int.to_str(n)}")
 }
 
 Target :: struct { pick: proc(xs: list[str]) -> str }
@@ -3816,6 +3817,7 @@ STAGING :: Target {
 "##;
     let after = r##"import "afkd"
 import "std:fs"
+import "std:int"
 import "std:io"
 
 Repo :: struct { name: str, stars: int }
@@ -3835,7 +3837,7 @@ sign :: proc(n: int) -> str {
   } else if n == 0 {
     "zero"
   } else {
-    io.println("plus #{n}")
+    io.println("plus #{int.to_str(n)}")
     "plus"
   }
 }
@@ -3891,7 +3893,7 @@ leave :: proc(n: int) {
   if n > 0 {
     return
   }
-  io.println("#{n}")
+  io.println("#{int.to_str(n)}")
 }
 
 Target :: struct { pick: proc(xs: list[str]) -> str }
@@ -4047,6 +4049,7 @@ fn a_return_nil_that_ends_a_proc_formats_to_a_nil_that_loads() {
     // Each block of a trailing `if`/`else`, `match` and `with`, a local proc, and an inline
     // proc with a written `-> str?`, whose values hold non-ASCII text.
     let before = r#"import "std:fs"
+import "std:int"
 
 lane_of :: proc(x: int) -> result[int, str] {
   Ok(x)
@@ -4054,7 +4057,7 @@ lane_of :: proc(x: int) -> result[int, str] {
 
 by_if :: proc(x: int) -> str? {
   if x > 0 {
-    return "正 — #{x}"
+    return "正 — #{int.to_str(x)}"
   } else {
     return nil
   }
@@ -4062,7 +4065,7 @@ by_if :: proc(x: int) -> str? {
 
 by_match :: proc(x: int) -> str? {
   match lane_of(x) {
-    Ok(v) => return "値 #{v}"
+    Ok(v) => return "値 #{int.to_str(v)}"
     Err(_) => return nil
   }
 }

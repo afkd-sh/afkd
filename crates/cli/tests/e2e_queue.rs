@@ -852,7 +852,7 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
 /// restores the declared one and reads it again, then writes the three reads, each `-1` where
 /// it came back an `Err`, to `capacity.marker`. The set and the restore name the lane in
 /// another case, which finds it as `afkd queue` does.
-const PROBE: &str = r#"import "afkd"; import "svc:manual"
+const PROBE: &str = r#"import "afkd"; import "std:int"; import "svc:manual"
 
 probe :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -861,7 +861,7 @@ probe :: service(manual) {
     during := ok(afkd.get_capacity("ops.heavy")) ?? -1
     _ = afkd.reset_capacity("Ops.HEAVY")
     after := ok(afkd.get_capacity("ops.heavy")) ?? -1
-    $ echo #{before} #{during} #{after} > capacity.marker
+    $ echo #{int.to_str(before)} #{int.to_str(during)} #{int.to_str(after)} > capacity.marker
   }
 }
 "#;

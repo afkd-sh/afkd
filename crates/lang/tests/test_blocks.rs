@@ -395,7 +395,7 @@ fn a_pattern_if_runs_in_a_test_and_in_a_constant_at_load() {
     // A constant whose proc tests a pattern, on `Err`, `Ok` and an enum member, is computed at
     // load, and a test block runs pattern `if`s on locals: each binds its names in
     // its block and takes the `else` when its pattern does not take the value.
-    let src = r#"import "afkd"; import "svc:manual"
+    let src = r#"import "afkd"; import "std:int"; import "svc:manual"
 
 Step :: enum { Passed, Failed(str, int) }
 
@@ -410,7 +410,7 @@ describe :: proc(text: str) -> str {
   if Err(e) := parse(text) {
     return "err: #{e}"
   }
-  if Ok(n) := parse(text) { "ok #{n}" } else { "no" }
+  if Ok(n) := parse(text) { "ok #{int.to_str(n)}" } else { "no" }
 }
 
 code_of :: proc(step: Step) -> int {
@@ -426,20 +426,20 @@ NONE :: code_of(Passed)
 
 hello :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    $ echo #{DESCRIBED} #{CODE} #{NONE}
+    $ echo #{DESCRIBED} #{int.to_str(CODE)} #{int.to_str(NONE)}
   }
 }
 
 test "a constant reads its err and its member" {
   if DESCRIBED != "err: empty — 日本" || CODE != 4 || NONE != 0 {
-    fail("got #{DESCRIBED} #{CODE} #{NONE}")
+    fail("got #{DESCRIBED} #{int.to_str(CODE)} #{int.to_str(NONE)}")
   }
 }
 
 test "an ok takes its block and an err its else" {
   if Ok(n) := parse("x") {
     if n != 7 {
-      fail("n is #{n}")
+      fail("n is #{int.to_str(n)}")
     }
   } else {
     fail("an Ok skipped its block")
@@ -460,7 +460,7 @@ test "a member with places binds each" {
   passed: Step = Passed
   if Failed(why, code) := failed {
     if why != "赤" || code != 4 {
-      fail("got #{why} #{code}")
+      fail("got #{why} #{int.to_str(code)}")
     }
   }
   if Failed(_, _) := passed {

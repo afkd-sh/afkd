@@ -512,7 +512,7 @@ fn a_file_with_main_and_services_runs_by_hand_as_a_script() {
 fn a_file_with_main_and_services_loads_as_a_daemon_config() {
     for entry in ["m.afk", "daemon.afk"] {
         // The sibling's own `main` names what it declares (§3.7).
-        let sibling = "LIMIT :: 3\n\nmain :: proc() {\n  $ echo #{LIMIT}\n}\n";
+        let sibling = "import \"std:int\"\n\nLIMIT :: 3\n\nmain :: proc() {\n  $ echo #{int.to_str(LIMIT)}\n}\n";
         let (dir, outcome) = load_entry(&[(entry, MIXED), ("x.afk", sibling)], entry);
         let (errors, warnings) = headlines(&outcome);
         assert!(errors.is_empty(), "{entry}: {errors:?}");

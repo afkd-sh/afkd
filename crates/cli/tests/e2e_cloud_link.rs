@@ -124,7 +124,7 @@ spare :: service(interval) {
 
 /// A configuration whose `idle` writes `@VERSION@` to `idle-log` on each run, and whose `busy`
 /// runs `@BUSY@`, either [`BUSY_HELD`] or [`BUSY_FREE`]. `@EXTRA@` is more of the file.
-const CLOUD_CHANGING: &str = r#"import "afkd"; import "svc:interval"
+const CLOUD_CHANGING: &str = r#"import "afkd"; import "std:bool"; import "svc:interval"
 
 // @MARKER@ — each service takes a saved change
 idle :: service(interval) {
@@ -148,7 +148,7 @@ busy :: service(interval) {
 /// `busy`'s run before the saved change: it writes `started` to `busy-log`, waits for the file
 /// `gate`, then writes what `afkd.is_stopping()` read as it finished, on `v1`.
 const BUSY_HELD: &str = r#"    $ sh -c "echo started >> busy-log; while [ ! -f gate ]; do sleep 0.1; done"
-    $ sh -c "echo v1 stopping=#{afkd.is_stopping()} >> busy-log"
+    $ sh -c "echo v1 stopping=#{bool.to_str(afkd.is_stopping())} >> busy-log"
 "#;
 
 /// `busy`'s run after the saved change: it writes `v2` to `busy-log`.

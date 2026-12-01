@@ -727,8 +727,9 @@ fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
     // Each proc runs one command whose hint writes code: an `exec` list with its options for a
     // call that writes them, a `$` line with a `#{…}` lifted out of its quotes, one reading a
     // field, an `exec` list with its options for a local given one string, and an `exec` list
-    // for a local built up by `cmd = "#{cmd} …"`, with a `str`, an `int` and a field.
-    let daemon = "import \"afkd\"\n\n\
+    // for a local built up by `cmd = "#{cmd} …"`, with a `str`, an `int` written as text and a
+    // field.
+    let daemon = "import \"afkd\"\nimport \"std:int\"\n\n\
         literal :: proc(branch: str, dir: str) {\n  \
           _ = sh(\"git -C #{dir} checkout '日本 #{branch}'\", timeout=1h, cwd=dir)\n}\n\n\
         quoted :: proc(name: str) {\n  \
@@ -745,7 +746,8 @@ fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
           _ = sh(args, timeout=30m)\n}\n\n\
         counted :: proc(jobs: int) {\n  \
           mut cmd := \"make\"\n  \
-          cmd = \"#{cmd} -j #{jobs} --message='日本 ✓'\"\n  \
+          n := int.to_str(jobs)\n  \
+          cmd = \"#{cmd} -j #{n} --message='日本 ✓'\"\n  \
           _ = sh(cmd)\n}\n\n\
         scratch :: proc(run: afkd.Run) {\n  \
           mut cmd := \"ls\"\n  \
@@ -780,7 +782,7 @@ fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
             "$ ls #{run.scratch_dir}/日本",
             "exec([ \"git\", \"checkout\", branch, \"—\", \"確認\" ], timeout=5m)",
             "exec([ \"cargo\", \"test\", \"-p\", pkg ], timeout=30m)",
-            "exec([ \"make\", \"-j\", \"#{jobs}\", \"--message=日本 ✓\" ])",
+            "exec([ \"make\", \"-j\", n, \"--message=日本 ✓\" ])",
             "exec([ \"ls\", \"-la\", \"#{run.scratch_dir}\" ])",
         ],
         "{found:#?}"
@@ -1298,6 +1300,7 @@ fn the_lint_flags_exactly_the_constants_fmt_rewrites() {
 /// from a service, and the package `jobs`, which the service reads.
 const NEEDLESS_DAEMON_BEFORE: &str = r#"import "afkd"
 import "std:io"
+import "std:str"
 import "svc:manual"
 
 import "jobs"
@@ -1305,7 +1308,7 @@ import "jobs"
 Lane :: enum { Fast, Slow }
 
 note :: proc(lane: Lane) {
-  io.println("レーン — #{lane}")
+  io.println("レーン — #{str.from_enum(lane)}")
   return // 済み
 }
 
@@ -1320,7 +1323,9 @@ build :: service(manual) {
 
 /// The package `jobs` of the `needless-return` tree: each tail shape the rule flags, and the
 /// shapes it leaves, which a constant calls at load.
-const NEEDLESS_JOBS_BEFORE: &str = r##"parse_port :: proc(s: str) -> result[int, str] {
+const NEEDLESS_JOBS_BEFORE: &str = r##"import "std:int"
+
+parse_port :: proc(s: str) -> result[int, str] {
   if s == "" {
     return Err("空 — empty")
   }
@@ -1328,7 +1333,7 @@ const NEEDLESS_JOBS_BEFORE: &str = r##"parse_port :: proc(s: str) -> result[int,
 }
 
 label :: proc(n: int) -> str {
-  return "#{n} 件 — 日本"
+  return "#{int.to_str(n)} 件 — 日本"
 }
 
 sign :: proc(n: int) -> str {
@@ -1366,7 +1371,7 @@ shown :: proc(n: int) -> str {
   apply(
     n,
     proc(m: int) -> str {
-      return "#{m} ✓"
+      return "#{int.to_str(m)} ✓"
     },
   )
 }
@@ -1423,6 +1428,7 @@ HELD   :: kept()
 /// comment kept on a line of its own.
 const NEEDLESS_DAEMON_AFTER: &str = r#"import "afkd"
 import "std:io"
+import "std:str"
 import "svc:manual"
 
 import "jobs"
@@ -1430,7 +1436,7 @@ import "jobs"
 Lane :: enum { Fast, Slow }
 
 note :: proc(lane: Lane) {
-  io.println("レーン — #{lane}")
+  io.println("レーン — #{str.from_enum(lane)}")
   // 済み
 }
 
@@ -1445,7 +1451,9 @@ build :: service(manual) {
 
 /// What `afkd fmt` writes of [`NEEDLESS_JOBS_BEFORE`], by hand: each flagged `return` is its
 /// value alone, with the comment on the line kept, and the rest is as it was.
-const NEEDLESS_JOBS_AFTER: &str = r##"parse_port :: proc(s: str) -> result[int, str] {
+const NEEDLESS_JOBS_AFTER: &str = r##"import "std:int"
+
+parse_port :: proc(s: str) -> result[int, str] {
   if s == "" {
     return Err("空 — empty")
   }
@@ -1453,7 +1461,7 @@ const NEEDLESS_JOBS_AFTER: &str = r##"parse_port :: proc(s: str) -> result[int, 
 }
 
 label :: proc(n: int) -> str {
-  "#{n} 件 — 日本"
+  "#{int.to_str(n)} 件 — 日本"
 }
 
 sign :: proc(n: int) -> str {
@@ -1491,7 +1499,7 @@ shown :: proc(n: int) -> str {
   apply(
     n,
     proc(m: int) -> str {
-      "#{m} ✓"
+      "#{int.to_str(m)} ✓"
     },
   )
 }
@@ -1596,15 +1604,15 @@ fn needless_return_is_flagged_where_fmt_takes_it_out_and_nowhere_else() {
     assert_eq!(
         placed(&found),
         [
-            ("needless-return", "daemon.afk", 11),
-            ("needless-return", "jobs/jobs.afk", 9),
-            ("needless-return", "jobs/jobs.afk", 14),
+            ("needless-return", "daemon.afk", 12),
+            ("needless-return", "jobs/jobs.afk", 11),
             ("needless-return", "jobs/jobs.afk", 16),
             ("needless-return", "jobs/jobs.afk", 18),
-            ("needless-return", "jobs/jobs.afk", 24),
-            ("needless-return", "jobs/jobs.afk", 27),
-            ("needless-return", "jobs/jobs.afk", 34),
-            ("needless-return", "jobs/jobs.afk", 47),
+            ("needless-return", "jobs/jobs.afk", 20),
+            ("needless-return", "jobs/jobs.afk", 26),
+            ("needless-return", "jobs/jobs.afk", 29),
+            ("needless-return", "jobs/jobs.afk", 36),
+            ("needless-return", "jobs/jobs.afk", 49),
         ],
         "{found:#?}"
     );
@@ -1613,8 +1621,8 @@ fn needless_return_is_flagged_where_fmt_takes_it_out_and_nowhere_else() {
     let first = &found[1];
     assert_eq!(
         first.diagnostic.clone().named().render(&first.file),
-        "jobs/jobs.afk:9:3: warning: needless-return: this return is the body's last value; \
-         write the value alone\n  return \"#{n} 件 — 日本\"\n  ^^^^^^\n  hint: afkd fmt takes it out\n"
+        "jobs/jobs.afk:11:3: warning: needless-return: this return is the body's last value; \
+         write the value alone\n  return \"#{int.to_str(n)} 件 — 日本\"\n  ^^^^^^\n  hint: afkd fmt takes it out\n"
     );
 
     // The lint and fmt read one judgement: each file's findings start where

@@ -89,7 +89,7 @@ worker :: service(fswatch) {
 #[test]
 fn an_untyped_watch_slot_reads_the_changes_its_kind_passes() {
     let dir = dir_with_config(
-        r#"import "svc:fswatch"
+        r#"import "std:bool"; import "svc:fswatch"
 
 worker :: service(fswatch) {
   paths    [ "watched" ]
@@ -102,7 +102,7 @@ worker :: service(fswatch) {
         for c in changes {
           $ echo #{c} >> seen.txt
         }
-        $ echo #{run.id != ""} > result.txt
+        $ echo #{bool.to_str(run.id != "")} > result.txt
         $ touch done.marker
       }
       Err(_) => { }

@@ -853,7 +853,8 @@ impl<'a> Writer<'a> {
             slip: program.slip,
             locals: 0,
             out: String::from(
-                "import \"afkd\"; import \"svc:interval\"; import \"svc:manual\"; import \"ai:claude\"\n\n",
+                "import \"afkd\"; import \"svc:interval\"; import \"svc:manual\"; import \"ai:claude\"\n\
+                 import \"std:duration\"; import \"std:int\"\n\n",
             ),
         };
         writer.write();
@@ -1127,7 +1128,13 @@ impl<'a> Writer<'a> {
             }
             Ty::Text => {
                 let of = [Ty::Int, Ty::Text, Ty::Duration][op];
-                format!("\"✓ #{{{}}} 日本\"", self.expr(a, of))
+                let inner = self.expr(a, of);
+                let text = match of {
+                    Ty::Int => format!("int.to_str({inner})"),
+                    Ty::Duration => format!("duration.to_str({inner})"),
+                    _ => inner,
+                };
+                format!("\"✓ #{{{text}}} 日本\"")
             }
             Ty::Bool => format!("!{}", self.operand(a, Ty::Bool)),
             Ty::Duration => self.operand(a, Ty::Duration),

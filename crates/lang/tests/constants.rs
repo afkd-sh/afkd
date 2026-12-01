@@ -1340,9 +1340,9 @@ fn a_constant_chain_of_10000_links_evaluates_and_types_on_a_2_mib_thread() {
     // about 8 MiB of stack, keep the test quick and still prove it.
     let locals = 1_000;
     let main = format!(
-        "import \"other\"\nimport \"std:env\"\n\n{}X :: other.D0\nY :: [ X, C0 ]\n\nSized :: struct {{\n  \
+        "import \"other\"\nimport \"std:env\"; import \"std:int\"\n\n{}X :: other.D0\nY :: [ X, C0 ]\n\nSized :: struct {{\n  \
          size: int = C0,\n}}\n\nSTANDARD :: Sized {{ }}\nZ :: STANDARD.size\n\n\
-         p :: proc() -> str {{\n{}  PROBE :: env.get(\"AFKD_UNSET\") ?? fail(\"#{{L0}}\")\n  return PROBE\n}}\n",
+         p :: proc() -> str {{\n{}  PROBE :: env.get(\"AFKD_UNSET\") ?? fail(\"#{{int.to_str(L0)}}\")\n  return PROBE\n}}\n",
         chain("C", n, ""),
         chain("L", locals, "  ")
     );
@@ -1363,8 +1363,8 @@ fn a_constant_chain_of_10000_links_evaluates_and_types_on_a_2_mib_thread() {
              best at 100 or fewer\np :: proc() -> str {{\n^\n  hint: split it into procs that \
              each do one step\n\
              daemon.afk:{probe}:37: error: failed at load: 1000\n  \
-             PROBE :: env.get(\"AFKD_UNSET\") ?? fail(\"#{{L0}}\")\n                                    \
-             ^^^^^^^^^^^^^\n  hint: the fail(…) after ?? runs when the left side is nil at \
+             PROBE :: env.get(\"AFKD_UNSET\") ?? fail(\"#{{int.to_str(L0)}}\")\n                                    \
+             ^^^^^^^^^^^^^^^^^^^^^^^^^\n  hint: the fail(…) after ?? runs when the left side is nil at \
              load; set what the left side reads, or give ?? a value to fall back on\n"
         ),
     );

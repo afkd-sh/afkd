@@ -101,6 +101,7 @@ fn the_complete_example_parses_clean() {
         [
             ("afkd", ImportKind::Std, false),
             ("ai:claude", ImportKind::Std, false),
+            ("std:duration", ImportKind::Std, false),
             ("std:env", ImportKind::Std, false),
             ("std:fs", ImportKind::Std, false),
             ("std:git", ImportKind::Std, false),
@@ -330,13 +331,14 @@ fn the_complete_example_reads_as_written() {
         {block}
       Err(moved) =>
         fail("kanban.move_to: #{moved.message}")
-    match kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
+    match kanban.comment(card, "afkd landed this card in #{duration.to_str(outcome.duration)}.")
       Ok() =>
         {block}
       Err(commented) =>
         fail("kanban.comment: #{commented.message}")
   on_park(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
-    match kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
+    took := duration.to_str(outcome.duration)
+    match kanban.comment(card, "parked after #{took}: waiting for a reply.")
       Ok() =>
         {block}
       Err(commented) =>
@@ -464,7 +466,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r#"selfdev/selfdev.afk:177:1: error: missing required setting "board" for service(kanban)
+        r#"selfdev/selfdev.afk:178:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"

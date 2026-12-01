@@ -59,7 +59,7 @@ mut cards := [ Card{ id: "x", labels: [ ] }, Card{ id: "z", labels: [ ] } ]
 retitle(mut cards[1], "y")
 mut grid := [ [ "p" ], [ "q" ] ]
 push(mut grid[0], "r")
-$ echo #{len(xs)} #{xs[1] ?? ""} #{card.id} #{card.labels[0] ?? ""} #{m["ü"] ?? 0} #{(cards[0] ?? card).id} #{(cards[1] ?? card).id} #{len(grid[0] ?? [ ])}"#,
+$ echo #{int.to_str(len(xs))} #{xs[1] ?? ""} #{card.id} #{card.labels[0] ?? ""} #{int.to_str(m["ü"] ?? 0)} #{(cards[0] ?? card).id} #{(cards[1] ?? card).id} #{int.to_str(len(grid[0] ?? [ ]))}"#,
         PROCS,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -77,7 +77,7 @@ f := push
 f(mut xs, "via a value")
 g := fn.partial(push_tagged, tag="🦀")
 g(mut xs, "bound")
-$ echo #{len(xs)} #{xs[1] ?? ""} #{xs[2] ?? ""}"#,
+$ echo #{int.to_str(len(xs))} #{xs[1] ?? ""} #{xs[2] ?? ""}"#,
         PROCS,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -93,7 +93,7 @@ mut ys := [ "b" ]
 push_once(mut ys, "c")
 mut ones: list[str] = [ ]
 push_once(mut ones, "d")
-$ echo #{len(xs)} #{len(ys)} #{len(ones)}"#,
+$ echo #{int.to_str(len(xs))} #{int.to_str(len(ys))} #{int.to_str(len(ones))}"#,
         PROCS,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -124,7 +124,7 @@ fn a_callee_that_faults_writes_nothing_back_and_ends_the_run() {
     let h = Harness::new(
         r#"mut xs := [ "a" ]
 fail_after(mut xs)
-$ echo #{len(xs)}"#,
+$ echo #{int.to_str(len(xs))}"#,
         PROCS,
     );
     assert_eq!(h.run(), h.fault("fail(\"stop", "stop — 停止"));

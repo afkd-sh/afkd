@@ -373,7 +373,7 @@ fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
     let agent = "reviewer :: agent(echoer) {\n  timeout   5m\n  model     \"fast\"\n  \
                  max_words 40\n  strict    true\n}";
     let config = format!(
-        r#"import "afkd"; import "svc:interval"
+        r#"import "afkd"; import "std:int"; import "svc:interval"
 
 import "@test/echoer"
 
@@ -393,7 +393,7 @@ cards :: service(interval) {{
             - touched `src/{{a,b}}.rs`
           ``
         )) ?? fail("no review")
-        $ printf '%s|%s|%s|%s' #{{r.value}} #{{r.verdict}} #{{r.score}} #{{len(r.tags)}} > reply.out
+        $ printf '%s|%s|%s|%s' #{{r.value}} #{{r.verdict}} #{{int.to_str(r.score)}} #{{int.to_str(len(r.tags))}} > reply.out
       }}
       Err(_) => {{ }}
     }}

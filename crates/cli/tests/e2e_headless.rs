@@ -68,7 +68,7 @@ const BUSY_GATED: &str = r#"busy :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     _ = sh("touch busy.started; while [ ! -f gate ]; do sleep 0.05; done")
-    $ echo v1 stopping=#{afkd.is_stopping()} >> busy.out
+    $ echo v1 stopping=#{bool.to_str(afkd.is_stopping())} >> busy.out
   }
 }
 "#;

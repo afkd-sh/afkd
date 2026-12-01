@@ -767,6 +767,7 @@ tokn "s3cret"
             (
                 "daemon.afk",
                 r#"import "afkd"
+import "std:duration"
 
 import "@acme/kanban"
 
@@ -778,7 +779,7 @@ develop :: service(kanban) {
     $ echo claimed
   }
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    $ echo "done in #{outcome.duration}"
+    $ echo "done in #{duration.to_str(outcome.duration)}"
   }
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make

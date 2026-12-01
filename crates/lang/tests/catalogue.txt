@@ -178,10 +178,10 @@ daemon.afk:3:19: error: a `$` line cannot tell how to quote #{x} inside `${…}`
                   ^^^^
   hint: set a shell variable to it first and read that inside, as in `$ v=#{x}; echo "${v%.txt}"`
 == parser/dollar_interpolation_in_an_arithmetic_bracket ==
-daemon.afk:3:12: error: a `$` line cannot tell how to quote #{n} inside `$[…]`
-  $ echo $[#{n} + 1]
-           ^^^^
-  hint: set a shell variable to it first and read that inside, as in `$ v=#{n}; echo "$((v + 1))"`
+daemon.afk:3:12: error: a `$` line cannot tell how to quote #{int.to_str(n)} inside `$[…]`
+  $ echo $[#{int.to_str(n)} + 1]
+           ^^^^^^^^^^^^^^^^
+  hint: set a shell variable to it first and read that inside, as in `$ v=#{int.to_str(n)}; echo "$((v + 1))"`
 == parser/dollar_interpolation_in_backticks ==
 daemon.afk:3:20: error: a `$` line cannot tell how to quote #{x} inside backticks
   $ echo `basename #{x}`
@@ -454,9 +454,9 @@ daemon.afk:4:23: error: expected `=` and the local's value, found a line break
   hint: a local needs a value: write `name: T = value`
 == parser/fail_written_as_a_keyword ==
 daemon.afk:2:3: error: `fail` is a call, not a keyword
-  fail "失敗 ✗ #{n} tests"
-  ^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write fail("失敗 ✗ #{n} tests")
+  fail "失敗 ✗ #{int.to_str(n)} tests"
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write fail("失敗 ✗ #{int.to_str(n)} tests")
 == parser/queue_slots_is_an_unknown_setting ==
 daemon.afk:2:18: error: unknown setting "slots" for queue
 heavy :: queue { slots 2 }
@@ -603,9 +603,9 @@ X :: "#{}"
       ^^^
   hint: put the value to insert between the braces: `#{name}`
 == parser/two_expressions_in_an_interpolation ==
-daemon.afk:3:11: error: unexpected `B` in interpolation
-X :: "#{A B}"
-          ^
+daemon.afk:3:23: error: unexpected `B` in interpolation
+X :: "#{int.to_str(A) B}"
+                      ^
   hint: an interpolation holds one expression
 == parser/type_params_only_on_a_proc ==
 daemon.afk:1:6: error: type parameters are written only on a proc, a struct or a type alias
@@ -1184,7 +1184,7 @@ daemon.afk:2:12: error: "key" is already declared
   hint: rename one
 == resolve/a_pattern_binds_a_name_twice ==
 daemon.afk:5:17: error: "why" is already declared
-    Failed(why, why) => $ echo 失敗 #{why}
+    Failed(why, why) => $ echo 失敗 #{int.to_str(why)}
                 ^^^
   note: the first is here (daemon.afk:5)
   hint: rename one
@@ -1680,8 +1680,8 @@ daemon.afk:3:5: error: proc "die" returns !, so it never returns
   hint: end this path with fail(…) or a call to a proc that returns !, not return
 == check/proc_last_line_gives_nothing ==
 daemon.afk:4:3: error: proc "report" returns int, but its last line gives nothing
-  io.println("✓ 完了 #{n}")
-  ^^^^^^^^^^^^^^^^^^^^^^^^^
+  io.println("✓ 完了 #{int.to_str(n)}")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: end the body on an int, or return one with return …
 == check/a_proc_field_can_reach_its_end ==
 daemon.afk:8:3: error: slot "pick" of "STAGING" can reach its end without returning str
@@ -2843,14 +2843,14 @@ daemon.afk:6:9: error: local "Low" is not lower_snake
   hint: rename it to "low"
 == resolve/a_misspelled_member_in_the_last_arm ==
 daemon.afk:6:5: error: local "Hgh" is not lower_snake
-    Hgh => $ echo #{Hgh}
+    Hgh => $ echo #{str.from_enum(Hgh)}
     ^^^
   hint: rename it to "hgh"
 == check/a_match_case_with_two_arms ==
-daemon.afk:8:5: error: Ok has two arms
-    Ok(w) => $ echo #{w}
+daemon.afk:10:5: error: Ok has two arms
+    Ok(w) => $ echo #{int.to_str(w)}
     ^^^^^
-  note: the first is here (daemon.afk:7)
+  note: the first is here (daemon.afk:9)
   hint: merge them into one arm
 == parse/a_match_place_that_is_a_list_with_items ==
 daemon.afk:7:8: error: a list place is the empty list [ ]
@@ -3561,9 +3561,9 @@ volume 3
 ^
   hint: delete the file, or check the plugin's docs for where its settings go
 == warn/too_many_positionals ==
-daemon.afk:1:1: warning: `ship` takes 4 positional parameters, and at most 3 read at a call
-ship :: proc(target: str, site: str, names: list[str], counts: map[str, int]) {
-^^^^
+daemon.afk:1:19: warning: `ship` takes 4 positional parameters, and at most 3 read at a call
+import "std:int"; ship :: proc(target: str, site: str, names: list[str], counts: map[str, int]) {
+                  ^^^^
   hint: make the rest named-only with ~, or pass them as one struct
 == warn/too_many_lines ==
 daemon.afk:1:1: warning: `deploy` is 101 lines long, and a proc reads best at 100 or fewer

@@ -1111,7 +1111,7 @@ done
 /// passing `nil`.
 fn desk_config(home: &Path) -> String {
     format!(
-        r#"import "afkd"; import "std:fs"; import "std:time"; import "svc:interval"
+        r#"import "afkd"; import "std:fs"; import "std:int"; import "std:time"; import "svc:interval"
 
 import "@test/desk"
 
@@ -1128,12 +1128,12 @@ triage :: service(interval) {{
       $ echo estimate: none
     }} else {{
       points: int = estimate
-      $ echo estimate: #{{points}}
+      $ echo estimate: #{{int.to_str(points)}}
     }}
     if ticket.due < time.now() {{
-      $ echo due #{{ticket.due}} past
+      $ echo due #{{time.to_str(ticket.due)}} past
     }} else {{
-      $ echo due #{{ticket.due}} ahead
+      $ echo due #{{time.to_str(ticket.due)}} ahead
     }}
     _ = desk.touch(ticket)
     _ = desk.touch(ticket, estimate=nil)
@@ -1276,7 +1276,7 @@ done
 /// was opened, and the size or the `Err` its call gave, then touches `audit.done`.
 fn meter_config(home: &Path) -> String {
     format!(
-        r##"import "afkd"; import "std:fs"; import "svc:interval"
+        r##"import "afkd"; import "std:fs"; import "std:int"; import "std:time"; import "svc:interval"
 
 import "@test/meter"
 
@@ -1296,12 +1296,12 @@ audit :: service(interval) {{
       $ echo estimate: none
     }} else {{
       points: int = estimate
-      $ echo estimate: #{{points}}
+      $ echo estimate: #{{int.to_str(points)}}
     }}
     opened := ok(meter.opened("T-1")) ?? fail("not opened")
-    $ echo opened #{{opened}}
+    $ echo opened #{{time.to_str(opened)}}
     size := match meter.size("T-1") {{
-      Ok(n) => "#{{n}}"
+      Ok(n) => "#{{int.to_str(n)}}"
       Err(e) => "refused: #{{e.message}}"
     }}
     $ echo size #{{size}}

@@ -3231,7 +3231,7 @@ mod tests {
         // type parameters, named by its types, a package's by its package, two whose types
         // print alike told apart by `#2`; none under the proc's own name, none for a proc no
         // use names, and one for a call of itself with the same types.
-        let daemon = r##"import "shared"; import "std:json"
+        let daemon = r##"import "shared"; import "std:int"; import "std:json"
 
 first[T] :: proc(xs: list[T]) -> T? {
   for x in xs {
@@ -3278,7 +3278,7 @@ report :: proc() -> str {
   d: list[int] = ok(parse("[1]")) ?? [ ]
   e, f := swap[str, int]("x", 1)
   g := spin(3, 2)
-  "#{a} #{b} #{c} #{len(d)} #{e} #{f} #{g}"
+  "#{a} #{int.to_str(b)} #{int.to_str(c)} #{int.to_str(len(d))} #{int.to_str(e)} #{f}#{int.to_str(g)}"
 }
 "##;
         let shared =
@@ -3399,7 +3399,9 @@ judge :: agent(claude) -> Box[int?] { model "haiku" }
         // reference §6.7: a default whose proc type names the enclosing proc's own type
         // parameter names the instance that type gives in each instance of the enclosing
         // proc, a proc named there and one a call gives at load alike.
-        let daemon = r##"first[T] :: proc(xs: list[T]) -> T? {
+        let daemon = r##"import "std:int"
+
+first[T] :: proc(xs: list[T]) -> T? {
   for x in xs {
     return x
   }
@@ -3421,7 +3423,7 @@ apply[T] :: proc(
 report :: proc() -> str {
   n := apply([ 1 ]) ?? 0
   s := apply([ "夜" ]) ?? ""
-  "#{n} #{s}"
+  "#{int.to_str(n)} #{s}"
 }
 "##;
         let (_, built) = checked_and_built(&[("daemon.afk", daemon)]);
@@ -3540,9 +3542,11 @@ site :: service(manual) {
         // reference §6.4: its copies are the locals and parameters of the code around it that it
         // reads, in the order it first reads them, and a proc written inside it that reads one
         // makes the outer one copy it too.
-        let src = r##"nest :: proc(min: int, tag: str) -> proc(n: str) -> proc(m: str) -> str {
+        let src = r##"import "std:int"
+
+nest :: proc(min: int, tag: str) -> proc(n: str) -> proc(m: str) -> str {
   proc(n: str) -> proc(m: str) -> str {
-    proc(m: str) -> str { "#{n}#{m}#{tag}#{min}" }
+    proc(m: str) -> str { "#{n}#{m}#{tag}#{int.to_str(min)}" }
   }
 }
 "##;

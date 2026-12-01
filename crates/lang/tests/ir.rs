@@ -167,7 +167,8 @@ pick :: proc(found: result[list[str], str], build: Build) -> int {
 #[test]
 fn a_pattern_if_lowers_to_a_match_with_a_trailing_any_arm() {
     let program = ir_of(
-        r##"
+        r##"import "std:int"
+
 Step :: enum { Passed, Failed(str, int) }
 
 say :: proc(_text: str) {
@@ -188,9 +189,9 @@ mixed :: proc(r: result[int, str], step: Step, flag: bool) {
   if flag {
     say("flag")
   } else if Failed(_, code) := step {
-    say("#{code}")
+    say("#{int.to_str(code)}")
   } else if Ok(v) := r {
-    say("#{v}")
+    say("#{int.to_str(v)}")
   } else {
     say("日本")
   }
@@ -943,7 +944,16 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
     let Expr::Str(parts) = &args[1].value else {
         panic!("an interpolated string: {:?}", args[1]);
     };
-    assert_eq!(parts[1], Part::Interp(field("outcome", "duration")));
+    assert_eq!(
+        parts[1],
+        Part::Interp(Expr::Call {
+            callee: Callee::Std {
+                ns: Some("duration"),
+                name: "to_str",
+            },
+            args: vec![arg(field("outcome", "duration"))],
+        })
+    );
     let [prompt] = program
         .procs
         .iter()
@@ -1230,12 +1240,14 @@ fn math_sum_lowers_with_its_zero() {
     for (import, ns) in [("", "math"), (" as numbers", "numbers")] {
         let src = format!(
             r#"import "std:math"{import}
+import "std:float"
+import "std:int"
 
 totals :: proc(oere: list[int], kronor: list[float]) {{
   a := {ns}.sum(oere)
   b := {ns}.sum(kronor)
   c := {ns}.min(kronor)
-  $ echo #{{a}} #{{b}} #{{c}} — 日本 ✓
+  $ echo #{{int.to_str(a)}} #{{float.to_str(b)}} #{{float.to_str(c)}} — 日本 ✓
 }}
 "#
         );
@@ -1286,11 +1298,13 @@ fn a_fallback_on_a_dropped_result_lowers_as_one_on_nil() {
     // a `??` that falls back on `nil` alone, as it does on a `T?`, a `result[T, E]?` among
     // them, which keeps a result whole.
     let program = ir_of(
-        r#"lanes :: proc(r: result[int, str], maybe: result[int, str]?, n: int?) {
+        r#"import "std:int"
+
+lanes :: proc(r: result[int, str], maybe: result[int, str]?, n: int?) {
   a := ok(r) ?? 0
   b := maybe ?? Err("no lane — 車線なし")
   c := n ?? 1
-  $ echo #{a} #{ok(b) ?? 2} #{c}
+  $ echo #{int.to_str(a)} #{int.to_str(ok(b) ?? 2)} #{int.to_str(c)}
 }
 "#,
         &[],
@@ -1339,7 +1353,7 @@ fn a_pipe_builds_the_code_of_the_call_written_out() {
     const TREE: &str = r##"import "std:int"; import "std:str"
 
 label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
-  "#{name}#{sep}#{n}"
+  "#{name}#{sep}#{int.to_str(n)}"
 }
 
 go :: proc(x: str, lines: list[str]) -> str {
@@ -1350,7 +1364,7 @@ go :: proc(x: str, lines: list[str]) -> str {
     Ok(kib) => kib
     Err(_) => 0
   }
-  "#{a} #{b} #{c} #{n}"
+  "#{a} #{b} #{c} #{int.to_str(n)}"
 }
 "##;
     let procs = |forms: [&str; 4]| {
@@ -1713,7 +1727,7 @@ fn a_default_and_a_local_constant_hold_what_a_proc_gave() {
     // A default and a local constant that call a proc hold what it gave at load, on this
     // machine and in this environment, where code reads them.
     let program = ir_of(
-        r##"import "std:env"; import "std:os"
+        r##"import "std:env"; import "std:int"; import "std:os"
 
 /// This machine, and the repo it keeps.
 ///
@@ -1723,7 +1737,7 @@ host_repo :: proc() -> str {
 }
 
 greet :: proc(name := host_repo(), ~tries := len([ 1, 2 ])) -> str {
-  "#{name} x#{tries}"
+  "#{name} x#{int.to_str(tries)}"
 }
 
 tag :: proc() -> str {
@@ -2208,7 +2222,7 @@ fn an_assignment_to_a_secret_field_is_marked_to_mask_what_it_stores() {
     // destructuring's target; a field that is not secret and
     // a plain local are not marked.
     let program = tracker_ir_of(
-        r##"import "afkd"; import "svc:manual"
+        r##"import "afkd"; import "std:int"; import "svc:manual"
 import "@test/tracker"
 
 pair :: proc() -> str, int {
@@ -2227,7 +2241,7 @@ site :: service(manual) {
     ws.base_url = "https://eu.tracker.example.com"
     mut plain := "tok-fifth"
     plain = "tok-sixth"
-    $ echo #{ws.api_key} #{n} #{plain} #{len(wss)}
+    $ echo #{ws.api_key} #{int.to_str(n)} #{plain} #{int.to_str(len(wss))}
   }
 }
 "##,
@@ -2320,7 +2334,7 @@ site :: service(manual) {
 #[test]
 fn a_parallel_value_lowers_with_each_branch_ending_on_the_value_it_gives() {
     let program = ir_of(
-        r##"import "afkd"; import "svc:manual"
+        r##"import "afkd"; import "std:int"; import "svc:manual"
 
 label :: proc(s: str) -> str {
   "#{s} ✓"
@@ -2339,7 +2353,7 @@ site :: service(manual) {
     parallel {
       $ echo #{web}
     }
-    $ echo #{api} #{len(names)}
+    $ echo #{api} #{int.to_str(len(names))}
   }
 }
 "##,
@@ -2461,7 +2475,7 @@ fn a_missing_literal_key_of_a_constant_fails_the_build() {
     // code too, in the constant evaluator's words: the fallback does not stand in for a key
     // the constant does not have.
     let errors = errors_of(
-        r#"
+        r#"import "std:int"
 
 SITES :: { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
 
@@ -2474,7 +2488,7 @@ need :: proc(s: str) {
 }
 
 port :: proc(n: int) {
-  $ echo #{n}
+  $ echo #{int.to_str(n)}
 }
 
 go :: proc() {

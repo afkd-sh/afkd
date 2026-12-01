@@ -185,7 +185,7 @@ fn a_script_runs_once_with_its_arguments_verbatim() {
     // The parameter name is free.
     let args_only = place.write(
         "words.afk",
-        "main :: proc(words: list[str]) {\n  $ echo #{len(words)} #{words[4] ?? \"\"}\n}\n",
+        "import \"std:int\"\n\nmain :: proc(words: list[str]) {\n  $ echo #{int.to_str(len(words))} #{words[4] ?? \"\"}\n}\n",
     );
     let mut argv = vec![args_only.to_str().unwrap()];
     argv.extend(ARGS);
@@ -219,12 +219,12 @@ main :: proc(args: list[str]) {
   for a in args {
     mut strict := ""
     match bool.from_str(a) {
-      Ok(b) => strict = "#{b}"
+      Ok(b) => strict = "#{bool.to_str(b)}"
       Err(e) => strict = e.message
     }
     lenient := bool.parse_str(a)
     list.push(mut flags, lenient ?? false)
-    io.println("#{json.encode(a)}: #{strict} | nil #{lenient == nil} ?? #{lenient ?? false}")
+    io.println("#{json.encode(a)}: #{strict} | nil #{bool.to_str(lenient == nil)} ?? #{bool.to_str(lenient ?? false)}")
   }
   io.println(str.join(apply(flags, bool.to_str), ","))
 }
@@ -258,13 +258,14 @@ fn result_checks_read_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "checks.afk",
-        r##"import "std:int"
+        r##"import "std:bool"
+import "std:int"
 import "std:io"
 import "std:result"
 
 main :: proc(args: list[str]) {
   for a in args {
-    io.println("#{result.is_ok(int.from_str(a))} #{result.is_err(int.from_str(a))}")
+    io.println("#{bool.to_str(result.is_ok(int.from_str(a)))} #{bool.to_str(result.is_err(int.from_str(a)))}")
   }
 }
 "##,
@@ -278,12 +279,13 @@ main :: proc(args: list[str]) {
 
     let missing = place.write(
         "unchecked.afk",
-        r##"import "std:int"
+        r##"import "std:bool"
+import "std:int"
 import "std:io"
 
 main :: proc(args: list[str]) {
   for a in args {
-    io.println("#{result.is_err(int.from_str(a))}")
+    io.println("#{bool.to_str(result.is_err(int.from_str(a)))}")
   }
 }
 "##,
@@ -311,6 +313,7 @@ fn continue_skips_the_rest_of_an_iteration_in_a_script() {
     let script = place.write(
         "skip.afk",
         r##"import "std:env"
+import "std:int"
 import "std:io"
 import "std:str"
 
@@ -329,11 +332,11 @@ main :: proc(args: list[str]) {
       if i == j {
         continue
       }
-      io.println("#{i}#{j}")
+      io.println("#{int.to_str(i)}#{int.to_str(j)}")
     }
   }
   for n in [ 1, 2 ] {
-    with env.vars({ SKIP_CASE: "日本 #{n}" }) {
+    with env.vars({ SKIP_CASE: "日本 #{int.to_str(n)}" }) {
       $ printf '%s\n' "$SKIP_CASE"
       continue
     }
@@ -364,7 +367,8 @@ fn a_scripts_constant_holds_a_generic_proc_in_a_struct_field() {
     let place = Place::new();
     let script = place.write(
         "s.afk",
-        r##"import "std:io"
+        r##"import "std:int"
+import "std:io"
 
 Check :: struct { name: str, pick: proc(xs: list[str]) -> str? }
 
@@ -385,7 +389,7 @@ main :: proc() {
   checks := CHECKS[0] ?? fail("no checks")
   counts := COUNTS[0] ?? fail("no counts")
   io.println("#{checks.name} #{checks.pick([ "夜間", "Zoë 🦀" ]) ?? "-"}")
-  io.println("#{counts.name} #{counts.pick([ 3, 4 ]) ?? 0}")
+  io.println("#{counts.name} #{int.to_str(counts.pick([ 3, 4 ]) ?? 0)}")
 }
 "##,
     );
@@ -436,7 +440,9 @@ fn a_script_draws_random_values_from_the_operating_system() {
     let place = Place::new();
     let script = place.write(
         "draw.afk",
-        r##"import "std:io"
+        r##"import "std:bool"
+import "std:int"
+import "std:io"
 import "std:re"
 import "std:rnd"
 
@@ -447,7 +453,7 @@ main :: proc() {
   for _ in 0..<1000 {
     n := rnd.int(10, 13)
     inside = inside && n >= 10 && n < 13
-    seen["#{n}"] = true
+    seen["#{int.to_str(n)}"] = true
     x := rnd.float()
     below = below && x >= 0.0 && x < 1.0
   }
@@ -455,7 +461,7 @@ main :: proc() {
   second := rnd.uuid_v4()
   v4 := "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
   formed := (ok(re.match(v4, first)) ?? false) && (ok(re.match(v4, second)) ?? false)
-  io.println("#{inside} #{len(seen)} #{below} #{formed} #{first != second} 日本 ✓")
+  io.println("#{bool.to_str(inside)} #{int.to_str(len(seen))} #{bool.to_str(below)} #{bool.to_str(formed)} #{bool.to_str(first != second)} 日本 ✓")
   io.println(first)
 }
 "##,
@@ -481,7 +487,7 @@ fn a_script_whose_random_range_is_empty_fails() {
     let place = Place::new();
     let script = place.write(
         "empty.afk",
-        "import \"std:rnd\"\n\nmain :: proc() {\n  $ echo before 日本\n  $ echo #{rnd.int(2, 1)}\n}\n",
+        "import \"std:int\"; import \"std:rnd\"\n\nmain :: proc() {\n  $ echo before 日本\n  $ echo #{int.to_str(rnd.int(2, 1))}\n}\n",
     );
     let out = place.run(&[script.to_str().unwrap()]);
     let stderr = text(&out.stderr);
@@ -529,11 +535,11 @@ main :: proc(args: list[str]) {
   match int.from_str(args[0] ?? "") {
     Ok(n) => {
       for i in 1..<n {
-        root = Node{ name: "n#{i}", children: [ root ] }
+        root = Node{ name: "n#{int.to_str(i)}", children: [ root ] }
       }
-      io.println("nodes #{walk(root)}")
+      io.println("nodes #{int.to_str(walk(root))}")
     }
-    Err(_) => io.println("#{forever(root)}")
+    Err(_) => io.println("#{int.to_str(forever(root))}")
   }
 }
 "##;
@@ -757,14 +763,15 @@ fn a_script_reads_is_stopping_as_false_and_its_ctrl_c_is_no_drain() {
     let script = place.write(
         "poll.afk",
         r#"import "afkd"
+import "std:bool"
 import "std:io"
 import "std:time"
 
 main :: proc(args: list[str]) {
-  io.println("before #{afkd.is_stopping()} — 前")
+  io.println("before #{bool.to_str(afkd.is_stopping())} — 前")
   $ touch #{args[0] ?? ""}
   time.sleep(1h)
-  io.println("after #{afkd.is_stopping()}")
+  io.println("after #{bool.to_str(afkd.is_stopping())}")
 }
 "#,
     );
@@ -833,7 +840,9 @@ fn the_time_calculators_at_load_print_what_main_prints() {
     let place = Place::new();
     let script = place.write(
         "when.afk",
-        r##"import "std:time"
+        r##"import "std:int"
+import "std:str"
+import "std:time"
 
 STAMP :: time.format(time.from_unix(0), "%H:%M %Z")
 DAY :: time.weekday(time.from_unix(-1))
@@ -846,7 +855,7 @@ DAY :: time.weekday(time.from_unix(-1))
 /// Returns the time and the weekday.
 describe :: proc(seconds: int) -> str {
   t := time.from_unix(seconds)
-  "#{t} #{time.weekday(t)}"
+  "#{time.to_str(t)} #{str.from_enum(time.weekday(t))}"
 }
 
 SHOWN :: describe(0)
@@ -854,9 +863,9 @@ FIRST :: time.to_unix(ok(time.parse(" 1970-01-01 05:30 ", "%F %H:%M")) ?? time.f
 
 main :: proc() {
   $ echo #{STAMP} #{time.format(time.from_unix(0), "%H:%M %Z")}
-  $ echo #{DAY} #{time.weekday(time.from_unix(-1))}
+  $ echo #{str.from_enum(DAY)} #{str.from_enum(time.weekday(time.from_unix(-1)))}
   $ echo #{SHOWN} #{describe(0)}
-  $ echo #{FIRST} #{time.to_unix(ok(time.parse(" 1970-01-01 05:30 ", "%F %H:%M")) ?? time.from_unix(1))}
+  $ echo #{int.to_str(FIRST)} #{int.to_str(time.to_unix(ok(time.parse(" 1970-01-01 05:30 ", "%F %H:%M")) ?? time.from_unix(1)))}
 }
 "##,
     );
@@ -957,7 +966,7 @@ fn a_broken_script_prints_what_validate_prints() {
     let cases = [
         (
             "local.afk",
-            "import \"shared\"\n\nmain :: proc(args: list[str]) {\n  $ echo #{shared.X}\n}\n",
+            "import \"shared\"\nimport \"std:int\"\n\nmain :: proc(args: list[str]) {\n  $ echo #{int.to_str(shared.X)}\n}\n",
             "a script is a single file: it cannot import the package \"shared\"",
         ),
         (
@@ -967,7 +976,7 @@ fn a_broken_script_prints_what_validate_prints() {
         ),
         (
             "re.afk",
-            "import \"std:re\"\n\nmain :: proc(args: list[str]) {\n  hit := ok(re.match(\"(日本\", args[0] ?? \"\")) ?? false\n  $ echo #{hit}\n}\n",
+            "import \"std:bool\"\nimport \"std:re\"\n\nmain :: proc(args: list[str]) {\n  hit := ok(re.match(\"(日本\", args[0] ?? \"\")) ?? false\n  $ echo #{bool.to_str(hit)}\n}\n",
             "invalid pattern \"(日本\" at character 1: unclosed group",
         ),
     ];
@@ -1033,8 +1042,8 @@ fn a_map_type_without_its_key_fails_to_load_with_its_fix() {
     let place = Place::new();
     let path = place.write(
         "seen.afk",
-        "main :: proc(args: list[str]) {\n  mut seen: map[int] = { }\n  for a in args {\n    \
-         seen[a] = (seen[a] ?? 0) + 1\n  }\n  $ echo #{len(seen)} 日本 ✓\n}\n",
+        "import \"std:int\"\n\nmain :: proc(args: list[str]) {\n  mut seen: map[int] = { }\n  for a in args {\n    \
+         seen[a] = (seen[a] ?? 0) + 1\n  }\n  $ echo #{int.to_str(len(seen))} 日本 ✓\n}\n",
     );
     let path = path.to_str().unwrap();
     let run = place.run(&[path, "日本", "Zoë 🦀", "日本"]);
@@ -1088,8 +1097,8 @@ fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
     let place = Place::new();
     let path = place.write(
         "tries.afk",
-        "main :: proc(args: list[str]) {\n  tries := 0\n  tries = tries + 1\n  args = [ \"x\" ]\n  \
-         $ echo försök #{tries} #{len(args)} 日本 ✓\n}\n",
+        "import \"std:int\"\n\nmain :: proc(args: list[str]) {\n  tries := 0\n  tries = tries + 1\n  args = [ \"x\" ]\n  \
+         $ echo försök #{int.to_str(tries)} #{int.to_str(len(args))} 日本 ✓\n}\n",
     );
     let path = path.to_str().unwrap();
     let run = place.run(&[path, "3"]);
@@ -1117,8 +1126,8 @@ fn a_script_with_a_compound_assignment_or_a_list_plus_fails_to_load_with_its_fix
     let place = Place::new();
     let path = place.write(
         "grow.afk",
-        "main :: proc(args: list[str]) {\n  mut n := 0\n  mut xs: list[str] = [ ]\n  n += 1\n  \
-         xs += [ \"日本 ✓\" ]\n  ys := xs + xs\n  $ echo alla körda #{n} #{len(ys)}\n}\n",
+        "import \"std:int\"\n\nmain :: proc(args: list[str]) {\n  mut n := 0\n  mut xs: list[str] = [ ]\n  n += 1\n  \
+         xs += [ \"日本 ✓\" ]\n  ys := xs + xs\n  $ echo alla körda #{int.to_str(n)} #{int.to_str(len(ys))}\n}\n",
     );
     let path = path.to_str().unwrap();
     let run = place.run(&[path, "3"]);
@@ -1164,9 +1173,9 @@ fn a_script_that_passes_a_mut_parameter_a_plain_variable_fails_to_load_with_its_
     let place = Place::new();
     let path = place.write(
         "plain.afk",
-        "import \"std:list\"\n\nadd :: proc(mut names: list[str], name: str) {\n  list.push(mut names, name)\n}\n\n\
+        "import \"std:int\"\nimport \"std:list\"\n\nadd :: proc(mut names: list[str], name: str) {\n  list.push(mut names, name)\n}\n\n\
          main :: proc(args: list[str]) {\n  mut names := args\n  add(names, \"日本 ✓\")\n  \
-         $ echo #{len(names)}\n}\n",
+         $ echo #{int.to_str(len(names))}\n}\n",
     );
     let path = path.to_str().unwrap();
     let run = place.run(&[path, "Zoë 🦀"]);
@@ -1188,15 +1197,18 @@ fn an_enum_keyed_maps_keys_come_back_as_its_members() {
     let place = Place::new();
     let path = place.write(
         "ship.afk",
-        r#"import "std:map"
+        r#"import "std:bool"
+import "std:int"
+import "std:map"
+import "std:str"
 
 /// Where a build ships — 出荷先.
 Target :: enum { Staging, Production }
 
 deploy :: proc(t: Target) {
   match t {
-    Staging => $ echo deploy #{t} — 出荷 試験
-    Production => $ echo deploy #{t} — 出荷 本番
+    Staging => $ echo deploy #{str.from_enum(t)} — 出荷 試験
+    Production => $ echo deploy #{str.from_enum(t)} — 出荷 本番
   }
 }
 
@@ -1207,7 +1219,7 @@ main :: proc() {
     deploy(t)
   }
   map.delete(mut counts, Production)
-  $ echo #{map.has_key(counts, Staging)} #{map.has_key(counts, Production)} #{counts[Staging] ?? 0}
+  $ echo #{bool.to_str(map.has_key(counts, Staging))} #{bool.to_str(map.has_key(counts, Production))} #{int.to_str(counts[Staging] ?? 0)}
 }
 "#,
     );
@@ -1225,7 +1237,7 @@ fn a_script_runs_through_its_shebang_line() {
     let place = Place::new();
     let script = place.write_executable(
         "hello.afk",
-        "#!/usr/bin/env afkd\nmain :: proc(args: list[str]) {\n  $ echo #{len(args)} #{args[0] ?? \"\"} #{args[1] ?? \"\"}\n}\n",
+        "#!/usr/bin/env afkd\nimport \"std:int\"\n\nmain :: proc(args: list[str]) {\n  $ echo #{int.to_str(len(args))} #{args[0] ?? \"\"} #{args[1] ?? \"\"}\n}\n",
     );
     let out = place.exec(&script, &["a b", "--c"]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
@@ -1379,6 +1391,7 @@ fn an_agent_that_got_no_reply_says_why() {
 fn adds(timeout: &str) -> String {
     format!(
         r##"import "ai:claude"
+import "std:int"
 import "std:io"
 
 adder :: agent(claude) -> int {{ timeout {timeout} }}
@@ -1386,7 +1399,7 @@ adder :: agent(claude) -> int {{ timeout {timeout} }}
 main :: proc() {{
   jailed unconfined {{
     match ask adder("What is 5 + 6? — 合計") {{
-      Ok(sum) => io.println("#{{sum}}")
+      Ok(sum) => io.println("#{{int.to_str(sum)}}")
       Err(e) => fail("no sum: #{{e.message}}")
     }}
   }}
@@ -1492,12 +1505,13 @@ fn v_prints_a_procs_steps_and_its_agents_end_as_a_tree() {
     let script = place.write(
         "test.afk",
         r##"import "ai:claude"
+import "std:int"
 import "std:io"
 
 ag :: agent(claude) -> int
 
 add :: proc(a: int, b: int) -> int {
-  match ask ag("Respond with the sum of #{a} + #{b}\nReply with the number alone.") {
+  match ask ag("Respond with the sum of #{int.to_str(a)} + #{int.to_str(b)}\nReply with the number alone.") {
     Ok(sum) => return sum
     Err(e) => fail(e.message)
   }
@@ -1505,7 +1519,7 @@ add :: proc(a: int, b: int) -> int {
 
 main :: proc() {
   jailed unconfined {
-    io.println("#{add(1, 10)}")
+    io.println("#{int.to_str(add(1, 10))}")
   }
 }
 "##,
@@ -1900,7 +1914,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     let script = place.write(
         "names.afk",
         &format!(
-            "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok() => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", wait=true, timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := ok(afkd.get_capacity(args[0] ?? \"\")) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
+            "import \"afkd\"\nimport \"std:int\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    Ok() => $ echo nil\n    Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", wait=true, timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := ok(afkd.get_capacity(args[0] ?? \"\")) ?? -1\n  $ echo capacity #{{int.to_str(n)}}\n}}\n"
         ),
     );
     let out = place.run(&[script.to_str().unwrap(), LANE]);
@@ -2224,7 +2238,7 @@ fn a_service_run_reads_nil_and_goes_on() {
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
     let asker = format!(
-        "import \"afkd\"; import \"std:io\"; import \"svc:manual\"\n\nasker :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    line := io.read_line(\"branch to review: \")\n    $ echo #{{line == nil}} #{{line ?? \"none\"}} > {answer}\n    $ touch {after}\n  }}\n}}\n",
+        "import \"afkd\"; import \"std:bool\"; import \"std:io\"; import \"svc:manual\"\n\nasker :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    line := io.read_line(\"branch to review: \")\n    $ echo #{{bool.to_str(line == nil)}} #{{line ?? \"none\"}} > {answer}\n    $ touch {after}\n  }}\n}}\n",
         answer = home.join("answer").display(),
         after = home.join("after").display(),
     );
@@ -2325,10 +2339,10 @@ fn ctrl_c_while_reading_stops_the_script() {
 }
 
 /// The §14.11 `io.println` example, verbatim.
-const PRINTS: &str = r#"import "std:io"
+const PRINTS: &str = r#"import "std:int"; import "std:io"
 
 main :: proc(args: list[str]) {
-  io.println("reviewing #{len(args)} branches")
+  io.println("reviewing #{int.to_str(len(args))} branches")
   for branch in args {
     io.println("- #{branch}")
   }
@@ -2373,7 +2387,7 @@ fn re_matches_finds_and_replaces_in_a_script() {
     );
     let script = place.write(
         "subjects.afk",
-        r##"import "std:fs"
+        r##"import "std:bool"; import "std:fs"; import "std:int"
 import "std:io"
 import "std:re"
 
@@ -2382,10 +2396,10 @@ main :: proc(args: list[str]) {
   fix := ok(re.match("(?m)^fix\\(", log)) ?? false
   ids := ok(re.find_all("(?i)proj-(\\d+)", log)) ?? [ ]
   tidy := ok(re.replace("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] ${1}:")) ?? ""
-  io.println("#{fix} #{len(ids)} #{ids[0] ?? ""} #{ids[2] ?? ""}")
+  io.println("#{bool.to_str(fix)} #{int.to_str(len(ids))} #{ids[0] ?? ""} #{ids[2] ?? ""}")
   io.print(tidy)
   match re.match(args[0] ?? "", log) {
-    Ok(hit) => io.println("#{hit}")
+    Ok(hit) => io.println("#{bool.to_str(hit)}")
     Err(err) => io.println("Err: #{err.message}")
   }
   io.println("still running")
@@ -2412,7 +2426,7 @@ fn math_totals_and_rounds_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "ledger — 日本.afk",
-        r#"import "std:int"
+        r#"import "std:float"; import "std:int"
 import "std:io"; import "std:list"
 import "std:math"
 
@@ -2425,9 +2439,9 @@ main :: proc(args: list[str]) {
     }
   }
   total := math.sum(oere)
-  io.println("総計 ✓ #{total} öre = #{math.round(float(total) / 100.0, places=2)} kr")
-  io.println("cheapest #{math.min(oere)}, dearest #{math.max(oere)}")
-  io.println("doubled ten times: #{math.pow(2.0, 10.0)}")
+  io.println("総計 ✓ #{int.to_str(total)} öre = #{float.to_str(math.round(float(total) / 100.0, places=2))} kr")
+  io.println("cheapest #{int.to_str(math.min(oere))}, dearest #{int.to_str(math.max(oere))}")
+  io.println("doubled ten times: #{float.to_str(math.pow(2.0, 10.0))}")
 }
 "#,
     );
@@ -2457,7 +2471,9 @@ fn an_empty_sum_at_load_prints_what_the_run_prints() {
     let place = Place::new();
     let script = place.write(
         "totals — 日本.afk",
-        r##"import "std:io"
+        r##"import "std:float"
+import "std:int"
+import "std:io"
 import "std:math"
 
 total :: proc() -> int {
@@ -2473,8 +2489,8 @@ T :: total()
 F :: added([ ])
 
 main :: proc() {
-  io.println("#{T} #{total()}")
-  io.println("#{F} #{added([ ])}")
+  io.println("#{int.to_str(T)} #{int.to_str(total())}")
+  io.println("#{float.to_str(F)} #{float.to_str(added([ ]))}")
 }
 "##,
     );
@@ -2506,7 +2522,8 @@ fn http_calls_an_api_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "api — 日本.afk",
-        r##"import "std:io"
+        r##"import "std:int"
+import "std:io"
 import "std:json"
 import "std:net"
 
@@ -2517,20 +2534,20 @@ main :: proc(args: list[str]) {
   match net.http_get("#{base}/repos/日本", headers={ accept: "application/json" }) {
     Ok(repo) => {
       found := ok(json.decode[Repo](repo.body)) ?? Repo{ name: "?", open: 0 }
-      io.println("#{repo.status} #{found.name} #{repo.headers["content-type"] ?? "?"}")
+      io.println("#{int.to_str(repo.status)} #{found.name} #{repo.headers["content-type"] ?? "?"}")
     }
     Err(err) => fail("GET: #{err.message}")
   }
   match net.http_post("#{base}/comments", "{\"body\": \"klart — 日本 ✓\"}") {
-    Ok(sent) => io.println("#{sent.status} #{sent.body}")
+    Ok(sent) => io.println("#{int.to_str(sent.status)} #{sent.body}")
     Err(serr) => fail("POST: #{serr.message}")
   }
   patched := ok(net.http_request("patch", "#{base}/issues/7", body="{\"state\": \"closed\"}")) ?? fail("PATCH")
-  io.println("#{patched.status} #{patched.body}")
+  io.println("#{int.to_str(patched.status)} #{patched.body}")
   gone := ok(net.http_get("#{base}/missing")) ?? fail("GET missing")
-  io.println("#{gone.status} #{gone.body}")
+  io.println("#{int.to_str(gone.status)} #{gone.body}")
   match net.http_get(args[1] ?? "", timeout=5s) {
-    Ok(refused) => io.println("#{refused.status}")
+    Ok(refused) => io.println("#{int.to_str(refused.status)}")
     Err(rerr) => io.println("Err: #{rerr.message}")
   }
 }
@@ -2592,7 +2609,7 @@ main :: proc(args: list[str]) {
   match csv.decode(text, sep=sep) {
     Ok(rows) => prices = rows
     Err(bad) => {
-      io.println("#{bad.line}:#{bad.column} #{bad.message}")
+      io.println("#{int.to_str(bad.line)}:#{int.to_str(bad.column)} #{bad.message}")
       return
     }
   }
@@ -2608,7 +2625,7 @@ main :: proc(args: list[str]) {
       Err(nan) => fail("#{name}: #{nan.message}")
     }
   }
-  list.push(mut report, [ "totalt ✓", "#{total}" ])
+  list.push(mut report, [ "totalt ✓", "#{int.to_str(total)}" ])
   io.print(csv.encode(report))
 }
 "##,
@@ -2658,9 +2675,10 @@ fn json_decode_reads_rows_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "rader — 日本.afk",
-        r##"import "std:fs"
+        r##"import "std:fs"; import "std:int"
 import "std:io"
 import "std:json"
+import "std:str"
 
 Level :: enum { Low, High }
 
@@ -2671,7 +2689,7 @@ main :: proc(args: list[str]) {
   match json.decode[list[Row]](text) {
     Ok(rows) => {
       for row in rows {
-        io.println("#{row.name} | #{row.level} | #{row.seats ?? 0} | #{len(row.tags)}")
+        io.println("#{row.name} | #{str.from_enum(row.level)} | #{int.to_str(row.seats ?? 0)} | #{int.to_str(len(row.tags))}")
       }
     }
     Err(bad) => {
@@ -2724,7 +2742,7 @@ fn json_decode_reads_its_type_from_brackets_or_the_local() {
     let place = Place::new();
     let script = place.write(
         "s.afk",
-        r##"import "std:json"
+        r##"import "std:int"; import "std:json"
 import "std:io"
 
 main :: proc() {
@@ -2732,7 +2750,7 @@ main :: proc() {
   raw := "[\"a\", \"b\"]"
   got := ok(json.decode[list[str]](raw)) ?? [ ]
   also: list[str] = ok(json.decode(raw)) ?? [ ]
-  io.println("#{len(got)} #{len(also)} #{list[0] ?? ""}")
+  io.println("#{int.to_str(len(got))} #{int.to_str(len(also))} #{list[0] ?? ""}")
 }
 "##,
     );
@@ -2757,7 +2775,7 @@ fn a_generic_proc_decodes_json_as_the_type_its_call_gives() {
     let place = Place::new();
     let script = place.write(
         "s.afk",
-        r##"import "std:io"
+        r##"import "std:int"; import "std:io"
 import "std:json"
 
 first[T] :: proc(xs: list[T]) -> T? {
@@ -2774,7 +2792,7 @@ parse[T] :: proc(text: str) -> result[T, json.Error] {
 main :: proc() {
   name := first([ "夜間", "Zoë" ]) ?? "-"
   nums: list[int] = ok(parse("[1, 2, 3]")) ?? [ ]
-  io.println("#{name} #{len(nums)} #{first[int](nums) ?? 0}")
+  io.println("#{name} #{int.to_str(len(nums))} #{int.to_str(first[int](nums) ?? 0)}")
 }
 "##,
     );
@@ -2798,7 +2816,7 @@ fn a_generic_struct_holds_any_type_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "s.afk",
-        r##"import "std:io"
+        r##"import "std:int"; import "std:io"
 
 Box[T] :: struct { value: T, seen: list[T] }
 
@@ -2809,7 +2827,7 @@ unbox[T] :: proc(b: Box[T]) -> T {
 main :: proc() {
   name := Box{ value: "夜間", seen: [ "a", "b" ] }
   nums: Box[int] = Box{ value: 3, seen: [ ] }
-  io.println("#{unbox(name)} #{len(name.seen)} #{unbox(nums)}")
+  io.println("#{unbox(name)} #{int.to_str(len(name.seen))} #{int.to_str(unbox(nums))}")
 }
 "##,
     );
@@ -2833,7 +2851,7 @@ fn a_type_alias_with_type_parameters_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "s.afk",
-        r##"import "std:io"
+        r##"import "std:int"; import "std:io"
 import "std:json"
 
 Box[T] :: struct { value: T, seen: list[T] }
@@ -2846,7 +2864,7 @@ main :: proc() {
   n: Ints = Ints{ value: 3, seen: [ ] }
   s: Slot[str] = Slot{ value: "夜間", seen: [ ] }
   m: Parsed[list[int]] = json.decode[list[int]]("[1, 2]")
-  io.println("#{n.value} #{s.value} #{len(ok(m) ?? [ ])}")
+  io.println("#{int.to_str(n.value)} #{s.value} #{int.to_str(len(ok(m) ?? [ ]))}")
 }
 "##,
     );
@@ -2871,7 +2889,7 @@ fn a_type_alias_with_type_parameters_is_read_at_load() {
     let place = Place::new();
     let script = place.write(
         "s.afk",
-        r##"import "std:io"
+        r##"import "std:bool"; import "std:float"; import "std:int"; import "std:io"
 import "std:math"
 
 Box[T] :: struct { value: T, seen: list[T] }
@@ -2913,9 +2931,9 @@ MADE    :: make()
 NOTHING :: total([ ])
 
 main :: proc() {
-  io.println("#{FIRST.value} #{TWO.value} #{WORKER.name} #{(LIST[0] ?? fail("no item")).seen[0] ?? 0} #{MADE.value} #{NOTHING}")
+  io.println("#{int.to_str(FIRST.value)} #{int.to_str(TWO.value)} #{WORKER.name} #{int.to_str((LIST[0] ?? fail("no item")).seen[0] ?? 0)} #{int.to_str(MADE.value)} #{float.to_str(NOTHING)}")
   for host in STAGING.hosts {
-    io.println("#{host} #{len(STAGING.stages)} #{STAGING.stages[0] == Canary}")
+    io.println("#{host} #{int.to_str(len(STAGING.stages))} #{bool.to_str(STAGING.stages[0] == Canary)}")
   }
 }
 "##,
@@ -2944,7 +2962,7 @@ fn json_encode_writes_rows_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "skriv — 日本.afk",
-        r##"import "std:fs"
+        r##"import "std:bool"; import "std:fs"
 import "std:io"
 import "std:json"; import "std:list"
 
@@ -2968,7 +2986,7 @@ main :: proc(args: list[str]) {
   io.println(json.encode(raised))
   io.println(json.encode(raised[0] ?? fail("no rows"), indent=true))
   back := ok(json.decode[list[Row]](json.encode(raised))) ?? [ ]
-  io.println("#{back == raised}")
+  io.println("#{bool.to_str(back == raised)}")
 }
 "##,
     );
@@ -3041,7 +3059,8 @@ fn git_calls_build_commit_and_push_through_a_script() {
 
     let clone = place.write(
         "clone — 日本.afk",
-        r#"import "std:git"
+        r#"import "std:bool"
+import "std:git"
 import "std:io"
 
 // Whether a git write worked.
@@ -3054,7 +3073,7 @@ worked :: proc(r: result[nil, git.Error]) -> bool {
 
 main :: proc(args: list[str]) {
   first := git.clone(args[0] ?? "", "work — 日本")
-  io.println("» first #{worked(first)}")
+  io.println("» first #{bool.to_str(worked(first))}")
   match git.clone(args[0] ?? "", "work — 日本") {
     Ok() => { }
     Err(again) => io.println("» again #{again.message}")
@@ -3078,7 +3097,8 @@ main :: proc(args: list[str]) {
     git_in(&work, &["config", "user.email", "t@t.example"]);
     let build = place.write(
         "build — 日本.afk",
-        r#"import "std:fs"
+        r#"import "std:bool"
+import "std:fs"
 import "std:git"
 import "std:io"
 import "std:re"
@@ -3094,7 +3114,7 @@ worked :: proc(r: result[nil, git.Error]) -> bool {
 main :: proc(args: list[str]) {
   on := ok(git.current_branch())
   clean := ok(git.is_clean()) ?? false
-  io.println("» on #{on ?? "detached"} #{clean}")
+  io.println("» on #{on ?? "detached"} #{bool.to_str(clean)}")
   for name in [ "notes — メモ.md", "it's \"quoted\".md", "two\nlines.md" ] {
     match fs.write_file(name, "日本 ✓\n") {
       Ok() => { }
@@ -3104,7 +3124,7 @@ main :: proc(args: list[str]) {
   dirty := ok(git.is_clean()) ?? true
   staged := git.add([ "." ])
   done := git.commit("docs: 日本 ✓\n\nit's \"quoted\"")
-  io.println("» commit #{dirty} #{worked(staged)} #{worked(done)}")
+  io.println("» commit #{bool.to_str(dirty)} #{bool.to_str(worked(staged))} #{bool.to_str(worked(done))}")
   sha := ok(git.rev_parse("HEAD")) ?? "?"
   io.println("» sha #{sha}")
   files := ok(git.changed_files("HEAD~1")) ?? [ ]
@@ -3113,26 +3133,26 @@ main :: proc(args: list[str]) {
     io.println("» file <#{shown}>")
   }
   pushed := git.push("origin", "HEAD:refs/heads/main")
-  io.println("» pushed #{worked(pushed)}")
+  io.println("» pushed #{bool.to_str(worked(pushed))}")
   match git.commit("again") {
     Ok() => { }
     Err(nothing) => io.println("» nothing #{nothing.message}")
   }
   rebased := git.rebase("origin/feat/日本")
-  io.println("» rebased #{worked(rebased)}")
+  io.println("» rebased #{bool.to_str(worked(rebased))}")
   stopped := git.rebase("origin/conflict")
   after := ok(git.is_clean()) ?? false
   still := ok(git.current_branch())
-  if !worked(stopped) { io.println("» stopped #{after} #{still ?? "detached"}") }
+  if !worked(stopped) { io.println("» stopped #{bool.to_str(after)} #{still ?? "detached"}") }
   moved := git.checkout("HEAD~1")
   match git.current_branch() {
-    Ok(detached) => io.println("» detached #{worked(moved)} #{detached ?? "nil"}")
-    Err(err) => io.println("» detached #{worked(moved)} #{err.message}")
+    Ok(detached) => io.println("» detached #{bool.to_str(worked(moved))} #{detached ?? "nil"}")
+    Err(err) => io.println("» detached #{bool.to_str(worked(moved))} #{err.message}")
   }
   back := git.checkout("main")
   reset := git.reset("HEAD~1", hard=true)
   parent := ok(git.rev_parse("HEAD")) ?? "?"
-  io.println("» reset #{worked(back)} #{worked(reset)} #{parent}")
+  io.println("» reset #{bool.to_str(worked(back))} #{bool.to_str(worked(reset))} #{parent}")
   match git.rev_parse("nope") {
     Ok(none) => io.println("» nope #{none}")
     Err(bad) => io.println("» nope #{bad.message}")
@@ -3230,7 +3250,8 @@ fn git_rebase_leaves_a_rebase_already_in_progress_alone() {
 
     let fresh = place.write(
         "fresh — 日本.afk",
-        r#"import "std:git"
+        r#"import "std:bool"
+import "std:git"
 import "std:io"
 
 main :: proc(args: list[str]) {
@@ -3239,7 +3260,7 @@ main :: proc(args: list[str]) {
   on := ok(git.current_branch())
   match stopped {
     Ok() => { }
-    Err(_) => io.println("» stopped #{clean} #{on ?? "detached"}")
+    Err(_) => io.println("» stopped #{bool.to_str(clean)} #{on ?? "detached"}")
   }
 }
 "#,
@@ -3264,8 +3285,10 @@ main :: proc(args: list[str]) {
 
     let stop = place.write(
         "stop — 日本.afk",
-        r#"import "std:fs"
+        r#"import "std:bool"
+import "std:fs"
 import "std:git"
+import "std:int"
 import "std:io"
 
 main :: proc(args: list[str]) {
@@ -3283,7 +3306,7 @@ main :: proc(args: list[str]) {
   }
   match git.rebase("main") {
     Ok() => { }
-    Err(again) => io.println("» again #{stopped} #{staged} #{again.message}")
+    Err(again) => io.println("» again #{int.to_str(stopped)} #{bool.to_str(staged)} #{again.message}")
   }
 }
 "#,
@@ -3427,7 +3450,8 @@ fn git_calls_act_on_the_checkout_repo_names() {
 
     let script = place.write(
         "beside.afk",
-        r#"import "std:git"
+        r#"import "std:bool"
+import "std:git"
 import "std:io"
 
 // Whether a git write worked, or git's message.
@@ -3450,7 +3474,7 @@ main :: proc(args: list[str]) {
   clean := ok(git.is_clean(repo=there)) ?? true
   sha := ok(git.rev_parse("HEAD", repo=abs)) ?? "?"
   merged := ok(git.is_merged("origin/main", into="HEAD", repo=there)) ?? false
-  io.println("» read #{on ?? "detached"} #{clean} #{sha} #{merged}")
+  io.println("» read #{on ?? "detached"} #{bool.to_str(clean)} #{sha} #{bool.to_str(merged)}")
   for f in ok(git.changed_files("origin/main", repo=there)) ?? [ ] {
     io.println("» file #{f}")
   }
@@ -3458,10 +3482,10 @@ main :: proc(args: list[str]) {
   committed := how(git.commit("docs: メモ ✓", repo=there))
   pushed := how(git.push("origin", "HEAD:refs/heads/feat/日本", repo=abs))
   after := ok(git.is_clean(repo=there)) ?? false
-  io.println("» write #{staged} #{committed} #{pushed} #{after}")
+  io.println("» write #{staged} #{committed} #{pushed} #{bool.to_str(after)}")
   stopped := git.rebase("FETCH_HEAD", repo=there)
   if how(stopped) != "ok" {
-    io.println("» stopped #{ok(git.current_branch(repo=there)) ?? "detached"} #{ok(git.is_clean(repo=there)) ?? false}")
+    io.println("» stopped #{ok(git.current_branch(repo=there)) ?? "detached"} #{bool.to_str(ok(git.is_clean(repo=there)) ?? false)}")
   }
   moved := how(git.checkout("HEAD~1", repo=there))
   detached := ok(git.current_branch(repo=there))
@@ -3658,6 +3682,7 @@ fn a_repo_that_is_no_checkout_gives_gits_own_error() {
     let script = place.write(
         "nowhere.afk",
         r#"import "std:git"
+import "std:int"
 import "std:io"
 
 main :: proc(args: list[str]) {
@@ -3672,7 +3697,7 @@ main :: proc(args: list[str]) {
     }
     match git.fetch("origin", "main", repo=dir) {
       Ok(_) => io.println("» fetch ok")
-      Err(e) => io.println("» fetch #{e.code}")
+      Err(e) => io.println("» fetch #{int.to_str(e.code)}")
     }
   }
 }
@@ -4025,7 +4050,7 @@ fn str_tidies_a_file_s_lines_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "tidy.afk",
-        r##"import "std:fs"
+        r##"import "std:bool"; import "std:fs"; import "std:int"
 import "std:io"
 import "std:str"
 
@@ -4036,10 +4061,10 @@ main :: proc(args: list[str]) {
     Err(err) => fail(err.message)
   }
   rows := str.lines(text)
-  io.println("#{len(rows)}: #{str.join(rows, "|")}")
+  io.println("#{int.to_str(len(rows))}: #{str.join(rows, "|")}")
   for row in rows {
     b := str.trim(str.replace(row, "*", ""))
-    io.println("[#{b}] #{str.starts_with(b, "afk-")} #{str.contains(str.lower(b), "wip")} #{str.ends_with(b, "日本")}")
+    io.println("[#{b}] #{bool.to_str(str.starts_with(b, "afk-"))} #{bool.to_str(str.contains(str.lower(b), "wip"))} #{bool.to_str(str.ends_with(b, "日本"))}")
   }
   io.println(str.join(str.split(args[0] ?? "", " — "), " / "))
   io.println(str.upper(str.replace(args[0] ?? "", ".md", "")))
@@ -4166,19 +4191,21 @@ fn time_formats_parses_and_adds_in_the_zone_the_daemon_runs_in() {
     let place = Place::new();
     let script = place.write(
         "stamp.afk",
-        r##"import "std:io"
+        r##"import "std:bool"; import "std:int"
+import "std:io"
+import "std:str"
 import "std:time"
 
 main :: proc(args: list[str]) {
   now := time.now()
   io.println(time.format(now, "%F %T %Z — 日本 ✓"))
   day := time.today()
-  io.println("#{day} #{time.to_unix(day)} #{time.weekday(day)}")
+  io.println("#{time.to_str(day)} #{int.to_str(time.to_unix(day))} #{str.from_enum(time.weekday(day))}")
   io.println(time.format(time.add(day, 24h), "%F %T %Z"))
   twice := ok(time.parse("2026-10-25 02:30", "%F %H:%M")) ?? time.from_unix(0)
-  io.println("#{twice} #{twice == now} #{time.to_unix(twice)}")
+  io.println("#{time.to_str(twice)} #{bool.to_str(twice == now)} #{int.to_str(time.to_unix(twice))}")
   match time.parse(args[0] ?? "", "%d.%m.%Y") {
-    Ok(bad) => io.println("#{time.to_unix(bad)}")
+    Ok(bad) => io.println("#{int.to_str(time.to_unix(bad))}")
     Err(err) => io.println("Err: #{err.message}")
   }
   io.println(time.format(time.from_unix(0), "%c %Z"))
@@ -4219,7 +4246,7 @@ main :: proc(args: list[str]) {
     // A second past the calendar's range fails the run, naming the range.
     let script = place.write(
         "far.afk",
-        "import \"std:time\"\n\nmain :: proc(args: list[str]) {\n  $ echo #{time.from_unix(999999999999999)}\n}\n",
+        "import \"std:time\"\n\nmain :: proc(args: list[str]) {\n  $ echo #{time.to_str(time.from_unix(999999999999999))}\n}\n",
     );
     let out = place.run_with_env(&[script.to_str().unwrap()], &pinned);
     assert_ne!(out.status.code(), Some(0), "stdout=\n{}", text(&out.stdout));
@@ -4242,7 +4269,7 @@ fn a_closed_stdout_ends_the_script_quietly() {
     let script = place.write(
         "flood.afk",
         &format!(
-            "import \"std:io\"\n\nmain :: proc(args: list[str]) {{\n  for i in 0..<10000000 {{\n    io.println(\"line #{{i}} 日本 ✓\")\n  }}\n  $ touch {}\n}}\n",
+            "import \"std:int\"\nimport \"std:io\"\n\nmain :: proc(args: list[str]) {{\n  for i in 0..<10000000 {{\n    io.println(\"line #{{int.to_str(i)}} 日本 ✓\")\n  }}\n  $ touch {}\n}}\n",
             after.display()
         ),
     );

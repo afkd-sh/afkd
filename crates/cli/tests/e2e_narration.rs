@@ -44,8 +44,8 @@ prep :: proc() {
 
 add :: proc(a: int, b: int) -> int {
   prep()
-  _ = fs.write_file("notes — メモ.md", "#{a} + #{b}\n")
-  match ask ag("Respond with the sum of #{a} + #{b}\nReply with the number alone.") {
+  _ = fs.write_file("notes — メモ.md", "#{int.to_str(a)} + #{int.to_str(b)}\n")
+  match ask ag("Respond with the sum of #{int.to_str(a)} + #{int.to_str(b)}\nReply with the number alone.") {
     Ok(sum) => return sum
     Err(e) => fail(e.message)
   }
@@ -138,8 +138,8 @@ fn failing_steps(port: u16) -> String {
 /// A script whose `main` prints what `add(1, 10)` returns.
 fn adding_script() -> String {
     format!(
-        "import \"ai:claude\"\nimport \"std:fs\"\nimport \"std:io\"\n\n{BODY}\n\
-         main :: proc() {{\n  jailed unconfined {{\n    io.println(\"#{{add(1, 10)}}\")\n  }}\n}}\n"
+        "import \"ai:claude\"\nimport \"std:fs\"\nimport \"std:int\"\nimport \"std:io\"\n\n{BODY}\n\
+         main :: proc() {{\n  jailed unconfined {{\n    io.println(\"#{{int.to_str(add(1, 10))}}\")\n  }}\n}}\n"
     )
 }
 
@@ -155,7 +155,7 @@ fn failing_script(port: u16) -> String {
 /// the service `failing`, each on its own run by hand and kept.
 fn package(port: u16) -> String {
     format!(
-        r##"import "afkd"; import "ai:claude"; import "std:fs"; import "std:io"; import "std:net"; import "svc:manual"
+        r##"import "afkd"; import "ai:claude"; import "std:fs"; import "std:int"; import "std:io"; import "std:net"; import "svc:manual"
 
 {BODY}
 {CHECK}
@@ -164,7 +164,7 @@ narrated :: service(manual) {{
   jail      unconfined
 
   on_run proc(run: afkd.Run) {{
-    io.println("#{{add(1, 10)}}")
+    io.println("#{{int.to_str(add(1, 10))}}")
   }}
 }}
 
