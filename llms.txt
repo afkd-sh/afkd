@@ -87,6 +87,15 @@ afkd test [PATH] [NAME…]                  run the tests of a config's packages
                                           a line a test, then the totals; exit 1 on a failure or
                                           a config that does not load; reads local files only, so
                                           an @host target is refused
+afkd doc [PATH] PACKAGE [NAME]            show what a package declares, a signature and the first
+                                          line of its doc for each name, or one name in full: the
+                                          std packages (list, std:fs, svc:manual, ai:claude), the
+                                          installed plugins and the config's own packages, found
+                                          by whole name or a short one only one package has; a
+                                          first word that ends in .afk, is . or .., or starts with
+                                          ./, ../ or / is the PATH; exit 1 on an unknown package
+                                          or name, which lists the nearest; reads local files
+                                          only, so an @host target is refused
 afkd [@host[:port]] status                report whether a daemon is up and what each service is
                                           doing — this state dir's daemon, or the one the
                                           @target names

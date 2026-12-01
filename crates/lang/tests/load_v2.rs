@@ -1131,6 +1131,219 @@ fn the_outcome_carries_the_wants_an_update_found_and_none_when_the_load_has_an_e
     assert_eq!(run.wants, Vec::new());
 }
 
+/// The docs of the config of `files` held in memory, as `afkd doc` reads them.
+fn docs_of(files: &[(&str, &str)], entry: &str) -> Option<Vec<afkd_lang::PackageDoc>> {
+    let files: BTreeMap<String, String> = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect();
+    let env = |_: &str| None;
+    afkd_lang::load_docs_from(
+        Tree::Memory(&files),
+        Path::new(entry),
+        &V2Options {
+            installed: &[],
+            schemas: &NoPlugins,
+            env: &env,
+            hostname: &|| "build-01".to_owned(),
+            zone: None,
+            by_hand: false,
+            tests: Tests::Skip,
+        },
+    )
+}
+
+const DEPLOY: &str = r#"import "afkd"
+import "svc:daily"
+
+/// Where a release goes — 本番 or not.
+/// Second line of the enum.
+Stage :: enum {
+  /// Waiting for a reviewer.
+  Review,
+  /// Out in 本番.
+  Live,
+}
+
+/// One release target.
+///
+///   It is built once per stage.
+Target :: struct {
+  /// The host's name, 例: "web-1".
+  host: str,
+  /// How many copies run.
+  replicas: int = 2,
+  note := "none",
+}
+
+/// How many hosts a release touches.
+REPLICAS :: 3 * 2
+
+/// Builds the release for `stage`.
+/// Keeps going on a retry.
+///
+/// Parameters:
+///   stage   : the stage to build
+///   verbose : whether to say more
+///
+/// Returns the build's name.
+build :: proc(stage: Stage, ~verbose: bool = false) -> str {
+  return "build"
+}
+
+/// Ships nightly, 毎晩.
+nightly :: service(daily) {
+  at "02:00"
+  on_run proc(_run: afkd.Run) {
+    $ echo ship
+  }
+}
+"#;
+
+#[test]
+fn the_docs_of_a_config_are_each_package_s_declarations_main_first() {
+    let main = "import \"afkd\"; import \"svc:manual\"\nimport \"deploy\"\n\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo hi\n  }\n}\n";
+    let docs = docs_of(
+        &[("daemon.afk", main), ("deploy/deploy.afk", DEPLOY)],
+        "daemon.afk",
+    )
+    .expect("a .afk entry has docs");
+    let packages: Vec<(&str, &str)> = docs
+        .iter()
+        .map(|p| (p.path.as_str(), p.short.as_str()))
+        .collect();
+    assert_eq!(packages, [("main", "main"), ("deploy", "deploy")]);
+
+    let hello = &docs[0].entries[0];
+    assert_eq!(hello.name, "hello");
+    assert_eq!(hello.signature, "hello :: service(manual)");
+    assert_eq!(
+        (hello.summary.as_deref(), hello.full.as_str()),
+        (None, "hello :: service(manual)")
+    );
+
+    let entries = &docs[1].entries;
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Stage", "Target", "REPLICAS", "build", "nightly"]);
+    let shown: Vec<(&str, Option<&str>, &str)> = entries
+        .iter()
+        .map(|e| (e.signature.as_str(), e.summary.as_deref(), e.full.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                "deploy.Stage :: enum",
+                Some("Where a release goes — 本番 or not.\nSecond line of the enum."),
+                "deploy.Stage :: enum\n\nWhere a release goes — 本番 or not.\nSecond line of the enum.\n\n\
+                 Members:\n  Review\n    Waiting for a reviewer.\n  Live\n    Out in 本番."
+            ),
+            (
+                "deploy.Target :: struct",
+                Some("One release target.\n\n  It is built once per stage."),
+                "deploy.Target :: struct\n\nOne release target.\n\n  It is built once per stage.\n\n\
+                 Fields:\n  host: str\n    The host's name, 例: \"web-1\".\n  \
+                 replicas: int = 2\n    How many copies run.\n  note := \"none\""
+            ),
+            (
+                "deploy.REPLICAS: int",
+                Some("How many hosts a release touches."),
+                "deploy.REPLICAS: int = 6\n\nHow many hosts a release touches."
+            ),
+            (
+                "deploy.build(stage: Stage, ~verbose: bool = false) -> str",
+                Some("Builds the release for `stage`.\nKeeps going on a retry."),
+                "deploy.build(stage: Stage, ~verbose: bool = false) -> str\n\n\
+                 Builds the release for `stage`.\nKeeps going on a retry.\n\nParameters:\n  \
+                 stage   : the stage to build\n  verbose : whether to say more\n\n\
+                 Returns the build's name."
+            ),
+            (
+                "deploy.nightly :: service(daily)",
+                Some("Ships nightly, 毎晩."),
+                "deploy.nightly :: service(daily)\n\nShips nightly, 毎晩."
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_config_with_errors_still_shows_its_names_and_a_non_afk_entry_none() {
+    let broken = "import \"afkd\"\n\n/// Oops.\nPORT :: 80 +\n\nok :: proc() {\n}\n";
+    let docs = docs_of(&[("daemon.afk", broken)], "daemon.afk").expect("a .afk entry");
+    let names: Vec<&str> = docs[0].entries.iter().map(|e| e.name.as_str()).collect();
+    assert!(names.contains(&"ok"), "{names:?}");
+    assert!(docs_of(&[("daemon.txt", "x")], "daemon.txt").is_none());
+    assert!(docs_of(&[("daemon.afk", "x")], "missing.afk").is_none());
+}
+
+/// `@test/tracker` alone: its struct `Workspace` holds a secret `api_key`.
+struct Tracker(PluginSchema);
+
+impl Schemas for Tracker {
+    fn plugin(&self, install: &str) -> Option<&PluginSchema> {
+        (install == "@test/tracker").then_some(&self.0)
+    }
+
+    fn has_skill(&self, _: &str) -> bool {
+        true
+    }
+
+    fn agents(&self) -> &'static [AgentDecl] {
+        support::agents()
+    }
+}
+
+#[test]
+fn a_secret_field_of_a_plugin_struct_constant_is_shown_as_stars() {
+    let secret = "lin_api_s3cr3t-ü\"q";
+    let schemas = Tracker(
+        afkd_lang::manifest::read(
+            include_str!("conformance_plugins/@test/tracker/afkd-plugin.toml"),
+            "@test/tracker",
+            afkd_lang::PluginShape::Provider,
+        )
+        .expect("the @test/tracker stand-in reads")
+        .schema,
+    );
+    let installed = [afkd_lang::InstalledPlugin {
+        name: "@test/tracker".to_owned(),
+        dir: PathBuf::from("plugins/@test/tracker"),
+        shape: afkd_lang::PluginShape::Provider,
+    }];
+    let files: BTreeMap<String, String> = BTreeMap::from([(
+        "daemon.afk".to_owned(),
+        "import \"afkd\"; import \"std:env\"\nimport \"@test/tracker\"\n\n\
+         WS :: tracker.Workspace{ api_key: env.get(\"TRACKER_KEY\") ?? fail(\"unset\"), team: \"core\" }\n"
+            .to_owned(),
+    )]);
+    let env = |name: &str| (name == "TRACKER_KEY").then(|| secret.to_owned());
+    let docs = afkd_lang::load_docs_from(
+        Tree::Memory(&files),
+        Path::new("daemon.afk"),
+        &V2Options {
+            installed: &installed,
+            schemas: &schemas,
+            env: &env,
+            hostname: &|| "build-01".to_owned(),
+            zone: None,
+            by_hand: false,
+            tests: Tests::Skip,
+        },
+    )
+    .expect("a .afk entry has docs");
+    let ws = docs[0]
+        .entries
+        .iter()
+        .find(|entry| entry.name == "WS")
+        .expect("the constant WS");
+    assert!(ws.full.contains("***"), "{}", ws.full);
+    for text in [secret, "lin_api_s3cr3t", "s3cr3t-ü"] {
+        assert!(!ws.full.contains(text), "{}", ws.full);
+    }
+    assert!(ws.full.contains("team: \"core\""), "{}", ws.full);
+}
+
 #[test]
 fn nested_alias_cycles_are_each_reported_at_their_first_alias() {
     // `Inner` starts a cycle of its own inside `Outer`'s, and `Back`, named only by the

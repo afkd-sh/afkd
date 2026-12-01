@@ -14,6 +14,7 @@ use std::sync::LazyLock;
 use crate::agent::{self, AgentDecl};
 use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, ProcSig, SigParam, Signature, Type};
 
+pub(crate) mod docs;
 mod lexicon;
 
 /// A type a std signature names, in a form a `static` can hold.

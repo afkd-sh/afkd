@@ -12,9 +12,11 @@ use crate::consts::Zone;
 use crate::error::ConfigError;
 use crate::lower::{lower, LowerError};
 use crate::model::Config;
+use crate::pkgdoc::{config_packages, PackageDoc};
 use crate::report::{
     Finding, ImportEdge, LintFinding, LoadOutcome, TestFailure, TestOutcome, WantEdit,
 };
+use crate::schema::{secrets_in, Secrets};
 use crate::{
     CheckOptions, Diagnostic, Evaluation, FileDiagnostic, FileId, InstalledPlugin, LoadOptions,
     LoadedFile, Program, ResolveOptions, Resolved, Schemas, Severity, SourceFile, Span, Tests,
@@ -145,29 +147,9 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
             ..LoadOutcome::default()
         };
     }
-    let load = LoadOptions {
-        installed: opts.installed,
-        by_hand: opts.by_hand,
-        agents: opts.schemas.agents(),
-        tests: opts.tests,
-    };
+    let (load, resolve, check) = stages(opts);
     let program = crate::load_from(files, entry, &load);
-    let resolve = ResolveOptions {
-        installed: opts.installed,
-        schemas: opts.schemas,
-        env: opts.env,
-        hostname: opts.hostname,
-        zone: opts.zone,
-        evaluation: Evaluation::Load,
-        tests: opts.tests,
-    };
     let resolved = crate::resolve(&program, &resolve);
-    let check = CheckOptions {
-        installed: opts.installed,
-        schemas: opts.schemas,
-        env: opts.env,
-        evaluation: Evaluation::Load,
-    };
     let checked = crate::check(&program, &resolved, &check);
 
     let mut diagnostics: Vec<&FileDiagnostic> = program
@@ -236,6 +218,61 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         outcome.wants = paths.wants(&resolved);
     }
     outcome
+}
+
+/// The options of the load, resolve and check stages every load of a config runs, for `opts`.
+fn stages<'a>(opts: &V2Options<'a>) -> (LoadOptions<'a>, ResolveOptions<'a>, CheckOptions<'a>) {
+    let load = LoadOptions {
+        installed: opts.installed,
+        by_hand: opts.by_hand,
+        agents: opts.schemas.agents(),
+        tests: opts.tests,
+    };
+    let resolve = ResolveOptions {
+        installed: opts.installed,
+        schemas: opts.schemas,
+        env: opts.env,
+        hostname: opts.hostname,
+        zone: opts.zone,
+        evaluation: Evaluation::Load,
+        tests: opts.tests,
+    };
+    let check = CheckOptions {
+        installed: opts.installed,
+        schemas: opts.schemas,
+        env: opts.env,
+        evaluation: Evaluation::Load,
+    };
+    (load, resolve, check)
+}
+
+/// What `afkd doc` shows of the config whose entry file is `entry`, read from `files`: each
+/// package's declarations, `main` first, with the types and values the checker and the resolver
+/// found. It loads, resolves and checks as [`load_v2_from`] does and keeps what a config with
+/// errors still names. `None` for an `entry` that is not a `.afk` file.
+#[must_use]
+pub fn load_docs_from(
+    files: Tree<'_>,
+    entry: &Path,
+    opts: &V2Options<'_>,
+) -> Option<Vec<PackageDoc>> {
+    if !files.is_file(entry) || entry.extension() != Some(OsStr::new(AFK_EXT)) {
+        return None;
+    }
+    let (load, resolve, check) = stages(opts);
+    let program = crate::load_from(files, entry, &load);
+    let resolved = crate::resolve(&program, &resolve);
+    let checked = crate::check_with_const_types(&program, &resolved, &check);
+    // A secret field of a plugin struct shows as `***` in a constant's value (§13.3).
+    let mut secrets = Secrets::new();
+    for names in resolved.packages.values() {
+        for declared in names.names.values() {
+            if let Some(value) = &declared.value {
+                secrets_in(value, opts.schemas, &mut secrets);
+            }
+        }
+    }
+    Some(config_packages(&program, &resolved, &checked, &secrets))
 }
 
 /// `diagnostic`, about `source`, as a [`ConfigError::Lang`].

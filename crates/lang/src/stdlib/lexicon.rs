@@ -334,7 +334,7 @@ fn entry(page: &mut String, f: &StdFn) {
 /// `proc(…)`, a `list` function that takes a proc and `fn.compose` write their list, procs
 /// and return in their letters, `list[T]`, `proc(x: T) -> U`, `T?`, and a parameter the
 /// caller passes `mut` writes `mut ` before its name: `list.push(mut xs: list[T], x: T)`.
-fn written(f: &StdFn) -> String {
+pub(super) fn written(f: &StdFn) -> String {
     // `fn.partial` sets any of its proc's parameters by name.
     if f.binds_a_proc() {
         return format!("{}(p, param=value, …) -> proc(…)", f.qualified());

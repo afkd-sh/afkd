@@ -23,6 +23,7 @@ mod e2e_cloud_link;
 mod e2e_codex;
 mod e2e_companion;
 mod e2e_control;
+mod e2e_doc;
 mod e2e_doctor;
 mod e2e_env;
 mod e2e_fmt;

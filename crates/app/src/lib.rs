@@ -66,6 +66,7 @@ pub use confinement::{
     bwrap_available, bwrap_path, select_confiner, ConfinementUnavailable, ConfinerSelection,
 };
 pub(crate) use daemonlog::DaemonLog;
+pub use doc::doc_installed;
 pub use due::FileDueJournal;
 pub(crate) use due::{current_due_journal, set_due_journal};
 pub use factories::ProviderRegistry;
@@ -106,6 +107,8 @@ mod bootstrap;
 mod fmt;
 
 mod lint;
+
+mod doc;
 
 mod fileinstall;
 

@@ -2221,3 +2221,82 @@ SA    :: S.a
     }
     assert_eq!(level, &Value::Int(1));
 }
+
+/// The type each top-level constant of a tree held in memory has, `Checked::const_types`,
+/// which `afkd doc` shows beside the value the resolver read: a constant's by its value, a
+/// struct constant written as a settings body by its struct.
+#[test]
+fn checked_types_every_top_level_constant() {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use afkd_lang::{
+        check_with_const_types, load_from, CheckOptions, Evaluation, LoadOptions, Tests, Tree,
+    };
+
+    use crate::support::{agents, test_hostname, TestSchemas};
+
+    let files = BTreeMap::from([(
+        "daemon.afk".to_owned(),
+        r#"Stage :: enum { Review, Done }
+
+Target :: struct {
+  name: str,
+  tier: int = 2,
+}
+
+REPO   :: "git@example.com:基盤/repo.git"
+STAGES :: [Stage.Review]
+PROD   :: Target {
+  name "prod"
+}
+LITERAL :: Target{ name: "stage" }
+"#
+        .to_owned(),
+    )]);
+    let load = LoadOptions {
+        installed: &[],
+        by_hand: false,
+        agents: agents(),
+        tests: Tests::Skip,
+    };
+    let program = load_from(Tree::Memory(&files), Path::new("daemon.afk"), &load);
+    let env = env_of(&[]);
+    let schemas = TestSchemas::new();
+    let hostname = test_hostname;
+    let resolve_opts = afkd_lang::ResolveOptions {
+        installed: &[],
+        schemas: &schemas,
+        env: &env,
+        hostname: &hostname,
+        zone: None,
+        evaluation: Evaluation::Load,
+        tests: Tests::Skip,
+    };
+    let resolved = resolve(&program, &resolve_opts);
+    let check_opts = CheckOptions {
+        installed: &[],
+        schemas: &schemas,
+        env: &env,
+        evaluation: Evaluation::Load,
+    };
+    let checked = check_with_const_types(&program, &resolved, &check_opts);
+    assert!(program.diagnostics.is_empty() && checked.diagnostics.is_empty());
+    let shown: Vec<(&str, String)> = checked
+        .const_types
+        .iter()
+        .map(|((pkg, name), ty)| {
+            assert_eq!(pkg, "main");
+            (name.as_str(), ty.to_string())
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("LITERAL", "Target".to_owned()),
+            ("PROD", "Target".to_owned()),
+            ("REPO", "str".to_owned()),
+            ("STAGES", "list[Stage]".to_owned()),
+        ]
+    );
+}

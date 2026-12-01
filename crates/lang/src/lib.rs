@@ -45,7 +45,9 @@ pub use ast::{
     StmtKind, Trivia,
 };
 pub use canon::{canonicalize_durations, SettingsSchema};
-pub use check::{check, is_code_that_never_runs, is_unread_result, CheckOptions, Checked};
+pub use check::{
+    check, check_with_const_types, is_code_that_never_runs, is_unread_result, CheckOptions, Checked,
+};
 pub use collection::{
     imports_a_service_kind_from_core, imports_the_library_from_core, needs_std_import, std_names,
     writes_a_retired_agent_spelling, writes_core, StdBindings,
@@ -66,7 +68,7 @@ pub use lexer::{
     is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,
 };
 #[cfg(not(target_family = "wasm"))]
-pub use loader::{load_v2, load_v2_from, V2Options};
+pub use loader::{load_docs_from, load_v2, load_v2_from, V2Options};
 pub use lower::{agent_for_call, lower, lower_agent, v2_trigger_key, LowerError};
 pub use model::{
     each_copies, instance_base, instance_family, instance_name, instance_split, machine_copies,
@@ -91,6 +93,9 @@ pub use parser::{
     parse, parse_settings, type_words, writes_a_slot_without_proc, Parsed, ParsedSettings,
     IMPORT_AS,
 };
+pub use pkgdoc::{
+    lookup, plugin_packages, render_package, std_packages, DocError, EntryDoc, PackageDoc,
+};
 pub use printer::{droppable_returns, fmt_markers, format, format_settings, FormatError};
 pub use reply::{
     ReplyEnum, ReplyShape, ReplyStruct, SchemaForm, Shape, ShapeField, ShapeMember, REPLY_KEY,
@@ -111,6 +116,7 @@ pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 pub use size::{format_size, parse_size};
 pub use stdlib::{os_platform, std_at_load, std_functions, std_lexicon};
+pub use suggest::find_name;
 pub use suggest::nearest as nearest_keyword;
 pub use tool::{by_name_fault, std_function_fault, two_tools_fault, ProcTool, Tool, ToolDef};
 pub use triggers::{
@@ -146,6 +152,7 @@ pub mod manifest;
 pub mod naming;
 pub mod package;
 pub mod parser;
+mod pkgdoc;
 mod positionals;
 pub mod printer;
 mod proc_lines;

@@ -28,6 +28,7 @@ run; this page is the reference.
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
 | `afkd lint [PATH]` | an optional config path | `validate`, then the lint rules over the config and every file it loads. Local files only. |
 | `afkd test [PATH] [NAME…]` | an optional config path, then optional test names | Runs the tests of the config's packages, its `test "name" { … }` blocks and `_test.afk` files, or those whose name holds a `NAME`. Prints a line a test, then the totals; with `--update`, also writes each `inspect`'s missing or changed `want` into its file. Local files only. |
+| `afkd doc [PATH] PACKAGE [NAME]` | an optional config path, a package, an optional name | Shows what a package declares, one entry for each name, or one name in full: the std packages, the installed plugins and the config's own packages. Local only. |
 | `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
 | `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
@@ -563,6 +564,83 @@ file sees, and `afkd test` runs it with the rest. A failure names the line of th
 that failed, and `--update` fills in its `inspect`s there, changing only the `want`'s
 text: a line in a comment is never laid out again. A block left open ends with its comment.
 Other fenced blocks in a description are shown and not run.
+
+### `afkd doc [PATH] PACKAGE [NAME]` — look a name up
+
+`afkd doc` shows what a package offers, so a config is written from what the package
+declares rather than from a guess at its name or its arguments. It covers the std packages
+(`afkd`, `std:*`, `svc:*` and `ai:*`), the plugins installed on this machine and the config's
+own packages, and its text is the reference's and the standard library lexicon's: what
+`afkd doc list` prints for `list.map` is what §14.24 says of it.
+
+A package is named by its **whole name**, the one it is imported by: `std:list`,
+`svc:manual`, `ai:claude`, `@afkd/linear`, a conf pack's install name, a package of the
+config by its path, `harbor/webapp`, `main` for the entry's package, and `afkd` for the
+runtime's own. It may be named by its **short name**, the part after the `:` or the last `/`,
+when no other package has it: `list`, `manual`, `linear`. A whole name is tried first. A short
+name two packages share is an error that lists both whole names.
+
+The first word after `doc` is the `PATH` of the config only when it looks like one: it ends in
+`.afk`, is `.` or `..`, or starts with `./`, `../` or `/`. A package's import path never does.
+`PATH` is a file, or a directory, whose `daemon.afk` is read, and is the current directory by
+default, unlike the other commands. A directory without a `daemon.afk` has no config packages,
+so `afkd doc list` works anywhere, and a config that does not load still has the names it
+declares shown.
+
+With a package alone, `afkd doc` prints one entry for each name the package declares, in the
+order the reference gives them: its signature as it is written in code, then the first line of
+its doc, indented four spaces.
+
+```text
+$ afkd doc list
+list.push(mut xs: list[T], x: T)
+    adds `x` at the end of the caller's `xs`, as a `mut` argument changes it (§3.7)
+list.concat(a: list[T], b: list[T]) -> list[T]
+    a new list of the items of `a`, then those of `b`; both are left as they were
+…
+```
+
+With a name, `afkd doc` prints that one declaration in full: a function's signature and doc, its
+parameters, what it returns, its errors and the faults that fail the run; an enum with each
+member and its doc; a struct with each field, its type, default and doc; a constant with its type
+and value; and a service kind with each setting, its type, default and notes, and each slot with
+the parameters it is passed.
+
+```text
+$ afkd doc list map
+list.map(xs: list[T], f: proc(x: T) -> U) -> list[U]
+
+each item of `xs` through `f`, in order
+
+Parameters:
+  xs: …
+  f: …
+
+Returns: …
+```
+
+A std function and type are read from the tables the reference is held to, a service kind from
+§11, and a config's own declaration from its `///` description (reference §1.2). A plugin's
+manifest has no doc text, so its kinds, calls and types show their signatures and what the
+manifest holds, and no doc line.
+
+A constant's value is the one the load computes, with the environment as it is. Each text a
+plugin struct's `secret` field holds, which a run shows as `***` (reference §13.3), shows as
+`***` in a value here too, so `afkd doc main WS` never prints a token.
+
+An unknown package or name is an error on stderr, exit `1`, that lists the packages, or the
+package's names, and names the nearest one when there is one:
+
+```text
+no package lsit, did you mean list
+the packages are afkd, fs, git, env, time, …
+
+list has no map_all, did you mean map
+list declares push, concat, contains, …
+```
+
+A package without a name is a usage line, exit `2`. `doc` reads this host's files only, so an
+`@host` target and `--log-format` are usage refusals.
 
 ### `afkd status` — is a daemon running?
 

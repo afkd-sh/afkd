@@ -38,6 +38,38 @@ pub fn nearest<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
         .map(|(candidate, _)| candidate)
 }
 
+/// The candidate a looked-up name most likely meant: one equal to it ignoring case, else
+/// the longest candidate the input starts with followed by `_` (`map` for `map_all`), else
+/// the longest candidate that is a prefix of the input, else [`nearest`]. A name that
+/// extends another with a suffix is a slip [`nearest`] alone misses, since `map_all` is
+/// four edits from `map` and from `all`.
+#[must_use]
+pub fn find_name<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
+    if input.is_empty() {
+        return None;
+    }
+    if let Some(same) = candidates
+        .iter()
+        .find(|candidate| candidate.eq_ignore_ascii_case(input))
+    {
+        return Some(same);
+    }
+    let longest = |wanted: &dyn Fn(&str) -> bool| {
+        candidates
+            .iter()
+            .filter(|candidate| !candidate.is_empty() && wanted(candidate))
+            .max_by_key(|candidate| candidate.len())
+            .copied()
+    };
+    longest(&|candidate| {
+        input
+            .strip_prefix(candidate)
+            .is_some_and(|rest| rest.starts_with('_'))
+    })
+    .or_else(|| longest(&|candidate| input.starts_with(candidate)))
+    .or_else(|| nearest(input, candidates))
+}
+
 /// The hint for a word another language uses for "no value": v2 spells it `nil`.
 pub(crate) const NO_NULL: &str = "afkd spells \"no value\" nil, and only a T? holds it";
 
@@ -213,6 +245,27 @@ mod tests {
         const KEYS: &[&str] = &["model", "effort", "permission_mode", "timeout"];
         assert_eq!(nearest("permision_mod", KEYS), Some("permission_mode"));
         assert_eq!(nearest("efort", KEYS), Some("effort"));
+    }
+
+    #[test]
+    fn a_name_extended_by_a_suffix_finds_its_stem() {
+        const LIST: &[&str] = &["push", "map", "all", "concat", "map_all_of"];
+        assert_eq!(nearest("map_all", LIST), None);
+        assert_eq!(find_name("map_all", LIST), Some("map"));
+        assert_eq!(find_name("pushh", LIST), Some("push"));
+        // The longest stem followed by `_` wins, then the longest prefix.
+        assert_eq!(find_name("map_all_of_x", LIST), Some("map_all_of"));
+        assert_eq!(find_name("concatenate", LIST), Some("concat"));
+    }
+
+    #[test]
+    fn find_name_falls_back_to_the_nearest_and_to_none() {
+        const PACKAGES: &[&str] = &["afkd", "list", "fs", "manual"];
+        assert_eq!(find_name("lsit", PACKAGES), Some("list"));
+        assert_eq!(find_name("LIST", PACKAGES), Some("list"));
+        assert_eq!(find_name("xyzzy", PACKAGES), None);
+        assert_eq!(find_name("", PACKAGES), None);
+        assert_eq!(find_name("list", &[""]), None);
     }
 
     #[test]

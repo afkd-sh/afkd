@@ -23,7 +23,7 @@ use std::sync::Arc;
 use afkd_app::afkd_lang::{Config, Tests, MAX_QUEUE_CAPACITY};
 use afkd_app::{plan_run, Item, ItemKind, RunPlan};
 use afkd_client::{stdout, Dialer};
-use afkd_wire::paths::default_config_path;
+use afkd_wire::paths::{default_config_path, ENTRY_FILENAME};
 use afkd_wire::Outcome;
 use anyhow::Result;
 
@@ -179,6 +179,11 @@ fn run() -> Result<Outcome> {
             names,
             update,
         } => test_mode(path, &names, update),
+        Route::Doc {
+            path,
+            package,
+            name,
+        } => Ok(doc_mode(path, package, name.as_deref())),
         Route::Status { target } => Ok(status_mode(target)),
         // These verbs' one fallible pre-flight is resolving the socket path; its HOME-unset
         // `DefaultConfigPathError` propagates to `main`'s banner.
@@ -793,6 +798,36 @@ fn test_mode(path: Option<String>, names: &[String], update: bool) -> Result<Out
         }
     }
     Ok(verdict(failed == 0))
+}
+
+/// The `afkd doc` mode: print what `package` declares, or its `name` in full, over the std
+/// packages, the installed plugins and the config at `path`, which is a directory's
+/// `daemon.afk` or a file, and the current directory's `daemon.afk` by default. Without a config
+/// there are no config packages, so a std package is looked up anywhere. A missing package is a
+/// usage refusal (exit 2); one nobody has, a short name two share and a name the package does not
+/// declare are faults (exit 1), written to stderr with the nearest name when there is one.
+fn doc_mode(path: Option<String>, package: Option<String>, name: Option<&str>) -> Outcome {
+    let Some(package) = package else {
+        eprintln!("{}", render::DOC_USAGE);
+        return Outcome::Usage;
+    };
+    let entry = match path.map(PathBuf::from) {
+        Some(dir) if dir.is_dir() => dir.join(ENTRY_FILENAME),
+        Some(file) => file,
+        None => Path::new(".").join(ENTRY_FILENAME),
+    };
+    match afkd_app::doc_installed(&entry, &package, name) {
+        Ok(text) => {
+            if !text.is_empty() {
+                stdout::line(text.trim_end());
+            }
+            Outcome::Success
+        }
+        Err(err) => {
+            render::fault("afkd doc", err);
+            Outcome::Failure
+        }
+    }
 }
 
 /// The script mode, `afkd [-v] [--log-format FORMAT] FILE [ARGS...]`: load the script alone,

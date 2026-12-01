@@ -71,6 +71,16 @@ pub(crate) enum Route {
         /// its file.
         update: bool,
     },
+    Doc {
+        /// The config path, the first value when it looks like one (`.afk`, `.`, `..`, or
+        /// starting `./`, `../` or `/`); `None` is the current directory's `daemon.afk`.
+        path: Option<String>,
+        /// The package, by its whole name or a short name only it has; `None` is a usage
+        /// refusal.
+        package: Option<String>,
+        /// The name in the package to show in full; `None` lists the package's names.
+        name: Option<String>,
+    },
     /// A daemon's status: the local snapshot, or the named daemon's.
     Status {
         /// The target with its sigil stripped; `None` is local or the configured default.
@@ -180,6 +190,9 @@ enum Command {
     Lint,
     /// Its later values gather as `fmt`'s do: a leading `.afk` one is the path, the rest names.
     Test,
+    /// Its later values gather as `test`'s do: a leading path-like one is the path, then the
+    /// package and the name.
+    Doc,
     Status,
     Top,
     Plugins,
@@ -210,6 +223,7 @@ fn command_word(word: &str) -> Option<Command> {
         "doctor" => Command::Doctor,
         "lint" => Command::Lint,
         "test" => Command::Test,
+        "doc" => Command::Doc,
         "status" => Command::Status,
         "top" => Command::Top,
         "plugins" => Command::Plugins,
@@ -308,7 +322,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // The second positional, which only `queue` has: filled only once `queue` is the
     // command word, so every other command's second value stays a surplus refusal.
     let mut second: Option<String> = None;
-    // Every value after `fmt` or `test`, which alone take any number of them.
+    // Every value after `fmt`, `test` or `doc`, which alone take any number of them.
     let mut gathered: Vec<String> = Vec::new();
     // The target, sigil stripped, and the token as typed for a misuse refusal.
     let mut target: Option<String> = None;
@@ -447,9 +461,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         Some(word) => command = Some(word),
                         None => positional = Some(word),
                     }
-                } else if matches!(command, Some(Command::Fmt | Command::Test)) {
+                } else if matches!(command, Some(Command::Fmt | Command::Test | Command::Doc)) {
                     // `fmt` takes every later value as a path and `test` as a path or a name,
-                    // so their surplus never arises.
+                    // so their surplus never arises; `doc` sorts its values below, where a
+                    // third past the path is a surplus.
                     gathered.push(word);
                 } else if positional.is_none() {
                     positional = Some(word);
@@ -541,6 +556,17 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.extend(others);
             stdin_alone = Some("stdin is formatted alone: afkd fmt -");
         }
+    }
+    // `doc` takes a PATH only when its first value looks like one, then the package and its
+    // name; a value past those is a surplus.
+    let mut doc_words = None;
+    if command == Some(Command::Doc) {
+        let mut values = std::mem::take(&mut gathered).into_iter().peekable();
+        let path = values.next_if(|word| looks_like_path(word));
+        let package = values.next();
+        let name = values.next();
+        unrecognized.extend(values);
+        doc_words = Some((path, package, name));
     }
     // `--install FILE` stands alone: beside a command word it is refused by name, and the
     // implicit run's flags and PATH beside it are refused instead. A target is refused for
@@ -699,6 +725,15 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 update,
             })
         }
+        // A missing package is `None` here and a usage line in `main`.
+        Some(Command::Doc) => {
+            let (path, package, name) = doc_words.unwrap_or_default();
+            Ok(Route::Doc {
+                path,
+                package,
+                name,
+            })
+        }
         Some(Command::Status) => Ok(Route::Status { target }),
         Some(Command::Top) => Ok(Route::Top { target }),
         Some(Command::Plugins) => Ok(Route::Plugins),
@@ -751,6 +786,19 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     }
 }
 
+/// Whether the first value after `doc` is a config PATH rather than a package: it ends in
+/// `.afk`, is `.` or `..`, or starts with `./`, `../` or `/`. A package's import path, `list`,
+/// `std:list`, `@afkd/linear` or `harbor/webapp`, never looks like one.
+fn looks_like_path(word: &str) -> bool {
+    Path::new(word)
+        .extension()
+        .is_some_and(|extension| extension == "afk")
+        || matches!(word, "." | "..")
+        || word.starts_with("./")
+        || word.starts_with("../")
+        || word.starts_with('/')
+}
+
 /// Whether long `flag` stands bare. An attached value, as in `--managed=1`, is refused by the
 /// word as typed, and the flag then counts as not given. Long options only: inside a short
 /// chain such as `-hV`, the parser would hand back the next option letters as the value.
@@ -797,6 +845,7 @@ fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
         Some(Command::Test) => {
             Some("test reads this host's own files: run it on that host instead")
         }
+        Some(Command::Doc) => Some("doc reads this host's own files: run it on that host instead"),
         Some(Command::SelfUninstall) => {
             Some("self-uninstall removes this host's own afkd: run it on that host instead")
         }
@@ -869,6 +918,7 @@ mod tests {
             "doctor",
             "lint",
             "test",
+            "doc",
             "status",
             "top",
             "plugins",
@@ -948,6 +998,14 @@ mod tests {
             path: owned(path),
             names: names.iter().map(ToString::to_string).collect(),
             update: true,
+        }
+    }
+
+    fn doc(path: Option<&str>, package: Option<&str>, name: Option<&str>) -> Route {
+        Route::Doc {
+            path: owned(path),
+            package: owned(package),
+            name: owned(name),
         }
     }
 
@@ -1378,6 +1436,54 @@ mod tests {
                 &["install", "@testplugs/webui"],
                 Route::Install(owned(Some("@testplugs/webui"))),
             ),
+            // `doc`: the first value is the PATH only when it looks like one (`.afk`, `.`,
+            // `..`, or starting `./`, `../` or `/`), then the package and the name. An import
+            // path, `std:list`, `@afkd/linear`, `harbor/webapp`, never looks like a PATH.
+            (&["doc"], doc(None, None, None)),
+            (&["doc", "list"], doc(None, Some("list"), None)),
+            (
+                &["doc", "list", "map"],
+                doc(None, Some("list"), Some("map")),
+            ),
+            (
+                &["doc", "std:list", "map"],
+                doc(None, Some("std:list"), Some("map")),
+            ),
+            (
+                &["doc", "@afkd/linear", "issue"],
+                doc(None, Some("@afkd/linear"), Some("issue")),
+            ),
+            (
+                &["doc", "harbor/webapp", "Stage"],
+                doc(None, Some("harbor/webapp"), Some("Stage")),
+            ),
+            (
+                &["doc", "x.afk", "deploy", "Stage"],
+                doc(Some("x.afk"), Some("deploy"), Some("Stage")),
+            ),
+            (
+                &["doc", ".", "deploy"],
+                doc(Some("."), Some("deploy"), None),
+            ),
+            (
+                &["doc", "..", "deploy"],
+                doc(Some(".."), Some("deploy"), None),
+            ),
+            (
+                &["doc", "./conf", "deploy"],
+                doc(Some("./conf"), Some("deploy"), None),
+            ),
+            (
+                &["doc", "../conf", "deploy", "REPO"],
+                doc(Some("../conf"), Some("deploy"), Some("REPO")),
+            ),
+            (
+                &["doc", "/srv/afkd", "deploy"],
+                doc(Some("/srv/afkd"), Some("deploy"), None),
+            ),
+            (&["doc", "x.afk"], doc(Some("x.afk"), None, None)),
+            (&["doc", "日本", "語"], doc(None, Some("日本"), Some("語"))),
+            (&["doc", "-h"], Route::Help),
             (&["update"], Route::Update(None)),
             (&["update", "linear"], Route::Update(owned(Some("linear")))),
             (
@@ -1397,6 +1503,7 @@ mod tests {
         const STDIN: &str = "stdin is formatted alone: afkd fmt -";
         const LINT: &str = "lint reads this host's own files: run it on that host instead";
         const TEST: &str = "test reads this host's own files: run it on that host instead";
+        const DOC: &str = "doc reads this host's own files: run it on that host instead";
         const ONE_CHANNEL: &str = "self-update moves to one channel: --nightly or --stable";
         const VERBOSE: &str = "-v belongs to a script: afkd -v FILE [ARGS...]";
         let rows: Vec<(&[&str], Route)> = vec![
@@ -1448,6 +1555,17 @@ mod tests {
             // `test` reads this host's files and prints its own lines: no target, no format.
             (&["test", "@orion"], hinted(&["@orion"], TEST)),
             (&["@orion", "test", "x.afk", "a"], hinted(&["@orion"], TEST)),
+            // `doc` reads this host's files and prints its own text: no target, no format, and
+            // a value past the package and its name is a surplus.
+            (&["doc", "@orion"], hinted(&["@orion"], DOC)),
+            (&["@orion", "doc", "list"], hinted(&["@orion"], DOC)),
+            (&["doc", "list", "map", "@orion"], hinted(&["@orion"], DOC)),
+            (&["doc", "list", "map", "x"], refused(&["x"])),
+            (&["doc", "x.afk", "list", "map", "x", "y"], refused(&["x", "y"])),
+            (&["doc", "list", "--log-format=json"], refused(&["--log-format"])),
+            (&["doc", "--managed"], refused(&["--managed"])),
+            (&["doc", "--check"], refused(&["--check"])),
+            (&["doc", "--update"], refused(&["--update"])),
             (&["test", "--log-format=json"], refused(&["--log-format"])),
             (&["--log-format", "json", "test"], refused(&["--log-format"])),
             (&["test", "--managed"], refused(&["--managed"])),

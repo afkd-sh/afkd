@@ -142,6 +142,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "Run the tests of a config's packages, or those whose name holds a NAME (local only).",
         ),
         (
+            "doc [PATH] PACKAGE [NAME]",
+            "Show what a package declares, or one of its names in full (local only).",
+        ),
+        (
             "status",
             "Report a daemon's liveness and per-service state (local, or the @host target).",
         ),
@@ -437,6 +441,9 @@ pub(crate) fn plugins_report(report: &PluginsReport) {
 /// The `afkd install` usage line, for a missing source; the caller exits 2.
 pub(crate) const INSTALL_USAGE: &str =
     "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL";
+
+/// The `afkd doc` usage line, for a missing package; the caller exits 2.
+pub(crate) const DOC_USAGE: &str = "afkd: doc needs a package: afkd doc [PATH] PACKAGE [NAME]";
 
 /// The `afkd --install` usage line, for a missing file; the caller exits 2.
 pub(crate) const INSTALL_FILE_USAGE: &str = "afkd: --install needs a file: afkd --install FILE";

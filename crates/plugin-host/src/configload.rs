@@ -8,7 +8,7 @@ use std::path::Path;
 
 use afkd_engine::host::Host as _;
 use afkd_engine::wallclock::ClockZone;
-use afkd_lang::{AgentDecl, Config, ConfigError, Finding, LoadOutcome, Tests, Tree};
+use afkd_lang::{AgentDecl, Config, ConfigError, Finding, LoadOutcome, PackageDoc, Tests, Tree};
 use afkd_system::host::SystemHost;
 use afkd_system::wallclock::SystemWallClock;
 use afkd_wire::paths::ENTRY_FILENAME;
@@ -285,6 +285,39 @@ fn collect(
     reading: Reading<'_>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> LoadOutcome {
+    with_options(plugins, agents, reading, env, |opts| {
+        afkd_lang::load_v2_from(files, path, opts)
+    })
+}
+
+/// What `afkd doc` shows of the config at `path`, which knows the agent kinds `agents`: every
+/// std package, then each installed plugin that declares something, by install name, then the
+/// config's own packages, `main` first. A `path` that is not a readable `.afk` file adds none,
+/// and a config with errors still shows the names it declares.
+#[must_use]
+pub fn doc_packages(
+    path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> Vec<PackageDoc> {
+    let mut packages = afkd_lang::std_packages(agents);
+    packages.extend(afkd_lang::plugin_packages(&plugins.lang_schemas()));
+    let config = with_options(plugins, agents, Reading::Daemon, &process_env, |opts| {
+        afkd_lang::load_docs_from(Tree::Disk, path, opts)
+    });
+    packages.extend(config.into_iter().flatten());
+    packages
+}
+
+/// Runs `then` over the options every load of a config is made with: the installed plugins and
+/// their schemas, the agent kinds `agents`, `reading` and each `env.get(…)` answered by `env`.
+fn with_options<R>(
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+    reading: Reading<'_>,
+    env: &dyn Fn(&str) -> Option<String>,
+    then: impl FnOnce(&afkd_lang::V2Options<'_>) -> R,
+) -> R {
     let installed = plugins.lang_installed();
     let schemas = LangSchemas {
         agents,
@@ -292,21 +325,17 @@ fn collect(
         plugin_skills: plugins.skill_names(),
         time_zones: Some(afkd_system::wallclock::zone_names()).filter(|names| !names.is_empty()),
     };
-    afkd_lang::load_v2_from(
-        files,
-        path,
-        &afkd_lang::V2Options {
-            installed: &installed,
-            schemas: &schemas,
-            env,
-            hostname: &|| SystemHost.hostname(),
-            // The daemon's zone, which a run's calendar reads too, so a `time` call at load
-            // gives what the same call in a run gives (§14.8).
-            zone: Some(&ClockZone(&SystemWallClock)),
-            by_hand: reading.by_hand(),
-            tests: reading.tests(),
-        },
-    )
+    then(&afkd_lang::V2Options {
+        installed: &installed,
+        schemas: &schemas,
+        env,
+        hostname: &|| SystemHost.hostname(),
+        // The daemon's zone, which a run's calendar reads too, so a `time` call at load
+        // gives what the same call in a run gives (§14.8).
+        zone: Some(&ClockZone(&SystemWallClock)),
+        by_hand: reading.by_hand(),
+        tests: reading.tests(),
+    })
 }
 
 /// afkd's answers to the language's plugin, skill, timezone and agent kind questions. A skill
@@ -465,6 +494,59 @@ mod tests {
             failed.to_string(),
             format!("daemon.afk:6:{col}: error: failed at load: {NAME} is unset — 監視")
         );
+    }
+
+    /// The docs of a config are every std package, then each plugin that declares something,
+    /// then the config's own packages, `main` first.
+    #[test]
+    fn doc_packages_are_the_std_then_the_plugins_then_the_configs_own() {
+        let main = V2_MAIN.replace(
+            "import \"svc:manual\"\n",
+            "import \"svc:manual\"\nimport \"tools\"\n",
+        );
+        let (_dir, entry, plugins) = installed_tree(&[
+            ("daemon.afk", main.as_str()),
+            (
+                "tools/tools.afk",
+                "import \"afkd\"\n\n/// How long to wait, 待つ.\nWAIT :: 30\n",
+            ),
+        ]);
+        let packages = doc_packages(&entry, &plugins, agents());
+        let paths: Vec<&str> = packages.iter().map(|p| p.path.as_str()).collect();
+        let std_count = afkd_lang::std_packages(agents()).len();
+        assert_eq!(paths[0], "afkd");
+        assert_eq!(&paths[std_count - 1..std_count], ["ai:codex"]);
+        // The examples' web_ui declares no kind or call, so only the kanban provider is one.
+        assert_eq!(&paths[std_count..], ["@acme/kanban", "main", "tools"]);
+
+        let kanban = &packages[std_count];
+        assert_eq!(kanban.short, "kanban");
+        assert!(
+            kanban.entries.iter().all(|e| e.summary.is_none()),
+            "a manifest has no doc text"
+        );
+        let main = &packages[std_count + 1];
+        assert_eq!(main.entries[0].signature, "hello :: service(manual)");
+        let tools = &packages[std_count + 2];
+        assert_eq!(tools.entries[0].signature, "tools.WAIT: int");
+        assert_eq!(
+            tools.entries[0].full,
+            "tools.WAIT: int = 30\n\nHow long to wait, 待つ."
+        );
+    }
+
+    /// An entry that is missing or not a `.afk` file adds no config package, and the std and
+    /// the plugins' stay.
+    #[test]
+    fn doc_packages_of_a_missing_entry_are_the_std_and_the_plugins() {
+        let (dir, _entry, plugins) = installed_tree(&[]);
+        let packages = doc_packages(&dir.path().join("absent.afk"), &plugins, agents());
+        let std_count = afkd_lang::std_packages(agents()).len();
+        let paths: Vec<&str> = packages.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths.len(), std_count + 1, "{paths:?}");
+        assert_eq!(paths[std_count], "@acme/kanban");
+        let other = doc_packages(&dir.path().join("daemon.conf"), &plugins, agents());
+        assert_eq!(other.len(), std_count + 1);
     }
 
     #[test]

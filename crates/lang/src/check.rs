@@ -7,7 +7,7 @@
 //! are pinned by its tests.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -142,6 +142,11 @@ pub struct Checked {
     /// The shape of the type each `inspect` of a test is passed (§3.8), by file and the call's
     /// span: what tells the writer a `str` that is a member from one that is not.
     pub(crate) inspected: Inspected,
+    /// The type of each top-level constant, by its package and name: what `afkd doc` shows
+    /// beside the value the resolver read. Empty unless [`check_with_const_types`] checked:
+    /// a load that runs a config has no use for them, and a config of thousands of deep
+    /// constants would hold a second copy of their types.
+    pub const_types: BTreeMap<(String, String), Type>,
 }
 
 /// What [`check`] needs besides the program.
@@ -187,6 +192,25 @@ pub fn check<'p>(
     resolved: &Resolved<'p>,
     opts: &CheckOptions<'_>,
 ) -> Checked {
+    check_stages(program, resolved, opts, false)
+}
+
+/// [`check`], which also fills [`Checked::const_types`]: what `afkd doc` asks for.
+#[must_use]
+pub fn check_with_const_types<'p>(
+    program: &'p Program,
+    resolved: &Resolved<'p>,
+    opts: &CheckOptions<'_>,
+) -> Checked {
+    check_stages(program, resolved, opts, true)
+}
+
+fn check_stages<'p>(
+    program: &'p Program,
+    resolved: &Resolved<'p>,
+    opts: &CheckOptions<'_>,
+    const_types: bool,
+) -> Checked {
     let mut checker = Checker::new(program, resolved, opts);
     checker.walk_all();
     checker.instantiate();
@@ -194,7 +218,7 @@ pub fn check<'p>(
     checker.reach();
     checker.unconfined_agents();
     checker.plugin_configs();
-    checker.finish()
+    checker.finish(const_types)
 }
 
 /// What is wrong with a script's `main` signature (§3.7), with the form its hint writes.
@@ -9778,9 +9802,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn finish(mut self) -> Checked {
+    fn finish(mut self, with_const_types: bool) -> Checked {
         self.proc_cards();
         settle(&mut self.diags);
+        let const_types = if with_const_types {
+            self.top_level_const_types()
+        } else {
+            BTreeMap::new()
+        };
         Checked {
             diagnostics: self.diags,
             value_calls: self.value_calls,
@@ -9799,7 +9828,27 @@ impl<'a> Checker<'a> {
             secret_places: self.secret_places,
             inline_returns: self.inline_returns,
             inspected: self.inspected,
+            const_types,
         }
+    }
+
+    /// The type of each top-level constant and struct constant, by package and name: the
+    /// one the walk gave a constant, and the struct a settings body fills in.
+    fn top_level_const_types(&self) -> BTreeMap<(String, String), Type> {
+        let mut types = BTreeMap::new();
+        for (pkg, names) in &self.resolved.packages {
+            for (name, declared) in &names.names {
+                let ty = match &declared.decl.value {
+                    DeclValue::Const(_) => self.consts.get(&key(declared.decl)).cloned(),
+                    DeclValue::StructBody(body) => Some(self.struct_body_type(declared.decl, body)),
+                    _ => None,
+                };
+                if let Some(ty) = ty {
+                    types.insert((pkg.clone(), name.clone()), ty);
+                }
+            }
+        }
+        types
     }
 }
 
