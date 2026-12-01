@@ -20,7 +20,7 @@ odd :: agent(claude) {
 }
 
 consult :: proc() {
-  ask groomer("groom the card") // warning: the result[str, claude.Error] that ask groomer(…) returns is never used // hint: match it, as in match ask groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask groomer(…)
+  ask groomer("groom the card") // error: the result[str, claude.Error] that ask groomer(…) returns is never used // hint: match it, as in match ask groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask groomer(…)
 }
 
 nightly :: service(daily) {
@@ -28,8 +28,8 @@ nightly :: service(daily) {
   at [ "09:00" ]
   on_run proc(_run: afkd.Run) {
     consult()
-    ask shared_bot("summarise") // warning: the result[str, claude.Error] that ask shared_bot(…) returns is never used // hint: match it, as in match ask shared_bot(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask shared_bot(…)
-    ask quiet("summarise") // warning: the result[str, claude.Error] that ask quiet(…) returns is never used // hint: match it, as in match ask quiet(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask quiet(…)
+    ask shared_bot("summarise") // error: the result[str, claude.Error] that ask shared_bot(…) returns is never used // hint: match it, as in match ask shared_bot(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask shared_bot(…)
+    ask quiet("summarise") // error: the result[str, claude.Error] that ask quiet(…) returns is never used // hint: match it, as in match ask quiet(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask quiet(…)
   }
 }
 
@@ -37,7 +37,7 @@ chime :: service(hourly) {
   jail unconfined
   at [ ":15" ]
   on_run proc(_run: afkd.Run) {
-    ask groomer("again") // warning: the result[str, claude.Error] that ask groomer(…) returns is never used // hint: match it, as in match ask groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask groomer(…)
+    ask groomer("again") // error: the result[str, claude.Error] that ask groomer(…) returns is never used // hint: match it, as in match ask groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask groomer(…)
   }
 }
 
@@ -46,6 +46,6 @@ cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(_run: afkd.Run, _card: kanban.Card) {
     consult()
-    ask odd("x") // warning: the result[str, claude.Error] that ask odd(…) returns is never used // hint: match it, as in match ask odd(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask odd(…)
+    ask odd("x") // error: the result[str, claude.Error] that ask odd(…) returns is never used // hint: match it, as in match ask odd(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask odd(…)
   }
 }

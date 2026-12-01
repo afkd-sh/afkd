@@ -149,7 +149,7 @@ driver :: service(interval) {
     match sh("test ! -f driven.marker") {
       Ok(_) => {
         $ touch driven.marker
-        afkd.stop("db", wait=true)
+        _ = afkd.stop("db", wait=true)
         $ echo driver-after >> order.log
       }
       Err(_) => { }
@@ -223,7 +223,7 @@ driver :: service(interval) {
     match sh("test ! -f driven.marker") {
       Ok(_) => {
         $ touch driven.marker
-        afkd.stop("db")
+        _ = afkd.stop("db")
         $ echo driver-after >> order.log
         $ touch driver.after
       }
@@ -307,7 +307,7 @@ deploy :: service(interval) {
       Ok(_) => {
         $ touch driven.marker
         $ touch release
-        afkd.stop("bosse", wait=true)
+        _ = afkd.stop("bosse", wait=true)
         $ echo after >> parked.log
       }
       Err(_) => { }

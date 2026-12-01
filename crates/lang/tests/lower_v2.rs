@@ -1222,11 +1222,11 @@ import "@test/kanban"
 
 groom :: service(kanban) {
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    kanban.comment(card, "landed — 着地 ✓ #{outcome.duration}")
+    _ = kanban.comment(card, "landed — 着地 ✓ #{outcome.duration}")
   }
   board     "https://kanban.example/b/42/看板"
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress — 進行中", at=Top)
+    _ = kanban.move_to(card, "In Progress — 進行中", at=Top)
     $ echo "claimed #{card.key}"
   }
   pick_from "Discussion"
@@ -1245,7 +1245,7 @@ groom :: service(kanban) {
         let Some(code) = hook.body.as_deref() else {
             panic!("{} holds code: {:?}", hook.name, hook.body);
         };
-        let StmtKind::Expr(Expr::Call { callee, .. }) = &code.body.stmts[0].kind else {
+        let StmtKind::Discard(Expr::Call { callee, .. }) = &code.body.stmts[0].kind else {
             panic!("{} opens with a call: {:?}", hook.name, code.body.stmts[0]);
         };
         let Callee::Plugin { install, action } = callee else {
@@ -1417,7 +1417,7 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "import \"afkd\"; import \"std:fs\"; import \"svc:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "import \"afkd\"; import \"std:fs\"; import \"svc:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make all\n    _ = fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");

@@ -51,7 +51,7 @@ Line by line:
 
 - `import "svc:manual"` brings in the `manual` trigger kind. Nothing outside the keywords is available without an import, and each file imports what it uses.
 - `hello :: service(manual) { … }` declares a service named `hello`. The word in the parentheses is its trigger kind. A `manual` service runs only when you ask it to.
-- `on_run proc(_run) { … }` is a slot: the code that runs once per run. A slot is a setting whose value is a proc, and it names every parameter its kind passes, here the run itself. The kind gives each its type, here an `afkd.Run`, so the slot need not write it. A name starting with `_` says the code never reads it: a name that is bound and never read is a warning, and the hint is to rename it so, `_run`.
+- `on_run proc(_run) { … }` is a slot: the code that runs once per run. A slot is a setting whose value is a proc, and it names every parameter its kind passes, here the run itself. The kind gives each its type, here an `afkd.Run`, so the slot need not write it. A name starting with `_` says the code never reads it: a parameter that is bound and never read is a warning, a local that is never read is an error, and the hint is to rename it so, `_run`.
 - `$ echo hello from afkd` is a shell line. The rest of the line goes to the shell, and a failing command fails the run.
 
 Full rules: [declaring a service](reference.md#101-declaring-a-service), [slots](reference.md#103-slots), [std imports](reference.md#125-std-imports).
@@ -2388,15 +2388,17 @@ _ = $ cargo clean --doc
 - A proc that returns a result is a call like any other: the failure is the caller's to read.
 
 
-A call left on a line of its own drops its result too, but that is usually a mistake. The config is still valid, so `afkd validate` passes it, and `afkd lint` reports it:
+A call left on a line of its own would drop its result without a word, so a result nobody reads is a load error. `afkd validate` refuses the config, and the hint says to match it or to drop it on purpose:
 
 ```text
-daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used
+daemon.afk:8:5: error: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: invalid — 1 error
 ```
+
+Any other value a call gives and nothing reads, such as the `int` of `len(files)`, is the `unused-value` warning, which `afkd lint` reports and `afkd validate` passes.
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
 

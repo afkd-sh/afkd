@@ -403,8 +403,8 @@ main :: proc() {
 #[test]
 fn list_functions_on_std_list_alone_validate() {
     // reference §14.24: `list.filter`, `list.map`, `list.find`, `list.any` and `list.sort_by`
-    // need only `import "std:list"`. The example reads none of its last four locals, so it
-    // validates with warnings, which this does not assert away.
+    // need only `import "std:list"`. The example reads none of its last four locals, so each
+    // is named with a leading `_`.
     let place = Place::new();
     let script = place.write(
         "s.afk",
@@ -414,10 +414,10 @@ NAMES :: [ "alpha", "bravo", "charlie" ]
 
 main :: proc() {
   long := list.filter(NAMES, proc(n) { len(n) > 5 })
-  sizes := list.map(long, proc(n) { len(n) })
-  first := list.find(NAMES, proc(n) { n == "bravo" })
-  any_long := list.any(NAMES, proc(n) { len(n) > 6 })
-  by_size := list.sort_by(NAMES, proc(n) { len(n) })
+  _sizes := list.map(long, proc(n) { len(n) })
+  _first := list.find(NAMES, proc(n) { n == "bravo" })
+  _any_long := list.any(NAMES, proc(n) { len(n) > 6 })
+  _by_size := list.sort_by(NAMES, proc(n) { len(n) })
 }
 "#,
     );

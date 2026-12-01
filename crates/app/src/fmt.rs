@@ -389,10 +389,10 @@ mod tests {
         );
         assert!(!format_paths(&args, true).changed());
 
-        // A bare `sh(…)` statement is canonical as written: a `$` line would fail the run
-        // where the call does not (§7.9).
+        // An `sh(…)` call whose result is read is canonical as written: a `$` line would fail
+        // the run where the call does not (§7.9).
         let bare = "import \"afkd\"\nimport \"svc:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
-                    sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
+                    if Err(e) := sh(\"cargo test -- 夜間 ✓\", timeout=30m) {\n      fail(e.message)\n    }\n  }\n}\n";
         write(root, "nightly.afk", bare);
         let report = format_paths(&args, true);
         let outcomes: Vec<_> = report.files.iter().map(|f| &f.outcome).collect();

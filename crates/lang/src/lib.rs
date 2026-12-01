@@ -45,7 +45,7 @@ pub use ast::{
     StmtKind, Trivia,
 };
 pub use canon::{canonicalize_durations, SettingsSchema};
-pub use check::{check, is_code_that_never_runs, CheckOptions, Checked};
+pub use check::{check, is_code_that_never_runs, is_unread_result, CheckOptions, Checked};
 pub use collection::{
     imports_a_service_kind_from_core, imports_the_library_from_core, needs_std_import, std_names,
     writes_a_retired_agent_spelling, writes_core, StdBindings,
@@ -99,9 +99,9 @@ pub use report::{
     Finding, ImportEdge, LintFinding, LoadOutcome, TestFailure, TestOutcome, WantEdit,
 };
 pub use resolve::{
-    is_inline_proc, is_reserved_word, reserved_words, resolve, written_name, Declared, Evaluation,
-    FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved, Snapshot, TestRan, TestStop,
-    UNCONFINED,
+    is_inline_proc, is_reserved_word, is_unread_local, reserved_words, resolve, written_name,
+    Declared, Evaluation, FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved,
+    Snapshot, TestRan, TestStop, UNCONFINED,
 };
 pub use schema::{
     CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,

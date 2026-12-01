@@ -69,7 +69,8 @@ pub enum Lint {
     DigitGrouping,
     /// A top-level constant whose whole value is a struct literal, which a settings body writes.
     StructConstantBody,
-    /// A call's value that is neither used nor dropped with `_ =`.
+    /// A call's value, other than a `result`, that is neither used nor dropped with `_ =`. A
+    /// `result` left unread is an error.
     UnusedValue,
     /// A statement after one that ends every path.
     NeverRuns,
@@ -95,8 +96,6 @@ pub enum Lint {
     TooManyLines,
     /// A local, a parameter or an arm's binding declared `mut` that nothing changes.
     UnusedMut,
-    /// A local, a loop variable or an arm's binding that nothing reads.
-    UnusedVariable,
     /// A proc's, a slot's or `main`'s parameter that the body never reads.
     UnusedParameter,
     /// A top-level constant, proc, struct, enum, type alias, jail or queue that nothing else in
@@ -136,7 +135,7 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 32] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::DigitGrouping,
@@ -153,7 +152,6 @@ impl Lint {
         Self::TooManyPositionals,
         Self::TooManyLines,
         Self::UnusedMut,
-        Self::UnusedVariable,
         Self::UnusedParameter,
         Self::UnusedDeclaration,
         Self::UnusedImport,
@@ -192,7 +190,6 @@ impl Lint {
             Self::TooManyPositionals => "too-many-positionals",
             Self::TooManyLines => "too-many-lines",
             Self::UnusedMut => "unused-mut",
-            Self::UnusedVariable => "unused-variable",
             Self::UnusedParameter => "unused-parameter",
             Self::UnusedDeclaration => "unused-declaration",
             Self::UnusedImport => "unused-import",

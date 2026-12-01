@@ -1,0 +1,33 @@
+// case: check
+// spec: 4.3, 4.6, 4.14
+// A name that nothing reads is an error, so one unread on purpose starts with `_`: a local,
+// a loop variable and a name an arm binds load clean with it, and a bare `_` discards a value.
+import "svc:manual"
+
+lookup :: proc(word: str) -> result[str, str] {
+  Ok(word)
+}
+
+on_purpose :: proc(word: str) {
+  _title := word
+  for _item in [ "日本", "✓" ] {
+    $ echo tick
+  }
+  match lookup(word) {
+    Ok(_found) => { }
+    Err(_) => { }
+  }
+  match lookup(word) {
+    Ok(v) => {
+      $ echo #{v}
+    }
+    _other => { }
+  }
+  _ = word
+}
+
+site :: service(manual) {
+  on_run proc(_run) {
+    on_purpose("日本")
+  }
+}

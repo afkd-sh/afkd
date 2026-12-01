@@ -715,8 +715,8 @@ fn run_to_end_tail(home: &Path) -> String {
 /// `done.marker` in the plugin).
 fn on_done_hook(home: &Path) -> String {
     format!(
-        "  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n",
-        on_done = at(home, "on_done.txt"),
+        "  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    _ = kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n",
+on_done = at(home, "on_done.txt"),
     )
 }
 
@@ -727,7 +727,7 @@ fn on_done_hook(home: &Path) -> String {
 /// which can land between the plugin's reply and its touch.
 fn on_fail_hook(home: &Path) -> String {
     format!(
-        "  on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    if outcome.error != nil {{\n      $ echo #{{outcome.error.message}} > '{on_fail}'\n    }}\n    kanban.move_to(card, \"Backlog\", at=Bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
+        "  on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    if outcome.error != nil {{\n      $ echo #{{outcome.error.message}} > '{on_fail}'\n    }}\n    _ = kanban.move_to(card, \"Backlog\", at=Bottom)\n    _ = kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
         on_fail = at(home, "on_fail.txt"),
         done = at(home, "on_fail.done"),
     )
@@ -1010,7 +1010,7 @@ fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
 fn a_stop_while_the_poll_claims_hands_the_unit_back_marked() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let hooks = format!(
-            "  on_claim proc(card: kanban.Card) {{\n    kanban.add_member(card)\n  }}\n{}",
+            "  on_claim proc(card: kanban.Card) {{\n    _ = kanban.add_member(card)\n  }}\n{}",
             on_stop_hook(home)
         );
         drain_config(home, 1, "", &hooks, &stopper(home, "polling", "go.poll"))
@@ -1054,7 +1054,7 @@ fn a_stop_while_the_poll_claims_hands_the_unit_back_marked() {
 fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let hooks = format!(
-            "  on_claim proc(card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=Top)\n  }}\n  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=Top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
+            "  on_claim proc(card: kanban.Card) {{\n    _ = kanban.move_to(card, \"Pågående\", at=Top)\n  }}\n  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    _ = kanban.move_to(card, \"Review — 着地\", at=Top)\n    _ = kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
             on_done = at(home, "on_done.txt"),
             on_stop = on_stop_hook(home),
         );

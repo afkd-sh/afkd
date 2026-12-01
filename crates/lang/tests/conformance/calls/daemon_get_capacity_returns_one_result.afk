@@ -16,7 +16,7 @@ probe :: service(manual) {
     takes(afkd.get_capacity("heavy")) // error: expected int, found result[int, afkd.Daemon_Error] // note: parameter _n of takes is declared here (daemon.afk:12)
     b := ok(afkd.get_capacity("heavy")) ?? 1
     if afkd.get_capacity("heavy") == nil { return } // error: result[int, afkd.Daemon_Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(afkd.get_capacity("heavy")) ?? …
-    afkd.get_capacity("heavy") // warning: the result[int, afkd.Daemon_Error] that afkd.get_capacity returns is never used // hint: match it, as in match afkd.get_capacity(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = afkd.get_capacity(…)
+    afkd.get_capacity("heavy") // error: the result[int, afkd.Daemon_Error] that afkd.get_capacity returns is never used // hint: match it, as in match afkd.get_capacity(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = afkd.get_capacity(…)
     _c, _err := afkd.get_capacity("heavy") // error: afkd.get_capacity("heavy") gives one result[int, afkd.Daemon_Error], not 2 values // hint: match it: match afkd.get_capacity("heavy") { Ok(_c) => …; Err(_err) => … }
     $ echo "容量 #{b}"
   }

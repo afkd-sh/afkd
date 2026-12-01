@@ -2091,7 +2091,7 @@ scribe :: agent(claude) {
 }
 
 deep :: proc(run: afkd.Run) {
-  ask fast("groom the board — 看板を整理して")
+  _ = ask fast("groom the board — 看板を整理して")
 }
 
 cards :: service(kanban) {
@@ -2106,7 +2106,7 @@ cards :: service(kanban) {
 quiet :: service(manual) {
   jail unconfined
   on_run proc(run: afkd.Run) {
-    ask scribe("記録: note it")
+    _ = ask scribe("記録: note it")
   }
 }
 "#;
@@ -2122,7 +2122,7 @@ scribe :: agent(claude) {
 quiet :: service(manual) {
   jail unconfined
   on_run proc(run: afkd.Run) {
-    ask scribe("記録: note it")
+    _ = ask scribe("記録: note it")
   }
 }
 "#;

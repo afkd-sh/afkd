@@ -1615,7 +1615,7 @@ poster :: service(interval) {
   every 200ms
 
   on_run proc(run: afkd.Run) {
-    kanban.note("@NAME@")
+    _ = kanban.note("@NAME@")
   }
 }
 "#;
@@ -1777,7 +1777,7 @@ poster :: service(interval) {
   every 200ms
 
   on_run proc(run: afkd.Run) {
-    kanban.note("@NAME@")
+    _ = kanban.note("@NAME@")
   }
 }
 "#;

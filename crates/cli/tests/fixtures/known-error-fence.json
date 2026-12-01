@@ -1,11 +1,11 @@
 {
   "shape": "steps",
-  "source": "reply := ask reviewer(`\n  Review the diff — 差分を確認して, then say what to fix.\n  `\n)\nmatch reply {\n  Err(e) => fail(\"échoué : #{repyl.message}\")\n  Ok(_) => { }\n}\n",
+  "source": "reply := ask reviewer(`\n  Review the diff — 差分を確認して, then say what to fix.\n  `\n)\nmatch reply {\n  Err(_e) => fail(\"échoué : #{repyl.message}\")\n  Ok(_) => { }\n}\n",
   "message": "unknown name \"repyl\"",
   "line": 6,
-  "col": 30,
-  "start": 142,
-  "end": 147,
+  "col": 31,
+  "start": 143,
+  "end": 148,
   "hints": [
     "did you mean \"reply\" (daemon.afk:1)?"
   ]

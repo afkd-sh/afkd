@@ -1200,7 +1200,7 @@ Full rules: [`fail`](reference.md#49-fail), [failure rules](reference.md#413-fai
 
 No call fails the run by itself. A call that can fail returns a `result[T, E]`: `sh`, `exec` and `git.fetch` return a `result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders and the `net` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions a `result[nil, E]`, `Ok()` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `Err`, read with `match` or given a fallback with `ok(…) ??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
-A call whose value is never used, standing alone as a statement, is a warning, which `afkd lint` reports with a hint that writes the `match` and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as a write to an index out of range.
+A call whose `result` is never used, standing alone as a statement, is a load error, with a hint that writes the `match` and the `_ =`; any other value never used is a warning, which `afkd lint` reports. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as a write to an index out of range.
 
 ```afk
 import "afkd"

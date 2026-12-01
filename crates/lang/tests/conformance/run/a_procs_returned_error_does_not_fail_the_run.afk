@@ -1,12 +1,12 @@
 // case: run
 // spec: 4.13, 14.3
-// So is a proc that returns a write's result: a failed one is dropped on its own line, and
-// read when matched. `logs/` is missing, so the directory cannot be made.
+// So is a proc that returns a write's result: a failed one is dropped with `_ =`, and read
+// when matched. `logs/` is missing, so the directory cannot be made.
 import "afkd"; import "svc:manual"; import "std:fs"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    make("logs/今日 ✓") // warning: never used
+    _ = make("logs/今日 ✓")
     $ echo next
     match make("logs/今日 ✓") {
       Ok() => { }

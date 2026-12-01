@@ -750,11 +750,11 @@ nightly :: service(daily) {
   description "Ships the widgets to production every weekday night"
   env         { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
-  on_start proc() { fs.make_dir("cache/tmp", parents=true) }
+  on_start proc() { _ = fs.make_dir("cache/tmp", parents=true) }
 
   on_run proc(_run) { ship(Production) }
 
-  on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
+  on_stop proc() { _ = fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
 ```
 
@@ -1884,7 +1884,7 @@ that claims nothing or on a lane of capacity 1, a `monthly` day above 28 or a
 claude model, `password nil`, a jailed service whose `work_dir` is not bound, a jail that
 lists the scratch dir, a config file for a plugin that is not installed or takes no config, an
 `sh` command a std function covers, code after `return`, `break`, `continue` or `fail(…)` that never runs,
-a call whose value is never used, an `as` that renames nothing, and a service a script skips.
+a call's value, other than a result, that is never used, an `as` that renames nothing, and a service a script skips.
 
 ---
 

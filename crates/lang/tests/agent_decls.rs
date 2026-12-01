@@ -227,12 +227,12 @@ fn a_kind_the_seam_does_not_declare_is_unknown() {
 fn a_kind_without_a_session_has_no_session_proc() {
     let src = config(
         "b :: agent(stub) { model \"m\" }\n",
-        "    s := stub.session(b)\n",
+        "    _s := stub.session(b)\n",
     );
     assert_eq!(
         error(&src),
-        "daemon.afk:10:15: error: std package stub has no value \"session\"\n    \
-         s := stub.session(b)\n              \
+        "daemon.afk:10:16: error: std package stub has no value \"session\"\n    \
+         _s := stub.session(b)\n               \
          ^^^^^^^\n  \
          hint: stub declares only agent kind stub and types, such as stub.Agent\n"
     );

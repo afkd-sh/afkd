@@ -867,7 +867,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
             Some(
                 "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\n\n\
                  standup :: service(manual) {\n  jail unconfined\n  on_run proc(run: afkd.Run) {\n    \
-                 ask notes.scribe(\"write up the standup\")\n  }\n}\n",
+                 _ = ask notes.scribe(\"write up the standup\")\n  }\n}\n",
             ),
             package.as_path(),
             3,
@@ -984,7 +984,7 @@ import "@local/relay"
 
 standup :: service(manual) {
   on_run proc(run: afkd.Run) {
-    relay.note("write up the standup — 記録 ✓")
+    _ = relay.note("write up the standup — 記録 ✓")
   }
 }
 "#;

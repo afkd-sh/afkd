@@ -1,0 +1,15 @@
+// case: run
+// spec: 4.11, 4.13
+// A branch fails only when something in it faults, and an `sh` that failed and is dropped
+// with `_ =` does not: its sibling still runs, and the statement passes.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    parallel(max=1) {
+      _ = sh("exit 101 # cargo test --workspace — 日本")
+      $ echo sibling
+    }
+    $ echo after
+  }
+}

@@ -25,6 +25,6 @@ translate_content :: service(fswatch) {
   jail     unconfined
 
   on_run proc(_run: afkd.Run, _changes: list[str]) {
-    ask translator("Translate the newly added article into the configured locales.")
+    _ = ask translator("Translate the newly added article into the configured locales.")
   }
 }

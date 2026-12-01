@@ -1396,7 +1396,7 @@ fn a_tools_partial_values_are_evaluated_in_its_place_among_the_settings() {
     // there, as every argument list reads: after what precedes it, before what follows,
     // at a send and at the call that makes a local agent alike.
     let h = Harness::new(
-        "ask fixer(\"one\", model=note(\"model\"), tools=[ fn.partial(say, card=note(\"card — 日本\")) ], timeout=wait(\"timeout\"))\nlocal := claude.agent(model=note(\"made model\"), tools=[ fn.partial(say, card=note(\"made card\")) ], timeout=wait(\"made timeout\"))\nask local(\"two\")",
+        "_ = ask fixer(\"one\", model=note(\"model\"), tools=[ fn.partial(say, card=note(\"card — 日本\")) ], timeout=wait(\"timeout\"))\nlocal := claude.agent(model=note(\"made model\"), tools=[ fn.partial(say, card=note(\"made card\")) ], timeout=wait(\"made timeout\"))\n_ = ask local(\"two\")",
         NOTED,
     );
     for _ in 0..2 {
@@ -2148,9 +2148,9 @@ fn a_calls_tools_replace_the_agents() {
     // A call's `~tools` stand in for the agent's in that call alone, and `tools=[ ]` takes
     // them away: no server is opened for it.
     let h = Harness::new(
-        r#"ask checker("one", tools=[ verify ])
-ask checker("two")
-ask checker("three", tools=[ ])"#,
+        r#"_ = ask checker("one", tools=[ verify ])
+_ = ask checker("two")
+_ = ask checker("three", tools=[ ])"#,
         SERVED,
     );
     let host = Arc::new(FakeToolHost::new([
@@ -3341,7 +3341,7 @@ fn every_scope_tears_down_however_its_block_ends() {
             signal: |h| h.fault("Err(r) => fail(r.message)", "timed out after 1s"),
         },
         WayOut {
-            body: "with SCOPE {\n  kanban.frobnicate()\n  $ echo never\n}",
+            body: "with SCOPE {\n  _ = kanban.frobnicate()\n  $ echo never\n}",
             rest: "",
             script: |_| {},
             stops: false,
@@ -3639,7 +3639,7 @@ fn nested_sandboxes_stack_outer_to_inner_for_the_meet() {
 #[test]
 fn a_sandbox_scope_confines_sends_too() {
     let h = Harness::new(
-        "jailed box {\n  ask builder(\"fix the ünï 日本 test\")\n}\n$ echo after",
+        "jailed box {\n  _ = ask builder(\"fix the ünï 日本 test\")\n}\n$ echo after",
         &format!("box :: jail {{\n  network []\n}}\n{AGENTS}"),
     );
     h.worker.push(RunOutcome::finished());
@@ -3668,7 +3668,7 @@ fn an_env_scope_opens_no_node() {
 #[test]
 fn a_worktree_scope_moves_the_current_directory_in() {
     let h = Harness::new(
-        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p := ok(fs.read_file(\"notes.md\")) ?? \"\"\n  $ printf %s #{p}\n}\nsh(\"after\")",
+        "with git.worktree(\"origin/master\") {\n  _ = sh(\"make\")\n  p := ok(fs.read_file(\"notes.md\")) ?? \"\"\n  $ printf %s #{p}\n}\n_ = sh(\"after\")",
         "",
     );
     h.fs.put("/wt/run1/notes.md", "wt ✓ notes\n日本");
@@ -3695,7 +3695,7 @@ fn a_worktree_scope_moves_the_current_directory_in() {
 #[test]
 fn a_worktree_of_another_checkout_is_cut_where_repo_names_it() {
     let h = Harness::new(
-        "with git.worktree(\"main\", repo=\"../plugins — 日本 it's\") {\n  sh(\"make\")\n}\nwith git.worktree(\"main\") {\n  with git.worktree(\"origin/main\", repo=\"sub/プラグイン\") {\n    sh(\"bump\")\n  }\n}\nwith git.worktree(\"main\", repo=\"/srv/plugins\") {\n  sh(\"make\")\n}",
+        "with git.worktree(\"main\", repo=\"../plugins — 日本 it's\") {\n  _ = sh(\"make\")\n}\nwith git.worktree(\"main\") {\n  with git.worktree(\"origin/main\", repo=\"sub/プラグイン\") {\n    _ = sh(\"bump\")\n  }\n}\nwith git.worktree(\"main\", repo=\"/srv/plugins\") {\n  _ = sh(\"make\")\n}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -3721,7 +3721,7 @@ fn a_worktree_of_another_checkout_is_cut_where_repo_names_it() {
 #[test]
 fn a_worktree_is_cut_knowing_the_worktrees_around_it() {
     let h = Harness::new(
-        "with git.worktree(\"main\") {\n  with git.worktree(\"origin/main\", repo=\"../plugins — 日本\") {\n    sh(\"bump\")\n  }\n  parallel {\n    with git.worktree(\"main\") {\n      sh(\"make\")\n    }\n  }\n}\nwith git.worktree(\"main\") {\n  sh(\"make\")\n}",
+        "with git.worktree(\"main\") {\n  with git.worktree(\"origin/main\", repo=\"../plugins — 日本\") {\n    _ = sh(\"bump\")\n  }\n  parallel {\n    with git.worktree(\"main\") {\n      _ = sh(\"make\")\n    }\n  }\n}\nwith git.worktree(\"main\") {\n  _ = sh(\"make\")\n}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -4129,11 +4129,11 @@ fn the_first_failing_branch_cancels_the_rest() {
 }
 
 #[test]
-fn a_bare_failed_sh_in_a_branch_fails_its_node_alone() {
+fn a_dropped_failed_sh_in_a_branch_fails_its_node_alone() {
     // The run case checks the sibling and the statement after ran; the failed `sh`'s
     // node fails while its branch's and the statement's close ok.
     let h = Harness::case(run_case!(
-        "a_bare_failed_sh_in_a_branch_neither_fails_nor_cancels"
+        "a_dropped_failed_sh_in_a_branch_neither_fails_nor_cancels"
     ));
     h.commands.push_shell(exited(101));
     assert_eq!(h.run(), Signal::Proceed);
@@ -4149,7 +4149,7 @@ fn a_bare_failed_sh_in_a_branch_fails_its_node_alone() {
 #[test]
 fn a_branch_send_runs_under_the_branch_token() {
     let h = Harness::new(
-        "parallel {\n  ask builder(\"review the ünï 日本 diff\")\n  $ echo b\n}",
+        "parallel {\n  _ = ask builder(\"review the ünï 日本 diff\")\n  $ echo b\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -4186,7 +4186,7 @@ fn branch_tokens_are_unique_across_slots_of_one_run() {
 #[test]
 fn a_worktree_in_each_branch_gets_its_own_branch() {
     let h = Harness::new(
-        "parallel {\n  with git.worktree(\"main\") {\n    sh(\"make\")\n  }\n  with git.worktree(\"main\") {\n    sh(\"make\")\n  }\n}",
+        "parallel {\n  with git.worktree(\"main\") {\n    _ = sh(\"make\")\n  }\n  with git.worktree(\"main\") {\n    _ = sh(\"make\")\n  }\n}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -4356,7 +4356,7 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
     // record did not yet name is its `Failed`, and the node closes failed with the send's
     // usage.
     let h = Harness::new(
-        "ask builder(\"fix the ünï 日本 test\")\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
+        "_ = ask builder(\"fix the ünï 日本 test\")\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
         &format!("work_jail :: jail {{\n  network []\n}}\n{AGENTS}"),
     );
     h.worker.push(finished(Some(2), Some(0.25), "done ✓", None));
@@ -4479,9 +4479,9 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
         },
         // A fault the evaluator raises of itself, not `fail`: the run's own.
         Row {
-            body: "mut xs := [ 1 ]\nxs[3] = 2\n$ echo never",
+            body: "mut _xs := [ 1 ]\n_xs[3] = 2\n$ echo never",
             rest: "",
-            at: "xs[3] =",
+            at: "_xs[3] =",
             message: "index 3 is out of range for a list of 1 item",
             ran: &[],
             on: None,
@@ -4489,8 +4489,8 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
         // The same, raised inside a proc: the proc's node closes failed, and the run holds why.
         Row {
             body: "tidy()\n$ echo never",
-            rest: "tidy :: proc() {\n  mut xs := [ 1 ]\n  xs[3] = 2\n}\n",
-            at: "xs[3] =",
+            rest: "tidy :: proc() {\n  mut _xs := [ 1 ]\n  _xs[3] = 2\n}\n",
+            at: "_xs[3] =",
             message: "index 3 is out of range for a list of 1 item",
             ran: &[],
             on: None,
@@ -4732,7 +4732,10 @@ fn sh_and_exec_pass_their_options_alike() {
         } else {
             format!(", {opts}")
         };
-        let _ = writeln!(out, "sh(\"{cmd}\"{opts})\nexec([ \"{cmd}\" ]{opts})");
+        let _ = writeln!(
+            out,
+            "_ = sh(\"{cmd}\"{opts})\n_ = exec([ \"{cmd}\" ]{opts})"
+        );
         out
     });
     let h = Harness::new(&body, "");
@@ -5258,7 +5261,7 @@ site :: service(manual) {
 ///   r : The run it builds for.
 build :: proc(r: afkd.Run) {
   $ echo #{r.id} 'ビルド ✓'
-  sh("pwd")
+  _ = sh("pwd")
   if r.id != "" {
     return
   }
@@ -5326,7 +5329,7 @@ site :: service(manual) {
   jail     repo_jail
   on_run proc(run: afkd.Run) {
     $ touch .cache/stamp
-    sh("pwd")
+    _ = sh("pwd")
   }
 }
 "##,
@@ -6107,7 +6110,7 @@ fn a_failed_send_never_fails_the_run() {
     }
     let rows = [
         Row {
-            body: "ask builder(\"fix the build ✓\")\n$ echo next",
+            body: "_ = ask builder(\"fix the build ✓\")\n$ echo next",
             rest: AGENTS,
             replies: &[RunOutcome::no_reply],
             seen: &["echo next"],
@@ -6128,7 +6131,7 @@ fn a_failed_send_never_fails_the_run() {
             check: |_| {},
         },
         Row {
-            body: "chat := codex.session(reviewer, key=\"review ✓\")\nmatch ask chat(\"assigned\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo failed #{e.message}\n}\nask chat(\"unused\")\n$ echo after",
+            body: "chat := codex.session(reviewer, key=\"review ✓\")\nmatch ask chat(\"assigned\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo failed #{e.message}\n}\n_ = ask chat(\"unused\")\n$ echo after",
             rest: CODERS,
             replies: &[|| RunOutcome::Unfinished, RunOutcome::no_reply],
             seen: &["echo failed 'stopped at its turn limit'", "echo after"],
@@ -6250,8 +6253,8 @@ site :: service(kanban) {
   jail unconfined
   on_claim proc(card: kanban.Card) {
     chat := claude.session(coder)                 // a new conversation
-    ask chat("read task/README.md and plan the change")
-    ask chat(`
+    _ = ask chat("read task/README.md and plan the change")
+    _ = ask chat(`
       now implement the plan — 計画を実装する
       and run the tests
       `
@@ -6259,9 +6262,9 @@ site :: service(kanban) {
     review(chat)
 
     memory := claude.session(coder, key=card.key)     // resume the card's conversation across runs
-    ask memory("the reviewer asked for changes, apply them")
+    _ = ask memory("the reviewer asked for changes, apply them")
 
-    ask coder("summarise the repo")                  // a call to the agent is unchanged
+    _ = ask coder("summarise the repo")              // a call to the agent is unchanged
   }
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ true
@@ -6314,7 +6317,7 @@ review :: proc(chat: claude.Session) {
 #[test]
 fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
     let h = Harness::new(
-        "chat := claude.session(coder)\nagain := claude.session(coder)\nmemory := claude.session(coder, key=\"notes — メモ ✓\")\nnone := claude.session(coder, key=nil)\npassed := open_with()\nask chat(\"one\")\nask again(\"two\")\nask memory(\"three\")\nask none(\"four\")\nask passed(\"five\")",
+        "chat := claude.session(coder)\nagain := claude.session(coder)\nmemory := claude.session(coder, key=\"notes — メモ ✓\")\nnone := claude.session(coder, key=nil)\npassed := open_with()\n_ = ask chat(\"one\")\n_ = ask again(\"two\")\n_ = ask memory(\"three\")\n_ = ask none(\"four\")\n_ = ask passed(\"five\")",
         &format!("{CODERS}\nopen_with :: proc(key: str? = nil) -> claude.Session {{\n  return claude.session(coder, key=key)\n}}\n"),
     );
     for run in ["run1", "run2"] {
@@ -6348,7 +6351,7 @@ fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
 #[test]
 fn session_keys_are_unique_across_slots_procs_and_branches() {
     let h = Harness::new(
-        "a := claude.session(coder)\nparallel {\n  ask (open())(\"in a branch\")\n  ask (open())(\"in another\")\n}\nask a(\"after\")\nask (open())(\"from a proc\")",
+        "a := claude.session(coder)\nparallel {\n  _ = ask (open())(\"in a branch\")\n  _ = ask (open())(\"in another\")\n}\n_ = ask a(\"after\")\n_ = ask (open())(\"from a proc\")",
         &format!("{CODERS}\nopen :: proc() -> claude.Session {{\n  return claude.session(coder)\n}}\n"),
     );
     h.worker.set_dwell(Duration::from_millis(1));
@@ -6375,7 +6378,7 @@ fn session_keys_are_unique_across_slots_procs_and_branches() {
 #[test]
 fn an_empty_session_key_fails_the_run() {
     let h = Harness::new(
-        "key := \"\"\nnotes := claude.session(coder, key=key)\nask notes(\"never sent\")",
+        "key := \"\"\nnotes := claude.session(coder, key=key)\n_ = ask notes(\"never sent\")",
         CODERS,
     );
     assert_eq!(
@@ -6394,7 +6397,7 @@ fn an_empty_session_key_fails_the_run() {
 #[test]
 fn a_session_opens_for_any_declared_kind_that_has_one() {
     let h = Harness::new(
-        "chat := quill.session(scribe, key=\"notes — メモ ✓\")\nask chat(\"one\")\nask chat(\"two\")\nfresh := quill.session(scribe)\nask fresh(\"three\")\nlocal := quill.agent(timeout=1m)\nask (quill.session(local))(\"four\")\nask scribe(\"five\")",
+        "chat := quill.session(scribe, key=\"notes — メモ ✓\")\n_ = ask chat(\"one\")\n_ = ask chat(\"two\")\nfresh := quill.session(scribe)\n_ = ask fresh(\"three\")\nlocal := quill.agent(timeout=1m)\n_ = ask (quill.session(local))(\"four\")\n_ = ask scribe(\"five\")",
         "\nscribe :: agent(quill) { timeout 5m }\n",
     );
     for _ in 0..5 {
@@ -6424,7 +6427,7 @@ fn a_session_opens_for_any_declared_kind_that_has_one() {
     );
 
     let h = Harness::new(
-        "key := \"\"\nnotes := quill.session(scribe, key=key)\nask notes(\"never sent\")",
+        "key := \"\"\nnotes := quill.session(scribe, key=key)\n_ = ask notes(\"never sent\")",
         "\nscribe :: agent(quill) { timeout 5m }\n",
     );
     assert_eq!(
@@ -6444,7 +6447,7 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
     // two agents. Held in a map or a struct field, a session sends on the same
     // conversation.
     let h = Harness::new(
-        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{list.contains(both, b)} #{list.contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\nask a(\"one\")\nask (by_name[\"first\"] ?? a)(\"two\")\nask pair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
+        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{list.contains(both, b)} #{list.contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\n_ = ask a(\"one\")\n_ = ask (by_name[\"first\"] ?? a)(\"two\")\n_ = ask pair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
         &format!("{CODERS}\ncritic :: agent(claude) {{ timeout 5m }}\n\nPair :: struct {{\n  chat: claude.Session,\n  label: str,\n}}\n"),
     );
     for _ in 0..3 {
@@ -6469,8 +6472,8 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
     // through a parameter and a session as well. A local of values known at load is the
     // agent the load declared, as a `::` one is.
     let h = Harness::new(
-        "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(model=\"haiku\")\nask plain(\"hi\")",
-        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.High\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  consult(writer)\n  chat := claude.session(writer)\n  ask chat(\"again\")\n  return ok(ask writer(\"write one line about #{model}\")) ?? fail(\"no line\")\n}\n\nconsult :: proc(a: claude.Agent) {\n  ask a(\"through a parameter\")\n}\n",
+        "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(model=\"haiku\")\n_ = ask plain(\"hi\")",
+        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.High\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  consult(writer)\n  chat := claude.session(writer)\n  _ = ask chat(\"again\")\n  return ok(ask writer(\"write one line about #{model}\")) ?? fail(\"no line\")\n}\n\nconsult :: proc(a: claude.Agent) {\n  _ = ask a(\"through a parameter\")\n}\n",
     );
     for _ in 0..7 {
         h.worker.push(RunOutcome::finished());
@@ -6535,7 +6538,7 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
 #[test]
 fn a_local_agent_whose_timeout_is_no_time_fails_the_run_when_it_is_made() {
     let h = Harness::new(
-        "t := 0s\nwriter := claude.agent(model=\"opus\", timeout=t)\nask writer(\"never sent\")",
+        "t := 0s\nwriter := claude.agent(model=\"opus\", timeout=t)\n_ = ask writer(\"never sent\")",
         "",
     );
     assert_eq!(
@@ -6550,7 +6553,7 @@ fn a_local_agent_whose_allow_rule_refuses_nothing_fails_the_run_when_it_is_made(
     // The rule is known only when the run makes the agent, so the checker cannot see it;
     // the made agent fails with the words the checker would have used.
     let h = Harness::new(
-        "rules := [ \"Read\", \"Bash(make — 日本 *)\" ]\nwriter := claude.agent(permission_mode=Bypass_Permissions, allow=rules)\nask writer(\"never sent\")",
+        "rules := [ \"Read\", \"Bash(make — 日本 *)\" ]\nwriter := claude.agent(permission_mode=Bypass_Permissions, allow=rules)\n_ = ask writer(\"never sent\")",
         "",
     );
     assert_eq!(
@@ -6565,7 +6568,7 @@ fn a_local_agent_whose_allow_rule_refuses_nothing_fails_the_run_when_it_is_made(
 
 /// The claude agent `coder` and the codex agent `reviewer` with a model and an effort each,
 /// and `consult`, which asks an agent it is passed with settings of its own, then without.
-const TUNED: &str = "\ncoder :: agent(claude) { model \"sonnet\"; effort Medium; timeout 20m }\n\nreviewer :: agent(codex) { model \"gpt-5.1-codex\"; effort Low }\n\nconsult :: proc(a: claude.Agent) {\n  ask a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=Max)\n  ask a(\"again\")\n}\n";
+const TUNED: &str = "\ncoder :: agent(claude) { model \"sonnet\"; effort Medium; timeout 20m }\n\nreviewer :: agent(codex) { model \"gpt-5.1-codex\"; effort Low }\n\nconsult :: proc(a: claude.Agent) {\n  _ = ask a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=Max)\n  _ = ask a(\"again\")\n}\n";
 
 #[test]
 fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
@@ -6573,7 +6576,7 @@ fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
     // next call without them runs it as declared, or as a local's call made it. On a
     // session, the conversation is the same either way.
     let h = Harness::new(
-        "ask coder(\"one\", model=\"opus\", effort=High)\nask coder(\"two\")\nask reviewer(\"three\", model=\"gpt-5.1-codex-mini\", effort=Xhigh)\nask reviewer(\"four\")\nconsult(coder)\nchat := claude.session(coder, key=\"notes — メモ\")\nask chat(\"five\", effort=Low)\nask chat(\"six\")\ne := claude.Effort.Low\nlocal := claude.agent(model=\"haiku\", effort=e)\nask local(\"seven\", effort=High)\nask local(\"eight\")",
+        "_ = ask coder(\"one\", model=\"opus\", effort=High)\n_ = ask coder(\"two\")\n_ = ask reviewer(\"three\", model=\"gpt-5.1-codex-mini\", effort=Xhigh)\n_ = ask reviewer(\"four\")\nconsult(coder)\nchat := claude.session(coder, key=\"notes — メモ\")\n_ = ask chat(\"five\", effort=Low)\n_ = ask chat(\"six\")\ne := claude.Effort.Low\nlocal := claude.agent(model=\"haiku\", effort=e)\n_ = ask local(\"seven\", effort=High)\n_ = ask local(\"eight\")",
         TUNED,
     );
     for _ in 0..10 {
@@ -6661,7 +6664,7 @@ fn a_call_with_a_timeout_times_out_at_it() {
 
 #[test]
 fn a_call_timeout_known_when_it_runs_must_be_above_0s() {
-    let h = Harness::new("t := 0s\nask coder(\"never sent\", timeout=t)", TUNED);
+    let h = Harness::new("t := 0s\n_ = ask coder(\"never sent\", timeout=t)", TUNED);
     assert_eq!(
         h.run(),
         h.fault("coder(\"never sent\"", "timeout must be longer than 0s")
@@ -6676,8 +6679,8 @@ fn sends_on_one_conversation_run_one_at_a_time() {
     // another agent, is another conversation.)
     let critic = format!("{CODERS}\ncritic :: agent(claude) {{ timeout 5m }}\n");
     let rows = [
-        "chat := claude.session(coder)\nparallel {\n  ask chat(\"a ✓\")\n  ask chat(\"b ✓\")\n}",
-        "x := claude.session(coder, key=\"notes\")\ny := claude.session(coder, key=\"notes\")\nz := claude.session(critic, key=\"notes\")\nparallel {\n  ask x(\"a\")\n  ask y(\"b\")\n}",
+        "chat := claude.session(coder)\nparallel {\n  _ = ask chat(\"a ✓\")\n  _ = ask chat(\"b ✓\")\n}",
+        "x := claude.session(coder, key=\"notes\")\ny := claude.session(coder, key=\"notes\")\n_z := claude.session(critic, key=\"notes\")\nparallel {\n  _ = ask x(\"a\")\n  _ = ask y(\"b\")\n}",
     ];
     for body in rows {
         let h = Harness::new(body, &critic);
@@ -6698,7 +6701,7 @@ fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
     // waits its turn; the run is stopped then. The waiting send ends `stopped` and the
     // worker never sees it, though it got the conversation once the first was done.
     let h = Harness::new(
-        "chat := claude.session(coder)\nparallel {\n  ask chat(\"a ✓\")\n  ask chat(\"b ✓\")\n}",
+        "chat := claude.session(coder)\nparallel {\n  _ = ask chat(\"a ✓\")\n  _ = ask chat(\"b ✓\")\n}",
         CODERS,
     );
     h.worker.set_dwell(Duration::from_millis(300));
@@ -6729,7 +6732,7 @@ fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
 #[test]
 fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
     let h = Harness::new(
-        "ask builder(\"top\")\nconsult()",
+        "_ = ask builder(\"top\")\nconsult()",
         &format!("{AGENTS}\nconsult :: proc() {{\n  _ = ask reviewer(\"from a proc\")\n  $ echo #{{reviewer.turns}}\n}}\n"),
     );
     h.worker.push(RunOutcome::Finished {
@@ -7094,8 +7097,8 @@ struct FsWrite {
 /// `force` restores the no-op-on-absent reading but not a wrong-kind
 /// target, `recursive` takes a non-empty tree, `parents` is idempotent and makes missing
 /// parents, and a write never makes its parent. A write's text reads back byte for
-/// byte, and a second write replaces the whole of the first. Alone, a failing call is
-/// dropped and the run goes on (§7.9).
+/// byte, and a second write replaces the whole of the first. Dropped with `_ =`, a failing
+/// call leaves the run going (§7.9).
 #[test]
 fn each_fs_write_ends_as_its_target_and_flags_say() {
     let rows = [
@@ -7262,7 +7265,7 @@ wrote := match fs.write_file("notes ünï/plan ✓.md", text) {
 }
 back := ok(fs.read_file("notes ünï/plan ✓.md")) ?? "unread"
 $ printf %s #{wrote} #{back == text} #{back}
-fs.write_file("notes ünï/plan ✓.md", "second")
+_ = fs.write_file("notes ünï/plan ✓.md", "second")
 again := ok(fs.read_file("notes ünï/plan ✓.md")) ?? "unread"
 $ printf %s #{again}"##,
         "",
@@ -7282,9 +7285,9 @@ $ printf %s #{again}"##,
         NodeStatus::Ok
     );
 
-    // Alone, one failing call of each verb is dropped, and the run goes on (§7.9).
+    // Dropped with `_ =`, one failing call of each verb leaves the run going (§7.9).
     let h = Harness::new(
-        "fs.remove_file(\"gone.txt\")\nfs.remove_dir(\"gone\")\nfs.make_dir(\"logs/today\")\nfs.write_file(\"gone ünï/bare ✓.md\", \"x\")\n_ = fs.write_file(\"gone ünï/plan ✓.md\", \"x\")\n$ echo after",
+        "_ = fs.remove_file(\"gone.txt\")\n_ = fs.remove_dir(\"gone\")\n_ = fs.make_dir(\"logs/today\")\n_ = fs.write_file(\"gone ünï/bare ✓.md\", \"x\")\n_ = fs.write_file(\"gone ünï/plan ✓.md\", \"x\")\n$ echo after",
         "",
     );
     h.fs.mkdir("/work");
@@ -7624,7 +7627,7 @@ fn each_fs_copy_move_append_and_link_ends_as_it_says() {
 fn fs_scopes_move_into_a_temp_dir_and_hold_a_lock() {
     let h = Harness::new(
         r#"with fs.temp_dir() {
-  fs.write_file("rapport — 日本.md", "x")
+  _ = fs.write_file("rapport — 日本.md", "x")
   $ echo #{path.abs("rapport — 日本.md")}
 }
 leave()
@@ -7675,14 +7678,14 @@ with fs.lock("ビルド.lock") {
 const NOTES_TEXT: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n";
 
 /// `git.fetch` runs its command line (each argument quoted, bounded at 10m, in the run's
-/// directory) as a `Cmd` node, reads `ok` and `code`, and alone a failure is dropped
-/// (§7.9). Each end of `git.is_merged`'s `merge-base --is-ancestor` is a result, never a
-/// fault: `Ok` of the answer for exit 0 or 1, else `Err` of a `git.Error` naming the exit and
-/// git's stderr, or the end alone when there is no stderr.
+/// directory) as a `Cmd` node, reads `ok` and `code`, and dropped with `_ =` a failure
+/// leaves the run going (§7.9). Each end of `git.is_merged`'s `merge-base --is-ancestor` is a
+/// result, never a fault: `Ok` of the answer for exit 0 or 1, else `Err` of a `git.Error` naming
+/// the exit and git's stderr, or the end alone when there is no stderr.
 #[test]
 fn git_calls_run_their_command_line_and_read_its_end() {
     let h = Harness::new(
-        "r := git.fetch(\"origin\", \"feat/ünï it's\")\nfetched := match r {\n  Ok(_) => true\n  Err(_) => false\n}\ncode := match r {\n  Ok(_) => 0\n  Err(e) => e.code\n}\n$ echo #{fetched} #{code}\ngit.fetch(\"origin\", \"feat/ünï it's\")\n$ echo after",
+        "r := git.fetch(\"origin\", \"feat/ünï it's\")\nfetched := match r {\n  Ok(_) => true\n  Err(_) => false\n}\ncode := match r {\n  Ok(_) => 0\n  Err(e) => e.code\n}\n$ echo #{fetched} #{code}\n_ = git.fetch(\"origin\", \"feat/ünï it's\")\n$ echo after",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());
@@ -8166,7 +8169,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
     // is refused by the supervisor's ack: an error the caller sees, its node failed, and
     // an ignored one dropped (§7.9).
     let h = Harness::new(
-        "r := afkd.start(\"web\", wait=true)\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\nafkd.start(\"web\", wait=true)\n$ echo after",
+        "r := afkd.start(\"web\", wait=true)\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\n_ = afkd.start(\"web\", wait=true)\n$ echo after",
         WEB,
     );
     let (ctx, rx) = h.controlled();
@@ -8212,7 +8215,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
 #[test]
 fn daemon_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
-        "r := afkd.stop(\"web\", wait=true, timeout=30s)\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\nafkd.stop(\"web\", wait=true, timeout=30s)\n$ echo after",
+        "r := afkd.stop(\"web\", wait=true, timeout=30s)\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\n_ = afkd.stop(\"web\", wait=true, timeout=30s)\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
@@ -8349,7 +8352,7 @@ fn a_computed_name_of_a_service_the_daemon_runs_still_reaches_it() {
     // itself, the base of `pool`'s live copies, and one copy by its own name, each to its
     // whole family.
     let mut h = Harness::new(
-        "w := \"web\"\nafkd.stop(\"#{w}\")\np := \"pool\"\nafkd.restart(\"#{p}\")\ni := 1\nafkd.run(\"pool.#{i}\")",
+        "w := \"web\"\n_ = afkd.stop(\"#{w}\")\np := \"pool\"\n_ = afkd.restart(\"#{p}\")\ni := 1\n_ = afkd.run(\"pool.#{i}\")",
         WEB,
     );
     h.daemon_services
@@ -8403,7 +8406,7 @@ fn a_call_waits_only_when_it_says_wait_true() {
     // deferred.
     let h = Harness::new(
         "halt(self)",
-        "halt :: proc(s: afkd.Service, wait := false) {\n  afkd.stop(s.name, wait=wait)\n}\n",
+        "halt :: proc(s: afkd.Service, wait := false) {\n  _ = afkd.stop(s.name, wait=wait)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
@@ -8464,7 +8467,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
 
     // A copy naming its family base defers too, and reaches every copy; a failed slot
     // still sends what it deferred.
-    let h = Harness::new("afkd.restart(\"site\")\nfail(\"boom\")", "");
+    let h = Harness::new("_ = afkd.restart(\"site\")\nfail(\"boom\")", "");
     let (ctx, rx) = h.controlled();
     assert_eq!(
         h.run_over(&h.commands, &ctx.with_service("site.1")),
@@ -8479,7 +8482,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
     // Waiting on it, through a parameter the checker cannot see through, fails.
     let h = Harness::new(
         "bounce(self)",
-        "bounce :: proc(s: afkd.Service) {\n  afkd.restart(s.name, wait=true)\n}\n",
+        "bounce :: proc(s: afkd.Service) {\n  _ = afkd.restart(s.name, wait=true)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(
@@ -8918,7 +8921,7 @@ const HEAVY: &str = "\nheavy :: queue {\n  capacity 3\n}\n";
 #[test]
 fn daemon_set_capacity_sets_a_lanes_capacity() {
     let h = Harness::new(
-        "afkd.set_capacity(\"heavy\", 1)\nafkd.set_capacity(\"heavy\", 0)\nn := 40\nr := afkd.set_capacity(\"heavy\", n)\nm := -1\nq := afkd.set_capacity(\"heavy\", m)\nmatch r {\n  Ok() => { }\n  Err(r_err) => match q {\n    Ok() => { }\n    Err(q_err) => {\n      $ echo [#{r_err.service}] #{r_err.message} #{q_err.message}\n    }\n  }\n}\nafkd.set_capacity(\"heavy\", n)\n$ echo after",
+        "_ = afkd.set_capacity(\"heavy\", 1)\n_ = afkd.set_capacity(\"heavy\", 0)\nn := 40\nr := afkd.set_capacity(\"heavy\", n)\nm := -1\nq := afkd.set_capacity(\"heavy\", m)\nmatch r {\n  Ok() => { }\n  Err(r_err) => match q {\n    Ok() => { }\n    Err(q_err) => {\n      $ echo [#{r_err.service}] #{r_err.message} #{q_err.message}\n    }\n  }\n}\n_ = afkd.set_capacity(\"heavy\", n)\n$ echo after",
         HEAVY,
     );
     // The bare one out of range is dropped, and the run goes on (§7.9).
@@ -8952,7 +8955,7 @@ fn daemon_set_capacity_sets_a_lanes_capacity() {
 #[test]
 fn daemon_reset_capacity_restores_the_declared_capacity() {
     let h = Harness::new(
-        &with_worked("afkd.set_capacity(\"heavy\", 1)\nr := afkd.reset_capacity(\"heavy\")\n$ echo #{worked(r)}"),
+        &with_worked("_ = afkd.set_capacity(\"heavy\", 1)\nr := afkd.reset_capacity(\"heavy\")\n$ echo #{worked(r)}"),
         HEAVY,
     );
     assert_eq!(h.run_in_daemon(), Signal::Proceed);
@@ -8961,7 +8964,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 
     // An interpreter given no lanes cannot restore one.
     let mut h = Harness::new(
-        "r := afkd.reset_capacity(\"heavy\")\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo [#{e.service}] #{e.message}\n  }\n}\nafkd.reset_capacity(\"heavy\")\n$ echo after",
+        "r := afkd.reset_capacity(\"heavy\")\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo [#{e.service}] #{e.message}\n  }\n}\n_ = afkd.reset_capacity(\"heavy\")\n$ echo after",
         HEAVY,
     );
     h.queues.clear();
@@ -8977,7 +8980,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 /// name spelling another configuration's, itself, and a proc that sends to an agent in a
 /// sandbox.
 const NAMED_WITHIN: [&str; 2] = [
-    "afkd.start(\"builder\")\nother := \"ops/builder\"\nafkd.stop(other)\nafkd.set_capacity(\"heavy\", 3)\nn := ok(afkd.get_capacity(\"heavy\")) ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\nafkd.restart(self)\n$ echo #{n} #{worked(r)}",
+    "_ = afkd.start(\"builder\")\nother := \"ops/builder\"\n_ = afkd.stop(other)\n_ = afkd.set_capacity(\"heavy\", 3)\nn := ok(afkd.get_capacity(\"heavy\")) ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\n_ = afkd.restart(self)\n$ echo #{n} #{worked(r)}",
     "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: jail {\n  network []\n}\n\nreviewer :: agent(claude) {\n  timeout 5m\n}\n\nhelper :: proc() {\n  jailed strict {\n    _ = ask reviewer(\"レビュー — 見直し\")\n  }\n}\n",
 ];
 
@@ -8997,7 +9000,7 @@ fn run_controlled(h: &Harness, service: &str) -> (Signal, Vec<ControlRequest>) {
 }
 
 /// A service of a package named by a path, which calls its package's proc and names `self`.
-const NESTED_PACKAGE: &str = "import \"afkd\"; import \"svc:manual\"\n\nhelper :: proc() {\n  $ echo helped\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper()\n    afkd.restart(self)\n  }\n}\n";
+const NESTED_PACKAGE: &str = "import \"afkd\"; import \"svc:manual\"\n\nhelper :: proc() {\n  $ echo helped\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper()\n    _ = afkd.restart(self)\n  }\n}\n";
 
 #[test]
 fn a_service_of_a_package_named_by_a_path_resolves_its_names_bare_and_under_a_configuration() {
@@ -10109,9 +10112,12 @@ fn csv_separator_faults_fail_the_run() {
     // A separator made at run time that is not one character other than a quote or a line
     // break fails the run, named for the function, for `encode` too (§14.16).
     for (call, name) in [
-        (r#"out := csv.decode("a;b\n", sep=sep)"#, "decode"),
-        (r#"out := csv.decode_rows("a;b\n", sep=sep)"#, "decode_rows"),
-        (r#"out := csv.encode([ [ "a" ] ], sep=sep)"#, "encode"),
+        (r#"_out := csv.decode("a;b\n", sep=sep)"#, "decode"),
+        (
+            r#"_out := csv.decode_rows("a;b\n", sep=sep)"#,
+            "decode_rows",
+        ),
+        (r#"_out := csv.encode([ [ "a" ] ], sep=sep)"#, "encode"),
     ] {
         for (stdout, shown) in [(";;", r#"";;""#), ("\r", r#""\r""#), ("日本", r#""日本""#)] {
             let h = Harness::new(
@@ -10411,10 +10417,10 @@ fn a_negative_http_timeout_fails_the_run() {
     // A timeout made at run time that is below zero is a fault in the program, worded as
     // `afkd.*`'s, and nothing is sent; `0s` is the client's to answer (§14.17).
     for (call, name) in [
-        (r"r := net.http_get(u, timeout=t)", "http_get"),
-        (r#"r := net.http_post(u, "{}", timeout=t)"#, "http_post"),
+        (r"_r := net.http_get(u, timeout=t)", "http_get"),
+        (r#"_r := net.http_post(u, "{}", timeout=t)"#, "http_post"),
         (
-            r#"r := net.http_request("PUT", u, timeout=t)"#,
+            r#"_r := net.http_request("PUT", u, timeout=t)"#,
             "http_request",
         ),
     ] {
@@ -10923,8 +10929,8 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         &kanban(
             "import \"@test/kanban\"",
             r#"  on_claim proc(card: kanban.Card) {
-    kanban.move_to("In Progress — 進行中 ✓", at=Top)
-    kanban.add_member("afkd-bot ✓")
+    _ = kanban.move_to("In Progress — 進行中 ✓", at=Top)
+    _ = kanban.add_member("afkd-bot ✓")
     match kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2]) {
       Ok() => { }
       Err(r) => {
@@ -11068,12 +11074,12 @@ const DIGEST: &str = r#"import "afkd"; import "svc:manual"
 import "@test/kanban"
 
 ping :: proc() {
-  kanban.note("from a proc — プロック ✓\nsecond line `$(id)`", labels=["proc"])
+  _ = kanban.note("from a proc — プロック ✓\nsecond line `$(id)`", labels=["proc"])
 }
 
 digest :: service(manual) {
   on_run proc(run: afkd.Run) {
-    kanban.note("from on_run — 実行 ✓", labels=["on_run"])
+    _ = kanban.note("from on_run — 実行 ✓", labels=["on_run"])
     ping()
   }
 }
@@ -11085,7 +11091,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
         "daemon.afk",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim proc(card: kanban.Card) {\n    kanban.comment(\"claimed — 取得 ✓\")\n  }",
+            "  on_claim proc(card: kanban.Card) {\n    _ = kanban.comment(\"claimed — 取得 ✓\")\n  }",
         ),
     )])
     .with_plugin_calls(RecordingCalls::default());
@@ -11128,7 +11134,7 @@ site :: service(manual) {
         $ echo #{r.message}
       }
     }
-    kanban.note("unread ✓")
+    _ = kanban.note("unread ✓")
     $ echo after
   }
 }
@@ -11196,8 +11202,8 @@ fn a_returning_actions_handle_reads_as_a_received_one() {
     if made == card {
       $ echo same
     }
-    kanban.archive(made)
-    kanban.archive(card)
+    _ = kanban.archive(made)
+    _ = kanban.archive(card)
     $ echo #{made.url}
   }
   Err(e) => fail(e.message)
@@ -11349,9 +11355,9 @@ site :: service(manual) {
           $ echo #{c.key} #{c.title}
         }
         if len(cards) > 1 {
-          kanban.link("blocks — 先", cards[1] ?? fail("no second"), to=cards[0] ?? fail("no first"))
+          _ = kanban.link("blocks — 先", cards[1] ?? fail("no second"), to=cards[0] ?? fail("no first"))
         }
-        kanban.link("alone", cards[0] ?? fail("no first"))
+        _ = kanban.link("alone", cards[0] ?? fail("no first"))
       }
       Err(e) => {
         $ echo refused #{e.message}
@@ -11568,7 +11574,7 @@ impl RecordingActions {
 
 /// `site`'s body for the scope tests: a `with kanban.lock(card)` whose first and last
 /// statements are actions, so the log shows the scope around them, then a command.
-const LOCKED: &str = "with kanban.lock(card) {\n  kanban.note(\"first — 中 ✓\\nline two\")\n  $ echo in\n  kanban.note(\"last\")\n}\n$ echo after";
+const LOCKED: &str = "with kanban.lock(card) {\n  _ = kanban.note(\"first — 中 ✓\\nline two\")\n  $ echo in\n  _ = kanban.note(\"last\")\n}\n$ echo after";
 
 #[test]
 fn a_plugin_withable_runs_its_block_inside_the_plugins_scope() {
@@ -11663,7 +11669,7 @@ fn a_plugin_call_is_a_node_opened_after_its_reply_masked_what_the_reply_register
     let h = Harness::files(&[(
         "daemon.afk",
         &kanban_run(
-            "kanban.note(\"pa\\\"ss\\nword — 日本\", labels=[\"a\"])\n$ echo after",
+            "_ = kanban.note(\"pa\\\"ss\\nword — 日本\", labels=[\"a\"])\n$ echo after",
             "",
         ),
     )]);
@@ -11693,7 +11699,7 @@ fn a_plugin_action_that_fails_closes_its_node_failed_with_why() {
     let h = Harness::files(&[(
         "daemon.afk",
         &kanban_run(
-            "match kanban.comment(\"hej — 日本\", 3) {\n  Ok() => { }\n  Err(r) => {\n    $ echo #{r.message}\n  }\n}\nkanban.frobnicate()\n$ echo never",
+            "match kanban.comment(\"hej — 日本\", 3) {\n  Ok() => { }\n  Err(r) => {\n    $ echo #{r.message}\n  }\n}\n_ = kanban.frobnicate()\n$ echo never",
             "",
         ),
     )]);
@@ -13484,7 +13490,7 @@ fn closed_status(h: &Harness, id: u64) -> NodeStatus {
 #[test]
 fn a_jailed_runs_lifecycle_calls_as_a_bare_one() {
     let [bare, jailed] = bare_and_jailed(
-        "afkd.start(\"builder\")\nafkd.stop(\"builder\")\nafkd.stop(self)\n$ echo after",
+        "_ = afkd.start(\"builder\")\n_ = afkd.stop(\"builder\")\n_ = afkd.stop(self)\n$ echo after",
         "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
     );
     let mut runs = Vec::new();
@@ -13622,7 +13628,7 @@ fn tree_shape(h: &Harness, root: Option<&str>) -> Vec<(String, String, String)> 
 #[test]
 fn a_jailed_body_keeps_the_bare_trace_tree_on_unique_ids() {
     let [bare, jailed] = bare_and_jailed(
-        "$ echo ünï 日本\ngreet(\"Zoë ✓\")\nwith fs.temp_dir() {\n  $ echo drin — 中\n}\nsh(\"false — 失敗\")\nparallel {\n  $ echo a\n  $ echo b\n}\njailed inner {\n  $ echo innen — 内\n}",
+        "$ echo ünï 日本\ngreet(\"Zoë ✓\")\nwith fs.temp_dir() {\n  $ echo drin — 中\n}\n_ = sh(\"false — 失敗\")\nparallel {\n  $ echo a\n  $ echo b\n}\njailed inner {\n  $ echo innen — 内\n}",
         "\ngreet :: proc(who: str) {\n  $ echo hallo #{who}\n}\n\ninner :: jail {\n  network []\n}\n",
     );
     for h in [&bare, &jailed] {
@@ -13666,7 +13672,7 @@ fn branch_tokens_and_session_keys_stay_unique_across_a_jail() {
     // A key-less session and a `parallel` in the jail, and the same after it, draw from the
     // run's one pair of counters, however far the jail's own snapshot of them had got.
     let h = Harness::new(
-        "jailed box {\n  one := claude.session(coder)\n  ask one(\"in the jail — 中\")\n  parallel {\n    $ echo a\n    $ echo b\n  }\n}\ntwo := claude.session(coder)\nask two(\"after the jail\")\nparallel {\n  $ echo c\n  $ echo d\n}",
+        "jailed box {\n  one := claude.session(coder)\n  _ = ask one(\"in the jail — 中\")\n  parallel {\n    $ echo a\n    $ echo b\n  }\n}\ntwo := claude.session(coder)\n_ = ask two(\"after the jail\")\nparallel {\n  $ echo c\n  $ echo d\n}",
         &format!("{CODERS}\nbox :: jail {{\n  network []\n}}\n"),
     );
     for _ in 0..2 {
@@ -13694,7 +13700,7 @@ fn branch_tokens_and_session_keys_stay_unique_across_a_jail() {
 #[test]
 fn a_jails_spending_and_usage_fold_into_the_run() {
     let h = Harness::new(
-        "ask builder(\"before\")\njailed box {\n  ask builder(\"inside\")\n  $ echo #{builder.turns}\n}\n$ echo #{builder.turns}",
+        "_ = ask builder(\"before\")\njailed box {\n  _ = ask builder(\"inside\")\n  $ echo #{builder.turns}\n}\n$ echo #{builder.turns}",
         &format!("{AGENTS}\nbox :: jail {{\n  network []\n}}\n"),
     );
     h.worker.push(finished(Some(3), Some(0.25), "", None));
@@ -13808,7 +13814,7 @@ impl Worker for PanickingWorker {
 #[test]
 fn a_panic_in_a_jails_request_is_raised_in_the_run() {
     let h = Harness::new(
-        "_ = true\njailed box {\n  ask builder(\"go — 行\")\n}",
+        "_ = true\njailed box {\n  _ = ask builder(\"go — 行\")\n}",
         &format!("{AGENTS}\nbox :: jail {{\n  network []\n}}\n"),
     );
     let body = Harness::slot(h.service("site").on_trigger.as_ref());
@@ -13891,7 +13897,8 @@ fn unconfined_nodes(h: &Harness) -> Vec<Vec<String>> {
         .collect()
 }
 
-const IN_PLACE_SLOT: &str = "ask builder(\"fix the ünï 日本 test\")\n$ echo 外\nsh(\"pwd\")";
+const IN_PLACE_SLOT: &str =
+    "_ = ask builder(\"fix the ünï 日本 test\")\n$ echo 外\n_ = sh(\"pwd\")";
 
 #[test]
 fn a_service_in_the_built_in_jail_runs_in_place() {
@@ -13933,7 +13940,7 @@ fn a_service_in_the_built_in_jail_runs_in_place() {
 
 #[test]
 fn a_jailed_unconfined_block_runs_in_place() {
-    let slot = "jailed unconfined {\n  ask builder(\"fix the ünï 日本 test\")\n  $ echo 外\n  sh(\"pwd\")\n}\nr := jailed unconfined {\n  $ make\n  \"レポート ✓\"\n}\n$ echo #{r}";
+    let slot = "jailed unconfined {\n  _ = ask builder(\"fix the ünï 日本 test\")\n  $ echo 外\n  _ = sh(\"pwd\")\n}\nr := jailed unconfined {\n  $ make\n  \"レポート ✓\"\n}\n$ echo #{r}";
     let h = Harness::files(&[("daemon.afk", &built_in_jail_service(None, slot))]);
     h.worker.push(RunOutcome::finished());
     let (signal, runs) = run_counting_jails(&h);
@@ -13964,7 +13971,7 @@ fn a_jailed_unconfined_block_runs_in_place() {
 
 #[test]
 fn a_jailed_unconfined_inside_a_jail_keeps_the_jail() {
-    let slot = "$ echo before\njailed box {\n  jailed unconfined {\n    ask builder(\"fix the ünï 日本 test\")\n    $ echo b\n  }\n}";
+    let slot = "$ echo before\njailed box {\n  jailed unconfined {\n    _ = ask builder(\"fix the ünï 日本 test\")\n    $ echo b\n  }\n}";
     let h = Harness::files(&[("daemon.afk", &built_in_jail_service(None, slot))]);
     h.worker.push(RunOutcome::finished());
     let (signal, runs) = run_counting_jails(&h);
@@ -13978,7 +13985,7 @@ fn a_jailed_unconfined_inside_a_jail_keeps_the_jail() {
 
 #[test]
 fn a_jailed_unconfined_in_a_jailed_service_keeps_its_jail() {
-    let slot = "jailed unconfined {\n  ask builder(\"fix the ünï 日本 test\")\n  $ echo b\n}";
+    let slot = "jailed unconfined {\n  _ = ask builder(\"fix the ünï 日本 test\")\n  $ echo b\n}";
     let h = Harness::files(&[("daemon.afk", &built_in_jail_service(Some("box"), slot))]);
     assert_eq!(h.service("site").sandbox.as_deref(), Some("box"));
     h.worker.push(RunOutcome::finished());

@@ -320,7 +320,7 @@ fn a_member_s_word_is_left_to_the_checker_and_reported_once() {
     // the checker, which finds no enum expected where `x := High` stands and reports it, and
     // that is the one diagnostic, with the enum written in full. `Err(…)` is the same for a
     // result, and a misspelt `Errr(…)` is no member's, so the resolver's own unknown name.
-    let src = "Level :: enum { High }\n\nx :: proc() {\n  y := High\n}\n";
+    let src = "Level :: enum { High }\n\nx :: proc() {\n  _y := High\n}\n";
     let dir = config_dir(&[("daemon.afk", src)]);
     let report = typecheck(dir.path(), &[], &[]);
     assert_eq!(report.matches("error: ").count(), 1, "{report}");

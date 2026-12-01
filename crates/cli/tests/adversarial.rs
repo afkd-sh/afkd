@@ -978,7 +978,9 @@ fn size() -> Vec<Adversary> {
         ),
         Adversary::new(
             "size/100000_locals_each_reading_the_first",
-            entry(on_run(&many(|i| format!("    x{i} := {i}\n    _ = x0\n")))),
+            entry(on_run(&many(|i| {
+                format!("    _x{i} := {i}\n    _ = _x0\n")
+            }))),
             Expect::Clean,
         ),
         // An `sh` call that runs a local reads one index of its body's assignments, built

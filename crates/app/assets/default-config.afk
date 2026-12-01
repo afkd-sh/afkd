@@ -146,13 +146,13 @@ welcome :: service(interval) {
 //   // `jailed` runs a block inside a jail. Here every command and agent inside is
 //   // confined to `repo_only`.
 //   jailed repo_only {
-//     // 1) Plan the work. `#{...}` interpolates a value into a string.
-//     ask planner("Read #{task} and write a plan to plan.md. Do not write code yet.")
+//     // 1) Plan the work. `#{...}` interpolates a value; `_ =` drops a result on purpose.
+//     _ = ask planner("Read #{task} and write a plan to plan.md. Do not write code yet.")
 //
 //     // 2) Implement inside a throwaway git worktree cut from origin/main, up to 3 tries.
 //     with git.worktree("origin/main") {
 //       for _ in 0..<3 {
-//         ask coder("Implement the plan in plan.md. Keep changes minimal and tested.")
+//         _ = ask coder("Implement the plan in plan.md. Keep changes minimal and tested.")
 //         // `sh` returns a result, `Ok` on exit 0; matching it never fails the run.
 //         match sh("cargo test") {
 //           Ok(_) => break
@@ -160,7 +160,7 @@ welcome :: service(interval) {
 //         }
 //       }
 //       // 3) A read-only review before handing the work off.
-//       ask reviewer("Review the diff for correctness and clarity. Do not modify anything.")
+//       _ = ask reviewer("Review the diff for correctness and clarity. Do not modify anything.")
 //     }
 //   }
 // }
@@ -183,7 +183,7 @@ welcome :: service(interval) {
 //
 //   // Once when the service starts, before the trigger arms: setup the runs assume.
 //   on_start proc() {
-//     fs.make_dir(".afkd/cache", parents=true)
+//     _ = fs.make_dir(".afkd/cache", parents=true)
 //     if fs.is_file(".env") {
 //       $ ./scripts/load-secrets.sh
 //     }
@@ -196,7 +196,7 @@ welcome :: service(interval) {
 //   // Once when the service stops - on every exit path, including a failed
 //   // `on_start`, so it is written to tolerate a half-finished setup.
 //   on_stop proc() {
-//     fs.remove_dir(".afkd/cache", recursive=true, force=true)
+//     _ = fs.remove_dir(".afkd/cache", recursive=true, force=true)
 //   }
 // }
 
@@ -214,7 +214,7 @@ welcome :: service(interval) {
 //   jail unconfined
 //
 //   on_run proc(_run) {
-//     ask reviewer("Summarize what changed since the last run and flag anything urgent.")
+//     _ = ask reviewer("Summarize what changed since the last run and flag anything urgent.")
 //   }
 // }
 

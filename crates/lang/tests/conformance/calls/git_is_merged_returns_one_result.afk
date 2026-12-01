@@ -11,7 +11,7 @@ landed :: proc(branch: str) -> bool {
   takes(git.is_merged(branch, into="master")) // error: expected bool, found result[bool, git.Error] // note: parameter _merged of takes is declared here (daemon.afk:21)
   // error-next: cannot interpolate a result[bool, git.Error] // hint: match it first, then interpolate the value
   $ echo #{git.is_merged("feat/ünï — 日本", into="master")}
-  git.is_merged(branch, into="main") // warning: the result[bool, git.Error] that git.is_merged returns is never used // hint: match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)
+  git.is_merged(branch, into="main") // error: the result[bool, git.Error] that git.is_merged returns is never used // hint: match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)
   _y := ok(git.is_merged(branch, into="master")) ?? false
   if git.is_merged(branch, into="master") == nil { return false } // error: result[bool, git.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(git.is_merged(branch, into="master")) ?? …
   _merged, _err := git.is_merged(branch, into="master") // error: git.is_merged(branch, into="master") gives one result[bool, git.Error], not 2 values // hint: match it: match git.is_merged(branch, into="master") { Ok(_merged) => …; Err(_err) => … }

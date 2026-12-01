@@ -982,7 +982,7 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
         "review",
         "manual",
         "",
-        "    fast := claude.agent(\"opus\")\n    \
+        "    _fast := claude.agent(\"opus\")\n    \
          _ = ask reviewer(\"review the diff — 差分 ✓\", \"opus\")\n    \
          _ = ask reviewer(\"review the diff — 差分 ✓\", 5m)\n    \
          _ = ask reviewer(\"review the diff — 差分 ✓\", [ 1 ])\n",
@@ -1024,7 +1024,7 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
         "review",
         "manual",
         "",
-        "    listed := claude.agent([ ])\n    \
+        "    _listed := claude.agent([ ])\n    \
          ping([ ])\n    \
          ping({ })\n    \
          _ = ask reviewer(\"review the diff — 差分 ✓\", [ ])\n",

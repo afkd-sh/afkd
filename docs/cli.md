@@ -400,7 +400,7 @@ config.
 | `fmt-marker` | Every `// fmt: off` and `// fmt: on` sits where `afkd fmt` reads it, and each `// fmt: on` ends a `// fmt: off`. |
 | `digit-grouping` | A number of five or more digits before any `.` groups them with `_`, as in `20_000`. |
 | `struct-constant-body` | A top-level constant of a struct is written as a settings body, not a struct literal. |
-| `unused-value` | A call's value is used, or dropped on purpose with `_ =`. |
+| `unused-value` | A call's value, other than a result, is used, or dropped on purpose with `_ =`. |
 | `never-runs` | No statement follows one that ends every path. |
 | `needless-return` | No proc ends its body, or a branch or arm that ends it, on a return that afkd fmt takes out. |
 | `sh-duplicates-std` | No `sh` or `exec` command does what a std call does. |
@@ -412,7 +412,6 @@ config.
 | `too-many-positionals` | A proc declares at most three positional parameters; the rest are named-only. |
 | `too-many-lines` | A proc body is at most 100 lines, blank and comment lines not counted. |
 | `unused-mut` | Every name declared `mut` is changed in its scope. |
-| `unused-variable` | Every local, loop variable and arm binding is read in its scope. |
 | `unused-parameter` | Every parameter of a proc, a slot and `main` is read in its body. |
 | `unused-declaration` | Every constant, proc, struct, enum, type alias, jail and queue is named outside its own body. |
 | `unused-import` | Every import is named in its file, or loads a package that declares a service. |
@@ -434,8 +433,10 @@ A line is counted in characters, not bytes, and without its line ending, so a li
 of 100 `å` passes and a CRLF file counts as an LF one. Code, strings, prose blocks
 and comments count alike.
 
-`unused-variable` and `unused-parameter` are warnings that `afkd validate` prints too:
-each names the unread name and hints `rename it _x if it is unread on purpose`, and a
+A local, a loop variable or a name a `match` arm binds that nothing reads is no lint
+finding but a load error, as a call's `result` that nothing reads is: `afkd validate`
+refuses the config. `unused-parameter` is the warning `afkd validate` prints too. Each
+names the unread name and hints `rename it _x if it is unread on purpose`, and a
 name that starts with `_` is never reported. A `~` named-only parameter is exempt, since
 its name is part of its proc's type, and a `mut` parameter the proc writes or passes on
 with `mut` counts as read. A script's `main` that never reads `args` is hinted to drop
@@ -473,10 +474,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 32 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 33
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 32
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not

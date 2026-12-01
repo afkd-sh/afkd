@@ -149,7 +149,7 @@ develop :: service(kanban) {{
 
   on_run proc(run: afkd.Run, card: kanban.Card) {{
     with kanban.lock(card) {{
-      kanban.note("inside the lock — 鍵 ✓", labels=["in_lock"])
+      _ = kanban.note("inside the lock — 鍵 ✓", labels=["in_lock"])
     }}
   }}
 }}
@@ -161,7 +161,7 @@ digest :: service(interval) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
     with kanban.hold("{HOLD}") {{
-      kanban.note("inside the hold", labels=["in_hold"])
+      _ = kanban.note("inside the hold", labels=["in_hold"])
     }}
   }}
 }}

@@ -2153,14 +2153,12 @@ fn no_repo_afk_file_or_fence_has_code_that_never_runs() {
 #[test]
 fn no_repo_afk_file_or_fence_leaves_a_name_unread() {
     // No fence, example, gallery lesson or fixture binds a local or a parameter its code
-    // never reads (reference §16.4): what a reader copies lints clean. A name kept on purpose
-    // starts with `_`, as in `on_run proc(_run)`, so the scan is not vacuous: a fence that
-    // keeps one unread is found.
+    // never reads (reference §16.4): what a reader copies loads and lints clean. A local is
+    // a load error and a parameter a warning. A name kept on purpose starts with `_`, as in
+    // `on_run proc(_run)`, so the scan is not vacuous: a fence that keeps one unread is found.
     fn unread(diagnostic: &afkd_lang::Diagnostic) -> bool {
-        matches!(
-            diagnostic.lint,
-            Some(afkd_lang::Lint::UnusedVariable | afkd_lang::Lint::UnusedParameter)
-        )
+        afkd_lang::is_unread_local(diagnostic)
+            || diagnostic.lint == Some(afkd_lang::Lint::UnusedParameter)
     }
     let left = found_in_repo(unread);
     assert!(
@@ -2178,6 +2176,31 @@ fn no_repo_afk_file_or_fence_leaves_a_name_unread() {
         found_in_process("probe", &one, &plugins, unread).len(),
         1,
         "an unread parameter is found"
+    );
+}
+
+#[test]
+fn no_repo_afk_file_or_fence_leaves_a_result_unread() {
+    // No fence, example, gallery lesson or fixture runs a call that gives a `result` and
+    // never reads it (reference §4.2): a result is matched, or dropped on purpose with `_ =`.
+    // It is a load error, so what a reader copies loads. A fence shows its statements whole,
+    // so the scan is not vacuous: a block that holds one bare `sh(…)` is found.
+    let left = found_in_repo(afkd_lang::is_unread_result);
+    assert!(
+        left.is_empty(),
+        "{} result(s) are never read: match each, or drop it with _ =:\n\n{}",
+        left.len(),
+        left.join("\n")
+    );
+    let plugins = in_process_plugins();
+    let one = fence::Input::Block {
+        shape: Shape::Complete,
+        source: "ship :: proc() {\n  sh(\"make 日本\")\n}\n".to_owned(),
+    };
+    assert_eq!(
+        found_in_process("probe", &one, &plugins, afkd_lang::is_unread_result).len(),
+        1,
+        "a bare sh is found"
     );
 }
 
@@ -2984,7 +3007,7 @@ heavy :: queue { capacity 2 }
 
 ship_task :: proc(run: afkd.Run) {
   jailed repo_only {
-    ask scribe(`
+    _ = ask scribe(`
       Prose, never config: do not send to nightwatch or enter
       jailed scratch_only here, though both are declared below.
       Wide, and unicode: 世界 ✓. Write to #{run.scratch_dir}/plan.md.
@@ -3005,11 +3028,11 @@ watchdog :: service(interval) {
     ship_task(run)
     dest := Target{ heavy: "媒体", path: REPO }
     $ echo #{dest.path}
-    afkd.stop(self)
-    afkd.restart(api_server.name)  // …but this one is declared BELOW: the violation
+    _ = afkd.stop(self)
+    _ = afkd.restart(api_server.name)  // …but this one is declared BELOW: the violation
   }
   on_stop proc() {
-    fs.remove_dir("/srv/web/cache", recursive=true, force=true)
+    _ = fs.remove_dir("/srv/web/cache", recursive=true, force=true)
   }
 }
 
@@ -3119,14 +3142,14 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // use of each framed kind, a backtick prompt and a comment and a `$` line that name
     // other things (which the scanner must not read as code), unicode in the text, a
     // qualified name (defined by its own package), and a repeat of a name already framed.
-    let partial = "ask reviewer(`\n  Review the diff — 差分を確認して.\n  Then enter \
+    let partial = "_ = ask reviewer(`\n  Review the diff — 差分を確認して.\n  Then enter \
                    jailed nothing: this is prose.\n  `\n)\n\
                    // afkd.run(\"ghost\") in a comment frames nothing\n\
                    jailed repo_only {\n  $ cargo test -- jailed nothing\n}\n\
-                   afkd.set_capacity(\"heavy\", 1)\n\
-                   afkd.run(\"cleanup_pass\")\n\
-                   afkd.stop(self)\n\
-                   afkd.run(\"shared.nightly\")\n\
+                   _ = afkd.set_capacity(\"heavy\", 1)\n\
+                   _ = afkd.run(\"cleanup_pass\")\n\
+                   _ = afkd.stop(self)\n\
+                   _ = afkd.run(\"shared.nightly\")\n\
                    _ = ok(ask reviewer(\"again, #{run.id}\")) ?? fail(\"no review\")\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
@@ -3155,7 +3178,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     assert_eq!(frame_definitions(bound, afkd_app::agents()), "");
 
     // The qualified name is not framed, so this half validates without it.
-    let local = text.replace("afkd.run(\"shared.nightly\")\n", "");
+    let local = text.replace("_ = afkd.run(\"shared.nightly\")\n", "");
     let (ok, output) = validate_files(&[(ENTRY_FILE, &local)]);
     assert!(
         ok,
@@ -6518,7 +6541,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
         "import \"afkd\"\nimport \"svc:interval\"\nimport \"ai:claude\"\n\n\
          reviewer :: agent(claude) { model \"opus\" }\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n  jail     unconfined\n\n  \
-         on_run proc(run: afkd.Run) {\n    ask reviewer(\"review\")\n  }\n}\n",
+         on_run proc(run: afkd.Run) {\n    _ = ask reviewer(\"review\")\n  }\n}\n",
     );
     let empty_path = tempfile::TempDir::new().expect("tempdir");
     let out = run_subcommand_with_env(

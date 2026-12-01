@@ -67,7 +67,7 @@ const BUSY_GATED: &str = r#"busy :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    r := sh("touch busy.started; while [ ! -f gate ]; do sleep 0.05; done")
+    _ = sh("touch busy.started; while [ ! -f gate ]; do sleep 0.05; done")
     $ echo v1 stopping=#{afkd.is_stopping()} >> busy.out
   }
 }
@@ -475,7 +475,7 @@ demo :: service(interval) {
   jail      unconfined
 
   on_run proc(run: afkd.Run) {
-    ask fixer("fix the bug")
+    _ = ask fixer("fix the bug")
     $ touch ran.marker
   }
 }
@@ -907,7 +907,7 @@ r :: service(interval) {
     match sh("test ! -f ran.marker") {
       Ok(_) => {
         $ touch ran.marker
-        afkd.quit()
+        _ = afkd.quit()
       }
       Err(_) => { }
     }

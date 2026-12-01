@@ -1,0 +1,12 @@
+// case: run
+// spec: 4.13, 16.4
+// No call fails the run by itself: an `sh` dropped with `_ =` drops its failed result, and
+// the run goes on.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    _ = sh("exit 1 # make lint — 日本")
+    $ echo next
+  }
+}

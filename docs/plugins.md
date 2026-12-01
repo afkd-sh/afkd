@@ -2074,7 +2074,7 @@ code: hold a lock on a card while an agent works it, say. You declare it as a
 
 ```text
 with kanban.lock(card) {
-  ask builder("fix the card")
+  _ = ask builder("fix the card")
 }
 ```
 

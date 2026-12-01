@@ -24,6 +24,6 @@ scheduled_scan :: service(daily) {
 
   on_run proc(_run: afkd.Run) {
     $ ./scripts/refresh-rules.sh
-    ask scanner("Run the scan, then review the findings and write up the high-severity ones.")
+    _ = ask scanner("Run the scan, then review the findings and write up the high-severity ones.")
   }
 }

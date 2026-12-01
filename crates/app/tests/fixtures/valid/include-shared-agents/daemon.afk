@@ -18,7 +18,7 @@ build_pipeline :: service(interval) {
   jail     unconfined
 
   on_run proc(_run: afkd.Run) {
-    ask shared.planner("Read TODO.md and write a short plan for the next change.")
-    ask shared.builder("Implement the plan. Keep changes minimal and tested.")
+    _ = ask shared.planner("Read TODO.md and write a short plan for the next change.")
+    _ = ask shared.builder("Implement the plan. Keep changes minimal and tested.")
   }
 }

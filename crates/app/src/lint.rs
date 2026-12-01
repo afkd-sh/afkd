@@ -231,7 +231,7 @@ mod tests {
         let long = format!("// 長い行 {}", "w".repeat(95));
         let service = |name: &str, cmd: &str| {
             format!(
-                "{name} :: service(manual) {{\n  on_run proc(_run: afkd.Run) {{\n    sh(\"{cmd}\")\n  }}\n}}\n\n{long}\n"
+                "{name} :: service(manual) {{\n  on_run proc(_run: afkd.Run) {{\n    len(\"{cmd}\")\n  }}\n}}\n\n{long}\n"
             )
         };
         let (home, root) = write_tree(&[
@@ -271,9 +271,9 @@ mod tests {
             headlines(&found)
         );
         assert!(
-            headlines(&found)[3].1.starts_with(
-                "lun/lun.afk:5:5: warning: unused-value: the result[afkd.Process_Result, afkd.Process_Error] that sh returns "
-            ),
+            headlines(&found)[3]
+                .1
+                .starts_with("lun/lun.afk:5:5: warning: unused-value: the int that len returns "),
             "{:?}",
             headlines(&found)
         );
@@ -345,7 +345,7 @@ mod tests {
         // so the unused value in `tick` is reported once too.
         let (_home, root) = write_tree(&[(
             "daemon.afk",
-            "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\ntick :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    sh(\"true\")\n  }\n}\n\npool :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\ntick :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    len(\"true\")\n  }\n}\n\npool :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
         )]);
         let found = lint(&root);
         assert_eq!(
@@ -353,7 +353,7 @@ mod tests {
             vec![
                 (
                     "unused-value",
-                    "daemon.afk:9:5: warning: unused-value: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used"
+                    "daemon.afk:9:5: warning: unused-value: the int that len returns is never used"
                 ),
                 (
                     "skipped-service",
@@ -614,7 +614,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                      DeployTarget :: struct {{\n  path: str,\n}}\n\nmain :: proc() {{\n  \
                      $ echo 日本\n}}\n\nnotes :: service(manual) {{\n  on_run proc(_run: afkd.Run) \
                      {{\n    // fmt: on\n    limit := 20000\n    $ echo 上限 #{{limit}}\n    \
-                     sh(\"echo 媒体 ✓\")\n    target := DeployTarget{{ path: \"/srv/リポ\" }}\n    \
+                     len(\"echo 媒体 ✓\")\n    target := DeployTarget{{ path: \"/srv/リポ\" }}\n    \
                      jobs.ship(target.path)\n  }}\n}}\n"
                 ),
             ),

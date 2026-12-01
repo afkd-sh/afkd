@@ -1005,7 +1005,7 @@ worker :: service(interval) {{
   jail      unconfined
 
   on_run proc(run: afkd.Run) {{
-    ask helper("fix the ünï 日本 test")
+    _ = ask helper("fix the ünï 日本 test")
     $ printf '%s' "$AFKD_DAEMON_ONLY" > shell.out
   }}
 }}
@@ -1072,7 +1072,7 @@ helper :: agent(claude) { timeout 5m }
 
 main :: proc() {
   jailed unconfined {
-    ask helper("fix the ünï 日本 test")
+    _ = ask helper("fix the ünï 日本 test")
     $ printf '%s' "$AFKD_DAEMON_ONLY" > script-shell.out
   }
 }

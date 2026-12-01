@@ -1,12 +1,12 @@
 // case: run
 // spec: 4.13, 14.2, 17.6
-// A timed-out call is a failed result as any other: on its own line it does not fail the
+// A timed-out call is a failed result as any other: dropped with `_ =` it does not fail the
 // run.
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    sh("sleep 5", timeout=200ms) // warning: never used
+    _ = sh("sleep 5", timeout=200ms)
     $ echo after
   }
 }

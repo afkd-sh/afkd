@@ -37,11 +37,11 @@ use_fast :: proc(a: kanban.Fast_Agent) -> str {
 }
 
 use_slow :: proc(a: kanban.Fast_Agent) {
-  ask a("go") // warning: the result[str, kanban.Error] that ask a(…) returns is never used // hint: match it, as in match ask a(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask a(…)
+  ask a("go") // error: the result[str, kanban.Error] that ask a(…) returns is never used // hint: match it, as in match ask a(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask a(…)
 }
 
 consult :: proc() {
-  ask sessioned("summarise the card") // warning: the result[str, claude.Error] that ask sessioned(…) returns is never used // hint: match it, as in match ask sessioned(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask sessioned(…)
+  ask sessioned("summarise the card") // error: the result[str, claude.Error] that ask sessioned(…) returns is never used // hint: match it, as in match ask sessioned(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask sessioned(…)
 }
 
 note :: proc(run: afkd.Run) {

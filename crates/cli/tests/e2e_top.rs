@@ -2368,7 +2368,7 @@ busy :: service(interval) {{
   every 100ms
 
   on_run proc(run: afkd.Run) {{
-    r := sh("touch started.marker; while [ ! -f gate ]; do sleep 0.05; done")
+    _ = sh("touch started.marker; while [ ! -f gate ]; do sleep 0.05; done")
     $ touch {step}
   }}
 }}

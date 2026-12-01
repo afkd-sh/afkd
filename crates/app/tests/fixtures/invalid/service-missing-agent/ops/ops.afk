@@ -10,6 +10,6 @@ acme :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(_run: afkd.Run) {
-    ask coder("Review the diff on this branch and fix what you find.")
+    _ = ask coder("Review the diff on this branch and fix what you find.")
   }
 }

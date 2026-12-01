@@ -810,7 +810,7 @@ const WORKER: &str = r##"worker :: service(interval) {
             Ok(v) => v
             Err(e) => "Err: #{e.message}"
           }
-          reach.write("{marker}")
+          _ = reach.write("{marker}")
           lines: list[str] = [
 @lines@
             "agent=#{said}",

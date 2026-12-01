@@ -25,6 +25,6 @@ summarize_logs :: service(fswatch) {
   jail     unconfined
 
   on_run proc(_run: afkd.Run, _changes: list[str]) {
-    ask summarizer("Summarize the new log entries and flag any errors or warnings.")
+    _ = ask summarizer("Summarize the new log entries and flag any errors or warnings.")
   }
 }

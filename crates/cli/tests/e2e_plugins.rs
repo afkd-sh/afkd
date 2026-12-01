@@ -173,7 +173,7 @@ fn hook_config(hook: &str) -> String {
         "import \"afkd\"; import \"ai:claude\"\n\nimport \"@local/linear\"\n\n\
          coder :: agent(claude)\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n  jail    unconfined\n\n  \
-         on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    ask coder(\"triage #{{issue.key}}\")\n  }}\n\n  \
+         on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    _ = ask coder(\"triage #{{issue.key}}\")\n  }}\n\n  \
          on_done proc(run: afkd.Run, issue: linear.Issue, outcome: afkd.Outcome) {{\n    {hook}\n  }}\n}}\n"
     )
 }
@@ -187,7 +187,7 @@ fn validate_and_doctor_never_spawn_the_plugin() {
     // either costs no spawn (ADR-0082 §8). Then the same config with a call that does not
     // check is refused on both surfaces, still without a spawn.
     let dir = dir_with_config(&hook_config(
-        "linear.comment(issue, \"done ✓\", label=[\"triaged\"])",
+        "_ = linear.comment(issue, \"done ✓\", label=[\"triaged\"])",
     ));
     install(dir.path(), "@local/linear", &manifest());
     install(dir.path(), "@local/webui", &companion_manifest("webui"));
@@ -233,8 +233,11 @@ fn validate_and_doctor_never_spawn_the_plugin() {
 
     // …and a refused config, which `doctor` reaches through `load_and_build` rather than
     // through `validate`'s collecting path — the two seams the check is wired at.
-    std::fs::write(daemon_afk(dir.path()), hook_config("linear.comment(issue)"))
-        .expect("rewrite the config");
+    std::fs::write(
+        daemon_afk(dir.path()),
+        hook_config("_ = linear.comment(issue)"),
+    )
+    .expect("rewrite the config");
     for verb in ["validate", "doctor"] {
         let (out, err, code) = run(dir.path(), &[verb]);
         assert_ne!(code, Some(0), "{verb} over a refused config: {out}{err}");

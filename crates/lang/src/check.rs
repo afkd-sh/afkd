@@ -3712,8 +3712,8 @@ impl<'a> Checker<'a> {
         sc.frames.bind(local);
     }
 
-    /// §7.9: an expression statement is a call, and a value it never uses is a warning
-    /// (§18.3).
+    /// §7.9: an expression statement is a call. A `result` it never uses is an error, and
+    /// any other value it never uses is a warning (§18.3).
     fn expr_stmt(&mut self, sc: &mut Scope<'a>, value: &'a Expr) {
         let mut inner = strip_parens(value);
         // An `ask` of a call is that call, which the warning names with its `ask`.
@@ -3756,12 +3756,13 @@ impl<'a> Checker<'a> {
                 return;
             }
         };
+        let unread_result = matches!(rets.as_slice(), [Type::Result(..)]);
         let (message, hint) = match rets.as_slice() {
             // `fail(…)` on its own line, a call of no value, one whose type an error
             // already stands for, and a withable, which the scope error already reports.
             [] | [Type::Never | Type::Unknown | Type::Scope] => return,
             [ty] => (
-                format!("the {ty} that {who} returns is never used"),
+                format!("{UNUSED_HEAD}{ty} that {who} returns{UNUSED_TAIL}"),
                 unused_hint(ty, &form),
             ),
             rets if rets.contains(&Type::Unknown) => return,
@@ -3776,10 +3777,12 @@ impl<'a> Checker<'a> {
                 )
             }
         };
-        self.push(
-            sc.file,
-            Diagnostic::warning(Lint::UnusedValue, value.span, message).hint(hint),
-        );
+        let diagnostic = if unread_result {
+            Diagnostic::error(value.span, message)
+        } else {
+            Diagnostic::warning(Lint::UnusedValue, value.span, message)
+        };
+        self.push(sc.file, diagnostic.hint(hint));
     }
 
     fn assign(&mut self, sc: &mut Scope<'a>, target: &'a Expr, op: ast::AssignOp, value: &'a Expr) {
@@ -10856,6 +10859,22 @@ enum EndKind {
 /// How a proc that returns `!` ends each path (§8.1): the hint of the error for one that
 /// can reach its end.
 const NEVER_ENDS_HINT: &str = "end every path with fail(…) or a call to a proc that returns !";
+
+/// How the message of a value a statement never uses starts and ends, which
+/// [`is_unread_result`] reads.
+const UNUSED_HEAD: &str = "the ";
+const UNUSED_TAIL: &str = " is never used";
+
+/// Whether `diagnostic` is the error for a `result` a statement never reads (§4.2). The
+/// repo's own files, fences and examples must give none.
+#[must_use]
+pub fn is_unread_result(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Error
+        && diagnostic
+            .message
+            .strip_prefix(UNUSED_HEAD)
+            .is_some_and(|rest| rest.starts_with("result[") && rest.ends_with(UNUSED_TAIL))
+}
 
 /// How [`Checker::never_runs`]'s warning starts and ends, which
 /// [`is_code_that_never_runs`] reads.

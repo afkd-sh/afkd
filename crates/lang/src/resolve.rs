@@ -673,8 +673,24 @@ struct MutName {
     changed: bool,
 }
 
-/// A name bound to a value that the walk reached, which the `unused-variable` and
-/// `unused-parameter` warnings read once the walk is done.
+/// How the message of a name that is never read ends, which [`is_unread_local`] reads.
+const UNREAD_TAIL: &str = "is never read";
+
+/// Whether `diagnostic` is the error for a local, loop variable or arm binding that is
+/// never read (§4.3). The repo's own files and examples must give none.
+#[must_use]
+pub fn is_unread_local(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Error
+        && diagnostic.message.ends_with(UNREAD_TAIL)
+        && [Role::Local, Role::Loop].iter().any(|role| {
+            diagnostic
+                .message
+                .starts_with(&format!("{} `", role.noun()))
+        })
+}
+
+/// A name bound to a value that the walk reached, which the unread-name error and the
+/// `unused-parameter` warning read once the walk is done.
 struct BoundName {
     /// The name where it is bound.
     span: Span,
@@ -700,7 +716,7 @@ enum Unread {
 enum Role {
     Param,
     Local,
-    /// A name a match arm's pattern binds, which the warning calls a local.
+    /// A name a match arm's pattern binds, which the error calls a local.
     Arm,
     Loop,
     /// A parameter of a slot written in place, which is passed a copy: none is `mut`.
@@ -4841,18 +4857,20 @@ impl<'p> Resolver<'p, '_> {
             }
             let name = &bound.name;
             let noun = bound.role.noun();
-            let lint = match bound.role {
-                Role::Param | Role::SlotParam => Lint::UnusedParameter,
-                Role::Local | Role::Arm | Role::Loop => Lint::UnusedVariable,
-            };
             let hint = match bound.hint {
                 Unread::Rename => format!("rename it _{name} if it is unread on purpose"),
                 Unread::DropMain => "drop it: write main :: proc()".to_owned(),
             };
-            let warning =
-                Diagnostic::warning(lint, bound.span, format!("{noun} `{name}` is never read"))
-                    .hint(hint);
-            self.push(file, warning);
+            let message = format!("{noun} `{name}` {UNREAD_TAIL}");
+            // A parameter is the caller's to call, so it only warns; any other name
+            // is the proc's own and is an error.
+            let diagnostic = match bound.role {
+                Role::Param | Role::SlotParam => {
+                    Diagnostic::warning(Lint::UnusedParameter, bound.span, message)
+                }
+                Role::Local | Role::Arm | Role::Loop => Diagnostic::error(bound.span, message),
+            };
+            self.push(file, diagnostic.hint(hint));
         }
         // Each value moves out of the memo, so a load never holds two copies of it.
         let mut memo = std::mem::take(&mut self.memo);

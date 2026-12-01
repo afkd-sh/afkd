@@ -22,7 +22,7 @@ deadline_job :: service(interval) {
   jail     unconfined
 
   on_run proc(_run: afkd.Run) {
-    sh("./scripts/long-build.sh", timeout=20m)
-    ask slow_worker("Analyze the build artifacts and write up anything unusual.")
+    _ = sh("./scripts/long-build.sh", timeout=20m)
+    _ = ask slow_worker("Analyze the build artifacts and write up anything unusual.")
   }
 }

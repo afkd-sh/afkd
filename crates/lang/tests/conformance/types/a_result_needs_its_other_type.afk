@@ -26,5 +26,5 @@ main :: proc() {
   if r { } // error: a condition is a bool, found result[int, str] // hint: read it with match, or drop the error where it shows: ok(r) ?? …
   io.println("#{r.value}") // error: result[int, str] has no field "value" // hint: read the value with match: match r { Ok(v) => …; Err(e) => … }, or drop the error where it shows: ok(r) ?? …
   io.println(lane_of("web").error) // error: result[int, str] has no field "error" // hint: read the error with match: match lane_of("web") { Ok(v) => …; Err(e) => … }
-  lane_of("ops") // warning: the result[int, str] that lane_of returns is never used // hint: match it, as in match lane_of(…) { Ok(v) => …; Err(e) => … }, or drop it with _ = lane_of(…)
+  lane_of("ops") // error: the result[int, str] that lane_of returns is never used // hint: match it, as in match lane_of(…) { Ok(v) => …; Err(e) => … }, or drop it with _ = lane_of(…)
 }

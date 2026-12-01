@@ -3,7 +3,7 @@
 // is the name that is unknown in `ops`: a package never sees `main`'s definitions.
 //@ expect: err
 //@ message: unknown name "coder"
-//@ span: 13:9-13:14
+//@ span: 13:13-13:18
 //@ file: ops/ops.afk
 
 import "ai:claude"

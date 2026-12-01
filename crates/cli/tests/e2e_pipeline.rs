@@ -159,7 +159,7 @@ fn run_pipeline(
 /// the agent (and thus the skill's message POST) has completed. Only the first run does work.
 const SEND_BODY: &str = r#"    match sh("test ! -f done.marker") {
       Ok(_) => {
-        ask poster("post the reply")
+        _ = ask poster("post the reply")
         $ echo proceeded > after.txt
         $ touch done.marker
       }

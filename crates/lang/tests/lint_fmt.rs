@@ -38,14 +38,14 @@ fn placed(found: &[Found]) -> Vec<(&str, &str, usize)> {
 
 #[test]
 fn lint_tree_lints_an_in_memory_tree() {
-    // A line of wide glyphs past the margin, a stray `// fmt: on`, a dropped call value and a
-    // PascalCase type in the entry file, which is cased as a type and so proves no finding, and
-    // a redundant `as` in a package it imports.
+    // A line of wide glyphs past the margin, a stray `// fmt: on`, a dropped call value (not a
+    // result, which is an error and no finding) and a PascalCase type in the entry file, which
+    // is cased as a type and so proves no finding, and a redundant `as` in a package it imports.
     let long = format!("// 夜間ビルド {}", "日".repeat(92));
     let daemon = format!(
         "import \"afkd\"; import \"svc:manual\"\nimport \"jobs\"\n\n{long}\n\n\
          DeployTarget :: struct {{\n  path: str,\n}}\n\nnotes :: service(manual) {{\n  \
-         on_run proc(_run: afkd.Run) {{\n    // fmt: on\n    sh(\"echo 媒体 ✓\")\n    \
+         on_run proc(_run: afkd.Run) {{\n    // fmt: on\n    len(\"echo 媒体 ✓\")\n    \
          target := DeployTarget{{ path: \"/srv/リポ\" }}\n    jobs.ship(target.path)\n  }}\n}}\n"
     );
     let jobs = "import \"std:fs\" as fs\n\nship :: proc(path: str) {\n  \
@@ -737,7 +737,8 @@ fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
           _ = sh(\"ls #{run.scratch_dir}/日本\")\n}\n\n\
         held :: proc(branch: str) {\n  \
           line := \"git checkout #{branch} — 確認\"\n  \
-          _ = sh(line, timeout=5m)\n}\n\n\
+          _ = sh(line, timeout=5m)\n  \
+          $ echo #{line}\n}\n\n\
         built :: proc(pkg: str) {\n  \
           mut args := \"cargo test\"\n  \
           args = \"#{args} -p #{pkg}\"\n  \

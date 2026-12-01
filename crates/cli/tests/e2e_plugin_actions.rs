@@ -195,7 +195,7 @@ fn config(home: &Path) -> String {
 import "@test/kanban"
 
 ping :: proc() {{
-  kanban.note("from a proc — プロック ✓", labels=["proc"])
+  _ = kanban.note("from a proc — プロック ✓", labels=["proc"])
 }}
 
 digest :: service(interval) {{
@@ -206,7 +206,7 @@ digest :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
-    kanban.note("from on_run — #{{run.id}}", labels=["on_run"])
+    _ = kanban.note("from on_run — #{{run.id}}", labels=["on_run"])
     ping()
   }}
 }}
@@ -217,7 +217,7 @@ develop :: service(kanban) {{
   max_attempts 1
 
   on_run proc(run: afkd.Run, card: kanban.Card) {{
-    kanban.note("from the trigger — #{{card.key}}", labels=["trigger"])
+    _ = kanban.note("from the trigger — #{{card.key}}", labels=["trigger"])
   }}
 }}
 "#,
@@ -531,7 +531,7 @@ notify :: service(interval) {{
     $ touch '{sentinel}'
     match chat.send("-100", "klart") {{
       Ok(msg) => {{
-        chat.edit(msg, "#{{msg.body}} nu")
+        _ = chat.edit(msg, "#{{msg.body}} nu")
       }}
       Err(e) => fail(e.message)
     }}
@@ -553,7 +553,7 @@ relay :: service(chat) {{
   on_run proc(run: afkd.Run, message: chat.Message) {{
     sent := ok(chat.send(message.chat, "seen")) ?? fail("not sent")
     for m in [message, sent] {{
-      chat.delete(m)
+      _ = chat.delete(m)
     }}
   }}
 }}
@@ -749,10 +749,10 @@ order :: service(interval) {{
     $ touch '{sentinel}'
     issues := ok(tracker.issues(TEAM)) ?? fail("no issues")
     lead := issues[0] ?? fail("no lead")
-    tracker.move_to(TEAM, lead)
+    _ = tracker.move_to(TEAM, lead)
     for issue in list.slice(issues, 1) {{
-      tracker.relate(TEAM, issue, lead)
-      tracker.move_to(TEAM, issue, after=lead)
+      _ = tracker.relate(TEAM, issue, lead)
+      _ = tracker.move_to(TEAM, issue, after=lead)
     }}
     for issue in issues {{
       $ printf '%s|' #{{issue.title}} >> '{titles}'
@@ -1135,8 +1135,8 @@ triage :: service(interval) {{
     }} else {{
       $ echo due #{{ticket.due}} ahead
     }}
-    desk.touch(ticket)
-    desk.touch(ticket, estimate=nil)
+    _ = desk.touch(ticket)
+    _ = desk.touch(ticket, estimate=nil)
   }}
 }}
 "#,

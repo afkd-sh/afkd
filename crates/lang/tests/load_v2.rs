@@ -237,7 +237,7 @@ fn every_error_comes_back_in_file_order() {
     let (dir, outcome) = load(&[
         (
             "daemon.afk",
-            "import \"afkd\"; import \"svc:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    n := 1 + \"x\"\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _n := 1 + \"x\"\n  }\n}\n",
         ),
         (
             "tools/tools.afk",

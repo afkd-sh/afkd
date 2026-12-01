@@ -50,7 +50,7 @@ develop :: service(interval) {
   jail  unconfined
 
   on_run proc(run: afkd.Run) {
-    ask poster("post it")
+    _ = ask poster("post it")
   }
 }
 "#;

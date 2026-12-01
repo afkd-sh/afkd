@@ -3785,12 +3785,17 @@ fn cases() -> Vec<Case> {
             "Team :: struct {\n  key: str,\n  labels: list[str],\n}\n\nDEV_TEAM :: Team{ key: \"DEV\", labels: [ \"基盤\" ] }\n",
         ),
         main_case(
-            "warn/unused_value",
+            "check/an_unread_result",
             "is never used",
             "import \"std:git\"\ngo :: proc() {\n  git.fetch(\"origin\", \"日本/master\")\n}\n",
         ),
         main_case(
-            "warn/unused_variable",
+            "warn/unused_value",
+            "is never used",
+            "go :: proc(words: list[str]) {\n  len(words)\n}\n",
+        ),
+        main_case(
+            "check/an_unread_local",
             "local `label` is never read",
             "go :: proc() {\n  label := \"日本 — 確認\"\n  $ echo done\n}\n",
         ),
@@ -4247,7 +4252,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 531;
+const SITES: usize = 533;
 
 #[test]
 fn the_catalogue_covers_every_site() {

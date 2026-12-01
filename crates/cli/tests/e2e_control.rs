@@ -53,7 +53,7 @@ develop :: service(interval) {
   on_run proc(run: afkd.Run) {
     match sh("test ! -f started.marker") {
       Ok(_) => {
-        r := sh("touch started.marker; sleep 30")
+        _ = sh("touch started.marker; sleep 30")
         $ touch after.marker
       }
       Err(_) => { }
@@ -1049,7 +1049,7 @@ holder :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    r := sh("touch started.marker; while [ ! -f release.marker ]; do sleep 0.05; done")
+    _ = sh("touch started.marker; while [ ! -f release.marker ]; do sleep 0.05; done")
   }
 }
 "#;

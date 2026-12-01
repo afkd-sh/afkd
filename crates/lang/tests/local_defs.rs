@@ -36,6 +36,7 @@ fn sends(stmts: &[afkd_lang::ir::Stmt]) -> Vec<String> {
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Expr(Expr::Send { agent, .. })
+            | StmtKind::Discard(Expr::Send { agent, .. })
             | StmtKind::Let {
                 value: Expr::Send { agent, .. },
                 ..
@@ -134,30 +135,30 @@ fn a_local_definition_is_visible_in_its_whole_block_and_nested_blocks() {
         r#"import "ai:claude"
 
 review :: proc(diff: str) {
-  early := ask critic("before the declaration")
+  _early := ask critic("before the declaration")
   critic :: agent(claude) { model "opus" }
   if diff != "" {
-    ask critic("nested if: #{diff}")
+    _ = ask critic("nested if: #{diff}")
     for _ in 0..<2 {
-      ask critic("nested for")
+      _ = ask critic("nested for")
     }
     parallel {
-      ask critic("branch")
+      _ = ask critic("branch")
     }
   }
   helper :: proc() {
-    ask critic("from a local proc")
+    _ = ask critic("from a local proc")
     inner :: agent(claude) { model "haiku" }
-    ask inner("deep")
+    _ = ask inner("deep")
   }
   helper()
   {
     twin :: agent(claude) { model "a" }
-    ask twin("one")
+    _ = ask twin("one")
   }
   {
     twin :: agent(claude) { model "b" }
-    ask twin("two")
+    _ = ask twin("two")
   }
 }
 "#,

@@ -22,6 +22,6 @@ nightly_report :: service(interval) {
   jail     unconfined
 
   on_run proc(_run: afkd.Run) {
-    ask reporter("Summarize what changed since the last run and write a status report.")
+    _ = ask reporter("Summarize what changed since the last run and write a status report.")
   }
 }

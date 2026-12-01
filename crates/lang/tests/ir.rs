@@ -113,12 +113,12 @@ Build :: enum { Queued, Failed(str, int) }
 pick :: proc(found: result[list[str], str], build: Build) -> int {
   match build {
     Failed(_, 1) => return 9
-    Failed(why, code) => return code
+    Failed(_why, code) => return code
     _ => { }
   }
   match found {
     Ok([ ]) => return 0
-    Ok(w) => return 1
+    Ok(_w) => return 1
     Err(_) => return 2
   }
 }
@@ -143,7 +143,7 @@ pick :: proc(found: result[list[str], str], build: Build) -> int {
         arms[1].pattern,
         Pattern::Member {
             name: "Failed".into(),
-            places: vec![Place::Bind("why".into()), Place::Bind("code".into())],
+            places: vec![Place::Bind("_why".into()), Place::Bind("code".into())],
         }
     );
     // The proc's last statement gives its value, so its match is a returned one.
@@ -157,7 +157,7 @@ pick :: proc(found: result[list[str], str], build: Build) -> int {
         arms[0].pattern,
         Pattern::Ok(Place::Literal(Value::List(vec![])))
     );
-    assert_eq!(arms[1].pattern, Pattern::Ok(Place::Bind("w".into())));
+    assert_eq!(arms[1].pattern, Pattern::Ok(Place::Bind("_w".into())));
 }
 
 /// A pattern `if` lowers to the `Match` the engine already runs: its pattern runs `then`, and
@@ -744,14 +744,14 @@ groom :: service(kanban) {
   pick_from "Discussion"
 
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=Top)
-    kanban.move_to(card, "In Progress", at=Bottom)
+    _ = kanban.move_to(card, "In Progress", at=Top)
+    _ = kanban.move_to(card, "In Progress", at=Bottom)
   }
   on_run proc(_: afkd.Run, card: kanban.Card) {
     label := env.get("AFKD_LABEL") ?? "ラベル"
     other := env.get("AFKD_OTHER") ?? "d"
-    empty := env.get("AFKD_EMPTY") ?? "d"
-    afkd.stop(develop.1.name)
+    _empty := env.get("AFKD_EMPTY") ?? "d"
+    _ = afkd.stop(develop.1.name)
     $ echo #{label} #{other}
   }
 }
@@ -772,7 +772,7 @@ groom :: service(kanban) {
         }
     );
     let move_to = |at: Expr| {
-        StmtKind::Expr(Expr::Call {
+        StmtKind::Discard(Expr::Call {
             callee: Callee::Plugin {
                 install: "@test/kanban".into(),
                 action: "move_to".into(),
@@ -818,7 +818,7 @@ groom :: service(kanban) {
     for (stmt, (name, var, rhs)) in body.iter().zip([
         ("label", "AFKD_LABEL", "ラベル"),
         ("other", "AFKD_OTHER", "d"),
-        ("empty", "AFKD_EMPTY", "d"),
+        ("_empty", "AFKD_EMPTY", "d"),
     ]) {
         assert_eq!(
             stmt.kind,
@@ -830,7 +830,7 @@ groom :: service(kanban) {
     }
     assert_eq!(
         body[3].kind,
-        StmtKind::Expr(Expr::Call {
+        StmtKind::Discard(Expr::Call {
             callee: Callee::Std {
                 ns: Some("afkd"),
                 name: "stop",
@@ -1415,8 +1415,8 @@ Level :: enum {{ Low, High }}
 Row :: struct {{ name: str, level: Level, note: str?, tags: map[str, int] }}
 
 read :: proc(text: str) {{
-  rows := {ns}.decode[list[Row]](text)
-  maybe := {ns}.decode[Row?]("null — 日本 ✓")
+  _rows := {ns}.decode[list[Row]](text)
+  _maybe := {ns}.decode[Row?]("null — 日本 ✓")
 }}
 "#
         );
@@ -1480,8 +1480,8 @@ fn json_decode_without_brackets_lowers_to_the_declared_locals_shape() {
     let src = r#"import "std:json"
 
 read :: proc(text: str) {
-  rows: list[str] = ok(json.decode(text)) ?? [ ]
-  same := ok(json.decode[list[str]]("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
+  _rows: list[str] = ok(json.decode(text)) ?? [ ]
+  _same := ok(json.decode[list[str]]("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
 }
 "#;
     let program = ir_of(src, &[]);
@@ -1536,7 +1536,7 @@ read :: proc(text: str) {
     // A note, if any.
     note: str?,
   }
-  rows := json.decode[list[Row]](text)
+  _rows := json.decode[list[Row]](text)
 }
 "#;
     let program = ir_of(src, &[]);
@@ -1601,8 +1601,8 @@ Level :: enum {{ Low, High }}
 Row :: struct {{ title: str, id: int, level: Level, note: str? }}
 
 write :: proc(row: Row) {{
-  flat := {ns}.encode(row)
-  pretty := {ns}.encode([ "日本 ✓" ], indent=true)
+  _flat := {ns}.encode(row)
+  _pretty := {ns}.encode([ "日本 ✓" ], indent=true)
 }}
 "#
         );
@@ -2006,13 +2006,13 @@ fn a_program_with_an_error_builds_nothing() {
         r#"
 
 t :: proc() {
-  n := 1 + "two"
+  _n := 1 + "two"
 }
 "#,
     );
     assert_eq!(
         errors.lines().next(),
-        Some("daemon.afk:4:8: error: + takes no strings"),
+        Some("daemon.afk:4:9: error: + takes no strings"),
         "{errors}"
     );
 }
@@ -2670,9 +2670,9 @@ tests :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     x := "日本 a;b"
-    mut r := $ echo #{x} → 本番 // the shell's
+    mut _r := $ echo #{x} → 本番 // the shell's
     _ = $ false
-    r = tests()
+    _r = tests()
     $ echo "a #{x}" '日本 #{x}'
   }
 }
@@ -2689,7 +2689,7 @@ site :: service(manual) {
     assert_eq!(
         body[1].kind,
         StmtKind::Let {
-            name: "r".into(),
+            name: "_r".into(),
             value: Expr::Shell(ShellLine::new(vec![
                 ShellPart::Text("echo ".into()),
                 ShellPart::Interp {

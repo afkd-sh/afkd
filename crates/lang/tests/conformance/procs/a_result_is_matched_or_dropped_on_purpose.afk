@@ -1,0 +1,27 @@
+// case: check
+// spec: 4.2, 4.13
+// A result a statement never reads is an error, so a result is read or dropped on purpose:
+// `_ = sh(…)`, `_ = $ …`, `_ = ask …` and `_ = fs.make_dir(…)` drop it, a `match` or an
+// `if Err(e) :=` reads it, and a `$` line standing alone yields nothing, so it has no result
+// to leave unread.
+import "std:fs"; import "ai:claude"
+
+critic :: agent(claude) { model "opus" }
+
+tidy :: proc(path: str) {
+  _ = sh("make clean — 日本")
+  _ = $ make lint
+  _ = ask critic(`
+    Review the tree. 日本語でも可。
+    `
+  )
+  _ = fs.make_dir("#{path}/ünï")
+  match fs.make_dir(path) {
+    Ok() => { }
+    Err(e) => fail(e.message)
+  }
+  if Err(e) := sh("make lint") {
+    fail(e.message)
+  }
+  $ echo done ✓
+}

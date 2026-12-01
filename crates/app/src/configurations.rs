@@ -423,8 +423,8 @@ tester :: service(interval) {
 // キック — a run of this configuration naming its own builder and lane
 kick :: service(manual) {
   on_run proc(run: afkd.Run) {
-    afkd.start("builder")
-    afkd.set_capacity("heavy", 3)
+    _ = afkd.start("builder")
+    _ = afkd.set_capacity("heavy", 3)
   }
 }
 "#;
@@ -711,7 +711,7 @@ kick :: service(manual) {
             [
                 "daemon.afk:7:13: error: unknown name \"soon\"",
                 "daemon.afk:17:13: error: unknown name \"soon\"",
-                "daemon.afk:30:10: error: std namespace afkd has no member \"set_capacty\"",
+                "daemon.afk:30:14: error: std namespace afkd has no member \"set_capacty\"",
             ]
         );
 

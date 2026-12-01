@@ -52,8 +52,8 @@ develop :: service(kanban) {
     _near := Target.Stagin // error: Target has no member "Stagin" // hint: did you mean Target.Staging?
     _bare: Target = Qqq // error: unknown name "Qqq"
     _far := shared.Stage.Canry // error: Stage has no member "Canry" // hint: did you mean shared.Stage.Canary?
-    kanban.move_to(card, "Review — 査読", at=Top) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
-    kanban.move_to(card, "Review — 査読", at=Middle) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…) // error: unknown name "Middle" // hint: write one of Top or Bottom
+    kanban.move_to(card, "Review — 査読", at=Top) // error: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
+    kanban.move_to(card, "Review — 査読", at=Middle) // error: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…) // error: unknown name "Middle" // hint: write one of Top or Bottom
     Target = t // error: cannot assign to enum "Target" // hint: an enum is a type
   }
 

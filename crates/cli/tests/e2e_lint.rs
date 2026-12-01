@@ -157,9 +157,10 @@ fn cases() -> Vec<Case> {
         },
         Case {
             rule: "unused-value",
-            tree: entry(main(&manual("    sh(\"echo 日本\")\n"))),
-            headline: "daemon.afk:5:5: warning: unused-value: the result[afkd.Process_Result, \
-                       afkd.Process_Error] that sh returns is never used",
+            // A value that is no result, which stays a warning where a result is an error.
+            tree: entry(main(&manual("    len(\"日本 — ✓\")\n"))),
+            headline: "daemon.afk:5:5: warning: unused-value: the int that len returns is never \
+                       used",
         },
         Case {
             rule: "never-runs",
@@ -277,14 +278,6 @@ fn cases() -> Vec<Case> {
                 )
             ))),
             headline: "daemon.afk:5:5: warning: unused-mut: `tries` is mut but never changed",
-        },
-        Case {
-            rule: "unused-variable",
-            // A local that nothing reads, among wide text.
-            tree: entry(main(&manual(
-                "    note := \"メモ — 日本 ✓\"\n    $ echo \"完了 — done\"\n",
-            ))),
-            headline: "daemon.afk:5:5: warning: unused-variable: local `note` is never read",
         },
         Case {
             rule: "unused-parameter",
@@ -524,6 +517,55 @@ fn every_rule_is_found_by_lint_and_passed_by_validate() {
         "{stderr}"
     );
     assert_eq!(objects[0]["severity"], "warning", "{stderr}");
+}
+
+#[test]
+fn a_result_nobody_reads_a_local_never_read_and_a_match_missing_a_case_are_load_errors() {
+    // `afkd validate` refuses a config that holds a bare `sh(…)`, a local nothing reads and a
+    // `match` that leaves a case of its enum with no arm: exit 1, each of the three errors
+    // printed with its hint, and the verdict counts them. `afkd lint` runs no rule on it.
+    let config = "import \"afkd\"; import \"svc:manual\"\n\n\
+                  Level :: enum { Low, High }\n\n\
+                  watch :: proc(level: Level) {\n  match level {\n    Low => $ echo 日本\n  }\n}\n\n\
+                  notes :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    \
+                  sh(\"echo 日本 — ✓\")\n    title := \"eden\"\n    watch(Low)\n  }\n}\n";
+    let dir = dir_with_config(config);
+
+    let (stdout, stderr, code) = validate(dir.path(), &[]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    for (message, hint) in [
+        (
+            "daemon.afk:13:5: error: the result[afkd.Process_Result, afkd.Process_Error] that \
+             sh returns is never used",
+            "hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or \
+             drop it with _ = sh(…)",
+        ),
+        (
+            "daemon.afk:14:5: error: local `title` is never read",
+            "hint: rename it _title if it is unread on purpose",
+        ),
+        (
+            "daemon.afk:6:3: error: match does not cover High",
+            "hint: add an arm for it: High => …, or _ => … for the rest",
+        ),
+    ] {
+        assert!(stderr.contains(message), "{message}\n{stderr}");
+        assert!(stderr.contains(hint), "{hint}\n{stderr}");
+    }
+    assert_eq!(headlines(&stderr).len(), 3, "{stderr}");
+    assert!(stdout.contains(": invalid — 3 errors"), "{stdout}");
+
+    // The same config, with each fault written on purpose, loads clean.
+    let fixed = config
+        .replace("    sh(\"echo", "    _ = sh(\"echo")
+        .replace("title := ", "_title := ")
+        .replace(
+            "Low => $ echo 日本\n",
+            "Low => $ echo 日本\n    High => $ echo ✓\n",
+        );
+    let dir = dir_with_config(&fixed);
+    let (stdout, stderr, code) = validate(dir.path(), &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
 
 fn glyph(found: &str) -> char {

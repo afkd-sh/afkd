@@ -179,9 +179,9 @@ driver :: service(interval) {
       Ok(_) => {
         $ touch driven.marker
         {open}
-          afkd.stop("db", wait=true)
+          _ = afkd.stop("db", wait=true)
           $ echo after-stop >> order.log
-          afkd.start("db", wait=true)
+          _ = afkd.start("db", wait=true)
           $ echo after-start >> order.log
         {close}
         $ touch done.marker
@@ -663,9 +663,9 @@ worker :: service(interval) {
       Ok(_) => {
         jailed outer {
           o := read_probe("{outer_only}/probe.txt")
-          probe.look("outer", "{outer_only}/probe.txt")
+          _ = probe.look("outer", "{outer_only}/probe.txt")
           i := jailed inner {
-            probe.look("inner", "{outer_only}/probe.txt")
+            _ = probe.look("inner", "{outer_only}/probe.txt")
             read_probe("{outer_only}/probe.txt")
           }
           _ = fs.write_file("results.txt", "outer=#{o}\ninner=#{i}\n")

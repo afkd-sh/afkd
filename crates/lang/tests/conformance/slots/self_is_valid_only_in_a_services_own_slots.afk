@@ -9,7 +9,7 @@ report :: proc(s: afkd.Service) {
 }
 
 stop_all :: proc() {
-  afkd.stop(self) // warning: the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…) // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
+  afkd.stop(self) // error: the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…) // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
 }
 
 nightly :: service(daily) {
@@ -18,6 +18,6 @@ nightly :: service(daily) {
   env         { NAME: self.name } // error: self is valid only in a service's own slots // hint: name the service instead
   on_run proc(_run: afkd.Run) {
     report(self)
-    afkd.stop(self) // warning: the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…)
+    afkd.stop(self) // error: the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…)
   }
 }

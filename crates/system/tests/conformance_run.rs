@@ -631,7 +631,7 @@ fn a_run_case_that_cannot_run_is_reported() {
           error: cannot apply +"
         ]
     );
-    let unclaimed = failures(&site("sh(\"exit 3\")", ""));
+    let unclaimed = failures(&site("len(\"日本\")", ""));
     assert_eq!(unclaimed.len(), 1, "{unclaimed:#?}");
     assert!(
         unclaimed[0].starts_with("tests/conformance/t/x.afk:6: unclaimed: warning: "),

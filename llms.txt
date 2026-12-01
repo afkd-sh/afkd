@@ -1053,11 +1053,11 @@ nightly :: service(daily) {
   description  "Ships the widgets to production every weekday night"
   env          { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
-  on_start proc() { fs.make_dir("cache/tmp", parents=true) }
+  on_start proc() { _ = fs.make_dir("cache/tmp", parents=true) }
 
   on_run proc(run) { ship(run, Production) }
 
-  on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
+  on_stop proc() { _ = fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
 ```
 
@@ -1547,7 +1547,8 @@ unresolved skill, an unknown claude model, `password nil`, a jailed service whos
 is not bound, a jail listing the scratch dir, a companion file for a plugin not installed,
 an `sh` command a std function covers, code after `return`, `break`, `continue` or a call typed
 `!` such as `fail(…)` that never runs (`code after fail(…) never runs`, once per block), a call
-whose value is never used, an `as` that renames nothing, and a service a script skips.
+whose value, other than a result, is never used, an `as` that renames nothing, and a service a
+script skips.
 
 ---
 

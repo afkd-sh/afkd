@@ -850,13 +850,13 @@ fn a_run_case_takes_warnings_but_no_error_and_no_env_line() {
         failures_of(&format!("// case: run\n{}", site("$ echo 日本"))),
         Vec::<String>::new()
     );
-    let bare = "sh(\"exit 3\") // warning: is never used";
+    let bare = "len(\"日本\") // warning: is never used";
     assert_eq!(
         failures_of(&format!("// case: run\n{}", site(bare))),
         Vec::<String>::new()
     );
     // An unclaimed warning is a miss, as in a fail case.
-    let failures = failures_of(&format!("// case: run\n{}", site("sh(\"exit 3\")")));
+    let failures = failures_of(&format!("// case: run\n{}", site("len(\"日本\")")));
     assert_eq!(failures.len(), 1, "{failures:#?}");
     assert!(
         failures[0].starts_with("tests/conformance/t/x.afk:6: unclaimed: warning: "),

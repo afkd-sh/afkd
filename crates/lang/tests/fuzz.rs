@@ -977,11 +977,13 @@ impl<'a> Writer<'a> {
         self.scopes.pop();
     }
 
-    /// `v := value`, a fresh local of type `ty`.
+    /// `v := value`, a fresh local of type `ty`, then `_ = v`, which reads it: a local nothing
+    /// reads is a load error.
     fn local(&mut self, ty: Ty, value: &Form, depth: usize) {
         let value = self.expr(value, ty);
         let name = self.fresh();
         self.line(depth, &format!("{name} := {value}"));
+        self.line(depth, &format!("_ = {name}"));
         self.bind(name, Holds::Value(ty, false));
     }
 
@@ -1000,6 +1002,7 @@ impl<'a> Writer<'a> {
                     depth,
                     &format!("{name} := Rec_{of}{{ {} }}", written.join(", ")),
                 );
+                self.line(depth, &format!("_ = {name}"));
                 self.bind(name, Holds::Record(of));
             }
             Step::Record(_, fields) => self.local(Ty::Int, &fields[0], depth),
@@ -1018,6 +1021,7 @@ impl<'a> Writer<'a> {
                 self.locals += 1;
                 let item = format!("it_{}", self.locals);
                 self.line(depth, &format!("for {item} in {list} {{"));
+                self.line(depth + 1, &format!("_ = {item}"));
                 self.scopes.push(vec![(item, Holds::Value(Ty::Int, false))]);
                 self.block(body, depth + 1);
                 self.scopes.pop();
@@ -1048,6 +1052,7 @@ impl<'a> Writer<'a> {
                 let ret = Ty::pick(def.ret);
                 let name = self.fresh();
                 self.line(depth, &format!("{name} := p_{k}({})", written.join(", ")));
+                self.line(depth, &format!("_ = {name}"));
                 self.bind(name, Holds::Value(ret, false));
             }
             Step::Ask(prompt) if self.program.agent => {

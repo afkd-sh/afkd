@@ -1318,7 +1318,7 @@ check_files :: proc(dir: str) {
 - `a condition is a bool, found <type>`. Hint: `read it with match, or drop the error where it shows: ok(r) ?? …`.
 - `?? takes a T?, found <type>`, for a result on the left of `??` (§3.5). Hint: `read the error with match: match r { Ok(v) => …; Err(e) => … }, or drop it where it shows: ok(r) ?? …`, with the left side as written.
 - `expected a result, found <type>`, for an argument of `ok` that is no result. A `T?` gets the hint a `T?` argument does anywhere.
-- Warning: `the <type> that <callee> returns is never used`, for a call that returns a result on its own. Hint: `match it, as in match lane_of(…) { Ok(v) => …; Err(e) => … }, or drop it with _ = lane_of(…)`, the arm's `…` written `fail(e.message)` when `E` is an error type.
+- `the <type> that <callee> returns is never used`, for a call that returns a result on its own: a load error (§4.2). Hint: `match it, as in match lane_of(…) { Ok(v) => …; Err(e) => … }, or drop it with _ = lane_of(…)`, the arm's `…` written `fail(e.message)` when `E` is an error type.
 
 ### 2.14 Aliases
 
@@ -1652,7 +1652,7 @@ arg  = [ identifier '=' ] [ 'mut' ] ( expr | type )
 - A value of a proc type is called as the proc it holds is, `step(dir)` or `c.run(dir)`: its positional arguments in order, its `~` ones by name, and a parameter its type marks `= _` left out at will, the proc filling it with its own default when the call runs (§2.7). A positional parameter's name is the type's own, `t` in `proc(c: str, t: int = _)`, and a call that fails through a value fails with a direct call's message, the callee named as written.
 - A call is an expression. A call that returns nothing stands only as a statement.
 - A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. A std call that can fail and gives a value returns one `result[T, E]` (§2.13, §4.13), never two values.
-- A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose value is never used is a warning (§4.2).
+- A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose one value is a result that is never used is a load error, and one whose value is any other is a warning (§4.2).
 
 <!-- validate: decl -->
 ```afk
@@ -1792,8 +1792,9 @@ expr_stmt = call
 ```
 
 - An expression standing alone as a statement is a call. Anything else, such as `x + 1` or a string, is an error, except as the last statement of a block whose value is used, which it gives (§4.1).
-- A call standing alone never uses its value, so it is a warning, whatever the value is, unless the call returns nothing. The hint suits the value's type: a `result[T, E]`, which a program's run and an agent call return, writes the `match` (§2.13), an error says to check it against `nil`, a multi-value call writes the destructuring, and any other value says to use it. Every hint offers `_ = …`, which drops the value on purpose and silences the warning.
+- A call standing alone never uses its value, unless the call returns nothing. When that one value is a `result[T, E]`, which `sh`, `exec`, an agent call, the `fs` and `git` calls, a plugin's action, and a proc of a config's own that returns one all give, it is an error: a config does not load with a result nobody reads (§2.13). Any other value is the `unused-value` warning, which `afkd lint` reports and `afkd validate` passes: an `E?`, a multi-value call, and any single value. The hint suits the value's type: a `result[T, E]` writes the `match` (§2.13), an error says to check it against `nil`, a multi-value call writes the destructuring, and any other value says to use it. Every hint offers `_ = …`, which drops the value on purpose.
 - A call that returns nothing, such as `map.delete` or a proc with no `-> T`, never warns. A withable alone is §4.12's error instead.
+- A `$` line standing alone is no call that gives a result: it yields nothing, and its failure fails the run (§4.10, §4.13), so nothing is left unread. A `$` command gives a result only as a value, after `:=`, `=` or `return`, and `_ = $ …` drops that one on purpose, as `_ = sh(…)` does.
 
 <!-- validate: steps -->
 ```afk
@@ -1806,21 +1807,32 @@ if Err(e) := sh("cargo test --workspace", timeout=30m, capture=false) {
 _ = ask reviewer("Review the diff in #{run.scratch_dir}")
 ```
 
-Without its `_ =`, the last line is the warning. `afkd validate` passes the config, and `afkd lint` reports it as `unused-value`:
+Without its `_ =`, the last line is an error, and `afkd validate` refuses the config:
 
 ```text
-daemon.afk:11:5: warning: unused-value: the result[str, claude.Error] that ask reviewer(…) returns is never used
+daemon.afk:11:5: error: the result[str, claude.Error] that ask reviewer(…) returns is never used
     ask reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match ask reviewer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: invalid — 1 error
+```
+
+A value that is no result, such as `len(files)` alone, is the warning, and `afkd lint` reports it as `unused-value`:
+
+```text
+daemon.afk:11:5: warning: unused-value: the int that len returns is never used
+    len(files)
+    ^^^^^^^^^^
+  hint: use it, as in a condition or an assignment, or drop it with _ = len(…)
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 32 rules over 1 file
 ```
 
 **Errors**
 
 - `an expression statement must be a call`. Hint: `assign it to a local with :=, or remove it`.
-- Warning: `the <type> that <callee> returns is never used`, the callee of an agent call written with its `ask`, `ask critic(…)`. Hint: `match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)` for a result, `Ok() => { }` for a `result[nil, E]`, `check it, as in err := last_error(…) then if err != nil { fail(err.message) }, or drop it with _ = last_error(…)` for a proc of a config's own that returns an `E?`, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
-- Warning: `the result[bool, git.Error] that git.is_merged returns is never used`, and `the result[str, claude.Error] that ask critic(…) returns is never used`. Hint: `match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)`, and `match it, as in match ask critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask critic(…)` for the agent's.
+- `the <type> that <callee> returns is never used`, for a call whose one value is a `result[T, E]`, the callee of an agent call written with its `ask`, `ask critic(…)`. Hint: `match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)`, and `Ok() => { }` for a `result[nil, E]`.
+- `the result[bool, git.Error] that git.is_merged returns is never used`, and `the result[str, claude.Error] that ask critic(…) returns is never used`. Hint: `match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)`, and `match it, as in match ask critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask critic(…)` for the agent's.
+- Warning: `the <type> that <callee> returns is never used`, for any other value. Hint: `check it, as in err := last_error(…) then if err != nil { fail(err.message) }, or drop it with _ = last_error(…)` for a proc of a config's own that returns an `E?`, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
 - Warning: `the 2 values that split returns are never used`. Hint: `use them: a, b := split(…), or drop them with _ = split(…)`.
 
 ### 4.3 Locals
@@ -1855,7 +1867,7 @@ $ echo #{verdict} #{attempts} #{ok(reply) ?? "no answer"} #{len(plan)} #{len(rea
 - `"<name>" is already declared in this block`, with a note at the first. Hint: ``use `=` to reassign`` when the first is `mut`, and otherwise ``declare the first mut, mut <name> := …, and assign it with `=` ``.
 - `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before a `::` declaration, a loop variable, a struct field or `_`, or before an assignment or an expression. Hint: ``drop the mut: what :: declares never changes`` before a `::` declaration, ``drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>`` for a loop variable, ``drop the mut: a field changes through the mut name that holds its struct`` for a field, ``drop the mut: _ binds nothing`` before `_`, and ``write mut before a name := declares: mut <name> := …`` before an assignment or an expression.
 - Warning: `` `<name>` is mut but never changed ``, for a name declared `mut` that nothing changes (§18.3's `unused-mut`). Hint: `drop the mut`.
-- Warning: `` local `<name>` is never read ``, for a local, a typed local, each name of a destructuring and a name a `match` arm binds that nothing reads, and `` loop variable `<name>` is never read `` for a `for`'s (§16.4's `unused-variable`). An assignment is no read. Hint: `rename it _<name> if it is unread on purpose`. A name that starts with `_` is never reported.
+- `` local `<name>` is never read ``, for a local, a typed local, each name of a destructuring and a name a `match` arm binds that nothing reads, and `` loop variable `<name>` is never read `` for a `for`'s. It is a load error, not a warning, where a parameter's (§6.2) is the `unused-parameter` warning (§16.4). An assignment is no read. Hint: `rename it _<name> if it is unread on purpose`. A name that starts with `_` is never reported.
 - `` `<name>` is already <what> ``, for a name that is in scope where a local is declared. `<what>` is one of `a local`, `a parameter`, `a loop variable`, `a local definition`, `a type parameter of <proc>`, `a top-level name of package <pkg>`, `the package <path>` (`the package std:str` for a std import, under any `as` name), `the plugin <install>`, `the prelude function <name>` or `the built-in jail unconfined`. The note is `declared here (<file>:<line>)` for a declaration and `imported here (<file>:<line>)` for an import, and a prelude function has none. Hint: `give it another name`. It is one error for every kind of name a program declares (§12.6).
 - `<n> names, but <call> gives <m> values`. Hint: `give one name per value; _ drops one`.
 - `<call> gives one <type>, not <n> values`, for a destructuring of a call that returns a result, as in `fs.read_file(p) gives one result[str, fs.Error], not 2 values`, at the call; `a, b = …` too. Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`, with the destructuring's own names, `_` kept as `_`. An assignment's targets are declared already, so for `text, err = …` the arms bind `v` and `e` and assign them: `Ok(v) => text = v; Err(e) => err = e`.
@@ -2417,7 +2429,7 @@ deploy :: service(manual) {
 | Assigned: `r := sh("cargo test")`, `r := $ cargo test`, `made := fs.make_dir(p)` | read the result later with `match` or `ok(…) ??` |
 | Dropped: `_ = $ make lint`, `_ = afkd.stop("develop", wait=true)` | the value and its failure are dropped |
 | Passed, returned or stored: `report(sh("cargo test"))`, `return $ cargo test`, `[ sh("make") ]` | the receiver decides |
-| On its own: `sh("make lint")`, `ask builder(task)`, `afkd.stop("develop", wait=true)` | the value and its failure are dropped, and `afkd lint` reports it (§4.2) |
+| On its own: `sh("make lint")`, `ask builder(task)`, `afkd.stop("develop", wait=true)` | a load error: a result nobody reads is refused, so write `_ = sh(…)` to drop its value and its failure on purpose (§4.2) |
 
 **What fails the run:**
 
@@ -2491,6 +2503,7 @@ literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 
 `match` runs the first arm whose pattern takes its value, a `result[T, E]` (§2.13) or an enum value (§2.4). Arms stand one per line, or separated by `;`, as `match r { Ok(_) => io.println("known"); Err(_) => io.println("unknown") }`.
 
+- A value that may be `nil` is not matched: a `T?` is refused before any arm is judged, `cannot match a Level?, which may be nil`, so narrow it first, `match maybe ?? Low { … }`. A `match` that leaves a case of its enum or result with no arm and has no `_` or last-arm name is a load error, `match does not cover <cases>`, naming each case it misses.
 - On a result, `Ok(v)` takes a result that worked, binding `v` to its `T`, and `Err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing. On a `result[nil, E]`, `Ok` carries no value, so its pattern has no place: `Ok()` takes a result that worked.
 - On an enum, a member written `Low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `Failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `Failed(why, _)`. Two places of one pattern bind no name twice.
 - A place may be a literal: a plain string, an int, `true` or `false`, `nil`, the empty list `[]` or the empty map `{}`, as in `Ok("done")`, `Failed(_, 1)` and `Ok(nil)`. The arm takes the value when the member matches and each literal place equals what the member carries there, by §3.3's `==`. A float, a duration, a negative int, a string with `#{…}` and a list or map with items are no literal places: bind the value and test it in the arm.
@@ -3763,7 +3776,7 @@ _ = ask builder("Summarise what changed for the changelog")
 - `timeout must be longer than 0s`, for a `timeout` of `0s` or below known at load. Hint: `write a duration above 0s, such as 30m`.
 - Fails the run, for a `timeout` known only when the call runs: `timeout must be longer than 0s`.
 - `local "notes" is not callable`, for a value that is neither an agent nor a session, with §3.7's note. For a `T?`, `cannot call maybe, a claude.Session?, which may be nil`, with the check-or-fallback hint of §2.6.
-- Warning: `the result[str, claude.Error] that ask critic(…) returns is never used` (§4.2).
+- `the result[str, claude.Error] that ask critic(…) returns is never used` (§4.2), a load error.
 - `result[str, claude.Error] has no field "value"`, for a reply read as a field, as in `ask critic("x").value`. Hint: `read the value with match: match ask critic("x") { Ok(v) => …; Err(e) => … }, or drop the error where it shows: ok(ask critic("x")) ?? …`. `error`, `session` and `ok` take the hint `read the error with match: …`, and `cost`, `turns` and `duration` §7.4's (§2.13).
 - `a constant must be known at load: a call is not` (§5.2).
 
@@ -5945,7 +5958,7 @@ nightly :: service(interval) {
 - `kanban.comment is an action of plugin kanban, not a value`. Hint: `call it: kanban.comment(…)`.
 - The errors of binding the arguments are §3.7's, as in `expected str, found int`, with the note `parameter name of locker.release takes a str`. A run parameter passed anything but a run is `expected afkd.Run?, found str`, note `parameter run of notes.note takes an afkd.Run?`.
 - `unknown name "<word>"`, for a bare word as an enum argument (§2.4).
-- Warning: `the result[nil, kanban.Error] that kanban.comment returns is never used` (§4.2), hint `match it, as in match kanban.comment(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)`. For an action that returns a handle it is `the result[telegram.Message, telegram.Error] that telegram.send returns is never used`, hint `match it, as in match telegram.send(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = telegram.send(…)`.
+- `the result[nil, kanban.Error] that kanban.comment returns is never used` (§4.2), a load error, hint `match it, as in match kanban.comment(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)`. For an action that returns a handle it is `the result[telegram.Message, telegram.Error] that telegram.send returns is never used`, hint `match it, as in match telegram.send(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = telegram.send(…)`.
 - `result[telegram.Message, telegram.Error] values cannot be compared`, for a returning action's call compared with `nil`. Hint: `read a result with match, or drop the error where it shows: ok(telegram.send(…)) ?? …`, the call as written.
 - Fails the run when the plugin's answer does not fit the call: an action the running plugin does not declare, or an argument it cannot take.
 
@@ -6319,7 +6332,7 @@ main :: proc() {
 - `fs.read_file is a function`. Hint: `call it: fs.read_file(…)`.
 - `std namespace fs is not a value`. Hint: `name one of its members, as in fs.<name>`.
 - `unknown name "yes"`, for `parents=yes`, with the note `std functions take no bare enum words`. Hint: `did you mean "true"?`.
-- Warning: `the result[nil, fs.Error] that fs.make_dir returns is never used` (§4.2).
+- `the result[nil, fs.Error] that fs.make_dir returns is never used` (§4.2), a load error.
 - Fails the run: `fs.temp_dir: could not create <dir>: <reason>` and `fs.lock: could not open <path>: <reason>`.
 - Ends the run stopped, not failed (§17.6): `stopped while waiting on lock <path>`, for a stop that comes while the block waits.
 - Reported, the block's outcome standing: a `✗ fs.temp_dir failed: fs.temp_dir: could not remove <dir>: <reason>` line under the scope's line, for a temp dir that cannot be removed after its block.
@@ -6501,8 +6514,8 @@ bump_plugins :: service(manual) {
 - `repo is named-only`, for `git.is_clean("../plugins")`. Hint: `pass it by name: repo="../plugins"` (§3.7). `git.clone` takes no `repo`: `git.clone has no parameter "repo"`.
 - `std namespace git has no member "checkuot"`. Hint: `did you mean "checkout"?`, or `its members are fetch, is_merged, worktree, rev_parse, current_branch, is_clean, changed_files, checkout, reset, rebase, add, commit, push and clone`.
 - `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }` (§4.12).
-- Warning: `the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used` (§4.2).
-- Warning: `the result[nil, git.Error] that git.commit returns is never used`. Hint: `match it, as in match git.commit(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = git.commit(…)` (§4.2).
+- `the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used` (§4.2), a load error.
+- `the result[nil, git.Error] that git.commit returns is never used`, a load error. Hint: `match it, as in match git.commit(…) { Ok() => { }; Err(e) => fail(e.message) }, or drop it with _ = git.commit(…)` (§4.2).
 - Warning: `this sh command duplicates git.fetch` (§14.2).
 - Fails the run: `could not create worktree from '<rev>': the run is inside the worktree <dir> of the same repository; a parallel branch can cut one of its own`, for a `with git.worktree` inside another of the same repository, and `could not create worktree from '<rev>': <git's message>`, for one git cannot cut, as from an unknown revision or in a `repo` that is no checkout.
 
@@ -6598,7 +6611,7 @@ match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
 - `no service is named "devlop"`, at a literal in a daemon config's code that names none of its services. Hint: the nearest, with where it is declared, `did you mean "develop" (daemon.afk:3)?`, else `name a service of this config, as in "develop"`.
 - `self is a service of this daemon, so it takes no daemon`, at the `daemon`. Hint: `name the service as a string, as in "develop"`, the running service's name.
 - `self is valid only in a service's own slots` (§10.7).
-- Warning: `the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used` (§4.2).
+- `the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used` (§4.2), a load error.
 - Fails the run: ``afkd.<verb> cannot wait on the running service``, for `wait=true` on it through a value the checker could not see, and ``afkd.<verb>'s timeout cannot be negative``.
 
 ### 14.7 `afkd`: reload, quit and capacity
@@ -8103,14 +8116,13 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | --- | --- | --- |
 | `digit-grouping` | `<number> has no _ between its thousands`, at an integer or a float's whole part of five or more digits with no `_`, with the hint `write 20_000`, the digits grouped in threes from the right; a number with any `_` is never reported | §1.7 |
 | `struct-constant-body` | `write <NAME> as a settings body`, at the name of a top-level constant whose whole value is a literal of a struct a body may name, with the hint `afkd fmt writes it so`; a literal with types in brackets, of a generic struct or an alias that takes type parameters, of a plugin's struct, or in code, a list or an expression is not reported, and neither is a literal with a code value for a field (`if`, `match`, `with`, `jailed`, `parallel`, an inline proc, a `$` command, or an empty map holding a comment), one holding or inside a `// fmt: off`, a conf pack's struct, or a constant of a `_test.afk` file (§19.2), which may hold no settings body: only a constant `afkd fmt` rewrites is reported | §2.5, §5.3 |
-| `unused-value` | `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
+| `unused-value` | `the <type> that <callee> returns is never used`, for a single value that is no `result[T, E]`, and `the 2 values that <callee> returns are never used`. A `result[T, E]` nobody reads is a load error, not this warning (§4.2) | §4.2 |
 | `never-runs` | `code after fail(…) never runs`, and the same after a call of a `-> !` proc (`code after die(…) never runs`), `return`, `break`, `continue` and `if/else` | §4.7 to §4.9, §4.5, §6.1 |
 | `needless-return` | `this return is the body's last value; write the value alone`, at the `return` (its six letters), with the hint `afkd fmt takes it out`. It reports a `return` in tail position: the last statement of a proc's body, and the last statement of each block of an `if`/`else`, each arm of a `match`, a `with` and a `jailed` that is itself in tail position, at any depth, in a top-level proc, a nested proc and an inline proc that writes its `-> T`, whether the arm is a block or `=> return value`. It also reports the bare `return` that ends a declared (`::`) proc that returns nothing, in the same places. Never reported: an early `return` (in an `if` with no `else` that more statements follow, a loop, a `match` that is not the last statement, or one whose value goes to a local), `return a, b`, `return $ …`, `return { … }`, a value with a comment of its own, an inline proc that writes no `->`, whose `return` the type it fits may be what gives its value, a slot, anything inside a `// fmt: off` stretch, and the files of a conf pack. Only a `return` `afkd fmt` takes out is reported, as §4.8 says | §4.8 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
 | `too-many-positionals` | `` `<name>` takes <n> positional parameters, and at most 3 read at a call ``, at a proc's name or the name a proc type is the type of, and `a proc type takes <n> positional parameters, and at most 3 read at a call` for one with no name, with the hint `make the rest named-only with ~, or pass them as one struct` | §6.2, §6.4 |
 | `too-many-lines` | `` `<name>` is <n> lines long, and a proc reads best at 100 or fewer ``, at a proc's name or a slot's key, when its body holds more than 100 lines of code between its braces: a blank line and a line of nothing but a comment are not counted, a string counts as the line it opens on, and a proc declared inside another counts toward it and is held on its own, with the hint `split it into procs that each do one step` | §6.1, §10.3 |
 | `unused-mut` | `` `<name>` is mut but never changed ``, at the `mut` and the name of a local, a parameter or a name a `match` arm binds that nothing changes, with the hint `drop the mut` | §4.3, §4.14, §6.2 |
-| `unused-variable` | `` local `<name>` is never read ``, and `` loop variable `<name>` is never read `` for a `for`'s, at the name of a local, a typed local, each name of a destructuring, a loop variable and a name a `match` arm binds that nothing reads, with the hint `rename it _<name> if it is unread on purpose`. A name that starts with `_` is never reported | §4.3, §4.14, §5.1 |
 | `unused-parameter` | `` parameter `<name>` is never read ``, at the name of a parameter of a proc, a local proc, an inline proc, a slot or `main` that its body never reads, with the hint `rename it _<name> if it is unread on purpose`, or `drop it: write main :: proc()` for the `args` of a script's `main`. A name that starts with `_` and a `~` parameter are never reported, and a `mut` parameter the proc changes or passes on with `mut` is read | §6.2, §10.3, §18.2 |
 | `unused-declaration` | `<name> is declared but never used`, at the name of a top-level constant, a constant written `NAME :: Struct { … }`, a proc, a struct, an enum, a type alias, a jail or a queue that no other place of the loaded config names, with the hint `remove it, or name it where it is meant to be used`. A name is used when any file the load reached names it, bare in its own package or qualified from another, in a service setting, a slot, a default value, a type or another declaration, a test file or test block among them; a use only inside the declaration's own body, as a proc that calls itself, is not one. A service, a `main` proc, the `daemon` block, an agent and anything a conf pack's package declares are never reported | §5.1, §12.6 |
 | `unused-import` | `<name> is imported but never used`, `<name>` the import's binding, its `as` name when it has one, at the import's path, with the hint ``remove the line import "<path>"``, the import as written, for a package, plugin or std import whose name nothing in the same file names, in a type, a service setting or a `service(…)` kind as much as in code. Like `unused-value`, the checker reports it as well as `afkd lint`. An import of a package or a conf pack that declares a service, or whose own imports reach one, is never reported: importing loads its services whether or not a name is used | §12.4 |

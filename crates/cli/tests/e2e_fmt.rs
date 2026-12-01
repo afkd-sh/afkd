@@ -41,7 +41,7 @@ build :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     $ ./scripts/build.sh #{BRANCH}
-    ask nightly(`
+    _ = ask nightly(`
       Fix the build on #{BRANCH} 🚀.
       Keep the change minimal.
     `

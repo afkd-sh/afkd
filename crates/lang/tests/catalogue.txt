@@ -3475,13 +3475,18 @@ daemon.afk:6:1: warning: write DEV_TEAM as a settings body
 DEV_TEAM :: Team{ key: "DEV", labels: [ "基盤" ] }
 ^^^^^^^^
   hint: afkd fmt writes it so
-== warn/unused_value ==
-daemon.afk:3:3: warning: the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used
+== check/an_unread_result ==
+daemon.afk:3:3: error: the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used
   git.fetch("origin", "日本/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match git.fetch(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
-== warn/unused_variable ==
-daemon.afk:2:3: warning: local `label` is never read
+== warn/unused_value ==
+daemon.afk:2:3: warning: the int that len returns is never used
+  len(words)
+  ^^^^^^^^^^
+  hint: use it, as in a condition or an assignment, or drop it with _ = len(…)
+== check/an_unread_local ==
+daemon.afk:2:3: error: local `label` is never read
   label := "日本 — 確認"
   ^^^^^
   hint: rename it _label if it is unread on purpose

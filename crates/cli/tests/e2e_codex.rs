@@ -87,7 +87,7 @@ worker :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       Ok(_) => {{
-        ask codexer("post the reply")
+        _ = ask codexer("post the reply")
         $ touch done.marker
       }}
       Err(_) => {{ }}

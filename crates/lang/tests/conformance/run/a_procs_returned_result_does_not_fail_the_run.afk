@@ -1,13 +1,16 @@
 // case: run
 // spec: 4.13
-// A proc that returns a result is a call as `sh` is: on its own line, with a warning, or
-// dropped with `_ =`, its returned failure does not fail the run.
+// A proc that returns a result is a call as `sh` is: dropped with `_ =`, its returned
+// failure does not fail the run, and read when matched.
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    keep(sh("exit 1")) // warning: never used
-    $ echo after bare
+    match keep(sh("exit 1")) {
+      Ok(_) => { }
+      Err(_) => { }
+    }
+    $ echo after match
     _ = keep(sh("exit 1"))
     $ echo after drop
   }
