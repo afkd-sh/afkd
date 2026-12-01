@@ -214,6 +214,19 @@ const EXEMPT: &[(&str, Need, &str)] = &[
         "a snapshot and an example test are read, run and written only by loads that read tests, \
          `afkd test`'s, which a case's is not; tests/inspect.rs and the CLI's e2e_test.rs hold them",
     ),
+    (
+        "14.28",
+        Need::Pass,
+        "`test.fake_sh` is called only in a test block, and a test is read and run only by loads \
+         that read tests, `afkd test`'s, which a case's is not; tests/fakes.rs and the CLI's \
+         e2e_test_fakes.rs hold it",
+    ),
+    (
+        "19.6",
+        Need::Pass,
+        "a fake answers a command only as a test runs, which a case's load does not; \
+         tests/fakes.rs and the CLI's e2e_test_fakes.rs hold matching, answers and `$` lines",
+    ),
 ];
 
 /// Whether the gate holds `section` to cases: a numbered heading of the reference with text

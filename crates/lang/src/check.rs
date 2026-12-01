@@ -422,6 +422,9 @@ struct Checker<'a> {
     /// Each call typed `!`, `fail(…)` or a call of a proc that returns `!` (§8.1), by file
     /// and span, so a statement that is one ends its path.
     never_calls: HashSet<(FileId, Span)>,
+    /// Each brace literal that is the error of a `test.fake_sh`'s `Err(…)` answer, by file and
+    /// span: typed as an `afkd.Process_Error`, not as a map (§14.28).
+    fake_errors: HashSet<(FileId, Span)>,
     /// The read a `mut` argument passes (§6.6), by file and span, which is the place the call
     /// writes: a list's item, typed as it is, never as a `T?` the read may be.
     mut_reads: HashSet<(FileId, Span)>,
@@ -1098,6 +1101,7 @@ impl<'a> Checker<'a> {
             agent_calls: HashSet::new(),
             asked: HashSet::new(),
             never_calls: HashSet::new(),
+            fake_errors: HashSet::new(),
             mut_reads: HashSet::new(),
             float_sums: HashSet::new(),
             inspected: Inspected::default(),
@@ -4485,6 +4489,9 @@ impl<'a> Checker<'a> {
                 let values = items.iter().collect();
                 self.collection(sc, expr.span, values, expected.map(Type::non_nil), true)
             }
+            ExprKind::Map(entries) if self.fake_errors.contains(&(sc.file, expr.span)) => {
+                self.fake_error(sc, entries)
+            }
             ExprKind::Map(entries) => {
                 let expected = expected.map(Type::non_nil);
                 if let Some(Type::Map(key, _)) = expected {
@@ -7194,6 +7201,23 @@ impl<'a> Checker<'a> {
             }
             return Vec::new();
         }
+        // A `test.*` call fakes what a test reaches (§19.6): anywhere but a test block it is
+        // the one error, as `inspect`'s is.
+        if let Some(f) = self
+            .std_callee(sc, callee)
+            .filter(|f| f.only_for_tests() && !matches!(sc.code, Code::Test))
+        {
+            self.push(
+                sc.file,
+                Diagnostic::error(callee.span, format!("test.{} is only for tests", f.name))
+                    .hint("call it in a test block"),
+            );
+            // Where a value goes, the one error is all there is to say; in code the call is
+            // still bound, so its arguments are typed against its parameters.
+            if sc.site != Site::Code {
+                return vec![Type::Unknown];
+            }
+        }
         match sc.site {
             // `env.get(…)` reads when it is evaluated, which in a constant or a default
             // is at load (§14.6).
@@ -7337,6 +7361,12 @@ impl<'a> Checker<'a> {
                 return vec![Type::Unknown];
             }
         };
+        // The brace literal of a fake's `Err({ … })` answer is the error's fields (§14.28).
+        if std.is_some_and(|f| f.only_for_tests() && f.name == "fake_sh") {
+            if let Some(fields) = Self::fake_answer_error(args) {
+                self.fake_errors.insert((sc.file, fields.span));
+            }
+        }
         let shown = self.text(sc.file, callee.span);
         let bound = self.bind(sc, expr.span, &sig, args, shown, words);
         // What an `inspect` of a test is passed is typed, so the writer knows its members.
@@ -7476,6 +7506,52 @@ impl<'a> Checker<'a> {
     fn is_env_get(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
         self.std_callee(sc, callee)
             .is_some_and(|f| f.ns == Some("env") && f.name == "get")
+    }
+
+    /// The brace literal of the `Err({ … })` that `test.fake_sh`'s `answer`, by position or by
+    /// name, is written as, parentheses stripped (§14.28).
+    fn fake_answer_error(args: &[Arg]) -> Option<&Expr> {
+        let answer = args
+            .iter()
+            .find(|arg| arg.name.as_ref().is_some_and(|n| n.name == "answer"))
+            .or_else(|| args.iter().filter(|arg| arg.name.is_none()).nth(1))?;
+        let ExprKind::Call { callee, args } = &strip_parens(&answer.value).kind else {
+            return None;
+        };
+        let ExprKind::Name(name) = &callee.kind else {
+            return None;
+        };
+        let [arg] = args.as_slice() else {
+            return None;
+        };
+        let literal = strip_parens(&arg.value);
+        (parser::result_member(name) == Some(false) && matches!(literal.kind, ExprKind::Map(_)))
+            .then_some(literal)
+    }
+
+    /// The brace literal `entries` of a fake's `Err({ … })` answer, typed as the
+    /// `afkd.Process_Error` it builds (§14.28): each key is one of its fields a test sets,
+    /// `code` an int and the rest text.
+    fn fake_error(&mut self, sc: &mut Scope<'a>, entries: &'a [MapEntry]) -> Type {
+        const FIELDS: [&str; 4] = ["code", "message", "stdout", "stderr"];
+        for entry in entries {
+            let ty = &Type::Error(ErrorOf::Process);
+            if !FIELDS.contains(&entry.key.name.as_str()) {
+                self.push(
+                    sc.file,
+                    no_field(entry.key.span, ty, &entry.key.name, &FIELDS),
+                );
+                self.expr(sc, &entry.value, None, VALUE);
+                continue;
+            }
+            let want = if entry.key.name == "code" {
+                Type::Int
+            } else {
+                Type::String
+            };
+            self.expect(sc, &entry.value, &want, VALUE, Why::Plain);
+        }
+        Type::Error(ErrorOf::Process)
     }
 
     /// Whether `callee` is the prelude's `inspect`, which a local of that name hides.

@@ -154,6 +154,10 @@ fn run() -> Result<Outcome> {
             render::help(&version());
             Ok(Outcome::Success)
         }
+        Route::TestHelp => {
+            render::test_help(&version());
+            Ok(Outcome::Success)
+        }
         Route::Version => {
             stdout::line(version());
             Ok(Outcome::Success)

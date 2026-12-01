@@ -41,6 +41,14 @@ const ITEM_WIDTH: usize = 25;
 /// Label-column width for the (wider) `EXAMPLES` invocations.
 const EXAMPLE_WIDTH: usize = 24;
 
+/// Label-column width for the `OPTIONS` rows of the `afkd test` screen: its usage line's label,
+/// `afkd test [PATH] [NAME…]`, is 24 columns, with the two a row's gutter keeps.
+const TEST_WIDTH: usize = 26;
+
+/// Label-column width for the `FAKES` rows of the `afkd test` screen: two clear of the longest,
+/// `Err({ code, message, stdout, stderr })`, 38.
+const FAKES_WIDTH: usize = 40;
+
 /// Decides a stream's [`ColorChoice`] from whether that stream is a terminal: `termcolor`'s
 /// `Auto` consults only `TERM`/`NO_COLOR`, so alone it would write escapes into a redirect.
 fn color_choice(is_tty: bool) -> ColorChoice {
@@ -334,6 +342,98 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ("afkd --version", "Print the version."),
     ] {
         row(out, label, desc, EXAMPLE_WIDTH)?;
+    }
+    writeln!(out)?;
+
+    writeln!(out, "See {DOCS_URL} for documentation.")
+}
+
+/// Prints the `afkd test` screen to stdout.
+pub(crate) fn test_help(version: &str) {
+    to_stdout(|out| write_test_usage(out, version));
+}
+
+/// Renders the title and the `USAGE`/`OPTIONS`/`FAKES` sections of `afkd test -h`: how to name
+/// what runs, `--update`, and how a test fakes the commands it reaches (reference §19.6).
+fn write_test_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
+    bold(out, "afkd test")?;
+    writeln!(out, " {version}")?;
+    writeln!(
+        out,
+        "Run the tests of a config's packages: each `test \"name\" {{ … }}` block, each `_test.afk` file's"
+    )?;
+    writeln!(out, "tests and each `afk test` example in a description.")?;
+    writeln!(out)?;
+
+    header(out, "USAGE")?;
+    // Written out, not a `row`: its label's `…` is three bytes and one column.
+    writeln!(
+        out,
+        "  afkd test [PATH] [NAME…]  Run every test of PATH's config, or those whose name holds a NAME (local only)."
+    )?;
+    writeln!(out)?;
+
+    header(out, "OPTIONS")?;
+    row(
+        out,
+        "--update",
+        "Write each inspect's missing or changed want into its file.",
+        TEST_WIDTH,
+    )?;
+    row(out, "-h, --help", "Show this screen.", TEST_WIDTH)?;
+    writeln!(out)?;
+
+    header(out, "FAKES")?;
+    writeln!(
+        out,
+        "  A test that calls test.fake_sh is a faked test: the sh, exec and $ lines it reaches, in its"
+    )?;
+    writeln!(
+        out,
+        "  body and in the procs it calls, run nothing and are answered by its fakes."
+    )?;
+    writeln!(out)?;
+    writeln!(out, "    import \"std:test\"")?;
+    writeln!(out)?;
+    writeln!(out, "    test \"lists the commits\" {{")?;
+    writeln!(
+        out,
+        "      test.fake_sh(\"git log *\", Ok(\"abc fix: a bug\\n\"))"
+    )?;
+    writeln!(
+        out,
+        "      test.fake_sh(\"git push *\", Err({{ code: 1, message: \"rejected\" }}))"
+    )?;
+    writeln!(out, "      …")?;
+    writeln!(out, "    }}")?;
+    writeln!(out)?;
+    for (label, desc) in [
+        (
+            "test.fake_sh(command, answer)",
+            "Answer the commands that match command, from here on in the test.",
+        ),
+        (
+            "*",
+            "In a command, any text, / and spaces included; every other character is itself.",
+        ),
+        (
+            "",
+            "The whole command must match; the last fake set that matches answers.",
+        ),
+        (
+            "",
+            "No fake matching fails the test: no test.fake_sh answers <command>.",
+        ),
+        (
+            "Ok(text)",
+            "The command printed text, and exited 0.",
+        ),
+        (
+            "Err({ code, message, stdout, stderr })",
+            "The command failed: code is 1, message `exit status <code>` and the output \"\" unless given.",
+        ),
+    ] {
+        row(out, label, desc, FAKES_WIDTH)?;
     }
     writeln!(out)?;
 
@@ -1580,6 +1680,37 @@ mod tests {
             row(&mut buf, label, "desc", 8).expect("write");
             assert_eq!(String::from_utf8(buf.into_inner()).expect("utf-8"), want);
         }
+    }
+
+    #[test]
+    fn the_test_screen_shows_its_usage_update_and_the_fakes() {
+        let mut buf = NoColor::new(Vec::new());
+        write_test_usage(&mut buf, "1.2.3").expect("write");
+        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+        assert!(text.starts_with("afkd test 1.2.3\n"), "{text}");
+        for want in [
+            "USAGE\n  afkd test [PATH] [NAME…]  Run every test",
+            "OPTIONS\n  --update",
+            "FAKES\n",
+            "import \"std:test\"",
+            "test.fake_sh(command, answer)",
+            "any text, / and spaces included",
+            "The whole command must match; the last fake set that matches answers.",
+            "no test.fake_sh answers <command>",
+            "Ok(text)",
+            "Err({ code, message, stdout, stderr })",
+            "`exit status <code>`",
+        ] {
+            assert!(text.contains(want), "{want}\n{text}");
+        }
+        // The options' descriptions start where the usage line's does.
+        let column = |line: &str, at: &str| line.find(at).map(|i| line[..i].chars().count());
+        let usage = text
+            .lines()
+            .find(|l| l.contains("afkd test [PATH]"))
+            .unwrap();
+        let update = text.lines().find(|l| l.contains("--update")).unwrap();
+        assert_eq!(column(usage, "Run every"), column(update, "Write each"));
     }
 
     #[test]

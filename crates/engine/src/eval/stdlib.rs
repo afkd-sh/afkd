@@ -1668,6 +1668,7 @@ fn std_section(ns: Option<&str>, name: &str) -> &'static str {
         (Some("map"), _) => "14.25",
         (Some("result"), _) => "14.26",
         (Some("duration"), _) => "14.27",
+        (Some("test"), _) => "14.28",
         _ => "14",
     }
 }
@@ -1750,6 +1751,7 @@ mod tests {
             "fn",
             "list",
             "map",
+            "test",
         ] {
             assert!(
                 read.get(package).is_some_and(|rows| *rows > 0),

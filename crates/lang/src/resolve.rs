@@ -952,6 +952,9 @@ pub(crate) struct Resolver<'p, 'o> {
     /// What each `inspect` the running test reached wrote, by file and the call's span, which
     /// a call reached again must write too.
     pub(crate) reached: HashMap<(FileId, Span), String>,
+    /// The fakes the running test has set so far (§19.6), each `test.fake_sh`'s command
+    /// pattern and its answer, in the order they were set; `None` outside a running test.
+    pub(crate) fakes: Option<Vec<(String, Value)>>,
     /// The shape of what each `inspect` is passed, from the checker, so a `str` that is an
     /// enum's member is written as one (§3.8). Empty where the load was not checked first.
     pub(crate) inspected: Inspected,
@@ -1054,6 +1057,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             tests: Vec::new(),
             snapshots: Vec::new(),
             reached: HashMap::new(),
+            fakes: None,
             inspected: Inspected::default(),
             owner: None,
             named: HashSet::new(),
@@ -1400,7 +1404,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
     /// the schedule kinds the file's services write bare. An import of a gone path binds its
     /// name to nothing, and is the error, reported once the code is walked, whose hint writes
     /// the imports of what replaces the calls the file reads off it. A std package may bind
-    /// the prelude word it shares, `int` or `float`, by its default name.
+    /// the prelude word it shares, `int` or `float`, by its default name, and `std:test` binds
+    /// the reserved word `test`.
     fn bind_std(&mut self, id: FileId, file: &'p LoadedFile, names: &mut FileNames<'p>) {
         let mut paths: HashMap<&str, Span> = HashMap::new();
         let mut retired = None;
@@ -1436,7 +1441,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 None => (package.binds(), import.path_span),
             };
             if is_reserved_word(name)
-                && !(name == package.binds() && collection::shares_prelude_name(name))
+                && !(name == package.binds() && collection::binds_reserved_word(name))
             {
                 self.reserved(id, span, name);
                 continue;

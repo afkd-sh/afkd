@@ -1,0 +1,20 @@
+// case: fail
+// spec: 14.28, 19.6
+// A fake answers the commands a test reaches, so only a test block sets one: `test.fake_sh`
+// in a proc, a pipe, a constant or a local constant is the one error at the call, and a
+// constant's own "known at load" error is not added to it. Its arguments are still read.
+import "std:test"
+
+go :: proc() {
+  test.fake_sh("git *", Ok("日本")) // error: test.fake_sh is only for tests // hint: call it in a test block
+}
+
+piped :: proc() {
+  "git *" |> test.fake_sh(Ok("")) // error: test.fake_sh is only for tests // hint: call it in a test block
+}
+
+FAKED :: test.fake_sh("git *", Ok("")) // error: test.fake_sh is only for tests // hint: call it in a test block
+
+local :: proc() {
+  INNER :: test.fake_sh("git *", Ok("")) // error: test.fake_sh is only for tests // hint: call it in a test block
+}

@@ -1110,7 +1110,7 @@ A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13
 
 - `message` is why the call failed, in words. `path` is a file's path as the call was given it for `fs`, and for `json` the place where the text falls short of `json.decode`'s type (§14.10). `service` names the service an `afkd` call named, and is `""` for a call that names none. `code` is the program's exit status, an int, and `stdout`, `stderr` and `duration` are what it gave before it failed, as an `afkd.Process_Result`'s are (§2.8). `line` and `column` are ints from 1, where the text a `csv` decoder read stops being CSV (§14.16). Every other field is a `str`.
 - An outcome's `error` is an `afkd.Error?`, tested against `nil`, which narrows it read off a local (§2.6), as an `E?` a config holds of its own is.
-- An `Err`'s error is read with `match` (§4.14). An error has no `ok`, only an `afkd.Process_Error` has a `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
+- An `Err`'s error is read with `match` (§4.14). An error has no `ok`, only an `afkd.Process_Error` has a `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one, but the brace literal in `test.fake_sh`'s `answer`, `Err({ code: 2, message: "no rule" })`, which builds an `afkd.Process_Error` there and nowhere else (§14.28).
 - An error type is an ordinary type, as §2.8's are: a parameter, a return value, a field, a `T?`.
 - When a failure ends the run, and when it does not, is §4.13.
 
@@ -5624,7 +5624,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "ai:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Session`, `codex.Error`, `codex.session` | §7, §14.23 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "std:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "svc:interval" as periodic` gives `service(periodic)`, `import "svc:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "ai:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
-- **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, a proc named `fs` beside `import "std:fs" as std_fs`, or a parameter named `afkd` in a file that does not import `afkd`; in a file that binds it, no local, parameter or declaration takes it (§12.6). Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
+- **No std name is reserved but `test`.** `test` is the word of a test block (§19.1), so no other import may be named it, `import "std:fs" as test`, and only `import "std:test"` binds it (§14.28). In a file that does not bind a std name, a std package's name is free: a package of the config named `claude`, a proc named `fs` beside `import "std:fs" as std_fs`, or a parameter named `afkd` in a file that does not import `afkd`; in a file that binds it, no local, parameter or declaration takes it (§12.6). Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
 - **Built in.** The keywords and the prelude (§14.2) need no import. A value of an `afkd` type that arrives without the import, such as a slot's `run` or `sh`'s result, is usable: only writing the type's name, `afkd.Run`, needs `import "afkd"`.
 - **Settings files.** A plugin's config file takes no imports, and reads `env.get(…)` without one (§13.9).
 - **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "std:fs"`, and `claude.agent(…)` without `import "ai:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "std:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
@@ -6146,6 +6146,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:list` | `list` | lists: adding an item to a variable's list, joining two lists, finding an item, sorting, reversing, removing repeats and cutting, and calling a proc on each item to map, filter, test, find and sort by a key | §14.24 |
 | `std:map` | `map` | maps: their keys and values, whether one holds a key, and removing a key from a variable's map | §14.25 |
 | `std:result` | `result` | results: whether one is an Ok or an Err | §14.26 |
+| `std:test` | `test` | tests: faking the commands a test reaches | §14.28 |
 | `svc:interval`, `svc:daily`, `svc:hourly`, `svc:monthly`, `svc:manual`, `svc:fswatch`, `svc:webhook` | the kind's name | a service kind each | §14.22 |
 | `ai:claude`, `ai:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.23 |
 
@@ -8031,6 +8032,54 @@ The `$` line prints `took 2h, or -1m30s short — 日本 ✓`.
 - `std namespace duration has no member "parse"`. Hint: `its members are to_str`, or the member it is close to, `did you mean "to_str"?`.
 - `duration.to_str is a function`, for `duration.to_str` read without a call. Hint: `call it: duration.to_str(…)`.
 
+### 14.28 `test`
+
+| Signature | Does | At load |
+| --- | --- | --- |
+| `test.fake_sh(command: str, answer: result[str, afkd.Process_Error])` | in a test, answers every `sh`, `exec` and `$` line whose command matches `command`, and runs nothing (§19.6) | no |
+
+- **The package only a test calls.** `import "std:test"` binds `test`, the one package bound by a reserved word (§2.5): `test` before a `.` is the package, and before a string at the top level it is still a test block (§19.1). `import "std:fs" as test` is the reserved-word error as before, and so is any other name `test` stands for. Its calls are statements only, and a test block's body alone may make one (§19.6).
+- **`test.fake_sh(command, answer)`** sets a fake: from that call to the end of the test, a command that `command` matches is not run but answered with `answer`. `command` is text in which `*` is any text and every other character is itself, and `answer` is an `Ok` of the text the command printed, or an `Err` of how it failed (§19.6). A test that calls it is a faked test (§19.3).
+- **`answer` is a `result[str, afkd.Process_Error]`.** `Ok("text")` answers with an `afkd.Process_Result` whose `stdout` is `text`, whose `stderr` is `""` and whose `duration` is `0s`. In `Err({ … })` the brace literal is an `afkd.Process_Error` and not a map, typed there alone (§2.9): its keys are `code` (an int, `1` by default), `message` (`exit status <code>` by default), `stdout` and `stderr` (`""` by default), and its `duration` is `0s`. Any other key is an error.
+- **It returns nothing and never fails the run by itself** (§4.13). It does not run at load (§5.2): a constant, a setting and a parameter's default may not call it.
+
+The import is the test's alone, which a load that reads no test does not see, so the example is a fragment:
+
+```afk fragment
+import "std:test"
+
+head :: proc() -> str {
+  r := $ git rev-parse HEAD
+  if Ok(out) := r {
+    return out.stdout
+  }
+  "unknown"
+}
+
+test "the head is read from git" {
+  test.fake_sh("git rev-parse *", Ok("9f2c1ab 日本\n"))
+  if head() != "9f2c1ab 日本\n" {
+    fail("got #{head()}")
+  }
+}
+
+test "a failing git is read as unknown" {
+  test.fake_sh("git *", Err({ code: 128, message: "not a repository" }))
+  if head() != "unknown" {
+    fail("got #{head()}")
+  }
+}
+```
+
+Both tests pass, and no `git` runs.
+
+**Errors**
+
+- `test.<name> is only for tests`, at a `test.*` call outside a test block (§19.6). Hint: `call it in a test block`.
+- `afkd.Process_Error has no field "<name>"`, at a key of an `Err({ … })` answer that is not `code`, `message`, `stdout` or `stderr`. Hint: the nearest field, `did you mean "code"?`, or `its fields are code, message, stdout and stderr`.
+- `expected int, found str`, for `Err({ code: "2" })`; `expected str, found int`, for `Err({ message: 2 })` and `Ok(3)`; `expected afkd.Process_Error, found str`, for `Err("boom")`.
+- `test is not imported in this file` (§12.5). Hint: `add import "std:test"`.
+
 ## 15. Daemon configuration
 
 The daemon's settings are in the `daemon` block of package main.
@@ -8530,6 +8579,7 @@ test_block = 'test' string_lit block
 
 - A test body runs as the proc a constant calls runs at load (§5.2): it may compute from constants, top-level procs and the std functions that run at load, and call `fail(…)` and `inspect(…)` (§19.5).
 - Any other thing it reaches is a load error, wherever tests are loaded: `sh`, `exec`, a `$` line, an agent or a session, a `with`, a `parallel`, a local definition, the proc value of a parameter and any std call that does not run at load.
+- **A faked test** is the exception (§19.6): a test whose own body calls a `test.*` function (§14.28) may reach `sh`, `exec` and `$` lines, in its body and in the procs it calls, and its fakes answer each of them, so nothing runs. Everything else above is still the error.
 - The test is checked as a proc's body is (§4, §6), so a type error, an unused value and a call of an unknown name are reported as in a proc. A generic proc a test calls (§6.7) builds no instance of its own: the program's instances are the package files' alone.
 
 **Errors**
@@ -8568,3 +8618,39 @@ test "a subject is split" {
 
 - `inspect is only for tests`, at an `inspect(…)` that is not directly in a test's body: a proc, a constant, a setting, a parameter's default or a proc written inline. Hint: `call inspect in a test block`.
 - A test that fails reports `inspect got <text>, want <want>` or `inspect has no want yet, run afkd test --update`, at the file and line of the call, as any failure is (§19.4).
+
+### 19.6 Fakes
+
+A test runs the code it tests without running the commands that code reaches: it fakes them, with `import "std:test"` and `test.fake_sh(command, answer)` (§14.28).
+
+```afk fragment
+import "std:test"
+
+stamp :: proc(path: str) {
+  _ = exec(["touch", path])
+  $ touch #{path}
+}
+
+test "a stamp runs no touch" {
+  test.fake_sh("touch *", Ok(""))
+  stamp("日本/a b")
+}
+```
+
+The test passes: `exec` is answered as `touch 日本/a b` and the `$` line as `touch '日本/a b'`, both by the one fake, and no `touch` runs. With `Err({ code: 1 })` for its answer it would fail, at the `$` line, which is a statement that got an `Err`: `command failed: touch '日本/a b' (exit status 1)`.
+
+- **A faked test** is a test whose own body calls a `test.*` function, anywhere in the body, nested blocks included. A call of one in a proc the test calls does not make the test one, and is the error below.
+- **What it may reach.** In a faked test, `sh`, `exec` and `$` lines, in its body and in the procs it calls, are not load errors (§19.3): each is answered by a fake and nothing runs. An agent, a session, a `with`, a `parallel`, a local definition and any std call that does not run at load are the errors they are in any test, and a test that is not faked gets the error for `sh`, `exec` and `$` lines too.
+- **When a fake applies.** From the moment its `test.fake_sh` call runs to the end of its test: a command run before any fake is set is unmatched, and no fake outlives its test or is seen by another.
+- **Matching.** `*` matches any text, `/` and spaces included, and every other character, `?`, `[` and `\` among them, is itself. The whole command must match. When several fakes match, the one set last answers, however specific the others are.
+- **The command text.** `sh` matches its `cmd` after interpolation, and its options, `timeout`, `capture` and the rest, are evaluated and ignored. `exec` matches its `argv` joined by single spaces, unquoted: `exec([ "touch", "a b" ])` is `touch a b`. A `$` line matches its text with each `#{…}` quoted as a run quotes it (§4.10): `$ touch #{name}` with a `name` of `a b` is `touch 'a b'`. A matched command runs nothing.
+- **An answer is a result** (§14.28): `Ok(text)` is an `afkd.Process_Result` of `stdout` `text`, an empty `stderr` and a `duration` of `0s`; `Err({ code, message, stdout, stderr })` is an `afkd.Process_Error` whose `code` is `1`, `message` `exit status <code>` and output `""` unless the literal gives them, and whose `duration` is `0s`. A call used as a value gives the answer. A `$` statement that gets an `Err` fails the test as it fails a run, with `command failed: <line> (<message>)`.
+- **A command no fake matches** fails the test, at the statement that ran it, which may be in a proc the test called: `no test.fake_sh answers <command>`.
+- **Only a test block sets one.** A `test.*` call anywhere but directly in a test's body, in a loop or an `if` of it too, is refused: a proc, one only tests call and one in a test file included, a constant, a setting, a parameter's default and a proc written inline.
+
+**Errors**
+
+- `test.<name> is only for tests`, at a `test.*` call that is not in a test block, and no other error with it, a constant's own `cannot run at load` among them. Hint: `call it in a test block`.
+- `afkd.Process_Error has no field "<name>"`, `expected int, found str` and the other type errors of an answer (§14.28).
+- `test "<name>" cannot run at load: it reaches <what> at <file>:<line>`, for what a faked test may not reach (§19.3).
+- A test that fails reports `no test.fake_sh answers <command>` or `command failed: <line> (<message>)`, at the file and line of the statement, as any failure is (§19.4).

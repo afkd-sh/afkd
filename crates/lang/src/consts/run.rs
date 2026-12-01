@@ -33,6 +33,7 @@ use super::{
     ALIAS_DEPTH,
 };
 
+mod fakes;
 mod higher;
 mod inspect;
 
@@ -81,6 +82,12 @@ enum Callee<'p> {
     /// A std function that does not run at load, as the call writes it, `time.now`, `sh`, and
     /// whether it draws a random value, `rnd.int`, which is only known at run time.
     NotAtLoad(String, bool),
+    /// A `test.*` call, which only a test's body makes (§14.28): it sets a fake, and runs
+    /// nothing at load.
+    Fake(StdFn),
+    /// A call a test's fakes answer, the prelude's `sh` or `exec` (§19.6): it does not run at
+    /// load, as [`NotAtLoad`](Self::NotAtLoad) says, and a faked test may reach it.
+    Effect(&'static str),
     /// A top-level proc.
     Proc(ProcAt<'p>),
     /// What does not only compute, as the load error names it: `sh`, `fs.read_file`,
@@ -99,8 +106,20 @@ struct Found {
     local: Option<String>,
     /// The top-level definition it is a read of, by its file and where its name starts.
     def: Option<(FileId, usize)>,
+    /// Whether a faked test's fakes answer it: a call of `sh` or `exec`, or a `$` line.
+    fakeable: bool,
     file: FileId,
     span: Span,
+}
+
+/// Which of what a proc reaches counts (§19.3): everything that does not only compute, or,
+/// for a faked test, what its fakes do not answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReachMode {
+    /// Every thing found.
+    All,
+    /// Every thing found but a [`fakeable`](Found::fakeable) one.
+    Unfaked,
 }
 
 /// What a proc running at load reaches that does not only compute (§5.2): the first such
@@ -289,11 +308,26 @@ struct Scan<'r, 'p, 'o> {
     events: Vec<Event<'p>>,
     /// The top-level constants and struct constants it reads, in source order.
     reads: Vec<Node<'p>>,
+    /// Whether it walked a `test.*` call: a test whose body did is a faked test (§19.3).
+    fakes: bool,
 }
 
 impl<'p> Scan<'_, 'p, '_> {
     fn found(&mut self, what: impl Into<String>, span: Span) {
         self.found_def(what, None, span);
+    }
+
+    /// [`found`](Self::found), a thing a faked test's fakes answer (§19.6).
+    fn found_fakeable(&mut self, what: impl Into<String>, span: Span) {
+        let found = Found {
+            what: what.into(),
+            local: None,
+            def: None,
+            fakeable: true,
+            file: self.file,
+            span,
+        };
+        self.events.push(Event::Found(Rc::new(found)));
     }
 
     /// [`found`](Self::found), a read of the top-level definition at `def`, if one.
@@ -302,6 +336,7 @@ impl<'p> Scan<'_, 'p, '_> {
             what: what.into(),
             local: None,
             def,
+            fakeable: false,
             file: self.file,
             span,
         };
@@ -341,7 +376,7 @@ impl<'p> Scan<'_, 'p, '_> {
             StmtKind::Parallel { .. } => self.found("a `parallel`", stmt.span),
             StmtKind::With { .. } => self.found("a `with`", stmt.span),
             StmtKind::Jailed { .. } => self.found("a jailed block", stmt.span),
-            StmtKind::Shell(_) => self.found("a `$` command", stmt.span),
+            StmtKind::Shell(_) => self.found_fakeable("a `$` command", stmt.span),
             StmtKind::Return(values) => {
                 for value in values {
                     self.expr(value);
@@ -358,6 +393,7 @@ impl<'p> Scan<'_, 'p, '_> {
                     what: format!("the local definition {name}"),
                     local: Some(name),
                     def: None,
+                    fakeable: false,
                     file: self.file,
                     span: decl.name.span,
                 })));
@@ -411,6 +447,8 @@ impl<'p> Scan<'_, 'p, '_> {
                     Callee::Reaches(what) | Callee::NotAtLoad(what, _) => {
                         self.found(what, callee.span);
                     }
+                    Callee::Effect(what) => self.found_fakeable(what, callee.span),
+                    Callee::Fake(_) => self.fakes = true,
                     Callee::Proc(proc) => self.events.push(Event::Calls(proc, expr.span)),
                     // The procs a `list` function calls are called here (§14.24).
                     Callee::Std(f) if f.calls_its_proc() => {
@@ -435,7 +473,7 @@ impl<'p> Scan<'_, 'p, '_> {
                     self.expr(&arg.value);
                 }
             }
-            ExprKind::Shell(_) => self.found("a `$` command", expr.span),
+            ExprKind::Shell(_) => self.found_fakeable("a `$` command", expr.span),
             ExprKind::With(_) => self.found("a `with`", expr.span),
             ExprKind::Jailed(_) => self.found("a jailed block", expr.span),
             ExprKind::Parallel(_) => self.found("a `parallel`", expr.span),
@@ -540,6 +578,7 @@ impl<'p> Resolver<'p, '_> {
                 Callee::NotAtLoad(name, random) => {
                     self.push(file, std_not_at_load(expr.span, &name, random));
                 }
+                Callee::Effect(name) => self.push(file, std_not_at_load(expr.span, name, false)),
                 _ => {
                     if let Some(name) = self.local_proc(file, callee) {
                         self.push(file, local_proc_at_load(expr.span, name));
@@ -654,12 +693,16 @@ impl<'p> Resolver<'p, '_> {
                 self.push(cx.file, std_not_at_load(span, &name, random));
                 return None;
             }
+            Callee::Effect(name) => {
+                self.push(cx.file, std_not_at_load(span, name, false));
+                return None;
+            }
             Callee::Builtin("fail") if !cx.setting => {
                 self.push(cx.file, fail_outside_a_fallback(span));
                 return None;
             }
-            // The checker's: `inspect` is only for tests.
-            Callee::Builtin("inspect") => return None,
+            // The checker's: `inspect` and a `test.*` call are only for tests.
+            Callee::Builtin("inspect") | Callee::Fake(_) => return None,
             _ if cx.setting => {
                 if let Some(name) = self.local_proc(cx.file, callee) {
                     self.push(cx.file, local_proc_at_load(span, name));
@@ -744,6 +787,8 @@ impl<'p> Resolver<'p, '_> {
             Callee::Member(_)
             | Callee::Builtin(_)
             | Callee::NotAtLoad(..)
+            | Callee::Effect(_)
+            | Callee::Fake(_)
             | Callee::Reaches(_)
             | Callee::Open => return None,
         };
@@ -808,7 +853,7 @@ impl<'p> Resolver<'p, '_> {
         proc: ProcAt<'p>,
         via: Option<&str>,
     ) -> bool {
-        let Some(found) = self.at_top(|this| this.reach(proc)) else {
+        let Some(found) = self.at_top(|this| this.reach(proc, ReachMode::All)) else {
             return false;
         };
         let cycle = reader.and_then(|reader| self.read_back(file, span, reader, proc, &found));
@@ -823,7 +868,7 @@ impl<'p> Resolver<'p, '_> {
             source.position(found.span.start).line
         );
         let mut chain: Vec<&str> = via.into_iter().collect();
-        chain.extend(self.reach_chain(proc));
+        chain.extend(self.reach_chain(proc, ReachMode::All));
         self.push(file, reaches_at_load(span, call, &found, &at, &chain));
         true
     }
@@ -867,7 +912,7 @@ impl<'p> Resolver<'p, '_> {
         }
         let name = identity(self.file_pkg[&file], &reader.name.name);
         let mut chain = vec![name.as_str()];
-        chain.extend(self.reach_chain(proc));
+        chain.extend(self.reach_chain(proc, ReachMode::All));
         chain.push(&name);
         Some(definition_cycle(span, def.kind.as_str(), &chain))
     }
@@ -921,6 +966,8 @@ impl<'p> Resolver<'p, '_> {
             // Only a test runs it, so nothing at load does, and the checker reports one that
             // is not in a test.
             (Some(Target::Prelude("inspect")), []) => Callee::Builtin("inspect"),
+            // What a faked test's fakes answer (§19.6); everywhere else it does not run at load.
+            (Some(Target::Prelude(p @ ("sh" | "exec"))), []) => Callee::Effect(p),
             (Some(Target::Prelude(p)), []) => match stdlib::lookup(None, p) {
                 Some(f) if f.at_load => Callee::Std(*f),
                 Some(_) => Callee::NotAtLoad(p.to_owned(), false),
@@ -964,6 +1011,7 @@ impl<'p> Resolver<'p, '_> {
             }
             (Some(Target::Std(ns)), [Member::Name(member)]) => {
                 match stdlib::find(Some(ns), &member.name, self.program.agents) {
+                    Some(f) if f.only_for_tests() => Callee::Fake(f),
                     Some(f) if f.at_load => Callee::Std(f),
                     Some(f) => {
                         Callee::NotAtLoad(self.text(file, callee.span).to_owned(), f.is_random())
@@ -1086,20 +1134,39 @@ impl<'p> Resolver<'p, '_> {
     /// Worked out over the procs `root` calls, each scanned once, a component of procs that
     /// call each other at a time, callees first, so a call chain of any length is scanned in
     /// constant stack.
-    fn reach(&mut self, root: ProcAt<'p>) -> Option<Rc<Found>> {
-        if !self.memo.procs.contains_key(&root.key()) {
-            for component in self.components(root) {
-                self.settle(component);
+    ///
+    /// With [`Unfaked`](ReachMode::Unfaked) a thing a faked test's fakes answer is not found,
+    /// and the reach is kept apart, in [`Memo::faked`](super::Memo).
+    fn reach(&mut self, root: ProcAt<'p>, mode: ReachMode) -> Option<Rc<Found>> {
+        if !self.is_settled(root.key(), mode) {
+            for component in self.components(root, mode) {
+                self.settle(component, mode);
             }
         }
-        let reach = self.memo.procs.get(&root.key())?.reach.as_ref()?;
+        let reach = self.reach_of(root.key(), mode)?;
         Some(Rc::clone(&reach.found))
+    }
+
+    /// Whether the proc at `key` has its reach worked out in `mode`.
+    fn is_settled(&self, key: (FileId, usize), mode: ReachMode) -> bool {
+        match mode {
+            ReachMode::All => self.memo.procs.contains_key(&key),
+            ReachMode::Unfaked => self.memo.faked.contains_key(&key),
+        }
+    }
+
+    /// What the proc at `key` reaches in `mode`, once settled.
+    fn reach_of(&self, key: (FileId, usize), mode: ReachMode) -> Option<&Reach> {
+        match mode {
+            ReachMode::All => self.memo.procs.get(&key)?.reach.as_ref(),
+            ReachMode::Unfaked => self.memo.faked.get(&key)?.as_ref(),
+        }
     }
 
     /// The procs `root` calls, itself included, that no earlier reach settled, each scanned
     /// once, as the strongly connected components of their calls, a component's callees
     /// outside it in components before it (Tarjan's, on a work stack).
-    fn components(&self, root: ProcAt<'p>) -> Vec<Vec<Visit<'p>>> {
+    fn components(&self, root: ProcAt<'p>, mode: ReachMode) -> Vec<Vec<Visit<'p>>> {
         // The procs entered whose component is not yet found, and those whose component is.
         let mut visits: HashMap<(FileId, usize), Visit<'p>> = HashMap::new();
         let mut closed: HashSet<(FileId, usize)> = HashSet::new();
@@ -1134,8 +1201,7 @@ impl<'p> Resolver<'p, '_> {
             visit.next += 1;
             match event {
                 Some(Some(proc))
-                    if self.memo.procs.contains_key(&proc.key())
-                        || closed.contains(&proc.key()) => {}
+                    if self.is_settled(proc.key(), mode) || closed.contains(&proc.key()) => {}
                 Some(Some(proc)) => match visits.get(&proc.key()).map(|entered| entered.order) {
                     None => walk.push(enter(proc, &mut visits, &mut open)),
                     Some(order) => {
@@ -1179,7 +1245,7 @@ impl<'p> Resolver<'p, '_> {
     /// chain [`reach_chain`] follows always ends.
     ///
     /// [`reach_chain`]: Self::reach_chain
-    fn settle(&mut self, component: Vec<Visit<'p>>) {
+    fn settle(&mut self, component: Vec<Visit<'p>>, mode: ReachMode) {
         let members: HashMap<(FileId, usize), usize> = component
             .iter()
             .enumerate()
@@ -1194,18 +1260,14 @@ impl<'p> Resolver<'p, '_> {
                     continue;
                 }
                 let first = visit.events.iter().find_map(|event| match event {
+                    Event::Found(found) if mode == ReachMode::Unfaked && found.fakeable => None,
                     Event::Found(found) => Some((Rc::clone(found), None)),
                     Event::Calls(callee, _) => {
                         let key = callee.key();
                         let found = match members.get(&key) {
                             Some(&j) if settled[j] => reaches[j].as_ref().map(|r| &r.0),
                             Some(_) => None,
-                            None => self
-                                .memo
-                                .procs
-                                .get(&key)
-                                .and_then(|scanned| scanned.reach.as_ref())
-                                .map(|reach| &reach.found),
+                            None => self.reach_of(key, mode).map(|reach| &reach.found),
                         };
                         found.map(|found| (Rc::clone(found), Some(key)))
                     }
@@ -1225,6 +1287,11 @@ impl<'p> Resolver<'p, '_> {
                 found,
                 through,
             });
+            // What a faked test's reach settles is kept apart, and holds no more than the reach.
+            if mode == ReachMode::Unfaked {
+                self.memo.faked.insert(visit.proc.key(), reach);
+                continue;
+            }
             let calls = visit
                 .events
                 .into_iter()
@@ -1258,7 +1325,7 @@ impl<'p> Resolver<'p, '_> {
         let mut deps = Vec::new();
         let mut seen = HashSet::new();
         for proc in called {
-            if self.reach(proc).is_none() {
+            if self.reach(proc, ReachMode::All).is_none() {
                 self.proc_deps(proc, &mut Vec::new(), &mut seen, &mut deps);
             }
         }
@@ -1308,11 +1375,10 @@ impl<'p> Resolver<'p, '_> {
 
     /// The procs `root`'s reach goes through, by identity, `root` first and the one that
     /// holds what it reaches last.
-    fn reach_chain(&self, root: ProcAt<'p>) -> Vec<&str> {
+    fn reach_chain(&self, root: ProcAt<'p>, mode: ReachMode) -> Vec<&str> {
         let mut chain = Vec::new();
         let mut at = Some(root.key());
-        while let Some(Some(reach)) = at.and_then(|key| self.memo.procs.get(&key).map(|s| &s.reach))
-        {
+        while let Some(reach) = at.and_then(|key| self.reach_of(key, mode)) {
             chain.push(reach.proc.as_str());
             at = reach.through;
         }
@@ -1328,6 +1394,7 @@ impl<'p> Resolver<'p, '_> {
             locals: HashSet::new(),
             events: Vec::new(),
             reads: Vec::new(),
+            fakes: false,
         };
         for param in &proc.proc.params {
             if let Some(default) = &param.default {
@@ -1342,7 +1409,9 @@ impl<'p> Resolver<'p, '_> {
     /// Checks that every loaded test reaches nothing that does not only compute (§3.8): a
     /// test runs as a proc a constant calls does, so `sh`, `exec`, a `$` line, an agent, a
     /// `with` or any call that does not run at load is the load's error, at the first such
-    /// thing in the test's body or the call of the first proc that reaches one.
+    /// thing in the test's body or the call of the first proc that reaches one. A test whose
+    /// own body calls a `test.*` function is a faked test: its fakes answer `sh`, `exec` and
+    /// `$` lines, so those are not what it reaches (§19.3).
     pub(crate) fn check_tests(&mut self) {
         let program = self.program;
         for file in program.loaded_files() {
@@ -1363,14 +1432,21 @@ impl<'p> Resolver<'p, '_> {
             locals: HashSet::new(),
             events: Vec::new(),
             reads: Vec::new(),
+            fakes: false,
         };
         walked.block(&test.body);
-        let events = walked.events;
+        let (events, faked) = (walked.events, walked.fakes);
+        let mode = if faked {
+            ReachMode::Unfaked
+        } else {
+            ReachMode::All
+        };
         for event in events {
             let (place, found, through) = match event {
+                Event::Found(found) if faked && found.fakeable => continue,
                 Event::Found(found) => (found.span, found, None),
                 Event::Calls(proc, call) => {
-                    let Some(found) = self.at_top(|this| this.reach(proc)) else {
+                    let Some(found) = self.at_top(|this| this.reach(proc, mode)) else {
                         continue;
                     };
                     (call, found, Some(proc))
@@ -1382,7 +1458,8 @@ impl<'p> Resolver<'p, '_> {
                 source.path(),
                 source.position(found.span.start).line
             );
-            let chain: Vec<&str> = through.map_or_else(Vec::new, |proc| self.reach_chain(proc));
+            let chain: Vec<&str> =
+                through.map_or_else(Vec::new, |proc| self.reach_chain(proc, mode));
             self.push(file, test_reaches(place, &test.name, &found, &at, &chain));
             break;
         }
@@ -1426,10 +1503,13 @@ impl<'p> Resolver<'p, '_> {
         memo.failed_at = None;
         let snapshots = self.snapshots.len();
         self.reached.clear();
+        // A test sets its own fakes as it runs, and none outlives it (§19.6).
+        self.fakes = Some(Vec::new());
         let out = self.at_top(|this| {
             let mut frame = Frame::new(file, false, None);
             this.run_block(&mut frame, &test.body, false)
         });
+        self.fakes = None;
         let memo = &mut self.memo;
         (memo.steps, memo.nesting, memo.reads, memo.charge) = saved;
         // A test that does not pass writes nothing: what it recorded before it stopped is
@@ -1690,11 +1770,12 @@ impl<'p> Resolver<'p, '_> {
             // A call on its own drops its values (§7.9).
             StmtKind::Expr(value) => self.run_values(frame, value).map(drop),
             // The scan refused each of these before the proc ran.
-            StmtKind::Parallel { .. }
-            | StmtKind::With { .. }
-            | StmtKind::Jailed { .. }
-            | StmtKind::Shell(_)
-            | StmtKind::Decl(_) => Err(Stop::Stuck),
+            StmtKind::Parallel { .. } | StmtKind::With { .. } | StmtKind::Jailed { .. } => {
+                Err(Stop::Stuck)
+            }
+            // A `$` line is answered by a faked test's fakes (§19.6); no other proc runs one.
+            StmtKind::Shell(line) => self.dollar_statement(frame, line),
+            StmtKind::Decl(_) => Err(Stop::Stuck),
         }
     }
 
@@ -2098,9 +2179,9 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::If(stmt) => self.run_if(frame, stmt, true)?.ok_or(Stop::Stuck),
             ExprKind::Match(stmt) => self.run_match(frame, stmt, true)?.ok_or(Stop::Stuck),
             // `self` is the checker's, and the scan refused the rest.
+            ExprKind::Shell(line) => self.dollar_value(frame, line),
             ExprKind::SelfRef
             | ExprKind::Ask(_)
-            | ExprKind::Shell(_)
             | ExprKind::With(_)
             | ExprKind::Jailed(_)
             | ExprKind::Parallel(_)
@@ -2313,7 +2394,11 @@ impl<'p> Resolver<'p, '_> {
         let at_load = match found {
             Callee::Builtin(name) => name == "partial",
             Callee::Member(_) | Callee::Proc(_) | Callee::Std(_) => true,
-            Callee::NotAtLoad(..) | Callee::Reaches(_) | Callee::Open => false,
+            Callee::NotAtLoad(..)
+            | Callee::Fake(_)
+            | Callee::Effect(_)
+            | Callee::Reaches(_)
+            | Callee::Open => false,
         };
         if frame.default && !at_load {
             return Err(Stop::Stuck);
@@ -2341,6 +2426,15 @@ impl<'p> Resolver<'p, '_> {
             Callee::Builtin("inspect") => {
                 self.run_inspect(frame, at, args)?;
                 return Ok(Vec::new());
+            }
+            // A faked test's fakes: one is set, and a call it answers runs nothing (§19.6).
+            Callee::Fake(f) if f.name == "fake_sh" => {
+                self.run_fake(frame, args)?;
+                return Ok(Vec::new());
+            }
+            Callee::Effect(name) => {
+                let text = self.effect_text(frame, name, args)?;
+                self.answer(&text)?
             }
             Callee::Builtin("partial") => {
                 let (first, rest) = args.split_first().ok_or(Stop::Stuck)?;
@@ -2403,9 +2497,11 @@ impl<'p> Resolver<'p, '_> {
                 return Ok(values);
             }
             // The scan refused what reaches past computing before the proc ran.
-            Callee::Builtin(_) | Callee::NotAtLoad(..) | Callee::Reaches(_) | Callee::Open => {
-                return Err(Stop::Stuck)
-            }
+            Callee::Builtin(_)
+            | Callee::NotAtLoad(..)
+            | Callee::Fake(_)
+            | Callee::Reaches(_)
+            | Callee::Open => return Err(Stop::Stuck),
         };
         Ok(vec![value])
     }

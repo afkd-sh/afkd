@@ -503,7 +503,8 @@ other word is a `NAME`.
 A test runs as a proc a constant calls runs at load, so it calls the config's procs,
 its constants and the std functions that run at load, and nothing that does more:
 a test that calls `sh` or `exec`, or holds a `$` line, an agent or a `with`, is a load
-error at the call, naming the test. A test passes when its body ends, and fails at
+error at the call, naming the test, unless it fakes the commands (below), which makes
+`sh`, `exec` and `$` lines its own. A test passes when its body ends, and fails at
 its first `fail(…)` or fault.
 
 Each test prints a line, the package column as wide as the widest shown and `main`
@@ -564,6 +565,26 @@ file sees, and `afkd test` runs it with the rest. A failure names the line of th
 that failed, and `--update` fills in its `inspect`s there, changing only the `want`'s
 text: a line in a comment is never laid out again. A block left open ends with its comment.
 Other fenced blocks in a description are shown and not run.
+
+A test that calls `test.fake_sh(command, answer)`, after `import "std:test"`, is a faked
+test: the `sh`, `exec` and `$` lines it reaches, in its body and in the procs it calls,
+run nothing and are answered by its fakes. In `command` a `*` is any text, `/` and spaces
+included, and every other character is itself; the whole command must match, and the
+last fake set that matches answers. `sh` and a `$` line match their text after
+interpolation, and `exec` its words joined by single spaces. An `Ok("text")` answers a
+command that printed `text` and exited `0`; an `Err({ code: 2, message: "no rule" })`
+one that failed, whose `code` is `1`, `message` `exit status <code>` and output `""`
+unless the literal says. A command no fake answers fails the test at the line that ran
+it, and a `$` line that gets an `Err` fails it as a run would:
+
+```text
+FAIL main  fetches the log: no test.fake_sh answers git status (daemon.afk:14)
+FAIL main  stamps: command failed: touch 'marker' (exit status 3) (daemon.afk:9)
+```
+
+`afkd test -h` prints a screen of its own, the usage, `--update` and the fakes, where
+`afkd -h` prints the main one; `test.fake_sh` anywhere but a test block is a load error,
+`test.fake_sh is only for tests`.
 
 ### `afkd doc [PATH] PACKAGE [NAME]` — look a name up
 
@@ -2419,7 +2440,7 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 | `--key KEY` | `afkd cloud join` only | Joins with the organization's join key, from its Join keys page, with no browser: [`afkd cloud join --key KEY`](#afkd-cloud--join-this-machine-to-an-organization). Anywhere in the arguments; with no key, given twice, or beside any other command it is unrecognised input. |
 | `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes every item but your configuration without asking, `--config` adds the configuration too, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
 | `--nightly`, `--stable` | `afkd self-update` only | Moves afkd to the newest release of that channel: the nightly built from every master push, or the newest stable release. One of the two at most. Anywhere in the arguments; beside any other command they are unrecognised input. |
-| `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
+| `-h`, `--help` | anywhere | Prints the usage screen and exits `0`; beside `test`, `afkd test -h` prints the test screen instead: its usage, `--update` and the fakes a test may set ([`afkd test`](#afkd-test-path-name--run-a-configs-tests)). |
 | `-V`, `--version` | anywhere | Prints the version string and exits `0`: `0.2.600`, or on a nightly release binary `0.2.600 (nightly <commit>)` with the full commit hash it was built from. |
 
 `--managed` is run-only, `--log-format` belongs to the run, a script, `validate`, `doctor`

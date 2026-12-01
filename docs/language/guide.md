@@ -3416,7 +3416,37 @@ A package's tests sit beside the code they test: a `test` block, `test "rejects 
 
 A test that compares a value writes it out with `inspect(value, want="…")`, which fails the test unless the value written as source is `want`, and `afkd test --update` writes the `want` of each `inspect` that has none, or a stale one, into the file. A fenced block written ```` ```afk test ```` in the `///` description of a proc is a test too, so the example it shows is run.
 
-Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages), [tests](reference.md#19-tests), [snapshots](reference.md#195-snapshots-and-example-tests).
+A test may not run the commands its package's procs run: `sh`, `exec` and a `$` line are load errors in a test, so it would run nothing. It fakes them instead. `import "std:test"` and a call of `test.fake_sh(command, answer)` in its body make it a faked test, and each command its code reaches, in the body or in the procs it calls, is answered by the last fake whose `command` matches it, where `*` is any text and every other character is itself. Nothing runs, and a command no fake answers fails the test, `no test.fake_sh answers git rev-parse main`, at the line that ran it. The import is the test's alone, so the example is a fragment:
+
+```afk fragment
+import "std:test"
+
+latest :: proc(branch: str) -> str {
+  r := exec(["git", "rev-parse", branch])
+  if Ok(out) := r {
+    return out.stdout
+  }
+  "nothing yet"
+}
+
+test "the latest commit is read" {
+  test.fake_sh("git rev-parse *", Ok("9f2c1ab fix: 日本語\n"))
+  if latest("main") != "9f2c1ab fix: 日本語\n" {
+    fail("got #{latest("main")}")
+  }
+}
+
+test "a missing branch reads as nothing yet" {
+  test.fake_sh("git rev-parse *", Err({ code: 128, message: "unknown revision" }))
+  if latest("gone") != "nothing yet" {
+    fail("got #{latest("gone")}")
+  }
+}
+```
+
+`Ok("text")` answers as a command that printed that text, and `Err({ code: 128, message: "unknown revision" })` as one that failed: `code` is 1, `message` is `exit status <code>` and the output is `""` unless the literal says. `afkd test -h` shows it all.
+
+Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages), [tests](reference.md#19-tests), [snapshots](reference.md#195-snapshots-and-example-tests), [fakes](reference.md#196-fakes).
 
 ### 13.5 A struct or a map
 

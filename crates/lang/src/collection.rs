@@ -243,7 +243,7 @@ const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
 
 /// The packages of `afkd`, `std` and `svc`, in that order; the `ai` packages, which
 /// come after them, are the load's declared kinds'.
-pub const PACKAGES: [StdPackage; 30] = [
+pub const PACKAGES: [StdPackage; 31] = [
     std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
     std_package(
         "std:fs",
@@ -404,6 +404,7 @@ pub const PACKAGES: [StdPackage; 30] = [
     std_package("std:list", "list", &[], true),
     std_package("std:map", "map", &[], true),
     std_package("std:result", "result", &[], true),
+    std_package("std:test", "test", &[], true),
     kind("svc:interval", "interval"),
     kind("svc:daily", "daily"),
     kind("svc:hourly", "hourly"),
@@ -664,6 +665,13 @@ pub(crate) fn strconv_gone(span: Span, path: &str, uses: &BTreeSet<&str>) -> Dia
 /// prelude's conversion. A bare one is the prelude's; one a `.` follows is the package's.
 pub(crate) fn shares_prelude_name(name: &str) -> bool {
     PACKAGES.iter().any(|p| p.binds == name) && crate::resolve::PRELUDE.contains(&name)
+}
+
+/// Whether a std package binds `name`, a reserved word, by its default name (§2.5, §14.28):
+/// `test`, the package of the functions a test calls. Importing a package under that word as
+/// an alias stays refused, as does any other package's use of it.
+pub(crate) fn binds_reserved_word(name: &str) -> bool {
+    shares_prelude_name(name) || (name == "test" && PACKAGES.iter().any(|p| p.binds == name))
 }
 
 /// The `svc` package a `core:<kind>` import path means: the package of service kind
@@ -1399,6 +1407,7 @@ mod tests {
                 "std:list",
                 "std:map",
                 "std:result",
+                "std:test",
                 "svc:interval",
                 "svc:daily",
                 "svc:hourly",
@@ -1415,8 +1424,8 @@ mod tests {
             [
                 "afkd", "fs", "git", "env", "time", "int", "float", "bool", "duration", "json",
                 "io", "os", "re", "math", "csv", "net", "path", "str", "rnd", "fn", "list", "map",
-                "result", "interval", "daily", "hourly", "monthly", "manual", "fswatch", "webhook",
-                "claude", "codex"
+                "result", "test", "interval", "daily", "hourly", "monthly", "manual", "fswatch",
+                "webhook", "claude", "codex"
             ]
         );
         let kinds: Vec<&str> = all(agents())
@@ -1562,7 +1571,7 @@ mod tests {
             near.labels[1].message,
             "the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, \
              std:bool, std:duration, std:json, std:io, std:os, std:re, std:math, std:csv, \
-             std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map, std:result"
+             std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map, std:result, std:test"
         );
         // Hashing is `str`'s and `fs`'s, so `std:hash` is a path like any other unknown one.
         let hash = find("std:hash", Span::default(), agents()).unwrap_err();
@@ -2066,6 +2075,24 @@ mod tests {
             imported.std_type(&["real", "Error"]),
             StdType::Found(Type::Error(ErrorOf::Std("float")), None)
         );
+    }
+
+    #[test]
+    fn test_is_a_reserved_word_that_only_std_test_binds_by_its_name() {
+        assert!(!shares_prelude_name("test"), "test is no prelude word");
+        for name in ["int", "float", "test"] {
+            assert!(binds_reserved_word(name), "{name}");
+        }
+        for name in ["fs", "str", "len", "sh", "queue"] {
+            assert!(!binds_reserved_word(name), "{name}");
+        }
+        let none = bindings(&[]);
+        let (ns, fix) = none.value_target("test").unwrap();
+        assert_eq!(ns, "test");
+        assert_eq!(fix.unwrap().key(), StdFixKey::Import("std:test"));
+        let imported = bindings(&[("std:test", "test")]);
+        assert_eq!(imported.value_target("test"), Some(("test", None)));
+        assert_eq!(imported.namespace_target("test"), Some(("test", None)));
     }
 
     #[test]

@@ -136,6 +136,9 @@ enum StdTy {
     OkValue,
     /// A value of any enum: `str.from_enum`'s `x` (§14.19).
     Enum,
+    /// `result[str, afkd.Process_Error]`: the answer `test.fake_sh` gives a command (§14.28),
+    /// whose `Err` takes a brace literal of the error's fields.
+    FakeAnswer,
 }
 
 impl StdTy {
@@ -204,6 +207,10 @@ impl StdTy {
             Self::Agent => declared(Type::Agent),
             Self::Session => declared(Type::Session),
             Self::Never => Type::Never,
+            Self::FakeAnswer => Type::Result(
+                Box::new(Type::String),
+                Box::new(Type::Error(ErrorOf::Process)),
+            ),
             Self::Sized
             | Self::AnyMap
             | Self::Key
@@ -521,6 +528,12 @@ impl StdFn {
         matches!(self.ret, Some(StdTy::Number))
     }
 
+    /// Whether it is for tests only (§14.28): a `test` function, which a test block's body
+    /// calls and nothing else may.
+    pub(crate) fn only_for_tests(&self) -> bool {
+        self.ns == Some(TEST)
+    }
+
     /// Whether it draws a random value (§14.20), which is only known at run time.
     pub(crate) fn is_random(&self) -> bool {
         self.ns == Some(RND)
@@ -794,6 +807,9 @@ const MAP: &str = "map";
 
 /// The std package that says whether a result is an `Ok` or an `Err` (§14.26).
 const RESULT: &str = "result";
+
+/// The std package of the functions only a test calls (§14.28).
+const TEST: &str = "test";
 
 /// A `list` function's list and the proc it calls on each item, of `shape`, named `proc`.
 const fn over_items(proc: &'static str, shape: Shape, does: &'static str) -> [StdParam; 2] {
@@ -2987,6 +3003,27 @@ static FUNCTIONS: &[StdFn] = &[
         )
         .giving("`true` when `r` is an `Err`."),
     ),
+    // §14.28
+    fun(
+        Some(TEST),
+        "fake_sh",
+        &[
+            pos("command", StdTy::Str).described(
+                "The command the fake answers: text in which `*` matches any text, `/` and \
+                 spaces included, and every other character stands for itself. The whole \
+                 command must match.",
+            ),
+            pos("answer", StdTy::FakeAnswer).described(
+                "What the command gives: `Ok(\"text\")`, whose `stdout` is the text, or \
+                 `Err({ code: 2, message: \"…\" })`, whose `code` is `1` by default, `message` \
+                 `exit status <code>`, and `stdout` and `stderr` empty.",
+            ),
+        ],
+        None,
+        "in a test, answers every `sh`, `exec` and `$` line whose command matches `command`, \
+         and runs nothing (§19.6)",
+    )
+    .giving("Nothing: it is a statement only."),
 ];
 
 /// Members no namespace has that the checker recognises as meaning another: each is the

@@ -3118,7 +3118,8 @@ const RESULT_CALLS: &[&str] = &[
 /// which gives a result too (§16.3).
 const STD_LEAVES: &[&str] = &[
     "afkd", "bool", "claude", "codex", "csv", "env", "float", "fn", "fs", "git", "int", "io",
-    "json", "list", "map", "math", "net", "os", "path", "re", "result", "rnd", "str", "time",
+    "json", "list", "map", "math", "net", "os", "path", "re", "result", "rnd", "str", "test",
+    "time",
 ];
 
 /// The manual's lines that name an old failure read as the error that refuses it, as

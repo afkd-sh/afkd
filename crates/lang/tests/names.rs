@@ -315,6 +315,43 @@ fn test_is_reserved_as_a_name_and_free_as_a_member_or_a_key() {
 }
 
 #[test]
+fn std_test_binds_the_word_test_and_no_other_import_may() {
+    // `std:test` is the one package bound by a reserved word, its own name (§14.28); another
+    // package under `as test`, and `std:test` under another reserved word, stay refused.
+    let dir = config_dir(&[(
+        "daemon.afk",
+        "import \"std:test\"\n\ngo :: proc() -> int {\n  return 1\n}\n",
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
+
+    let dir = config_dir(&[(
+        "daemon.afk",
+        "import \"std:test\" as check\n\ngo :: proc() -> int {\n  return 1\n}\n",
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
+
+    let dir = config_dir(&[(
+        "daemon.afk",
+        "import \"std:str\" as test\n\nSTR :: test.upper(\"日本\")\n",
+    )]);
+    let report = typecheck(dir.path(), &[], &[]);
+    assert!(
+        report.contains("\"test\" is a reserved word and cannot be a name"),
+        "{report}"
+    );
+
+    let dir = config_dir(&[(
+        "daemon.afk",
+        "import \"std:test\" as sh\n\ngo :: proc() -> int {\n  return 1\n}\n",
+    )]);
+    let report = typecheck(dir.path(), &[], &[]);
+    assert!(
+        report.contains("\"sh\" is a reserved word and cannot be a name"),
+        "{report}"
+    );
+}
+
+#[test]
 fn a_member_s_word_is_left_to_the_checker_and_reported_once() {
     // `High` names nothing in scope, but it is a member of `Level`: the resolver leaves it to
     // the checker, which finds no enum expected where `x := High` stands and reports it, and

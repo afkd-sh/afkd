@@ -834,3 +834,34 @@ impl<'a> Painter<'a> {
         pieces
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `test` before a `.` is the `std:test` package, painted as every package is; before a
+    /// string it is a test block's word.
+    #[test]
+    fn test_is_a_package_before_a_dot_and_a_block_s_word_before_a_string() {
+        let src = "test \"x\" {\n  test.fake_sh(\"git *\", Ok(\"\"))\n}\n";
+        let pieces = highlight(src);
+        let role_of = |at: usize| {
+            pieces
+                .iter()
+                .find(|(span, _)| span.start == at)
+                .map(|(_, role)| *role)
+        };
+        let block = src.find("test").unwrap();
+        let call = src.rfind("test.fake_sh").unwrap();
+        assert_eq!(role_of(block), Some(Role::Structure));
+        assert_eq!(role_of(call), Some(Role::Identity));
+        let role = word_role(
+            "test",
+            false,
+            ".fake_sh(",
+            |kind| kind == TokenKind::Dot,
+            |kind| kind == TokenKind::Dot,
+        );
+        assert_eq!(role, Role::Identity);
+    }
+}

@@ -28,6 +28,45 @@ pub enum Quote {
     Single,
 }
 
+/// `text` as exactly one `/bin/sh` word: single-quoted, each `'` written `'\''`
+/// (§7.11). The empty string is `''`, still one word.
+#[must_use]
+pub fn shell_quote(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for c in text.chars() {
+        if c == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+/// `text` written for the quote a `$` line's `#{…}` stands in (§7.11), so the shell reads it
+/// back as exactly that text. Outside quotes it is one word, as [`shell_quote`] writes it.
+/// Inside the author's `"…"` it takes a `\` before each `$`, backtick, `"` and `\`, and inside
+/// their `'…'` each `'` is written `'\''`; the author's own quotes surround either.
+#[must_use]
+pub fn shell_quote_in(text: &str, quote: Quote) -> String {
+    match quote {
+        Quote::Bare => shell_quote(text),
+        Quote::Double => {
+            let mut quoted = String::with_capacity(text.len());
+            for c in text.chars() {
+                if matches!(c, '$' | '`' | '"' | '\\') {
+                    quoted.push('\\');
+                }
+                quoted.push(c);
+            }
+            quoted
+        }
+        Quote::Single => text.replace('\'', "'\\''"),
+    }
+}
+
 /// A place on a `$` line where a `#{…}`'s value could run as code however it is quoted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -551,6 +590,20 @@ fn in_name(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_is_quoted_for_the_place_it_stands_in() {
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote("日本 $HOME"), "'日本 $HOME'");
+        assert_eq!(shell_quote_in("a b", Quote::Bare), "'a b'");
+        assert_eq!(
+            shell_quote_in("$x `y` \"z\" \\ 日本", Quote::Double),
+            "\\$x \\`y\\` \\\"z\\\" \\\\ 日本"
+        );
+        assert_eq!(shell_quote_in("it's $x", Quote::Single), "it'\\''s $x");
+    }
 
     /// The places of the `#{x}`s in `line`, each `#{…}` a [`Piece::Interp`].
     fn read(line: &str) -> Vec<Result<Quote, Refusal>> {

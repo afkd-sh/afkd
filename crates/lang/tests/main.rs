@@ -10,6 +10,7 @@ mod constants;
 mod daemon;
 mod diag;
 mod enums;
+mod fakes;
 mod fence;
 mod fixtures;
 mod fuzz;

@@ -17,6 +17,8 @@ use lexopt::prelude::*;
 pub(crate) enum Route {
     /// Prints banner, tagline and usage.
     Help,
+    /// Prints the help of `afkd test`: its usage, `--update` and the fakes a test may set.
+    TestHelp,
     /// Prints the version string, with the commit on a nightly release binary.
     Version,
     /// The working mode, reached by a bare `afkd [PATH]`: load and validate config, then
@@ -683,7 +685,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         });
     }
     if help {
-        return Ok(Route::Help);
+        return Ok(if matches!(command, Some(Command::Test)) {
+            Route::TestHelp
+        } else {
+            Route::Help
+        });
     }
     if version {
         return Ok(Route::Version);
@@ -1235,7 +1241,12 @@ mod tests {
                 &["test", "x.afk", "--update", "a"],
                 updating(Some("x.afk"), &["a"]),
             ),
-            (&["test", "-h"], Route::Help),
+            // `test` has a screen of its own for the fakes, wherever the flag stands.
+            (&["test", "-h"], Route::TestHelp),
+            (&["test", "--help"], Route::TestHelp),
+            (&["test", "x.afk", "-h"], Route::TestHelp),
+            (&["-h", "test"], Route::TestHelp),
+            (&["lint", "-h"], Route::Help),
             // The target is position-free (ADR-0079) and its sigil is stripped before the app
             // sees it, over the spellings that break an address parser: a bracketed IPv6 with
             // a port, an IDN host, a non-ASCII name, and a tail that looks like a switch.
@@ -1484,6 +1495,7 @@ mod tests {
             (&["doc", "x.afk"], doc(Some("x.afk"), None, None)),
             (&["doc", "日本", "語"], doc(None, Some("日本"), Some("語"))),
             (&["doc", "-h"], Route::Help),
+            (&["doc", "test", "-h"], Route::Help),
             (&["update"], Route::Update(None)),
             (&["update", "linear"], Route::Update(owned(Some("linear")))),
             (

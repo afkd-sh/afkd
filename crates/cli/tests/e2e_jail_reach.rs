@@ -411,7 +411,7 @@ const DAEMON_ACTS: &[Func] = &[
 /// The namespaces whose every function computes on its arguments and reaches nothing.
 const PURE_NAMESPACES: &[&str] = &[
     "time", "int", "float", "bool", "duration", "json", "re", "math", "csv", "str", "rnd", "fn",
-    "list", "map", "result",
+    "list", "map", "result", "test",
 ];
 
 /// The functions of other namespaces that reach nothing, named one by one so a function added

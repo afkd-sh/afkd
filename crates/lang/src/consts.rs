@@ -588,6 +588,10 @@ pub(crate) struct Memo<'p> {
     /// What the scan of each top-level proc a constant calls, or a proc it calls, found,
     /// by the proc's file and where its name starts.
     procs: HashMap<(FileId, usize), run::Scanned<'p>>,
+    /// What each top-level proc a faked test calls reaches that its fakes do not answer
+    /// (§19.3), by the proc's file and where its name starts: [`procs`](Self::procs)' reach,
+    /// less the `sh`, `exec` and `$` lines, kept apart so a constant's is unchanged.
+    faked: HashMap<(FileId, usize), Option<run::Reach>>,
     /// What each `json.decode` call at load reads its text as, by the file and the span of
     /// its whole callee, brackets and all: built once, so a call in a loop does not build
     /// its shape again. `None` for a type that has no shape.
@@ -1557,8 +1561,8 @@ impl<'p> Resolver<'p, '_> {
                     Some(Value::Member { name, values })
                 }
                 None if cx.calls != Calls::Nothing => self.load_call(cx, span, callee, args, None),
-                // The checker's: `inspect` is only for tests.
-                None if self.is_inspect(cx, callee) => None,
+                // The checker's: `inspect` and a `test.*` call are only for tests.
+                None if self.is_test_only(cx, callee) => None,
                 None => self.not_load_time(cx, span, "a call"),
             },
             // An agent is asked while a run goes on, never at load: the call is not known.
@@ -1918,16 +1922,28 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Whether `callee` is the prelude's `inspect`, which only a test may call (§3.8).
-    fn is_inspect(&mut self, cx: Cx, callee: &Expr) -> bool {
-        matches!(
-            &callee.kind,
-            ExprKind::Name(name) if name == "inspect"
-                && matches!(
-                    self.lookup_at(cx.file, name, callee.span),
-                    Some(Target::Prelude("inspect"))
-                )
-        )
+    /// Whether `callee` is a call only a test may make: the prelude's `inspect` (§3.8) or a
+    /// `test.*` function (§14.28).
+    fn is_test_only(&mut self, cx: Cx, callee: &Expr) -> bool {
+        match &callee.kind {
+            ExprKind::Name(name) if name == "inspect" => matches!(
+                self.lookup_at(cx.file, name, callee.span),
+                Some(Target::Prelude("inspect"))
+            ),
+            ExprKind::Field {
+                base,
+                member: Member::Name(member),
+            } => match &base.kind {
+                ExprKind::Name(root) if root != "_" => {
+                    let std = self.lookup_at(cx.file, root, base.span);
+                    matches!(std, Some(Target::Std(ns))
+                        if stdlib::find(Some(ns), &member.name, self.program.agents)
+                            .is_some_and(|f| f.only_for_tests()))
+                }
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// `env.get(name)` (§14.6): the variable, read as it is evaluated, which in a
@@ -1972,8 +1988,8 @@ impl<'p> Resolver<'p, '_> {
                     self.agent_arg(file, local, &arg.value);
                 }
             }
-            // The checker's: `inspect` is only for tests.
-            ExprKind::Call { callee, .. } if self.is_inspect(cx, callee) => {}
+            // The checker's: `inspect` and a `test.*` call are only for tests.
+            ExprKind::Call { callee, .. } if self.is_test_only(cx, callee) => {}
             ExprKind::Call { .. } | ExprKind::Ask(_) => {
                 self.not_load_time(cx, expr.span, "a call");
             }
