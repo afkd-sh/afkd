@@ -21,19 +21,33 @@ const NO_PROXY: [(&str, &str); 2] = [("NO_PROXY", "127.0.0.1"), ("no_proxy", "12
 /// What the loopback answers `GET /ping` with.
 const PONG: &str = "{\"ok\":\"日本 ✓\"}";
 
-/// Whether this host confines, which a jailed block needs to start its process; skips loudly
-/// when it does not.
+/// What proves the network rule where this file skips.
+const ALWAYS_ON: &str = "The always-on proof is afkd_system::http's adapter tests and \
+                         conformance/run/http_goes_only_where_the_jail_lists.";
+
+/// Whether this host confines, which a jailed block needs to start its process, and whether a
+/// jail with a network list starts here, which it does not inside another one, as a build in
+/// an afkd jail is; skips loudly when either fails.
 fn confines() -> bool {
-    let usable = sandbox_confinement_usable();
-    if !usable {
+    if !sandbox_confinement_usable() {
         eprintln!(
             "SKIP e2e_http: `bwrap` and unprivileged user namespaces are not usable here, so \
-             no jailed block can start its process. The always-on proof is \
-             afkd_system::http's adapter tests and \
-             conformance/run/http_goes_only_where_the_jail_lists."
+             no jailed block can start its process. {ALWAYS_ON}"
         );
+        return false;
     }
-    usable
+    let listed = std::process::Command::new(bin_path())
+        .args(["jail-net", "--list", "localhost:1", "--", "true"])
+        .output()
+        .expect("run afkd jail-net");
+    if !listed.status.success() {
+        eprintln!(
+            "SKIP e2e_http: a jail with a network list does not start here ({}). {ALWAYS_ON}",
+            String::from_utf8_lossy(&listed.stderr).trim()
+        );
+        return false;
+    }
+    true
 }
 
 #[test]

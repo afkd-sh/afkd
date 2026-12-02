@@ -192,11 +192,14 @@ worker :: service(interval) {
     assert_eq!(results.trim(), "ran", "stderr=\n{stderr}");
 }
 
-/// A `bwrap` that starts a sandbox from the host and refuses one inside a user namespace, as
-/// Ubuntu's `bwrap-userns-restrict` profile does, which `dir` holds at `bin/bwrap`.
+/// A `bwrap` that starts a sandbox from the test's own user namespace and refuses one inside
+/// any other, as Ubuntu's `bwrap-userns-restrict` profile does from the host, which `dir` holds
+/// at `bin/bwrap`. The test's namespace stands in for the host's, so the test also runs where
+/// it is itself already in a jail, as a build inside afkd is.
 fn plant_bwrap_that_cannot_nest(dir: &Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let real = which_bwrap();
+    let own = std::fs::read_link("/proc/self/ns/user").expect("read this test's user namespace");
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).expect("make the bin dir");
     let wrapper = bin.join("bwrap");
@@ -204,12 +207,12 @@ fn plant_bwrap_that_cannot_nest(dir: &Path) -> std::path::PathBuf {
         &wrapper,
         format!(
             "#!/bin/sh\n\
-             # the host's own user namespace maps every uid; one bwrap made maps one\n\
-             if ! grep -q 4294967295 /proc/self/uid_map; then\n\
+             if [ \"$(readlink /proc/self/ns/user)\" != '{}' ]; then\n\
              echo 'bwrap: No permissions to create a new namespace' >&2\n\
              exit 1\n\
              fi\n\
              exec {} \"$@\"\n",
+            own.display(),
             real.display()
         ),
     )
