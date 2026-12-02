@@ -1,0 +1,54 @@
+// case: fail
+// spec: 4.12, 14.6
+// A config's own scope leaks nowhere a built-in one does: a call of a proc that returns
+// `afkd.Scope` stands only directly after `with`, the proc is no value, and the
+// `afkd.Scope { … }` literal is only the value such a proc gives.
+import "afkd"; import "std:fn"; import "std:int"; import "std:list"
+
+mongo :: proc(port: int) -> afkd.Scope {
+  fail("never #{int.to_str(port)}")
+}
+
+two :: proc() -> int, afkd.Scope { // error: afkd.Scope cannot be a parameter or return type
+  fail("never")
+}
+
+many :: proc() -> list[afkd.Scope] { // error: afkd.Scope cannot be a parameter or return type
+  fail("never")
+}
+
+stray :: proc() {
+  _s := mongo(1) // error: an afkd.Scope is valid only directly after with // hint: enter it: with mongo(1) { … }
+  take(mongo(2)) // error: an afkd.Scope is valid only directly after with // hint: enter it: with mongo(2) { … }
+  mongo(3) // error: an afkd.Scope is valid only directly after with // hint: enter it: with mongo(3) { … }
+  _f := mongo // error: an afkd.Scope is valid only directly after with // hint: call mongo there: with mongo(…) { … }
+  _g := fn.partial(mongo, port=1) // error: an afkd.Scope is valid only directly after with // hint: call mongo there: with mongo(…) { … }
+  _ = list.map([ 1 ], mongo) // error: an afkd.Scope is valid only directly after with // hint: call mongo there: with mongo(…) { … }
+}
+
+take :: proc(_s: afkd.Scope) { // error: afkd.Scope cannot be a parameter or return type
+}
+
+plain :: proc() {
+  _s := afkd.Scope { cleanup: proc() { } } // error: an afkd.Scope is valid only directly after with // hint: give it as the value of a proc that returns afkd.Scope, and call that proc after with
+  with mongo(4) {
+    _t := afkd.Scope { cleanup: proc() { } } // error: an afkd.Scope is valid only directly after with
+  }
+}
+
+nested :: proc() -> afkd.Scope {
+  _inner := afkd.Scope { cleanup: proc() { } } // error: an afkd.Scope is valid only directly after with
+  afkd.Scope { cleanup: proc() { } }
+}
+
+missing :: proc() -> afkd.Scope {
+  afkd.Scope{} // error: afkd.Scope is missing field "cleanup"
+}
+
+misspelt :: proc() -> afkd.Scope {
+  afkd.Scope { clean_up: proc() { } } // error: afkd.Scope has no field "clean_up"
+}
+
+wrong :: proc() -> afkd.Scope {
+  afkd.Scope { cleanup: proc(_x: int) { } } // error: expected proc(), found proc(_x: int) // note: field cleanup of afkd.Scope takes a proc()
+}

@@ -1,0 +1,24 @@
+// case: run
+// spec: 4.12, 17.6
+// A block that succeeds and a cleanup that fails: the run fails with the cleanup's fault,
+// which a cleanup that must not fail the run avoids by reading its result.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    with flaky("down ✓") {
+      $ echo "block: ok"
+    }
+    $ echo "never"
+  }
+}
+
+flaky :: proc(label: str) -> afkd.Scope {
+  $ echo "up: #{label}"
+  afkd.Scope{
+    cleanup: proc() {
+      $ echo "cleanup: #{label}"
+      $ false
+    },
+  }
+}

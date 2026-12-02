@@ -1,0 +1,23 @@
+// case: run
+// spec: 4.12, 17.6
+// A setup whose `$` line fails before the proc returns its scope runs no block and no
+// cleanup: the run fails with the setup's fault, as any failed proc does.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    with broken("setup 設定") {
+      $ echo "block: never"
+    }
+  }
+}
+
+broken :: proc(label: str) -> afkd.Scope {
+  $ echo "up: #{label}"
+  $ false
+  afkd.Scope{
+    cleanup: proc() {
+      $ echo "down: #{label}"
+    },
+  }
+}

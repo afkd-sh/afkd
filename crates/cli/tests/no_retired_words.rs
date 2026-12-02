@@ -189,6 +189,16 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
         "docs/language/reference.md",
         "inits       = init { ',' init } [ ',' ]",
     ),
+    // The `cleanup` field of an `afkd.Scope` (§14.6), the proc a config's own withable runs
+    // after its block, not v1's `cleanup` hook.
+    (
+        "crates/engine/src/eval/scope.rs",
+        "the scope's cleanup failed too: {}",
+    ),
+    (
+        "crates/engine/src/eval/scope.rs",
+        "with's scope has no cleanup",
+    ),
     // Other tools' word for their own unit, in the URLs of their docs on the page that sets
     // afkd beside them, not a proc.
     (

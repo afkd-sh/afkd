@@ -917,8 +917,9 @@ enum Why<'s> {
         of: &'s Type,
         at: (FileId, Span),
     },
-    /// Field `name` of plugin struct type `of` (§16.3), whose type its manifest declares.
-    PluginField {
+    /// Field `name` of plugin struct type `of` (§16.3), whose type its manifest declares, or
+    /// of `afkd.Scope` (§14.6).
+    ListedField {
         name: &'s str,
         of: &'s Type,
     },
@@ -1355,7 +1356,7 @@ impl<'a> Checker<'a> {
                 self.at(*file, *at)
             )),
             Why::Setting { key, takes } => Some(format!("setting \"{key}\" takes {}", a(takes))),
-            Why::PluginField { name, of } => {
+            Why::ListedField { name, of } => {
                 Some(format!("field {name} of {of} takes {}", a(expected)))
             }
             Why::Branch { what, at } => Some(format!(
@@ -2142,7 +2143,7 @@ impl<'a> Checker<'a> {
             }
             DeclValue::Def(def) => self.def_type(decl, def),
             // A proc is known at load, as a definition in scope is (§4.4, §8.1).
-            DeclValue::Proc(_) => self.proc_value(decl),
+            DeclValue::Proc(_) => self.proc_value(sc.file, span, decl),
             // A struct constant is known at load (§5.3).
             DeclValue::StructBody(body) => self.struct_body_type(decl, body),
             // Reported by the evaluator.
@@ -2205,19 +2206,38 @@ impl<'a> Checker<'a> {
 
     /// Proc `decl` as a value (§8.1): of its whole type (§2.7), and recorded as a target of a
     /// call through a value of that type. One read in its own defaults is `Unknown`.
-    fn proc_value(&mut self, decl: &'a ast::Decl) -> Type {
+    fn proc_value(&mut self, file: FileId, span: Span, decl: &'a ast::Decl) -> Type {
         if self.sig_building.contains(&key(decl)) {
             return Type::Unknown;
         }
         let sig = self.proc_type(decl);
-        self.used_as_value(decl, &sig);
+        if !self.used_as_value(file, span, decl, &sig) {
+            return Type::Unknown;
+        }
         Type::Proc(sig)
     }
 
-    /// Records proc `decl` as used as a value of type `sig` (§8.1), which a call through a
-    /// value of that type reaches (§8.2). A proc is used as a value of its own type, and as
-    /// one of each type `fn.partial` gives of it (§8.6).
-    fn used_as_value(&mut self, decl: &'a ast::Decl, sig: &Arc<ProcSig>) {
+    /// Records proc `decl`, named at `span` of `file`, as used as a value of type `sig`
+    /// (§8.1), which a call through a value of that type reaches (§8.2). A proc is used as
+    /// a value of its own type, and as one of each type `fn.partial` gives of it (§8.6).
+    /// A proc that returns an `afkd.Scope` is no value, which is reported: the result is
+    /// whether the value stands.
+    fn used_as_value(
+        &mut self,
+        file: FileId,
+        span: Span,
+        decl: &'a ast::Decl,
+        sig: &Arc<ProcSig>,
+    ) -> bool {
+        if sig.rets == [Type::Scope] {
+            let name = &decl.name.name;
+            self.push(
+                file,
+                Diagnostic::error(span, "an afkd.Scope is valid only directly after with")
+                    .hint(format!("call {name} there: with {name}(…) {{ … }}")),
+            );
+            return false;
+        }
         let unset = sig.params.iter().map(|param| param.name.clone()).collect();
         self.tool_used(decl, unset);
         if !self
@@ -2227,6 +2247,7 @@ impl<'a> Checker<'a> {
         {
             self.proc_values.push((key(decl), Arc::clone(sig)));
         }
+        true
     }
 
     /// Proc `decl`'s type (§2.7): its parameters as it declares them, each default marked
@@ -4926,6 +4947,9 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
     ) -> Type {
         let mut ty = self.named_type(sc.file, name);
+        if ty == Type::Scope {
+            return self.scope_lit(sc, expr, name, fields, expected);
+        }
         // A struct that takes type parameters is checked as declared, its own type
         // parameters standing for the types they take, until those are read.
         let mut reading = None;
@@ -5103,16 +5127,79 @@ impl<'a> Checker<'a> {
             }
             return Type::Unknown;
         };
-        let names: Vec<&str> = of.fields.iter().map(|field| field.name.as_str()).collect();
+        let listed: Vec<(&str, Type, bool)> = of
+            .fields
+            .iter()
+            .map(|field| {
+                let want = field.ty.ty().unwrap_or(Type::Unknown);
+                (field.name.as_str(), want, field.default.is_some())
+            })
+            .collect();
+        self.listed_fields(sc, name, &ty, fields, &listed);
+        ty
+    }
+
+    /// A literal of `afkd.Scope` (§14.6), `afkd.Scope { cleanup: proc() { … } }`, where
+    /// `expected` is wanted: valid only where the type is expected, which is a proc that
+    /// returns `afkd.Scope` giving its value. Anywhere else it is reported, its fields typed
+    /// on their own.
+    fn scope_lit(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        name: &'a QName,
+        fields: &'a [FieldInit],
+        expected: Option<&Type>,
+    ) -> Type {
+        if expected != Some(&Type::Scope) {
+            self.push(
+                sc.file,
+                Diagnostic::error(expr.span, "an afkd.Scope is valid only directly after with")
+                    .hint(
+                        "give it as the value of a proc that returns afkd.Scope, and call \
+                         that proc after with",
+                    ),
+            );
+            for field in fields {
+                self.expr(sc, &field.value, None, VALUE);
+            }
+            return Type::Unknown;
+        }
+        let cleanup = Type::Proc(Arc::new(ProcSig {
+            params: vec![],
+            rets: vec![],
+        }));
+        self.listed_fields(
+            sc,
+            name,
+            &Type::Scope,
+            fields,
+            &[("cleanup", cleanup, false)],
+        );
+        Type::Scope
+    }
+
+    /// The fields `fields` of a literal of `ty`, named `name`, writes, each one of `listed`
+    /// (its name, its type, and whether it may be left out), set once, to a value of its
+    /// type; and each that may not be left out written.
+    fn listed_fields(
+        &mut self,
+        sc: &mut Scope<'a>,
+        name: &'a QName,
+        ty: &Type,
+        fields: &'a [FieldInit],
+        listed: &[(&str, Type, bool)],
+    ) {
+        let names: Vec<&str> = listed.iter().map(|(name, ..)| *name).collect();
         // Where each declared field is set, by its index.
-        let mut set: Vec<Option<Span>> = vec![None; of.fields.len()];
+        let mut set: Vec<Option<Span>> = vec![None; listed.len()];
         // The fields a misspelt one is nearest to, which it stands for.
         let mut misspelt: HashSet<&str> = HashSet::new();
         for field in fields {
             let field_name = field.name.name.as_str();
             let Some(index) = names.iter().position(|name| *name == field_name) else {
                 misspelt.extend(nearest(field_name, &names));
-                self.push(sc.file, no_field(field.name.span, &ty, field_name, &names));
+                self.push(sc.file, no_field(field.name.span, ty, field_name, &names));
                 self.expr(sc, &field.value, None, VALUE);
                 continue;
             };
@@ -5131,21 +5218,19 @@ impl<'a> Checker<'a> {
                 continue;
             }
             set[index] = Some(field.name.span);
-            let want = of.fields[index].ty.ty().unwrap_or(Type::Unknown);
-            let why = Why::PluginField {
+            let why = Why::ListedField {
                 name: field_name,
-                of: &ty,
+                of: ty,
             };
-            self.expect(sc, &field.value, &want, VALUE, why);
+            self.expect(sc, &field.value, &listed[index].1, VALUE, why);
         }
-        let missing: Vec<&str> = of
-            .fields
+        let missing: Vec<&str> = listed
             .iter()
             .zip(&set)
-            .filter(|(field, at)| {
-                at.is_none() && field.default.is_none() && !misspelt.contains(field.name.as_str())
+            .filter(|((name, _, left_out), at)| {
+                at.is_none() && !left_out && !misspelt.contains(name)
             })
-            .map(|(field, _)| field.name.as_str())
+            .map(|((name, ..), _)| *name)
             .collect();
         if !missing.is_empty() {
             let noun = if missing.len() == 1 {
@@ -5165,7 +5250,6 @@ impl<'a> Checker<'a> {
                 .hint(format!("add {} to the literal", written.join(", "))),
             );
         }
-        ty
     }
 
     /// The schema of `ty` when it is a plugin's struct (§16.3).

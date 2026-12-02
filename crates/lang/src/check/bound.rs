@@ -55,7 +55,10 @@ impl<'a> Checker<'a> {
             params: of.unset.iter().map(SigParam::proc_param).collect(),
             rets: of.rets.clone(),
         });
-        self.used_as_value(of.decl, &bound);
+        let named = args.first().map_or(expr.span, |first| first.value.span);
+        if !self.used_as_value(sc.file, named, of.decl, &bound) {
+            return Type::Unknown;
+        }
         self.partials.insert((sc.file, expr.span), of);
         Type::Proc(bound)
     }

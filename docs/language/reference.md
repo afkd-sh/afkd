@@ -976,7 +976,7 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | `afkd.Jail` | none | a reference to a jail |
 | `afkd.Queue` | none | a reference to a queue |
 | `afkd.Daemon` | none | `afkd.connect`, which names a daemon a daemon call reaches (§14.7) |
-| `afkd.Scope` | none | a withable, valid only directly after `with` (§4.12) |
+| `afkd.Scope` | `cleanup` | a withable's call, valid only directly after `with` (§4.12): a built-in's or a plugin's, or a config's own proc that returns one, building it with `afkd.Scope { cleanup: … }` (§14.6) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
 | `time.Weekday` | none | `time.weekday`, the enum of `Mon` to `Sun` a `daily` or `hourly` service's `day` takes (§11.3): `time.Weekday.Fri`, or `Fri` where the type is known |
@@ -1019,8 +1019,8 @@ The `Err`'s `afkd.Process_Error` tells why as well:
 
 The other rules:
 
-- Every type in the table but `afkd.Scope` is an ordinary type: a parameter, a return value, a struct field, a list or map item, a `T?` and a local may each be one, and it is copied like every value. `afkd.Scope` is never any of them.
-- No literal builds one: these values come from slot parameters and calls. Their fields are read-only.
+- Every type in the table but `afkd.Scope` is an ordinary type: a parameter, a return value, a struct field, a list or map item, a `T?` and a local may each be one, and it is copied like every value. `afkd.Scope` is none of them but one: a declared proc's only return type may be it (§5.1), and a call of that proc stands only directly after `with`.
+- No literal builds one but `afkd.Scope { cleanup: … }`, which only a proc that returns an `afkd.Scope` gives (§14.6): the other values come from slot parameters and calls. Their fields are read-only.
 - An outcome has no `ok`: a failure is its `error`, `nil` when it worked, so `outcome.error != nil` tests a failure and `outcome.error == nil` a success. A process result has no `ok` and no `error`: it is what worked, and its call's result is matched (§4.14).
 - There is no subtyping: a `codex.Agent` does not fit a `claude.Agent`, nor a `codex.Session` a `claude.Session`, nor a `codex.Effort` a `claude.Effort`. There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
 - An `afkd.Daemon` is a handle, as a session is (§7.5): copies name one daemon, two are `==` when they were named alike, and it does not interpolate. Its password shows in no message, trace or log.
@@ -1052,7 +1052,8 @@ spent :: proc(a: claude.Agent) -> float {
 
 **Errors**
 
-- `afkd.Scope cannot be a parameter or return type`, and `afkd.Scope cannot be a struct field's type`. Hint: `an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }`.
+- `afkd.Scope cannot be a parameter or return type`, for a parameter, a return type that is not a declared proc's only one, such as `-> int, afkd.Scope` or `-> list[afkd.Scope]`, and an inline proc's return; and `afkd.Scope cannot be a struct field's type`. Hint: `an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }`.
+- `an afkd.Scope is valid only directly after with`, for a proc that returns an `afkd.Scope` named as a value, as `f := mongo`, `fn.partial(mongo, port=1)` or `list.map(ports, mongo)`. Hint: `call mongo there: with mongo(…) { … }`; and for an `afkd.Scope { … }` literal anywhere but as the value a proc that returns an `afkd.Scope` gives, hint `give it as the value of a proc that returns afkd.Scope, and call that proc after with` (§14.6).
 - `an afkd.Run cannot be built from a literal`. Hint: `built-in values come from slot parameters and calls`.
 - `fields of afkd.Process_Result are read-only`. Hint: `copy the field into a local with mut name := …`.
 - `afkd.Outcome has no field "ok"`. Hint, with the value as written: `a failure is its error, nil when it worked: test outcome.error != nil, or outcome.error == nil for a success`.
@@ -2364,14 +2365,39 @@ with_stmt = 'with' expr block
 `with` runs a block inside a scope: its setup runs before the block, and its teardown after it, always.
 
 - `with` takes exactly one expression of type `afkd.Scope`, then a block. An `afkd.Scope` comes only from a withable, and is valid only directly after `with`: a withable as a statement, assigned or passed is an error.
-- The withables are the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); the prelude's `unqueue(q)`, which gives back the run's place on lane `q` for the block and takes it again after (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
-- Teardown runs when the block ends for any reason: success, `return`, `break`, `continue`, `fail(…)`, a failure of the run, a timeout or a stop.
+- `with` takes a call of a config's own proc that returns `afkd.Scope`, as it takes a built-in's (§5.1). The call runs first, so the proc's body is the setup; then the block runs; then the `cleanup: proc()` held in the `afkd.Scope { … }` the proc gave (§14.6). No keyword is new, as the first example below shows.
+- When only the cleanup fails, the run fails with the cleanup's fault, so a cleanup that must not fail the run reads its own results, as in `_ = $ docker stop #{name}`. When both the block and the cleanup fail, the run fails with the block's fault, and the cleanup's is written to the run's log, `the scope's cleanup failed too: …`.
+- A setup that fails before the proc gives its `afkd.Scope` runs no block and no cleanup, and fails the run as any failed proc does.
+- A call of such a proc is valid only directly after `with`, as a built-in's is, and so is the `afkd.Scope { … }` literal, only as the value such a proc gives (§14.6): the proc itself is no value, so it is not assigned, passed or bound with `fn.partial`.
+- The withables are the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); the prelude's `unqueue(q)`, which gives back the run's place on lane `q` for the block and takes it again after (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; the withables a plugin declares (§13.8); and a config's own proc that returns an `afkd.Scope` (§5.1, §14.6). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's, and a config's own proc's are its own.
+- Teardown runs when the block ends for any reason: success, `return`, `break`, `continue`, `fail(…)`, a failure of the run, a timeout or a stop. A config's own cleanup runs it innermost first when scopes nest (§17.6), and as any code does under a drain: a stop that has landed, an abandon included, does not cut its commands short, each is bounded by its own timeout, and `afkd.is_stopping()` reads `true` in it then.
 - A `with` where a value stands is a value: its block's value (§4.1), given once its teardown has run. `version := with git.worktree("origin/master") { ok(fs.read_file("VERSION")) ?? "" }` reads the file inside the worktree, and the worktree is gone by the time `version` holds it.
 - Scopes nest, and an inner scope sees the outer ones: jails meet (§8.2), env overlays stack with the inner value winning, and the current directory moves into a worktree or a temp dir.
 - Everything called inside the block runs in the scope, procs and agent calls included.
 - A block is confined by `jailed`, not by `with` (§8.2): the prelude has no `jail` function, so a `with` that calls one is an unknown name.
 - When every slot of a service is wrapped whole in the same `jailed` block or `with env.vars(…)`, it is an error: the service's own `jail` or `env` setting does that (§10.2). Wrapping only some slots stays legal.
 - When a service's `on_run` is wrapped whole in one `with queue(…)`, it is an error: the service's own `queue` setting puts every run on the lane (§9.2). It stays legal when the service's `queue` names another lane, which holds both lanes for the whole run, and in `on_start` and `on_stop`, which never take the service's lane.
+
+A config's own withable starts a container for a block and always stops it after:
+
+<!-- validate: decl -->
+```afk
+mongo :: proc(port: int) -> afkd.Scope {
+  name := "mongo-#{int.to_str(port)}"
+  $ docker run -d --rm --name #{name} -p #{int.to_str(port)}:27017 mongo:7
+  afkd.Scope{
+    cleanup: proc() {
+      $ docker stop #{name}
+    },
+  }
+}
+
+tested :: proc() {
+  with mongo(27_017) {
+    $ yak test
+  }
+}
+```
 
 ```afk
 import "std:env"
@@ -2401,7 +2427,8 @@ deploy :: service(manual) {
 **Errors**
 
 - `with takes an afkd.Scope, found <type>`. Hint: `with enters a scope, such as queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)`.
-- `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }`.
+- `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }`; for a call of a config's own proc, `enter it: with mongo(1) { … }`.
+- `an afkd.Scope is valid only directly after with`, for a proc that returns an `afkd.Scope` named as a value (`f := mongo`, `fn.partial(mongo, port=1)`). Hint: `call mongo there: with mongo(…) { … }`. For an `afkd.Scope { … }` literal that is not the value of such a proc: `give it as the value of a proc that returns afkd.Scope, and call that proc after with` (§14.6).
 - `` expected `{`, found `,` ``, for two scopes after one `with`: nest them instead.
 - `expected afkd.Queue, found afkd.Jail`, and the like, for a withable's argument of the wrong type.
 - `unknown name "jail"`, for a `with` that calls the prelude's `jail`, which is no function now: a block is confined by `jailed` (§8.2).
@@ -2656,6 +2683,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 | --- | --- | --- |
 | `NAME :: value` | a constant | §5.2 |
 | `name :: proc(params) -> T { … }` | a proc | §6.1 |
+| `name :: proc(params) -> afkd.Scope { … }` | a config's own withable: a proc that gives an `afkd.Scope`, which `with` enters | §4.12, §14.6 |
 | `Name :: struct { … }`, `Name :: enum { … }` | a struct or an enum type | §2.5, §2.4 |
 | `NAME :: Struct { … }` | a struct constant, written as a settings body | §5.3 |
 | `Name :: type` | a type alias: a second name for the type | §2.14 |
@@ -2672,6 +2700,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 - **The `daemon { … }` block** is the daemon's own settings, not a declaration: one per config, in package main (§15.1).
 - **No top-level code.** Statements stand only in procs and slots (§4). A `for` at the top level is an error: there is no templated declaration, so each definition is written out, and the code they share goes in a proc they call.
 - A constant, struct, enum, type alias, agent, jail or proc may also be declared inside a block of code (§5.4).
+- **A declared proc may return `afkd.Scope`** as its one, whole return type, top-level or local, and is then a withable: `with` takes a call of it (§4.12). It is the only place the type may be written as a return type: `-> int, afkd.Scope`, `-> list[afkd.Scope]`, `-> afkd.Scope?` and the return type of an inline proc are errors, as is a parameter, a struct field and a type alias of it. Its body is the setup, and it gives the `afkd.Scope { cleanup: … }` of §14.6 as its value, last or by `return`. Such a proc is no value, so it is not assigned, passed, held or bound with `fn.partial`.
 
 ```afk
 import "afkd"
@@ -4587,7 +4616,7 @@ The run holds its place on the agents' lane while its agent works, and the agent
 - `expected afkd.Queue, found afkd.Jail`, with the note `parameter q of queue takes an afkd.Queue`.
 - `unqueue(<lane>): the run holds no place on it`, the run's fault when it holds no place on the lane where the `unqueue` stands.
 - `unqueue(<lane>): the other branches run on this place`, the run's fault when the `unqueue` is in a `parallel` branch of a place the run held outside the `parallel`, since the other branches still run on it.
-- `an afkd.Scope is valid only directly after with` (§4.12).
+- `an afkd.Scope is valid only directly after with` (§4.12), for a withable called anywhere else, as for a config's own proc's call (§5.1).
 - `every run of service "<name>" runs inside queue(<lane>)`, at the service's name (§4.12). Hint: `write queue <lane> on the service, which puts every run on the lane`.
 - `stopped while waiting on queue <lane>`, the fault text when a stop ends the wait: of a run that ends stopped when the wait is a block's own, of a run that fails when it is the retake after an `unqueue`.
 
@@ -6583,6 +6612,7 @@ sync :: service(interval) {
 - **Actions on the running service are deferred.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)`, and the same through the service's identity, return `Ok()` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `afkd.start(self)` is an error: the service is running.
 - **Each returns** `Ok()` when it completed or was deferred, and `Err` of an `afkd.Daemon_Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`. A call that reaches a daemon over its endpoint also returns one when the daemon is unreachable, refuses the password or asks for one the call has none for, has no service by the name, or does not answer. Its `message` starts with the call and names the endpoint: `afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, password=…)`.
 - A wait returns early when the calling service is stopped or the daemon drains (§17.6).
+- **`afkd.Scope`** is a struct of `afkd` with one field, `cleanup: proc()`, which `with` runs after its block (§4.12). It is built only as `afkd.Scope { cleanup: proc() { … } }`, and only as the value a declared proc that returns `afkd.Scope` gives, last or by `return` (§5.1); the literal takes `cleanup` once, and no other field. The inline proc copies the locals it reads, as every inline proc does (§6.4), so the cleanup needs nothing passed to it. The value is never held: the proc's call stands only directly after `with`, so there is nothing to read `cleanup` off.
 
 <!-- validate: steps -->
 ```afk
@@ -6617,6 +6647,8 @@ match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
 - `self is valid only in a service's own slots` (§10.7).
 - `the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used` (§4.2), a load error.
 - Fails the run: ``afkd.<verb> cannot wait on the running service``, for `wait=true` on it through a value the checker could not see, and ``afkd.<verb>'s timeout cannot be negative``.
+- `an afkd.Scope is valid only directly after with`, for an `afkd.Scope { … }` literal that is not the value of a proc that returns `afkd.Scope`, hinted `give it as the value of a proc that returns afkd.Scope, and call that proc after with`; and for such a proc named as a value, hinted `call mongo there: with mongo(…) { … }` (§4.12).
+- `afkd.Scope is missing field "cleanup"`, hinted `add cleanup: … to the literal`; `afkd.Scope has no field "<name>"`, hinted `its fields are cleanup`; and `expected proc(), found proc(x: int)`, with the note `field cleanup of afkd.Scope takes a proc()`, for a `cleanup` of another type.
 
 ### 14.7 `afkd`: reload, quit and capacity
 
@@ -8359,6 +8391,7 @@ deploy :: service(manual) {
 
 - **Faults.** A run that fails ends with its fault, which names where it happened: `<file>:<line>: <reason>`, the line of the statement that was running, in that statement's file. A fault inside a proc names the proc's line, and reaches every caller unchanged.
 - **Teardown.** Every open `with` scope tears down when its block ends, for any reason: success, `return`, `break`, `continue`, `fail(…)`, a fault, a timeout or a stop. Nested scopes tear down innermost first (§4.12).
+- **A config's own cleanup.** The `cleanup` of an `afkd.Scope` a config's proc gave (§14.6) runs when its block ends, as a teardown does, and runs as code does under a drain: with a stop that has landed it reads `afkd.is_stopping()` as `true`, and even after an abandon its statements run, not failing at the first with `stopped`. Its commands are bounded by their own timeouts (§4.13). A cleanup that fails fails the run with its fault, unless the block failed on its own, whose fault stands and the cleanup's is written to the run's log.
 - **Deferred actions.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)` are queued, and sent when the slot's code ends, whether it ended well or not (§14.6). A proc has no service of its own, so a call in a proc on the service that runs it is sent when the slot that called the proc ends.
 - **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `afkd.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and an `afkd.*` call's wait, return at once. `afkd.is_stopping()` is `true` from then on (§14.7), so a loop can end its work instead of running its remaining iterations back to back. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
 - **Lane and lock waits.** A `with queue(…)` block waiting for its place, and a `with fs.lock(…)` block waiting for its lock, are waits too: a stop or a drain ends them, and the run ends stopped at the `with`, its block not run (§9.4). A stopped run is not a fault: it runs no `on_fail` and no attempt is counted, and a tracker releases its claim and leaves the item as the run left it, so a running copy's next poll claims it again. `afkd runs`, `afkd status` and the run's trace read it `stopped`. A run already inside its block drains as above. The wait for a place a `with unqueue(…)` block gave back is cut after the block has run, so it still fails the run with `stopped while waiting on queue <lane>` once the block has ended.

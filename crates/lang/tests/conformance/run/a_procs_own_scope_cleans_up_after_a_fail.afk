@@ -1,0 +1,23 @@
+// case: run
+// spec: 4.12, 17.6
+// A block that ends on `fail(…)` still runs its scope's cleanup, which writes its line
+// before the run's failure is.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    with scoped("fail ✓") {
+      $ echo "block: before the fail"
+      fail("the block failed 失敗")
+    }
+  }
+}
+
+scoped :: proc(label: str) -> afkd.Scope {
+  $ echo "up: #{label}"
+  afkd.Scope{
+    cleanup: proc() {
+      $ echo "down: #{label}"
+    },
+  }
+}

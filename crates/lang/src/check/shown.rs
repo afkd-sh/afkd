@@ -99,7 +99,7 @@ impl<'a> Checker<'a> {
             Why::Declared { at, .. } | Why::Field { at, .. } => *at,
             Why::Plain
             | Why::Setting { .. }
-            | Why::PluginField { .. }
+            | Why::ListedField { .. }
             | Why::Branch { .. }
             | Why::Jailed => return None,
         };

@@ -18,7 +18,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 5. [Procs](#5-procs): [declaring a proc](#51-declaring-a-proc), [parameters](#52-parameters), [returning several values](#53-returning-several-values), [a proc and its run](#54-a-proc-and-its-run), [setting some parameters](#55-setting-some-parameters-fnpartial), [procs as an agent's tools](#56-procs-as-an-agents-tools), [one proc over any type](#57-one-proc-over-any-type), [the whole config](#58-the-whole-config)
 6. [Structs](#6-structs): [declaring a struct](#61-declaring-a-struct), [building and reading one](#62-building-and-reading-one), [optional fields](#63-optional-fields), [a list of structs](#64-a-list-of-structs), [the whole config](#65-the-whole-config)
 7. [Jails](#7-jails): [declaring a jail](#71-declaring-a-jail), [what it protects](#72-what-it-protects), [confining a service](#73-confining-a-service), [confining a block](#74-confining-a-block), [the whole config](#75-the-whole-config)
-8. [Scopes with `with`](#8-scopes-with-with): [`git.worktree`](#81-a-throwaway-worktree-gitworktree), [`env.vars`](#82-environment-variables-envvars), [nesting and teardown](#83-nesting-and-when-teardown-runs), [the whole config](#84-the-whole-config)
+8. [Scopes with `with`](#8-scopes-with-with): [`git.worktree`](#81-a-throwaway-worktree-gitworktree), [`env.vars`](#82-environment-variables-envvars), [nesting and teardown](#83-nesting-and-when-teardown-runs), [a scope of your own](#84-a-scope-of-your-own-a-proc-that-returns-afkdscope), [the whole config](#85-the-whole-config)
 9. [Parallel](#9-parallel): [`parallel`](#91-branches-parallel), [`parallel for`](#92-one-branch-per-item-parallel-for), [`max`](#93-bounding-it-max), [when a branch fails](#94-when-a-branch-fails), [the whole config](#95-the-whole-config)
 10. [Failures](#10-failures): [what fails the run](#101-what-fails-the-run), [inspecting a result](#102-inspecting-a-result-instead), [calls that return a result](#103-calls-that-return-a-result), [a missing value](#104-when-a-value-is-missing), [the whole config](#105-the-whole-config)
 
@@ -1843,7 +1843,7 @@ verify :: service(manual) {
 
 ## 8. Scopes with `with`
 
-`with` runs a block inside a scope: the scope's setup runs before the block, and its teardown after it, always. Chapter 7's `jailed` is a block of its own kind, with its own keyword. This chapter adds two scopes the language has built in, a throwaway git worktree and environment variables, so that the fixer works on a copy of the checkout. The last, `queue(…)`, runs a block on one place of a lane, and comes with lanes in [11.4](#114-sharing-between-packages).
+`with` runs a block inside a scope: the scope's setup runs before the block, and its teardown after it, always. Chapter 7's `jailed` is a block of its own kind, with its own keyword. This chapter adds two scopes the language has built in, a throwaway git worktree and environment variables, so that the fixer works on a copy of the checkout, and shows how to write one of your own. The last built-in, `queue(…)`, runs a block on one place of a lane, and comes with lanes in [11.4](#114-sharing-between-packages).
 
 ### 8.1 A throwaway worktree: `git.worktree`
 
@@ -1931,7 +1931,39 @@ with git.worktree("HEAD") {
 
 Full rules: [`with`](reference.md#412-with), [stops, timeouts and teardown](reference.md#176-stops-timeouts-and-teardown).
 
-### 8.4 The whole config
+### 8.4 A scope of your own: a proc that returns `afkd.Scope`
+
+A proc that returns `afkd.Scope` is a withable, with no new keyword. Its body is the setup, and the `cleanup` proc of the `afkd.Scope { … }` it gives runs after the block:
+
+<!-- validate: decl -->
+```afk
+mongo :: proc(port: int) -> afkd.Scope {
+  name := "mongo-#{int.to_str(port)}"
+  $ docker run -d --rm --name #{name} -p #{int.to_str(port)}:27017 mongo:7
+  afkd.Scope{
+    cleanup: proc() {
+      $ docker stop #{name}
+    },
+  }
+}
+
+integration :: proc() {
+  with mongo(27_017) {
+    $ yak test
+  }
+}
+```
+
+- `with mongo(27017)` runs the call first, so the proc's body is the setup: the container starts. Then the block runs, then `cleanup`, whenever the block ends: success, `return`, `break`, `continue`, `fail(…)`, a fault or a stop. Nested scopes clean up innermost first.
+- `cleanup` is an inline proc, so it copies the locals it reads, `name` here, and needs nothing passed to it.
+- A cleanup runs as any code does under a drain: after a stop it reads `afkd.is_stopping()` as `true`, and its commands run to their own timeouts.
+- When only the cleanup fails, the run fails with its fault, so a cleanup that must not fail the run reads its own result, as in `_ = $ docker stop #{name}`. When the block failed too, the run fails with the block's fault, and the cleanup's is written to the run's log beside it.
+- A setup that fails before the proc gives its `afkd.Scope` runs no cleanup, and fails the run as any failed proc does.
+- A scope never leaks: a call of `mongo` is valid only directly after `with`, so `db := mongo(27017)` and `fn.partial(mongo, port=1)` are load errors, and the `afkd.Scope { … }` literal stands only as the value of a proc that returns `afkd.Scope`.
+
+Full rules: [`with`](reference.md#412-with), [declarations](reference.md#51-declarations), [`afkd`](reference.md#146-afkd-services).
+
+### 8.5 The whole config
 
 For each check that failed, the fixer now works in a worktree. The check runs again there, inside the jail, and the fix leaves as a `fix/<name>-<run id>` branch, one per run, so a branch left unmerged from an earlier night does not reject the push. A check that still fails fails the run.
 

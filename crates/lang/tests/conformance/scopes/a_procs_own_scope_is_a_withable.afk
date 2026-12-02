@@ -1,0 +1,83 @@
+// case: check
+// spec: 4.12, 5.1, 14.6
+// A proc that returns `afkd.Scope` is a withable: its body is the setup, and the
+// `cleanup` of the `afkd.Scope{ … }` it gives runs after the block. The literal is the
+// proc's tail, an early `return`, or the tail of an `if`; the proc may be local; and `with`
+// takes it as it takes a built-in withable, nested in others, and as a value.
+import "afkd"; import "std:env"; import "std:fs"; import "std:int"
+
+mongo :: proc(port: int) -> afkd.Scope {
+  name := "mongo-#{int.to_str(port)}"
+  $ docker run -d --rm --name #{name} -p #{int.to_str(port)}:27017 mongo:7
+  afkd.Scope{
+    cleanup: proc() {
+      $ docker stop #{name}
+    },
+  }
+}
+
+returned :: proc(label: str, early: bool) -> afkd.Scope {
+  $ echo "up: #{label} ✓"
+  if early {
+    return afkd.Scope{
+      cleanup: proc() {
+        $ echo "early down: #{label} ✓"
+      },
+    }
+  }
+  afkd.Scope{
+    cleanup: proc() {
+      $ echo "down: #{label} ✓"
+    },
+  }
+}
+
+either :: proc(loud: bool) -> afkd.Scope {
+  if loud {
+    afkd.Scope{
+      cleanup: proc() {
+        $ echo "loud"
+      },
+    }
+  } else {
+    afkd.Scope{
+      cleanup: proc() {
+        _ = $ echo "quiet"
+      },
+    }
+  }
+}
+
+scoped :: proc() {
+  with mongo(27_017) {
+    $ yak test
+  }
+  with returned("東京", true) {
+    $ yak test
+  }
+  with either(true) {
+    $ yak test
+  }
+
+  local :: proc() -> afkd.Scope {
+    afkd.Scope{
+      cleanup: proc() {
+        $ echo "local down"
+      },
+    }
+  }
+  with local() {
+    $ yak test
+  }
+
+  with fs.temp_dir() {
+    with mongo(27_018) {
+      with env.vars({ DB_PORT: "27018" }) {
+        $ yak test
+      }
+    }
+  }
+
+  version := with mongo(27_019) { "ok ✓" }
+  $ echo #{version}
+}

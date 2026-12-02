@@ -1626,6 +1626,16 @@ daemon.afk:4:1: error: every run of service "nightly" runs inside queue(heavy)
 nightly :: service(daily) {
 ^^^^^^^
   hint: write queue heavy on the service, which puts every run on the lane
+== check/scope_proc_as_a_value ==
+daemon.afk:13:9: error: an afkd.Scope is valid only directly after with
+  _f := mongo
+        ^^^^^
+  hint: call mongo there: with mongo(…) { … }
+== check/scope_literal_outside_its_proc ==
+daemon.afk:4:9: error: an afkd.Scope is valid only directly after with
+  _s := afkd.Scope {
+        ^^^^^^^^^^^^
+  hint: give it as the value of a proc that returns afkd.Scope, and call that proc after with
 == check/proc_without_a_default_its_type_marks ==
 daemon.afk:8:12: error: expected proc(cmd: str, tries: int = _) -> bool, found proc(cmd: str, tries: int) -> bool
   _ = once(strict)

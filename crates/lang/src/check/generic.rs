@@ -356,7 +356,9 @@ impl<'a> Checker<'a> {
         self.record_generic_use(sc.file, expr.span, decl, &types);
         match own.subst(owner, &types) {
             Type::Proc(instance) => {
-                self.used_as_value(decl, &instance);
+                if !self.used_as_value(sc.file, expr.span, decl, &instance) {
+                    return Type::Unknown;
+                }
                 Type::Proc(instance)
             }
             other => other,
@@ -403,7 +405,9 @@ impl<'a> Checker<'a> {
         self.record_generic_use(sc.file, arg.span, decl, &types);
         let instance = Type::Proc(own).subst(owner, &types);
         if let Type::Proc(sig) = &instance {
-            self.used_as_value(decl, sig);
+            if !self.used_as_value(sc.file, arg.span, decl, sig) {
+                return None;
+            }
         }
         Some(instance)
     }

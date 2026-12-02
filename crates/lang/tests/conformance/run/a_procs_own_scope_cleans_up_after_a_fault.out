@@ -1,0 +1,4 @@
+up: fault ✓
+block: before the fault
+down: fault ✓
+fail: daemon.afk:11: command failed: false (exit status 1)

@@ -655,7 +655,7 @@ What the runtime itself hands you has a type in `import "afkd"`, a webhook's req
 | --- | --- | --- |
 | `afkd.Run` | `id`, `scratch_dir`, `machine`, `service`, `instance` | the first parameter of every run slot; a script's `main` takes none |
 | `afkd.Outcome` | `duration`, `error` | every service's `on_fail`, and the finishing slots of tracker kinds |
-| `afkd.Scope` | none | the calls `with` enters |
+| `afkd.Scope` | `cleanup` | the calls `with` enters, and what a config's own withable proc gives |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook's `on_run` |
 | `afkd.Service` | `name` | `self`, and a service's name |
 | `claude.Agent`, `claude.Session` | `cost`, `turns`, `duration` | a claude agent's name, and `claude.session` |
@@ -684,7 +684,7 @@ What a call returns is a type of its own: every call that can fail returns a `re
 | `afkd.Error?` | `message` | an `afkd.Outcome`'s `error` |
 | `kanban.Error` | `message` | the `Err` of every action of a plugin, here `kanban`'s |
 
-`afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results and errors included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `consult` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
+`afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter or field type may name it, and the only return type that may is a declared proc's one, which makes that proc a withable ([`with`](#with)). The rest, results and errors included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `consult` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
 
 ```afk
 import "afkd"
@@ -1815,7 +1815,7 @@ Full rules: [declaring a jail](reference.md#81-declaring-a-jail), [applying a ja
 
 ### `with`
 
-`with` takes exactly one `afkd.Scope`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { ok(fs.read_file("VERSION")) ?? "" }`. `with queue(q)` runs just its block on one place of lane `q`. A jail has its own keyword: `jailed j { … }` confines just its block, and where a value stands it gives the block's last line, `report := jailed j { … }`; the block reads the locals around it as copies and changes none, and no `return`, `break` or `continue` leaves it. When the same scope would wrap every slot of a service, use the service's `jail` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
+`with` takes exactly one `afkd.Scope`, `queue(q)`, `git.worktree(rev)`, `env.vars(map)` or a call of a proc of your own that returns `afkd.Scope`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { ok(fs.read_file("VERSION")) ?? "" }`. `with queue(q)` runs just its block on one place of lane `q`. A jail has its own keyword: `jailed j { … }` confines just its block, and where a value stands it gives the block's last line, `report := jailed j { … }`; the block reads the locals around it as copies and changes none, and no `return`, `break` or `continue` leaves it. When the same scope would wrap every slot of a service, use the service's `jail` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
 
 ```afk
 import "svc:manual"
@@ -1841,6 +1841,36 @@ build :: service(manual) {
 ```
 
 The `git pull` runs with the network; the build and the tests run without it.
+
+A scope of your own is a proc that returns `afkd.Scope`. Its body is the setup, and the `cleanup` proc of the `afkd.Scope { … }` it gives runs after the block, however the block ends, innermost first when scopes nest. The cleanup is an inline proc, so it copies the locals it reads. When only the cleanup fails, the run fails with its fault, so one that must not fail the run reads its result, `_ = $ docker stop #{name}`; when the block failed too, the block's fault stands and the cleanup's goes to the run's log. A setup that fails runs no block and no cleanup. Such a proc is called only directly after `with`: `f := mongo` and `s := mongo(27017)` are load errors, as is an `afkd.Scope { … }` anywhere but as the value of such a proc.
+
+```afk
+import "afkd"
+import "std:int"
+import "svc:manual"
+
+mongo :: proc(port: int) -> afkd.Scope {
+  name := "mongo-#{int.to_str(port)}"
+  $ docker run -d --rm --name #{name} -p #{int.to_str(port)}:27017 mongo:7
+  afkd.Scope{
+    cleanup: proc() {
+      $ docker stop #{name}
+    },
+  }
+}
+
+test_db :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run proc(_run) {
+    with mongo(27_017) {
+      $ yak test
+    }
+  }
+}
+```
+
+The container stops after `yak test` whether it passed, failed or was stopped.
 
 Full rules: [`with`](reference.md#412-with), [applying a jail](reference.md#82-applying-a-jail).
 
@@ -1914,7 +1944,7 @@ Full rules: [`env`](reference.md#145-env), [the child environment](reference.md#
 
 ### Teardown
 
-A scope's teardown runs whenever its block ends: on success, `return`, `break`, `continue`, `fail`, a failed command, a timeout or a stop. Nested scopes unwind innermost first. An inner scope sees the outer ones: a nested jail can only tighten, and env overlays stack.
+A scope's teardown runs whenever its block ends: on success, `return`, `break`, `continue`, `fail`, a failed command, a timeout or a stop. Nested scopes unwind innermost first, a scope of your own's `cleanup` among them. An inner scope sees the outer ones: a nested jail can only tighten, and env overlays stack.
 
 ```afk
 import "std:env"

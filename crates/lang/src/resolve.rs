@@ -592,6 +592,9 @@ pub(crate) enum TypeUse {
     Argument,
     /// The type an alias names (§5.12), judged as the type written out where it is used.
     Alias,
+    /// A declared proc's one return type, which `afkd.Scope` may be written whole (§5.1); a
+    /// type nested in it is judged as a `Signature`'s.
+    ScopeReturn,
 }
 
 /// What the header of a top-level `NAME :: Header { … }` names (§5.3).
@@ -2348,8 +2351,13 @@ impl<'p> Resolver<'p, '_> {
                         self.load_calls_in(w.file, LoadSite::Default, default);
                     }
                 }
+                let ret_use = if proc.rets.len() == 1 {
+                    TypeUse::ScopeReturn
+                } else {
+                    TypeUse::Signature
+                };
                 for ty in &proc.rets {
-                    self.walk_type(w.file, ty, TypeUse::Signature);
+                    self.walk_type(w.file, ty, ret_use);
                 }
                 w.frames.push(Vec::new());
                 // Package main's top-level `main` can drop its parameter (§18.2); any other
@@ -2516,13 +2524,19 @@ impl<'p> Resolver<'p, '_> {
     }
 
     fn walk_type(&mut self, file: FileId, ty: &ast::Type, used: TypeUse) {
+        // What a proc returns whole, `afkd.Scope` may be; what is nested in it may not.
+        let inner = if used == TypeUse::ScopeReturn {
+            TypeUse::Signature
+        } else {
+            used
+        };
         match &ty.kind {
             TypeKind::List(item) | TypeKind::Optional(item) => {
-                self.walk_type(file, item, used);
+                self.walk_type(file, item, inner);
             }
             TypeKind::Map(one, other) | TypeKind::Result(one, other) => {
-                self.walk_type(file, one, used);
-                self.walk_type(file, other, used);
+                self.walk_type(file, one, inner);
+                self.walk_type(file, other, inner);
             }
             TypeKind::Named(name) => {
                 self.type_read(file, name);
@@ -2532,7 +2546,7 @@ impl<'p> Resolver<'p, '_> {
                 self.type_read(file, name);
                 self.check_type_name(file, name, used);
                 for arg in args {
-                    self.walk_type(file, arg, used);
+                    self.walk_type(file, arg, inner);
                 }
             }
             // A proc type's parts are a signature's, wherever it is written (§8.1).
@@ -2755,10 +2769,13 @@ impl<'p> Resolver<'p, '_> {
                     TypeUse::Signature => format!("{written} cannot be a parameter or return type"),
                     TypeUse::Field => format!("{written} cannot be a struct field's type"),
                     TypeUse::Alias => format!("{written} cannot be named by a type alias"),
-                    // Building one, or decoding one, is the checker's to report.
-                    TypeUse::Literal | TypeUse::Header | TypeUse::Constant | TypeUse::Argument => {
-                        return
-                    }
+                    // Building one, or decoding one, is the checker's to report; a proc's
+                    // one return type may be one.
+                    TypeUse::Literal
+                    | TypeUse::Header
+                    | TypeUse::Constant
+                    | TypeUse::Argument
+                    | TypeUse::ScopeReturn => return,
                 };
                 self.push(
                     file,

@@ -1,0 +1,4 @@
+up: fail ✓
+block: before the fail
+down: fail ✓
+fail: daemon.afk:11: the block failed 失敗

@@ -1,0 +1,4 @@
+up: down ✓
+block: ok
+cleanup: down ✓
+fail: daemon.afk:21: command failed: false (exit status 1)

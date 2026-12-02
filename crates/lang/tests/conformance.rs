@@ -77,6 +77,11 @@
 //! that prints their results has the same output on every machine. Only a run case takes
 //! one: a check or fail case reads no zone, as the docs' check has none.
 //!
+//! A run case may carry `// stop: <line>` after the zone line, before any env line: the run's
+//! stop is wound down, as `afkd stop` drains a run in flight, once a command writes that line
+//! to stdout, and `afkd.is_stopping()` reads true from then on (§17.6). The line is written
+//! whole, without its newline. Only a run case takes one: a check or fail case runs nothing.
+//!
 //! The spec gate holds every numbered section of `docs/language/reference.md` with text
 //! of its own to two sides: a `check` or `run` case, and a `fail` case, each naming it on
 //! its spec line; a skipped case counts. [`EXEMPT`] excuses one side or both of a section
@@ -847,6 +852,29 @@ fn a_zone_line_is_a_run_cases_and_a_posix_rule() {
     assert_eq!(
         header("t/x.afk", "// case: run\n// zone:\n"),
         Err("t/x.afk:2: a zone line is // zone: <POSIX TZ rule>".to_owned())
+    );
+}
+
+#[test]
+fn a_stop_line_is_a_run_cases_and_a_line_it_writes() {
+    let text = "// case: run\n// spec: 4.12\n// zone: IST-5:30\n// stop: up ✓\nX :: 1\n";
+    let read = header("t/x.afk", text).expect("a run case's stop line reads");
+    assert_eq!(read.stop.as_deref(), Some("up ✓"));
+    assert_eq!(
+        header("t/x.afk", "// case: run\nX :: 1\n").map(|read| read.stop),
+        Ok(None)
+    );
+    // A check runs nothing, so neither a check case nor a fail case takes the line.
+    for kind in ["check", "fail"] {
+        assert_eq!(
+            header("t/x.afk", &format!("// case: {kind}\n// stop: up\n")),
+            Err("t/x.afk:2: only a run case takes a stop line: a check runs nothing".to_owned()),
+            "{kind}"
+        );
+    }
+    assert_eq!(
+        header("t/x.afk", "// case: run\n// stop:\n"),
+        Err("t/x.afk:2: a stop line is // stop: <a line the run writes>".to_owned())
     );
 }
 

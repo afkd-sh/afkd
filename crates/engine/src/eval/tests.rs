@@ -4560,6 +4560,90 @@ fn a_failed_dollar_line_is_not_recorded_twice() {
     assert_eq!(record.failures(), [(Some("false"), "exit status 1")]);
 }
 
+/// A config's own scope: `up` whose setup runs `setup`, and whose `cleanup` runs `cleanup`
+/// (reference §4.12).
+fn own_scope(setup: &str, cleanup: &str) -> String {
+    format!(
+        "up :: proc() -> afkd.Scope {{\n{setup}  afkd.Scope {{\n    cleanup: proc() {{\n{cleanup}    }},\n  }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_block_and_a_cleanup_that_both_fail_end_with_the_blocks_fault() {
+    let h = Harness::new(
+        "with up() {\n  $ false\n}",
+        &own_scope("", "      $ docker stop 東京\n"),
+    );
+    h.commands.push(CommandStatus::code(1));
+    h.commands.push(CommandStatus::code(2));
+    let sink = crate::testutil::RecordingSink::shared();
+    let mut ctx = h.ctx();
+    ctx.log = Arc::clone(&sink) as Arc<dyn crate::log::LogSink>;
+    assert_eq!(
+        h.run_over(&h.commands, &ctx),
+        h.fault("$ false", "command failed: false (exit status 1)")
+    );
+    assert_eq!(h.commands.seen(), ["false", "docker stop 東京"]);
+    let written = sink.text();
+    assert!(
+        written.contains("the scope's cleanup failed too: ")
+            && written.contains("command failed: docker stop 東京 (exit status 2)"),
+        "the cleanup's fault is in the run's log: {written}"
+    );
+
+    // A cleanup that fails after a block that did not is the run's fault.
+    let h = Harness::new(
+        "with up() {\n  $ echo block\n}",
+        &own_scope("", "      $ docker stop 東京\n"),
+    );
+    h.commands.push(CommandStatus::code(0));
+    h.commands.push(CommandStatus::code(2));
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "$ docker stop",
+            "command failed: docker stop 東京 (exit status 2)"
+        )
+    );
+}
+
+#[test]
+fn a_cleanup_runs_its_command_under_a_drain_when_the_run_was_abandoned_in_its_block() {
+    let h = Harness::new(
+        "with up() {\n  $ echo block\n}",
+        &own_scope(
+            "",
+            "      $ echo cleanup #{bool.to_str(afkd.is_stopping())}\n",
+        ),
+    );
+    let stop = StopToken::new();
+    let commands = StopsOnFirstRun {
+        stop: stop.clone(),
+        inner: MockCommands::new(),
+    };
+    let signal = h.run_over(&commands, &h.ctx().with_stop(stop.clone()));
+    assert_eq!(
+        commands.inner.seen(),
+        ["echo block", "echo cleanup 'true'"],
+        "the cleanup ran its command and read itself drained: {signal:?}"
+    );
+    assert!(stop.is_cancelled(), "the run's own stop stays cancelled");
+}
+
+#[test]
+fn a_setup_that_fails_before_its_scope_runs_neither_block_nor_cleanup() {
+    let h = Harness::new(
+        "with up() {\n  $ echo block\n}",
+        &own_scope("  $ false\n", "      $ echo down\n"),
+    );
+    h.commands.push(CommandStatus::code(1));
+    assert_eq!(
+        h.run(),
+        h.fault("$ false", "command failed: false (exit status 1)")
+    );
+    assert_eq!(h.commands.seen(), ["false"]);
+}
+
 #[test]
 fn a_timed_out_sh_closes_its_node_killed() {
     let h = Harness::case(run_case!("a_timed_out_assigned_sh_is_a_result"));

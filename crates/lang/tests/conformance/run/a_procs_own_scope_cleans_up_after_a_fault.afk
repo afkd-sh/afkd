@@ -1,0 +1,24 @@
+// case: run
+// spec: 4.12, 17.6
+// A block whose `$` line faults still runs its scope's cleanup, and the run fails with the
+// block's fault.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    with scoped("fault ✓") {
+      $ echo "block: before the fault"
+      $ false
+      $ echo "block: never"
+    }
+  }
+}
+
+scoped :: proc(label: str) -> afkd.Scope {
+  $ echo "up: #{label}"
+  afkd.Scope{
+    cleanup: proc() {
+      $ echo "down: #{label}"
+    },
+  }
+}

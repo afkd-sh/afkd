@@ -1,0 +1,22 @@
+up: end ✓
+block: end
+down: end ✓
+up: return 帰
+block: return
+down: return 帰
+up: loop 1
+down: loop 1
+up: loop 2
+block: 2
+down: loop 2
+up: loop 3
+down: loop 3
+up: outer 外
+up: inner 内
+block: nested
+down: inner 内
+down: outer 外
+up: tolerant
+block: tolerant
+down: tolerant, its failure read
+done ✓

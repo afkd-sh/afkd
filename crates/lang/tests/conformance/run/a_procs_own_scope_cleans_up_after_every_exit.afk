@@ -1,0 +1,64 @@
+// case: run
+// spec: 4.12, 17.6
+// A config's own scope runs its cleanup however its block is left: at the block's end, by
+// a `return` from the proc around it, and by `continue` and `break` in a `for`. Two scopes
+// nest, the inner one cleaned up first. A cleanup that reads its own result does not fail
+// the run.
+import "afkd"; import "svc:manual"; import "std:int"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    with scoped("end ✓") {
+      $ echo "block: end"
+    }
+    leave()
+    for i in [ 1, 2, 3 ] {
+      with scoped("loop #{int.to_str(i)}") {
+        if i == 1 {
+          continue
+        }
+        if i == 3 {
+          break
+        }
+        $ echo "block: #{int.to_str(i)}"
+      }
+    }
+    with scoped("outer 外") {
+      with scoped("inner 内") {
+        $ echo "block: nested"
+      }
+    }
+    with tolerant() {
+      $ echo "block: tolerant"
+    }
+    $ echo "done ✓"
+  }
+}
+
+scoped :: proc(label: str) -> afkd.Scope {
+  $ echo "up: #{label}"
+  afkd.Scope{
+    cleanup: proc() {
+      $ echo "down: #{label}"
+    },
+  }
+}
+
+tolerant :: proc() -> afkd.Scope {
+  $ echo "up: tolerant"
+  afkd.Scope{
+    cleanup: proc() {
+      _ = $ false
+      $ echo "down: tolerant, its failure read"
+    },
+  }
+}
+
+// The `return` is the exit under test, so afkd fmt leaves it.
+// fmt: off
+leave :: proc() {
+  with scoped("return 帰") {
+    $ echo "block: return"
+    return
+  }
+}

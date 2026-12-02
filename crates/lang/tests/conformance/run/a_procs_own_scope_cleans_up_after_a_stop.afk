@@ -1,0 +1,37 @@
+// case: run
+// spec: 4.12, 17.6
+// stop: up
+// A stop that lands in the block winds the run's stop down, as `afkd stop` drains a run:
+// the block writes `up`, which is the line that does it, and waits for the drain. The
+// cleanup then runs as code does under a drain, and reads it.
+import "afkd"; import "svc:manual"; import "std:time"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    with scoped("drain ✓") {
+      $ echo up
+      for _ in 0..<200 {
+        if afkd.is_stopping() {
+          break
+        }
+        time.sleep(50ms)
+      }
+      if afkd.is_stopping() {
+        $ echo "block: drained"
+      }
+    }
+  }
+}
+
+scoped :: proc(label: str) -> afkd.Scope {
+  $ echo "up: #{label}"
+  afkd.Scope{
+    cleanup: proc() {
+      if afkd.is_stopping() {
+        $ echo "down: #{label} ran under the drain"
+      } else {
+        $ echo "down: #{label} ran live"
+      }
+    },
+  }
+}

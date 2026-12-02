@@ -31,6 +31,7 @@ use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
 use afkd_engine::step::Body;
+use afkd_engine::sync::StopToken;
 use afkd_engine::testutil::{MockWorktrees, RecordingWorker};
 use afkd_engine::wallclock::{ClockZone, UnixClock};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
@@ -60,9 +61,23 @@ mod cases;
 const RUN_TOKEN: &str = "run1";
 
 /// The stdout of a run's commands, in the order they wrote it: each streamed line with
-/// its `[source] ` tag taken off, stderr dropped.
-#[derive(Default)]
-struct Stdout(Mutex<Vec<u8>>);
+/// its `[source] ` tag taken off, stderr dropped. A case's `// stop:` line winds the run's
+/// stop down once a command writes that line, as `afkd stop` drains a run.
+struct Stdout {
+    written: Mutex<Vec<u8>>,
+    /// The line, without its newline, and the stop it winds down.
+    stop: Option<(String, StopToken)>,
+}
+
+impl Stdout {
+    /// A sink that winds `stop` down at the line `stop` names, if it does.
+    fn new(stop: Option<(String, StopToken)>) -> Self {
+        Self {
+            written: Mutex::default(),
+            stop,
+        }
+    }
+}
 
 impl LogSink for Stdout {
     fn write_line(&self, stream: LogStream, line: &[u8]) {
@@ -75,10 +90,15 @@ impl LogSink for Stdout {
             .windows(2)
             .position(|pair| pair == b"] ")
             .map_or(line, |at| &line[at + 2..]);
-        self.0
+        self.written
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(chunk);
+        if let Some((line, stop)) = &self.stop {
+            if chunk.strip_suffix(b"\n").unwrap_or(chunk) == line.as_bytes() {
+                stop.wind_down();
+            }
+        }
     }
 }
 
@@ -328,7 +348,10 @@ fn run(
     for made in [&work, &scratch] {
         std::fs::create_dir(made).expect("the run's dirs");
     }
-    let stdout = Arc::new(Stdout::default());
+    // The run's stop, wound down when a command writes the case's `// stop:` line.
+    let token = StopToken::new();
+    let stop = case.stop.clone().map(|line| (line, token.clone()));
+    let stdout = Arc::new(Stdout::new(stop));
     let groups = ChildProcessGroups::new();
     let commands = ShellCommandRunner::new(Arc::clone(&groups), LinePrefix::empty())
         .with_sink(Arc::new(Discard))
@@ -370,7 +393,9 @@ fn run(
     .with_queues(&config.queues)
     .with_lanes(&lanes)
     .with_plugin_calls(calls);
-    let ctx = RunContext::new(&work, &scratch, RunToken::new(RUN_TOKEN)).with_service(name);
+    let ctx = RunContext::new(&work, &scratch, RunToken::new(RUN_TOKEN))
+        .with_service(name)
+        .with_stop(token.clone());
     // On a stack of its own, as the daemon runs a service's code, so a case may nest every
     // call the evaluator allows.
     let body = Body::new(service.on_trigger.clone());
@@ -382,7 +407,12 @@ fn run(
             .join()
             .expect("the run does not panic")
     });
-    let mut out = std::mem::take(&mut *stdout.0.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut out = std::mem::take(
+        &mut *stdout
+            .written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
     match signal {
         Signal::Proceed => {}
         Signal::Fault(reason) => {
@@ -595,6 +625,31 @@ fail("after the last line")"#,
     );
     // A run that ends well prints its stdout alone, even none.
     assert_eq!(outcome_of(&site("$ true", "")), Ok(String::new()));
+}
+
+#[test]
+fn a_stop_line_winds_the_runs_stop_down_once_a_command_writes_it() {
+    // Read before the line and after it, as `afkd stop` drains a run in flight.
+    let text = site(
+        "$ echo \"before #{bool.to_str(afkd.is_stopping())} ✓\"\n$ echo up\n$ echo \"after #{bool.to_str(afkd.is_stopping())} ✓\"",
+        "",
+    )
+    .replacen("// case: run\n", "// case: run\n// stop: up\n", 1)
+    .replacen(
+        "import \"svc:manual\"",
+        "import \"svc:manual\"; import \"std:bool\"",
+        1,
+    );
+    assert_eq!(
+        outcome_of(&text),
+        Ok("before false ✓\nup\nafter true ✓\n".to_owned())
+    );
+    // Without the line nothing winds it down.
+    let text = text.replacen("// stop: up\n", "", 1);
+    assert_eq!(
+        outcome_of(&text),
+        Ok("before false ✓\nup\nafter false ✓\n".to_owned())
+    );
 }
 
 #[test]

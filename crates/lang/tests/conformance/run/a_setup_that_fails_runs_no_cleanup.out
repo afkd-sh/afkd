@@ -1,0 +1,2 @@
+up: setup 設定
+fail: daemon.afk:17: command failed: false (exit status 1)

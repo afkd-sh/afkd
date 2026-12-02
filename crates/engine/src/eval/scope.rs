@@ -22,7 +22,7 @@ use crate::context::RunContext;
 use crate::jail::wire::{ContextSnapshot, Ended, Program, Start, StartBody};
 use crate::queue::{wait_for_lane, Place};
 use crate::signal::Signal;
-use crate::sync::lock;
+use crate::sync::{lock, StopToken};
 use crate::trace::{NodeKind, NodeStatus};
 use crate::worktree::Worktree;
 
@@ -82,6 +82,40 @@ pub(super) enum Withable {
         args: PluginArgs,
         written: String,
     },
+    /// A config's own proc that returns an `afkd.Scope` (§4.12): its setup run, holding the
+    /// `cleanup` proc of the scope it gave.
+    Own { cleanup: Val },
+}
+
+/// The context a scope's `cleanup` runs under (§17.6): a fresh stop, wound down when the
+/// run's has tripped, so the cleanup runs as code does under a drain and not even an abandon
+/// cuts its commands short.
+fn cleanup_context(ctx: &RunContext) -> RunContext {
+    let token = StopToken::new();
+    if ctx.stop.is_stopped() {
+        token.wind_down();
+    }
+    ctx.clone().with_stop(token)
+}
+
+/// What a `with` gives once its `cleanup` ran with `cleaned`: a cleanup that failed fails the
+/// run, unless the block failed on its own, whose fault stands, the cleanup's written to the
+/// run's log beside it.
+fn after_cleanup<R>(
+    result: Result<R, Fault>,
+    cleaned: Result<Val, Fault>,
+    ctx: &RunContext,
+) -> Result<R, Fault> {
+    let Err(also) = cleaned else {
+        return result;
+    };
+    match result {
+        Err(fault) if fault.unwinds.is_none() => {
+            ctx.log_diagnostic(&format!("the scope's cleanup failed too: {}", also.reason));
+            Err(fault)
+        }
+        _ => Err(also),
+    }
 }
 
 /// The place `with queue(q, ~priority, ~weight)` takes on `lane` (§9.2): `Normal` at weight 1
@@ -333,6 +367,13 @@ impl Evaluator<'_, '_> {
                 args,
                 written,
             } => self.in_plugin_scope(&install, &withable, args, &written, ctx, run),
+            // The setup ran already; the cleanup runs after the block, whatever it gave.
+            Withable::Own { cleanup } => {
+                let signal = run(ctx);
+                let cleaned = self.call_value(frame, &cleanup, Vec::new(), &cleanup_context(ctx));
+                ran = ran.map(|result| after_cleanup(result, cleaned, ctx));
+                signal
+            }
         };
         match (ran, signal) {
             // A place that could not be taken again after the block fails the run, unless the
@@ -436,6 +477,18 @@ impl Evaluator<'_, '_> {
                     written,
                 })
             }
+            // A config's own proc: its body is the setup, run now, so a fault in it ends the
+            // `with` before any block or cleanup runs.
+            Callee::Proc(_) => match self.eval(frame, scope, ctx)? {
+                Val::Map(mut fields) => match fields.remove("cleanup") {
+                    Some(cleanup) => Ok(Withable::Own { cleanup }),
+                    None => Err(frame.fault("with's scope has no cleanup")),
+                },
+                other => {
+                    let fault = expected("with's scope", "an afkd.Scope", &other);
+                    Err(frame.fault(fault))
+                }
+            },
             _ => Err(frame.fault("with takes an afkd.Scope")),
         }
     }

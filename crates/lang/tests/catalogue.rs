@@ -1925,6 +1925,16 @@ fn cases() -> Vec<Case> {
             "import \"afkd\"; import \"svc:daily\"\nheavy :: queue { capacity 2 }\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(_run: afkd.Run) {\n    with queue(heavy) {\n      $ ./build.sh --tag \"重い ✓\"\n    }\n  }\n}\n",
         ),
         main_case(
+            "check/scope_proc_as_a_value",
+            "an afkd.Scope is valid only directly after with",
+            "import \"afkd\"\n\nmongo :: proc(port: int) -> afkd.Scope {\n  _ = port\n  afkd.Scope {\n    cleanup: proc() {\n      $ docker stop mongo-東京\n    },\n  }\n}\n\ngo :: proc() {\n  _f := mongo\n}\n",
+        ),
+        main_case(
+            "check/scope_literal_outside_its_proc",
+            "an afkd.Scope is valid only directly after with",
+            "import \"afkd\"\n\ngo :: proc() {\n  _s := afkd.Scope {\n    cleanup: proc() {\n      $ docker stop mongo-東京\n    },\n  }\n}\n",
+        ),
+        main_case(
             "check/proc_without_a_default_its_type_marks",
             "found proc(cmd: str, tries: int) -> bool",
             "strict :: proc(cmd: str, tries: int) -> bool { _ = cmd; tries > 0 }\n\nonce :: proc(step: proc(cmd: str, tries: int = _) -> bool) -> bool {\n  step(\"cargo build — ビルド\")\n}\n\ngo :: proc() {\n  _ = once(strict)\n}\n",
@@ -4287,7 +4297,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 537;
+const SITES: usize = 539;
 
 #[test]
 fn the_catalogue_covers_every_site() {
