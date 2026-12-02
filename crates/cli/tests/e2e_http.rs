@@ -26,8 +26,8 @@ const ALWAYS_ON: &str = "The always-on proof is afkd_system::http's adapter test
                          conformance/run/http_goes_only_where_the_jail_lists.";
 
 /// Whether this host confines, which a jailed block needs to start its process, and whether a
-/// jail with a network list starts here, which it does not inside another one, as a build in
-/// an afkd jail is; skips loudly when either fails.
+/// jailed block with a network list starts here, which it does not inside another jail with
+/// one, as a build in an afkd jail is; skips loudly when either fails.
 fn confines() -> bool {
     if !sandbox_confinement_usable() {
         eprintln!(
@@ -36,18 +36,52 @@ fn confines() -> bool {
         );
         return false;
     }
-    let listed = std::process::Command::new(bin_path())
-        .args(["jail-net", "--list", "localhost:1", "--", "true"])
-        .output()
-        .expect("run afkd jail-net");
-    if !listed.status.success() {
+    if !listed_jail_starts() {
         eprintln!(
-            "SKIP e2e_http: a jail with a network list does not start here ({}). {ALWAYS_ON}",
-            String::from_utf8_lossy(&listed.stderr).trim()
+            "SKIP e2e_http: a jailed block with a network list does not start here, as inside \
+             another jail with one. {ALWAYS_ON}"
         );
         return false;
     }
     true
+}
+
+/// Whether the daemon starts a jailed block whose jail has a network list, which a bare
+/// `afkd jail-net` cannot tell: inside an afkd jail it nests on the outer jail's control
+/// socket, where the daemon's own launch is refused.
+fn listed_jail_starts() -> bool {
+    let dir = dir_with_config("");
+    let home = dir.path().display().to_string();
+    let config = r#"import "afkd"; import "svc:interval"
+
+listed :: jail {
+  network "localhost:1"
+}
+
+worker :: service(interval) {
+  every    100ms
+  work_dir "{home}"
+
+  on_run proc(run: afkd.Run) {
+    match sh("test ! -f done.marker") {
+      Ok(_) => {
+        _ = jailed listed {
+          "ran"
+        }
+        $ touch done.marker
+      }
+      Err(_) => { }
+    }
+  }
+}
+"#
+    .replace("{home}", &home);
+    std::fs::write(daemon_afk(dir.path()), config).expect("write the probe config");
+    let child = spawn_headless(dir.path(), &[]);
+    let started = wait_for(&dir.path().join(DONE), std::time::Duration::from_secs(10));
+    signal_child(&child, libc::SIGINT);
+    let _ = wait_or_kill(child, std::time::Duration::from_secs(10));
+    started
 }
 
 #[test]
