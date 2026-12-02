@@ -26,7 +26,7 @@
     )
 )]
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -319,8 +319,15 @@ fn bwrap_argv(policy: &ResolvedPolicy, launcher: &str, bwrap: &Path) -> Vec<Stri
         .map(str::to_owned),
     );
 
+    // The host's top-level links, read once for this plan. A read-only entry a recreated link
+    // already reaches, such as the loader a jail child is given at `/lib64/…`, is left to the
+    // link: bound at its own path it would make `/lib64` a directory in the sandbox, and a
+    // sandbox nested in it would then find no `/lib64` to recreate.
+    let links = host_top_links();
+    let binds = without_paths_behind_links(&policy.fs, &links);
+
     // The composed `fs` is the whole grant, structural dirs included.
-    for (path, mode) in &policy.fs {
+    for (path, mode) in &binds {
         let p = path.to_string_lossy().into_owned();
         argv.push(bind_flag(path, *mode).to_owned());
         argv.push(p.clone());
@@ -339,8 +346,8 @@ fn bwrap_argv(policy: &ResolvedPolicy, launcher: &str, bwrap: &Path) -> Vec<Stri
 
     // After the binds, since bwrap applies argv in order and a link's target must be
     // bound first. Additive and fail-tolerant.
-    let fs_map: BTreeMap<PathBuf, FsMode> = policy.fs.iter().cloned().collect();
-    for (target, link) in usrmerge_links(&fs_map) {
+    let fs_map: BTreeMap<PathBuf, FsMode> = binds.iter().cloned().collect();
+    for (target, link) in usrmerge_links(&fs_map, &links) {
         argv.push("--symlink".to_owned());
         argv.push(target.to_string_lossy().into_owned());
         argv.push(link.to_string_lossy().into_owned());
@@ -461,32 +468,84 @@ fn traced_images(stdout: &str) -> Result<Vec<PathBuf>, ConfinementError> {
     Ok(images)
 }
 
-/// Probes the host's top level once and collects the `(target, link)` pairs to recreate
-/// with `bwrap --symlink`: the thin, fail-tolerant shell around [`usrmerge_symlink`].
-/// Every error is skipped, since a missing convenience link must never fail a spawn or
-/// alter a bind.
-fn usrmerge_links(fs: &BTreeMap<PathBuf, FsMode>) -> Vec<(PathBuf, PathBuf)> {
-    let mut out = Vec::new();
+/// The `(target, link)` pairs to recreate with `bwrap --symlink` out of the host's top-level
+/// `links`: the thin shell around [`usrmerge_symlink`].
+fn usrmerge_links(
+    fs: &BTreeMap<PathBuf, FsMode>,
+    links: &[(OsString, PathBuf)],
+) -> Vec<(PathBuf, PathBuf)> {
+    links
+        .iter()
+        .filter_map(|(name, target)| usrmerge_symlink(name, target, fs))
+        .collect()
+}
+
+/// Probes the host's top level once: each entry of `/` that is a link, with its target
+/// verbatim, keeping a relative form such as `usr/bin`. Every error is skipped, since a
+/// missing convenience link must never fail a spawn or alter a bind.
+fn host_top_links() -> Vec<(OsString, PathBuf)> {
     let Ok(read_dir) = std::fs::read_dir("/") else {
-        return out;
+        return Vec::new();
     };
-    for entry in read_dir.flatten() {
-        let name = entry.file_name();
-        let host_path = Path::new("/").join(&name);
-        let is_symlink =
-            std::fs::symlink_metadata(&host_path).is_ok_and(|m| m.file_type().is_symlink());
-        if !is_symlink {
+    read_dir
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let host_path = Path::new("/").join(&name);
+            let is_symlink =
+                std::fs::symlink_metadata(&host_path).is_ok_and(|m| m.file_type().is_symlink());
+            if !is_symlink {
+                return None;
+            }
+            std::fs::read_link(&host_path)
+                .ok()
+                .map(|target| (name, target))
+        })
+        .collect()
+}
+
+/// `fs` without the entries a recreated top-level link already reaches: for a host link
+/// `/<name>`, every entry under it goes when each is read-only, reaches through the
+/// link a path whose grant in the rest of `fs` is a read-only root, and the rest of `fs`
+/// recreates the link. Anything else keeps every entry under `/<name>`, and the link is then
+/// not recreated, as [`usrmerge_symlink`]'s first rule says.
+fn without_paths_behind_links(
+    fs: &[(PathBuf, FsMode)],
+    links: &[(OsString, PathBuf)],
+) -> Vec<(PathBuf, FsMode)> {
+    let mut left_to_links: Vec<PathBuf> = Vec::new();
+    for (name, target) in links {
+        let link = Path::new("/").join(name);
+        let (behind, rest): (Vec<_>, Vec<_>) = fs
+            .iter()
+            .cloned()
+            .partition(|(path, _)| path != &link && path.starts_with(&link));
+        if behind.is_empty() {
             continue;
         }
-        // The target verbatim, keeping a relative form such as `usr/bin`.
-        let Ok(target) = std::fs::read_link(&host_path) else {
+        let rest: BTreeMap<PathBuf, FsMode> = rest.into_iter().collect();
+        if usrmerge_symlink(name, target, &rest).is_none() {
+            continue;
+        }
+        let Some(resolved) = normalize_lexical(&Path::new("/").join(target)) else {
             continue;
         };
-        if let Some(emission) = usrmerge_symlink(&name, &target, fs) {
-            out.push(emission);
+        let reached = behind.iter().all(|(path, mode)| {
+            *mode == FsMode::ReadOnly
+                && path
+                    .strip_prefix(&link)
+                    .ok()
+                    .and_then(|tail| normalize_lexical(&resolved.join(tail)))
+                    .is_some_and(|through| read_only_root(&through, &rest))
+        });
+        if reached {
+            left_to_links.push(link);
         }
     }
-    out
+    fs.iter()
+        .filter(|(path, _)| !left_to_links.iter().any(|link| path.starts_with(link)))
+        .cloned()
+        .collect()
 }
 
 /// The pure predicate: whether to recreate host top-level link `/<name>` → `target` as a
@@ -505,7 +564,6 @@ fn usrmerge_symlink(
     target: &Path,
     fs: &BTreeMap<PathBuf, FsMode>,
 ) -> Option<(PathBuf, PathBuf)> {
-    const VOLATILE: [&str; 5] = ["/proc", "/dev", "/sys", "/run", "/tmp"];
     let link = Path::new("/").join(name);
 
     // (1) An exact key or any strict descendant: a `--symlink` over `/bin` would orphan
@@ -523,30 +581,33 @@ fn usrmerge_symlink(
     };
     let resolved = normalize_lexical(&absolute)?;
 
-    // (3) Never into bwrap's own synthesized or transient trees.
+    // (3) A read-only root, outside bwrap's own trees.
+    read_only_root(&resolved, fs).then(|| (target.to_path_buf(), link))
+}
+
+/// Whether `resolved` lies outside bwrap's own synthesized and transient trees, under a
+/// read-only grant of `fs` that is its most specific one and has no read-write ancestor: a
+/// root, not a sealed island in a writable store. Anything else is conservatively refused.
+fn read_only_root(resolved: &Path, fs: &BTreeMap<PathBuf, FsMode>) -> bool {
+    const VOLATILE: [&str; 5] = ["/proc", "/dev", "/sys", "/run", "/tmp"];
     if VOLATILE.iter().any(|v| resolved.starts_with(v)) {
-        return None;
+        return false;
     }
 
-    // The longest covering grant: a target under a read-write root, or under a read-only
+    // The longest covering grant: a path under a read-write root, or under a read-only
     // carve-out inside a read-write store, is not safe.
     let covering = fs
         .iter()
         .filter(|(p, _)| resolved.starts_with(p))
         .max_by_key(|(p, _)| p.components().count());
 
-    match covering {
-        // A read-only grant with no read-write ancestor: a root, not a sealed island.
+    matches!(
+        covering,
         Some((p, FsMode::ReadOnly))
             if !fs
                 .iter()
-                .any(|(q, mode)| *mode == FsMode::ReadWrite && q != p && p.starts_with(q)) =>
-        {
-            Some((target.to_path_buf(), link))
-        }
-        // Conservatively skip everything else.
-        _ => None,
-    }
+                .any(|(q, mode)| *mode == FsMode::ReadWrite && q != p && p.starts_with(q))
+    )
 }
 
 /// Lexically normalize an absolute path without touching the filesystem: `.` dropped,
@@ -1229,6 +1290,69 @@ mod tests {
             let expected = expected.map(|(t, l)| (PathBuf::from(t), PathBuf::from(l)));
             assert_eq!(got, expected, "/{name} -> {target} over {fs:?}");
         }
+    }
+
+    #[test]
+    fn a_read_only_bind_behind_a_recreated_link_is_left_to_the_link() {
+        use FsMode::{ReadOnly as Ro, ReadWrite as Rw};
+        // (policy fs, what is bound, whether /lib64 is recreated)
+        type Case<'a> = (Vec<(&'a str, FsMode)>, Vec<(&'a str, FsMode)>, bool);
+        let links = |pairs: &[(&str, &str)]| -> Vec<(OsString, PathBuf)> {
+            pairs
+                .iter()
+                .map(|(name, target)| (OsString::from(name), PathBuf::from(target)))
+                .collect()
+        };
+        let entries = |pairs: &[(&str, FsMode)]| -> Vec<(PathBuf, FsMode)> {
+            pairs.iter().map(|(p, m)| (PathBuf::from(p), *m)).collect()
+        };
+        let merged = links(&[("lib64", "usr/lib64"), ("bin", "usr/bin")]);
+        let loader = "/lib64/ld-linux-x86-64.so.2";
+
+        let cases: Vec<Case<'_>> = vec![
+            // A jail child granted /usr: the loader is reached through the link, which a
+            // sandbox nested in the jail then finds and recreates too.
+            (
+                vec![("/etc", Ro), (loader, Ro), ("/usr", Ro)],
+                vec![("/etc", Ro), ("/usr", Ro)],
+                true,
+            ),
+            // No /usr: nothing recreates /lib64, so the loader stays bound where it is.
+            (vec![(loader, Ro)], vec![(loader, Ro)], false),
+            // A writable entry under the link is the policy's decision: everything stays.
+            (
+                vec![("/lib64/x", Rw), ("/usr", Ro)],
+                vec![("/lib64/x", Rw), ("/usr", Ro)],
+                false,
+            ),
+            // So is an explicit bind of the link's own name.
+            (
+                vec![("/lib64", Ro), ("/usr", Ro)],
+                vec![("/lib64", Ro), ("/usr", Ro)],
+                false,
+            ),
+            // Reached only through a writable carve-out: not a read-only root, so kept.
+            (
+                vec![(loader, Ro), ("/usr", Ro), ("/usr/lib64", Rw)],
+                vec![(loader, Ro), ("/usr", Ro), ("/usr/lib64", Rw)],
+                false,
+            ),
+        ];
+        for (fs, bound, recreated) in cases {
+            let got = without_paths_behind_links(&entries(&fs), &merged);
+            assert_eq!(got, entries(&bound), "{fs:?}");
+            let map: BTreeMap<PathBuf, FsMode> = got.into_iter().collect();
+            let lib64 = (PathBuf::from("usr/lib64"), PathBuf::from("/lib64"));
+            assert_eq!(
+                usrmerge_links(&map, &merged).contains(&lib64),
+                recreated,
+                "{fs:?}"
+            );
+        }
+
+        // A host with no top-level links changes nothing.
+        let fs = entries(&[(loader, Ro), ("/usr", Ro)]);
+        assert_eq!(without_paths_behind_links(&fs, &[]), fs);
     }
 
     #[test]
