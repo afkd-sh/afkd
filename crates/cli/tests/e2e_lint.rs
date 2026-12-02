@@ -254,6 +254,19 @@ fn cases() -> Vec<Case> {
                        parameters, and at most 3 read at a call",
         },
         Case {
+            rule: "too-many-returns",
+            tree: entry(main(&format!(
+                "tally :: proc(text: str) -> int, str, bool {{\n  \
+                 return len(text), \"集計 — #{{text}}\", text != \"\"\n}}\n\n{}",
+                manual(
+                    "    size, label, filled := tally(\"リスト ✓\")\n    \
+                     $ echo #{int.to_str(size)} #{label} #{bool.to_str(filled)}\n"
+                )
+            ))),
+            headline: "daemon.afk:3:1: warning: too-many-returns: `tally` returns 3 values, and \
+                       at most 2 read at a call",
+        },
+        Case {
             rule: "too-many-lines",
             tree: entry(main(&format!(
                 "deploy :: proc(tag: str) {{\n{}}}\n\n{}",

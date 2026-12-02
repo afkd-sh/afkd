@@ -904,7 +904,7 @@ A proc type is the type of a proc value: a named proc used as a value, of the si
 - A proc type's parameters follow §6.1's rule for a declaration's: `afkd fmt` breaks a proc type that does not fit on its line into one parameter per line, each ending in `,`, while an alias keeps its type on its line (§2.14).
 - A return arrow after a proc type belongs to it: `proc() -> proc(x: int) -> bool` returns a proc.
 - `?` binds to the nearest type: `proc() -> bool?` returns a `bool?`, `proc()?` is an optional proc that returns nothing, and an optional proc that returns something is written `(proc() -> bool)?`. A type in parentheses is the type itself, and `afkd fmt` drops parentheses that change nothing.
-- **A nested proc type returns at most one type.** Written inside another type, a parameter list, a return list or a field, it takes only the one type after its own `->`: in `-> int, list[str], proc() -> int, str` the proc returns four values, an `int`, a `list[str]`, a `proc() -> int` and a `str`, and in `f: proc(x: int) -> int, y: int` the parameter `y` follows `f`. A proc type that returns several values is named with an alias first, `Pair_Source :: proc() -> int, str` (§2.14), and written by that name. Each return type takes its own `?`: `-> int, list[str]?` makes only the second optional.
+- **A nested proc type returns at most one type.** Written inside another type, a parameter list, a return list or a field, it takes only the one type after its own `->`: in `-> proc() -> int, str` the proc returns two values, a `proc() -> int` and a `str`, and in `f: proc(x: int) -> int, y: int` the parameter `y` follows `f`. A proc type that returns several values is named with an alias first, `Pair_Source :: proc() -> int, str` (§2.14), and written by that name. Each return type takes its own `?`: `-> int, list[str]?` makes only the second optional.
 - A proc type may return `!`, as a proc does that never returns (§6.1): `proc(msg: str) -> !` is the type of §6.1's `die` as a value, and a call through a value of it is a call typed `!`. `!` is never optional, so `proc() -> !?` is an error, and an optional proc that returns `!` is `(proc() -> !)?`.
 - A proc value is called as the proc it holds is, by position and by name (§3.7). It never compares and never interpolates; a `proc(…)?` compares with `nil` only.
 
@@ -1814,7 +1814,7 @@ daemon.afk:11:5: warning: unused-value: the int that len returns is never used
     len(files)
     ^^^^^^^^^^
   hint: use it, as in a condition or an assignment, or drop it with _ = len(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 32 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 33 rules over 1 file
 ```
 
 **Errors**
@@ -3045,7 +3045,7 @@ returns   = '!' | type { ',' type }
 A proc is a named, typed sequence of statements that code calls: the language's function.
 
 - `name :: proc(params) -> T { body }` returns one value, and `-> A, B` several (§4.8): the return types are a bare, comma-separated list that runs to the `{`, and a proc type alias's runs to the end of its line (§2.14). A proc that returns nothing leaves `-> T` out. A type in parentheses is the type itself, so `-> (T)` is `-> T`, and `afkd fmt` writes it so; parentheses hold one type, and `-> (A, B)` is an error. Each type takes its own `?`: `-> int, list[str]?` makes only the second optional.
-- **A proc type among the return types** returns one type (§2.7): in `-> int, list[str], proc() -> int, str` the proc returns four values, the third a `proc() -> int`. A proc type of several values is named with an alias, as `Pair_Source` below is.
+- **A proc type among the return types** returns one type (§2.7): in `-> proc() -> int, str` the proc returns two values, a `proc() -> int` and a `str`. A proc type of several values is named with an alias, as `Pair_Source` below is. A proc that returns more than two values is the `too-many-returns` warning (§16.4).
 - `!` stands alone after the `->`: `-> int, !` and `-> !, int` are the error below.
 - A proc that declares `-> T` returns its body's last expression, and leaves early with `return value`. Every path ends on its value, a `return` or a statement that is a call typed `!` (§4.8).
 - A proc that never returns declares `-> !`. Every path through its body ends in a statement that is a call typed `!`: a `fail(…)`, a call of another `-> !` proc by its name or through a proc value, or an `if … else`, a `match` or a `with` each of whose blocks ends so. A path that can reach the end of its body is an error at the body's end, and a `return`, bare or with a value, is an error on its line. A call of it is typed `!`, as `fail(…)` is (§4.9). `!` is written only alone after the `->` of a proc or a proc type (§2.7), and is an error anywhere else a type is written.
@@ -3103,8 +3103,8 @@ current_pair :: proc() -> int, str {
   return 1, "日本 ✓"
 }
 
-convert_all_webms_to_mp4 :: proc(root: str) -> int, list[str], Pair_Source {
-  return 0, [root], current_pair
+convert_all_webms_to_mp4 :: proc(root: str) -> list[str], Pair_Source {
+  return [root], current_pair
 }
 ```
 
@@ -8237,6 +8237,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `needless-return` | `this return is the body's last value; write the value alone`, at the `return` (its six letters), with the hint `afkd fmt takes it out`. It reports a `return` in tail position: the last statement of a proc's body, and the last statement of each block of an `if`/`else`, each arm of a `match`, a `with` and a `jailed` that is itself in tail position, at any depth, in a top-level proc, a nested proc and an inline proc that writes its `-> T`, whether the arm is a block or `=> return value`. It also reports the bare `return` that ends a declared (`::`) proc that returns nothing, in the same places. Never reported: an early `return` (in an `if` with no `else` that more statements follow, a loop, a `match` that is not the last statement, or one whose value goes to a local), `return a, b`, `return $ …`, `return { … }`, a value with a comment of its own, an inline proc that writes no `->`, whose `return` the type it fits may be what gives its value, a slot, anything inside a `// fmt: off` stretch, and the files of a conf pack. Only a `return` `afkd fmt` takes out is reported, as §4.8 says | §4.8 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
 | `too-many-positionals` | `` `<name>` takes <n> positional parameters, and at most 3 read at a call ``, at a proc's name or the name a proc type is the type of, and `a proc type takes <n> positional parameters, and at most 3 read at a call` for one with no name, with the hint `make the rest named-only with ~, or pass them as one struct` | §6.2, §6.4 |
+| `too-many-returns` | `` `<name>` returns <n> values, and at most 2 read at a call ``, at the name of a proc, top-level or local, or of a proc type alias, with the hint `return one struct`; two values are never reported, and neither are an inline proc and a slot, which have no name to place it at; a proc type written as a parameter's, a field's or a local's type returns one type (§2.7, §2.14), so it never reaches the limit | §6.1, §2.14 |
 | `too-many-lines` | `` `<name>` is <n> lines long, and a proc reads best at 100 or fewer ``, at a proc's name or a slot's key, when its body holds more than 100 lines of code between its braces: a blank line and a line of nothing but a comment are not counted, a string counts as the line it opens on, and a proc declared inside another counts toward it and is held on its own, with the hint `split it into procs that each do one step` | §6.1, §10.3 |
 | `unused-mut` | `` `<name>` is mut but never changed ``, at the `mut` and the name of a local, a parameter or a name a `match` arm binds that nothing changes, with the hint `drop the mut` | §4.3, §4.14, §6.2 |
 | `unused-parameter` | `` parameter `<name>` is never read ``, at the name of a parameter of a proc, a local proc, an inline proc, a slot or `main` that its body never reads, with the hint `rename it _<name> if it is unread on purpose`, or `drop it: write main :: proc()` for the `args` of a script's `main`. A name that starts with `_` and a `~` parameter are never reported, and a `mut` parameter the proc changes or passes on with `mut` is read | §6.2, §10.3, §18.2 |

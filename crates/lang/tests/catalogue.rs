@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the twenty-eight sources, so a new one cannot land without its case.
+//! diagnostic sites in the twenty-nine sources, so a new one cannot land without its case.
 //! The reference's error lists quote the hints of a call at load that fails and of a computed
 //! password that is nil as these cases render them.
 
@@ -3905,6 +3905,11 @@ fn cases() -> Vec<Case> {
             "import \"std:int\"; ship :: proc(target: str, site: str, names: list[str], counts: map[str, int]) {\n  $ echo \"#{target} → #{site} 日本\" #{int.to_str(len(names))} #{int.to_str(len(counts))}\n}\n",
         ),
         main_case(
+            "warn/too_many_returns",
+            "returns 3 values",
+            "import \"std:bool\"; import \"std:int\"; measure :: proc(line: str) -> int, str, bool {\n  return len(line), \"日本 — #{line}\", line != \"\"\n}\n\nmain :: proc() {\n  size, text, filled := measure(\"naïve\")\n  $ echo #{int.to_str(size)} #{text} #{bool.to_str(filled)}\n}\n",
+        ),
+        main_case(
             "warn/too_many_lines",
             "is 101 lines long",
             &format!(
@@ -4260,7 +4265,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the twenty-seven in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the twenty-nine in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -4277,7 +4282,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 536;
+const SITES: usize = 537;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -4290,6 +4295,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/resolve/alias.rs"),
         include_str!("../src/naming.rs"),
         include_str!("../src/positionals.rs"),
+        include_str!("../src/returns.rs"),
         include_str!("../src/proc_lines.rs"),
         include_str!("../src/consts.rs"),
         include_str!("../src/consts/run.rs"),

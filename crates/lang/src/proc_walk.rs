@@ -1,12 +1,13 @@
 //! A walk over every proc, code slot and type a file writes, in source order, for the lint
-//! rules that read a proc's shape: `too-many-positionals` and `too-many-lines`. A
+//! rules that read a proc's shape: `too-many-positionals`, `too-many-returns` and
+//! `too-many-lines`. A
 //! [`ProcVisitor`] is handed each declared proc, top-level or local, each slot written in
 //! place and each type written where a name takes one, and [`walk`] goes on into each body
 //! itself, so a proc nested in another is visited too.
 
 use crate::ast::{
-    Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, Ident, IfStmt, Item, MatchStmt,
-    ParallelBody, Proc, SettingValue, Slot, Stmt, StmtKind, Type,
+    AliasDecl, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, Ident, IfStmt, Item,
+    MatchStmt, ParallelBody, Proc, SettingValue, Slot, Stmt, StmtKind, Type,
 };
 
 /// What a lint rule reads off each proc, slot and type [`walk`] reaches. Each method does
@@ -15,6 +16,10 @@ pub(crate) trait ProcVisitor {
     /// A declared proc, named `name`. Its parameters' and return types are visited after it,
     /// then its body.
     fn proc(&mut self, _name: &Ident, _proc: &Proc) {}
+
+    /// A type alias, `Name :: …`, named `name`. Its type is visited after it, as the type of
+    /// `name`.
+    fn alias(&mut self, _name: &Ident, _alias: &AliasDecl) {}
 
     /// A code slot written in place under the key `key`. Its body is visited after it; its
     /// parameters are its kind's or its struct's, so their types are not.
@@ -52,7 +57,10 @@ fn decl_procs(visitor: &mut impl ProcVisitor, decl: &Decl) {
             }
             block_procs(visitor, &proc.body);
         }
-        DeclValue::Alias(alias) => visitor.ty(&alias.ty, Some(&decl.name)),
+        DeclValue::Alias(alias) => {
+            visitor.alias(&decl.name, alias);
+            visitor.ty(&alias.ty, Some(&decl.name));
+        }
         DeclValue::Struct(decl) => {
             for field in &decl.fields {
                 if let Some(ty) = &field.ty {

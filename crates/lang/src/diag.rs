@@ -92,6 +92,8 @@ pub enum Lint {
     RedundantAs,
     /// A proc or a proc type that takes more than three positional parameters.
     TooManyPositionals,
+    /// A proc or a proc type alias that returns more than two values.
+    TooManyReturns,
     /// A proc whose body holds more than 100 lines of code.
     TooManyLines,
     /// A local, a parameter or an arm's binding declared `mut` that nothing changes.
@@ -135,7 +137,7 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::DigitGrouping,
@@ -150,6 +152,7 @@ impl Lint {
         Self::ShInterpolation,
         Self::RedundantAs,
         Self::TooManyPositionals,
+        Self::TooManyReturns,
         Self::TooManyLines,
         Self::UnusedMut,
         Self::UnusedParameter,
@@ -188,6 +191,7 @@ impl Lint {
             Self::ShInterpolation => "sh-interpolation",
             Self::RedundantAs => "redundant-as",
             Self::TooManyPositionals => "too-many-positionals",
+            Self::TooManyReturns => "too-many-returns",
             Self::TooManyLines => "too-many-lines",
             Self::UnusedMut => "unused-mut",
             Self::UnusedParameter => "unused-parameter",

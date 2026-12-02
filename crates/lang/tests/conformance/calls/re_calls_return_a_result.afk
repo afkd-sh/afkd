@@ -7,7 +7,9 @@ import "std:re"
 
 OPEN :: "("
 
-tidy :: proc(text: str, tag: str) -> bool, list[str], str {
+Tidied :: struct { matched: bool, found: list[str], replaced: str }
+
+tidy :: proc(text: str, tag: str) -> Tidied {
   mut matched := false
   match re.match("^(?:feat|fix)\\(", text) {
     Ok(m) => matched = m
@@ -17,11 +19,11 @@ tidy :: proc(text: str, tag: str) -> bool, list[str], str {
   replaced := ok(re.replace("(?m)^\\s+|\\s+$", text, "")) ?? ""
   match re.match("#{OPEN}#{tag}", text) {
     Ok(_) => $ echo matched
-    Err(late) => return false, [ ], late.message
+    Err(late) => return Tidied{ matched: false, found: [ ], replaced: late.message }
   }
   pattern := "(日本"
   _ = re.find_all(pattern, "日本 ✓")
   _ = re.replace(OPEN, text, "$1")
   _ = re.match("#{OPEN}x", text)
-  return matched, ok(found) ?? [ ], replaced
+  Tidied{ matched: matched, found: ok(found) ?? [ ], replaced: replaced }
 }

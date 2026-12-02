@@ -3595,6 +3595,11 @@ daemon.afk:1:19: warning: `ship` takes 4 positional parameters, and at most 3 re
 import "std:int"; ship :: proc(target: str, site: str, names: list[str], counts: map[str, int]) {
                   ^^^^
   hint: make the rest named-only with ~, or pass them as one struct
+== warn/too_many_returns ==
+daemon.afk:1:38: warning: `measure` returns 3 values, and at most 2 read at a call
+import "std:bool"; import "std:int"; measure :: proc(line: str) -> int, str, bool {
+                                     ^^^^^^^
+  hint: return one struct
 == warn/too_many_lines ==
 daemon.afk:1:1: warning: `deploy` is 101 lines long, and a proc reads best at 100 or fewer
 deploy :: proc(tag: str) {

@@ -7,7 +7,9 @@ import "std:csv"; import "std:int"
 
 COMMA :: ","
 
-tally :: proc(text: str) -> list[map[str, str]], list[list[str]], str {
+Tallied :: struct { maps: list[map[str, str]], rows: list[list[str]], out: str }
+
+tally :: proc(text: str) -> Tallied {
   mut maps: list[map[str, str]] = [ ]
   match csv.decode(text) {
     Ok(decoded) => maps = decoded
@@ -19,9 +21,9 @@ tally :: proc(text: str) -> list[map[str, str]], list[list[str]], str {
   rows := ok(csv.decode_rows(text, sep=(";"))) ?? [ ]
   match csv.decode(text, sep=COMMA) {
     Ok(_) => $ echo decoded
-    Err(late) => return [ ], [ ], late.message
+    Err(late) => return Tallied{ maps: [ ], rows: [ ], out: late.message }
   }
   out: str = "#{csv.encode(rows, sep="\t")}#{csv.encode([ [ "日本", "✓" ] ])}"
   _ = csv.decode_rows(csv.encode(rows))
-  return maps, rows, out
+  Tallied{ maps: maps, rows: rows, out: out }
 }

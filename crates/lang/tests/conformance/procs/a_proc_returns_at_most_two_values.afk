@@ -1,0 +1,36 @@
+// case: fail
+// spec: 6.1, 2.14, 16.4
+// A proc that returns more than two values reads like an anonymous record whose order the
+// caller has to remember, so it is a warning at the proc's name, top-level or local, and at
+// a proc type alias's. Two values, such as a value and its errors, are never reported.
+
+import "std:int"
+
+split :: proc(line: str) -> str, str {
+  return line, "— résumé"
+}
+
+tally :: proc(text: str) -> int, str, bool { // warning: `tally` returns 3 values, and at most 2 read at a call // hint: return one struct
+  return len(text), text, text != ""
+}
+
+Triple :: proc() -> int, str, bool // warning: `Triple` returns 3 values, and at most 2 read at a call // hint: return one struct
+
+Pair_Source :: proc() -> int, str
+
+run :: proc(source: Pair_Source, triple: Triple) -> str {
+  head, tail := split("naïve — テスト")
+  size, label, filled := tally(head)
+  count, name := source()
+  n, s, done := triple()
+
+  scan :: proc(path: str) -> int, str, bool, str { // warning: `scan` returns 4 values, and at most 2 read at a call // hint: return one struct
+    return len(path), path, path != "", "Zoë"
+  }
+
+  length, base, found, owner := scan(tail)
+  if done && found && filled {
+    return "#{int.to_str(size + count + n + length)} #{label} #{name} #{s} #{base} #{owner}"
+  }
+  ""
+}

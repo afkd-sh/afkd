@@ -2344,6 +2344,34 @@ fn no_repo_afk_file_or_fence_takes_more_than_three_positionals() {
 }
 
 #[test]
+fn no_repo_afk_file_or_fence_returns_more_than_two_values() {
+    // No fence, example, gallery lesson or fixture declares a proc or a proc type alias that
+    // returns more than two values (reference §16.4): what a reader copies passes `afkd lint`.
+    // A proc of three, checked the same way, is found, so the scan is not vacuous. The
+    // conformance cases, the conf packs among them, are held by the conformance runner's
+    // no-unclaimed-warning rule instead.
+    fn too_many(diagnostic: &afkd_lang::Diagnostic) -> bool {
+        diagnostic.lint == Some(afkd_lang::Lint::TooManyReturns)
+    }
+    let three = fence::Input::Block {
+        shape: Shape::Complete,
+        source: "measure :: proc(line: str) -> int, str, bool {\n  \
+                 return len(line), \"日本 — #{line}\", line != \"\"\n}\n"
+            .to_owned(),
+    };
+    let found = found_in_process("three.afk", &three, &in_process_plugins(), too_many);
+    assert_eq!(found.len(), 1, "a proc of three is found: {found:?}");
+
+    let wide = found_in_repo(too_many);
+    assert!(
+        wide.is_empty(),
+        "{} proc(s) return more than two values: return one struct:\n\n{}",
+        wide.len(),
+        wide.join("\n")
+    );
+}
+
+#[test]
 fn no_repo_afk_file_or_fence_has_a_proc_over_100_lines() {
     // No fence, example, gallery lesson or fixture holds a proc or a slot whose body runs past
     // 100 lines of code (reference §16.4): what a reader copies passes `afkd lint`. A proc of

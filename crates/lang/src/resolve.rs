@@ -32,6 +32,7 @@ use crate::parser::{self, LIST_TYPE, MAP_TYPE, PRIMITIVE_TYPES};
 use crate::positionals;
 use crate::printer;
 use crate::proc_lines;
+use crate::returns;
 use crate::schema::{listed_scratch, or_list, PluginSchema, Schemas, StructSchema, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{
@@ -1509,6 +1510,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     self.push(file.id, diagnostic);
                 }
                 for diagnostic in positionals::check(&file.ast) {
+                    self.push(file.id, diagnostic);
+                }
+                for diagnostic in returns::check(&file.ast) {
                     self.push(file.id, diagnostic);
                 }
                 for diagnostic in proc_lines::check(&file.ast, program.source(file.id)) {

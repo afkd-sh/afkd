@@ -160,6 +160,7 @@ mod proc_walk;
 pub mod re;
 pub mod reply;
 pub mod resolve;
+mod returns;
 pub mod schema;
 pub mod stdcore;
 mod stdlib;
