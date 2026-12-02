@@ -45,10 +45,11 @@ use afkd_wire::backfill::{self, served_backfill_lines, RunBases, RunCorpus};
 use afkd_wire::convert::trace_event_to_wire;
 use afkd_wire::endpoint::{with_default_port, DEFAULT_TOP_PORT};
 use afkd_wire::proto::{
-    self, Auth, Command, Event, Frame, Handshake, LaneState, Log, LogStream, Meta, ReloadOutcome,
-    ServiceState, Trace, MAX_LINE, PROTO_VERSION,
+    self, Auth, Command, ControlCopy, Event, Frame, Handshake, LaneState, Log, LogStream, Meta,
+    ReloadOutcome, ServiceState, Trace, MAX_LINE, PROTO_VERSION,
 };
 use afkd_wire::transport::{framed, ControlStream};
+use afkd_wire::verb::ControlVerb;
 
 use crate::reconcile::OrphanStash;
 use crate::DaemonLog;
@@ -1594,6 +1595,7 @@ fn handle_connection(
     let Ok(Handshake::Hello {
         proto: their_proto,
         password,
+        oneshot,
     }) = proto::from_line::<Handshake>(line.trim_end())
     else {
         refuse(
@@ -1680,76 +1682,85 @@ fn handle_connection(
     let run_bases: RunBases;
     let id = {
         let mut inner = lock(shared);
-        let now = Instant::now();
-        let services: Vec<ServiceState> = inner
-            .services
-            .iter()
-            .map(|s| {
-                let busy_ms = inner.run_started_at.get(&s.name).map_or(0, |start| {
-                    now.saturating_duration_since(*start).as_millis() as u64
-                });
-                // Fresh from the stored deadline, so the countdown is current; a past one
-                // reads `0`.
-                let next_ms = inner
-                    .next_run_at
-                    .get(&s.name)
-                    .map(|dl| dl.saturating_duration_since(now).as_millis() as u64);
-                // Off the same `now`, one clock, so a late attach seeds busy and idle alike.
-                let last_activity_ms = inner
-                    .last_activity_at
-                    .get(&s.name)
-                    .map(|at| now.saturating_duration_since(*at).as_millis() as u64);
-                // Off the same `now`, so a late attach anchors the badge at the transition.
-                let state_ms = inner
-                    .state_entered_at
-                    .get(&s.name)
-                    .map(|at| now.saturating_duration_since(*at).as_millis() as u64);
-                let mut state = ServiceState {
-                    busy_ms,
-                    next_ms,
-                    last_activity_ms,
-                    state_ms,
-                    ..s.clone()
-                };
-                // On the way out, so a client attaching after a `+` seeds the runtime number.
-                stamp_capacity(inner.lanes.as_ref(), &mut state);
-                state
-            })
-            .collect();
-        // The `Meta::Quitting` broadcast is transient, so a late attacher reads the drain
-        // here, as an age off the same `now`.
-        let quitting_ms = inner
-            .quitting_since
-            .map(|at| now.saturating_duration_since(at).as_millis() as u64);
-        // A duration on the daemon's own clock, the same `now`.
-        let uptime_ms = now.saturating_duration_since(inner.started_at).as_millis() as u64;
-        let view = inner.view_state.clone();
-        // Under the host lock, as every lanes broadcast is, so no broadcast this client sees
-        // can carry an older table. A reading the last broadcast did not carry is caught
-        // mid-change, so the next tick re-sends the table rather than let it outlive the change.
-        let lanes = inner.lanes.as_deref().map(lane_states);
-        if inner.lanes_sent != lanes {
-            inner.lanes_sent = None;
-        }
-        // Cloned before `services` moves into the frame.
-        backfill_targets = services
-            .iter()
-            .map(|s| (s.name.clone(), s.busy_ms != 0))
-            .collect();
-        let snapshot = framed(&Frame::Meta(Meta::Snapshot {
-            services,
-            quitting_ms,
-            uptime_ms,
-            view,
-            lanes,
-        }));
-        if seed_tx.try_send(snapshot).is_err() {
-            return; // the writer already went away — do not register
-        }
-        // After the snapshot, which `classify_snapshot` requires next after `Welcome`. A
-        // failed send is not fatal: the next second's broadcast covers it.
-        if let Some(load) = &inner.host_load {
-            let _ = seed_tx.try_send(Arc::clone(load));
+        // A one-shot client reads no dashboard: no snapshot (whose size no cap bounds), no
+        // host-load seed, no `lanes_sent` reset (that exists for a client holding the
+        // snapshot's table), and no backfill. It is registered below all the same, so the
+        // live frames reach it.
+        if oneshot {
+            backfill_targets = Vec::new();
+        } else {
+            let now = Instant::now();
+            let services: Vec<ServiceState> = inner
+                .services
+                .iter()
+                .map(|s| {
+                    let busy_ms = inner.run_started_at.get(&s.name).map_or(0, |start| {
+                        now.saturating_duration_since(*start).as_millis() as u64
+                    });
+                    // Fresh from the stored deadline, so the countdown is current; a past one
+                    // reads `0`.
+                    let next_ms = inner
+                        .next_run_at
+                        .get(&s.name)
+                        .map(|dl| dl.saturating_duration_since(now).as_millis() as u64);
+                    // Off the same `now`, one clock, so a late attach seeds busy and idle alike.
+                    let last_activity_ms = inner
+                        .last_activity_at
+                        .get(&s.name)
+                        .map(|at| now.saturating_duration_since(*at).as_millis() as u64);
+                    // Off the same `now`, so a late attach anchors the badge at the transition.
+                    let state_ms = inner
+                        .state_entered_at
+                        .get(&s.name)
+                        .map(|at| now.saturating_duration_since(*at).as_millis() as u64);
+                    let mut state = ServiceState {
+                        busy_ms,
+                        next_ms,
+                        last_activity_ms,
+                        state_ms,
+                        ..s.clone()
+                    };
+                    // On the way out, so a client attaching after a `+` seeds the runtime number.
+                    stamp_capacity(inner.lanes.as_ref(), &mut state);
+                    state
+                })
+                .collect();
+            // The `Meta::Quitting` broadcast is transient, so a late attacher reads the drain
+            // here, as an age off the same `now`.
+            let quitting_ms = inner
+                .quitting_since
+                .map(|at| now.saturating_duration_since(at).as_millis() as u64);
+            // A duration on the daemon's own clock, the same `now`.
+            let uptime_ms = now.saturating_duration_since(inner.started_at).as_millis() as u64;
+            let view = inner.view_state.clone();
+            // Under the host lock, as every lanes broadcast is, so no broadcast this client sees
+            // can carry an older table. A reading the last broadcast did not carry is caught
+            // mid-change, so the next tick re-sends the table rather than let it outlive the
+            // change.
+            let lanes = inner.lanes.as_deref().map(lane_states);
+            if inner.lanes_sent != lanes {
+                inner.lanes_sent = None;
+            }
+            // Cloned before `services` moves into the frame.
+            backfill_targets = services
+                .iter()
+                .map(|s| (s.name.clone(), s.busy_ms != 0))
+                .collect();
+            let snapshot = framed(&Frame::Meta(Meta::Snapshot {
+                services,
+                quitting_ms,
+                uptime_ms,
+                view,
+                lanes,
+            }));
+            if seed_tx.try_send(snapshot).is_err() {
+                return; // the writer already went away — do not register
+            }
+            // After the snapshot, which `classify_snapshot` requires next after `Welcome`. A
+            // failed send is not fatal: the next second's broadcast covers it.
+            if let Some(load) = &inner.host_load {
+                let _ = seed_tx.try_send(Arc::clone(load));
+            }
         }
         run_bases = inner.run_bases.clone();
         let id = inner.next_id;
@@ -1768,7 +1779,7 @@ fn handle_connection(
     //     queued live, a duplicate `TraceTree::open` folds once. The send blocks, since a
     //     dropped ancestor would orphan its live children; a client that never reads parks
     //     only its own thread until keepalive faults the socket.
-    if remote {
+    if remote && !oneshot {
         for line in served_backfill_lines(&run_bases, &backfill_targets) {
             if seed_tx.send(line).is_err() {
                 break;
@@ -1792,8 +1803,12 @@ fn handle_connection(
             Ok(0) | Err(_) => break,
             Ok(_) => match proto::from_line::<Frame>(line.trim_end()) {
                 Ok(Frame::Command(command)) => {
+                    // An operator verb on a one-shot connection is logged per copy it
+                    // dispatches, and not at all for a name the daemon does not have, by
+                    // `serve_family_control`.
+                    let family_verb = oneshot && ControlVerb::of(&command).is_some();
                     // An unrecognised tag is not logged: nothing was acted on.
-                    if let Some(daemon) = &daemon {
+                    if let Some(daemon) = daemon.as_ref().filter(|_| !family_verb) {
                         if let Some(label) = command_label(&command) {
                             daemon.control(id, &label);
                         }
@@ -1820,7 +1835,47 @@ fn handle_connection(
                         }
                         // Served during a quit too, where it changes nothing: the drain
                         // is already under way, and the answer is its `Quitting`.
-                        Command::Quit => (triggers.quit)(),
+                        // A quit already under way broadcasts nothing more, so the asker is
+                        // told alone: a script's quit call reads its answer off this.
+                        Command::Quit => {
+                            let draining = lock(shared).quitting_since.is_some();
+                            if draining {
+                                let _ = reply_tx.try_send(framed(&Frame::Meta(Meta::Quitting)));
+                            }
+                            (triggers.quit)();
+                        }
+                        // The lane table to the asker alone, so `afkd queue` reads it
+                        // without the snapshot. A daemon with no registry has none to give.
+                        Command::Lanes => {
+                            let lanes = lock(shared).lanes.clone();
+                            let answer = match lanes {
+                                Some(lanes) => framed(&Frame::Meta(Meta::Lanes {
+                                    lanes: lane_states(&lanes),
+                                })),
+                                None => {
+                                    error_answer("this daemon does not report queue capacities")
+                                }
+                            };
+                            let _ = reply_tx.try_send(answer);
+                        }
+                        // A one-shot client's verb is resolved here, off the registry, rather
+                        // than off a snapshot it would have to read first.
+                        other if family_verb => {
+                            if let Some((verb, operand)) = ControlVerb::of(&other) {
+                                serve_family_control(
+                                    verb,
+                                    operand,
+                                    &FamilyClient {
+                                        id,
+                                        daemon: daemon.as_deref(),
+                                        reply_tx: &reply_tx,
+                                        conn_stop: &conn_stop,
+                                    },
+                                    shared,
+                                    control,
+                                );
+                            }
+                        }
                         // A draining daemon refuses `reload` (the restart reads the config
                         // anyway), with a reason. The operator verbs and lane capacity are
                         // served per service by the quit.
@@ -2143,6 +2198,7 @@ fn command_label(command: &Command) -> Option<String> {
         | Command::Runs { .. }
         | Command::Doctor
         | Command::Validate
+        | Command::Lanes
         | Command::Unknown => return None,
     })
 }
@@ -2182,6 +2238,7 @@ pub(crate) fn to_service_control(command: Command) -> Option<(String, ServiceCon
         | Command::Runs { .. }
         | Command::Doctor
         | Command::Validate
+        | Command::Lanes
         | Command::QueueCapacity { .. }
         | Command::Unknown => return None,
     })
@@ -2190,11 +2247,95 @@ pub(crate) fn to_service_control(command: Command) -> Option<(String, ServiceCon
 /// The sentence a quitting daemon refuses a command with, on every wire surface.
 const DRAINING_REFUSAL: &str = "The daemon is shutting down";
 
+/// The one-shot connection a family verb is answered on.
+struct FamilyClient<'a> {
+    /// Its id in the daemon log.
+    id: u64,
+    /// The daemon log, when the daemon keeps one.
+    daemon: Option<&'a DaemonLog>,
+    /// A sender to this client alone.
+    reply_tx: &'a SyncSender<Arc<str>>,
+    /// The connection's stop token, which its ack waits hang off.
+    conn_stop: &'a StopToken,
+}
+
+/// Serves one operator verb a one-shot client sent: resolves `operand` to its live copies
+/// (the base name and every `.N` copy, by `instance_family` over the registry), answers the
+/// asker [`Meta::UnknownService`] or [`Meta::ControlTaken`], then dispatches the verb to each
+/// copy, the ones already in the asked state included, as a dashboard's per-card commands do.
+///
+/// The answer is queued under the same lock the copies are read under, so it precedes every
+/// frame the dispatch causes and describes the states the verb acts on. A dashboard
+/// connection never comes here: it keeps its per-card [`Meta::ControlNoOp`] protocol.
+fn serve_family_control(
+    verb: ControlVerb,
+    operand: &str,
+    client: &FamilyClient<'_>,
+    shared: &Shared,
+    control: &ControlSender,
+) {
+    let (queued, copies) = {
+        let inner = lock(shared);
+        let family =
+            afkd_lang::instance_family(operand, inner.services.iter().map(|s| s.name.as_str()));
+        let copies: Vec<ControlCopy> = family
+            .iter()
+            .filter_map(|name| {
+                let entry = inner.services.iter().find(|s| &s.name == name)?;
+                Some(ControlCopy {
+                    name: name.clone(),
+                    state: entry.state.clone(),
+                    poisoned: entry.poisoned,
+                    orphan: entry.orphan,
+                    already: verb.already_in(&entry.state),
+                })
+            })
+            .collect();
+        let answer = if copies.is_empty() {
+            Meta::UnknownService {
+                service: operand.to_owned(),
+            }
+        } else {
+            Meta::ControlTaken {
+                service: operand.to_owned(),
+                copies: copies.clone(),
+            }
+        };
+        let queued = client
+            .reply_tx
+            .try_send(framed(&Frame::Meta(answer)))
+            .is_ok();
+        (queued, copies)
+    };
+    // An unqueued answer means the client is gone or not reading: nothing is dispatched on
+    // its behalf, since it could never read what came of it.
+    if !queued {
+        return;
+    }
+    for copy in copies {
+        if let (Some(daemon), Some(label)) =
+            (client.daemon, command_label(&verb.command(&copy.name)))
+        {
+            daemon.control(client.id, &label);
+        }
+        if let Some((service, command)) = to_service_control(verb.command(&copy.name)) {
+            spawn_ack_watch(
+                command,
+                service,
+                control,
+                client.conn_stop,
+                client.reply_tx.clone(),
+            );
+        }
+    }
+}
+
 /// Sends one awaited command and watches its outcome on a detached thread, writing
 /// `Meta::ControlNoOp` or `Meta::ControlRefused` back to the issuing client only, the one
 /// that applied an optimistic badge. Off the mux thread, since a `Stop` parks until the
 /// service joins. Always [`ControlScope::One`]: each copy is its own row in `afkd top`, and
-/// a scripted client fans out itself.
+/// a one-shot client's family is resolved by [`serve_family_control`], which dispatches
+/// every copy by name.
 fn spawn_ack_watch(
     command: ServiceControl,
     service: String,
@@ -2535,6 +2676,16 @@ mod tests {
             self.send(&Handshake::Hello {
                 proto,
                 password: None,
+                oneshot: false,
+            });
+        }
+
+        /// Sends a one-shot `Hello`, as a CLI verb does: no snapshot follows the `Welcome`.
+        fn hello_oneshot(&mut self) {
+            self.send(&Handshake::Hello {
+                proto: PROTO_VERSION,
+                password: None,
+                oneshot: true,
             });
         }
 
@@ -2543,6 +2694,7 @@ mod tests {
             self.send(&Handshake::Hello {
                 proto,
                 password: Some(password.to_owned()),
+                oneshot: false,
             });
         }
 
@@ -2694,6 +2846,7 @@ mod tests {
             client.send(&Handshake::Hello {
                 proto,
                 password: password.map(str::to_owned),
+                oneshot: false,
             });
             let got = match client.read::<Handshake>() {
                 Handshake::Welcome { proto, auth, .. } if proto == PROTO_VERSION => {
@@ -5240,11 +5393,11 @@ mod tests {
         // A qualified name, since that is what the daemon really knows a service by.
         let service = "lunchbox.develop";
         for verb in [
-            afkd_wire::verb::ControlVerb::Start,
-            afkd_wire::verb::ControlVerb::Stop,
-            afkd_wire::verb::ControlVerb::Restart,
-            afkd_wire::verb::ControlVerb::Run,
-            afkd_wire::verb::ControlVerb::Abandon,
+            ControlVerb::Start,
+            ControlVerb::Stop,
+            ControlVerb::Restart,
+            ControlVerb::Run,
+            ControlVerb::Abandon,
         ] {
             assert_eq!(
                 command_label(&verb.command(service)),
@@ -6668,7 +6821,10 @@ mod tests {
         assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
         client.send(&Frame::Command(Command::Quit));
         wait_until(|| quits.load(Ordering::SeqCst) == 2);
-        // A status query behind it answers next: the quit wrote nothing back.
+        // The second quit, sent into a drain, is answered to its asker alone: no broadcast
+        // follows it, so a script's quit call would otherwise hear nothing.
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+        // A status query behind it answers next: nothing else was written back.
         client.send(&Frame::Command(Command::Status));
         assert!(
             matches!(client.read::<Frame>(), Frame::Meta(Meta::Error { message }) if message == "this daemon has no status snapshot")
@@ -6676,6 +6832,330 @@ mod tests {
 
         assert_eq!(audited(home.path(), 2), ["#0: quit", "#0: quit"]);
         drop(host);
+    }
+
+    #[test]
+    fn a_quit_sent_before_any_drain_is_answered_by_the_drains_own_broadcast() {
+        // Only a quit into a drain already under way is answered directly: the first one's
+        // answer is the broadcast, which a one-shot client reads as it reads any live frame.
+        let (host, quits, _home, _dir, path) = audited_host(None);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.hello_oneshot();
+        let _welcome: Handshake = client.read();
+        client.send(&Frame::Command(Command::Quit));
+        wait_until(|| quits.load(Ordering::SeqCst) == 1);
+        client.send(&Frame::Command(Command::Status));
+        assert!(
+            matches!(client.read::<Frame>(), Frame::Meta(Meta::Error { .. })),
+            "nothing answered the first quit but the drain's own broadcast"
+        );
+        observer.draining();
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+        drop(host);
+    }
+
+    #[test]
+    fn a_one_shot_client_is_welcomed_and_served_with_no_snapshot() {
+        // The `Hello`'s `oneshot` flag spares the client the whole service list, which no cap
+        // bounds: the `Welcome` is followed by the answer to its first command, and the client
+        // is registered all the same, so a broadcast reaches it.
+        let (host, path, _rx, _dir) = started(&["web", "worker"]);
+        let mut client = TestClient::connect(&path);
+        client.hello_oneshot();
+        assert!(matches!(
+            client.read::<Handshake>(),
+            Handshake::Welcome { .. }
+        ));
+        client.send(&Frame::Command(Command::Status));
+        assert!(
+            matches!(client.read::<Frame>(), Frame::Meta(Meta::Error { message }) if message == "this daemon has no status snapshot"),
+            "the next frame after the welcome answers the command: no snapshot before it"
+        );
+        let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        broadcast.service_armed("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceArmed {
+                service: "web".into()
+            }),
+            "a one-shot client is registered for the live frames"
+        );
+        // A dashboard attaching beside it is still seeded.
+        let mut dashboard = TestClient::connect(&path);
+        dashboard.attach();
+        drop(host);
+    }
+
+    /// A host over a tempdir home with a `DaemonLog`, seeded with each `(name, state)`; also
+    /// the control receiver, the home (for `daemon.log`), the socket dir and the socket path.
+    fn seeded_audited(
+        seed: &[(&str, &str)],
+    ) -> (
+        SocketHost,
+        Receiver<ControlRequest>,
+        tempfile::TempDir,
+        tempfile::TempDir,
+        PathBuf,
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            crate::LogFormat::Console,
+            Arc::new(afkd_system::SystemLogClock::new()),
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, rx) = control_channel();
+        let states: Vec<ServiceState> = seed
+            .iter()
+            .map(|(name, state)| ServiceState {
+                state: (*state).to_owned(),
+                ..service_state_seed(name)
+            })
+            .collect();
+        let host = SocketHost::start(
+            &path,
+            &sender,
+            &Triggers::inert(),
+            &states,
+            None,
+            RunCorpus::default(),
+            Some(daemon),
+        )
+        .unwrap();
+        (host, rx, home, dir, path)
+    }
+
+    #[test]
+    fn a_one_shot_verb_is_answered_with_its_copies_ahead_of_their_events() {
+        // The daemon resolves a one-shot client's operand itself: a base name with two copies
+        // is answered `ControlTaken` naming each with its state, its bits and whether it was
+        // already where the verb takes it, queued before the dispatch can cause a frame, and
+        // each copy is dispatched, the already one included. An unknown name is answered
+        // `UnknownService`, dispatches nothing and writes no `control from client` line.
+        let family = "lunchbox.develop";
+        let copy = format!("{family}.1");
+        let (host, rx, home, _dir, path) = seeded_audited(&[
+            (family, "stopped"),
+            (&copy, "busy"),
+            ("lunchbox.other", "armed"),
+        ]);
+        let mut client = TestClient::connect(&path);
+        client.hello_oneshot();
+        let _welcome: Handshake = client.read();
+
+        client.send(&Frame::Command(Command::Stop {
+            service: family.into(),
+        }));
+        let taken = |already: [bool; 2]| {
+            Frame::Meta(Meta::ControlTaken {
+                service: family.into(),
+                copies: vec![
+                    ControlCopy {
+                        name: family.into(),
+                        state: "stopped".into(),
+                        already: already[0],
+                        ..ControlCopy::default()
+                    },
+                    ControlCopy {
+                        name: copy.clone(),
+                        state: "busy".into(),
+                        already: already[1],
+                        ..ControlCopy::default()
+                    },
+                ],
+            })
+        };
+        assert_eq!(client.read::<Frame>(), taken([true, false]));
+        // Both copies were dispatched, in family order, each as its own request, and each
+        // declined copy answers on its own.
+        for (name, declined) in [(family, true), (copy.as_str(), false)] {
+            let request = recv_request(&rx);
+            assert!(
+                matches!(&request.command, ServiceControl::Stop(n) if n == name),
+                "{:?}",
+                request.command
+            );
+            if declined {
+                request
+                    .ack
+                    .expect("an awaited verb carries an ack")
+                    .resolve(LifecycleOutcome::NoOp);
+                assert_eq!(
+                    client.read::<Frame>(),
+                    Frame::Meta(Meta::ControlNoOp {
+                        service: family.into()
+                    })
+                );
+            }
+        }
+
+        // The same verbs read their `already` off each copy's own state.
+        client.send(&Frame::Command(Command::Start {
+            service: family.into(),
+        }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::ControlTaken {
+                service: family.into(),
+                copies: vec![
+                    ControlCopy {
+                        name: family.into(),
+                        state: "stopped".into(),
+                        ..ControlCopy::default()
+                    },
+                    ControlCopy {
+                        name: copy.clone(),
+                        state: "busy".into(),
+                        already: true,
+                        ..ControlCopy::default()
+                    },
+                ],
+            })
+        );
+        drop(recv_request(&rx));
+        drop(recv_request(&rx));
+
+        // An unknown name, and then a verb whose line tells the log apart.
+        client.send(&Frame::Command(Command::Stop {
+            service: "lunchbox.nope".into(),
+        }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::UnknownService {
+                service: "lunchbox.nope".into()
+            })
+        );
+        client.send(&Frame::Command(Command::Run {
+            service: "lunchbox.other".into(),
+        }));
+        assert!(matches!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::ControlTaken { .. })
+        ));
+        assert!(
+            matches!(&recv_request(&rx).command, ServiceControl::Run { name } if name == "lunchbox.other"),
+            "the unknown name dispatched nothing: the next request is the run's"
+        );
+        // One line per dispatched copy, none for the unknown name between them.
+        assert_eq!(
+            audited(home.path(), 5),
+            [
+                format!("#0: stop {family}"),
+                format!("#0: stop {copy}"),
+                format!("#0: start {family}"),
+                format!("#0: start {copy}"),
+                "#0: run lunchbox.other".to_owned(),
+            ]
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_dashboard_connection_keeps_its_per_card_protocol() {
+        // The family answer is the one-shot's: a dashboard, which resolves each card itself,
+        // sends one command per card and hears only the `NoOp` of a declined one.
+        let (host, rx, _home, _dir, path) = seeded_audited(&[("lunchbox.develop", "stopped")]);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        client.send(&Frame::Command(Command::Stop {
+            service: "lunchbox.develop".into(),
+        }));
+        recv_request(&rx)
+            .ack
+            .expect("an awaited verb carries an ack")
+            .resolve(LifecycleOutcome::NoOp);
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::ControlNoOp {
+                service: "lunchbox.develop".into()
+            })
+        );
+        // Not even an unknown name is answered by name: it is dispatched and declined.
+        client.send(&Frame::Command(Command::Stop {
+            service: "lunchbox.nope".into(),
+        }));
+        recv_request(&rx)
+            .ack
+            .expect("an awaited verb carries an ack")
+            .resolve(LifecycleOutcome::NoOp);
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::ControlNoOp {
+                service: "lunchbox.nope".into()
+            })
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_lanes_query_reads_the_live_table_to_its_asker_alone() {
+        // The lane table without the snapshot: a one-shot client's `Lanes` is answered from
+        // the registry as it is now, after a `QueueCapacity` moved it, and a bystander
+        // hears no `Lanes` frame for it. A daemon with no registry says so.
+        let declared = afkd_lang::Queue {
+            name: "ops.heavy".to_owned(),
+            namespace: String::new(),
+            capacity: 1,
+            line: 1,
+            file: PathBuf::new(),
+            order: 0,
+        };
+        let queues = QueueRegistry::new();
+        queues.apply_capacity(&[declared]);
+        let (host, path, _rx, _dir) = started(&[]);
+        host.set_lanes(Arc::clone(&queues));
+        let mut asker = TestClient::connect(&path);
+        asker.hello_oneshot();
+        let _welcome: Handshake = asker.read();
+        let mut bystander = TestClient::connect(&path);
+        bystander.hello_oneshot();
+        let _welcome: Handshake = bystander.read();
+
+        asker.send(&Frame::Command(Command::QueueCapacity {
+            queue: "ops.heavy".into(),
+            capacity: 3,
+        }));
+        let moved = Frame::Meta(Meta::QueueCapacity {
+            queue: "ops.heavy".into(),
+            capacity: 3,
+        });
+        assert_eq!(asker.read::<Frame>(), moved);
+        assert_eq!(bystander.read::<Frame>(), moved);
+        asker.send(&Frame::Command(Command::Lanes));
+        assert_eq!(
+            asker.read::<Frame>(),
+            Frame::Meta(Meta::Lanes {
+                lanes: vec![LaneState {
+                    name: "ops.heavy".into(),
+                    capacity: 3,
+                    held: 0,
+                    waiting: 0,
+                    declared: 1,
+                }]
+            })
+        );
+        // The bystander's next frame is the marker, not the asker's answer.
+        let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        broadcast.service_armed("web");
+        assert_eq!(
+            bystander.read::<Frame>(),
+            Frame::Event(Event::ServiceArmed {
+                service: "web".into()
+            })
+        );
+        drop(host);
+
+        let (bare, path, _rx, _dir) = started(&[]);
+        let mut client = TestClient::connect(&path);
+        client.hello_oneshot();
+        let _welcome: Handshake = client.read();
+        client.send(&Frame::Command(Command::Lanes));
+        assert!(
+            matches!(client.read::<Frame>(), Frame::Meta(Meta::Error { message }) if message == "this daemon does not report queue capacities")
+        );
+        drop(bare);
     }
 
     #[test]

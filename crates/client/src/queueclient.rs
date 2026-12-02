@@ -1,9 +1,11 @@
 //! `afkd queue [NAME] [CAPACITY]`: the scripted twin of the dashboard's `+`/`-`. The two read
-//! forms send no frame: the attach snapshot already carries the daemon's lane table, every
-//! declared lane at its live capacity, so they answer off it, a drain in progress included. A
-//! lane only `with queue(…)` blocks reach is listed like any other, and a lane no config
-//! declares is invisible to the reads. A daemon that sends no table is reported as the silence
-//! it is, never as `0`. The set form's answer is broadcast, so [`classify`] matches on the
+//! forms send one `Command::Lanes` and read the daemon's own answer, its lane table, every
+//! declared lane at its live capacity, a drain in progress included, so the client never reads
+//! the attach snapshot, whose size no cap bounds. A lane only `with queue(…)` blocks reach is
+//! listed like any other, and a lane no config declares is invisible to the reads. A daemon
+//! that reports no table says so, and one too old to know the command is the silence it is,
+//! never a `0`. The set form reads the table the same way to canonicalize its operand, then
+//! sends the set on that connection. Its answer is broadcast, so [`classify`] matches on the
 //! lane, and a concurrent set of the same lane reads as this one's answer, which is why the
 //! wire is absolute.
 
@@ -13,14 +15,14 @@ use std::time::Duration;
 use afkd_lang::fold_name;
 use afkd_wire::paths::{socket_path, DefaultConfigPathError};
 use afkd_wire::proto::{Command, Frame, LaneState, Meta};
-use afkd_wire::transport::write_frame;
+use afkd_wire::transport::{write_frame, ControlStream};
 use afkd_wire::Outcome;
 use unicode_width::UnicodeWidthStr;
 
 use crate::control::Report;
 use crate::dial;
 use crate::stdout;
-use crate::top::{Attached, Target};
+use crate::top::{Connected, Target};
 
 /// How long the daemon has to broadcast the lane's capacity: one mutex write, not a rebuild.
 /// A daemon predating the command ignores it, which reads the same, so [`silent`] claims
@@ -53,17 +55,16 @@ pub fn run_queue(
             Ok(report) => report,
             Err(message) => return Ok(refuse(&message)),
         },
-        // The read forms answer off the snapshot in hand: no frame, no wait.
+        // The read forms answer off the daemon's lane table, asked for on its own.
         (queue, _) => {
-            let lanes = match dial::dial(&mut target) {
-                Ok(attached) => attached.lanes,
+            let lanes = match request_lanes(&mut target) {
+                Ok(lanes) => lanes.table,
                 Err(message) => return Ok(refuse(&message)),
             };
-            let lanes = lanes.as_deref();
             let endpoint = target.label();
-            match queue.map(|written| canonical_lane(lanes, written)) {
-                None => list_report(lanes, &endpoint),
-                Some(queue) => read_report(lanes, &queue, &endpoint),
+            match queue.map(|written| canonical_lane(&lanes, written)) {
+                None => list_report(&lanes, &endpoint),
+                Some(queue) => read_report(&lanes, &queue, &endpoint),
             }
         }
     };
@@ -76,34 +77,73 @@ pub fn run_queue(
     }
 }
 
-/// Dials `target` and sets the lane `written` names to `capacity`, reading the daemon's
-/// broadcast: the round trip of `afkd queue NAME N`. `Err` is why the command never reached
-/// the daemon.
-fn request_capacity(target: &mut Target, written: String, capacity: u32) -> Result<Report, String> {
-    let Attached {
+/// A one-shot connection the daemon has answered its lane table on: the table, the write half
+/// to send a set on, and the frames that follow.
+pub(crate) struct Lanes {
+    /// The daemon's declared lanes, sorted by name.
+    pub(crate) table: Vec<LaneState>,
+    pub(crate) write_half: ControlStream,
+    pub(crate) frames: mpsc::Receiver<Frame>,
+}
+
+/// Dials `target` as a one-shot client and asks its lane table, or says why there is none: the
+/// daemon's own refusal, or the silence of one too old to know the question.
+pub(crate) fn request_lanes(target: &mut Target) -> Result<Lanes, String> {
+    request_lanes_over(dial::dial(target)?, &target.label())
+}
+
+/// Sends `Command::Lanes` over `connected`, a connection to the daemon at `endpoint`, and reads
+/// the answer within [`ANSWER_WAIT`]. Whatever else the daemon says meanwhile, live frames and
+/// other clients' answers, is read past. `Err` is the daemon's refusal text, or its silence.
+pub(crate) fn request_lanes_over(connected: Connected, endpoint: &str) -> Result<Lanes, String> {
+    let Connected {
         reader,
         mut write_half,
-        lanes,
-        ..
-    } = dial::dial(target)?;
-    // Canonicalized before the frame, so the answer matches on the daemon's spelling.
-    let queue = canonical_lane(lanes.as_deref(), written);
-    let command = Command::QueueCapacity {
-        queue: queue.clone(),
-        capacity,
-    };
-    write_frame(&mut write_half, &Frame::Command(command))
-        .map_err(|err| format!("cannot send the command: {err}"))?;
+    } = connected;
+    write_frame(&mut write_half, &Frame::Command(Command::Lanes))
+        .map_err(|err| format!("cannot send the query: {err}"))?;
     let frames = dial::listen(reader, "afkd-queue-read");
-    Ok(drive(&frames, ANSWER_WAIT, &queue, &target.label()))
+    let answer = dial::await_frame(&frames, ANSWER_WAIT, |frame| match frame {
+        Frame::Meta(Meta::Lanes { lanes }) => Some(Ok(lanes)),
+        Frame::Meta(Meta::Error { message }) => Some(Err(message)),
+        _ => None,
+    })
+    .unwrap_or_else(|| Err(dial::silent(endpoint)))?;
+    Ok(Lanes {
+        table: answer,
+        write_half,
+        frames,
+    })
+}
+
+impl Lanes {
+    /// Sends the absolute set of `queue`, as the daemon spells it, to `capacity`.
+    pub(crate) fn send_capacity(&mut self, queue: &str, capacity: u32) -> Result<(), String> {
+        let command = Command::QueueCapacity {
+            queue: queue.to_owned(),
+            capacity,
+        };
+        write_frame(&mut self.write_half, &Frame::Command(command))
+            .map_err(|err| format!("cannot send the command: {err}"))
+    }
+}
+
+/// Dials `target`, reads its lane table, and sets the lane `written` names to `capacity`,
+/// reading the daemon's broadcast: the round trip of `afkd queue NAME N`. `Err` is why the
+/// command never reached the daemon.
+fn request_capacity(target: &mut Target, written: String, capacity: u32) -> Result<Report, String> {
+    let mut lanes = request_lanes(target)?;
+    // Canonicalized before the frame, so the answer matches on the daemon's spelling.
+    let queue = canonical_lane(&lanes.table, written);
+    lanes.send_capacity(&queue, capacity)?;
+    Ok(drive(&lanes.frames, ANSWER_WAIT, &queue, &target.label()))
 }
 
 /// The operand as the daemon spells it: the table's lane whose name folds equal to `written`,
 /// else `written` as typed, so a refusal quotes the operator. Done once, for the read, the
 /// frame and the answer match alike, so the daemon never folds a lane.
-pub(crate) fn canonical_lane(lanes: Option<&[LaneState]>, written: String) -> String {
+pub(crate) fn canonical_lane(lanes: &[LaneState], written: String) -> String {
     lanes
-        .unwrap_or_default()
         .iter()
         .find(|lane| fold_name(&lane.name) == fold_name(&written))
         .map(|lane| lane.name.clone())
@@ -112,10 +152,7 @@ pub(crate) fn canonical_lane(lanes: Option<&[LaneState]>, written: String) -> St
 
 /// The bare `afkd queue` listing, one row per declared lane in the daemon's order, or the
 /// reason there is none. `pub(crate)` for the parity test against the Queues band.
-pub(crate) fn list_report(lanes: Option<&[LaneState]>, endpoint: &str) -> Report {
-    let Some(lanes) = lanes else {
-        return Report::fail(unreported(endpoint));
-    };
+pub(crate) fn list_report(lanes: &[LaneState], endpoint: &str) -> Report {
     if lanes.is_empty() {
         return Report::fail(format!(
             "afkd queue: the daemon at {endpoint} has no queues"
@@ -139,21 +176,13 @@ pub(crate) fn list_report(lanes: Option<&[LaneState]>, endpoint: &str) -> Report
 
 /// One lane's capacity as a bare number, what `$(afkd queue heavy)` captures, matched
 /// byte-exact against the canonicalized operand. `pub(crate)` for the parity test.
-pub(crate) fn read_report(lanes: Option<&[LaneState]>, queue: &str, endpoint: &str) -> Report {
-    let Some(lanes) = lanes else {
-        return Report::fail(unreported(endpoint));
-    };
+pub(crate) fn read_report(lanes: &[LaneState], queue: &str, endpoint: &str) -> Report {
     let Some(lane) = lanes.iter().find(|lane| lane.name == queue) else {
         return Report::fail(format!(
             "afkd queue: the daemon at {endpoint} has no queue {queue}"
         ));
     };
     Report::ok(lane.capacity.to_string())
-}
-
-/// The reason a read has no number: the daemon sent no lane table at all.
-fn unreported(endpoint: &str) -> String {
-    format!("afkd queue: the daemon at {endpoint} does not report queue capacities")
 }
 
 /// The capacity this frame reports for this lane, held apart from the wording for the parity
@@ -207,6 +236,7 @@ mod tests {
     use super::*;
     use crate::parity::queue_lane_fixture;
     use afkd_wire::proto::{Event, Log, LogStream, Trace, TraceEvent};
+    use std::os::unix::net::UnixStream;
 
     /// The endpoint every case reports against — a real `host:port`, the shape
     /// `resolve_target` normalizes to.
@@ -247,7 +277,7 @@ mod tests {
             lane("ops.媒体", 3, 4, 0),
             lane("paused", 0, 0, 2),
         ];
-        let report = list_report(Some(&lanes), ENDPOINT);
+        let report = list_report(&lanes, ENDPOINT);
         assert!(report.ok, "a listable daemon is exit 0: {report:?}");
         let rows: Vec<&str> = report.line.lines().collect();
         assert_eq!(
@@ -281,13 +311,10 @@ mod tests {
         // no namespace — so the bare leaf of a qualified lane is a miss that names the lane
         // as typed.
         let lanes = [lane("gpu", 1, 1, 0), lane("ops.媒体", 3, 0, 0)];
+        assert_eq!(read_report(&lanes, "ops.媒体", ENDPOINT), Report::ok("3"));
+        assert_eq!(read_report(&lanes, "gpu", ENDPOINT), Report::ok("1"));
         assert_eq!(
-            read_report(Some(&lanes), "ops.媒体", ENDPOINT),
-            Report::ok("3")
-        );
-        assert_eq!(read_report(Some(&lanes), "gpu", ENDPOINT), Report::ok("1"));
-        assert_eq!(
-            read_report(Some(&lanes), "媒体", ENDPOINT),
+            read_report(&lanes, "媒体", ENDPOINT),
             Report::fail(format!(
                 "afkd queue: the daemon at {ENDPOINT} has no queue 媒体"
             ))
@@ -307,15 +334,12 @@ mod tests {
             ("build", "Build"),
             ("BUILD", "Build"),
         ] {
-            let queue = canonical_lane(Some(&lanes), typed.to_owned());
+            let queue = canonical_lane(&lanes, typed.to_owned());
             assert_eq!(queue, canonical, "`{typed}` must canonicalize");
 
             // 1. The read answers the lane's capacity.
             let expected = if canonical == "Build" { "1" } else { "3" };
-            assert_eq!(
-                read_report(Some(&lanes), &queue, ENDPOINT),
-                Report::ok(expected)
-            );
+            assert_eq!(read_report(&lanes, &queue, ENDPOINT), Report::ok(expected));
 
             // 2. The command frame carries the daemon's spelling, so its byte-exact lane
             //    registry finds the slot.
@@ -341,41 +365,82 @@ mod tests {
         }
 
         // A lane the table does not name is left exactly as typed, so the refusal quotes the
-        // operator rather than a spelling nobody wrote; with no table at all, likewise.
-        for table in [Some(&lanes[..]), None] {
+        // operator rather than a spelling nobody wrote; an empty table, likewise.
+        for table in [&lanes[..], &[]] {
             assert_eq!(canonical_lane(table, "媒体".to_owned()), "媒体");
         }
         assert_eq!(
-            read_report(Some(&lanes), "媒体", ENDPOINT),
+            read_report(&lanes, "媒体", ENDPOINT),
             Report::fail(format!(
                 "afkd queue: the daemon at {ENDPOINT} has no queue 媒体"
             ))
         );
     }
 
+    /// A connection to a scripted daemon over a socket pair, which reads the one command line
+    /// the client sends, and then writes `frames` in order, the last of them the answer,
+    /// keeping its end open until the returned handle joins.
+    fn scripted(frames: Vec<Frame>) -> (Connected, std::thread::JoinHandle<(Frame, UnixStream)>) {
+        let (client, daemon) = UnixStream::pair().unwrap();
+        let connected = Connected {
+            reader: std::io::BufReader::new(ControlStream::Uds(client.try_clone().unwrap())),
+            write_half: ControlStream::Uds(client),
+        };
+        let handle = std::thread::spawn(move || {
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(&daemon), &mut line).unwrap();
+            let received = afkd_wire::proto::from_line::<Frame>(line.trim_end()).unwrap();
+            for frame in &frames {
+                write_frame(&mut &daemon, frame).unwrap();
+            }
+            (received, daemon)
+        });
+        (connected, handle)
+    }
+
     #[test]
-    fn a_daemon_that_reports_no_table_is_a_reason_while_a_reported_zero_is_a_capacity() {
-        // The skew direction the wire's `Option` creates: a daemon predating the table omits
-        // the key, which decodes to `None`. That is not a capacity at all, so a read that
-        // printed one would hand a script a number off nothing.
-        for report in [
-            list_report(None, ENDPOINT),
-            read_report(None, "build", ENDPOINT),
-        ] {
-            assert_eq!(report, Report::fail(unreported(ENDPOINT)));
-            assert!(!report.line.contains('0'), "no `0` reaches the operator");
-        }
-        // A lane the daemon reports at **zero** is the opposite case: `0` is a capacity, so it
-        // lists and reads like any other — which is the whole distinction the `Option` buys
-        // (ADR-0079 §2h). It is exit 0 on both forms, and the bare `0` is what a script gets.
+    fn the_lane_table_is_asked_for_and_a_daemon_with_none_says_so() {
+        // One `Lanes` frame goes out and the table is the daemon's answer, read past any live
+        // frame ahead of it. A daemon that reports no table answers with its own refusal,
+        // which reaches the operator in its words, and one too old to know the command is the
+        // silence `dial::await_frame` reads: neither is ever a capacity, `0` least of all.
+        let table = vec![lane("gpu", 1, 0, 1), lane("ops.媒体", 0, 0, 2)];
+        let live = Frame::Meta(Meta::QueueCapacity {
+            queue: "gpu".into(),
+            capacity: 2,
+        });
+        let (connected, daemon) = scripted(vec![
+            live,
+            Frame::Meta(Meta::Lanes {
+                lanes: table.clone(),
+            }),
+        ]);
+        let lanes = request_lanes_over(connected, ENDPOINT).expect("the daemon answered");
+        assert_eq!(lanes.table, table);
+        let (received, _held) = daemon.join().unwrap();
+        assert_eq!(received, Frame::Command(Command::Lanes));
+
+        let (connected, daemon) = scripted(vec![Frame::Meta(Meta::Error {
+            message: "this daemon does not report queue capacities".into(),
+        })]);
+        let refused = request_lanes_over(connected, ENDPOINT).err();
+        let (_received, _held) = daemon.join().unwrap();
+        assert_eq!(
+            refused.as_deref(),
+            Some("this daemon does not report queue capacities")
+        );
+    }
+
+    #[test]
+    fn a_reported_zero_is_a_capacity() {
+        // A lane the daemon reports at **zero** is a capacity, not an absence: it lists and
+        // reads like any other (ADR-0079 §2h). It is exit 0 on both forms, and the bare `0`
+        // is what a script gets.
         let zero = [lane("ops.媒体", 0, 0, 1)];
-        let listed = list_report(Some(&zero), ENDPOINT);
+        let listed = list_report(&zero, ENDPOINT);
         assert!(listed.ok, "a zero-wide lane is listable: {listed:?}");
         assert_eq!(listed.line, "ops.媒体  capacity 0");
-        assert_eq!(
-            read_report(Some(&zero), "ops.媒体", ENDPOINT),
-            Report::ok("0")
-        );
+        assert_eq!(read_report(&zero, "ops.媒体", ENDPOINT), Report::ok("0"));
     }
 
     #[test]
@@ -384,13 +449,13 @@ mod tests {
         // (or nothing at all at exit 0) would let `afkd queue | wc -l` read a daemon with no
         // lanes as one whose lanes it merely failed to see.
         assert_eq!(
-            list_report(Some(&[]), ENDPOINT),
+            list_report(&[], ENDPOINT),
             Report::fail(format!(
                 "afkd queue: the daemon at {ENDPOINT} has no queues"
             ))
         );
         assert_eq!(
-            read_report(Some(&[]), "gpu", ENDPOINT),
+            read_report(&[], "gpu", ENDPOINT),
             Report::fail(format!(
                 "afkd queue: the daemon at {ENDPOINT} has no queue gpu"
             ))

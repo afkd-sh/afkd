@@ -15,7 +15,7 @@ use afkd_wire::Outcome;
 use crate::control::Report;
 use crate::dial;
 use crate::stdout;
-use crate::top::{Attached, Target};
+use crate::top::{Connected, Target};
 
 /// How long the daemon has to broadcast its outcome. A reload rebuilds and reconciles before
 /// the frame goes out, so this bounds the daemon's work, not its liveness.
@@ -50,18 +50,17 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
 /// `afkd reload` and a script's `afkd.reload()` share. `Err` is why the command never reached
 /// the daemon.
 pub(crate) fn request_reload(target: &mut Target) -> Result<Report, String> {
-    let attached = dial::dial(target)?;
-    reload_over(attached, &target.label())
+    let connected = dial::dial(target)?;
+    reload_over(connected, &target.label())
 }
 
-/// Sends one reload to the daemon `attached` reaches at `endpoint`, and reads back its
+/// Sends one reload to the daemon `connected` reaches at `endpoint`, and reads back its
 /// verdict. `Err` is why the command never reached the daemon.
-pub(crate) fn reload_over(attached: Attached, endpoint: &str) -> Result<Report, String> {
-    let Attached {
+pub(crate) fn reload_over(connected: Connected, endpoint: &str) -> Result<Report, String> {
+    let Connected {
         reader,
         mut write_half,
-        ..
-    } = attached;
+    } = connected;
     write_frame(&mut write_half, &Frame::Command(Command::Reload))
         .map_err(|err| format!("cannot send the command: {err}"))?;
     let frames = dial::listen(reader, "afkd-reload-read");

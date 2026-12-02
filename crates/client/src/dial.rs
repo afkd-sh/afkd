@@ -1,5 +1,7 @@
-//! The dial every one-shot CLI verb shares: resolve the endpoint as `afkd top` does, attach
-//! with the single password prompt, and read frames until an answer or a deadline.
+//! The dial every one-shot CLI verb shares: resolve the endpoint as `afkd top` does, connect
+//! with the single password prompt, and read frames until an answer or a deadline. A verb is a
+//! one-shot client, which the daemon sends no snapshot; only the few that read the whole
+//! service list attach in full.
 
 use std::io::BufReader;
 use std::sync::mpsc;
@@ -10,7 +12,10 @@ use afkd_wire::endpoint::resolve_target;
 use afkd_wire::proto::{Command, Frame};
 use afkd_wire::transport::{write_frame, ControlStream};
 
-use crate::top::{attach, prompt_password, read_loop, AttachFault, Attached, Target};
+use crate::top::{
+    attach, connect, prompt_password, read_loop, AttachError, AttachFault, Attached, Connected,
+    Target,
+};
 
 /// The TCP endpoint `target` resolves to, or `None` for the local daemon. It carries no
 /// password yet: [`dial`] asks for one if the daemon wants it.
@@ -21,12 +26,28 @@ pub(crate) fn remote(target: Option<String>) -> Option<Target> {
     })
 }
 
-/// Attaches to `target`, or the sentence saying why not. A gated endpoint dialled with no
-/// password is prompted once and redialled, but not on an empty answer (a scripted EOF): that
-/// would report the daemon's generic reject instead of the missing credential.
-pub(crate) fn dial(target: &mut Target) -> Result<Attached, String> {
-    match attach(target) {
-        Ok(attached) => Ok(attached),
+/// Dials `target` as a one-shot client, which the daemon sends no snapshot, or the sentence
+/// saying why not. See [`dialled`] for the password prompt.
+pub(crate) fn dial(target: &mut Target) -> Result<Connected, String> {
+    dialled(target, connect)
+}
+
+/// Attaches to `target` and reads its whole service list, for the verbs that need it (`cloud`'s
+/// join and leave, the reload's arm read), or the sentence saying why not.
+pub(crate) fn dial_attached(target: &mut Target) -> Result<Attached, String> {
+    dialled(target, attach)
+}
+
+/// Opens a connection to `target` with `open`, the one place the password is asked for. A
+/// gated endpoint dialled with no password is prompted once and redialled, but not on an empty
+/// answer (a scripted EOF): that would report the daemon's generic reject instead of the
+/// missing credential.
+fn dialled<T>(
+    target: &mut Target,
+    open: fn(&Target) -> Result<T, AttachError>,
+) -> Result<T, String> {
+    match open(target) {
+        Ok(connection) => Ok(connection),
         Err(err) if err.fault == AttachFault::Challenged => {
             let entered = prompt_password().unwrap_or_default();
             if entered.is_empty() {
@@ -38,7 +59,7 @@ pub(crate) fn dial(target: &mut Target) -> Result<Attached, String> {
             if let Target::Tcp { password, .. } = target {
                 *password = Some(entered);
             }
-            attach(target).map_err(|err| err.message)
+            open(target).map_err(|err| err.message)
         }
         Err(err) => Err(err.message),
     }
@@ -61,10 +82,9 @@ pub(crate) fn ask(
     command: Command,
     thread: &str,
 ) -> Result<mpsc::Receiver<Frame>, String> {
-    let Attached {
+    let Connected {
         reader,
         mut write_half,
-        ..
     } = dial(target)?;
     write_frame(&mut write_half, &Frame::Command(command))
         .map_err(|err| format!("cannot send the query: {err}"))?;
@@ -72,7 +92,7 @@ pub(crate) fn ask(
 }
 
 /// The first frame `pick` answers for within `wait`, or `None`. Everything else on the
-/// connection (the snapshot, backfill, live events) is ignored; a closed connection and a
+/// connection (live events, other clients' answers) is ignored; a closed connection and a
 /// silent daemon are the same verdict.
 pub(crate) fn await_frame<T>(
     frames: &mpsc::Receiver<Frame>,

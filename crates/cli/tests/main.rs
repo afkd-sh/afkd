@@ -34,6 +34,7 @@ mod e2e_install;
 mod e2e_jail_process;
 mod e2e_jail_reach;
 mod e2e_lang_v2;
+mod e2e_large_snapshot;
 mod e2e_lifecycle;
 mod e2e_lint;
 mod e2e_local_agent;

@@ -2222,7 +2222,7 @@ fn the_queue_reads_and_the_band_read_one_lane_table() {
     let band = band_lanes(&model);
 
     // The listing names the band's lanes in the band's order, at the band's capacities.
-    let listing = crate::queueclient::list_report(Some(&lanes), "/sock");
+    let listing = crate::queueclient::list_report(&lanes, "/sock");
     assert!(listing.ok, "{listing:?}");
     let listed: Vec<(String, u32)> = listing
         .line
@@ -2246,7 +2246,7 @@ fn the_queue_reads_and_the_band_read_one_lane_table() {
     assert_eq!(listed, drawn);
     // Each read form answers the capacity its band row draws.
     for (name, capacity, _, _) in &band {
-        let read = crate::queueclient::read_report(Some(&lanes), name, "/sock");
+        let read = crate::queueclient::read_report(&lanes, name, "/sock");
         assert_eq!(read.line, capacity.to_string());
     }
     // The band's counts are the table's, whatever the badges say.

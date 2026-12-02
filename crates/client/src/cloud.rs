@@ -35,12 +35,13 @@ use afkd_wire::Outcome;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use crate::control::{family_reports, reads_stopped, Report};
+use crate::control::{family_reports, Report};
 use crate::dial;
 use crate::fileinstall::arm_services;
 use crate::reloadclient::request_reload;
 use crate::stdout;
 use crate::top::Target;
+use afkd_wire::verb::reads_stopped;
 
 /// afkd's server, where organizations keep their machines.
 const CLOUD_URL: &str = "https://app.afkd.sh";
@@ -813,7 +814,8 @@ fn stop_running_daemon() -> Result<Outcome, DefaultConfigPathError> {
         return Ok(Outcome::Success);
     }
     let mut target = Target::Uds(socket_path()?);
-    let live = match dial::dial(&mut target) {
+    // Reads the whole service list, so it attaches in full.
+    let live = match dial::dial_attached(&mut target) {
         Ok(attached) => live_families(&attached.services),
         Err(message) => {
             return Ok(refuse(

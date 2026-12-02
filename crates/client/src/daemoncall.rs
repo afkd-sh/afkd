@@ -2,8 +2,9 @@
 //! script's, sent to its daemon over the control socket, and any call made with a `daemon`,
 //! sent over TCP as `afkd @host` sends it, each with the frames the CLI's verbs send. A
 //! lifecycle call goes through the control client's send and read halves, a lane's capacity
-//! is read off the attach snapshot and set as `afkd queue NAME N` sets it, and a reload and a
-//! quit are `afkd reload`'s and a SIGTERM's round trips. So the waits and the verdict edges
+//! is read off the daemon's answer to a lane query and set as `afkd queue NAME N` sets it, and
+//! a reload and a quit are `afkd reload`'s and a SIGTERM's round trips, none of which reads
+//! the attach snapshot, so a daemon of any size is served. So the waits and the verdict edges
 //! are the CLI's; what is this module's is how a verdict becomes the call's value: `nil`, or
 //! the `message` of its `afkd.Daemon_Error`. A call has no terminal, so it never prompts: a
 //! daemon that asks for a password the call did not write is its error.
@@ -22,12 +23,12 @@ use afkd_wire::verb::ControlVerb;
 
 use crate::control::{self, Deadline, Member, Sent, Verdicts};
 use crate::dial;
-use crate::queueclient::{self, ANSWER_WAIT};
+use crate::queueclient::{self, Lanes, ANSWER_WAIT};
 use crate::reloadclient;
-use crate::top::{attach, AttachError, AttachFault, Attached, Target};
+use crate::top::{connect, AttachError, AttachFault, Connected, Target};
 
-/// How long a daemon has to announce the drain a quit asked for: the request is raised at
-/// once, so this bounds only its liveness.
+/// How long a daemon has to announce the drain a quit asked for, or to say it is already
+/// under way: the request is raised at once, so this bounds only its liveness.
 const QUIT_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// What a lane call asks of the lane it names.
@@ -121,9 +122,9 @@ fn serve(target: DaemonTarget<'_>, request: &DaemonRequest, stop: &StopToken) ->
         .map_err(|message| format!("{}: {message}", request.call_name()))
 }
 
-/// Attaches to `endpoint`, or says why not.
-fn dial(endpoint: &Target) -> Result<Attached, String> {
-    attach(endpoint).map_err(|err| attach_failure(err, &endpoint.label()))
+/// Connects to `endpoint` as a one-shot client, or says why not.
+fn dial(endpoint: &Target) -> Result<Connected, String> {
+    connect(endpoint).map_err(|err| attach_failure(err, &endpoint.label()))
 }
 
 /// Why a call could not attach to the daemon at `endpoint`: a challenge names the call's
@@ -161,15 +162,15 @@ fn lifecycle(
         LifecycleAction::Trigger => ControlVerb::Run,
     };
     let label = endpoint.label();
+    // The timeout bounds the whole wait, the daemon's first answer included.
+    let accept = control::accept_wait().min(timeout);
     let Sent {
         mut members,
         frames,
-    } = control::send_family(verb, service, dial(endpoint)?, &label)?;
+    } = control::send_family(verb, service, dial(endpoint)?, &label, accept)?;
     if !wait {
         return Ok(None);
     }
-    // The timeout bounds the whole wait, the daemon's first answer included.
-    let accept = control::accept_wait().min(timeout);
     let verdicts = control::drive_family(&mut members, &frames, accept, timeout, stop);
     waited(verdicts, &members, timeout, &label)
 }
@@ -204,31 +205,26 @@ fn waited(
 }
 
 /// Reads or sets the lane `written` names, matched by its folded name as `afkd queue`
-/// matches one: a read off the attach snapshot, a set or a reset sent as `afkd queue NAME N`
-/// sends it.
+/// matches one: a read off the daemon's answer to a lane query, a set or a reset sent as
+/// `afkd queue NAME N` sends it, on the same connection.
 fn lane(endpoint: &Target, written: &str, ask: LaneAsk) -> DaemonReply {
     let label = endpoint.label();
-    let attached = dial(endpoint)?;
-    match lane_step(attached.lanes.as_deref(), written, ask, &label)? {
+    let mut lanes = queueclient::request_lanes_over(dial(endpoint)?, &label)?;
+    match lane_step(&lanes.table, written, ask, &label)? {
         LaneStep::Read(capacity) => Ok(Some(capacity)),
-        LaneStep::Set(queue, capacity) => set_capacity(attached, &queue, capacity, &label),
+        LaneStep::Set(queue, capacity) => set_capacity(&mut lanes, &queue, capacity, &label),
     }
 }
 
 /// What `ask` of the lane `written` comes to on the lane table `lanes` the daemon at
 /// `endpoint` sent, or why it cannot be asked.
 fn lane_step(
-    lanes: Option<&[LaneState]>,
+    lanes: &[LaneState],
     written: &str,
     ask: LaneAsk,
     endpoint: &str,
 ) -> Result<LaneStep, String> {
-    let Some(lanes) = lanes else {
-        return Err(format!(
-            "the daemon at {endpoint} did not report its queues"
-        ));
-    };
-    let queue = queueclient::canonical_lane(Some(lanes), written.to_owned());
+    let queue = queueclient::canonical_lane(lanes, written.to_owned());
     let Some(found) = lanes.iter().find(|lane| lane.name == queue) else {
         return Err(format!("no queue named {written} at {endpoint}"));
     };
@@ -248,22 +244,11 @@ fn lane_step(
     Ok(LaneStep::Set(queue, capacity))
 }
 
-/// Sets `queue` to `capacity` on the daemon `attached` reaches at `endpoint`, reading its
+/// Sets `queue` to `capacity` on the daemon `lanes` reaches at `endpoint`, reading its
 /// broadcast answer.
-fn set_capacity(attached: Attached, queue: &str, capacity: u32, endpoint: &str) -> DaemonReply {
-    let Attached {
-        reader,
-        mut write_half,
-        ..
-    } = attached;
-    let command = Command::QueueCapacity {
-        queue: queue.to_owned(),
-        capacity,
-    };
-    write_frame(&mut write_half, &Frame::Command(command))
-        .map_err(|err| format!("cannot send the command: {err}"))?;
-    let frames = dial::listen(reader, "afkd-queue-read");
-    capacity_answer(&frames, ANSWER_WAIT, queue, endpoint)
+fn set_capacity(lanes: &mut Lanes, queue: &str, capacity: u32, endpoint: &str) -> DaemonReply {
+    lanes.send_capacity(queue, capacity)?;
+    capacity_answer(&lanes.frames, ANSWER_WAIT, queue, endpoint)
 }
 
 /// The value of a set of `queue` once the daemon at `endpoint` answers on `frames` within
@@ -304,20 +289,15 @@ fn reload(endpoint: &Target) -> DaemonReply {
 }
 
 /// Dials `endpoint` and asks it to drain and exit as a SIGTERM does, reading back the drain's
-/// `Quitting` broadcast; a daemon already quitting changes nothing, so it is not waited on.
-/// `Err` is why no daemon took it.
+/// `Quitting` broadcast. A daemon already draining broadcasts nothing more, so it answers the
+/// asker with the same frame. `Err` is why no daemon took it.
 fn request_quit(endpoint: &Target) -> Result<(), String> {
-    let Attached {
+    let Connected {
         reader,
         mut write_half,
-        quitting_ms,
-        ..
     } = dial(endpoint)?;
     write_frame(&mut write_half, &Frame::Command(Command::Quit))
         .map_err(|err| format!("cannot send the command: {err}"))?;
-    if quitting_ms.is_some() {
-        return Ok(());
-    }
     let frames = dial::listen(reader, "afkd-quit-read");
     dial::await_frame(&frames, QUIT_ANSWER_WAIT, |frame| match frame {
         Frame::Meta(Meta::Quitting) => Some(Ok(())),
@@ -455,7 +435,7 @@ mod tests {
     fn a_lane_is_read_and_set_by_its_folded_name_and_reset_to_its_declared_capacity() {
         // A wide packaged lane narrowed from 3 to 1, matched however its name was cased.
         let lanes = [lane_state("build", 2, 2), lane_state("Ops.媒体", 1, 3)];
-        let step = |written: &str, ask| lane_step(Some(&lanes), written, ask, ENDPOINT);
+        let step = |written: &str, ask| lane_step(&lanes, written, ask, ENDPOINT);
         assert_eq!(step("ops.媒体", LaneAsk::Read), Ok(LaneStep::Read(1)));
         assert_eq!(
             step("OPS.媒体", LaneAsk::Set(32)),
@@ -477,12 +457,10 @@ mod tests {
                 ))
             );
         }
-        // A daemon that sends no table is that silence, never a capacity of 0.
+        // A daemon that declares no lane has none to read, never a capacity of 0.
         assert_eq!(
-            lane_step(None, "build", LaneAsk::Read, ENDPOINT),
-            Err(format!(
-                "the daemon at {ENDPOINT} did not report its queues"
-            ))
+            lane_step(&[], "build", LaneAsk::Read, ENDPOINT),
+            Err(format!("no queue named build at {ENDPOINT}"))
         );
     }
 

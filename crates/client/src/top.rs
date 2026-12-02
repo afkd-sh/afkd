@@ -262,9 +262,63 @@ fn connect_tcp(addr: &str) -> io::Result<TcpStream> {
     }))
 }
 
+/// A connection past its handshake with no snapshot read, which a one-shot verb dials: the
+/// daemon sends it the `Welcome` and then only what it is asked or what happens live. The
+/// reader's timeout is cleared for streaming.
+#[derive(Debug)]
+pub(crate) struct Connected {
+    pub(crate) reader: BufReader<ControlStream>,
+    pub(crate) write_half: ControlStream,
+}
+
+/// A connection past the `Welcome`, the snapshot still unread.
+struct Handshaken {
+    reader: BufReader<ControlStream>,
+    write_half: ControlStream,
+    /// The daemon's version from `Welcome`.
+    daemon: String,
+}
+
+/// Dials `target` as a one-shot client: handshakes with `oneshot` set, so the daemon sends
+/// no snapshot, and reads nothing past the `Welcome`. A one-shot verb that needs the whole
+/// service list uses [`attach`] instead.
+pub(crate) fn connect(target: &Target) -> Result<Connected, AttachError> {
+    let Handshaken {
+        reader, write_half, ..
+    } = handshake(target, true)?;
+    // Streaming reads block from here on: an idle daemon is silent for long stretches.
+    let _ = reader.get_ref().set_read_timeout(None);
+    Ok(Connected { reader, write_half })
+}
+
 /// Connects, handshakes and reads the seed snapshot, the handshake timeout cleared for
-/// streaming. Used at startup, on every reconnect, and by [`crate::control::run_control`].
+/// streaming. Used at startup, on every reconnect, and by the clients that need the whole
+/// service list ([`crate::dial::dial_attached`]).
 pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
+    let Handshaken {
+        mut reader,
+        write_half,
+        daemon,
+    } = handshake(target, false)?;
+    let seed = classify_snapshot(read_snapshot(&mut reader))?;
+
+    // Streaming reads block from here on: an idle daemon is silent for long stretches.
+    let _ = reader.get_ref().set_read_timeout(None);
+    Ok(Attached {
+        reader,
+        write_half,
+        services: seed.services,
+        quitting_ms: seed.quitting_ms,
+        daemon,
+        daemon_uptime_ms: seed.uptime_ms,
+        view: seed.view,
+        lanes: seed.lanes,
+    })
+}
+
+/// Connects and exchanges the handshake: the `Hello` (a one-shot's saying so) and the `Welcome`
+/// read through the capped line.
+fn handshake(target: &Target, oneshot: bool) -> Result<Handshaken, AttachError> {
     let (stream, password) = match target {
         Target::Uds(path) => {
             let stream = UnixStream::connect(path).map_err(|_| AttachError::unreachable(target))?;
@@ -289,6 +343,7 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
         &Handshake::Hello {
             proto: PROTO_VERSION,
             password,
+            oneshot,
         },
     ) {
         return Err(AttachError::retryable(format!(
@@ -296,20 +351,26 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
         )));
     }
     let daemon = classify_handshake(read_frame::<Handshake>(&mut reader))?;
-    let seed = classify_snapshot(read_frame::<Frame>(&mut reader))?;
-
-    // Streaming reads block from here on: an idle daemon is silent for long stretches.
-    let _ = reader.get_ref().set_read_timeout(None);
-    Ok(Attached {
+    Ok(Handshaken {
         reader,
         write_half,
-        services: seed.services,
-        quitting_ms: seed.quitting_ms,
         daemon,
-        daemon_uptime_ms: seed.uptime_ms,
-        view: seed.view,
-        lanes: seed.lanes,
     })
+}
+
+/// Reads the attach snapshot line and decodes it, with no cap: the snapshot is the one frame
+/// whose size grows with the daemon's service list, and a daemon with enough services sends
+/// more than [`proto::MAX_LINE`] in it. Only the line the daemon answers the handshake with is
+/// read this way, so the cap still bounds everything a stream carries.
+fn read_snapshot(reader: &mut BufReader<ControlStream>) -> Result<Frame, io::Error> {
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "daemon closed the connection during the handshake",
+        ));
+    }
+    proto::from_line::<Frame>(line.trim_end()).map_err(io::Error::other)
 }
 
 /// Prompts for the TCP password on stderr with echo off. A non-tty stdin reads with echo,
@@ -910,6 +971,8 @@ where
             | Meta::Runs { .. }
             | Meta::Doctor { .. }
             | Meta::Validate { .. }
+            | Meta::UnknownService { .. }
+            | Meta::ControlTaken { .. }
             | Meta::Unknown,
         )
         | Frame::Command(_)
@@ -1214,6 +1277,7 @@ fn command_service(command: &Command) -> Option<&str> {
         | Command::Runs { .. }
         | Command::Doctor
         | Command::Validate
+        | Command::Lanes
         | Command::QueueCapacity { .. }
         | Command::Unknown => None,
     }
@@ -5353,5 +5417,110 @@ mod tests {
             "the client armed SO_KEEPALIVE on the streaming TCP socket"
         );
         drop(daemon.join().expect("the scripted daemon answered"));
+    }
+
+    /// A scripted daemon on a free TCP port: it reads the `Hello`, hands it back through the
+    /// join handle with the stream, and writes a `Welcome` followed by `after`'s lines.
+    fn scripted_daemon(after: Vec<String>) -> (String, thread::JoinHandle<(Handshake, TcpStream)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let daemon = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut write_half = stream.try_clone().unwrap();
+            let mut hello = String::new();
+            BufReader::new(stream).read_line(&mut hello).unwrap();
+            let hello = proto::from_line::<Handshake>(hello.trim_end()).unwrap();
+            let welcome = Handshake::Welcome {
+                proto: PROTO_VERSION,
+                daemon: "9.9.9".into(),
+                auth: proto::Auth::None,
+            };
+            write_frame(&mut write_half, &welcome).unwrap();
+            for line in after {
+                write_half.write_all(line.as_bytes()).unwrap();
+                write_half.write_all(b"\n").unwrap();
+            }
+            (hello, write_half)
+        });
+        (addr, daemon)
+    }
+
+    #[test]
+    fn an_attach_reads_a_snapshot_of_any_size() {
+        // The snapshot grows with the daemon's service list and is the one frame the line cap
+        // must not bound: a daemon of a hundred services with long unicode descriptions sends
+        // several times `MAX_LINE`, and the attach still returns every one of them. Past the
+        // snapshot the stream is capped as ever.
+        let services: Vec<ServiceState> = (0..120)
+            .map(|i| ServiceState {
+                name: format!("big.svc-{i:03}"),
+                description: "媒体のバックアップを毎晩実行する長い説明 — ünïcode ".repeat(24),
+                ..seed_service()
+            })
+            .collect();
+        let snapshot = proto::to_line(&Frame::Meta(Meta::Snapshot {
+            services: services.clone(),
+            quitting_ms: None,
+            uptime_ms: 0,
+            view: None,
+            lanes: None,
+        }));
+        assert!(
+            snapshot.len() > 2 * proto::MAX_LINE,
+            "the fixture is over the cap: {} bytes",
+            snapshot.len()
+        );
+        let (addr, daemon) = scripted_daemon(vec![snapshot]);
+        let target = Target::Tcp {
+            addr,
+            password: None,
+        };
+        let attached = attach(&target).expect("an over-cap snapshot attaches");
+        assert_eq!(
+            attached
+                .services
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            services.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            "every service came"
+        );
+        let (hello, _held) = daemon.join().expect("the scripted daemon answered");
+        assert_eq!(
+            hello,
+            Handshake::Hello {
+                proto: PROTO_VERSION,
+                password: None,
+                oneshot: false,
+            },
+            "an attach is a dashboard's hello"
+        );
+    }
+
+    #[test]
+    fn a_connect_says_oneshot_and_reads_nothing_past_the_welcome() {
+        // The one-shot dial asks the daemon to skip the snapshot and reads none: the first
+        // frame its reader returns is whatever follows the `Welcome`, here a line that would
+        // fail an attach as "not a snapshot".
+        let marker = proto::to_line(&Frame::Meta(Meta::Quitting));
+        let (addr, daemon) = scripted_daemon(vec![marker]);
+        let target = Target::Tcp {
+            addr,
+            password: None,
+        };
+        let Connected { mut reader, .. } = connect(&target).expect("a one-shot connects");
+        assert_eq!(
+            read_frame::<Frame>(&mut reader).unwrap(),
+            Frame::Meta(Meta::Quitting)
+        );
+        let (hello, _held) = daemon.join().expect("the scripted daemon answered");
+        assert_eq!(
+            hello,
+            Handshake::Hello {
+                proto: PROTO_VERSION,
+                password: None,
+                oneshot: true,
+            }
+        );
     }
 }

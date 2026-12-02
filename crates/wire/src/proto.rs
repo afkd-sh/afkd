@@ -48,6 +48,11 @@ pub enum Handshake {
         /// The optional password, omitted from the wire when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<String>,
+        /// Set by a one-shot verb, which reads no dashboard: the daemon then sends it the
+        /// `Welcome` and the live frames, with no attach snapshot, host-load seed or backfill.
+        /// Omitted from the wire when false, so a dashboard's `Hello` is unchanged.
+        #[serde(default, skip_serializing_if = "is_false")]
+        oneshot: bool,
     },
 
     /// Server → client: the handshake was accepted.
@@ -86,9 +91,10 @@ pub enum Handshake {
 impl std::fmt::Debug for Handshake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Hello { proto, .. } => f
+            Self::Hello { proto, oneshot, .. } => f
                 .debug_struct("Hello")
                 .field("proto", proto)
+                .field("oneshot", oneshot)
                 .finish_non_exhaustive(),
             Self::Welcome {
                 proto,
@@ -364,6 +370,10 @@ pub enum Command {
     /// Drains and exits as a SIGTERM does, a script's `afkd.quit()`. Announced with
     /// [`Meta::Quitting`]; during a quit it changes nothing.
     Quit,
+    /// Asks for the daemon's lane table, answered to the asker as [`Meta::Lanes`], so
+    /// `afkd queue` reads the lanes without the attach snapshot. Answered with
+    /// [`Meta::Error`] by a daemon that reports no queue capacities.
+    Lanes,
     /// An unrecognised command tag, ignored.
     #[serde(other)]
     Unknown,
@@ -545,10 +555,27 @@ pub enum Meta {
         capacity: u32,
     },
     /// The daemon's whole lane table, the live twin of the snapshot's `lanes`: sampled on the
-    /// host-load tick and broadcast only when it differs from the last one sent.
+    /// host-load tick and broadcast only when it differs from the last one sent. It also
+    /// answers [`Command::Lanes`], to the asker alone.
     Lanes {
         /// Every declared lane, sorted by name.
         lanes: Vec<LaneState>,
+    },
+    /// A one-shot client's operator command named no service the daemon has, answered to its
+    /// issuer alone and nothing dispatched. A dashboard connection gets a
+    /// [`ControlNoOp`](Meta::ControlNoOp) per card instead.
+    UnknownService {
+        /// The name the command carried.
+        service: String,
+    },
+    /// A one-shot client's operator command resolved to these live copies, answered to its
+    /// issuer ahead of every frame the dispatch causes. The daemon dispatches the command
+    /// to each copy, including the ones that were `already` in the asked state.
+    ControlTaken {
+        /// The operand the command carried.
+        service: String,
+        /// Each copy the command was dispatched to, in family order.
+        copies: Vec<ControlCopy>,
     },
     /// An unrecognised meta tag, ignored.
     #[serde(other)]
@@ -601,6 +628,25 @@ pub struct ViewState {
 )]
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// One live copy a [`Meta::ControlTaken`] names: the state it was in when the command was
+/// dispatched, which is what the client reads its verdict against.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlCopy {
+    /// The copy's name.
+    pub name: String,
+    /// Its coarse state label, as [`ServiceState::state`] spells it.
+    pub state: String,
+    /// Whether it is a poisoned (force-abandoned) crash.
+    #[serde(default)]
+    pub poisoned: bool,
+    /// Whether it is an orphan: removed from the config, still running.
+    #[serde(default)]
+    pub orphan: bool,
+    /// Whether it was already in the state the verb asks for.
+    #[serde(default)]
+    pub already: bool,
 }
 
 /// One declared lane as the daemon's registry holds it: its capacity, and how many places are
@@ -1017,9 +1063,11 @@ mod tests {
         let hello = Handshake::Hello {
             proto: PROTO_VERSION,
             password: Some("hunter2-Ünïcode-🔑".into()),
+            oneshot: true,
         };
         let printed = format!("{hello:?}");
         assert!(printed.starts_with("Hello { proto: "), "{printed}");
+        assert!(printed.contains("oneshot: true"), "{printed}");
         assert!(!printed.contains("hunter2"), "{printed}");
     }
 
@@ -1278,6 +1326,43 @@ mod tests {
                 }),
                 format!(r#"{{"type":"meta","meta":"lanes","lanes":[{{"name":"{lane}","capacity":1,"held":2,"waiting":1,"declared":3}},{{"name":"paused","capacity":0,"held":0,"waiting":0,"declared":2}}]}}"#),
             ),
+            (
+                "the lanes query",
+                Frame::Command(Command::Lanes),
+                r#"{"type":"command","command":"lanes"}"#.into(),
+            ),
+            (
+                "a one-shot's unknown name",
+                Frame::Meta(Meta::UnknownService {
+                    service: service.into(),
+                }),
+                format!(r#"{{"type":"meta","meta":"unknown_service","service":"{service}"}}"#),
+            ),
+            // A base name with two copies, one already stopped and one a poisoned orphan:
+            // each flag on its own key, the false ones spelled too.
+            (
+                "a one-shot's taken command",
+                Frame::Meta(Meta::ControlTaken {
+                    service: service.into(),
+                    copies: vec![
+                        ControlCopy {
+                            name: format!("{service}.0"),
+                            state: "stopped".into(),
+                            poisoned: false,
+                            orphan: false,
+                            already: true,
+                        },
+                        ControlCopy {
+                            name: format!("{service}.1"),
+                            state: "crashed".into(),
+                            poisoned: true,
+                            orphan: true,
+                            already: false,
+                        },
+                    ],
+                }),
+                format!(r#"{{"type":"meta","meta":"control_taken","service":"{service}","copies":[{{"name":"{service}.0","state":"stopped","poisoned":false,"orphan":false,"already":true}},{{"name":"{service}.1","state":"crashed","poisoned":true,"orphan":true,"already":false}}]}}"#),
+            ),
             // A reading no test machine could produce — a saturated CPU on a 7 TiB box moving
             // GiB/s — so each field is pinned to its own key by value.
             (
@@ -1432,6 +1517,7 @@ mod tests {
             },
             Command::Reload,
             Command::Status,
+            Command::Lanes,
             Command::QueueCapacity {
                 queue: "ops.媒体-gpu".into(),
                 capacity: 3,
@@ -1450,16 +1536,38 @@ mod tests {
         let hello = to_line(&Handshake::Hello {
             proto: PROTO_VERSION,
             password: None,
+            oneshot: false,
         });
         assert_eq!(hello, r#"{"afkd":"hello","proto":1}"#);
         // Hello with a password carries it.
         let hello_pw = Handshake::Hello {
             proto: PROTO_VERSION,
             password: Some("hunter2".into()),
+            oneshot: false,
         };
         assert_eq!(
             from_line::<Handshake>(&to_line(&hello_pw)).unwrap(),
             hello_pw
+        );
+        // A one-shot's Hello spells the flag, and a Hello without the key decodes it false.
+        let oneshot = Handshake::Hello {
+            proto: PROTO_VERSION,
+            password: None,
+            oneshot: true,
+        };
+        assert_eq!(
+            to_line(&oneshot),
+            r#"{"afkd":"hello","proto":1,"oneshot":true}"#
+        );
+        assert_eq!(from_line::<Handshake>(&to_line(&oneshot)).unwrap(), oneshot);
+        assert_eq!(
+            from_line::<Handshake>(r#"{"afkd":"hello","proto":1,"password":"x"}"#).unwrap(),
+            Handshake::Hello {
+                proto: 1,
+                password: Some("x".into()),
+                oneshot: false,
+            },
+            "a Hello from a peer that never knew the flag is a dashboard's"
         );
         // Welcome pins the `daemon`/`auth` spellings for each Auth.
         let welcome = to_line(&Handshake::Welcome {
@@ -2116,6 +2224,33 @@ mod tests {
                 "an unknown command",
                 r#"{"type":"command","command":"nuke","service":"x"}"#.into(),
                 Frame::Command(Command::Unknown),
+            ),
+            (
+                "an unknown field on a control copy, and a copy with only a name and state",
+                r#"{"type":"meta","meta":"control_taken","service":"x","copies":[{"name":"x.0","state":"busy","future":1},{"name":"x.1","state":"armed","already":true}]}"#.into(),
+                Frame::Meta(Meta::ControlTaken {
+                    service: "x".into(),
+                    copies: vec![
+                        ControlCopy {
+                            name: "x.0".into(),
+                            state: "busy".into(),
+                            ..ControlCopy::default()
+                        },
+                        ControlCopy {
+                            name: "x.1".into(),
+                            state: "armed".into(),
+                            already: true,
+                            ..ControlCopy::default()
+                        },
+                    ],
+                }),
+            ),
+            (
+                "an unknown field on an unknown-service answer",
+                r#"{"type":"meta","meta":"unknown_service","service":"x","future":true}"#.into(),
+                Frame::Meta(Meta::UnknownService {
+                    service: "x".into(),
+                }),
             ),
             (
                 "an unknown log stream",

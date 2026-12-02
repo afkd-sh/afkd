@@ -4447,6 +4447,7 @@ mod tests {
         let mut hello = afkd_wire::proto::to_line(&afkd_wire::proto::Handshake::Hello {
             proto: afkd_wire::proto::PROTO_VERSION,
             password: None,
+            oneshot: false,
         });
         hello.push('\n');
         (&stream).write_all(hello.as_bytes()).expect("hello");

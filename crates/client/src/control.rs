@@ -1,13 +1,15 @@
-//! The one-shot control client: `afkd stop <service>` and its siblings, one command frame per
-//! addressed copy and a read to a verdict each. The daemon never acks success, so each verb
+//! The one-shot control client: `afkd stop <service>` and its siblings, one command frame
+//! and a read to a verdict for each addressed copy. The daemon never acks success, so each verb
 //! settles on its own event edge: `ServiceArmed` for a `start`, emitted only once `init`
 //! succeeds, which keeps `afkd start` honest about a failing `init`. A `NoOp` is ambiguous,
-//! since an unknown name gets one too, so the name is checked against the attach snapshot
-//! first and a `NoOp` is read against that snapshot's state ([`pre_report`]), never against
-//! whichever frame won a race. Some verbs emit nothing until a drain settles; the
-//! [`admission`] matrix says which must answer promptly. A base name addresses the service
-//! and every live copy, resolved off the snapshot. A restart addressed to an orphan is read
-//! as the stop the daemon makes of it.
+//! since a copy already in the asked state gets one too, so the daemon first answers the
+//! command with the copies it took and the state each was in (`Meta::ControlTaken`), or with
+//! `Meta::UnknownService`, and a `NoOp` is read against that state ([`pre_report`]), never
+//! against whichever frame won a race. The client reads no snapshot, so a daemon of any size
+//! is served. Some verbs emit nothing until a drain settles; the [`admission`] matrix says
+//! which must answer promptly. A base name addresses the service and every live copy, which
+//! the daemon resolves. A restart addressed to an orphan is read as the stop the daemon makes
+//! of it.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -16,14 +18,14 @@ use afkd_engine::sync::StopToken;
 use afkd_lang::instance_family;
 use afkd_wire::millis_or;
 use afkd_wire::paths::{socket_path, DefaultConfigPathError};
-use afkd_wire::proto::{Event, Frame, Meta};
+use afkd_wire::proto::{ControlCopy, Event, Frame, Meta};
 use afkd_wire::transport::write_frame;
-use afkd_wire::verb::ControlVerb;
+use afkd_wire::verb::{reads_live, reads_stopped, ControlVerb};
 use afkd_wire::Outcome;
 
 use crate::dial;
 use crate::stdout;
-use crate::top::{Attached, Target};
+use crate::top::{Attached, Connected, Target};
 
 /// How long the first frame about the service may take, for the pairs [`admission`] proves
 /// must produce one: nothing within it means the daemon is not answering, a different fault
@@ -41,9 +43,9 @@ const SETTLE_WAIT: Duration = Duration::from_secs(30);
 const ACCEPT_WAIT_ENV: &str = "AFKD_CONTROL_ACCEPT_MS";
 const SETTLE_WAIT_ENV: &str = "AFKD_CONTROL_SETTLE_MS";
 
-/// The service's state in the attach snapshot, taken before the command is sent, plus the
-/// poison and orphan bits. Both [`pre_report`] and [`admission`] read it, so a verdict never
-/// depends on which of two racing frames arrived first.
+/// The service's state when the daemon took the command, which its `ControlTaken` answer
+/// names, plus the poison and orphan bits. Both [`pre_report`] and [`admission`] read it, so
+/// a verdict never depends on which of two racing frames arrived first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pre {
     state: String,
@@ -54,10 +56,17 @@ struct Pre {
 impl Pre {
     /// Whether the service was live: the states a `stop` acts on and a `start` declines.
     fn is_live(&self) -> bool {
-        matches!(
-            self.state.as_str(),
-            "starting" | "armed" | "busy" | "queued" | "checking"
-        )
+        reads_live(&self.state)
+    }
+}
+
+impl From<&ControlCopy> for Pre {
+    fn from(copy: &ControlCopy) -> Self {
+        Self {
+            state: copy.state.clone(),
+            poisoned: copy.poisoned,
+            orphan: copy.orphan,
+        }
     }
 }
 
@@ -115,10 +124,10 @@ pub(crate) enum Deadline {
     Settle(Duration),
 }
 
-/// The verdict the snapshot state alone settles, or `None`. Consulted before any resolving
-/// frame, since a declined stop both pauses and resolves `NoOp` on different seams. A stop of
-/// a stopped service is a success; starting a force-abandoned one is refused until its leaked
-/// thread joins.
+/// The verdict the state at the daemon's answer alone settles, or `None`. Consulted before any
+/// resolving frame, since a declined stop both pauses and resolves `NoOp` on different seams. A
+/// stop of a stopped service is a success; starting a force-abandoned one is refused until its
+/// leaked thread joins.
 fn pre_report(verb: ControlVerb, pre: &Pre, service: &str) -> Option<Report> {
     // The poison bit is only meaningful on a `crashed` entry.
     let abandoned = pre.state == "crashed" && pre.poisoned;
@@ -139,13 +148,8 @@ fn pre_report(verb: ControlVerb, pre: &Pre, service: &str) -> Option<Report> {
     }
 }
 
-/// Whether a service in the attach snapshot's `state` is already stopped: what a `stop`
-/// has nothing left to do for.
-pub(crate) fn reads_stopped(state: &str) -> bool {
-    matches!(state, "stopped" | "crashed")
-}
-
-/// The line for a `NoOp` the snapshot does not explain: the daemon declined from that state.
+/// The line for a `NoOp` the answered state does not explain: the daemon declined from that
+/// state.
 fn declined(verb: ControlVerb, pre: &Pre, service: &str) -> Report {
     Report::fail(format!(
         "{service}: the daemon did not {} it (state: {})",
@@ -504,8 +508,9 @@ pub fn run_control(
 /// addressed copy, in family order, or the one refusal, prefixed `afkd <invocation>: `,
 /// when nothing was sent.
 pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Target) -> Vec<Report> {
-    let sent = dial::dial(target)
-        .and_then(|attached| send_family(verb, service, attached, &target.label()));
+    let sent = dial::dial(target).and_then(|connected| {
+        send_family(verb, service, connected, &target.label(), accept_wait())
+    });
     let Sent {
         mut members,
         frames,
@@ -554,11 +559,11 @@ pub(crate) fn armed_reports(service: &str, target: &mut Target) -> Vec<Report> {
         write_half,
         services,
         ..
-    } = match dial::dial(target) {
+    } = match dial::dial_attached(target) {
         Ok(attached) => attached,
         Err(message) => return failed(message),
     };
-    // A family is anchored on its copy 0, as `send_family` reads it.
+    // A family is anchored on its copy 0, as the daemon resolves it for `send_family`.
     let family = instance_family(service, services.iter().map(|s| s.name.as_str()));
     if family.is_empty() {
         return failed(format!("no service named {service} at {}", target.label()));
@@ -679,58 +684,75 @@ pub(crate) struct Sent {
     pub(crate) frames: mpsc::Receiver<Frame>,
 }
 
-/// Writes one `verb` frame per addressed copy of `service` to the daemon `attached` reaches
-/// at `endpoint`, the half of `afkd <verb>` that sends. The name is checked against the
-/// attach snapshot first: an unknown service gets a plain `NoOp`, which would otherwise read
-/// as "already stopped". A base name fans out client-side, one ordinary frame per live copy.
-/// `Err` is why the command never reached the daemon.
+/// One [`Member`] per copy the daemon took the command to, in the daemon's family order. A
+/// copy that was `already` in the asked state settles at once, in its [`pre_report`] line: the
+/// daemon still dispatched to it, but nothing it says changes the verdict.
+fn members_of(verb: ControlVerb, copies: &[ControlCopy]) -> Vec<Member> {
+    copies
+        .iter()
+        .map(|copy| {
+            let mut member = Member::new(verb, copy.name.clone(), Pre::from(copy));
+            if copy.already {
+                member.report = pre_report(verb, &member.pre, &copy.name);
+            }
+            member
+        })
+        .collect()
+}
+
+/// What the daemon answered a one-shot command with.
+enum Answered {
+    /// The copies it took the command to.
+    Taken(Vec<ControlCopy>),
+    /// It has no such service, and took nothing.
+    Unknown,
+}
+
+/// Writes one `verb` frame for `service` to the daemon `connected` reaches at `endpoint`, the
+/// half of `afkd <verb>` that sends, and reads the daemon's answer within `accept`: the copies
+/// it took the command to, each with the state it was in. The daemon resolves a base name to
+/// its live copies and answers a name it does not have, which a plain `NoOp` would otherwise
+/// leave reading as "already stopped". `Err` is why the command never reached a service.
 pub(crate) fn send_family(
     verb: ControlVerb,
     service: &str,
-    attached: Attached,
+    connected: Connected,
     endpoint: &str,
+    accept: Duration,
 ) -> Result<Sent, String> {
-    let Attached {
+    let Connected {
         reader,
         mut write_half,
-        services,
-        ..
-    } = attached;
-    // A family is anchored on its copy 0, so an empty one means neither the operand nor its
-    // copy 0 is live. Under `instances` the operand itself may be absent.
-    let family = instance_family(service, services.iter().map(|s| s.name.as_str()));
-    if family.is_empty() {
-        return Err(format!("no service named {service} at {endpoint}"));
+    } = connected;
+    write_frame(&mut write_half, &Frame::Command(verb.command(service)))
+        .map_err(|err| format!("cannot send the command: {err}"))?;
+    let frames = dial::listen(reader, "afkd-control-read");
+    let answered = dial::await_frame(&frames, accept, |frame| match frame {
+        Frame::Meta(Meta::ControlTaken {
+            service: named,
+            copies,
+        }) if named == service => Some(Answered::Taken(copies)),
+        Frame::Meta(Meta::UnknownService { service: named }) if named == service => {
+            Some(Answered::Unknown)
+        }
+        _ => None,
+    });
+    match answered {
+        Some(Answered::Taken(copies)) => Ok(Sent {
+            members: members_of(verb, &copies),
+            frames,
+        }),
+        Some(Answered::Unknown) => Err(format!("no service named {service} at {endpoint}")),
+        None => Err(dial::silent(endpoint)),
     }
-    let members: Vec<Member> = family
-        .iter()
-        .filter_map(|name| {
-            let entry = services.iter().find(|s| &s.name == name)?;
-            let pre = Pre {
-                state: entry.state.clone(),
-                poisoned: entry.poisoned,
-                orphan: entry.orphan,
-            };
-            Some(Member::new(verb, name.clone(), pre))
-        })
-        .collect();
-
-    // One frame per copy, all written before the reader starts. A write failing part-way
-    // refuses the whole invocation: the socket is gone for the copies already sent too.
-    for member in &members {
-        write_frame(&mut write_half, &Frame::Command(verb.command(&member.name)))
-            .map_err(|err| format!("cannot send the command: {err}"))?;
-    }
-    Ok(Sent {
-        members,
-        frames: dial::listen(reader, "afkd-control-read"),
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use afkd_wire::proto::{self, Log, LogStream, Trace, TraceEvent};
+    use afkd_wire::transport::ControlStream;
+    use std::os::unix::net::UnixStream;
 
     /// The service the whole table is driven against: a **qualified** name (the shape the
     /// daemon actually knows, `<namespace>::<service>`), which is also the shape a naive
@@ -1519,13 +1541,23 @@ mod tests {
         ]
     }
 
-    /// The members of a family, each with its snapshot state — `(name, state)` in family
-    /// order, exactly as `run_control` builds them off the attach snapshot.
-    fn members(verb: ControlVerb, family: &[(&str, &str)]) -> Vec<Member> {
+    /// The copies a daemon names in its `ControlTaken`, `(name, state)` in family order,
+    /// each flagged `already` as the daemon flags it for `verb`.
+    fn taken(verb: ControlVerb, family: &[(&str, &str)]) -> Vec<ControlCopy> {
         family
             .iter()
-            .map(|(name, state)| Member::new(verb, (*name).to_owned(), pre(state)))
+            .map(|(name, state)| ControlCopy {
+                name: (*name).to_owned(),
+                state: (*state).to_owned(),
+                already: verb.already_in(state),
+                ..ControlCopy::default()
+            })
             .collect()
+    }
+
+    /// The members of a family, built from the daemon's answer as `send_family` builds them.
+    fn members(verb: ControlVerb, family: &[(&str, &str)]) -> Vec<Member> {
+        members_of(verb, &taken(verb, family))
     }
 
     #[test]
@@ -1586,6 +1618,157 @@ mod tests {
                 "{}",
                 verb.word()
             );
+        }
+    }
+
+    #[test]
+    fn a_copy_the_daemon_names_already_in_the_asked_state_settles_from_the_answer() {
+        // The `already` flag is the daemon's reading of the state it took the command at, so
+        // the line is final at once: the copy dispatched to it may say anything, or nothing.
+        // The poison bit rides the answer too. A family of only such copies ends the read with
+        // no frame and no wait; one with a copy still to act on waits for that copy alone.
+        let family = wide_family();
+        let abandoned = ControlCopy {
+            poisoned: true,
+            ..taken(ControlVerb::Stop, &[(&family[1], "crashed")])[0].clone()
+        };
+        let mut copies = taken(ControlVerb::Stop, &[(&family[0], "stopped")]);
+        copies.push(abandoned);
+        let mut m = members_of(ControlVerb::Stop, &copies);
+        let (_tx, rx) = channel(Vec::new());
+        let started = Instant::now();
+        assert_eq!(
+            drive_family(&mut m, &rx, FAST_ACCEPT, FAST_SETTLE, &StopToken::new()),
+            Verdicts::Members(vec![
+                Report::ok(format!("{}: already stopped", family[0])),
+                Report::ok(format!("{}: already stopped (force-abandoned)", family[1])),
+            ]),
+        );
+        assert!(
+            started.elapsed() < FAST_ACCEPT,
+            "nothing was left to wait for"
+        );
+
+        copies.extend(taken(ControlVerb::Stop, &[(&family[2], "busy")]));
+        let mut m = members_of(ControlVerb::Stop, &copies);
+        // The settled copies' own frames change nothing: the driver reads only the third.
+        let (_tx, rx) = channel(vec![no_op(&family[0]), paused(&family[2], true)]);
+        assert_eq!(
+            drive_family(&mut m, &rx, FAST_ACCEPT, FAST_SETTLE, &StopToken::new()),
+            Verdicts::Members(vec![
+                Report::ok(format!("{}: already stopped", family[0])),
+                Report::ok(format!("{}: already stopped (force-abandoned)", family[1])),
+                Report::ok(format!("{}: stopped", family[2])),
+            ]),
+        );
+    }
+
+    /// A connection to a scripted daemon over a socket pair: the daemon's end reads the one
+    /// command line the client sends and answers it with `answer`, if any, keeping its end
+    /// open until the returned handle joins.
+    fn scripted(
+        answer: Option<Frame>,
+    ) -> (Connected, std::thread::JoinHandle<(Frame, UnixStream)>) {
+        let (client, daemon) = UnixStream::pair().unwrap();
+        let connected = Connected {
+            reader: std::io::BufReader::new(ControlStream::Uds(client.try_clone().unwrap())),
+            write_half: ControlStream::Uds(client),
+        };
+        let handle = std::thread::spawn(move || {
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(&daemon), &mut line).unwrap();
+            let received = proto::from_line::<Frame>(line.trim_end()).unwrap();
+            if let Some(answer) = answer {
+                write_frame(&mut &daemon, &answer).unwrap();
+            }
+            (received, daemon)
+        });
+        (connected, handle)
+    }
+
+    #[test]
+    fn a_command_is_one_frame_for_the_operand_and_its_answer_names_the_members() {
+        // One frame goes out whatever the family, and the members are the daemon's copies in
+        // its order, each read against the state it names.
+        let family = wide_family();
+        let answer = Frame::Meta(Meta::ControlTaken {
+            service: WIDE.into(),
+            copies: taken(
+                ControlVerb::Start,
+                &[(&family[0], "armed"), (&family[1], "stopped")],
+            ),
+        });
+        let (connected, daemon) = scripted(Some(answer));
+        let Sent { members, .. } = send_family(
+            ControlVerb::Start,
+            WIDE,
+            connected,
+            "orion:8788",
+            Duration::from_secs(2),
+        )
+        .expect("the daemon took the command");
+        let (received, _held) = daemon.join().unwrap();
+        assert_eq!(
+            received,
+            Frame::Command(proto::Command::Start {
+                service: WIDE.into()
+            })
+        );
+        let reports: Vec<_> = members.iter().map(|m| m.report.clone()).collect();
+        assert_eq!(
+            reports,
+            [
+                Some(Report::ok(format!("{}: already running", family[0]))),
+                None
+            ],
+            "the live copy settles from the answer, the stopped one waits for its edge"
+        );
+        assert_eq!(
+            members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            [family[0].as_str(), family[1].as_str()]
+        );
+    }
+
+    #[test]
+    fn an_unknown_name_and_a_silent_daemon_each_refuse_with_their_own_line() {
+        // None of these reaches a service, so each is the one refusal of the invocation: the
+        // daemon's `UnknownService` names the operand and the endpoint, and silence within
+        // the accept wait is "did not answer". Only the operand's own answer counts: another
+        // name's, or a stray error, is no answer to it.
+        let wait = Duration::from_millis(150);
+        let other = Frame::Meta(Meta::UnknownService {
+            service: "lunchbox.other".into(),
+        });
+        for (label, answer, want) in [
+            (
+                "an unknown name",
+                Some(Frame::Meta(Meta::UnknownService {
+                    service: WIDE.into(),
+                })),
+                format!("no service named {WIDE} at orion:8788"),
+            ),
+            (
+                "a stray error",
+                Some(Frame::Meta(Meta::Error {
+                    message: "The daemon is shutting down".into(),
+                })),
+                "the daemon at orion:8788 did not answer".to_owned(),
+            ),
+            (
+                "silence",
+                None,
+                "the daemon at orion:8788 did not answer".to_owned(),
+            ),
+            (
+                "another name's answer",
+                Some(other),
+                "the daemon at orion:8788 did not answer".to_owned(),
+            ),
+        ] {
+            let (connected, daemon) = scripted(answer);
+            let sent = send_family(ControlVerb::Stop, WIDE, connected, "orion:8788", wait);
+            let (_received, _held) = daemon.join().unwrap();
+            assert_eq!(sent.err().as_deref(), Some(want.as_str()), "{label}");
         }
     }
 

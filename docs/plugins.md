@@ -2346,6 +2346,14 @@ the filesystem), `password` on a password-gated TCP endpoint, `open` on a TCP en
 whose `bind` opted out of authentication. Compatibility is **equality** on `proto`: a
 mismatch is a `reject` with both versions named, never a silent partial attach.
 
+`hello` takes one optional key, `"oneshot": true`, for a client that sends a command and
+reads its answer rather than rendering the daemon (the CLI's verbs are such clients). A
+daemon sends it the `welcome` and the live frames and **no** `meta.snapshot` — on a large
+daemon the snapshot is one line well over 64 KiB, and a client that only wants to send a
+command should not have to read it. Leave the key out and you are a dashboard, as below;
+a daemon that predates it ignores it and sends the snapshot, so a one-shot client reads
+past a snapshot that arrives.
+
 ### Phase 2: the stream
 
 After the welcome, frames flow in both directions, tagged on a `type` key, in these
@@ -2353,17 +2361,36 @@ families:
 
 | `type` | Direction | What it carries |
 |---|---|---|
-| `meta` | out, and one answer per query | the attach snapshot, host load, the queue lanes, reload outcomes, and the answers to `status`/`runs`/`doctor`/`validate` |
+| `meta` | out, and one answer per query | the attach snapshot, host load, the queue lanes, reload outcomes, and the answers to `status`/`runs`/`doctor`/`validate`/`lanes`, and to a one-shot client's control command |
 | `event` | out | one supervisor event — a service armed, a run started, an agent finished |
 | `log` | out | one already-prefixed child output line, tagged with its service and stream |
 | `trace` | out | one run-tree node opening or closing |
-| `command` | **in** | an operator intent: `start`, `stop`, `restart`, `run`, `abandon`, `reload`, `quit` (drain and exit, as SIGTERM does), the lane verb `queue_parallelism` (set a capacity), and the read-only queries |
+| `command` | **in** | an operator intent: `start`, `stop`, `restart`, `run`, `abandon`, `reload`, `quit` (drain and exit, as SIGTERM does), the lane verb `queue_parallelism` (set a capacity), and the read-only queries, `lanes` among them |
 
-The first frame after the welcome is always `meta.snapshot`: every service the daemon
-knows, with the state a dashboard seeds from. Render that, then fold the live frames onto
-it. The session below is abridged at that first frame — a real `ServiceState` carries more
-per-service fields than the ones shown, which is exactly why an unknown field is ignored
-rather than refused.
+To a dashboard (a `hello` without `oneshot`) the first frame after the welcome is always
+`meta.snapshot`: every service the daemon knows, with the state a dashboard seeds from.
+Render that, then fold the live frames onto it. The session below is abridged at that
+first frame — a real `ServiceState` carries more per-service fields than the ones shown,
+which is exactly why an unknown field is ignored rather than refused. A `oneshot` client
+gets no snapshot and the first frame after the welcome is whatever the daemon sends next.
+
+A one-shot client's commands are answered to it alone:
+
+- **`{"type":"command","command":"lanes"}`** is answered `{"type":"meta","meta":"lanes","lanes":[…]}`,
+  one entry per declared lane with its live `capacity`, `held`, `waiting` and `declared`
+  counts, or `{"type":"meta","meta":"error",…}` from a daemon that keeps no lane table. It
+  is answered while the daemon drains too.
+- **`start`, `stop`, `restart`, `run` and `abandon`** are resolved by the daemon over the
+  named service and every live copy of it (`bosse` reaches `bosse.0`, `bosse.1`…; a
+  `bosse.1` reaches that copy alone). The answer is `{"type":"meta","meta":"unknown_service","service":"…"}`
+  for a name that is neither, or `{"type":"meta","meta":"control_taken","service":"…","copies":[…]}`,
+  each copy carrying its `name`, `state`, `poisoned`, `orphan` and `already` (it was
+  already in the state the verb asks for). The answer precedes every event the command
+  causes, so read the outcome off the events that follow. A dashboard's command is not
+  answered this way: it is dispatched as sent, and a card's no-op comes back as
+  `meta.control_noop`.
+- **`quit`** sent to a daemon already draining is answered `{"type":"meta","meta":"quitting"}`
+  to the asker; the first quit is announced to every client.
 
 <!-- example: control-transcript -->
 ```text
