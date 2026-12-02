@@ -3555,6 +3555,11 @@ daemon.afk:2:28: warning: sh pastes #{branch} into the command unquoted
   _ = sh("git checkout '日本 #{branch}' — 確認", timeout=1h)
                              ^^^^^^^^^
   hint: build it as a list for exec, which passes each item as one argument: exec([ "git", "checkout", "日本 #{branch}", "—", "確認" ], timeout=1h)
+== warn/sh_interpolation_in_a_backtick_string ==
+daemon.afk:3:8: warning: sh pastes #{dir} into the command unquoted
+    cd #{dir} && make — 日本
+       ^^^^^^
+  hint: write it as a $ line, which passes each #{…} as one argument: $ cd #{dir} && make — 日本
 == warn/sh_interpolation_in_a_local ==
 daemon.afk:4:10: warning: sh pastes #{dir} into the command unquoted
   _ = sh(line)

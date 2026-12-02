@@ -408,7 +408,7 @@ config.
 | `split-duplicates-lines` | No `str.split` cuts a text at a literal `"\n"` or `"\r\n"`, which `str.lines` does. |
 | `push-loop` | No list is built by `list.push` in a `for` where one `list.map` or `list.filter` call gives it. |
 | `rebuilt-arm` | No `match` arm takes a member apart only to build the same value again, where a last `<name> => <name>` arm gives it back. |
-| `sh-interpolation` | No `sh` command holds a `#{…}`, written in the call or given to a local the call runs. |
+| `sh-interpolation` | No `sh` command holds a `#{…}` of a value not known from the source to be safe, written in the call or given to a local the call runs. |
 | `redundant-as` | No `as` renames an import to the name it binds without it. |
 | `too-many-positionals` | A proc declares at most three positional parameters; the rest are named-only. |
 | `too-many-returns` | A proc returns at most two values; more are one struct. |

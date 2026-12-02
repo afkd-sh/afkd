@@ -1,0 +1,59 @@
+// case: fail
+// spec: 4.10, 5.2, 5.4, 16.4
+// A `#{…}` is no paste where its value is read from the source alone: a constant, a local
+// constant or a string built of them, with at least one character, all of them ASCII letters,
+// digits, `-`, `_`, `.`, `/` or `:`. It stays unflagged through a `:=` local too, and beside
+// a `#{…}` that warns. A constant holding any other character, or reading `env.get(…)` or a
+// call at load, still warns, as that call written inline does.
+import "std:env"
+import "std:int"
+import "std:os"
+
+TARGET :: "release"
+PORT :: 8080
+DIR :: "build/x86_64-linux:v1.2"
+JOINED :: "#{DIR}/#{TARGET}"
+SPACE :: "my dir"
+SEMI :: "a;b"
+DOLLAR :: "$HOME"
+QUOTE :: "it's"
+EMPTY :: ""
+KANJI :: "日本"
+FROM_ENV :: env.get("DIR") ?? "build"
+HOST :: os.hostname()
+VIA :: "#{SPACE}/x"
+
+safe :: proc() {
+  LEVEL :: "debug"
+  _ = sh("make #{TARGET} -C #{DIR}")
+  _ = sh("make #{JOINED} #{LEVEL} #{TARGET}-#{DIR}")
+  _ = sh(`
+    cd #{DIR} && make #{TARGET}
+    `
+  )
+  line := "make #{TARGET}"
+  _ = sh(line)
+  base := "make -C #{DIR}"
+  cmd := "#{base} all"
+  _ = sh(cmd)
+}
+
+unsafe :: proc() {
+  _ = sh("make #{SPACE}") // warning: sh pastes #{SPACE} into the command unquoted // hint: $ make #{SPACE}
+  _ = sh("make #{SEMI}") // warning: sh pastes #{SEMI} // hint: $ make #{SEMI}
+  _ = sh("make #{DOLLAR}") // warning: sh pastes #{DOLLAR} // hint: $ make #{DOLLAR}
+  _ = sh("make #{QUOTE}") // warning: sh pastes #{QUOTE} // hint: $ make #{QUOTE}
+  _ = sh("make #{EMPTY}") // warning: sh pastes #{EMPTY} // hint: $ make #{EMPTY}
+  _ = sh("make #{KANJI}") // warning: sh pastes #{KANJI} // hint: $ make #{KANJI}
+  _ = sh("make #{VIA}") // warning: sh pastes #{VIA} // hint: $ make #{VIA}
+  _ = sh("make #{FROM_ENV}") // warning: sh pastes #{FROM_ENV} // hint: $ make #{FROM_ENV}
+  _ = sh("make #{HOST}") // warning: sh pastes #{HOST} // hint: $ make #{HOST}
+  _ = sh("make #{env.get("TARGET") ?? "all"}") // warning: sh pastes #{env.get("TARGET") ?? "all"}
+  _ = sh("serve --port #{int.to_str(PORT)}") // warning: sh pastes #{int.to_str(PORT)} // hint: $ serve --port #{int.to_str(PORT)}
+  line := "make #{SPACE}"
+  _ = sh(line) // warning: sh pastes #{SPACE} into the command unquoted // note: line is given #{SPACE} here (daemon.afk:53) // hint: $ make #{SPACE}
+}
+
+mixed :: proc(dest: str) {
+  _ = sh("cp #{DIR}/a #{dest}") // warning: sh pastes #{dest} into the command unquoted // hint: $ cp #{DIR}/a #{dest}
+}

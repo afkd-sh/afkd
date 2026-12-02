@@ -14,6 +14,17 @@
 //! `:=` and `=` of `name` gives it a string literal, so a command built up by
 //! `cmd = "#{cmd} …"` is followed and a local holding data, as in `b := branch`, is a paste.
 //!
+//! A `#{…}` is not a paste where its value is read from the source alone, the same on every
+//! machine: a constant (§5.2), a local constant (§5.4) or a `pkg.NAME`, or a string literal
+//! built only of those, followed through the constants each is declared from. The value
+//! must be non-empty and hold only ASCII letters, digits, `-`, `_`, `.`, `/` and `:`. The
+//! rule reads the constants' declarations and never [`Checker::load_value`], which reads
+//! the linting machine's `env.get` and what a call gave at load: a constant whose
+//! declaration reads `env.get(…)` or a call such as `os.hostname()` still warns, as such a
+//! call written inline does, since the daemon's environment can differ from lint's. A safe
+//! `#{…}` stays among the call's pieces, so a hint still writes it, and a local given only
+//! safe `#{…}` is given nothing.
+//!
 //! The hint writes the safe form where it runs the same command: for a call that writes no
 //! options, the call as a `$` line, each `#{…}` written inside shell quotes lifted out of
 //! them, since a `$` line quotes it as a word of its own; for a call that writes options,
@@ -33,12 +44,16 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
-use super::{block_assignments, mut_places, strip_parens, Checker, Declared, Local, Scope};
-use crate::ast::{Arg, AssignOp, Block, Expr, ExprKind, Member, Stmt, StmtKind, StrPart};
+use super::{block_assignments, key, mut_places, strip_parens, Checker, Declared, Local, Scope};
+use crate::ast::{
+    self, Arg, AssignOp, Block, DeclValue, Expr, ExprKind, Member, Stmt, StmtKind, StrPart,
+};
+use crate::consts::{self, Value};
 use crate::diag::{Diagnostic, Lint, Span};
 use crate::dollar;
 use crate::lexer::{is_identifier, lex, reads_back_as_a_dollar_line, TokenKind};
 use crate::package::FileId;
+use crate::resolve::{flatten, member_key, Target};
 use crate::suggest::{cut_to, snippet};
 use crate::types::{Signature, Type};
 
@@ -53,6 +68,23 @@ const ENV_HINT: &str = "pass each value in env, as in env={ NAME: value }, and r
 /// The characters a word outside shell quotes may hold for its `exec` item to be the word
 /// itself, beside every letter and digit, and every character that is not ASCII.
 const PLAIN: &str = "_./:@%+,-=";
+
+/// The characters a value known from the source may hold, beside the ASCII letters and
+/// digits, for its `#{…}` to paste nothing the shell reads as more than a word.
+const SAFE: &str = "-_./:";
+
+/// How many constants deep [`Checker::safe_leaf`] follows a constant's declaration, which
+/// also ends a ring of constants that read one another.
+const SAFE_DEPTH: usize = 32;
+
+/// Whether `text` is not empty and holds only ASCII letters, digits and [`SAFE`] characters.
+/// The empty string is not safe: `sh` drops an empty word that a `$` line keeps.
+fn is_safe_text(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || SAFE.contains(c))
+}
 
 /// A code body's `:=` locals and assignments, indexed once, so following a local is a
 /// lookup and a binary search, never a scan of the statements around it.
@@ -438,11 +470,20 @@ impl<'a> Checker<'a> {
             }
             held.push(given.map(|given| (at, given)));
         }
+        // A `#{…}` of a value the source alone gives, safe in a command, pastes nothing to
+        // warn at. It stays among the pieces, which the hint of another `#{…}` writes.
+        let safe: Vec<bool> = pieces
+            .iter()
+            .map(|piece| matches!(piece, Piece::Interp(value) if self.safe_constant(sc, value)))
+            .collect();
         // The options the call writes, once for the call, where a warning reads them.
         let warns = pieces
             .iter()
             .zip(&held)
-            .any(|(piece, given)| matches!(piece, Piece::Interp(_)) || given.is_some());
+            .zip(&safe)
+            .any(|((piece, given), safe)| {
+                (matches!(piece, Piece::Interp(_)) && !safe) || given.is_some()
+            });
         let options = if warns {
             self.written_options(sc.file, sig, bound)
         } else {
@@ -450,8 +491,9 @@ impl<'a> Checker<'a> {
         };
         // Make the hint of every `#{…}` written in the call once for the call.
         let mut written: Option<String> = None;
-        for (piece, given) in pieces.iter().zip(held) {
+        for ((piece, given), safe) in pieces.iter().zip(held).zip(safe) {
             match *piece {
+                Piece::Interp(_) if safe => {}
                 Piece::Interp(value) => {
                     let at = interp_span(source, value.span);
                     let hint = written
@@ -505,6 +547,71 @@ impl<'a> Checker<'a> {
                 Piece::Text(_) | Piece::Other => {}
             }
         }
+    }
+
+    /// Whether the `#{…}` of `expr`, read in `sc`, has a value the source alone gives, the
+    /// same on every machine, that is safe in a command: not empty, and only ASCII letters,
+    /// digits and [`SAFE`] characters (§5.2, §5.4).
+    fn safe_constant(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
+        consts::load_time_value(expr, &|e| self.safe_leaf(sc.file, Some(sc), e, 0))
+            .and_then(|value| value.interp_text())
+            .is_some_and(|text| is_safe_text(&text))
+    }
+
+    /// The value of `expr`, read in `file`, that is not built from literals: a top-level
+    /// constant or a local constant named bare, or a `pkg.NAME`, each by the expression it
+    /// is declared with, followed through this same leaf. The stored value of a constant
+    /// does not tell where it came from, so it is never read: `env.get(…)`, a call of any
+    /// kind, a local, a parameter and a field give no value, and a constant that reads one
+    /// gives none either, so the verdict is the same on every machine. `sc` is the scope
+    /// `expr` is written in, `None` inside a declaration.
+    fn safe_leaf(
+        &self,
+        file: FileId,
+        sc: Option<&Scope<'a>>,
+        expr: &Expr,
+        depth: usize,
+    ) -> Option<Value> {
+        // A chain of constants past the bound, or a ring of them, gives no value, and a load
+        // past its read bound copies no more (§4.1).
+        if depth >= SAFE_DEPTH || self.reads.is_past() {
+            return None;
+        }
+        let (decl_file, decl): (FileId, &ast::Decl) = match &expr.kind {
+            ExprKind::Name(name) if sc.is_none_or(|sc| sc.local(name).is_none()) => {
+                match self.lookup(file, name, expr.span)? {
+                    Target::Decl { decl, .. } => (self.sites.get(&key(decl))?.file, decl),
+                    _ => return None,
+                }
+            }
+            ExprKind::Field { .. } => {
+                let (root, members) = flatten(expr);
+                let ExprKind::Name(name) = &root.kind else {
+                    return None;
+                };
+                let ([(member, _)], true) = (
+                    members.as_slice(),
+                    sc.is_none_or(|sc| sc.local(name).is_none()),
+                ) else {
+                    return None;
+                };
+                let Target::Package(pkg) = self.lookup(file, name, root.span)? else {
+                    return None;
+                };
+                let declared = self
+                    .resolved
+                    .packages
+                    .get(pkg)?
+                    .names
+                    .get(&member_key(member))?;
+                (declared.file, declared.decl)
+            }
+            _ => return None,
+        };
+        let DeclValue::Const(declared) = &decl.value else {
+            return None;
+        };
+        consts::load_time_value(declared, &|e| self.safe_leaf(decl_file, None, e, depth + 1))
     }
 
     /// The hint of each `#{…}` written in a call whose command is `pieces` and whose options
@@ -672,6 +779,7 @@ impl<'a> Checker<'a> {
         for &(at, value) in &values {
             for piece in pieces(value, local) {
                 match piece {
+                    Piece::Interp(value) if self.safe_constant(sc, value) => {}
                     Piece::Interp(value) => {
                         let span = interp_span(source, value.span);
                         found.add(span, &source[span.start..span.end]);
@@ -1152,8 +1260,20 @@ fn exec_item(word: &[Part<'_>], is_str: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{DeclValue, Item, StrLit};
+    use crate::ast::{Item, StrLit};
     use crate::parser::parse;
+
+    #[test]
+    fn a_safe_text_is_ascii_letters_digits_and_a_few_marks() {
+        for text in ["build/x86_64:v1.2", "release", "a-b_c", "8080", "/", "."] {
+            assert!(is_safe_text(text), "{text:?} is safe");
+        }
+        for text in [
+            "", " ", "a b", "a;b", "$HOME", "a\"b", "a'b", "日本", "é", "a\n",
+        ] {
+            assert!(!is_safe_text(text), "{text:?} is not safe");
+        }
+    }
 
     /// The bits of `text`, where each `#{…}` is an interpolation as written.
     fn of(text: &str) -> Vec<Bit<'_>> {

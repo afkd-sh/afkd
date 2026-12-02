@@ -145,7 +145,7 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     load_rule(
         Lint::ShInterpolation,
-        "No `sh` command holds a `#{…}`, written in the call or given to a local the call runs.",
+        "No `sh` command holds a `#{…}` of a value not known from the source to be safe, written in the call or given to a local the call runs.",
     ),
     load_rule(
         Lint::RedundantAs,

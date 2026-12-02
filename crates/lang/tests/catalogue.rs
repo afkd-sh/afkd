@@ -3857,6 +3857,11 @@ fn cases() -> Vec<Case> {
             "go :: proc(branch: str) {\n  _ = sh(\"git checkout '日本 #{branch}' — 確認\", timeout=1h)\n}\n",
         ),
         main_case(
+            "warn/sh_interpolation_in_a_backtick_string",
+            "sh pastes #{dir} into the command unquoted",
+            "go :: proc(dir: str) {\n  _ = sh(`\n    cd #{dir} && make — 日本\n    `\n  )\n}\n",
+        ),
+        main_case(
             "warn/sh_interpolation_in_a_local",
             "sh pastes #{dir} into the command unquoted",
             "go :: proc(dir: str) {\n  base := \"git -C #{dir}\"\n  line := \"#{base} status — 日本\"\n  _ = sh(line)\n}\n",

@@ -723,6 +723,32 @@ fn rebuilt_arm_flags_an_arm_that_gives_back_its_value_and_nothing_else() {
 }
 
 #[test]
+fn sh_interpolation_spares_a_safe_constant_whatever_the_environment() {
+    // A `pkg.NAME` of a constant written as a safe literal is no paste. One that reads
+    // `env.get(…)`, like the call written inline, is, whether or not the linting machine has
+    // the variable: the daemon's environment can differ from lint's.
+    let daemon = "import \"afkd\"\nimport \"svc:manual\"\nimport \"tools\"\nimport \"std:env\"\n\n\
+        notes :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    \
+          _ = sh(\"make #{tools.TARGET}\")\n    \
+          _ = sh(\"make #{tools.FROM_ENV}\")\n    \
+          _ = sh(\"make #{env.get(\"X\") ?? \"safe\"}\")\n  }\n}\n";
+    let tools =
+        "import \"std:env\"\n\nTARGET :: \"release\"\nFROM_ENV :: env.get(\"X\") ?? \"safe\"\n";
+    let files = tree(&[("daemon.afk", daemon), ("tools/tools.afk", tools)]);
+    let plugins = Plugins::new(&[], support::agents()).expect("no stand-in to read");
+    let bare = lint_tree(&files, &plugins, &|_| None);
+    let set = lint_tree(&files, &plugins, &|name| {
+        (name == "X").then(|| "safe".to_owned())
+    });
+    let expected = [
+        ("sh-interpolation", "daemon.afk", 9),
+        ("sh-interpolation", "daemon.afk", 10),
+    ];
+    assert_eq!(placed(&bare), expected, "{bare:#?}");
+    assert_eq!(placed(&set), expected, "{set:#?}");
+}
+
+#[test]
 fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
     // Each proc runs one command whose hint writes code: an `exec` list with its options for a
     // call that writes them, a `$` line with a `#{…}` lifted out of its quotes, one reading a
