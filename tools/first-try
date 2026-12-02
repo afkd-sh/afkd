@@ -80,6 +80,7 @@ DOCS = [
     "docs/concepts.md",
     "docs/language/guide.md",
     "docs/language/reference.md",
+    "docs/language/idioms.md",
     "docs/language/overview.md",
     "docs/configuration.md",
     "docs/cli.md",

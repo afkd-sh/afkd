@@ -19,10 +19,11 @@ Each task runs in a directory of its own, holding:
 
 - `afkd/`: `llms.txt` and every page its *Further reading* list publishes on afkd.sh
   (`docs/getting-started.md`, `docs/concepts.md`, `docs/language/guide.md`,
-  `docs/language/reference.md`, `docs/language/overview.md`, `docs/configuration.md`,
-  `docs/cli.md`, `docs/plugins.md`, `docs/glossary.md`), with `examples/README.md`,
-  `examples/gallery/` and `examples/tour/`. They keep their repo paths, so their links resolve.
-  `docs/adr/` is left out: it needs the checkout, so a user's agent has neither.
+  `docs/language/reference.md`, `docs/language/idioms.md`, `docs/language/overview.md`,
+  `docs/configuration.md`, `docs/cli.md`, `docs/plugins.md`, `docs/glossary.md`), with
+  `examples/README.md`, `examples/gallery/` and `examples/tour/`. They keep their repo paths, so
+  their links resolve. `docs/adr/` is left out: it needs the checkout, so a user's agent has
+  neither.
 - `job/`, empty. The agent writes the job as `job/daemon.afk`.
 
 The agent reads the description on stdin after `prompt.md`, without its `env:` line. It cannot

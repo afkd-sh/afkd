@@ -8,9 +8,9 @@
 //! over [`SNIPPET_PAGES`] — every published page whose `conf` or `afk` fences are real
 //! config, so `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md`,
 //! `docs/glossary.md`, `docs/plugins.md`, `docs/language/overview.md`,
-//! `docs/language/guide.md` and `docs/language/reference.md` join the two manuals — the
-//! key-inventory pair (2, 3) over [`MANUALS`], with 2's language half over
-//! [`LANGUAGE_PAGES`], and property 4 `llms.txt`-only for the reason given:
+//! `docs/language/guide.md`, `docs/language/reference.md` and `docs/language/idioms.md` join
+//! the two manuals — the key-inventory pair (2, 3) over [`MANUALS`], with 2's language half
+//! over [`LANGUAGE_PAGES`], and property 4 `llms.txt`-only for the reason given:
 //!
 //! 1. **Every ```` ```conf ```` and ```` ```afk ```` block in [`SNIPPET_PAGES`] is config
 //!    language v2 that `afkd validate` accepts**, and each block declares its own shape
@@ -192,6 +192,13 @@ const GUIDE_MD: &str = include_str!(concat!(
     "/../../docs/language/guide.md"
 ));
 
+/// The language idioms, which teaches an agent to write afk the way afk is written: each
+/// right form is a `decl` fence.
+const IDIOMS_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/language/idioms.md"
+));
+
 /// The language spec, read at compile time.
 const LANG_V2_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -344,6 +351,9 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // The guide's examples: each chapter's steps as `decl` and `steps` fences, and the
     // complete config it ends in, two of them package trees of `file` fences.
     ("docs/language/guide.md", GUIDE_MD, 69),
+    // The idioms page's right forms: one `decl` fence for each of the seven habits and each of
+    // the five calls no lint makes. Its wrong forms are `text` fences, which are not read.
+    ("docs/language/idioms.md", IDIOMS_MD, 12),
 ];
 
 /// The manifest of the companion the manuals' `companion` fences configure, the repo's own

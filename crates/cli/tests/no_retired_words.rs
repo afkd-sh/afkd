@@ -152,6 +152,7 @@ const PAGES: &[&str] = &[
     "docs/language/overview.md",
     "docs/language/guide.md",
     "docs/language/reference.md",
+    "docs/language/idioms.md",
     "docs/configuration.md",
     "docs/cli.md",
     "docs/plugins.md",

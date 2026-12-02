@@ -1804,6 +1804,9 @@ needs the checkout — there is no public copy of it to fetch.
   a complete config. Web: `https://afkd.sh/docs/guide`.
 - `docs/language/reference.md` — the afk language's every construct and error message.
   Web: `https://afkd.sh/docs/reference`.
+- `docs/language/idioms.md` — how to write afk the way afk is written, not as Rust or Go in
+  its syntax: the habits to drop, the calls no lint makes, and where each mistake shows up.
+  Web: `https://afkd.sh/docs/idioms`.
 - `docs/language/overview.md` — a tour of the afk language, one feature at a time.
   Web: `https://afkd.sh/docs/overview`.
 - `docs/configuration.md` — the same features with more rationale and prose.
