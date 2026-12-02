@@ -29,10 +29,11 @@ use afkd_engine::eval::{ClosedSeams, Jail, JailHost, Jailed};
 use afkd_engine::filesystem::{DirEntry, FileLock, FileStat, FileSystem, TransferError};
 use afkd_engine::http::{HttpClient, HttpError, HttpRequest, HttpResponse};
 use afkd_engine::log::LogSink;
-use afkd_engine::sandbox::SandboxStack;
+use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
 use afkd_engine::sync::{lock, StopToken, STOP_POLL};
 use afkd_engine::tools::{ToolHost, ToolListener};
 use afkd_engine::worktree::{Worktree, WorktreeError, Worktrees};
+use afkd_sandbox::{compose, FsMode, Network, ResolvedPolicy};
 
 use crate::cgroup::JailLeaves;
 use crate::command::ShellCommandRunner;
@@ -60,6 +61,10 @@ const UNTAGGED_FLAG: &str = "--untagged";
 const REPO_FLAG: &str = "--repo";
 const NAMESPACE_FLAG: &str = "--namespace";
 const BWRAP_FLAG: &str = "--bwrap";
+const OWN_NETWORK_FLAG: &str = "--own-network";
+const OWN_READ_ONLY_FLAG: &str = "--own-read-only";
+const OWN_READ_WRITE_FLAG: &str = "--own-read-write";
+const OWN_ENV_FLAG: &str = "--own-env";
 
 /// What a jail's child process builds its seams from, which the daemon's runner holds and the
 /// child cannot be sent over its channel before it has seams to read it with.
@@ -75,6 +80,10 @@ pub struct JailSetup {
     pub namespace: Option<String>,
     /// The `bwrap` its own spawns are confined with, if the daemon has one.
     pub bwrap: Option<PathBuf>,
+    /// What the jail's own policy grants, its levels composed with no structural dirs, if it
+    /// has one: a spawn that grants all of it runs in the jail as it is, with no `bwrap` of its
+    /// own (ADR-0086 §2).
+    pub own: Option<ResolvedPolicy>,
 }
 
 impl JailSetup {
@@ -92,7 +101,15 @@ impl JailSetup {
             repo: worktrees.repo().to_path_buf(),
             namespace: worktrees.namespace().map(str::to_owned),
             bwrap,
+            own: None,
         }
+    }
+
+    /// This setup for a jail whose own policy is `own`.
+    #[must_use]
+    pub fn with_own(mut self, own: Option<ResolvedPolicy>) -> Self {
+        self.own = own;
+        self
     }
 
     /// The prefix as a [`LinePrefix`].
@@ -118,6 +135,21 @@ impl JailSetup {
             args.push(BWRAP_FLAG.into());
             args.push(bwrap.clone().into());
         }
+        if let Some(own) = &self.own {
+            args.push(OWN_NETWORK_FLAG.into());
+            args.push(own.network.to_env_value().into());
+            for (path, mode) in &own.fs {
+                args.push(match mode {
+                    FsMode::ReadOnly => OWN_READ_ONLY_FLAG.into(),
+                    FsMode::ReadWrite => OWN_READ_WRITE_FLAG.into(),
+                });
+                args.push(path.clone().into());
+            }
+            for name in &own.env {
+                args.push(OWN_ENV_FLAG.into());
+                args.push(name.into());
+            }
+        }
         args
     }
 
@@ -133,6 +165,9 @@ impl JailSetup {
         let mut repo = None;
         let mut namespace = None;
         let mut bwrap = None;
+        let mut network = None;
+        let mut fs = Vec::new();
+        let mut env = Vec::new();
         let mut args = args.iter();
         while let Some(flag) = args.next() {
             let mut value = |flag: &str| {
@@ -149,6 +184,22 @@ impl JailSetup {
                     namespace = Some(text(value(NAMESPACE_FLAG)?, NAMESPACE_FLAG)?);
                 }
                 Some(BWRAP_FLAG) => bwrap = Some(PathBuf::from(value(BWRAP_FLAG)?)),
+                Some(OWN_NETWORK_FLAG) => {
+                    let written = text(value(OWN_NETWORK_FLAG)?, OWN_NETWORK_FLAG)?;
+                    network = Some(Network::from_env_value(&written).map_err(|why| {
+                        format!("the jail's setup has {OWN_NETWORK_FLAG} with no network: {why}")
+                    })?);
+                }
+                Some(OWN_READ_ONLY_FLAG) => {
+                    fs.push((PathBuf::from(value(OWN_READ_ONLY_FLAG)?), FsMode::ReadOnly));
+                }
+                Some(OWN_READ_WRITE_FLAG) => {
+                    fs.push((
+                        PathBuf::from(value(OWN_READ_WRITE_FLAG)?),
+                        FsMode::ReadWrite,
+                    ));
+                }
+                Some(OWN_ENV_FLAG) => env.push(text(value(OWN_ENV_FLAG)?, OWN_ENV_FLAG)?),
                 _ => {
                     return Err(format!(
                         "the jail's setup has a flag it does not know: {}",
@@ -163,8 +214,33 @@ impl JailSetup {
             repo: repo.ok_or_else(|| format!("the jail's setup has no {REPO_FLAG}"))?,
             namespace,
             bwrap,
+            own: own(network, fs, env)?,
         })
     }
+}
+
+/// The jail's own policy the setup's `--own-*` flags wrote: `None` with none of them, and an
+/// error for a path or variable with no network, which [`JailSetup::to_args`] never writes.
+fn own(
+    network: Option<Network>,
+    fs: Vec<(PathBuf, FsMode)>,
+    env: Vec<String>,
+) -> Result<Option<ResolvedPolicy>, String> {
+    let Some(network) = network else {
+        if fs.is_empty() && env.is_empty() {
+            return Ok(None);
+        }
+        return Err(format!(
+            "the jail's setup grants paths or variables with no {OWN_NETWORK_FLAG}"
+        ));
+    };
+    Ok(Some(ResolvedPolicy {
+        network,
+        fs,
+        env,
+        memory: None,
+        swap: None,
+    }))
 }
 
 /// `value` as text, or why `flag`'s is not.
@@ -294,15 +370,26 @@ impl ProcessJail {
         self
     }
 
-    /// The program and arguments that start a child: `afkd jail-eval` and the setup.
-    fn command(&self) -> Result<(PathBuf, Vec<OsString>), String> {
+    /// The program and arguments that start a child: `afkd jail-eval` and the setup, told the
+    /// jail's own policy, `own`.
+    fn command(&self, own: Option<ResolvedPolicy>) -> Result<(PathBuf, Vec<OsString>), String> {
         if let Some(program) = self.program_override() {
             return Ok(program);
         }
         let program = afkd_binary().ok_or("afkd cannot find its own binary")?;
         let mut args = vec![OsString::from(JAIL_EVAL)];
-        args.extend(self.setup.to_args());
+        args.extend(self.setup.clone().with_own(own).to_args());
         Ok((program, args))
+    }
+
+    /// What the jail's own policy grants: the levels of the scope of `ctx` composed with no
+    /// structural dirs, which every spawn of the child adds its own of.
+    fn own(ctx: &RunContext) -> Result<Option<ResolvedPolicy>, String> {
+        compose(
+            &ctx.sandbox,
+            &SpawnDirs::default().with_context(ctx.run_context_map()),
+        )
+        .map_err(|why| why.to_string())
     }
 
     /// The memory and swap ceilings, in bytes, the scope of `ctx` composes to, which a child
@@ -624,7 +711,11 @@ impl JailHost for ProcessJail {
             Ok(dir) => dir,
             Err(why) => return cannot(&why),
         };
-        let (program, args) = match self.command() {
+        let own = match Self::own(ctx) {
+            Ok(own) => own,
+            Err(why) => return cannot(&why),
+        };
+        let (program, args) = match self.command(own) {
             Ok(command) => command,
             Err(why) => return cannot(&why),
         };
@@ -691,6 +782,21 @@ mod tests {
             repo: PathBuf::from("/work/my repo/日本"),
             namespace: None,
             bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
+            own: None,
+        }
+    }
+
+    /// A jail's own policy over `network`, read-only `/usr/`, read-write `rw` and two variables.
+    fn own_policy(network: &str, rw: &str) -> ResolvedPolicy {
+        ResolvedPolicy {
+            network: Network::from_env_value(network).unwrap(),
+            fs: vec![
+                (PathBuf::from(rw), FsMode::ReadWrite),
+                (PathBuf::from("/usr/"), FsMode::ReadOnly),
+            ],
+            env: vec!["HOME".to_owned(), "LANG".to_owned()],
+            memory: None,
+            swap: None,
         }
     }
 
@@ -714,10 +820,30 @@ mod tests {
                 prefix: "[a] ]b[ ".to_owned(),
                 ..setup()
             },
+            setup().with_own(Some(own_policy(
+                "--list a.example:443 localhost:* --list a.example:443",
+                "/work/my repo/日本/",
+            ))),
+            // A jail whose network reaches nothing, and a path that starts like a flag.
+            setup().with_own(Some(own_policy("", "--own-env/"))),
         ] {
             let args = original.to_args();
             assert_eq!(JailSetup::from_args(&args).unwrap(), original, "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_setup_refuses_an_own_path_or_variable_with_no_network() {
+        let args = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        for words in [
+            ["--repo", "/r", "--own-read-only", "/usr/"],
+            ["--repo", "/r", "--own-env", "HOME"],
+        ] {
+            let why = JailSetup::from_args(&args(&words)).unwrap_err();
+            assert!(why.contains("--own-network"), "{why}");
+        }
+        let unreadable = args(&["--repo", "/r", "--own-network", "--list a.example"]);
+        assert!(JailSetup::from_args(&unreadable).is_err());
     }
 
     #[test]

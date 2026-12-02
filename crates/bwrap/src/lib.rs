@@ -158,6 +158,13 @@ impl JailNet {
         }))
     }
 
+    /// The variables a spawn under the jail carries on: the jail's two, then each proxy
+    /// variable that was set, with its value.
+    #[must_use]
+    pub fn env(&self) -> &[(String, String)] {
+        &self.env
+    }
+
     /// [`JailNet::learn`] from this process's environment.
     ///
     /// # Errors

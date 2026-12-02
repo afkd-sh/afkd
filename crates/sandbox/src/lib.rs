@@ -235,6 +235,28 @@ pub struct ResolvedPolicy {
     pub swap: Option<u64>,
 }
 
+impl ResolvedPolicy {
+    /// Whether this policy grants everything `jail` grants: the same network, each of its paths
+    /// at the same path with at least its mode, and each of its variables. A spawn inside a jail
+    /// whose policy does needs no confinement of its own, since the jail around it already holds
+    /// it to no more than that (ADR-0086 §2). The ceilings are not compared: the chokepoint holds
+    /// a spawn to its own with a cgroup leaf either way.
+    #[must_use]
+    pub fn grants_all_of(&self, jail: &Self) -> bool {
+        let fs: BTreeMap<&Path, FsMode> = self
+            .fs
+            .iter()
+            .map(|(path, mode)| (path.as_path(), *mode))
+            .collect();
+        self.network == jail.network
+            && jail
+                .fs
+                .iter()
+                .all(|(path, mode)| fs.get(path.as_path()).is_some_and(|ours| ours >= mode))
+            && jail.env.iter().all(|name| self.env.contains(name))
+    }
+}
+
 /// An attachment that failed intent validation: an unknown key, a bad `network` entry, an
 /// `env` entry that is not a variable's name, a bad size or a non-string path, or at spawn
 /// a `@{run:KEY}` path this run has no value for. The offline, load-time failure class but
@@ -2058,5 +2080,89 @@ mod tests {
         let record = setting_no_axis();
         let sent = sent_after(&record, vec![widening()]);
         assert!(narrowed(&record, &sent, &BTreeMap::new()).is_err());
+    }
+
+    /// A policy over `fs`, `network` and `env`, with no ceilings.
+    fn granting(fs: &[(&str, FsMode)], network: &[&[&str]], env: &[&str]) -> ResolvedPolicy {
+        ResolvedPolicy {
+            network: network_of(network),
+            fs: fs
+                .iter()
+                .map(|(path, mode)| (PathBuf::from(path), *mode))
+                .collect(),
+            env: env.iter().map(ToString::to_string).collect(),
+            memory: None,
+            swap: None,
+        }
+    }
+
+    #[test]
+    fn a_policy_with_the_jails_grants_and_more_grants_all_of_it() {
+        let jail = granting(
+            &[("/usr/", FsMode::ReadOnly), ("/work/", FsMode::ReadWrite)],
+            &[&["a.example:443"]],
+            &["HOME"],
+        );
+        assert!(jail.grants_all_of(&jail));
+        // The structural dirs a spawn adds, a wider mode and a ceiling change nothing.
+        let mut spawn = granting(
+            &[
+                ("/tmp/日本/", FsMode::ReadWrite),
+                ("/usr/", FsMode::ReadWrite),
+                ("/work/", FsMode::ReadWrite),
+            ],
+            &[&["a.example:443"]],
+            &["HOME", "PATH"],
+        );
+        spawn.memory = Some(1 << 30);
+        assert!(spawn.grants_all_of(&jail));
+    }
+
+    #[test]
+    fn a_policy_narrower_than_the_jail_on_any_axis_does_not_grant_all_of_it() {
+        let jail = granting(
+            &[("/usr/", FsMode::ReadOnly), ("/work/", FsMode::ReadWrite)],
+            &[&["a.example:443"]],
+            &["HOME"],
+        );
+        let narrower = [
+            granting(
+                &[("/usr/", FsMode::ReadOnly)],
+                &[&["a.example:443"]],
+                &["HOME"],
+            ),
+            granting(
+                &[("/usr/", FsMode::ReadOnly), ("/work/", FsMode::ReadOnly)],
+                &[&["a.example:443"]],
+                &["HOME"],
+            ),
+            granting(
+                &[("/usr/", FsMode::ReadOnly), ("/work/", FsMode::ReadWrite)],
+                &[&["a.example:443"], &["b.example:443"]],
+                &["HOME"],
+            ),
+            granting(
+                &[("/usr/", FsMode::ReadOnly), ("/work/", FsMode::ReadWrite)],
+                &[],
+                &["HOME"],
+            ),
+            granting(
+                &[("/usr/", FsMode::ReadOnly), ("/work/", FsMode::ReadWrite)],
+                &[&["a.example:443"]],
+                &[],
+            ),
+            // A path under one of the jail's is not the jail's path.
+            granting(
+                &[
+                    ("/usr/bin/", FsMode::ReadOnly),
+                    ("/work/", FsMode::ReadWrite),
+                ],
+                &[&["a.example:443"]],
+                &["HOME"],
+            ),
+        ];
+        for spawn in narrower {
+            assert!(!spawn.grants_all_of(&jail), "{spawn:?}");
+        }
     }
 }

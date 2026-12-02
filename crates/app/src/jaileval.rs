@@ -10,11 +10,13 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use afkd_bwrap::{BwrapConfiner, JailNet};
 use afkd_engine::daemoncall::DaemonDialer;
 use afkd_engine::eval::{ChildParts, Interpreter, JailChannel};
+use afkd_engine::sandbox::LaunchPlan;
 use afkd_engine::skills::SkillPrep;
 use afkd_plugin_host::plugincall::ProviderSettings;
 use afkd_sandbox::{ConfinementError, Confiner, ResolvedPolicy};
@@ -56,11 +58,57 @@ pub(crate) fn channel_fd(value: Option<&str>) -> Result<RawFd, String> {
 struct RefusingConfiner(String);
 
 impl Confiner for RefusingConfiner {
-    fn confine(
-        &self,
-        _policy: &ResolvedPolicy,
-    ) -> Result<afkd_engine::sandbox::LaunchPlan, ConfinementError> {
+    fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
         Err(ConfinementError::new(self.0.clone()))
+    }
+}
+
+/// The confiner of the spawns of a jail's child (ADR-0086 §2): a spawn whose policy grants all
+/// the jail's own policy does runs in the jail as it is, under the jail's namespaces, mounts
+/// and network, with no `bwrap` of its own, which would hold it to nothing more and cannot
+/// nest on every host. A narrower spawn, or any spawn when the jail's own policy is not known,
+/// is confined by `inner`.
+struct InJail<C> {
+    /// What the jail's own policy grants, as the daemon that started this child composed it.
+    own: Option<ResolvedPolicy>,
+    /// The variables a spawn under the jail's network carries on, which the chokepoint would
+    /// clear: none when the jail has no network filter to nest under.
+    env: Vec<(String, String)>,
+    /// The confiner of a narrower spawn.
+    inner: C,
+}
+
+impl<C: Confiner> InJail<C> {
+    /// The plan of a spawn under `policy` that runs in the jail as it is, or `None` when the
+    /// jail's own policy is not known or grants something `policy` does not.
+    fn as_it_is(&self, policy: &ResolvedPolicy) -> Option<LaunchPlan> {
+        self.own
+            .as_ref()
+            .filter(|own| policy.grants_all_of(own))
+            .map(|_| LaunchPlan {
+                launcher: Vec::new(),
+                env: self.env.clone(),
+            })
+    }
+}
+
+impl<C: Confiner> Confiner for InJail<C> {
+    fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+        match self.as_it_is(policy) {
+            Some(plan) => Ok(plan),
+            None => self.inner.confine(policy),
+        }
+    }
+
+    fn confine_jail_child(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+        match self.as_it_is(policy) {
+            Some(plan) => Ok(plan),
+            None => self.inner.confine_jail_child(policy),
+        }
+    }
+
+    fn jail_images(&self) -> Result<Vec<PathBuf>, ConfinementError> {
+        self.inner.jail_images()
     }
 }
 
@@ -113,12 +161,21 @@ fn serve(args: &[OsString], dialer: Arc<dyn DaemonDialer>) -> Result<(), String>
     let setup = JailSetup::from_args(args)?;
     let channel = JailChannel::connect(Arc::new(SocketLink::new(stream)))?;
 
-    // This process's own spawns nest under the jail it was started in, and ask the daemon for
-    // their cgroup leaves.
+    // This process's own spawns run in the jail it was started in, or nest under it when they
+    // are narrower, and ask the daemon for their cgroup leaves.
     let confiner = BwrapConfiner::new(afkd_binary(), setup.bwrap.clone());
+    let own = setup.own.clone();
     let confiner: Box<dyn Confiner> = match JailNet::from_process_env() {
-        None => Box::new(confiner),
-        Some(Ok(jail)) => Box::new(confiner.with_jail_net(jail)),
+        None => Box::new(InJail {
+            own,
+            env: Vec::new(),
+            inner: confiner,
+        }),
+        Some(Ok(jail)) => Box::new(InJail {
+            own,
+            env: jail.env().to_vec(),
+            inner: confiner.with_jail_net(jail),
+        }),
         Some(Err(why)) => Box::new(RefusingConfiner(why.to_string())),
     };
     let groups = ChildProcessGroups::build(
@@ -190,6 +247,7 @@ fn serve(args: &[OsString], dialer: Arc<dyn DaemonDialer>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use afkd_sandbox::{FsMode, Network};
 
     #[test]
     fn a_channel_fd_is_a_number_past_the_standard_streams() {
@@ -213,5 +271,146 @@ mod tests {
         }
         assert!(channel_fd(None).unwrap_err().contains("is not set"));
         assert!(channel_fd(Some("-1")).unwrap_err().contains("-1"));
+    }
+
+    /// A confiner that plans every spawn as `marker`, `bwrap` and the plan's own kind, and
+    /// gives one image, so a test can tell its plans from the jail's.
+    struct Nesting;
+
+    impl Confiner for Nesting {
+        fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            Ok(LaunchPlan {
+                launcher: vec!["bwrap".to_owned(), "spawn".to_owned()],
+                env: Vec::new(),
+            })
+        }
+
+        fn confine_jail_child(
+            &self,
+            _policy: &ResolvedPolicy,
+        ) -> Result<LaunchPlan, ConfinementError> {
+            Ok(LaunchPlan {
+                launcher: vec!["bwrap".to_owned(), "jail child".to_owned()],
+                env: Vec::new(),
+            })
+        }
+
+        fn jail_images(&self) -> Result<Vec<PathBuf>, ConfinementError> {
+            Ok(vec![PathBuf::from("/usr/bin/afkd")])
+        }
+    }
+
+    /// A policy over `fs` and `env`, with the network the list `network` gives.
+    fn policy(fs: &[(&str, FsMode)], network: &str, env: &[&str]) -> ResolvedPolicy {
+        ResolvedPolicy {
+            network: Network::from_env_value(network).unwrap(),
+            fs: fs
+                .iter()
+                .map(|(path, mode)| (PathBuf::from(path), *mode))
+                .collect(),
+            env: env.iter().map(ToString::to_string).collect(),
+            memory: None,
+            swap: None,
+        }
+    }
+
+    /// The jail's own policy: `/usr/` and a worktree, one host and `HOME`.
+    fn jails() -> ResolvedPolicy {
+        policy(
+            &[
+                ("/usr/", FsMode::ReadOnly),
+                ("/work/日本/", FsMode::ReadWrite),
+            ],
+            "--list a.example:443",
+            &["HOME"],
+        )
+    }
+
+    fn in_jail(own: Option<ResolvedPolicy>) -> InJail<Nesting> {
+        InJail {
+            own,
+            env: vec![(
+                "AFKD_JAIL_NET".to_owned(),
+                "--list a.example:443".to_owned(),
+            )],
+            inner: Nesting,
+        }
+    }
+
+    #[test]
+    fn a_spawn_with_the_jails_own_policy_runs_in_the_jail_with_no_bwrap() {
+        let confiner = in_jail(Some(jails()));
+        // The structural dirs and a ceiling a spawn adds change nothing.
+        let mut spawn = policy(
+            &[
+                ("/tmp/afkd-jail/", FsMode::ReadWrite),
+                ("/usr/", FsMode::ReadOnly),
+                ("/work/日本/", FsMode::ReadWrite),
+            ],
+            "--list a.example:443",
+            &["HOME"],
+        );
+        spawn.memory = Some(1 << 30);
+        for plan in [
+            confiner.confine(&jails()).unwrap(),
+            confiner.confine(&spawn).unwrap(),
+            confiner.confine_jail_child(&spawn).unwrap(),
+        ] {
+            assert!(plan.launcher.is_empty(), "{plan:?}");
+            assert_eq!(plan.env, confiner.env);
+        }
+        assert_eq!(
+            confiner.jail_images().unwrap(),
+            vec![PathBuf::from("/usr/bin/afkd")]
+        );
+    }
+
+    #[test]
+    fn a_narrower_spawn_or_one_in_a_jail_of_unknown_policy_nests() {
+        let narrower = [
+            policy(
+                &[("/usr/", FsMode::ReadOnly)],
+                "--list a.example:443",
+                &["HOME"],
+            ),
+            policy(
+                &[
+                    ("/usr/", FsMode::ReadOnly),
+                    ("/work/日本/", FsMode::ReadOnly),
+                ],
+                "--list a.example:443",
+                &["HOME"],
+            ),
+            policy(
+                &[
+                    ("/usr/", FsMode::ReadOnly),
+                    ("/work/日本/", FsMode::ReadWrite),
+                ],
+                "--list a.example:443 --list b.example:443",
+                &["HOME"],
+            ),
+            policy(
+                &[
+                    ("/usr/", FsMode::ReadOnly),
+                    ("/work/日本/", FsMode::ReadWrite),
+                ],
+                "--list a.example:443",
+                &[],
+            ),
+        ];
+        let confiner = in_jail(Some(jails()));
+        for spawn in &narrower {
+            assert_eq!(confiner.confine(spawn).unwrap().launcher[1], "spawn");
+            assert_eq!(
+                confiner.confine_jail_child(spawn).unwrap().launcher[1],
+                "jail child"
+            );
+        }
+        let unknown = in_jail(None);
+        assert_eq!(unknown.confine(&jails()).unwrap().launcher[1], "spawn");
+        assert_eq!(
+            unknown.confine_jail_child(&jails()).unwrap().launcher[1],
+            "jail child"
+        );
     }
 }

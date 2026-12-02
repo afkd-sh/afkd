@@ -137,9 +137,10 @@ worker :: service(interval) {
     );
 }
 
-/// A program a jail starts runs: on a merged-/usr host the jail child is given the loader at a
-/// path through `/lib64`, and the jail still has `/lib64` as the host's link, so the sandbox
-/// nested in it for the program recreates it and `/bin/sh` finds its loader.
+/// A program a narrower jail starts runs: on a merged-/usr host the jail child is given the
+/// loader at a path through `/lib64`, and the jail still has `/lib64` as the host's link, so the
+/// sandbox nested in it for the inner jail, which passes on fewer variables, recreates it and
+/// `/bin/sh` finds its loader.
 #[test]
 fn a_program_a_jail_starts_finds_its_loader() {
     if !confines() || !nests() {
@@ -152,6 +153,11 @@ box :: jail {
   network    []
   read_only  [ "/usr", "/etc" ]
   read_write [ "{home}" ]
+  env        [ "PATH" ]
+}
+
+inner :: jail {
+  env []
 }
 
 worker :: service(interval) {
@@ -162,9 +168,11 @@ worker :: service(interval) {
     match sh("test ! -f done.marker") {
       Ok(_) => {
         ran := jailed box {
-          match sh("/bin/sh -c 'echo ran'") {
-            Ok(r) => r.stdout
-            Err(e) => "Err #{e.message}"
+          jailed inner {
+            match sh("/bin/sh -c 'echo ran'") {
+              Ok(r) => r.stdout
+              Err(e) => "Err #{e.message}"
+            }
           }
         }
         _ = fs.write_file("results.txt", ran)
@@ -182,6 +190,99 @@ worker :: service(interval) {
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
     let results = std::fs::read_to_string(dir.path().join("results.txt")).unwrap_or_default();
     assert_eq!(results.trim(), "ran", "stderr=\n{stderr}");
+}
+
+/// A `bwrap` that starts a sandbox from the host and refuses one inside a user namespace, as
+/// Ubuntu's `bwrap-userns-restrict` profile does, which `dir` holds at `bin/bwrap`.
+fn plant_bwrap_that_cannot_nest(dir: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let real = which_bwrap();
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("make the bin dir");
+    let wrapper = bin.join("bwrap");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             # the host's own user namespace maps every uid; one bwrap made maps one\n\
+             if ! grep -q 4294967295 /proc/self/uid_map; then\n\
+             echo 'bwrap: No permissions to create a new namespace' >&2\n\
+             exit 1\n\
+             fi\n\
+             exec {} \"$@\"\n",
+            real.display()
+        ),
+    )
+    .expect("write the wrapper");
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
+        .expect("make the wrapper executable");
+    bin
+}
+
+/// Where this host's `bwrap` is, by its `PATH`.
+fn which_bwrap() -> std::path::PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("bwrap"))
+        .find(|candidate| candidate.is_file())
+        .expect("bwrap on the PATH, which confines() found")
+}
+
+/// A spawn with its jail's own policy starts no `bwrap` of its own (ADR-0086 §2): with a `bwrap`
+/// that cannot nest, a jailed block's `git` and `$` line still run.
+#[test]
+fn a_spawn_with_its_jails_own_policy_runs_where_bwrap_cannot_nest() {
+    if !confines() {
+        return;
+    }
+    let dir = dir_with_config("");
+    let bin = plant_bwrap_that_cannot_nest(dir.path());
+    let config = r#"import "afkd"; import "svc:interval"; import "std:fs"
+
+box :: jail {
+  network    []
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{home}" ]
+}
+
+worker :: service(interval) {
+  every    100ms
+  work_dir "{home}"
+
+  on_run proc(run: afkd.Run) {
+    match sh("test ! -f done.marker") {
+      Ok(_) => {
+        git := jailed box {
+          $ touch "日本 line.marker"
+          match sh("git --version") {
+            Ok(_) => "git ran"
+            Err(e) => "Err #{e.message}"
+          }
+        }
+        _ = fs.write_file("results.txt", git)
+        $ touch done.marker
+      }
+      Err(_) => { }
+    }
+  }
+}
+"#;
+    write_config(&dir, config);
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let out = run_observing_with_env(dir.path(), &[("PATH", &path)], DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let results = std::fs::read_to_string(dir.path().join("results.txt")).unwrap_or_default();
+    assert_eq!(results.trim(), "git ran", "stderr=\n{stderr}");
+    assert!(
+        dir.path().join("日本 line.marker").exists(),
+        "the jailed $ line ran; stderr=\n{stderr}"
+    );
 }
 
 /// What the order log holds once a driver has stopped the service `db` and started it again,
