@@ -23,6 +23,6 @@ hook :: proc(_request: afkd.Webhook_Request) { } // error: unknown type "afkd.We
 enter :: proc(_p: afkd.Scope) { } // error: afkd is not imported in this file // hint: add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: afkd.Scope cannot be a parameter or return type
 
 halt :: proc(s: core.Service) { // error: unknown type "core.Service" // hint: write afkd.Service, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-  daemon.stop(s) // error: unknown name "daemon" // hint: did you mean "afkd.stop()"?
-  daemon.reload() // error: unknown name "daemon" // hint: did you mean "afkd.reload()"?
+  daemon.stop(s) // error: unknown name "daemon" // hint: stop is in afkd: afkd.stop
+  daemon.reload() // error: unknown name "daemon" // hint: reload is in afkd: afkd.reload
 }

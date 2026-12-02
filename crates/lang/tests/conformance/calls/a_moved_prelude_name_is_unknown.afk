@@ -10,14 +10,14 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     xs := [ "web", "日本" ]
     m := { blog: 1 }
-    a := contains(xs, "web") // error: unknown name "contains" // hint: did you mean "str.contains()" or "list.contains()"?
-    b := sort(xs) // error: unknown name "sort" // hint: did you mean "list.sort()"?
-    c := reverse(xs) // error: unknown name "reverse" // hint: did you mean "list.reverse()"?
-    d := unique(xs) // error: unknown name "unique" // hint: did you mean "list.unique()"?
-    e := slice(xs, 0) // error: unknown name "slice" // hint: did you mean "str.slice()" or "list.slice()"?
-    f := keys(m) // error: unknown name "keys" // hint: did you mean "map.keys()"?
-    g := values(m) // error: unknown name "values" // hint: did you mean "map.values()"?
-    h := has_key(m, "blog") // error: unknown name "has_key" // hint: did you mean "map.has_key()"?
+    a := contains(xs, "web") // error: unknown name "contains" // hint: contains is in std:str and std:list: str.contains or list.contains
+    b := sort(xs) // error: unknown name "sort" // hint: sort is in std:list: list.sort
+    c := reverse(xs) // error: unknown name "reverse" // hint: reverse is in std:list: list.reverse
+    d := unique(xs) // error: unknown name "unique" // hint: unique is in std:list: list.unique
+    e := slice(xs, 0) // error: unknown name "slice" // hint: slice is in std:str and std:list: str.slice or list.slice
+    f := keys(m) // error: unknown name "keys" // hint: keys is in std:map: map.keys
+    g := values(m) // error: unknown name "values" // hint: values is in std:map: map.values
+    h := has_key(m, "blog") // error: unknown name "has_key" // hint: has_key is in std:map: map.has_key
     delete_key(m, "blog") // error: unknown name "delete_key"
     $ echo #{a} #{int.to_str(len(b))} #{int.to_str(len(c))} #{int.to_str(len(d))} #{int.to_str(len(e))} #{int.to_str(len(f))} #{int.to_str(len(g))} #{h}
   }

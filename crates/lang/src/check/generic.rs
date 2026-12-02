@@ -93,6 +93,7 @@ fn instance_sig(sig: &Signature, types: &[Option<Type>]) -> Signature {
         at: sig.at,
         other: sig.other.clone(),
         vars: Vec::new(),
+        written: sig.written.clone(),
     }
 }
 

@@ -1068,6 +1068,11 @@ X :: BUILDR
 daemon.afk:1:6: error: unknown name "nope"
 X :: nope
      ^^^^
+== resolve/an_unimported_namespace_read_bare_names_its_package ==
+daemon.afk:4:10: error: unknown name "map"
+  return map(xs, keep)
+         ^^^
+  hint: map is in std:list: list.map
 == resolve/null_word ==
 daemon.afk:1:6: error: unknown name "null"
 X :: null
@@ -1107,7 +1112,7 @@ X :: apps.Y
 daemon.afk:2:3: error: unknown name "svc"
   svc.stop()
   ^^^
-  hint: did you mean "afkd.stop()"?
+  hint: stop is in afkd: afkd.stop
 == resolve/bare_sleep ==
 daemon.afk:2:3: error: unknown name "sleep"
   sleep(30s)
@@ -1642,7 +1647,7 @@ daemon.afk:2:13: error: prelude function "sh" is not a value
 daemon.afk:5:3: error: prelude function "queue" is not a value
   queue.set_capacity(heavy, 2)
   ^^^^^
-  hint: did you mean "afkd.set_capacity()"?
+  hint: set_capacity is in afkd: afkd.set_capacity
 == check/range_binds_one_name ==
 daemon.afk:2:10: error: a range binds one name
   for i, j in 0..<3 {
@@ -1800,11 +1805,13 @@ daemon.afk:8:8: error: xs of push is mut, so the call changes it
   push(problems, "x")
        ^^^^^^^^
   hint: write push(mut problems, …)
+  note: push(mut xs: list[str], x: str)
 == check/a_mut_argument_needs_a_mut_parameter ==
 daemon.afk:7:13: error: xs of count is not mut
   _ = count(mut problems)
             ^^^
   hint: drop the mut
+  note: count(xs: list[str]) -> int
 == check/a_mut_argument_has_its_parameters_type ==
 daemon.afk:7:13: error: mut s of clear is a str?, and name is a str
   clear(mut name)
@@ -2270,32 +2277,38 @@ daemon.afk:2:25: error: a positional argument cannot follow a named one
   _ = sh(cwd="/tmp/日本", "ls")
                           ^^^^
   hint: pass positional arguments first
+  note: sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]
 == check/named_only ==
 daemon.afk:2:29: error: timeout is named-only
   _ = sh("cargo test — 日本", timeout)
                               ^^^^^^^
   hint: pass it by name: timeout=timeout
+  note: sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]
 == check/too_many_positional ==
 daemon.afk:3:35: error: fs.read_file takes 1 positional argument
   text := ok(fs.read_file("a.md", "b.md")) ?? ""
                                   ^^^^^^
   hint: remove the extra argument
+  note: fs.read_file(path: str) -> result[str, fs.Error]
 == check/no_parameter ==
 daemon.afk:5:18: error: deploy has no parameter "versoin"
   deploy("prod", versoin="2.0 — 日本")
                  ^^^^^^^
   hint: did you mean "version"?
+  note: deploy(_target: str, ~version: str = "latest")
 == check/passed_twice ==
 daemon.afk:5:23: error: cmd is passed twice
   retry("cargo test", cmd="cargo build")
                       ^^^
   note: the first is here (daemon.afk:5)
   hint: remove one of them
+  note: retry(cmd: str)
 == check/positional_by_name ==
 daemon.afk:5:9: error: cmd is positional
   retry(cmd="cargo test — 日本")
         ^^^
   hint: pass it in its place
+  note: retry(cmd: str)
 == check/expected_a_sized_value ==
 daemon.afk:2:12: error: expected a list, map or str, found int
   n := len(3)
@@ -2310,6 +2323,7 @@ daemon.afk:5:3: error: missing argument target of deploy
   deploy()
   ^^^^^^^^
   note: deploy is declared here (daemon.afk:1)
+  note: deploy(target: str)
 == check/doc_item_names_no_parameter ==
 daemon.afk:4:1: error: "nmae" in the Parameters block names no parameter of run_check
 ///   nmae : The target.
@@ -2350,6 +2364,7 @@ daemon.afk:4:8: error: missing argument p of fn.partial
   f := fn.partial()
        ^^^^^^^^^^^^
   hint: name a proc declared with ::, as in fn.partial(comment, card=card)
+  note: fn.partial(p, param=value, …) -> proc(…)
 == check/fn_partial_proc_by_name ==
 daemon.afk:6:19: error: p is positional
   f := fn.partial(p=shout)

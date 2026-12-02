@@ -425,8 +425,28 @@ impl StdFn {
         Self { faults, ..self }
     }
 
-    /// The signature a call binds against.
+    /// The signature a call binds against, with the text `afkd doc` prints for it.
     pub(crate) fn signature(&self) -> Signature {
+        Signature {
+            written: Some(lexicon::written(self)),
+            ..self.bare_signature()
+        }
+    }
+
+    /// The return types: the `ret`, with the `error` it can fail with as a `result`.
+    pub(crate) fn rets(&self) -> Vec<Type> {
+        self.ret
+            .map(|ret| ret.ty(self.agent))
+            .map(|ret| match self.error {
+                Some(error) => Type::Result(Box::new(ret), Box::new(error.ty())),
+                None => ret,
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// The signature a call binds against, without the text `afkd doc` prints for it.
+    fn bare_signature(&self) -> Signature {
         let params = self
             .params
             .iter()
@@ -444,19 +464,13 @@ impl StdFn {
                 ty_at: None,
             })
             .collect();
-        let rets = self
-            .ret
-            .map(|ret| ret.ty(self.agent))
-            .map(|ret| match self.error {
-                Some(error) => Type::Result(Box::new(ret), Box::new(error.ty())),
-                None => ret,
-            });
         Signature {
             params,
-            rets: rets.into_iter().collect(),
+            rets: self.rets(),
             at: None,
             other: None,
             vars: Vec::new(),
+            written: None,
         }
     }
 
@@ -734,7 +748,7 @@ const WEIGHT: StdParam = named_default("weight", StdTy::Int, "1")
 /// What a service's `queue heavy(…)` binds its arguments against: the prelude `queue`'s
 /// place, without the lane, which the call's callee names (§9.2).
 pub(crate) fn queue_place() -> Signature {
-    fun(None, "queue", &[PRIORITY, WEIGHT], None, "").signature()
+    fun(None, "queue", &[PRIORITY, WEIGHT], None, "").bare_signature()
 }
 
 /// A pattern call's first parameters: the pattern, then the text it reads (§14.14).
@@ -4278,6 +4292,11 @@ mod tests {
         let push = lookup(Some("list"), "push").unwrap();
         assert!(!push.at_load);
         let sig = push.signature();
+        assert_eq!(
+            sig.written.as_deref(),
+            Some("list.push(mut xs: list[T], x: T)")
+        );
+        assert_eq!(queue_place().written, None);
         assert_eq!(sig.rets, []);
         assert!(sig.params[0].mutable);
         assert!(matches!(sig.params[0].ty, ParamTy::AnyList));

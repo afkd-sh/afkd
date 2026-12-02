@@ -19,13 +19,13 @@ web :: service(manual) {
 
 upkeep :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    svc.start(web) // error: unknown name "svc" // hint: did you mean "afkd.start()"?
-    svc.stop(web) // error: unknown name "svc" // hint: did you mean "afkd.stop()"?
-    svc.restart(web) // error: unknown name "svc" // hint: did you mean "afkd.restart()"?
-    svc.run(web) // error: unknown name "svc" // hint: did you mean "afkd.run()"?
-    queue.set_capacity(heavy, 1) // error: prelude function "queue" is not a value // hint: did you mean "afkd.set_capacity()"?
-    queue.reset_capacity(heavy) // error: prelude function "queue" is not a value // hint: did you mean "afkd.reset_capacity()"?
-    daemon.reload() // error: unknown name "daemon" // hint: did you mean "afkd.reload()"?
-    core.quit() // error: unknown name "core" // hint: did you mean "afkd.quit()"?
+    svc.start(web) // error: unknown name "svc" // hint: start is in afkd: afkd.start
+    svc.stop(web) // error: unknown name "svc" // hint: stop is in afkd: afkd.stop
+    svc.restart(web) // error: unknown name "svc" // hint: restart is in afkd: afkd.restart
+    svc.run(web) // error: unknown name "svc" // hint: run is in afkd: afkd.run
+    queue.set_capacity(heavy, 1) // error: prelude function "queue" is not a value // hint: set_capacity is in afkd: afkd.set_capacity
+    queue.reset_capacity(heavy) // error: prelude function "queue" is not a value // hint: reset_capacity is in afkd: afkd.reset_capacity
+    daemon.reload() // error: unknown name "daemon" // hint: reload is in afkd: afkd.reload
+    core.quit() // error: unknown name "core" // hint: quit is in afkd: afkd.quit
   }
 }

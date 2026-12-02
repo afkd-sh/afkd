@@ -7,11 +7,11 @@
 use std::fmt::Write as _;
 
 use super::{short_of, EntryDoc, PackageDoc};
-use crate::ast::{doc_text, Decl, DeclValue, DefKind, Item};
+use crate::ast::{doc_text, Decl, DeclValue, DefKind, Item, Proc};
 use crate::check::Checked;
 use crate::diag::Span;
 use crate::doc::proc_description;
-use crate::package::{PackageOrigin, Program};
+use crate::package::{LoadedPackage as Package, PackageOrigin, Program};
 use crate::resolve::Resolved;
 use crate::schema::Secrets;
 use crate::Value;
@@ -52,16 +52,9 @@ pub(crate) fn config_packages(
     main.into_iter()
         .chain(others)
         .map(|(key, package)| {
-            let path = match &package.origin {
-                PackageOrigin::ConfPack { plugin } => plugin.clone(),
-                PackageOrigin::Tree => package.name.clone(),
-            };
+            let path = package_path(package);
             let short = short_of(&path).to_owned();
-            let qualifier = if key == "main" {
-                String::new()
-            } else {
-                format!("{short}.")
-            };
+            let qualifier = qualifier(key, package);
             let mut entries = Vec::new();
             for file in package.files.iter().filter(|file| !file.test) {
                 let source = program.source(file.id).text();
@@ -86,6 +79,44 @@ pub(crate) fn config_packages(
             }
         })
         .collect()
+}
+
+/// The name `package` is shown by: the install name of a conf pack, else its own.
+fn package_path(package: &Package) -> String {
+    match &package.origin {
+        PackageOrigin::ConfPack { plugin } => plugin.clone(),
+        PackageOrigin::Tree => package.name.clone(),
+    }
+}
+
+/// What a name of the package `key` is written after: nothing for `main`, else the short name
+/// of its path or conf-pack install, and a `.`.
+pub(crate) fn qualifier(key: &str, package: &Package) -> String {
+    if key == "main" {
+        String::new()
+    } else {
+        format!("{}.", short_of(&package_path(package)))
+    }
+}
+
+/// The signature of `proc`, declared as `decl` in the file whose text is `source`, in a
+/// package whose names are written after `qualifier`, as the source writes it, on one line:
+/// `apps.deploy(target: str, ~version := "1") -> bool`.
+pub(crate) fn proc_signature(source: &str, qualifier: &str, decl: &Decl, proc: &Proc) -> String {
+    let text = |span: Span| flat(source.get(span.start..span.end).unwrap_or_default());
+    let params: Vec<String> = proc.params.iter().map(|p| text(p.span)).collect();
+    let rets: Vec<String> = proc.rets.iter().map(|ty| text(ty.span)).collect();
+    let ret = if rets.is_empty() {
+        String::new()
+    } else {
+        format!(" -> {}", rets.join(", "))
+    };
+    format!(
+        "{qualifier}{}{}({}){ret}",
+        decl.name.name,
+        Cx::type_params(decl),
+        params.join(", ")
+    )
 }
 
 /// What an entry is cut from: the file's text, the package's qualifier and what the
@@ -156,18 +187,7 @@ impl Cx<'_, '_> {
         };
         let (signature, summary, full) = match &decl.value {
             DeclValue::Proc(proc) => {
-                let params: Vec<String> = proc.params.iter().map(|p| self.text(p.span)).collect();
-                let rets: Vec<String> = proc.rets.iter().map(|ty| self.text(ty.span)).collect();
-                let ret = if rets.is_empty() {
-                    String::new()
-                } else {
-                    format!(" -> {}", rets.join(", "))
-                };
-                let signature = format!(
-                    "{q}{name}{}({}){ret}",
-                    Self::type_params(decl),
-                    params.join(", ")
-                );
+                let signature = proc_signature(self.source, q, decl, proc);
                 let full = format!("{signature}{}", described(&Self::whole_doc(decl)));
                 (signature, proc_description(&decl.trivia), full)
             }

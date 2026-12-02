@@ -1,0 +1,21 @@
+// case: fail
+// spec: 12.6, 12.5, 13.3, 14.24, 14.19, 3.6
+// A bare name no package of the file declares is reported with the packages that do: the
+// user packages and the plugins the file imports, by the name it calls them, then the std
+// packages, imported or not, by the name the file binds them, with each one's path:
+// `filter is in std:list: list.filter`, `lists.filter` under `as lists`, and where
+// two std packages hold the name, both, `str.contains or list.contains`. A std namespace read
+// bare, `map(xs, f)`, is that unknown name too (plain.afk), and with its import it is the
+// namespace that is not a value, with the same hint (imported_namespace.afk). A name read off an
+// unknown one, `svc.stop()`, is the std function it was.
+import "afkd"; import "svc:manual"
+import "apps"
+import "@test/locker"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    _ = build("web") // error: unknown name "build" // hint: build is in apps: apps.build
+    _ = release("x") // error: unknown name "release" // hint: release is in @test/locker: locker.release
+    svc.stop(site) // error: unknown name "svc" // hint: stop is in afkd: afkd.stop
+  }
+}

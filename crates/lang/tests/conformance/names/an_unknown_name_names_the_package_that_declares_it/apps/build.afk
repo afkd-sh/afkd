@@ -1,0 +1,3 @@
+build :: proc(target: str) -> str {
+  target
+}

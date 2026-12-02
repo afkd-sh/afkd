@@ -1,0 +1,17 @@
+// case: fail
+// spec: 3.7, 14.19, 14.24
+// A call to a std function with a wrong argument, a missing one, one too many, a name the
+// function does not take, a missing `mut` or a stray one, is reported with the function's
+// signature in a `note:`, written as `afkd doc` prints it, so the fix is read from the
+// message alone.
+import "std:list"; import "std:str"
+
+go :: proc(text: str) {
+  mut names := [ "a" ]
+  mut loose := " a "
+  list.push(mut names) // error: missing argument x of list.push // note: list.push(mut xs: list[T], x: T)
+  _ = str.trim(text, 1) // error: str.trim takes 1 positional argument // hint: remove the extra argument // note: str.trim(s: str) -> str
+  _ = sh("make", timout=5m) // error: sh has no parameter "timout" // hint: did you mean "timeout"? // note: sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]
+  list.push(names, "a") // error: xs of list.push is mut, so the call changes it // hint: write list.push(mut names, …) // note: list.push(mut xs: list[T], x: T)
+  _ = str.trim(mut loose) // error: s of str.trim is not mut // hint: drop the mut // note: str.trim(s: str) -> str
+}

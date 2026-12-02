@@ -826,10 +826,17 @@ pub(crate) fn alias_for(package: PackageRef) -> String {
 /// What a message calls the std package a value target `ns` names: a std namespace when
 /// code reads values off it, else a std package.
 pub(crate) fn noun(ns: &str, agents: &'static [AgentDecl]) -> &'static str {
-    match by_name(ns, agents) {
-        Some(package) if !package.namespace() => "std package",
-        _ => "std namespace",
+    if is_namespace(ns, agents) {
+        "std namespace"
+    } else {
+        "std package"
     }
+}
+
+/// Whether the std package a value target `ns` names is one code reads values off: a
+/// namespace. A name no package has is read as one.
+pub(crate) fn is_namespace(ns: &str, agents: &'static [AgentDecl]) -> bool {
+    by_name(ns, agents).is_none_or(PackageRef::namespace)
 }
 
 /// The error for the std package a value target `ns` names, which the file binds as

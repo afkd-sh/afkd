@@ -30,5 +30,5 @@ notes :: proc() -> str {
 }
 
 stopped :: proc() {
-  svc.stop() // error: unknown name "svc" // hint: did you mean "std_daemon.stop()"?
+  svc.stop() // error: unknown name "svc" // hint: stop is in afkd: std_daemon.stop
 }

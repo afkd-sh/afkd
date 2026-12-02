@@ -1370,6 +1370,11 @@ fn cases() -> Vec<Case> {
         )
         .bare("nothing visible is near it, and a guess would mislead"),
         main_case(
+            "resolve/an_unimported_namespace_read_bare_names_its_package",
+            "unknown name \"map\"",
+            "import \"std:list\"\n\ngo :: proc(xs: list[str], keep: proc(x: str) -> bool) -> list[str] {\n  return map(xs, keep)\n}\n",
+        ),
+        main_case(
             "resolve/null_word",
             "unknown name \"null\"",
             "X :: null\n",
@@ -4272,7 +4277,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 535;
+const SITES: usize = 536;
 
 #[test]
 fn the_catalogue_covers_every_site() {

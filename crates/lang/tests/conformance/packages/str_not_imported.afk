@@ -9,18 +9,18 @@ import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 tidy :: service(manual) {
   on_run proc(_run: afkd.Run) {
     a := str.split("a,b", ",") // error: str is not imported in this file // hint: add import "std:str" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-    b := split("a,b", ",") // error: unknown name "split" // hint: did you mean "str.split()"?
-    c := trim("  ü ") // error: unknown name "trim" // hint: did you mean "str.trim()"?
-    d := lines("a\nb") // error: unknown name "lines" // hint: did you mean "str.lines()"?
-    e := lower("ÅSA") // error: unknown name "lower" // hint: did you mean "str.lower()"?
-    f := upper("straße") // error: unknown name "upper" // hint: did you mean "str.upper()"?
-    g := starts_with("afk-12", "afk-") // error: unknown name "starts_with" // hint: did you mean "str.starts_with()"?
-    h := ends_with("notes.md", ".md") // error: unknown name "ends_with" // hint: did you mean "str.ends_with()"?
-    i := join([ "a", "日本" ], ", ") // error: unknown name "join" // hint: did you mean "path.join()" or "str.join()"?
-    j := replace("rapport — 日本", "日本", "ü") // error: unknown name "replace" // hint: did you mean "re.replace()" or "str.replace()"?
+    b := split("a,b", ",") // error: unknown name "split" // hint: split is in std:str: str.split
+    c := trim("  ü ") // error: unknown name "trim" // hint: trim is in std:str: str.trim
+    d := lines("a\nb") // error: unknown name "lines" // hint: lines is in std:str: str.lines
+    e := lower("ÅSA") // error: unknown name "lower" // hint: lower is in std:str: str.lower
+    f := upper("straße") // error: unknown name "upper" // hint: upper is in std:str: str.upper
+    g := starts_with("afk-12", "afk-") // error: unknown name "starts_with" // hint: starts_with is in std:str: str.starts_with
+    h := ends_with("notes.md", ".md") // error: unknown name "ends_with" // hint: ends_with is in std:str: str.ends_with
+    i := join([ "a", "日本" ], ", ") // error: unknown name "join" // hint: join is in std:path and std:str: path.join or str.join
+    j := replace("rapport — 日本", "日本", "ü") // error: unknown name "replace" // hint: replace is in std:re and std:str: re.replace or str.replace
     k := list.contains("rapport — 日本", "日本") // error: list is not imported in this file // hint: add import "std:list" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: expected a list, found str // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
-    l := trim_start("  a b \n") // error: unknown name "trim_start" // hint: did you mean "str.trim_start()"?
-    m := trim_end("  a b \n") // error: unknown name "trim_end" // hint: did you mean "str.trim_end()"?
+    l := trim_start("  a b \n") // error: unknown name "trim_start" // hint: trim_start is in std:str: str.trim_start
+    m := trim_end("  a b \n") // error: unknown name "trim_end" // hint: trim_end is in std:str: str.trim_end
     $ echo #{int.to_str(len(a))} #{int.to_str(len(b))} #{c} #{int.to_str(len(d))} #{e} #{f} #{g} #{h} #{i} #{j} #{bool.to_str(k)} #{l} #{m}
   }
 }

@@ -8,9 +8,9 @@ import "afkd"; import "svc:manual"; import "std:bool"
 ship :: service(manual) {
   on_run proc(_run: afkd.Run) {
     _ = git.checkout("feat/日本 it's") // error: git is not imported in this file // hint: add import "std:git" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-    f := checkout("main") // error: unknown name "checkout" // hint: did you mean "git.checkout()"?
-    g := add([ "notes — メモ.md" ]) // error: unknown name "add" // hint: did you mean "git.add()" or "time.add()"?
-    h, _ := rev_parse("HEAD") // error: unknown name "rev_parse" // hint: did you mean "git.rev_parse()"?
+    f := checkout("main") // error: unknown name "checkout" // hint: checkout is in std:git: git.checkout
+    g := add([ "notes — メモ.md" ]) // error: unknown name "add" // hint: add is in std:git and std:time: git.add or time.add
+    h, _ := rev_parse("HEAD") // error: unknown name "rev_parse" // hint: rev_parse is in std:git: git.rev_parse
     $ echo #{bool.to_str(f == nil)} #{bool.to_str(g == nil)} #{h}
   }
 }

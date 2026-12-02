@@ -150,26 +150,31 @@ fn params_text(call: &CallSchema) -> String {
 }
 
 /// `<leaf>.<name>(params) -> result[nil, <leaf>.Error]`, or the result of what it returns.
-fn action_entry(leaf: &str, name: &str, call: &CallSchema) -> EntryDoc {
+pub(crate) fn action_signature(leaf: &str, name: &str, call: &CallSchema) -> String {
     let returns = match &call.returns {
         Some(ParamType::Value(ty)) => shown(ty),
         Some(ParamType::Handle(ty) | ParamType::Run(ty)) => ty.to_string(),
         None => "nil".to_owned(),
     };
-    let signature = format!(
+    format!(
         "{leaf}.{name}({}) -> result[{returns}, {leaf}.Error]",
         params_text(call)
-    );
-    entry(name, signature, "")
+    )
 }
 
 /// `with <leaf>.<name>(params)`.
+pub(crate) fn withable_signature(leaf: &str, name: &str, call: &CallSchema) -> String {
+    format!("with {leaf}.{name}({})", params_text(call))
+}
+
+/// The entry of action `name` of plugin `leaf`.
+fn action_entry(leaf: &str, name: &str, call: &CallSchema) -> EntryDoc {
+    entry(name, action_signature(leaf, name, call), "")
+}
+
+/// The entry of withable `name` of plugin `leaf`.
 fn withable_entry(leaf: &str, name: &str, call: &CallSchema) -> EntryDoc {
-    entry(
-        name,
-        format!("with {leaf}.{name}({})", params_text(call)),
-        "",
-    )
+    entry(name, withable_signature(leaf, name, call), "")
 }
 
 /// A setting of a kind: its name, type, and whether it is required or what it defaults to.

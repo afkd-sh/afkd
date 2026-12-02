@@ -1569,6 +1569,9 @@ pub(crate) struct Signature {
     /// first other declared agent kind's, for the call that makes an agent of one (§9.2), or
     /// the declared kinds' `effort`, for a call to an agent of a plugin kind (§9.3).
     pub(crate) other: Option<OtherKind>,
+    /// The signature as `afkd doc` prints it, which a load error about an argument writes
+    /// under it; `None` for a callee `afkd doc` has no entry for.
+    pub(crate) written: Option<String>,
 }
 
 /// Names some other callee takes than a [`Signature`]'s, and how an argument by one of

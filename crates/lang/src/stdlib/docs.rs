@@ -146,6 +146,28 @@ mod tests {
         assert!(!map.full.contains("Errors:"), "{}", map.full);
     }
 
+    /// The text a load error about a call writes under it is the entry's signature, for every
+    /// function of every package, so the error and `afkd doc` print one datum.
+    #[test]
+    fn every_function_signature_is_written_as_its_entry_is() {
+        let agents = crate::agent::fixture();
+        let fns = FUNCTIONS
+            .iter()
+            .copied()
+            .chain(agents.iter().flat_map(agent_fns));
+        let mut count = 0;
+        for f in fns {
+            assert_eq!(
+                f.signature().written,
+                Some(function_entry(&f).signature),
+                "{}",
+                f.qualified()
+            );
+            count += 1;
+        }
+        assert!(count > FUNCTIONS.len());
+    }
+
     #[test]
     fn a_fallible_function_entry_names_its_error() {
         let read = entries_of("fs")

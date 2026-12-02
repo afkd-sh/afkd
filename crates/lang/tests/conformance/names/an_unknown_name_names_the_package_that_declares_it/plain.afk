@@ -1,0 +1,13 @@
+import "std:list"
+
+keep :: proc(x: str) -> bool {
+  x != ""
+}
+
+plain :: proc(xs: list[str]) -> list[str] {
+  filter(xs, keep) // error: unknown name "filter" // hint: filter is in std:list: list.filter
+}
+
+mapped :: proc(xs: list[str]) -> list[str] {
+  map(xs, keep) // error: unknown name "map" // hint: map is in std:list: list.map
+}

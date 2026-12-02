@@ -11,8 +11,9 @@ use crate::agent::AgentDecl;
 use crate::collection;
 use crate::suggest::find_name;
 
-pub(crate) use config::config_packages;
+pub(crate) use config::{config_packages, proc_signature, qualifier};
 pub use plugin::plugin_packages;
+pub(crate) use plugin::{action_signature, withable_signature};
 
 mod config;
 mod kinds;

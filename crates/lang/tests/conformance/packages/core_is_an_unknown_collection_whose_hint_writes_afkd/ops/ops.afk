@@ -1,5 +1,5 @@
 import "core:daemon" // error: unknown collection "core" // hint: write import "afkd"
 
 refresh :: proc() {
-  _ = daemon.reload() // error: unknown name "daemon" // hint: did you mean "afkd.reload()"?
+  _ = daemon.reload() // error: unknown name "daemon" // hint: reload is in afkd: afkd.reload
 }

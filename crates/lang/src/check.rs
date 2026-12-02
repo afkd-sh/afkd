@@ -37,6 +37,7 @@ use crate::package::{
     MAIN,
 };
 use crate::parser::{self, MAX_DEPTH};
+use crate::pkgdoc;
 use crate::re::{self, PatternErrorKind, SyntaxFault};
 use crate::reply::ReplyShape;
 use crate::resolve::{
@@ -2721,6 +2722,7 @@ impl<'a> Checker<'a> {
                 }
             })
             .collect();
+        let written = self.written_proc(sc.file, decl, proc);
         let sig = Rc::new(Signature {
             params,
             rets: proc
@@ -2731,10 +2733,33 @@ impl<'a> Checker<'a> {
             at: Some((sc.file, decl.name.span)),
             other: None,
             vars: type_vars(sc.file, decl),
+            written,
         });
         self.sig_building.remove(&key(decl));
         self.sigs.insert(key(decl), Rc::clone(&sig));
         sig
+    }
+
+    /// Top-level proc `decl`'s signature as `afkd doc` prints it, `apps.deploy(target: str)`;
+    /// `None` for a local proc and a proc of a test file, which it has no entry for.
+    fn written_proc(&self, file: FileId, decl: &ast::Decl, proc: &Proc) -> Option<String> {
+        if self
+            .resolved
+            .locals
+            .defs
+            .contains_key(&(file, decl.name.span.start))
+        {
+            return None;
+        }
+        let pkg = self.sites.get(&key(decl))?.pkg;
+        let package = self.program.packages.get(pkg)?;
+        // `afkd doc` has no entry for what a test file declares.
+        if package.files.iter().any(|f| f.id == file && f.test) {
+            return None;
+        }
+        let qualifier = pkgdoc::qualifier(pkg, package);
+        let source = self.program.source(file).text();
+        Some(pkgdoc::proc_signature(source, &qualifier, decl, proc))
     }
 
     /// The type of `name := default`, a parameter's or a struct field's: its default's,
@@ -7947,10 +7972,14 @@ impl<'a> Checker<'a> {
             });
             let made = call.returns.as_ref().map_or(Type::Nil, ParamType::ty);
             let ret = Type::Result(Box::new(made), Box::new(error));
-            return Callee::Action(Rc::new(plugin_sig(call, ret)), call);
+            let leaf = pkgdoc::short_of(plugin.install);
+            let written = pkgdoc::action_signature(leaf, &member.name, call);
+            return Callee::Action(Rc::new(plugin_sig(call, ret, written)), call);
         }
         if let Some(call) = plugin.schema.withables.get(&member.name) {
-            return Callee::Action(Rc::new(plugin_sig(call, Type::Scope)), call);
+            let leaf = pkgdoc::short_of(plugin.install);
+            let written = pkgdoc::withable_signature(leaf, &member.name, call);
+            return Callee::Action(Rc::new(plugin_sig(call, Type::Scope, written)), call);
         }
         if member.name == stdlib::SESSION && !plugin.schema.workers.is_empty() {
             self.no_sessions(sc, root, plugin, member);
@@ -8512,14 +8541,12 @@ impl<'a> Checker<'a> {
             let slot = match &arg.name {
                 None => {
                     if named {
-                        self.push(
-                            sc.file,
-                            Diagnostic::error(
-                                arg.span,
-                                "a positional argument cannot follow a named one",
-                            )
-                            .hint("pass positional arguments first"),
-                        );
+                        let diag = Diagnostic::error(
+                            arg.span,
+                            "a positional argument cannot follow a named one",
+                        )
+                        .hint("pass positional arguments first");
+                        self.push(sc.file, signed(diag, sig));
                     }
                     // Still bound where it can be, so its parameter is not reported
                     // missing as well.
@@ -8569,7 +8596,7 @@ impl<'a> Checker<'a> {
                             &named_only,
                             positional.len(),
                         );
-                        self.push(sc.file, diag);
+                        self.push(sc.file, signed(diag, sig));
                         continue;
                     }
                     slot
@@ -8599,8 +8626,13 @@ impl<'a> Checker<'a> {
                                 } else {
                                     format!("{shown} has no parameter \"{from}\"")
                                 };
-                                Diagnostic::error(name.span, message)
-                                    .hint(format!("write {to}={value}"))
+                                let diag = Diagnostic::error(name.span, message)
+                                    .hint(format!("write {to}={value}"));
+                                if from == TOOLS {
+                                    diag
+                                } else {
+                                    signed(diag, sig)
+                                }
                             } else if from == TOOLS {
                                 takes_no_tools(
                                     shown,
@@ -8609,7 +8641,7 @@ impl<'a> Checker<'a> {
                                     KindForm::Call,
                                 )
                             } else {
-                                no_parameter(sig, shown, name, None, &spellings)
+                                signed(no_parameter(sig, shown, name, None, &spellings), sig)
                             };
                             self.push(sc.file, diag);
                             continue;
@@ -8630,7 +8662,7 @@ impl<'a> Checker<'a> {
                         }
                         let near = nearest(&name.name, &spellings);
                         misspelt.extend(near.and_then(|n| spellings.iter().position(|s| *s == n)));
-                        let diag = no_parameter(sig, shown, name, near, &spellings);
+                        let diag = signed(no_parameter(sig, shown, name, near, &spellings), sig);
                         self.push(sc.file, diag);
                         None
                     }
@@ -8639,15 +8671,13 @@ impl<'a> Checker<'a> {
                             named = true;
                             let note =
                                 format!("the first is here {}", self.at(sc.file, first.span));
-                            self.push(
-                                sc.file,
-                                Diagnostic::error(
-                                    name.span,
-                                    format!("{} is passed twice", name.name),
-                                )
-                                .note(note)
-                                .hint("remove one of them"),
-                            );
+                            let diag = Diagnostic::error(
+                                name.span,
+                                format!("{} is passed twice", name.name),
+                            )
+                            .note(note)
+                            .hint("remove one of them");
+                            self.push(sc.file, signed(diag, sig));
                             None
                         }
                         None if params[i].named_only => {
@@ -8657,14 +8687,12 @@ impl<'a> Checker<'a> {
                         None => {
                             // Bound as the positional argument it is, so a positional
                             // one after it is not reported as well.
-                            self.push(
-                                sc.file,
-                                Diagnostic::error(
-                                    name.span,
-                                    format!("{} is positional", name.name),
-                                )
-                                .hint("pass it in its place"),
-                            );
+                            let diag = Diagnostic::error(
+                                name.span,
+                                format!("{} is positional", name.name),
+                            )
+                            .hint("pass it in its place");
+                            self.push(sc.file, signed(diag, sig));
                             if positional.get(next) == Some(&i) {
                                 next += 1;
                             }
@@ -8680,7 +8708,7 @@ impl<'a> Checker<'a> {
             bound[i] = Some(arg);
             let param = &params[i];
             let reported = self.diags.len();
-            let place = self.mut_mark(sc, args, at, param, shown);
+            let place = self.mut_mark(sc, args, at, param, shown, sig);
             let typed = self.diags.len();
             let pos = Pos {
                 bare_word: words.note(Some(param)),
@@ -9031,7 +9059,7 @@ impl<'a> Checker<'a> {
             if let Some((file, at)) = sig.at {
                 diag = diag.note(format!("{shown} is declared here {}", self.at(file, at)));
             }
-            self.push(sc.file, diag);
+            self.push(sc.file, signed(diag, sig));
         }
         Bound {
             args: bound,
@@ -9057,15 +9085,14 @@ impl<'a> Checker<'a> {
         at: usize,
         param: &SigParam,
         shown: &str,
+        sig: &Signature,
     ) -> Option<Type> {
         let arg = &args[at];
         match (arg.mutable, param.mutable) {
             (Some(mark), false) => {
-                self.push(
-                    sc.file,
-                    Diagnostic::error(mark, format!("{} of {shown} is not mut", param.name))
-                        .hint("drop the mut"),
-                );
+                let diag = Diagnostic::error(mark, format!("{} of {shown} is not mut", param.name))
+                    .hint("drop the mut");
+                self.push(sc.file, signed(diag, sig));
                 None
             }
             (None, true) => {
@@ -9076,14 +9103,12 @@ impl<'a> Checker<'a> {
                     .map_or(String::new(), |n| format!("{}=", n.name));
                 let before = if at > 0 { "…, " } else { "" };
                 let after = if at + 1 < args.len() { ", …" } else { "" };
-                self.push(
-                    sc.file,
-                    Diagnostic::error(
-                        arg.value.span,
-                        format!("{} of {shown} is mut, so the call changes it", param.name),
-                    )
-                    .hint(format!("write {shown}({before}{name}mut {text}{after})")),
-                );
+                let diag = Diagnostic::error(
+                    arg.value.span,
+                    format!("{} of {shown} is mut, so the call changes it", param.name),
+                )
+                .hint(format!("write {shown}({before}{name}mut {text}{after})"));
+                self.push(sc.file, signed(diag, sig));
                 None
             }
             (Some(_), true) => {
@@ -10404,6 +10429,16 @@ fn value_sig(sig: &ProcSig) -> Signature {
         at: None,
         other: None,
         vars: Vec::new(),
+        written: None,
+    }
+}
+
+/// `diag` with a note that writes the callee's signature as `afkd doc` prints it, when it
+/// has an entry there.
+fn signed(diag: Diagnostic, sig: &Signature) -> Diagnostic {
+    match &sig.written {
+        Some(written) => diag.note(written.clone()),
+        None => diag,
     }
 }
 
@@ -10584,8 +10619,9 @@ pub(crate) fn plugin_type_value(
 }
 
 /// What a call of the plugin action or withable the manifest declares as `call` binds
-/// against (§16.3): its parameters as declared, returning `ret`.
-fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
+/// against (§16.3): its parameters as declared, returning `ret`, written as `afkd doc`
+/// writes it, `written`.
+fn plugin_sig(call: &CallSchema, ret: Type, written: String) -> Signature {
     let params = call
         .params
         .iter()
@@ -10612,6 +10648,7 @@ fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
         at: None,
         other: None,
         vars: Vec::new(),
+        written: Some(written),
     }
 }
 

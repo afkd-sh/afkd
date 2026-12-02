@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"; import "std:os" as host
 
 finder :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    p := platform() // error: unknown name "platform" // hint: did you mean "host.platform()"?
+    p := platform() // error: unknown name "platform" // hint: platform is in std:os: host.platform
     w := os.which("git") // error: unknown name "os" // hint: this file imports "std:os" as host: write host.which
     $ echo #{p} #{w ?? "日本 ✓"}
   }

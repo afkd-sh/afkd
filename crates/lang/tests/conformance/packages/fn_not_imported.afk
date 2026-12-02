@@ -9,7 +9,7 @@ age :: proc(n: int) -> int { n }
 order :: service(manual) {
   on_run proc(_run: afkd.Run) {
     a := fn.compose(age, age) // error: fn is not imported in this file // hint: add import "std:fn" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-    b := sort_by([ 3, 1 ], age) // error: unknown name "sort_by" // hint: did you mean "list.sort_by()"?
+    b := sort_by([ 3, 1 ], age) // error: unknown name "sort_by" // hint: sort_by is in std:list: list.sort_by
     $ echo #{int.to_str(a(1))} #{int.to_str(len(b))} — 日本
   }
 }

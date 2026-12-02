@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"; import "std:git"; import "std:list" as lists
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     mut names := [ "a" ]
-    push(names, "日本") // error: unknown name "push" // hint: did you mean "lists.push()"?
+    push(names, "日本") // error: unknown name "push" // hint: push is in std:list: lists.push
     list.push(names, "b") // error: unknown name "list" // hint: this file imports "std:list" as lists: write lists.push
     lists.push(mut names, "✓")
     $ echo #{int.to_str(len(names))}

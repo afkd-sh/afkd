@@ -1,0 +1,31 @@
+// case: fail
+// spec: 12.6, 5.1, 10.1, 11.2
+// A name that no package, enum, struct or service kind has, and is a few letters from one
+// that it does, is reported with that nearest as a `did you mean`: a package's name with
+// where it is declared, a std namespace's member, an enum's member, a struct's field, and a
+// service's setting or slot.
+import "afkd"; import "svc:interval"
+import "apps"
+import "std:list"
+
+Target :: enum { Staging, Production }
+
+Repo :: struct { path: str }
+
+shout :: proc(x: str) -> str {
+  x
+}
+
+go :: proc(xs: list[str], repo: Repo) {
+  _ = apps.biuld("web") // error: package apps has no name "biuld" // hint: did you mean "build" (apps/build.afk:1)?
+  _ = list.maps(xs, shout) // error: std namespace list has no member "maps" // hint: did you mean "map"?
+  _t := Target.Stagng // error: Target has no member "Stagng" // hint: did you mean Target.Staging?
+  _ = repo.pth // error: Repo has no field "pth" // hint: did you mean "path"?
+}
+
+tick :: service(interval) {
+  evrey 5m // error: unknown setting "evrey" for service(interval) // hint: did you mean "every"?
+  on_rn proc(_run: afkd.Run) { // error: unknown setting "on_rn" for service(interval) // hint: did you mean "on_run"?
+    $ echo tick
+  }
+}

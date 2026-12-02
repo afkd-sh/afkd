@@ -32,7 +32,7 @@ use crate::parser::{self, LIST_TYPE, MAP_TYPE, PRIMITIVE_TYPES};
 use crate::positionals;
 use crate::printer;
 use crate::proc_lines;
-use crate::schema::{listed_scratch, PluginSchema, Schemas, StructSchema, TRIGGER_KINDS};
+use crate::schema::{listed_scratch, or_list, PluginSchema, Schemas, StructSchema, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{
     habit_hint, nearest, shortened, snippet, struct_literal_hint, BODY_AT_TOP_LEVEL,
@@ -2071,7 +2071,7 @@ impl<'p> Resolver<'p, '_> {
         } else if let Some(hint) = member.and_then(|m| std_member_hint(m, &names.std)) {
             diag = diag.hint(hint);
         } else if let Some(hint) = (member.is_none() && !is_primitive(name))
-            .then(|| std_member_hint(name, &names.std))
+            .then(|| self.homes_hint(file, name))
             .flatten()
         {
             diag = diag.hint(hint);
@@ -2130,6 +2130,47 @@ impl<'p> Resolver<'p, '_> {
             }
         }
         self.push(file, diag);
+    }
+
+    /// The hint for the bare unknown name `name`, read in `file`, that names each package it
+    /// declares a name in: first the user packages the file imports, by the name it binds
+    /// them as, then the plugins it imports that declare an action or a withable of the
+    /// name, then std (§14), where the file imports it or not.
+    fn homes_hint(&self, file: FileId, name: &str) -> Option<String> {
+        let names = &self.names[&file];
+        let mut homes: Vec<(&str, String)> = Vec::new();
+        let mut packages: Vec<(&str, &PackageName<'_>)> = names
+            .packages
+            .iter()
+            .map(|(bound, p)| (*bound, p))
+            .collect();
+        packages.sort_unstable_by_key(|(bound, _)| *bound);
+        for (bound, package) in packages {
+            let declared = self
+                .tables
+                .get(package.pkg)
+                .and_then(|table| table.get(name));
+            if declared.is_some_and(|top| self.visible(file, top)) {
+                homes.push((package.path, format!("{bound}.{name}")));
+            }
+        }
+        let mut plugins: Vec<(&str, &PluginName<'_>)> =
+            names.plugins.iter().map(|(bound, p)| (*bound, p)).collect();
+        plugins.sort_unstable_by_key(|(bound, _)| *bound);
+        for (bound, plugin) in plugins {
+            let declares = self
+                .opts
+                .schemas
+                .plugin(plugin.install)
+                .is_some_and(|schema| {
+                    schema.actions.contains_key(name) || schema.withables.contains_key(name)
+                });
+            if declares {
+                homes.push((plugin.install, format!("{bound}.{name}")));
+            }
+        }
+        homes.extend(std_homes(name, &names.std));
+        homes_hint(name, &homes)
     }
 
     /// The hint for the unknown name `name` when it is the last segment of a loaded package's
@@ -2197,7 +2238,14 @@ impl<'p> Resolver<'p, '_> {
             Target::Plugin => format!("plugin {name}"),
             Target::Std(ns) => {
                 let agents = self.program.agents;
-                return self.push(file, collection::not_a_value(span, ns, name, agents));
+                let mut diag = collection::not_a_value(span, ns, name, agents);
+                // The namespace read bare where a function of its name is meant.
+                if collection::is_namespace(ns, agents) {
+                    if let Some(hint) = self.homes_hint(file, name) {
+                        diag = diag.hint(hint);
+                    }
+                }
+                return self.push(file, diag);
             }
             _ => return,
         };
@@ -3536,12 +3584,17 @@ impl<'p> Resolver<'p, '_> {
             },
             ExprKind::Str(lit) => self.walk_str(w, lit),
             ExprKind::Shell(line) => self.walk_shell(w, line),
-            ExprKind::Name(name) => match self.walk_root(w, name, expr.span, pos.enum_word) {
-                // The schema's: one of the setting's words, else not a value (§4.3).
-                Some(Target::Std(_)) if pos.setting => {}
-                Some(target) => self.not_a_value(w.file, expr.span, target, name),
-                None => {}
-            },
+            ExprKind::Name(name) => {
+                if !pos.setting && !pos.enum_word && self.bare_namespace(w, name, expr.span) {
+                    return;
+                }
+                match self.walk_root(w, name, expr.span, pos.enum_word) {
+                    // The schema's: one of the setting's words, else not a value (§4.3).
+                    Some(Target::Std(_)) if pos.setting => {}
+                    Some(target) => self.not_a_value(w.file, expr.span, target, name),
+                    None => {}
+                }
+            }
             ExprKind::List(items) => {
                 for item in items {
                     self.walk_expr(w, item, VALUE);
@@ -3957,6 +4010,36 @@ impl<'p> Resolver<'p, '_> {
     /// resolver leaves it unreported (§5.2).
     pub(crate) fn member_word(&self, file: FileId, name: &str) -> bool {
         parser::result_member(name).is_some() || !self.enums_with_member(file, name).is_empty()
+    }
+
+    /// Reports `name`, read bare at `span` as a value or a callee, as the unknown name it is
+    /// when it is a std namespace the file does not import and other packages declare a name
+    /// of it: `map(xs, f)` where `std:list` holds `map` is `map is in std:list: list.map`,
+    /// not the namespace `map` whose import it lacks. Returns whether it reported it.
+    fn bare_namespace(&mut self, w: &Walk<'p>, name: &str, span: Span) -> bool {
+        if name == "_"
+            || w.at == In::Bare
+            || w.local(name).is_some()
+            || self.hidden_local(name).is_some()
+        {
+            return false;
+        }
+        let Some(Target::Std(ns)) = self.lookup(w.file, name) else {
+            return false;
+        };
+        let unimported = matches!(
+            self.names[&w.file].std.value_target(name),
+            Some((_, Some(_)))
+        );
+        if !unimported || !collection::is_namespace(ns, self.program.agents) {
+            return false;
+        }
+        let Some(hint) = self.homes_hint(w.file, name) else {
+            return false;
+        };
+        let diag = Diagnostic::error(span, format!("unknown name \"{name}\"")).hint(hint);
+        self.push(w.file, diag);
+        true
     }
 
     /// Resolves the name `name` at `span` in the walk, reporting it when it is `_` or
@@ -5339,14 +5422,22 @@ pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
     Diagnostic::error(span, "unknown name \"run\"").hint(hint)
 }
 
-/// A did-you-mean naming the std functions called `member`, as a file with std imports
-/// `std` reads them, for an unknown name read as `name.member` or a bare unknown `member`:
-/// `svc.stop()` is `afkd.stop()`, and `read_line()` is `io.read_line()`. Where several
-/// namespaces hold one, the one the file imports is meant; where it imports none of them,
-/// each is named: `decode()` is `csv.decode()` or `json.decode()`. A function one of them is
-/// meant for is named alone, however the file imports: `sha256()` is `str.sha256()`, and
-/// `push()` is `list.push()`.
+/// A hint naming the std packages that declare a function called `member`, as a file with
+/// std imports `std` reads them, for an unknown name read as `name.member` or a bare unknown
+/// `member`: `svc.stop()` is `stop is in afkd: afkd.stop`, and `read_line()` is `read_line is
+/// in std:io: io.read_line`. Where several namespaces hold one, the one the file imports is
+/// meant; where it imports none of them, each is named: `decode is in std:csv and std:json:
+/// csv.decode or json.decode`. A function one of them is meant for is named alone, however
+/// the file imports: `sha256()` is `str.sha256`, and `push()` is `list.push`.
 pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
+    homes_hint(member, &std_homes(member, std))
+}
+
+/// The std packages that declare a function called `member`, each with its import path and the
+/// call to it as the file `std` writes it, in the order [`std_member_hint`] names them: the
+/// one the file imports where several hold one, else each of them. Empty where none does, or
+/// where the file imports more than one.
+pub(crate) fn std_homes(member: &str, std: &StdBindings) -> Vec<(&'static str, String)> {
     let namespaces = stdlib::meant_namespace(member).map_or_else(
         || stdlib::namespaces_of(member, std.agents()),
         |ns| vec![ns],
@@ -5361,17 +5452,34 @@ pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String>
     let meant = match imported.as_slice() {
         [] => namespaces,
         [_] => imported,
-        _ => return None,
+        _ => return Vec::new(),
     };
-    let calls: Vec<String> = meant
+    meant
         .iter()
-        .map(|ns| format!("\"{}.{member}()\"", std.namespace_name(ns)))
-        .collect();
-    match calls.as_slice() {
-        [] => None,
-        [one] => Some(format!("did you mean {one}?")),
-        [rest @ .., last] => Some(format!("did you mean {} or {last}?", rest.join(", "))),
+        .filter_map(|ns| {
+            let package = collection::all(std.agents()).find(|p| p.binds() == *ns)?;
+            Some((
+                package.path(),
+                format!("{}.{member}", std.namespace_name(ns)),
+            ))
+        })
+        .collect()
+}
+
+/// `name is in std:str and std:list: str.name or list.name`: the hint that names each package
+/// that declares `name`, by its import path, and the call to it as the file writes it. `None`
+/// for no `homes`.
+pub(crate) fn homes_hint(name: &str, homes: &[(&str, String)]) -> Option<String> {
+    if homes.is_empty() {
+        return None;
     }
+    let paths: Vec<&str> = homes.iter().map(|(path, _)| *path).collect();
+    let calls: Vec<String> = homes.iter().map(|(_, call)| call.clone()).collect();
+    Some(format!(
+        "{name} is in {}: {}",
+        and_list(&paths),
+        or_list(&calls)
+    ))
 }
 
 /// A did-you-mean for the `list` function `name`, the bare name, given a string where it

@@ -1,0 +1,21 @@
+// case: fail
+// spec: 3.7, 13.5, 13.8
+// A call to a plugin's action or withable with a wrong argument is reported with its
+// signature in a `note:`, as `afkd doc` prints it: `<leaf>.<name>(…) -> result[…]` for an
+// action, `with <leaf>.<name>(…)` for a withable.
+import "afkd"
+import "svc:manual"
+import "@test/locker"
+
+deploy :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    _ = locker.release() // error: missing argument name of locker.release // note: locker.release(name: str, ~reason := "") -> result[nil, locker.Error]
+    _ = locker.release("x", rason="done") // error: locker.release has no parameter "rason" // hint: did you mean "reason"? // note: locker.release(name: str, ~reason := "") -> result[nil, locker.Error]
+    with locker.lock("deploy", wat=1m) { // error: locker.lock has no parameter "wat" // hint: did you mean "wait"? // note: with locker.lock(name: str, ~wait := 30s, ~mode: enum { Shared, Exclusive } = Exclusive)
+      $ ./deploy.sh
+    }
+    with locker.lock() { // error: missing argument name of locker.lock // note: with locker.lock(name: str, ~wait := 30s, ~mode: enum { Shared, Exclusive } = Exclusive)
+      $ ./deploy.sh
+    }
+  }
+}

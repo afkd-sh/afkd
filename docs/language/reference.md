@@ -1615,8 +1615,8 @@ first_check :: proc(checks: list[str]) -> str {
 - `constant map SITES has no key "<key>"`, for a literal key the constant does not have, on the left of `??` too. Hint: `did you mean "blog"?`, or `its keys are blog`.
 - `index 5 is out of range for a list of 3 items`, for a literal index a constant list does not have, in code, in a setting and in a constant, on the left of `??` too. Hint: `its indexes are 0 to 2`, or `the list is empty`. A read at run time never fails: it is `nil`. A write to an index that is not there fails the run with the same message.
 - `.1 selects a service's instance copy`, with the note `this is a map[str, str]`. Hint: `drop .1`.
-- `package shared is not a value`, and `std namespace fs is not a value` and `plugin kanban is not a value`. Hint: `name one of its members, as in shared.<name>`.
-- `package shared has no name "<name>"`, and `std namespace fs has no member "<name>"`. The hint names the nearest, or lists the members.
+- `package shared is not a value`, and `std namespace fs is not a value` and `plugin kanban is not a value`. Hint: `name one of its members, as in shared.<name>`. A std namespace read bare, where a function of its name is declared by another package, `map(xs, f)` with `std:map` imported and `std:list` declaring `map`, has the unknown-name hint of §12.6 as a second hint: `map is in std:list: list.map`. Where the file does not import the namespace, that is the whole error: `unknown name "map"` with that hint, and no missing-import error for the namespace.
+- `package shared has no name "<name>"`, and `std namespace fs has no member "<name>"`. The hint names the nearest, `did you mean "develop" (shared/queues.afk:1)?` for a package's name, with where it is declared, and `did you mean "read_file"?` for a std namespace's member, or lists the members.
 - `std namespace env is not a value`, for `env[…]`, and `std namespace env has no member "HOME"`, for `env.HOME`. Hint: `write env.get("HOME")`.
 - The `nil` errors of reading through a `T?` are §2.6's.
 
@@ -1678,6 +1678,7 @@ After `push(mut problems, head)`, `problems` holds two items.
 
 **Errors**
 
+- **The signature.** Each error below about how a call passes its arguments, `has no parameter`, `missing argument`, `is passed twice`, `is positional`, `is mut, so the call changes it`, `is not mut`, `is named-only`, `a positional argument cannot follow a named one` and `takes n positional argument`, ends with a note that writes the callee's signature as `afkd doc` prints it, so the fix is read from the message alone: `note: list.push(mut xs: list[T], x: T)` for `list.push(names)`, `note: apps.deploy(target: str, ~version := "1") -> bool` for a proc of package `apps`, `note: deploy(target: str) -> bool` for one of `main`, and `note: with locker.lock(name: str, ~wait := 30s, …)` for a plugin's withable. The callee is written by the name `afkd doc` gives it, even where the call goes through an `as` name. A std function, a proc of the config, a plugin action or withable and `fn.partial` carry it; a call through a value of a proc type, a call to a local definition (§4.4) or to a proc declared in a test file, `claude.agent(…)`, a call to an agent and a send carry none, since `afkd doc` has no entry for them.
 - `<callee> has no parameter "<name>"`, as in `sh has no parameter "timout"`. Hint: `did you mean "timeout"?`, or `its parameters are card, list and at`.
 - `missing argument <name> of <callee>`, or `missing arguments target and version of deploy`, with a note at the declaration.
 - `<name> is passed twice`, with a note at the first. Hint: `remove one of them`.
@@ -1701,6 +1702,7 @@ After `push(mut problems, head)`, `problems` holds two items.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
 - `plugin kanban has no action "<name>"`. Hint: `its actions are add_label, add_member, comment or move_to`, or the nearest.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`, for a function read without a call. Hint: `call it: sh(…)`.
+- `prelude function "queue" is not a value`, for an old `queue.set_capacity(…)`, where `queue` is the prelude's function and no namespace. Hint: the package that declares the function, as the unknown-name hint of §12.6 writes it: `set_capacity is in afkd: afkd.set_capacity`.
 - `std namespace fs has no member "read"`, for `fs.read`. Hint: `write fs.read_file`.
 - `` missing `,` between arguments ``. Hint: ``separate arguments with `,` ``. And `` trailing `,` in a one-line argument list `` and `` missing trailing `,` in a multi-line argument list ``, as for lists.
 
@@ -5665,12 +5667,12 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path, and `unknown collection "vendor"` for any `vendor:` path, each with this hint but the paths below, whose hint writes the import they mean. Hint: `the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:duration, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map, std:result`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:duration, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map, std:result, std:test`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "svc:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `unknown type "core.Run"`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the hint is `write rt.Run`.
 - `unknown collection "core"`, for `import "core"` and `import "core:daemon"`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
-- `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
+- `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `reload is in afkd: afkd.reload`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`.
 - `unknown collection "core"`, for each of the twenty-two library packages imported as `core:<name>`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `unknown collection "core"`, for any of the seven kinds imported as `core:<kind>`. Hint: `write import "svc:daily"`, with the import's `as` when it has one.
@@ -5691,14 +5693,14 @@ A name that is not dotted resolves to the first of these that has it:
 - **No two meanings.** A top-level name of a package equal to a name its own file imports is refused at the declaration, and one equal to a name another file of the package imports is refused at that import, since a top-level name is the whole package's; so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all, and a name means one thing wherever it is in scope.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` or the type `shared.Step` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
 - **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn` or `list`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
-- A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
+- A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the packages that declare it: the user packages and plugins the file imports, then the std packages.
 
 **Errors**
 
 - `` `<name>` is already <what> ``, at the declaration, for a name that is in scope where it is declared: `` `shared` is already the package shared `` for a top-level name equal to a name its own file imports, `` `len` is already the prelude function len `` for a top-level name equal to a prelude function's. The note is `imported here (daemon.afk:1)` for an import and none for a prelude function. Hint: `give it another name`. `<what>` is `a local`, `a parameter`, `a loop variable`, `a local definition`, `a type parameter of <proc>`, `a top-level name of package <pkg>`, `the package <path>` (`the package std:str` for a std import, under any `as` name), `the plugin <install>`, `the prelude function <name>` or `the built-in jail unconfined`.
 - `` `<name>` is already a top-level name of package <package> ``, at an import, for a name a file imports that another file of the package declares at the top level, with the note `declared here (apps/report.afk:1)`. Hint: `import it under another name: import "shared" as shared_pkg`, and the same for a plugin or a std package.
 - `unknown name "<name>"`, with a hint naming the import it lacks: `package shared is not imported in this file: add import "shared"`, or `no plugin named kanban is imported in this file: add import "@acme/kanban"`. For a package naming itself it is `apps is this file's own package: use its names without the package`. For a name that ends several loaded packages' paths, the hint writes each import: `webapp is not imported in this file, and 2 packages end in it: add import "harbor/webapp" or import "wharf/webapp"`.
-- `unknown name "<name>"`, for a namespace that does not exist, with the std function it may mean as its hint: `did you mean "afkd.stop()"?`.
+- `unknown name "<name>"`, for a bare name that some other package declares, with the packages that do as its hint, `<name> is in <path>: <call>`: `build is in apps: apps.build` for a proc of an imported package, `release is in @test/locker: locker.release` for an action or withable of an imported plugin, and `filter is in std:list: list.filter` for a function of a std package, imported or not, the call written under the name the file binds the package as, `lists.filter` under `import "std:list" as lists`. Where several packages declare it they are named in turn, the imported packages by their bound name, then the plugins by theirs, then the std packages: `contains is in std:str and std:list: str.contains or list.contains`. Only the packages the file imports are looked in, and the std packages whether it imports them or not. A name read off a namespace that does not exist, `svc.stop(…)`, is looked up as the member alone, in the std packages only: `stop is in afkd: afkd.stop`. A std namespace the file does not import, read bare where another package declares a function of its name, is reported the same way and not as the missing import of its namespace: `map(xs, f)` is `unknown name "map"` with the hint `map is in std:list: list.map`, and `lists.map` under `as lists`. Where the file imports the namespace, the error is `std namespace map is not a value` (§3.6), with that hint after its own.
 - `package shared has no name "<name>"` (§3.6).
 - `this file cannot name "main"`, for `main` read in a file of package main that declares none while another file does, with the note `a main is declared here (a.afk:3)`. Hint: `main is local to its file: move what it runs into a proc of its own, and call that`.
 - `"<name>" is already declared` (§4.3).
@@ -6206,7 +6208,7 @@ $ echo #{count} #{int.to_str(len(name))} #{bool.to_str(list.contains([ "a", "b" 
 - `detached=true cannot take a timeout`. Hint: `drop the timeout, or set detached=false`.
 - `timeout is named-only` (§3.7), and the other errors of binding an argument.
 - `expected a list, map or str, found int`, for `len(3)`.
-- `unknown name "contains"`, for a bare call of `contains`, `sort`, `reverse`, `unique`, `slice`, `keys`, `values`, `has_key` or `delete_key`, which are functions of `std:list`, `std:map` and `std:str`, not of the prelude. Hint: `did you mean "list.sort()"?`, the package's function under the file's name for it, `did you mean "str.contains()" or "list.contains()"?` where two packages hold one, and nothing for `delete_key`, which is `map.delete(mut m, key)` (§14.25).
+- `unknown name "contains"`, for a bare call of `contains`, `sort`, `reverse`, `unique`, `slice`, `keys`, `values`, `has_key` or `delete_key`, which are functions of `std:list`, `std:map` and `std:str`, not of the prelude. Hint: `sort is in std:list: list.sort`, the package and its function under the file's name for it, `contains is in std:str and std:list: str.contains or list.contains` where two packages hold one, and nothing for `delete_key`, which is `map.delete(mut m, key)` (§14.25).
 - `unknown name "lenn"`. Hint: `did you mean "len"?`, and the same for each prelude function.
 - `prelude function "sh" is not a value` (§3.7).
 - `inspect is only for tests`, for an `inspect(…)` anywhere but directly in the body of a test: a proc, a constant, a setting, a parameter's default or a proc written inline (§19.5). Hint: `call inspect in a test block`. A proc's call is the one error, whatever its arguments are.
@@ -6819,7 +6821,7 @@ main :: proc() {
 - `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats or two durations`.
 - `std namespace time has no member "<name>"`. Hint: the member it is close to, `did you mean "from_unix"?` for `time.fromunix`, or else `its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format, parse and to_str`, as for `time.unix` and `time.strftime`.
 - `time.format is a function`, for `time.format` read without a call. Hint: `call it: time.format(…)`.
-- `unknown name "today"`, for a bare `today()`. Hint: `did you mean "time.today()"?`.
+- `unknown name "today"`, for a bare `today()`. Hint: `today is in std:time: time.today`.
 - `time is not imported in this file` (§12.5).
 - Fails the run: `time.sleep's duration cannot be negative`; `time.from_unix's seconds must be -377705023201 to 253402207200, not <n>`; and `time.add's result must be -377705023201 to 253402207200 seconds, not <n>`.
 
@@ -7149,7 +7151,7 @@ main :: proc(args: list[str]) {
 - `io.println returns nothing, so it is a statement only`, for `x := io.println("a")`. Hint: `call it on a line of its own`.
 - `io.eprintln takes 1 positional argument`, for a second argument. Hint: `remove the extra argument`.
 - `std namespace io has no member "<name>"`. Hint: the member it is close to, `did you mean "read_line"?` for `io.readline` and `did you mean "println"?` for `io.printline`, or else `its members are read_line, print, println and eprintln`.
-- `unknown name "read_line"`, for a bare `read_line(…)`. Hint: `did you mean "io.read_line()"?`, with the file's `as` name for `std:io`. A bare `print`, `println` or `eprintln` reads the same, its hint naming it: `unknown name "println"`, hint `did you mean "io.println()"?`.
+- `unknown name "read_line"`, for a bare `read_line(…)`. Hint: `read_line is in std:io: io.read_line`, with the file's `as` name for `std:io`. A bare `print`, `println` or `eprintln` reads the same, its hint naming it: `unknown name "println"`, hint `println is in std:io: io.println`.
 - `io is not imported in this file` (§12.5).
 
 ### 14.12 `os`
@@ -7189,7 +7191,7 @@ main :: proc() {
 - `<function> takes 0 positional arguments`, for an argument to `os.platform` or `os.hostname`: `os.platform takes 0 positional arguments` and `os.hostname takes 0 positional arguments`. Hint: `remove the extra argument`.
 - `std namespace os has no member "<name>"`. Hint: the member it is close to, `did you mean "hostname"?` for `os.hostnme`, or else `its members are platform, hostname and which`.
 - `os.platform is a function`, for `os.platform` read without a call. Hint: `call it: os.platform(…)`.
-- `unknown name "hostname"`, for a bare `hostname()`. Hint: `did you mean "os.hostname()"?`, with the file's `as` name for `std:os`. A bare `platform` or `which` reads the same, its hint naming it.
+- `unknown name "hostname"`, for a bare `hostname()`. Hint: `hostname is in std:os: os.hostname`, with the file's `as` name for `std:os`. A bare `platform` or `which` reads the same, its hint naming it.
 - `os is not imported in this file` (§12.5).
 
 ### 14.13 Checksums
@@ -7234,7 +7236,7 @@ main :: proc() {
 - `std namespace str has no member "sha265"`, for `str.sha265`, and `std namespace fs has no member "sha265"`, for `fs.sha265`. Hint: `did you mean "sha256"?`.
 - `str.sha256 is a function`, for `str.sha256` read without a call. Hint: `call it: str.sha256(…)`.
 - `fs.Error has no field "code"`. Hint: `its fields are message and path`.
-- `unknown name "sha256"`, for a bare `sha256(…)`. Hint: `did you mean "str.sha256()"?`, with the file's `as` name for `std:str`. `fs` holds a `sha256` too, but a bare call reads as a text's digest, so the hint names `str.sha256` alone, whatever the file imports.
+- `unknown name "sha256"`, for a bare `sha256(…)`. Hint: `sha256 is in std:str: str.sha256`, with the file's `as` name for `std:str`. `fs` holds a `sha256` too, but a bare call reads as a text's digest, so the hint names `str.sha256` alone, whatever the file imports.
 - `str is not imported in this file` and `fs is not imported in this file` (§12.5).
 
 ### 14.14 `re`
@@ -7292,7 +7294,7 @@ main :: proc() {
 - `re.Error has no field "<field>"`. Hint: `its fields are message`.
 - `std namespace re has no member "<name>"`. Hint: the member it is close to, `did you mean "match"?` for `re.matches`, or else `its members are match, find_all and replace`.
 - `re.match is a function`, for `re.match` read without a call. Hint: `call it: re.match(…)`.
-- `unknown name "find_all"`, for a bare `find_all(…)`. Hint: `did you mean "re.find_all()"?`, with the file's `as` name for `std:re`. A bare `match` reads the same, its hint naming it. A bare `replace(…)` hints `did you mean "re.replace()"?` in a file that imports `std:re` and not `std:str`, `did you mean "str.replace()"?` in one that imports only `std:str`, and `did you mean "re.replace()" or "str.replace()"?` in one that imports neither.
+- `unknown name "find_all"`, for a bare `find_all(…)`. Hint: `find_all is in std:re: re.find_all`, with the file's `as` name for `std:re`. A bare `match` reads the same, its hint naming it. A bare `replace(…)` hints `replace is in std:re: re.replace` in a file that imports `std:re` and not `std:str`, `replace is in std:str: str.replace` in one that imports only `std:str`, and `replace is in std:re and std:str: re.replace or str.replace` in one that imports neither.
 - `re is not imported in this file` (§12.5).
 
 ### 14.15 `math`
@@ -7343,7 +7345,7 @@ main :: proc() {
 - `math.pow takes 2 positional arguments`, for a third argument. Hint: `remove the extra argument`.
 - `std namespace math has no member "<name>"`. Hint: the member it is close to, `did you mean "round"?` for `math.rond` and `did you mean "sum"?` for `math.summ`, or else `its members are round, floor, ceil, abs, pow, min, max and sum`.
 - `math.abs is a function`, for `math.abs` read without a call. Hint: `call it: math.abs(…)`.
-- `unknown name "round"`, for a bare `round(…)`. Hint: `did you mean "math.round()"?`, with the file's `as` name for `std:math`. A bare `sum` or any other member reads the same, its hint naming it.
+- `unknown name "round"`, for a bare `round(…)`. Hint: `round is in std:math: math.round`, with the file's `as` name for `std:math`. A bare `sum` or any other member reads the same, its hint naming it.
 - `math is not imported in this file` (§12.5).
 - Fails the run: `math.min: the list is empty` and `math.max: the list is empty`; `math.sum: integer overflow` and `math.sum: float overflow`; `math.abs: integer overflow`, for `-9223372036854775808`; `math.pow: <x> to the power <y> is not a real number`, for a negative `x` and a fractional `y`, such as `math.pow: -8.0 to the power 0.5 is not a real number`; `math.pow: float overflow`, for a result too large for a float; `math.pow: division by zero`, for a zero `x` and a negative `y`; and `math.round: places cannot be negative, found <n>`.
 
@@ -7415,7 +7417,7 @@ main :: proc() {
 - `expected str, found int`, for `column: str = err.column`. Hint: `write int.to_str(err.column)`.
 - `std namespace csv has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `csv.decod`, or else `its members are decode, decode_rows and encode`.
 - `csv.decode is a function`, for `csv.decode` read without a call. Hint: `call it: csv.decode(…)`.
-- `unknown name "decode"`, for a bare `decode(…)`. Hint: `did you mean "csv.decode()"?`, with the file's `as` name for `std:csv`, or `did you mean "json.decode()" or "csv.decode()"?` in a file that imports neither `std:csv` nor `std:json`. A bare `encode` reads the same, its hint `did you mean "json.encode()" or "csv.encode()"?` in a file that imports neither, and a bare `decode_rows` names `csv.decode_rows()` alone.
+- `unknown name "decode"`, for a bare `decode(…)`. Hint: `decode is in std:csv: csv.decode`, with the file's `as` name for `std:csv`, or `decode is in std:json and std:csv: json.decode or csv.decode` in a file that imports neither `std:csv` nor `std:json`. A bare `encode` reads the same, its hint `encode is in std:json and std:csv: json.encode or csv.encode` in a file that imports neither, and a bare `decode_rows` names `csv.decode_rows` alone: `decode_rows is in std:csv: csv.decode_rows`.
 - `csv is not imported in this file` (§12.5).
 - The call's error, a `csv.Error` whose `message` starts with where: `line 3, column 7: a quoted field is not closed`, at the opening quote; `line 2, column 3: a stray " in an unquoted field; quote the whole field and write "" for each "`; `line 2, column 4: a stray " in a quoted field; write "" for a " inside it`, for a closing quote followed by anything but the separator, a line break or the end; `line 4, column 1: the row has 2 fields, where the first row has 3`; and, from `csv.decode` only, `line 1, column 5: header field 2 is empty` and `line 1, column 9: header field 3 repeats "id" from line 1, column 1`. A text over 16 MiB is `the text is <n> bytes, over the 16 MiB limit`, at line 1, column 1.
 - Fails the run: `csv.decode: invalid separator ";;": the separator is one character other than a quote or a line break`, for a separator made at run time, and the same for `csv.decode_rows` and `csv.encode`.
@@ -7498,7 +7500,7 @@ main :: proc() {
 - `net.Http_Error has no field "<field>"`. Hint: `its fields are message`.
 - `std namespace net has no member "<name>"`. Hint: the member it is close to, `did you mean "http_get"?` for `net.http_gett`, or else `its members are http_get, http_post and http_request`.
 - `net.http_get is a function`, for `net.http_get` read without a call. Hint: `call it: net.http_get(…)`.
-- `unknown name "http_post"`, for a bare `http_post(…)`. Hint: `did you mean "net.http_post()"?`, with the file's `as` name for `std:net`, and the same for `http_get` and `http_request`.
+- `unknown name "http_post"`, for a bare `http_post(…)`. Hint: `http_post is in std:net: net.http_post`, with the file's `as` name for `std:net`, and the same for `http_get` and `http_request`.
 - `net is not imported in this file` (§12.5).
 - The call's error, a `net.Http_Error` whose `message` says why no answer came: `not sent: jail "offline" does not list api.example.com:443`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
 - Fails the run: `net.http_get's timeout cannot be negative`, and the same for `net.http_post` and `net.http_request`.
@@ -7543,7 +7545,7 @@ main :: proc() {
 - `expected str, found str?`, for `s: str = path.home()`. Hint: `path.home() may be nil: give a fallback with path.home() ?? …, or copy it into a local and check that: x := path.home(), then if x != nil { … }`.
 - `std namespace path has no member "<name>"`. Hint: the member it is close to, `did you mean "home"?` for `path.hom`, or else `its members are join, base, dir, ext, abs and home`.
 - `path.home is a function`, for `path.home` read without a call. Hint: `call it: path.home(…)`.
-- `unknown name "home"`, for a bare `home()`. Hint: `did you mean "path.home()"?`, with the file's `as` name for `std:path`. A bare `base`, `dir` or `ext` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "path.join()"?` in a file that imports `std:path` and not `std:str`, `did you mean "str.join()"?` in one that imports only `std:str`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither. A bare `abs(…)` hints `did you mean "path.abs()"?` in a file that imports `std:path` and not `std:math`, `did you mean "math.abs()"?` in one that imports only `std:math`, and `did you mean "math.abs()" or "path.abs()"?` in one that imports neither.
+- `unknown name "home"`, for a bare `home()`. Hint: `home is in std:path: path.home`, with the file's `as` name for `std:path`. A bare `base`, `dir` or `ext` reads the same, its hint naming it. A bare `join(…)` hints `join is in std:path: path.join` in a file that imports `std:path` and not `std:str`, `join is in std:str: str.join` in one that imports only `std:str`, and `join is in std:path and std:str: path.join or str.join` in one that imports neither. A bare `abs(…)` hints `abs is in std:path: path.abs` in a file that imports `std:path` and not `std:math`, `abs is in std:math: math.abs` in one that imports only `std:math`, and `abs is in std:math and std:path: math.abs or path.abs` in one that imports neither.
 - `path is not imported in this file` (§12.5).
 
 ### 14.19 `str`
@@ -7624,8 +7626,8 @@ describe :: proc(t: Target, b: Build) -> str {
 - `expected int, found list[str]`, for `n: int = str.lines(s)`, with the note `local n is declared here (<file>:<line>)`.
 - `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, trim_start, trim_end, replace, contains, starts_with, ends_with, lower, upper, slice, sha256 and from_enum`.
 - `str.trim is a function`, for `str.trim` read without a call. Hint: `call it: str.trim(…)`.
-- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `trim_start`, `trim_end`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `std:str` and not `std:path`, `did you mean "path.join()"?` in one that imports only `std:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `did you mean "re.replace()" or "str.replace()"?`. A bare `sha256(…)` hints `did you mean "str.sha256()"?` (§14.13).
-- `unknown name "contains"`, for a bare `contains` or `slice` call, which `str` and `list` both hold. Hint: `did you mean "str.contains()" or "list.contains()"?`, each under the file's `as` name, and only the package the file imports where it imports one of them (§14.24).
+- `unknown name "split"`, for a bare `split(…)`. Hint: `split is in std:str: str.split`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `trim_start`, `trim_end`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `join is in std:str: str.join` in a file that imports `std:str` and not `std:path`, `join is in std:path: path.join` in one that imports only `std:path`, and `join is in std:path and std:str: path.join or str.join` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `replace is in std:re and std:str: re.replace or str.replace`. A bare `sha256(…)` hints `sha256 is in std:str: str.sha256` (§14.13).
+- `unknown name "contains"`, for a bare `contains` or `slice` call, which `str` and `list` both hold. Hint: `contains is in std:str and std:list: str.contains or list.contains`, each call under the file's `as` name, and only the package the file imports where it imports one of them (§14.24).
 - `expected a list, found str`, for `list.contains("abc", "b")` or `list.slice("abc", 0)`: they test and cut a list's items, which `str.contains` and `str.slice` do a string's. Hint: `did you mean "str.contains()"?` or `"str.slice()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file` (§14.24).
 - `unknown name "str"`, for `str.trim(…)` in a file that imports `std:str` under another name. Hint: `this file imports "std:str" as text: write text.trim`.
 - `str is not imported in this file` (§12.5).
@@ -7668,7 +7670,7 @@ main :: proc() {
 - `std namespace rnd has no member "<name>"`. Hint: the member it is close to, `did you mean "uuid_v4"?` for `rnd.uuidv4`, or else `its members are int, float and uuid_v4`.
 - `rnd.float is a function`, for `rnd.float` read without a call. Hint: `call it: rnd.float(…)`.
 - `rnd.int() cannot run at load: its value is only known at run time`, for a call in a constant, a setting or a parameter's default. Hint: `a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.int in a slot`. A proc called at load that calls one is `roll() cannot run at load: it reaches rnd.int at <file>:<line>`.
-- `unknown name "uuid_v4"`, for a bare `uuid_v4()`. Hint: `did you mean "rnd.uuid_v4()"?`, with the file's `as` name for `std:rnd`.
+- `unknown name "uuid_v4"`, for a bare `uuid_v4()`. Hint: `uuid_v4 is in std:rnd: rnd.uuid_v4`, with the file's `as` name for `std:rnd`.
 - `rnd is not imported in this file` (§12.5).
 
 ### 14.21 `fn`
@@ -7886,7 +7888,7 @@ older_titles :: proc(cards: list[Card], min: int) -> list[str] {
 - `cannot infer the item type of an empty list`, for `list.map([ ], title)` (§2.3).
 - `missing argument keep of list.filter`.
 - `std namespace list has no member "pushh"`, whose hint is the member it is close to, `did you mean "push"?`; `list.push is a function`, for `list.push` read without a call. Hint: `call it: list.push(…)`.
-- `unknown name "push"`, for a bare `push(…)`. Hint: `did you mean "list.push()"?`, with the file's `as` name for `std:list`; the same for `concat`, `sort`, `reverse`, `unique`, `map`, `filter`, `any`, `all`, `find` and `sort_by`, and `did you mean "str.contains()" or "list.contains()"?` for a bare `contains` and `slice` (§14.19).
+- `unknown name "push"`, for a bare `push(…)`. Hint: `push is in std:list: list.push`, with the file's `as` name for `std:list`; the same for `concat`, `sort`, `reverse`, `unique`, `map`, `filter`, `any`, `all`, `find` and `sort_by`, and `contains is in std:str and std:list: str.contains or list.contains` for a bare `contains` and `slice` (§14.19).
 - At load: `list.map() cannot run at load: it reaches a $ command at daemon.afk:4, through list.map -> shout`, for a proc it calls that does not only compute; `a constant must be known at load: the proc value PICK is not`, for a proc value held in a constant; `list.map() failed at load: <reason>`, for a proc that fails; and `list.map() ran past the load's 1000000 steps`.
 - Fails the run: the proc's own failure, with its reason.
 - `list is not imported in this file` (§12.5).
@@ -7944,7 +7946,7 @@ It prints `blog: /srv/blog — ブログ` and `docs: /srv/docs`, then `2 dirs, t
 - `map.delete returns nothing, so it is a statement only`, for `n := map.delete(mut m, k)`. Hint: `call it on a line of its own`.
 - `missing argument m of map.keys`, and `missing argument key of map.delete`, for a call without it.
 - `std namespace map has no member "key"`, whose hint is the member it is close to, `did you mean "keys"?`; `map.keys is a function`, for `map.keys` read without a call. Hint: `call it: map.keys(…)`.
-- `unknown name "keys"`, for a bare `keys` call. Hint: `did you mean "map.keys()"?`, with the file's `as` name for `std:map`; the same for `values` and `has_key`. A bare `delete_key` call is an unknown name with no hint: it is `map.delete(mut m, key)`.
+- `unknown name "keys"`, for a bare `keys` call. Hint: `keys is in std:map: map.keys`, with the file's `as` name for `std:map`; the same for `values` and `has_key`. A bare `delete_key` call is an unknown name with no hint: it is `map.delete(mut m, key)`.
 - `map is not imported in this file` (§12.5).
 
 ### 14.26 `result`

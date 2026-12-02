@@ -1,0 +1,3 @@
+neither :: proc(xs: list[str]) -> str {
+  join(xs, ",") // error: unknown name "join" // hint: join is in std:path and std:str: path.join or str.join
+}

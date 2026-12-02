@@ -7,10 +7,11 @@
 
 use std::sync::Arc;
 
-use super::{key, no_parameter, strip_parens, Checker, Scope, Why, VALUE};
+use super::{key, no_parameter, signed, strip_parens, Checker, Scope, Why, VALUE};
 use crate::ast::{self, Arg, DeclValue, Expr, ExprKind};
 use crate::diag::Diagnostic;
 use crate::resolve::{and_list, flatten, member_key, Target};
+use crate::stdlib;
 use crate::suggest::nearest;
 use crate::types::{with_article as a, ParamTy, ProcSig, SigParam, Type};
 
@@ -71,10 +72,13 @@ impl<'a> Checker<'a> {
         args: &'a [Arg],
     ) -> Option<PartialOf<'a>> {
         let Some((first, rest)) = args.split_first() else {
-            self.push(
-                sc.file,
-                Diagnostic::error(expr.span, "missing argument p of fn.partial").hint(NAME_A_PROC),
-            );
+            let diag =
+                Diagnostic::error(expr.span, "missing argument p of fn.partial").hint(NAME_A_PROC);
+            let diag = match stdlib::lookup(Some("fn"), "partial") {
+                Some(partial) => signed(diag, &partial.signature()),
+                None => diag,
+            };
+            self.push(sc.file, diag);
             return None;
         };
         self.stray_muts(sc, args);
@@ -146,7 +150,7 @@ impl<'a> Checker<'a> {
             };
             let Some(i) = spellings.iter().position(|s| *s == name.name) else {
                 let near = nearest(&name.name, &spellings);
-                let diag = no_parameter(&sig, shown, name, near, &spellings);
+                let diag = signed(no_parameter(&sig, shown, name, near, &spellings), &sig);
                 self.push(sc.file, diag);
                 self.expr(sc, &arg.value, None, VALUE);
                 continue;

@@ -3,6 +3,7 @@
 
 mod agent_decls;
 mod agent_imports;
+mod call_signatures;
 mod catalogue;
 mod conformance;
 mod conformance_cases;

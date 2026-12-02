@@ -1,0 +1,6 @@
+import "std:list"
+import "std:map"
+
+imported_map :: proc(xs: list[str]) -> list[str] {
+  map(xs, keep) // error: std namespace map is not a value // hint: name one of its members, as in map.<name> // hint: map is in std:list: list.map
+}

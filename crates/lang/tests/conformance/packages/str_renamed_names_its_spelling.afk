@@ -8,8 +8,8 @@ import "afkd"; import "svc:manual"; import "std:list"; import "std:str" as text;
 
 tidy :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    t := trim("  rapport — 日本 ") // error: unknown name "trim" // hint: did you mean "text.trim()"?
-    j := join([ "a", "✓" ], ", ") // error: unknown name "join" // hint: did you mean "text.join()"?
+    t := trim("  rapport — 日本 ") // error: unknown name "trim" // hint: trim is in std:str: text.trim
+    j := join([ "a", "✓" ], ", ") // error: unknown name "join" // hint: join is in std:str: text.join
     u := str.trim("  ü ") // error: unknown name "str" // hint: this file imports "std:str" as text: write text.trim
     c := list.contains("rapport — 日本", "日本") // error: expected a list, found str // hint: did you mean "text.contains()"?
     $ echo #{t} #{j} #{u} #{bool.to_str(c)}

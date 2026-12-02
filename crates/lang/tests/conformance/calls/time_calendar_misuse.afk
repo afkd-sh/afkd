@@ -27,7 +27,7 @@ stamp :: service(manual) {
     m := time.formatt(t, "%F") // error: std namespace time has no member "formatt" // hint: did you mean "format"?
     n := time.strftime(t, "%F") // error: std namespace time has no member "strftime" // hint: its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format, parse and to_str
     o := time.format // error: time.format is a function // hint: call it: time.format(…)
-    p := today() // error: unknown name "today" // hint: did you mean "time.today()"?
+    p := today() // error: unknown name "today" // hint: today is in std:time: time.today
     q := time.weekday(t) >= 6 // error: cannot compare time.Weekday with int // hint: compare values of one type
     r := time.weekday(t) < time.weekday(t) // error: cannot order time.Weekday // hint: enum values are not ordered: compare them with == or !=
     s: int = time.weekday(t) // error: expected int, found time.Weekday // note: local s is declared here (daemon.afk:33)

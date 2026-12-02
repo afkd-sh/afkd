@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"; import "std:math" as numbers
 
 ledger :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    n := abs(-3) // error: unknown name "abs" // hint: did you mean "numbers.abs()"?
+    n := abs(-3) // error: unknown name "abs" // hint: abs is in std:math: numbers.abs
     t := math.sum([ 1250, 87 ]) // error: unknown name "math" // hint: this file imports "std:math" as numbers: write numbers.sum
     $ echo #{n} #{t} 日本 ✓
   }

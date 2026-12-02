@@ -9,8 +9,8 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     mut names := [ "a" ]
     list.push(mut names, "日本") // error: list is not imported in this file
-    push(names, "b") // error: unknown name "push" // hint: did you mean "list.push()"?
-    more := concat(names, [ "c" ]) // error: unknown name "concat" // hint: did you mean "list.concat()"?
+    push(names, "b") // error: unknown name "push" // hint: push is in std:list: list.push
+    more := concat(names, [ "c" ]) // error: unknown name "concat" // hint: concat is in std:list: list.concat
     $ echo #{int.to_str(len(more))}
   }
 }

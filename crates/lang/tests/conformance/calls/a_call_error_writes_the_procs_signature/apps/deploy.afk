@@ -1,0 +1,10 @@
+import "std:list"
+
+deploy :: proc(target: str, mut log: list[str], ~version := "1") -> bool {
+  list.push(mut log, "#{target} #{version}")
+  true
+}
+
+pair[T] :: proc(first: T, second: T) -> list[T] {
+  [ first, second ]
+}

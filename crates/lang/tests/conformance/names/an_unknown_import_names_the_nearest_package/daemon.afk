@@ -1,0 +1,14 @@
+// case: fail
+// spec: 12.4, 12.5, 13.1
+// An import path no package, std package or installed plugin has, and a few letters from
+// one that it does, is reported with that nearest as the import to write; a std package and
+// a package directory also list what can be imported.
+import "afkd"; import "svc:manual"
+import "std:lsit" // error: unknown std package "std:lsit" // hint: did you mean import "std:list"? // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:duration, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map, std:result, std:test
+import "aps" // error: no package directory "aps" under the config root // hint: did you mean import "apps"? // note: importable directories: apps
+import "@test/lockr" // error: plugin "@test/lockr" is not installed // hint: did you mean import "@test/locker"? // hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+import "apps"
+
+go :: proc() {
+  _ = apps.build("web")
+}

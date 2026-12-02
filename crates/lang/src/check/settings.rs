@@ -784,6 +784,7 @@ pub(super) fn agent_params(found: &FoundKind, agents: &[AgentDecl]) -> Signature
         at: None,
         other,
         vars: Vec::new(),
+        written: None,
     }
 }
 
@@ -817,6 +818,7 @@ pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type, agents: &[AgentDe
             at: None,
             other: None,
             vars: Vec::new(),
+            written: None,
         };
     };
     let declared = matches!(found.kind, ir::Kind::Agent(_));
@@ -845,6 +847,7 @@ pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type, agents: &[AgentDe
         at: None,
         other,
         vars: Vec::new(),
+        written: None,
     }
 }
 

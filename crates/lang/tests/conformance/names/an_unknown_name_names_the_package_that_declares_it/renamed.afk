@@ -1,0 +1,9 @@
+import "std:list" as lists
+
+renamed :: proc(xs: list[str]) -> list[str] {
+  filter(xs, keep) // error: unknown name "filter" // hint: filter is in std:list: lists.filter
+}
+
+renamed_map :: proc(xs: list[str]) -> list[str] {
+  map(xs, keep) // error: unknown name "map" // hint: map is in std:list: lists.map
+}

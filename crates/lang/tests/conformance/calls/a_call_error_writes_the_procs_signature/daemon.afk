@@ -1,0 +1,28 @@
+// case: fail
+// spec: 3.7, 6.2, 6.7
+// A call to a proc of the config with a wrong argument is reported with the proc's
+// signature in a `note:`, as `afkd doc` prints it: written after its package's name outside
+// `main`, `apps.deploy(…)`, and bare in `main`, `ship(…)`, with its type parameters, if any,
+// after its name.
+import "afkd"; import "svc:manual"
+import "std:list"
+import "apps"
+
+ship :: proc(tag: str, mut seen: list[str], ~dry := false) -> str {
+  list.push(mut seen, tag)
+  tag
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    mut log := [ "start" ]
+    _ = apps.deploy("web") // error: missing argument log of apps.deploy // note: apps.deploy is declared here (apps/deploy.afk:3) // note: apps.deploy(target: str, mut log: list[str], ~version := "1") -> bool
+    _ = apps.deploy("web", mut log, versoin="2") // error: apps.deploy has no parameter "versoin" // hint: did you mean "version"? // note: apps.deploy(target: str, mut log: list[str], ~version := "1") -> bool
+    _ = apps.deploy("web", mut log, "extra") // error: version is named-only // hint: pass it by name: version="extra" // note: apps.deploy(target: str, mut log: list[str], ~version := "1") -> bool
+    _ = apps.deploy("web", log) // error: log of apps.deploy is mut, so the call changes it // hint: write apps.deploy(…, mut log) // note: apps.deploy(target: str, mut log: list[str], ~version := "1") -> bool
+    _ = apps.pair(1) // error: missing argument second of apps.pair // note: apps.pair is declared here (apps/deploy.afk:8) // note: apps.pair[T](first: T, second: T) -> list[T]
+    _ = apps.pair(1, 2, 3) // error: apps.pair takes 2 positional arguments // hint: remove the extra argument // note: apps.pair[T](first: T, second: T) -> list[T]
+    _ = ship("v1") // error: missing argument seen of ship // note: ship is declared here (daemon.afk:11) // note: ship(tag: str, mut seen: list[str], ~dry := false) -> str
+    _ = ship("v1", mut log, dry=true, dry=false) // error: dry is passed twice // note: the first is here (daemon.afk:26) // hint: remove one of them // note: ship(tag: str, mut seen: list[str], ~dry := false) -> str
+  }
+}

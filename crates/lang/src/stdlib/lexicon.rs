@@ -360,7 +360,7 @@ pub(super) fn written(f: &StdFn) -> String {
         let _ = write!(text, " -> {}[T]", session.ty(f.agent));
         return text;
     }
-    match f.signature().rets.as_slice() {
+    match f.rets().as_slice() {
         [] => {}
         _ if f.returns_its_number() => text.push_str(" -> int or float"),
         [Type::Result(_, error)] if f.takes_a_type() => {

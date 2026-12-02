@@ -9,7 +9,7 @@ poll :: service(manual) {
     time.sleep(90s) // error: time is not imported in this file // hint: add import "std:time" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     // A namespace not imported is reported once per file.
     stamp := time.format(time.now(), "%y%m%d_%H%M")
-    day := today() // error: unknown name "today" // hint: did you mean "time.today()"?
+    day := today() // error: unknown name "today" // hint: today is in std:time: time.today
     $ test -f "#{run.scratch_dir}/準備完了 #{stamp} #{day} — ready ✓"
   }
 }

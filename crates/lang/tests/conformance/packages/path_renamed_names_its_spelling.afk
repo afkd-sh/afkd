@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"; import "std:path" as paths
 
 archive :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    d := dir("logs/rapport — 日本.md") // error: unknown name "dir" // hint: did you mean "paths.dir()"?
+    d := dir("logs/rapport — 日本.md") // error: unknown name "dir" // hint: dir is in std:path: paths.dir
     j := path.join([ "logs", "✓" ]) // error: unknown name "path" // hint: this file imports "std:path" as paths: write paths.join
     $ echo #{d} #{j}
   }

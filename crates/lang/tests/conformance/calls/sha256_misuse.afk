@@ -17,7 +17,7 @@ fingerprint :: service(manual) {
     e := str.sha265("a") // error: std namespace str has no member "sha265" // hint: did you mean "sha256"?
     g := fs.sha265("a") // error: std namespace fs has no member "sha265" // hint: did you mean "sha256"?
     _f := str.sha256 // error: str.sha256 is a function // hint: call it: str.sha256(…)
-    h := sha256("a") // error: unknown name "sha256" // hint: did you mean "str.sha256()"?
+    h := sha256("a") // error: unknown name "sha256" // hint: sha256 is in std:str: str.sha256
     $ echo #{a} #{b} #{c} #{d} #{e} #{g} #{h} 日本
   }
 }
