@@ -13799,7 +13799,11 @@ fn a_jailed_body_keeps_the_bare_trace_tree_on_unique_ids() {
         "the temp dir's node holds its directory: {shape:#?}"
     );
     assert_eq!(shape, tree_shape(&jailed, Some("box")));
-    assert_eq!(bare.commands.seen(), jailed.commands.seen());
+    // Sorted, because the `parallel` branches finish in either order.
+    let (mut bare_seen, mut jailed_seen) = (bare.commands.seen(), jailed.commands.seen());
+    bare_seen.sort();
+    jailed_seen.sort();
+    assert_eq!(bare_seen, jailed_seen);
 
     // Every id the jailed run opens is its own, and each closes once.
     let ids: Vec<u64> = jailed.opened().into_iter().map(|(id, ..)| id).collect();
