@@ -33,7 +33,7 @@ pub fn needless_return_findings(program: &Program) -> Vec<FileDiagnostic> {
                         Span::new(span.start, span.start + RETURN),
                         "this return is the body's last value; write the value alone",
                     )
-                    .hint("afkd fmt takes it out"),
+                    .hint("afk fmt takes it out"),
                 });
             }
         }

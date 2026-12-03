@@ -1477,7 +1477,7 @@ fn a_hook_afkd_runs_at_no_moment_cites_the_reference() {
     assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
     assert!(
         stderr.contains(
-            "trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, \
+            "trigger hook `on_merged` has no moment the daemon runs; the daemon runs on_claim, on_done, \
              on_park and on_fail (reference §11.9)"
         ),
         "{stderr}"

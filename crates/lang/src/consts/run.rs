@@ -2705,7 +2705,7 @@ impl<'p> Resolver<'p, '_> {
             Some(want) if want == text => Ok(()),
             Some(want) => Err(Stop::Fail(format!("inspect got {text}, want {want}"))),
             None => Err(Stop::Fail(
-                "inspect has no want yet, run afkd test --update".to_owned(),
+                "inspect has no want yet, run afk test --update".to_owned(),
             )),
         }
     }

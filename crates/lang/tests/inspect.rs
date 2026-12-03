@@ -188,7 +188,7 @@ fn an_inspect_without_a_want_fails_and_says_how_to_write_it() {
     let src = "test \"no want\" {\n  inspect([ 1 ])\n  fail(\"not reached\")\n}\n\ntest \"nil want\" {\n  inspect(1, want=nil)\n}\n";
     let (report, ran, _) = one(src, Tests::Run(&[]));
     assert_eq!(report, "");
-    let reason = "inspect has no want yet, run afkd test --update";
+    let reason = "inspect has no want yet, run afk test --update";
     assert_eq!(
         ran,
         [

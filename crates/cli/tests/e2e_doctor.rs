@@ -299,7 +299,7 @@ hog :: service(manual) {
         "tight",
         "sets a memory ceiling",
         "--managed",
-        "`afkd @host doctor`",
+        "`afk @host doctor`",
     ] {
         assert!(jail.contains(fragment), "{fragment}: {jail}");
     }

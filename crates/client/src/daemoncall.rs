@@ -78,7 +78,7 @@ impl DaemonDialer for Dialer {
             // The verdict line speaks for `afkd reload`; the body names its own call.
             Err(report
                 .line
-                .strip_prefix("afkd reload: ")
+                .strip_prefix("afk reload: ")
                 .unwrap_or(&report.line)
                 .to_owned())
         }
@@ -282,7 +282,7 @@ fn reload(endpoint: &Target) -> DaemonReply {
         // The verdict line speaks for `afkd reload`; the call names itself.
         Err(report
             .line
-            .strip_prefix("afkd reload: ")
+            .strip_prefix("afk reload: ")
             .unwrap_or(&report.line)
             .to_owned())
     }

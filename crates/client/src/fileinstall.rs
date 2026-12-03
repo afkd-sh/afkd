@@ -66,7 +66,7 @@ pub(crate) fn arm_services(target: &mut Target, arm: &[String], parked: &[String
     }
     for name in parked {
         stdout::line(format_args!(
-            "{name} stays stopped (autostart false): afkd start {name} arms it"
+            "{name} stays stopped (autostart false): afk start {name} arms it"
         ));
     }
     outcome

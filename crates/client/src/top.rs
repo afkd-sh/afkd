@@ -440,7 +440,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
         Ok(attached) => attached,
         Err(err) if err.fault == AttachFault::Challenged => {
             let Ok(entered) = prompt_password() else {
-                eprintln!("afkd top: could not read the password");
+                eprintln!("afk top: could not read the password");
                 return Ok(Outcome::Failure);
             };
             if let Target::Tcp { password, .. } = &mut target {
@@ -449,13 +449,13 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
             match attach(&target) {
                 Ok(attached) => attached,
                 Err(err) => {
-                    eprintln!("afkd top: {}", err.message);
+                    eprintln!("afk top: {}", err.message);
                     return Ok(Outcome::Failure);
                 }
             }
         }
         Err(err) => {
-            eprintln!("afkd top: {}", err.message);
+            eprintln!("afk top: {}", err.message);
             return Ok(Outcome::Failure);
         }
     };
@@ -467,7 +467,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     let palette = palette::detect(std::env::var_os("COLORTERM").as_deref());
     let keymap = Keymap::default();
     let Ok(mut shell) = Shell::enter(Arc::new(SystemLogClock::new()), keymap, palette) else {
-        eprintln!("afkd top requires a terminal");
+        eprintln!("afk top requires a terminal");
         return Ok(Outcome::Failure);
     };
 
@@ -477,7 +477,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     match session {
         Session::Detached => Ok(Outcome::Success),
         Session::Incompatible(message) => {
-            eprintln!("afkd top: {message}");
+            eprintln!("afk top: {message}");
             Ok(Outcome::Failure)
         }
     }

@@ -1185,7 +1185,7 @@ fn lint_finds_only_a_skill_nothing_supplies() {
         let stderr = String::from_utf8_lossy(&out.get_output().stderr);
         match expected {
             Some(warning) => assert!(
-                stderr.contains(&warning) && stderr.contains("note: afkd doctor also looks in"),
+                stderr.contains(&warning) && stderr.contains("note: afk doctor also looks in"),
                 "{skills:?}: no {warning:?} with its note in:\n{stderr}"
             ),
             None => assert_eq!(stderr, "", "{skills:?}: a supplied name is clean"),

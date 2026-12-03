@@ -252,7 +252,7 @@ pub enum SelfUpdateFault {
     /// The stable channel has no release yet.
     #[error(
         "no stable afkd release is published yet ({url} answered HTTP 404): \
-         `afkd self-update --nightly` installs the newest nightly"
+         `afk self-update --nightly` installs the newest nightly"
     )]
     NoStable {
         /// The stable `SHA256SUMS` URL.

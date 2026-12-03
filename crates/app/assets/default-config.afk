@@ -40,7 +40,7 @@ import "svc:interval"
 // ===========================================================================
 // WELCOME - the one active service. Harmless, file-free, runs with zero edits.
 // ===========================================================================
-// This service exists only to confirm a fresh afkd install runs. It writes
+// This service exists only to confirm a fresh install works. It writes
 // nothing and has no failure-prone steps:
 //   - `on_start` echoes a friendly line ONCE at startup (so you see confirmation
 //     immediately - the interval trigger waits one full period before its first
@@ -179,7 +179,7 @@ welcome :: service(interval) {
 //   every 1h                         // the gap between runs          (required)
 //
 //   work_dir  "/REPLACE_ME/project"  // where commands run            (default: afkd's cwd)
-//   autostart false                  // boot parked; start it with `s` in `afkd top`
+//   autostart false                  // boot parked; start it with `s` in `afk top`
 //
 //   // Once when the service starts, before the trigger arms: setup the runs assume.
 //   on_start proc() {
@@ -282,7 +282,7 @@ welcome :: service(interval) {
 // }
 
 // ---- manual: runs only on demand ----------------------------------------------
-// No schedule: it runs when you press the run key in `afkd top`, or `afkd run
+// No schedule: it runs when you press the run key in `afk top`, or `afk run
 // deploy`.
 // Uncomment `import "svc:manual"` at the top to use it.
 //
@@ -295,7 +295,7 @@ welcome :: service(interval) {
 // }
 
 // ===========================================================================
-// DAEMON - where runs are kept and where `afkd top` may attach over TCP.
+// DAEMON - where runs are kept and where `afk top` may attach over TCP.
 // ===========================================================================
 // daemon {
 //   runs_dir "/REPLACE_ME/afkd-runs"  // default: ~/.local/state/afkd/runs
@@ -304,6 +304,6 @@ welcome :: service(interval) {
 // }
 //
 // An unset `AFKD_PASSWORD` fails the load, so no fallback stands in for the password,
-// and `password nil` binds unauthenticated, which `afkd lint` reports. The dashboard
-// client reads no file of its own: `afkd @host top` attaches to a daemon that listens,
+// and `password nil` binds unauthenticated, which `afk lint` reports. The dashboard
+// client reads no file of its own: `afk @host top` attaches to a daemon that listens,
 // and asks for its password.

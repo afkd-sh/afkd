@@ -204,7 +204,7 @@ fn probe_confinable(
                 UncappedCause::Unmanaged => (
                     ProbeOutcome::Indeterminate,
                     "sets a memory ceiling; only a daemon its service unit starts with \
-                     --managed makes cgroups, so this pass cannot tell — `afkd @host doctor` \
+                     --managed makes cgroups, so this pass cannot tell — `afk @host doctor` \
                      asks the running daemon"
                         .to_owned(),
                 ),
@@ -747,7 +747,7 @@ mod tests {
                 Some(&AlwaysConfines),
                 Indeterminate,
                 "sets a memory ceiling; only a daemon its service unit starts with --managed \
-                 makes cgroups, so this pass cannot tell — `afkd @host doctor` asks the running \
+                 makes cgroups, so this pass cannot tell — `afk @host doctor` asks the running \
                  daemon"
                     .into(),
                 (Ready, confinable),

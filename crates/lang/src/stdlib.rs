@@ -933,7 +933,7 @@ static FUNCTIONS: &[StdFn] = &[
                 ),
             ],
             Some(StdTy::ProcessResult),
-            "runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` \
+            "runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afk lint` \
              warns at each (§16.4)",
         )
         .giving(
@@ -1070,12 +1070,12 @@ static FUNCTIONS: &[StdFn] = &[
         &[
             pos("x", StdTy::Value).described("The value to check, of any type."),
             named_default("want", StdTy::OptStr, "nil").described(
-                "The source text `x` must be written as, `nil` by default; `afkd test \
+                "The source text `x` must be written as, `nil` by default; `afk test \
                  --update` writes it.",
             ),
         ],
         None,
-        "in a test, fails it unless `x` written as source is `want`; `afkd test --update` writes \
+        "in a test, fails it unless `x` written as source is `want`; `afk test --update` writes \
          `want` (§3.8)",
     )
     .giving("Nothing: it is a statement only."),
@@ -1447,7 +1447,7 @@ static FUNCTIONS: &[StdFn] = &[
             &[
                 pos("q", StdTy::LaneName).described(
                     "The lane's name as a string, its identity as for a service, matched as \
-                     `afkd queue` matches one, case aside.",
+                     `afk queue` matches one, case aside.",
                 ),
                 DAEMON,
             ],
@@ -1469,7 +1469,7 @@ static FUNCTIONS: &[StdFn] = &[
         &[
             pos("q", StdTy::LaneName).described(
                 "The lane's name as a string, its identity as for a service, matched as \
-                 `afkd queue` matches one, case aside.",
+                 `afk queue` matches one, case aside.",
             ),
             pos("capacity", StdTy::Int).described(
                 "The new capacity, 0 to 32; one outside it is a load error when known at load \
@@ -1490,7 +1490,7 @@ static FUNCTIONS: &[StdFn] = &[
         &[
             pos("q", StdTy::LaneName).described(
                 "The lane's name as a string, its identity as for a service, matched as \
-                 `afkd queue` matches one, case aside.",
+                 `afk queue` matches one, case aside.",
             ),
             DAEMON,
         ],

@@ -580,7 +580,7 @@ impl SocketHost {
                     }
                 }
                 Err(err) => eprintln!(
-                    "afkd: cannot bind the TCP endpoint {}: {err}; afkd top TCP endpoint disabled",
+                    "afkd: cannot bind the TCP endpoint {}: {err}; afk top TCP endpoint disabled",
                     ep.listen
                 ),
             }

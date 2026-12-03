@@ -91,7 +91,7 @@ inside :: service(manual) {
 }
 
 reviewer :: agent(claude) {
-  skills "@test/kanban/kanban", "house-style" // warning: skill "house-style" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+  skills "@test/kanban/kanban", "house-style" // warning: skill "house-style" is not provided by an installed plugin // note: afk doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
 }
 
 tidy :: proc(run: afkd.Run) {

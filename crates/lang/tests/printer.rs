@@ -108,7 +108,7 @@ fn every_v2_file_in_the_repo_is_formatted() {
         .collect();
     assert!(
         unformatted.is_empty(),
-        "{} file(s) are not formatted; run: afkd fmt {}",
+        "{} file(s) are not formatted; run: afk fmt {}",
         unformatted.len(),
         unformatted.join(" ")
     );
@@ -5378,14 +5378,14 @@ nightly :: service(daily) {
             (
                 2,
                 "// fmt: off",
-                "`// fmt: off` is among the imports, which afkd fmt always sorts".to_owned(),
+                "`// fmt: off` is among the imports, which afk fmt always sorts".to_owned(),
                 vec!["put it after the last import".to_owned()],
             ),
             stray(6),
             (
                 9,
                 "// fmt: off",
-                "`// fmt: off` is inside an expression, where afkd fmt does not read it".to_owned(),
+                "`// fmt: off` is inside an expression, where afk fmt does not read it".to_owned(),
                 vec![
                     "put it on a line of its own between two statements, settings, \
                      declarations, list items or map entries"

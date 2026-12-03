@@ -1585,7 +1585,7 @@ impl<'a> Checker<'a> {
                     span,
                     format!("skill \"{name}\" is not provided by an installed plugin"),
                 )
-                .note("afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/"),
+                .note("afk doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/"),
             );
         }
     }

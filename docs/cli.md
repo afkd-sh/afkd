@@ -398,12 +398,12 @@ config.
 | Rule | What it checks |
 |---|---|
 | `line-length` | No line is longer than 100 characters. |
-| `fmt-marker` | Every `// fmt: off` and `// fmt: on` sits where `afkd fmt` reads it, and each `// fmt: on` ends a `// fmt: off`. |
+| `fmt-marker` | Every `// fmt: off` and `// fmt: on` sits where `afk fmt` reads it, and each `// fmt: on` ends a `// fmt: off`. |
 | `digit-grouping` | A number of five or more digits before any `.` groups them with `_`, as in `20_000`. |
 | `struct-constant-body` | A top-level constant of a struct is written as a settings body, not a struct literal. |
 | `unused-value` | A call's value, other than a result, is used, or dropped on purpose with `_ =`. |
 | `never-runs` | No statement follows one that ends every path. |
-| `needless-return` | No proc ends its body, or a branch or arm that ends it, on a return that afkd fmt takes out. |
+| `needless-return` | No proc ends its body, or a branch or arm that ends it, on a return that afk fmt takes out. |
 | `sh-duplicates-std` | No `sh` or `exec` command does what a std call does. |
 | `split-duplicates-lines` | No `str.split` cuts a text at a literal `"\n"` or `"\r\n"`, which `str.lines` does. |
 | `push-loop` | No list is built by `list.push` in a `for` where one `list.map` or `list.filter` call gives it. |
@@ -535,7 +535,7 @@ when that text is not `want`, showing both:
 FAIL shared  rejects a full stop: inspect got [ "a" ], want [ "a", "b" ] (commits_test.afk:12)
 ```
 
-An `inspect` with no `want` fails its test, `inspect has no want yet, run afkd test
+An `inspect` with no `want` fails its test, `inspect has no want yet, run afk test
 --update`. Only a test may call `inspect`, directly in its own body: anywhere else it is a
 load error, `inspect is only for tests`.
 

@@ -143,7 +143,7 @@ fn the_selfdev_fixture_loads_clean() {
         r#"selfdev/selfdev.afk:12:8: error: plugin "@test/kanban" is not installed
 import "@test/kanban"
        ^^^^^^^^^^^^^^
-  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+  hint: `afk plugins` lists what is installed; `afk install <source>` adds a plugin
 "#
     );
 }

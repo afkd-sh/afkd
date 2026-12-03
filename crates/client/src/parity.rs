@@ -1822,7 +1822,7 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
         .expect("a reload frame resolves the command");
     assert!(!report.ok, "no outcome is not a success: {report:?}");
     assert!(
-        report.line.starts_with("afkd reload: ") && report.line.ends_with(&message),
+        report.line.starts_with("afk reload: ") && report.line.ends_with(&message),
         "the skew line prefixes rather than replaces the daemon's text: {:?}",
         report.line
     );

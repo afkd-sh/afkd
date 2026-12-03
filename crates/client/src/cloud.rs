@@ -86,7 +86,7 @@ const LEAVE: Endpoint = Endpoint {
 };
 
 /// The poll failure for a code that ran out of time.
-const EXPIRED: &str = "the code expired before it was used; run afkd cloud join again";
+const EXPIRED: &str = "the code expired before it was used; run afk cloud join again";
 
 /// What `afkd cloud` was asked to do.
 #[derive(Clone, PartialEq, Eq)]
@@ -439,12 +439,12 @@ fn next_poll(answer: TokenAnswer, interval: Duration, left: Duration) -> Poll {
         "expired_token" => return Poll::Fail(EXPIRED.to_owned()),
         "access_denied" => {
             return Poll::Fail(
-                "the join was declined on the page; run afkd cloud join again".to_owned(),
+                "the join was declined on the page; run afk cloud join again".to_owned(),
             )
         }
         "invalid_grant" => {
             return Poll::Fail(
-                "the server knows no such code, or it was used already; run afkd cloud join \
+                "the server knows no such code, or it was used already; run afk cloud join \
                  again"
                     .to_owned(),
             )
@@ -563,7 +563,7 @@ fn daemon_row(
         return "not running".to_owned();
     }
     let Some(cloud) = cloud else {
-        return "runs this machine's own files: afkd reload links it".to_owned();
+        return "runs this machine's own files: afk reload links it".to_owned();
     };
     let server = &cloud.server;
     let mut installing = cloud.installing.as_ref();
@@ -687,12 +687,12 @@ pub fn run_cloud(
 /// `afkd cloud`: the organization, the machine and its configurations, as the server answers
 /// for the credential at `path`, and what its daemon runs.
 fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
-    const VERB: &str = "afkd cloud";
+    const VERB: &str = "afk cloud";
     let membership = match cloud::read_at(path) {
         Ok(Some(membership)) => membership,
         Ok(None) => {
             stdout::line(format_args!(
-                "This machine is in no organization: afkd runs its own files, {}",
+                "This machine is in no organization: it runs its own files, {}",
                 default_config_path()?.display()
             ));
             return Ok(Outcome::Success);
@@ -721,7 +721,7 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
             VERB,
             &format!(
                 "{machine} was removed from {organization} on {server}, or the key it joined \
-                 with was revoked: it runs nothing. afkd cloud leave goes back to this \
+                 with was revoked: it runs nothing. afk cloud leave goes back to this \
                  machine's own files."
             ),
         ),
@@ -742,19 +742,19 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
 /// `afkd cloud join`: joins with `key`, or by the device flow without one, and writes the
 /// credential to `path`. Refused, with nothing sent, while the machine is in an organization.
 fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathError> {
-    const VERB: &str = "afkd cloud join";
+    const VERB: &str = "afk cloud join";
     match cloud::read_at(path) {
         Ok(None) => {}
         Ok(Some(membership)) => {
             return Ok(refuse(
                 VERB,
                 &format!(
-                    "this machine is in {} already; leave it first: afkd cloud leave",
+                    "this machine is in {} already; leave it first: afk cloud leave",
                     membership.organization
                 ),
             ))
         }
-        Err(err) => return Ok(refuse(VERB, &format!("{err}; afkd cloud leave removes it"))),
+        Err(err) => return Ok(refuse(VERB, &format!("{err}; afk cloud leave removes it"))),
     }
     let hostname = SystemHost.hostname();
     let name = hostname.trim();
@@ -808,7 +808,7 @@ fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathErro
 /// service, still draining, starts no new run. The file stays either way, since the next start
 /// honours it.
 fn stop_running_daemon() -> Result<Outcome, DefaultConfigPathError> {
-    const VERB: &str = "afkd cloud join";
+    const VERB: &str = "afk cloud join";
     if running_instance_pid().is_none() {
         stdout::line("no afkd daemon is running: it runs nothing when it starts");
         return Ok(Outcome::Success);
@@ -860,7 +860,7 @@ fn stop_running_daemon() -> Result<Outcome, DefaultConfigPathError> {
 fn arm_running_daemon(
     file_services: &dyn Fn() -> Result<FileServices, String>,
 ) -> Result<Outcome, DefaultConfigPathError> {
-    const VERB: &str = "afkd cloud leave";
+    const VERB: &str = "afk cloud leave";
     if running_instance_pid().is_none() {
         stdout::line("no afkd daemon is running: its services start with it");
         return Ok(Outcome::Success);
@@ -879,7 +879,7 @@ fn arm_running_daemon(
             VERB,
             &format!(
                 "the running daemon did not take this machine's files: {line}; fix them and \
-                 run afkd reload"
+                 run afk reload"
             ),
         ));
     }
@@ -892,7 +892,7 @@ fn arm_running_daemon(
         Err(err) => refuse(
             VERB,
             &format!(
-                "cannot read which services start with the daemon: {err}; afkd start \
+                "cannot read which services start with the daemon: {err}; afk start \
                  <service> arms each"
             ),
         ),
@@ -963,13 +963,13 @@ fn leave(
     path: &Path,
     file_services: &dyn Fn() -> Result<FileServices, String>,
 ) -> Result<Outcome, DefaultConfigPathError> {
-    const VERB: &str = "afkd cloud leave";
+    const VERB: &str = "afk cloud leave";
     let membership = match cloud::read_at(path) {
         Ok(Some(membership)) => membership,
         Ok(None) => {
             return Ok(refuse(
                 VERB,
-                "this machine is in no organization; afkd runs its own files",
+                "this machine is in no organization; it runs its own files",
             ))
         }
         // A file that does not read names no credential to leave with.
@@ -1020,7 +1020,7 @@ fn leave(
         ));
     }
     stdout::line(format_args!(
-        "{machine} left {organization}: afkd runs this machine's own files again."
+        "{machine} left {organization}: this machine runs its own files again."
     ));
     arm_running_daemon(file_services)
 }
@@ -1399,7 +1399,7 @@ mod tests {
             (
                 true,
                 None,
-                "runs this machine's own files: afkd reload links it",
+                "runs this machine's own files: afk reload links it",
             ),
             (
                 true,

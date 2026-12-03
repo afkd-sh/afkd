@@ -248,7 +248,7 @@ fn installing_over_an_installed_plugin_refuses_and_names_update() {
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(err.contains("already installed"), "{err}");
     assert!(
-        err.contains("afkd update @local/linear"),
+        err.contains("afk update @local/linear"),
         "the refusal names `update`: {err}"
     );
     assert_eq!(
@@ -1833,7 +1833,7 @@ fn a_plugin_whose_manifest_does_not_load_is_listed_kept_by_install_and_restored_
     let (out, err, code) = run_env(dir.path(), &["install", "sources/linear"], &env);
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(err.contains("already installed"), "{err}");
-    assert!(err.contains("afkd update @local/linear"), "{err}");
+    assert!(err.contains("afk update @local/linear"), "{err}");
 
     // Restored from the source its refused manifest records.
     edit_source(&source, &plugin_manifest("linear", "0.4.0"));
@@ -1890,7 +1890,7 @@ fn a_manifest_that_cannot_be_read_is_restored_through_the_index_by_name_and_neve
     assert!(
         err.lines().any(|line| {
             line.starts_with("afk update: @acme/linear:")
-                && line.contains("afkd update @acme/linear")
+                && line.contains("afk update @acme/linear")
         }),
         "{err}"
     );

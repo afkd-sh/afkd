@@ -1030,7 +1030,7 @@ fn a_struct_constant_is_flagged_rewritten_as_a_body_and_holds_the_same_value() {
             word,
             &(
                 format!("struct-constant-body: write {name} as a settings body"),
-                vec!["afkd fmt writes it so".to_owned()]
+                vec!["afk fmt writes it so".to_owned()]
             )
         );
     }
@@ -1648,7 +1648,7 @@ fn needless_return_is_flagged_where_fmt_takes_it_out_and_nowhere_else() {
     assert_eq!(
         first.diagnostic.clone().named().render(&first.file),
         "jobs/jobs.afk:11:3: warning: needless-return: this return is the body's last value; \
-         write the value alone\n  return \"#{int.to_str(n)} 件 — 日本\"\n  ^^^^^^\n  hint: afkd fmt takes it out\n"
+         write the value alone\n  return \"#{int.to_str(n)} 件 — 日本\"\n  ^^^^^^\n  hint: afk fmt takes it out\n"
     );
 
     // The lint and fmt read one judgement: each file's findings start where

@@ -68,7 +68,7 @@ pub(crate) fn reload_over(connected: Connected, endpoint: &str) -> Result<Report
 }
 
 /// What one inbound frame means for the reload in flight, `None` for everything else. A line
-/// about the invocation is prefixed `afkd reload: `; the daemon's message prints verbatim, as
+/// about the invocation is prefixed `afk reload:`; the daemon's message prints verbatim, as
 /// the footer flashes it.
 pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<Report> {
     match frame {
@@ -81,14 +81,14 @@ pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<Report> {
                 // A daemon predating the outcome field: reading its silence as success is
                 // the lie this verb exists to remove.
                 ReloadOutcome::Unknown => Report::fail(format!(
-                    "afkd reload: the daemon at {endpoint} did not report a reload outcome: {message}"
+                    "afk reload: the daemon at {endpoint} did not report a reload outcome: {message}"
                 )),
             };
             Some(report)
         }
         // A refusal, a drain in progress, in the daemon's own text.
         Frame::Meta(Meta::Error { message }) => {
-            Some(Report::fail(format!("afkd reload: {message}")))
+            Some(Report::fail(format!("afk reload: {message}")))
         }
         _ => None,
     }
@@ -102,12 +102,12 @@ fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> Repo
 
 /// The verdict for a daemon that said nothing within the wait, or hung up mid-reload.
 fn silent(endpoint: &str) -> Report {
-    Report::fail(format!("afkd reload: {}", dial::silent(endpoint)))
+    Report::fail(format!("afk reload: {}", dial::silent(endpoint)))
 }
 
-/// Prints a diagnostic about the invocation, prefixed `afkd reload: `, and fails.
+/// Prints a diagnostic about the invocation, prefixed `afk reload:`, and fails.
 fn refuse(message: &str) -> Outcome {
-    eprintln!("afkd reload: {message}");
+    eprintln!("afk reload: {message}");
     Outcome::Failure
 }
 
@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(
             classify(&frame, ENDPOINT),
             Some(Report::fail(format!(
-                "afkd reload: the daemon at {ENDPOINT} did not report a reload outcome: {message}"
+                "afk reload: the daemon at {ENDPOINT} did not report a reload outcome: {message}"
             )))
         );
     }
@@ -207,13 +207,13 @@ mod tests {
                 "a draining daemon",
                 Some(refusal("The daemon is shutting down")),
                 false,
-                Report::fail("afkd reload: The daemon is shutting down"),
+                Report::fail("afk reload: The daemon is shutting down"),
             ),
             (
                 "the frame-cap refusal",
                 Some(refusal("no config path is known to this daemon")),
                 false,
-                Report::fail("afkd reload: no config path is known to this daemon"),
+                Report::fail("afk reload: no config path is known to this daemon"),
             ),
             ("silence", None, false, silent(ENDPOINT)),
             ("a closed connection", None, true, silent(ENDPOINT)),

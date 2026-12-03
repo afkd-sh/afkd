@@ -228,14 +228,14 @@ pub fn fmt_markers(src: &str) -> Vec<Diagnostic> {
                 Diagnostic::warning(
                     Lint::FmtMarker,
                     span,
-                    format!("`{text}` is among the imports, which afkd fmt always sorts"),
+                    format!("`{text}` is among the imports, which afk fmt always sorts"),
                 )
                 .hint("put it after the last import")
             } else {
                 Diagnostic::warning(
                     Lint::FmtMarker,
                     span,
-                    format!("`{text}` is inside an expression, where afkd fmt does not read it"),
+                    format!("`{text}` is inside an expression, where afk fmt does not read it"),
                 )
                 .hint(
                     "put it on a line of its own between two statements, settings, \

@@ -15,7 +15,7 @@ loose :: jail {
 }
 
 coder :: agent(claude) {
-  skills "missing-日本" // warning: skill "missing-日本" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+  skills "missing-日本" // warning: skill "missing-日本" is not provided by an installed plugin // note: afk doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
   allow  "Bash"
 }
 

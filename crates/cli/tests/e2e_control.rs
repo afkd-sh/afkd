@@ -445,7 +445,7 @@ fn every_control_verb_with_no_daemon_exits_one_with_the_pointer() {
              it resolved; stderr=\n{err}"
         );
         assert!(
-            err.starts_with(&format!("afkd {verb}: ")),
+            err.starts_with(&format!("afk {verb}: ")),
             "a diagnostic about the invocation names the verb; stderr=\n{err}"
         );
     }

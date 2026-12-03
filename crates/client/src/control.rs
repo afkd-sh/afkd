@@ -369,7 +369,7 @@ impl Verdicts {
             Self::Members(reports) => reports,
             Self::Refused(message) => vec![draining_refusal(verb, &message)],
             Self::Closed => vec![Report::fail(format!(
-                "afkd {}: the daemon closed the connection",
+                "afk {}: the daemon closed the connection",
                 verb.invocation()
             ))],
         }
@@ -378,7 +378,7 @@ impl Verdicts {
 
 /// The daemon's refusal text for a verb a drain will not take.
 fn draining_refusal(verb: ControlVerb, message: &str) -> Report {
-    Report::fail(format!("afkd {}: {message}", verb.invocation()))
+    Report::fail(format!("afk {}: {message}", verb.invocation()))
 }
 
 /// Reads frames to a verdict for every member, each against its own verb. `heard` is shared:
@@ -518,7 +518,7 @@ pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Targ
         Ok(sent) => sent,
         Err(message) => {
             return vec![Report::fail(format!(
-                "afkd {}: {message}",
+                "afk {}: {message}",
                 verb.invocation()
             ))]
         }
@@ -638,7 +638,7 @@ fn settle_arms(
             Err(mpsc::RecvTimeoutError::Timeout) => break,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let closed = Report::fail(format!(
-                    "afkd {}: the daemon closed the connection",
+                    "afk {}: the daemon closed the connection",
                     verb.invocation()
                 ));
                 for pending in settled.iter_mut().filter(|s| s.is_none()) {
@@ -1198,7 +1198,7 @@ mod tests {
             Settle,
         }
         let unanswered = Report::fail(format!("{SVC}: the daemon did not answer"));
-        let shutting = Report::fail("afkd run: The daemon is shutting down");
+        let shutting = Report::fail("afk run: The daemon is shutting down");
         let refused = |service: &str| {
             Frame::Meta(Meta::ControlRefused {
                 service: service.into(),
@@ -1357,7 +1357,7 @@ mod tests {
                 "armed",
                 vec![],
                 true,
-                Report::fail("afkd stop: the daemon closed the connection"),
+                Report::fail("afk stop: the daemon closed the connection"),
                 Waited::Accept,
             ),
             // A draining daemon answers every operator verb with `Meta::Error`, and a quit
@@ -1524,7 +1524,7 @@ mod tests {
         );
         assert_eq!(
             draining_refusal(ControlVerb::Abandon, "The daemon is shutting down"),
-            Report::fail("afkd stop --abandon: The daemon is shutting down")
+            Report::fail("afk stop --abandon: The daemon is shutting down")
         );
     }
 
@@ -1818,19 +1818,19 @@ mod tests {
                 ControlVerb::Start,
                 "stopped",
                 Some(quit),
-                Report::fail("afkd start: The daemon is shutting down"),
+                Report::fail("afk start: The daemon is shutting down"),
             ),
             (
                 ControlVerb::Stop,
                 "armed",
                 Some(error),
-                Report::fail("afkd stop: the daemon is shutting down"),
+                Report::fail("afk stop: the daemon is shutting down"),
             ),
             (
                 ControlVerb::Stop,
                 "armed",
                 None,
-                Report::fail("afkd stop: the daemon closed the connection"),
+                Report::fail("afk stop: the daemon closed the connection"),
             ),
         ] {
             let mut m = members(
@@ -1949,8 +1949,8 @@ mod tests {
     #[test]
     fn a_drain_or_a_closed_connection_answers_every_copy_still_starting() {
         let members = arming(&[(SVC, "armed"), (WIDE, "starting"), ("q", "starting")]);
-        let closed = Report::fail("afkd start: the daemon closed the connection");
-        let drained = Report::fail("afkd start: the daemon is shutting down");
+        let closed = Report::fail("afk start: the daemon closed the connection");
+        let drained = Report::fail("afk start: the daemon is shutting down");
         let error = Frame::Meta(Meta::Error {
             message: "the daemon is shutting down".to_owned(),
         });

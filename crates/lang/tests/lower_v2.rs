@@ -1388,7 +1388,7 @@ groom :: service(kanban) {
     .expect_err("an on_merged slot");
     assert_eq!(
         errors,
-        "trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (reference §11.9)\n"
+        "trigger hook `on_merged` has no moment the daemon runs; the daemon runs on_claim, on_done, on_park and on_fail (reference §11.9)\n"
     );
 }
 

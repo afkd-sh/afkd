@@ -11,7 +11,7 @@ consult :: proc() {
   _misspelt := claude.agent(modle="sonnet") // error: claude.agent has no parameter "modle" // hint: did you mean "model"?
   _other := codex.agent(allow=[ "Bash" ]) // error: codex.agent has no parameter "allow" // note: allow is a parameter of claude.agent // hint: remove it, or call claude.agent(…)
   _unquoted := claude.agent(model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
-  _lone := claude.agent(skills="review") // error: expected list[str], found str // note: parameter skills of claude.agent takes a list[str] // hint: write [ "review" ] // warning: skill "review" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+  _lone := claude.agent(skills="review") // error: expected list[str], found str // note: parameter skills of claude.agent takes a list[str] // hint: write [ "review" ] // warning: skill "review" is not provided by an installed plugin // note: afk doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
   _instant := claude.agent(timeout=0s) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
   _none := claude.agent(session=none) // error: unknown name "none" // hint: write one of Fresh, Per_Item or Shared // error: a local agent cannot keep a conversation // hint: declare it with ::, as in _none :: agent(claude) { session none }
   _mixed := claude.agent(effort=codex.Effort.High) // error: expected claude.Effort, found codex.Effort // note: parameter effort of claude.agent takes a claude.Effort

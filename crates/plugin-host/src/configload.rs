@@ -819,7 +819,7 @@ board/cards.afk:9:17: error: on_claim under service(kanban) takes no run: it run
 board/elsewhere.afk:3:8: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
        ^^^^^^^^^^^^^^
-  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+  hint: `afk plugins` lists what is installed; `afk install <source>` adds a plugin
 board/elsewhere.afk:5:18: error: unknown service kind "kanban.pr"
 stray :: service(kanban.pr) {
                  ^^^^^^^^^

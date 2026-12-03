@@ -76,6 +76,7 @@ mod e2e_worktree;
 mod first_try;
 mod item_order;
 mod live_bwrap_confinement;
+mod no_afkd_verbs;
 mod no_bundled_skills;
 mod no_card_names_in_comments;
 mod no_co_author_hook;

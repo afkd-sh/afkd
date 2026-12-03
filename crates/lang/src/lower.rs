@@ -882,7 +882,7 @@ impl Lowering {
                     ir::SettingValue::Code(_) => self.error(
                         at,
                         format!(
-                            "trigger hook `{key}` has no moment afkd runs; afkd runs {} (reference §11.9)",
+                            "trigger hook `{key}` has no moment the daemon runs; the daemon runs {} (reference §11.9)",
                             hook_list()
                         ),
                     ),

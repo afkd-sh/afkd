@@ -914,7 +914,7 @@ mod tests {
     #[test]
     fn rendered_parts_of_any_other_text_is_one_plain_part() {
         for text in [
-            "afkd fmt: x.afk: permission denied\n",
+            "afk fmt: x.afk: permission denied\n",
             "... and 3 more in x.afk",
             "warning: workflow \"w\" is never run",
             "a: error: b.afk: the path holds the word",

@@ -3,6 +3,6 @@
 // A near miss of an importable plugin, a companion that would be nearer but cannot
 // be imported, and one with nothing near.
 // 監視
-import "@test/kanbn" // error: plugin "@test/kanbn" is not installed // hint: did you mean import "@test/kanban"? // hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
-import "@examples/web_uj" // error: plugin "@examples/web_uj" is not installed // hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
-import "@zz/日本" // error: plugin "@zz/日本" is not installed // hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+import "@test/kanbn" // error: plugin "@test/kanbn" is not installed // hint: did you mean import "@test/kanban"? // hint: `afk plugins` lists what is installed; `afk install <source>` adds a plugin
+import "@examples/web_uj" // error: plugin "@examples/web_uj" is not installed // hint: `afk plugins` lists what is installed; `afk install <source>` adds a plugin
+import "@zz/日本" // error: plugin "@zz/日本" is not installed // hint: `afk plugins` lists what is installed; `afk install <source>` adds a plugin

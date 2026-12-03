@@ -547,11 +547,11 @@ fn last_cell(row: &str) -> std::ops::Range<usize> {
 
 /// What the gate reads of a Rust source.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct RustText {
+pub(crate) struct RustText {
     /// Each line of every string literal outside test code, with the 1-based source line
     /// it is on. A literal that is one snake-case identifier is left out: it is a wire
     /// or kind name, not text.
-    literals: Vec<(usize, String)>,
+    pub(crate) literals: Vec<(usize, String)>,
     /// The file modules declared under `#[cfg(test)]`, as `mod NAME;`: each name, with
     /// the literal of its `#[path = "…"]` attribute where it has one.
     test_mods: Vec<(String, Option<String>)>,
@@ -592,7 +592,7 @@ fn is_identifier(text: &str) -> bool {
 /// An item under `#[cfg(test)]` (the spelling rustfmt leaves) is test code, its
 /// literals dropped. A test module in a file of its own is the walk's to skip, through
 /// [`module_file`].
-fn rust_text(source: &str) -> RustText {
+pub(crate) fn rust_text(source: &str) -> RustText {
     let chars: Vec<char> = source.chars().collect();
     let mut text = RustText::default();
     let mut test_item: Option<TestItem> = None;

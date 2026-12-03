@@ -3458,7 +3458,7 @@ mod tests {
         );
         assert!(
             !run.status_names().contains(&"bosse.1".to_owned()),
-            "`afkd status` lists no grown copy: {:?}",
+            "`afk status` lists no grown copy: {:?}",
             run.status_names(),
         );
         let log = run.daemon_log();
@@ -3597,7 +3597,7 @@ mod tests {
             "the retire is narrated: {log}",
         );
         // The status drop follows the table's, outside the pool lock.
-        run.wait_until("`afkd status` to drop `bosse.1`", |run| {
+        run.wait_until("`afk status` to drop `bosse.1`", |run| {
             !run.status_names().contains(&"bosse.1".to_owned())
         });
         assert_eq!(

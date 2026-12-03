@@ -219,8 +219,8 @@ pub enum PluginVerbError {
     /// A plugin of that name is already installed. Never an upgrade: it may be a live
     /// service's provider, and a silent swap would change a running daemon.
     #[error(
-        "plugin `{name}` is already installed at {}; use `afkd update {name}` to advance \
-         it, or `afkd uninstall {name}` first",
+        "plugin `{name}` is already installed at {}; use `afk update {name}` to advance \
+         it, or `afk uninstall {name}` first",
         path.display()
     )]
     AlreadyInstalled {
@@ -297,7 +297,7 @@ pub enum PluginVerbError {
     /// operator typed goes to the index.
     #[error(
         "its manifest records no source afkd can read, and a sweep never asks the index; run \
-         `afkd update {name}` to fetch it by name through the index"
+         `afk update {name}` to fetch it by name through the index"
     )]
     NoRecordedSource {
         /// The plugin, as `afkd update` takes it.
@@ -2569,7 +2569,7 @@ standup :: service(manual) {
             matches!(&fault, PluginVerbError::NoRecordedSource { name } if name == "kanban"),
             "{fault:?}"
         );
-        assert!(fault.to_string().contains("afkd update kanban"), "{fault}");
+        assert!(fault.to_string().contains("afk update kanban"), "{fault}");
         assert_eq!(
             fs::read(&manifest).expect("still there"),
             b"this is not toml at all {{{"

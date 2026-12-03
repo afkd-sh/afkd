@@ -154,9 +154,7 @@ pub(crate) fn canonical_lane(lanes: &[LaneState], written: String) -> String {
 /// reason there is none. `pub(crate)` for the parity test against the Queues band.
 pub(crate) fn list_report(lanes: &[LaneState], endpoint: &str) -> Report {
     if lanes.is_empty() {
-        return Report::fail(format!(
-            "afkd queue: the daemon at {endpoint} has no queues"
-        ));
+        return Report::fail(format!("afk queue: the daemon at {endpoint} has no queues"));
     }
     // Terminal cells, so a wide lane name cannot shear the column.
     let column = lanes
@@ -179,7 +177,7 @@ pub(crate) fn list_report(lanes: &[LaneState], endpoint: &str) -> Report {
 pub(crate) fn read_report(lanes: &[LaneState], queue: &str, endpoint: &str) -> Report {
     let Some(lane) = lanes.iter().find(|lane| lane.name == queue) else {
         return Report::fail(format!(
-            "afkd queue: the daemon at {endpoint} has no queue {queue}"
+            "afk queue: the daemon at {endpoint} has no queue {queue}"
         ));
     };
     Report::ok(lane.capacity.to_string())
@@ -199,16 +197,14 @@ pub(crate) fn answered_capacity(frame: &Frame, queue: &str) -> Option<u32> {
 
 /// What one inbound frame means for the set in flight, `None` for everything else, a
 /// broadcast for another lane included. The success line is composed from the frame's own lane
-/// and [`answered_capacity`]; a refusal is the daemon's text, prefixed `afkd queue: `.
+/// and [`answered_capacity`]; a refusal is the daemon's text, prefixed `afk queue:`.
 pub(crate) fn classify(frame: &Frame, queue: &str) -> Option<Report> {
     if let Some(capacity) = answered_capacity(frame, queue) {
         return Some(Report::ok(format!("{queue}: capacity {capacity}")));
     }
     match frame {
         // A refusal, an unknown lane or a drain, in the daemon's own text.
-        Frame::Meta(Meta::Error { message }) => {
-            Some(Report::fail(format!("afkd queue: {message}")))
-        }
+        Frame::Meta(Meta::Error { message }) => Some(Report::fail(format!("afk queue: {message}"))),
         _ => None,
     }
 }
@@ -222,12 +218,12 @@ fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, queue: &str, endpoint: 
 /// The verdict for a daemon that said nothing, hung up, or is too old to know the command;
 /// it claims nothing about the lane.
 fn silent(endpoint: &str) -> Report {
-    Report::fail(format!("afkd queue: {}", dial::silent(endpoint)))
+    Report::fail(format!("afk queue: {}", dial::silent(endpoint)))
 }
 
-/// Prints a diagnostic about the invocation, prefixed `afkd queue: `, and fails.
+/// Prints a diagnostic about the invocation, prefixed `afk queue:`, and fails.
 fn refuse(message: &str) -> Outcome {
-    eprintln!("afkd queue: {message}");
+    eprintln!("afk queue: {message}");
     Outcome::Failure
 }
 
@@ -316,7 +312,7 @@ mod tests {
         assert_eq!(
             read_report(&lanes, "媒体", ENDPOINT),
             Report::fail(format!(
-                "afkd queue: the daemon at {ENDPOINT} has no queue 媒体"
+                "afk queue: the daemon at {ENDPOINT} has no queue 媒体"
             ))
         );
     }
@@ -372,7 +368,7 @@ mod tests {
         assert_eq!(
             read_report(&lanes, "媒体", ENDPOINT),
             Report::fail(format!(
-                "afkd queue: the daemon at {ENDPOINT} has no queue 媒体"
+                "afk queue: the daemon at {ENDPOINT} has no queue 媒体"
             ))
         );
     }
@@ -450,14 +446,12 @@ mod tests {
         // lanes as one whose lanes it merely failed to see.
         assert_eq!(
             list_report(&[], ENDPOINT),
-            Report::fail(format!(
-                "afkd queue: the daemon at {ENDPOINT} has no queues"
-            ))
+            Report::fail(format!("afk queue: the daemon at {ENDPOINT} has no queues"))
         );
         assert_eq!(
             read_report(&[], "gpu", ENDPOINT),
             Report::fail(format!(
-                "afkd queue: the daemon at {ENDPOINT} has no queue gpu"
+                "afk queue: the daemon at {ENDPOINT} has no queue gpu"
             ))
         );
     }
@@ -521,13 +515,13 @@ mod tests {
                 "an unknown lane",
                 Some(refusal("Queue hevy does not exist")),
                 false,
-                Report::fail("afkd queue: Queue hevy does not exist"),
+                Report::fail("afk queue: Queue hevy does not exist"),
             ),
             (
                 "a draining daemon",
                 Some(refusal("The daemon is shutting down")),
                 false,
-                Report::fail("afkd queue: The daemon is shutting down"),
+                Report::fail("afk queue: The daemon is shutting down"),
             ),
             ("silence", None, false, silent(ENDPOINT)),
             ("a closed connection", None, true, silent(ENDPOINT)),

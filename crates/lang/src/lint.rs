@@ -101,7 +101,7 @@ pub const LINT_RULES: &[LintRule] = &[
     },
     LintRule {
         lint: Lint::FmtMarker,
-        description: "Every `// fmt: off` and `// fmt: on` sits where `afkd fmt` reads it, and each \
+        description: "Every `// fmt: off` and `// fmt: on` sits where `afk fmt` reads it, and each \
                       `// fmt: on` ends a `// fmt: off`.",
         check: Check::Text(fmt_marker),
     },
@@ -125,7 +125,7 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     load_rule(
         Lint::NeedlessReturn,
-        "No proc ends its body, or a branch or arm that ends it, on a return that afkd fmt takes out.",
+        "No proc ends its body, or a branch or arm that ends it, on a return that afk fmt takes out.",
     ),
     load_rule(
         Lint::ShDuplicatesStd,

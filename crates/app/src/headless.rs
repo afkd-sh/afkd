@@ -268,7 +268,7 @@ pub fn run_headless(
         match crate::host::parse_tcp_endpoint(bind, config_path) {
             Ok(endpoint) => Some(endpoint),
             Err(msg) => {
-                eprintln!("afkd: {msg}; afkd top TCP endpoint disabled");
+                eprintln!("afkd: {msg}; afk top TCP endpoint disabled");
                 daemon.socket_unavailable(&format!("TCP endpoint: {msg}"));
                 None
             }
@@ -317,7 +317,7 @@ pub fn run_headless(
             (observer, Some(Arc::new(host)))
         }
         Err(err) => {
-            eprintln!("afkd: control socket unavailable ({err}); afkd top cannot attach");
+            eprintln!("afkd: control socket unavailable ({err}); afk top cannot attach");
             daemon.socket_unavailable(&err.to_string());
             (base, None)
         }
@@ -5279,7 +5279,7 @@ mod tests {
         assert_eq!(
             state_of(),
             "crashed",
-            "`afkd status` moves off its last live value onto the coarse `crashed` state the \
+            "`afk status` moves off its last live value onto the coarse `crashed` state the \
              wire folds an abandon to",
         );
         assert!(
@@ -5301,7 +5301,7 @@ mod tests {
                 .any(|l| l.contains("service lunchbox.printouts: stopped")),
             "the reclaim writes the ordinary stopped line; log={lines:?}"
         );
-        assert_eq!(state_of(), "stopped", "…and `afkd status` follows it");
+        assert_eq!(state_of(), "stopped", "…and `afk status` follows it");
         assert!(
             !reporter.is_poisoned("lunchbox.printouts"),
             "the poison lifts with the thread",
@@ -5672,7 +5672,7 @@ mod tests {
             assert_eq!(
                 seed.state,
                 reloaded_status_state(&added_fixture(autostart), name),
-                "autostart {autostart}: the `afkd top` wire seed and the `afkd status` seed \
+                "autostart {autostart}: the `afk top` wire seed and the `afk status` seed \
                  must agree on an added service's coarse state",
             );
             assert_eq!(seed.state, want, "autostart {autostart}");

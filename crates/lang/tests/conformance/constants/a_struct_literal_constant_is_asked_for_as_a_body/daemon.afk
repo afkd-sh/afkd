@@ -15,11 +15,11 @@ Box[T] :: struct { value: T }
 
 IntBox :: Box[int]
 
-DEV_TEAM :: Team{ key: "DEV", labels: [ "基盤" ] } // warning: write DEV_TEAM as a settings body // hint: afkd fmt writes it so
+DEV_TEAM :: Team{ key: "DEV", labels: [ "基盤" ] } // warning: write DEV_TEAM as a settings body // hint: afk fmt writes it so
 
-OPS_TEAM :: team.Team{ key: "OPS", labels: [] } // warning: write OPS_TEAM as a settings body // hint: afkd fmt writes it so
+OPS_TEAM :: team.Team{ key: "OPS", labels: [] } // warning: write OPS_TEAM as a settings body // hint: afk fmt writes it so
 
-BOXED :: IntBox{ value: 7 } // warning: write BOXED as a settings body // hint: afkd fmt writes it so
+BOXED :: IntBox{ value: 7 } // warning: write BOXED as a settings body // hint: afk fmt writes it so
 
 SETTLED :: Team {
   key    "SET"

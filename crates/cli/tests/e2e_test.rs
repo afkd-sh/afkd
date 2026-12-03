@@ -306,7 +306,7 @@ fn a_run_shows_both_texts_of_a_mismatch_and_says_a_missing_want_is_missing() {
     let want = format!(
         "ok   main    a string passes\n\
          FAIL main    a list fails: inspect got [ \"a\", \"b\" ], want [ \"a\" ] (daemon.afk:{})\n\
-         FAIL main    a map has no want yet: inspect has no want yet, run afkd test --update (daemon.afk:{})\n\
+         FAIL main    a map has no want yet: inspect has no want yet, run afk test --update (daemon.afk:{})\n\
          FAIL main    a struct is stale: inspect got shared.Commit_Message{{ subject: \"fix: x\", body: \"\" }}, want stale (daemon.afk:{})\n",
         at("inspect([\"a\", \"b\"]"),
         at("inspect({ b: 2"),
@@ -318,7 +318,7 @@ fn a_run_shows_both_texts_of_a_mismatch_and_says_a_missing_want_is_missing() {
         SNAP_COMMITS,
         "/// inspect(check_conventional_commit(\"fix: x\"))",
     );
-    let reason = "inspect has no want yet, run afkd test --update";
+    let reason = "inspect has no want yet, run afk test --update";
     for line in [
         format!(
             "FAIL shared  check_conventional_commit (commits.afk:{fence}): {reason} (commits.afk:{first})"

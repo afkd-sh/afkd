@@ -777,7 +777,7 @@ fn a_stray_fmt_on_and_a_marker_inside_a_call_are_each_a_finding_at_the_marker() 
          block, so it turns nothing back on\n    // fmt: on\n    ^^^^^^^^^^\n  hint: put \
          `// fmt: off` on a line of its own before the lines to keep, in the same block, or \
          delete this line\n\
-         daemon.afk:8:7: warning: fmt-marker: `// fmt: off` is inside an expression, where afkd \
+         daemon.afk:8:7: warning: fmt-marker: `// fmt: off` is inside an expression, where afk \
          fmt does not read it\n      // fmt: off\n      ^^^^^^^^^^^\n  hint: put it on a line \
          of its own between two statements, settings, declarations, list items or map entries\n"
     );

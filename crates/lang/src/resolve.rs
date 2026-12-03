@@ -2901,7 +2901,7 @@ impl<'p> Resolver<'p, '_> {
                 decl.name.span,
                 format!("write {} as a settings body", decl.name.name),
             )
-            .hint("afkd fmt writes it so"),
+            .hint("afk fmt writes it so"),
         );
     }
 

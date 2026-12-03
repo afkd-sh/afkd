@@ -33,7 +33,7 @@ const REMOVED: &str = r#"{"error":"this machine was removed from its organizatio
 const JOINED: &str = "orbit joined acme. It runs nothing until it is put in a configuration.\n";
 
 /// The line a leave ends with.
-const LEFT: &str = "orbit left acme: afkd runs this machine's own files again.\n";
+const LEFT: &str = "orbit left acme: this machine runs its own files again.\n";
 
 /// What a join says after its line when no daemon runs.
 const NO_DAEMON_JOINED: &str = "no afkd daemon is running: it runs nothing when it starts\n";
@@ -42,7 +42,7 @@ const NO_DAEMON_JOINED: &str = "no afkd daemon is running: it runs nothing when 
 const NO_DAEMON_LEFT: &str = "no afkd daemon is running: its services start with it\n";
 
 /// The tail of the warning a joined daemon gives at start when its config dir holds a config.
-const NOT_RUN: &str = "is not run; afkd cloud leave goes back to it";
+const NOT_RUN: &str = "is not run; afk cloud leave goes back to it";
 
 /// How long a daemon may take to bind, run, settle or drain.
 const BUDGET: Duration = Duration::from_secs(20);
@@ -316,7 +316,7 @@ fn a_second_join_is_refused_naming_the_organization() {
         assert_eq!(out.status.code(), Some(1), "{args:?}");
         assert_eq!(
             stderr(&out),
-            "afkd cloud join: this machine is in acme already; leave it first: afkd cloud leave\n",
+            "afk cloud join: this machine is in acme already; leave it first: afk cloud leave\n",
             "{args:?}"
         );
         assert_eq!(stdout(&out), "", "{args:?}");
@@ -341,8 +341,8 @@ fn a_removed_machine_is_told_so() {
     assert_eq!(
         stderr(&out),
         format!(
-            "{}afkd cloud: orbit was removed from acme on {}, or the key it joined with was \
-             revoked: it runs nothing. afkd cloud leave goes back to this machine's own files.\n",
+            "{}afk cloud: orbit was removed from acme on {}, or the key it joined with was \
+             revoked: it runs nothing. afk cloud leave goes back to this machine's own files.\n",
             plain_warning(server.base_url()),
             server.base_url()
         )
@@ -363,7 +363,7 @@ fn a_removed_machine_is_told_so() {
     );
     assert!(
         stderr(&out).starts_with(&format!(
-            "{}afkd cloud: cannot reach {gone}: ",
+            "{}afk cloud: cannot reach {gone}: ",
             plain_warning(&gone)
         )),
         "{}",
@@ -409,7 +409,7 @@ fn leave_deletes_the_credential() {
     let said = stderr(&out);
     assert!(
         said.starts_with(&format!(
-            "{}afkd cloud leave: cannot reach {gone}: ",
+            "{}afk cloud leave: cannot reach {gone}: ",
             plain_warning(&gone)
         )) && said.ends_with("; this machine is still in acme\n"),
         "{said}"
@@ -444,7 +444,7 @@ fn a_machine_in_no_organization_runs_its_own_files() {
     assert_eq!(
         stdout(&out),
         format!(
-            "This machine is in no organization: afkd runs its own files, {}\n",
+            "This machine is in no organization: it runs its own files, {}\n",
             daemon_afk(home.path()).display()
         )
     );
@@ -453,7 +453,7 @@ fn a_machine_in_no_organization_runs_its_own_files() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stderr(&out),
-        "afkd cloud leave: this machine is in no organization; afkd runs its own files\n"
+        "afk cloud leave: this machine is in no organization; it runs its own files\n"
     );
     assert!(server.captured().is_empty(), "nothing was sent");
 
@@ -464,7 +464,7 @@ fn a_machine_in_no_organization_runs_its_own_files() {
     assert_eq!(out.status.code(), Some(1));
     assert!(
         stderr(&out).starts_with(&format!(
-            "afkd cloud: afkd's credential file {} does not parse: ",
+            "afk cloud: afkd's credential file {} does not parse: ",
             credential_file(home.path()).display()
         )),
         "{}",
@@ -658,7 +658,7 @@ fn join_and_leave_switch_a_running_daemon_and_leave_its_files_as_they_were() {
         lines[2..],
         [
             "ticker: armed",
-            "spare stays stopped (autostart false): afkd start spare arms it"
+            "spare stays stopped (autostart false): afk start spare arms it"
         ],
         "{said}"
     );
@@ -852,7 +852,7 @@ fn a_machine_that_cannot_reach_its_server_says_it_is_waiting_and_runs_nothing() 
     );
     assert!(
         stderr(&out).starts_with(&format!(
-            "{}afkd cloud: cannot reach {gone}: ",
+            "{}afk cloud: cannot reach {gone}: ",
             plain_warning(&gone)
         )),
         "{}",
@@ -966,7 +966,7 @@ fn a_plain_http_server_is_warned_of_once_and_another_scheme_refused() {
     let out = cloud(home.path(), &["join", "--key", KEY], &gone);
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        stderr(&out).starts_with(&format!("afkd cloud join: cannot reach {gone}: ")),
+        stderr(&out).starts_with(&format!("afk cloud join: cannot reach {gone}: ")),
         "{}",
         stderr(&out)
     );
@@ -975,7 +975,7 @@ fn a_plain_http_server_is_warned_of_once_and_another_scheme_refused() {
     let out = cloud(home.path(), &[], &gone);
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        stderr(&out).starts_with(&format!("afkd cloud: cannot reach {gone}: ")),
+        stderr(&out).starts_with(&format!("afk cloud: cannot reach {gone}: ")),
         "{}",
         stderr(&out)
     );
@@ -991,7 +991,7 @@ fn a_plain_http_server_is_warned_of_once_and_another_scheme_refused() {
         assert_eq!(
             stderr(&out),
             format!(
-                "afkd cloud join: AFKD_CLOUD_URL is {ftp}: afkd's server is an https:// or \
+                "afk cloud join: AFKD_CLOUD_URL is {ftp}: afkd's server is an https:// or \
                  http:// address\n"
             ),
             "{args:?}"

@@ -451,7 +451,7 @@ fn no_stable_release_yet_points_at_the_nightly() {
         "a 404 for the stable SHA256SUMS: no stable release, got {fault:?}"
     );
     assert!(
-        fault.to_string().contains("afkd self-update --nightly"),
+        fault.to_string().contains("afk self-update --nightly"),
         "the fault names the way to the nightly: {fault}"
     );
     assert_eq!(

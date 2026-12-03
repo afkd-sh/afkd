@@ -1246,7 +1246,7 @@ impl<'a> Loader<'a> {
             self.push(
                 id,
                 diagnostic.hint(
-                    "`afkd plugins` lists what is installed; `afkd install <source>` adds a plugin",
+                    "`afk plugins` lists what is installed; `afk install <source>` adds a plugin",
                 ),
             );
             return;

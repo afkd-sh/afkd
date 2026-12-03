@@ -805,12 +805,12 @@ daemon.afk:1:8: error: plugin "@test/kanbn" is not installed
 import "@test/kanbn"
        ^^^^^^^^^^^^^
   hint: did you mean import "@test/kanban"?
-  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+  hint: `afk plugins` lists what is installed; `afk install <source>` adds a plugin
 == package/plugin_not_installed ==
 daemon.afk:1:8: error: plugin "@test/kanban" is not installed
 import "@test/kanban"
        ^^^^^^^^^^^^^^
-  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+  hint: `afk plugins` lists what is installed; `afk install <source>` adds a plugin
 == package/companion_import ==
 daemon.afk:1:8: error: companion plugin "@examples/web_ui" cannot be imported
 import "@examples/web_ui"
@@ -3475,7 +3475,7 @@ daemon.afk:2:12: warning: queue "heavy" is paused at capacity 0
 daemon.afk:3:10: warning: skill "review-日本" is not provided by an installed plugin
   skills "review-日本"
          ^^^^^^^^^^^^^
-  note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+  note: afk doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
 == warn/weak_webhook_secret ==
 daemon.afk:3:10: warning: webhook secret is shorter than 32 characters
   secret "短い"
@@ -3514,7 +3514,7 @@ daemon.afk:3:12: warning: password nil binds the TCP endpoint unauthenticated
 daemon.afk:6:1: warning: write DEV_TEAM as a settings body
 DEV_TEAM :: Team{ key: "DEV", labels: [ "基盤" ] }
 ^^^^^^^^
-  hint: afkd fmt writes it so
+  hint: afk fmt writes it so
 == check/an_unread_result ==
 daemon.afk:3:3: error: the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used
   git.fetch("origin", "日本/master")
@@ -3629,7 +3629,7 @@ list_phase_names :: proc() -> list[str] {
 daemon.afk:4:3: warning: this return is the body's last value; write the value alone
   return ["準備", "実行"]
   ^^^^^^
-  hint: afkd fmt takes it out
+  hint: afk fmt takes it out
 == warn/an_import_nothing_names ==
 daemon.afk:2:8: warning: fs is imported but never used
 import "std:fs"
