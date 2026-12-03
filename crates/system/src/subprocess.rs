@@ -1518,7 +1518,8 @@ mod tests {
     /// time, which never asked for it.
     #[test]
     fn an_inherited_fd_is_open_in_its_child_only() {
-        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        use std::io::Read as _;
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         let fd = OwnedFd::from(ours);
         let number = fd.as_raw_fd();
         let groups = ChildProcessGroups::new();
@@ -1542,14 +1543,23 @@ mod tests {
         assert!(!without.wait().unwrap().success(), "its sibling does not");
         groups.deregister(with_pgid);
         groups.deregister(without_pgid);
+        // Bound the read below: a descriptor that never closes fails the test, not hangs it.
+        theirs
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         // The spec still holds the descriptor, close-on-exec, until it drops.
         // SAFETY: `fcntl(F_GETFD)` only reads the flags of a descriptor number, open or not.
         let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
         assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
         drop(inheriting);
-        // SAFETY: as above, now for a number that should no longer name a descriptor.
-        let closed = unsafe { libc::fcntl(number, libc::F_GETFD) } < 0;
-        assert!(closed, "closed with the spec");
+        // Read end of file on the peer: it comes only once every copy of the fd is closed, whatever
+        // number another thread opens meanwhile.
+        let mut buf = [0u8; 1];
+        assert_eq!(
+            theirs.read(&mut buf).unwrap(),
+            0,
+            "closed with the spec: its peer reads end of file"
+        );
     }
 
     /// A jail child is planned by [`Confiner::confine_jail_child`], and an ordinary spawn is not.
