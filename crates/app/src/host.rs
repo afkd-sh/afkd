@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +40,7 @@ use afkd_engine::trace::{TraceEvent as EngineTraceEvent, TraceSink};
 use afkd_lang::BindSetting;
 use afkd_system::cgroup::MemoryCeilings;
 use afkd_system::clock::SystemClock;
+use afkd_system::tools::SOCKET_PATH_MAX;
 use afkd_tui::config_order_rank;
 use afkd_wire::backfill::{self, served_backfill_lines, RunBases, RunCorpus};
 use afkd_wire::convert::trace_event_to_wire;
@@ -366,6 +367,51 @@ fn boot_activity_seed(
         .collect()
 }
 
+/// Binds a Unix socket that is `0600` from the first moment `socket_path` names it. It binds
+/// in a private `0700` staging directory beside `socket_path`, `.s`, where no other user
+/// reaches it, sets the socket `0600` there, and renames it onto `socket_path`, which
+/// atomically replaces a stale socket a crashed daemon left. The staging directory is then
+/// removed. The staging path is as long as `<parent>/sock`, so a path that binds directly
+/// binds here.
+///
+/// # Errors
+///
+/// An `InvalidInput` error naming `socket_path` when it, or its staging socket, is longer than
+/// a socket address holds, before anything is created; otherwise the error of the staging
+/// directory's creation, the bind, the chmod or the rename, after the staging directory and its
+/// socket are removed.
+fn bind_private(socket_path: &Path) -> io::Result<UnixListener> {
+    let staging = socket_path.parent().unwrap_or(Path::new("")).join(".s");
+    let staged = staging.join("s");
+    if staged.as_os_str().len() > SOCKET_PATH_MAX || socket_path.as_os_str().len() > SOCKET_PATH_MAX
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "the control socket path {} is longer than a socket address holds",
+                socket_path.display()
+            ),
+        ));
+    }
+    // A crashed daemon may have left its staging directory behind.
+    let _ = fs::remove_file(&staged);
+    let _ = fs::remove_dir(&staging);
+    fs::DirBuilder::new().mode(0o700).create(&staging)?;
+    let bound = fs::set_permissions(&staging, fs::Permissions::from_mode(0o700))
+        .and_then(|()| UnixListener::bind(&staged))
+        .and_then(|listener| {
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o600))?;
+            fs::rename(&staged, socket_path)?;
+            Ok(listener)
+        })
+        .and_then(|listener| fs::remove_dir(&staging).map(|()| listener));
+    if bound.is_err() {
+        let _ = fs::remove_file(&staged);
+        let _ = fs::remove_dir(&staging);
+    }
+    bound
+}
+
 /// The per-home control-socket host. Constructed only in the run wiring, so the hermetic
 /// build never binds.
 pub(crate) struct SocketHost {
@@ -384,11 +430,13 @@ pub(crate) struct SocketHost {
 
 impl SocketHost {
     /// Binds the control socket at `socket_path`, `0600`, and starts accepting clients, the
-    /// registry seeded from `seed`. Commands funnel into `control`; a `reload` or `quit`
-    /// runs its trigger in `triggers`. Unlinking a stale socket is safe because `run_headless`
-    /// already holds the run-lock. A `tcp` bind failure degrades to socket-only with a warning,
-    /// never failing the run. `runs` is read once here to boot-seed the activity and run-history
-    /// columns, and its bases then serve TCP backfills and run queries.
+    /// registry seeded from `seed`. The socket is bound in a private staging directory and
+    /// renamed into place, so its name first appears already `0600`. Commands funnel into
+    /// `control`; a `reload` or `quit` runs its trigger in `triggers`. Replacing a stale socket
+    /// is safe because `run_headless` already holds the run-lock. A `tcp` bind failure degrades
+    /// to socket-only with a warning, never failing the run. `runs` is read once here to
+    /// boot-seed the activity and run-history columns, and its bases then serve TCP backfills
+    /// and run queries.
     pub(crate) fn start(
         socket_path: &Path,
         control: &ControlSender,
@@ -401,10 +449,7 @@ impl SocketHost {
         if let Some(parent) = socket_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        // A crashed daemon leaves its socket behind, and bind cannot reuse a path.
-        let _ = fs::remove_file(socket_path);
-        let listener = UnixListener::bind(socket_path)?;
-        fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
+        let listener = bind_private(socket_path)?;
         listener.set_nonblocking(true)?;
 
         let boot = Instant::now();
@@ -2752,10 +2797,111 @@ mod tests {
         panic!("condition not met within the timeout");
     }
 
+    /// The `(mask, name)` of every inotify event queued on `inotify`, in arrival order.
+    fn queued_events(inotify: &std::os::fd::OwnedFd) -> Vec<(u32, String)> {
+        use std::os::fd::AsRawFd;
+        let mut events = Vec::new();
+        let mut buf = vec![0_u8; 16 * 1024];
+        loop {
+            // SAFETY: `buf` is a live allocation of `buf.len()` bytes and the fd is open.
+            let read =
+                unsafe { libc::read(inotify.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            let Ok(len) = usize::try_from(read) else {
+                break;
+            };
+            if len == 0 {
+                break;
+            }
+            let header = size_of::<libc::inotify_event>();
+            let mut at = 0;
+            while at + header <= len {
+                // SAFETY: the kernel wrote a whole `inotify_event` at `at`, inside `buf`; the
+                // read is unaligned because events sit at arbitrary byte offsets.
+                let event = unsafe {
+                    buf.as_ptr()
+                        .add(at)
+                        .cast::<libc::inotify_event>()
+                        .read_unaligned()
+                };
+                let name_at = at + header;
+                let name_end = name_at + event.len as usize;
+                let raw = &buf[name_at..name_end];
+                let name = raw.split(|byte| *byte == 0).next().unwrap_or_default();
+                events.push((event.mask, String::from_utf8_lossy(name).into_owned()));
+                at = name_end;
+            }
+        }
+        events
+    }
+
+    #[test]
+    fn the_socket_is_0600_from_the_moment_its_name_appears() {
+        // A mode changes only through chmod, and a chmod raises IN_ATTRIB on the parent's
+        // watch for that name. So a name that arrives by create or move, gets no IN_ATTRIB
+        // after, and ends 0600, was 0600 from the moment it could be seen.
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: `inotify_init1` takes only flags and touches no memory.
+        let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(
+            raw >= 0,
+            "inotify_init1 failed: {}",
+            io::Error::last_os_error()
+        );
+        // SAFETY: `raw` is a fresh descriptor nothing else owns.
+        let inotify = unsafe { OwnedFd::from_raw_fd(raw) };
+        let dir = tempfile::tempdir().unwrap();
+        let watched = std::ffi::CString::new(dir.path().as_os_str().as_bytes()).unwrap();
+        // SAFETY: the fd is open and `watched` is a NUL-terminated path that outlives the call.
+        let watch = unsafe {
+            libc::inotify_add_watch(
+                inotify.as_raw_fd(),
+                watched.as_ptr(),
+                libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ATTRIB,
+            )
+        };
+        assert!(
+            watch >= 0,
+            "inotify_add_watch failed: {}",
+            io::Error::last_os_error()
+        );
+
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host = SocketHost::start(
+            &path,
+            &sender,
+            &Triggers::inert(),
+            &[],
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
+
+        let events: Vec<u32> = queued_events(&inotify)
+            .into_iter()
+            .filter(|(_, name)| name == "sock")
+            .map(|(mask, _)| mask)
+            .collect();
+        let first = events.first().expect("the name `sock` was seen");
+        assert!(
+            first & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0,
+            "the name first arrived by create or move, not {first:#x}"
+        );
+        assert!(
+            events.iter().all(|mask| mask & libc::IN_ATTRIB == 0),
+            "no chmod touched the name once it was visible: {events:x?}"
+        );
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the socket ends owner-only");
+        drop(host);
+    }
+
     #[test]
     fn the_socket_binds_0600_over_a_stale_file_and_unlinks_on_drop() {
-        // A crashed daemon leaves its socket path behind: the bind unlinks the stale file and
-        // re-binds it owner-only, and a clean shutdown unlinks the socket again.
+        // A crashed daemon leaves its socket path behind: the socket is renamed into place
+        // over the stale file and arrives owner-only, and a clean shutdown unlinks it.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         fs::write(&path, b"stale").unwrap();
@@ -2776,8 +2922,107 @@ mod tests {
             0o600,
             "the stale file was re-bound as a 0600 socket"
         );
+        assert!(
+            !dir.path().join(".s").exists(),
+            "no staging directory is left beside the socket"
+        );
         drop(host);
         assert!(!path.exists(), "a clean shutdown unlinks the socket");
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_staging_directory() {
+        // `sock` is a directory, so the bind in the staging directory succeeds and the rename
+        // onto `sock` fails; the staging directory and its socket must not outlive the error.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), b"kept").unwrap();
+        let (sender, _rx) = control_channel();
+        let started = SocketHost::start(
+            &path,
+            &sender,
+            &Triggers::inert(),
+            &[],
+            None,
+            RunCorpus::default(),
+            None,
+        );
+        assert!(
+            started.is_err(),
+            "a directory at the socket path is an error"
+        );
+        assert!(
+            !dir.path().join(".s").exists(),
+            "the failed start removed its staging directory"
+        );
+        assert!(path.is_dir(), "the `sock` directory is still a directory");
+        assert_eq!(
+            fs::read(path.join("keep")).unwrap(),
+            b"kept",
+            "the `sock` directory's contents are untouched"
+        );
+    }
+
+    #[test]
+    fn a_control_socket_path_too_long_for_an_address_is_an_error_naming_it() {
+        // `<parent>/sock` of `total` bytes, its parent padded by nested directories.
+        fn parent_for(root: &Path, total: usize) -> PathBuf {
+            let mut parent = root.to_path_buf();
+            // `/sock` is five bytes; each pad is `/` plus its name, at most 51 bytes so the
+            // last one never leaves a lone byte no name can fill.
+            loop {
+                let missing = total - "/sock".len() - parent.as_os_str().len();
+                if missing == 0 {
+                    break;
+                }
+                let step = if missing > 52 { 51 } else { missing };
+                parent.push("p".repeat(step - 1));
+            }
+            fs::create_dir_all(&parent).unwrap();
+            parent
+        }
+        let (sender, _rx) = control_channel();
+        let start = |path: &Path| {
+            SocketHost::start(
+                path,
+                &sender,
+                &Triggers::inert(),
+                &[],
+                None,
+                RunCorpus::default(),
+                None,
+            )
+        };
+
+        let long = tempfile::tempdir().unwrap();
+        let parent = parent_for(long.path(), 108);
+        let path = parent.join("sock");
+        assert_eq!(path.as_os_str().len(), 108, "the path is one byte too long");
+        let err = start(&path).err().expect("a too-long path is refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
+        let message = err.to_string();
+        assert!(
+            message.contains(&path.display().to_string())
+                && message.contains("longer than a socket address holds"),
+            "the error names the control socket's path: {message}"
+        );
+        assert!(
+            !parent.join(".s").exists(),
+            "nothing was created before the check"
+        );
+
+        let exact = tempfile::tempdir().unwrap();
+        let parent = parent_for(exact.path(), 107);
+        let path = parent.join("sock");
+        assert_eq!(path.as_os_str().len(), 107, "the path fills the address");
+        let host = start(&path).expect("a 107-byte path binds, as it did before staging");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the socket at the longest path is owner-only"
+        );
+        drop(host);
     }
 
     #[test]

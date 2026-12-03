@@ -22,7 +22,7 @@ use afkd_engine::tools::{ToolConnection, ToolHost, ToolListener, ToolMount};
 pub const PROXY_COMMAND: &str = "tool-proxy";
 
 /// The longest path a Unix socket address holds on Linux, its terminating NUL left out.
-const SOCKET_PATH_MAX: usize = 107;
+pub const SOCKET_PATH_MAX: usize = 107;
 
 /// The tool host of a process on this machine: each send's server is a socket in a
 /// directory of its own under the temp dir, which the bridge, the afkd binary at the path this
@@ -78,7 +78,13 @@ fn open_in(
             socket.display()
         ));
     }
+    // The `0700` `afkd-tools-*` directory is what keeps other users out of the socket; the
+    // `0600` matches the control socket's. The bridge runs as this same user inside the
+    // directory a sandbox binds, so the `0600` leaves it able to connect.
     let listener = UnixListener::bind(&socket)
+        .and_then(|listener| {
+            std::fs::set_permissions(&socket, Permissions::from_mode(0o600)).map(|()| listener)
+        })
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
         .map_err(|err| format!("cannot listen at {}: {err}", socket.display()))?;
     locked(open).push(dir.path().to_path_buf());
@@ -241,6 +247,11 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700, "only its owner reaches the socket");
+        let socket_mode = std::fs::metadata(&socket)
+            .expect("the socket")
+            .permissions()
+            .mode();
+        assert_eq!(socket_mode & 0o777, 0o600, "the socket is owner-only too");
         assert!(
             listener.accept(Duration::ZERO).expect("no error").is_none(),
             "nothing has connected"
