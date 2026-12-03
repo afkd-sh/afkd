@@ -726,7 +726,7 @@ mod tests {
     #[test]
     fn build_worker_declares_the_claude_executable() {
         // `build_worker` (the production entry point) names the `claude` program, with
-        // a benign `--version` probe — what makes `afkd doctor` report a missing CLI as
+        // a benign `--version` probe — what makes `afk doctor` report a missing CLI as
         // a host need (ADR-0014 §3/§7).
         let worker = crate::build_worker(&[], ChildProcessGroups::new()).unwrap();
         assert_eq!(

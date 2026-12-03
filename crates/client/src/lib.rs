@@ -2,12 +2,12 @@
 //! what it answers. The daemon never names this crate; both reach the wire they share through
 //! `afkd-wire`, below them.
 //!
-//! The one-shot verbs share one dial ([`dial`]): `afkd status`, `afkd runs`, `afkd
-//! start`/`stop`/`restart`/`run`, `afkd reload`, `afkd queue`, and `@host doctor` and
-//! `validate`. `afkd top` attaches, seeds its dashboard from the snapshot and the on-attach
+//! The one-shot verbs share one dial ([`dial`]): `afk status`, `afk runs`, `afk
+//! start`/`stop`/`restart`/`run`, `afk reload`, `afk queue`, and `@host doctor` and
+//! `validate`. `afk top` attaches, seeds its dashboard from the snapshot and the on-attach
 //! backfill, and folds the stream that follows. The calls a run makes to a daemon go out
 //! through [`Dialer`], which the binary hands the daemon and a script, and an installed file is
-//! handed to a running daemon by [`install_file_live`]. `afkd cloud` ([`run_cloud`]) talks to
+//! handed to a running daemon by [`install_file_live`]. `afk cloud` ([`run_cloud`]) talks to
 //! afkd's server: it joins this machine to an organization and leaves it, and switches a running
 //! daemon to match. What these clients and the binary print on stdout goes through [`stdout`],
 //! which never panics on a stdout that cannot be written.

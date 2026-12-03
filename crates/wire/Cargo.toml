@@ -26,7 +26,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
-# The `afkd runs` table pads its columns in terminal **cells**, so a CJK or emoji-bearing
+# The `afk runs` table pads its columns in terminal **cells**, so a CJK or emoji-bearing
 # service segment does not shear every column to its right.
 unicode-width.workspace = true
 

@@ -181,7 +181,7 @@ struct ConfigDecl {
 pub struct Manifest {
     /// What a v2 config's checker reads.
     pub schema: PluginSchema,
-    /// What `afkd plugins` lists, each worded as a config writes it: `service kanban`,
+    /// What `afk plugins` lists, each worded as a config writes it: `service kanban`,
     /// `agent kanban.fast`, `action kanban.move_to`.
     pub listing: Vec<String>,
 }

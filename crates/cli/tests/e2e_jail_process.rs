@@ -580,7 +580,7 @@ fn pid_of(daemon: &Daemon) -> i32 {
     i32::try_from(daemon.id()).expect("a process id fits an i32")
 }
 
-/// A home with the config `config` and `@test/probe` planted, which `afkd validate` takes: that
+/// A home with the config `config` and `@test/probe` planted, which `afk validate` takes: that
 /// holds on a host that cannot confine too.
 fn home_with_probe(config: &str) -> tempfile::TempDir {
     let dir = dir_with_config("");

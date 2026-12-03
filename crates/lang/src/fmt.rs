@@ -1,4 +1,4 @@
-//! `afkd fmt`'s printer driver: a file's canonical text, and what happened to each file of a
+//! `afk fmt`'s printer driver: a file's canonical text, and what happened to each file of a
 //! run. The printer is chosen by path alone: a plugin's config file is a settings file,
 //! everything else a package file. No fallback tries the other parser, since a package file
 //! whose typo parses as settings would hide its error. [`format_tree`] formats a tree held in
@@ -62,7 +62,7 @@ pub enum FmtOutcome {
     Faulted(FmtFault),
 }
 
-/// One file `afkd fmt` visited, named as the operator will read it.
+/// One file `afk fmt` visited, named as the operator will read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FmtFile {
     /// The path as printed, also every diagnostic's `file`.
@@ -71,7 +71,7 @@ pub struct FmtFile {
     pub outcome: FmtOutcome,
 }
 
-/// Every file one `afkd fmt` visited, in the order it visited them.
+/// Every file one `afk fmt` visited, in the order it visited them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FmtReport {
     /// The files, arguments in order and each directory in walk order.

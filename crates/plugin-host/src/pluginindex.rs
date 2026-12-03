@@ -1,7 +1,7 @@
 //! Turning a plugin name into the source its author publishes. The index is one static file
 //! on afkd.sh mapping names to git or tarball URLs elsewhere: afkd hosts names, not code, and
 //! listing is neither review nor endorsement. Only an install calls it, for a bare name:
-//! `afkd install`, or a joined daemon installing a plugin its configuration imports;
+//! `afk install`, or a joined daemon installing a plugin its configuration imports;
 //! `update` advances the recorded source, so an edit to an entry cannot re-point a live
 //! service's provider. "Not listed", "did not answer" and "did not parse" are
 //! [`IndexFault`]'s three variants, each pointing the operator at a different machine.
@@ -84,7 +84,7 @@ pub enum IndexFault {
 
 /// Whether `word` is a plugin name, bare or `@scope/leaf`, decided from the string alone.
 /// A word opening with `.` or `~`, or holding a non-scope `/`, keeps the path fault, so
-/// `afkd install ./nope` reads as a mistyped path. Looser than
+/// `afk install ./nope` reads as a mistyped path. Looser than
 /// [`is_plugin_name`](crate::plugins::is_plugin_name), so `Linear` still earns a suggestion.
 pub(crate) fn is_name(word: &str) -> bool {
     let bare = |w: &str| {

@@ -194,7 +194,7 @@ impl Case {
             None
         }
         .unwrap_or_default();
-        // What nothing names, and each `return` fmt takes out, which only `afkd lint` reads.
+        // What nothing names, and each `return` fmt takes out, which only `afk lint` reads.
         let unused = if self.linted {
             let mut found = unused_findings(&program, &resolved);
             found.extend(needless_return_findings(&program));

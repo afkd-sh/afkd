@@ -81,7 +81,7 @@ rebuild_docs :: service(fswatch) {
 }
 "#;
 
-/// What `afkd fmt` writes for both: every list bare, and `ignore` joined, as it fits.
+/// What `afk fmt` writes for both: every list bare, and `ignore` joined, as it fits.
 pub(crate) const FORMATTED_LISTS: &str = r#"import "afkd"
 import "svc:fswatch"
 
@@ -598,7 +598,7 @@ fn ty(ty: &Type) -> String {
         TypeKind::Result(value, error) => {
             format!("result[{}, {}]", self::ty(value), self::ty(error))
         }
-        // As `afkd fmt` prints it: `?` binds to the nearest type.
+        // As `afk fmt` prints it: `?` binds to the nearest type.
         TypeKind::Optional(item) => match &item.kind {
             TypeKind::Proc(slot) if !slot.rets.is_empty() => format!("({})?", self::ty(item)),
             _ => format!("{}?", self::ty(item)),

@@ -353,7 +353,7 @@ const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 /// is the only recede channel there is.
 const BACKDROP_RECEDE: Style = Style::new().add_modifier(Modifier::DIM);
 
-/// The disconnected overlay's two lines, drawn while `afkd top` is detached and re-probing
+/// The disconnected overlay's two lines, drawn while `afk top` is detached and re-probing
 /// over a frozen board. The `cli` e2e asserts on "Reconnecting".
 const DISCONNECTED_LINE: &str = "Lost connection to the daemon";
 const RECONNECTING_LINE: &str = "Reconnecting…";
@@ -391,7 +391,7 @@ const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 const SERVICE_COL_WANT: u16 = 22;
 
 /// The order [`visible_columns`] sheds in: static configuration before live clocks.
-/// `Trigger` goes first, the widest and the one that never changes while afkd runs; every
+/// `Trigger` goes first, the widest and the one that never changes while the daemon runs; every
 /// shed column is still shown on the info view. `Service` and `State` are never shed.
 const SHED_ORDER: [Column; 3] = [Column::Trigger, Column::Next, Column::Liveness];
 
@@ -10944,9 +10944,9 @@ mod tests {
 
     #[test]
     fn the_header_prefix_names_the_daemon_and_a_skewed_client() {
-        // `afkd top` stamps the daemon's wire version onto the model, and the header prefix
+        // `afk top` stamps the daemon's wire version onto the model, and the header prefix
         // reads that, not the client binary's `CARGO_PKG_VERSION`. With no skew (a local run,
-        // or a matched `afkd top`) the header is the plain `afkd <ver>` prefix with no `top`
+        // or a matched `afk top`) the header is the plain `afkd <ver>` prefix with no `top`
         // segment. On skew the daemon token stays the unlabeled leading `afkd <daemon>` and
         // the client build follows as `top <client>`, the rendering binary's own compile-time
         // version, below and above it alike. The `top` segment is dim with no status fg, so a
@@ -11025,7 +11025,7 @@ mod tests {
     fn the_split_header_names_only_a_target_worth_naming() {
         // The default local socket carries no information, so it never appears: the health
         // tally (`2 up · 1 down`) sits in the left cluster, and the telemetry cluster
-        // (`tok`/`cost`) right-flushes past a measured pad. A remote `afkd top` target labels
+        // (`tok`/`cost`) right-flushes past a measured pad. A remote `afk top` target labels
         // which daemon the header watches, so it renders as the last telemetry segment, on
         // the pane edge. The socket row is the falsifiability pair: fed the *same* default
         // path, both hide-needles fire, so the hidden row's negative is a claim about the hide
@@ -12073,7 +12073,7 @@ mod tests {
         // refusal, a `ControlNoOp` revert and the drain refusal — each paint a readable line,
         // read off the **rendered** list view (`list_view` → `render_list`, the path
         // `draw_list` paints), on a wide-glyph namespaced name. The acks and refusals are the
-        // `Notice`s `afkd top`'s `dispatch_commands` posts (pinned there); the `ControlNoOp`
+        // `Notice`s `afk top`'s `dispatch_commands` posts (pinned there); the `ControlNoOp`
         // leg is driven through the reducer, not hand-flashed.
         use crate::event::ServiceEvent;
         use crate::notice::{Ack, Notice, Refusal, Verb};

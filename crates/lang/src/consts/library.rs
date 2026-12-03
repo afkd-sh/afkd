@@ -511,6 +511,8 @@ fn re(name: &str, args: Args<'_>) -> Given {
     Some(Ok(outcome(found.map_err(message))))
 }
 
+/// An `re` call in the site's checker, which compiles no pattern (see [`crate::re`]): no
+/// value, as the checker leaves a pattern's compile to `afk validate`.
 #[cfg(target_family = "wasm")]
 fn re(_: &str, _: Args<'_>) -> Given {
     None

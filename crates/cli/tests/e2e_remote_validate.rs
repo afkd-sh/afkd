@@ -1,10 +1,10 @@
-//! End-to-end **`afkd @host validate`** tests (ADR-0010, ADR-0079 §2g): the config dry run
+//! End-to-end **`afk @host validate`** tests (ADR-0010, ADR-0079 §2g): the config dry run
 //! driven as a real process against a real daemon over a real TCP bind.
 //!
 //! The sibling of `e2e_doctor.rs` / `e2e_status.rs` — same two-home prologue, same `daemon_with`
 //! / `free_loopback_port` / `wait_for_log` barriers, no PTY: `validate` has no terminal, so the
 //! observables are the process's own stdout/stderr and its exit code. The **offline** arm is
-//! `e2e_validate.rs`. A short webhook secret, an `afkd lint` finding, reads valid with no warning
+//! `e2e_validate.rs`. A short webhook secret, an `afk lint` finding, reads valid with no warning
 //! line, on the card a running daemon serves, on the local one and in the daemon's own stderr.
 //!
 //! ## Why both arms name the daemon's own paths
@@ -19,7 +19,7 @@
 //! The whole point of the verb is that the daemon **re-reads its file** rather than reporting the
 //! config it booted with, so the fault arm plants its break *after* the daemon is up. That is
 //! sound today because afkd reloads config only on SIGHUP / the dashboard's `Ctrl+R` / an
-//! explicit `afkd reload`, none of which these tests send — if a config watcher ever lands, this
+//! explicit `afk reload`, none of which these tests send — if a config watcher ever lands, this
 //! is the test that becomes a race.
 
 use std::time::Duration;
@@ -190,8 +190,8 @@ fn drain(daemon: Daemon) -> String {
 
 // --- the remote card is the local one, over both verdicts --------------------------------
 
-/// The whole feature in one comparison, run twice against **one** daemon: `afkd validate` in the
-/// daemon's own home and `afkd @127.0.0.1:<port> validate` from a **second** home print
+/// The whole feature in one comparison, run twice against **one** daemon: `afk validate` in the
+/// daemon's own home and `afk @127.0.0.1:<port> validate` from a **second** home print
 /// byte-identical stdout *and* stderr, behind the remote run's one password prompt, and exit
 /// on the same code — once over the config as
 /// seeded (both clean, 0) and once after the imported fragment is broken on disk (both invalid,
@@ -246,7 +246,7 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
 
         // Non-vacuity, per arm: the captures really carry the things a wire hop is most likely
         // to lose — an equality over two blank strings would pass whatever the daemon did. The
-        // paused lane `idle` is an `afkd lint` finding, which neither card prints.
+        // paused lane `idle` is an `afk lint` finding, which neither card prints.
         assert!(
             !local_err.contains("warning") && !local_err.contains("is paused"),
             "[{arm}] validate prints no lint finding; stderr=\n{local_err}"
@@ -327,8 +327,8 @@ fn a_remote_validate_checks_a_config_nested_to_the_bound() {
 /// that validated a file **it** could see and called it remote.
 ///
 /// The client home holds its own `daemon.afk` — a *different*, perfectly clean one — while the
-/// daemon's config is broken. A local `afkd validate` in that directory is clean/0; an
-/// `afkd @host validate` from that same directory is invalid/1 and names the daemon's paths. The
+/// daemon's config is broken. A local `afk validate` in that directory is clean/0; an
+/// `afk @host validate` from that same directory is invalid/1 and names the daemon's paths. The
 /// two answers differ by exactly one thing: whose disk was read.
 #[test]
 fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
@@ -373,7 +373,7 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
     drain(daemon);
 }
 
-/// A short webhook secret is an `afkd lint` finding, which no card prints: the card a running
+/// A short webhook secret is an `afk lint` finding, which no card prints: the card a running
 /// daemon serves and the local one both read `✓ valid` with no warning line, in text and in
 /// JSON, and the daemon's own stderr, the headless log, names neither the secret's line nor
 /// the finding.

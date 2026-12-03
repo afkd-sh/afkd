@@ -1,9 +1,9 @@
 //! What a command prints on stdout, the binary's own lines and these clients' alike, written so
 //! a write that fails never panics, as `println!` does. After the first failed write nothing more
-//! is written. A reader that went away, as `head` does in `afkd runs | head`, ends the output
+//! is written. A reader that went away, as `head` does in `afk runs | head`, ends the output
 //! and says nothing; any other fault, such as a full disk, is named once on stderr, and
 //! [`failed`] then fails the command. The command runs on to its end either way, so one that
-//! acts between its lines, `afkd self-uninstall --yes` removing item after item or `afkd
+//! acts between its lines, `afk self-uninstall --yes` removing item after item or `afkd
 //! --install FILE` arming the services it reloaded, is never left half done.
 //!
 //! A daemon run prints no answer: the lines it prints before its log starts go through

@@ -72,7 +72,7 @@ fn imports() {
     assert_eq!(support::parse_diagnostics(src), "");
     // A `#!` line and comments may come before the imports.
     assert_tree(
-        "#!/usr/bin/env afkd\n// the entry file\n/* main */\nimport \"shared\"\n",
+        "#!/usr/bin/env afk\n// the entry file\n/* main */\nimport \"shared\"\n",
         "import \"shared\" Package\n",
     );
 }

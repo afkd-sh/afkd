@@ -2230,7 +2230,7 @@ SA    :: S.a
 }
 
 /// The type each top-level constant of a tree held in memory has, `Checked::const_types`,
-/// which `afkd doc` shows beside the value the resolver read: a constant's by its value, a
+/// which `afk doc` shows beside the value the resolver read: a constant's by its value, a
 /// struct constant written as a settings body by its struct.
 #[test]
 fn checked_types_every_top_level_constant() {

@@ -206,7 +206,7 @@ const WEBHOOK_KIND: &str = "webhook";
 const MANUAL_KIND: &str = "manual";
 
 /// Loads and validates the configuration rooted at `path`: the run path's chokepoint. Its lint
-/// findings are dropped, since only `afkd lint` prints them. `providers` carries the installed
+/// findings are dropped, since only `afk lint` prints them. `providers` carries the installed
 /// plugins imports resolve against; the load never discovers them itself.
 ///
 /// # Errors
@@ -218,11 +218,11 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
 
 /// [`load`] for a config held in memory, `files` keyed by their path from the config root and
 /// entered at `daemon.afk`: a configuration's files, whose imports resolve among themselves.
-/// Every fault is collected, as `afkd validate` collects them.
+/// Every fault is collected, as `afk validate` collects them.
 ///
 /// # Errors
 ///
-/// Returns the headline `afkd validate` heads each fault's card with, one per fault, in order.
+/// Returns the headline `afk validate` heads each fault's card with, one per fault, in order.
 pub fn load_memory(
     files: &BTreeMap<String, String>,
     providers: &ProviderRegistry,
@@ -363,7 +363,7 @@ pub struct TestReport {
     pub wants: Vec<WantEdit>,
 }
 
-/// The `afkd test` and `afkd lint` surface (reference §19.4): [`validate_report_installed`]
+/// The `afk test` and `afk lint` surface (reference §19.4): [`validate_report_installed`]
 /// with the test files and test blocks loaded as `tests` says, and run when it is
 /// [`Tests::Run`] or [`Tests::Update`]. The manifest faults are spliced and the wiring pass runs
 /// as `validate` does, so a configuration that does not validate has no test run. The registry
@@ -401,7 +401,7 @@ pub(crate) fn test_report_from_root(
 }
 
 /// Writes each of `wants`, the wants of [`TestReport::wants`], into the file it is of, as
-/// `afkd test --update` does (reference §19.5): the files are read, each changed as
+/// `afk test --update` does (reference §19.5): the files are read, each changed as
 /// [`afkd_lang::write_wants`] says, and written back. Returns each file written and how many
 /// wants it took, in the order of their first want; a file whose text would not change is not
 /// written.
@@ -644,7 +644,7 @@ pub(crate) fn build_hermetic(
 /// this host run this config?". Collect-all: every probe runs. A plugin's host requirements
 /// come from its manifest as data; its executable is never spawned to ask.
 ///
-/// `ceilings` is what the process answering caps runs with: the daemon's own for `afkd
+/// `ceilings` is what the process answering caps runs with: the daemon's own for `afk
 /// @host doctor`, [`MemoryCeilings::unmanaged`] for a local pass, which cannot tell what
 /// the host's daemon can do. Each sandbox's ceiling is judged against it, and the report
 /// ends with its `memory` row. `joined` says whether the machine is joined to afkd.sh, which
@@ -1913,7 +1913,7 @@ mod tests {
     /// directory walk in the test is checked against it, so an added or removed
     /// example is caught. Which *files* each tree reads is the binary's to prove:
     /// `crates/cli/tests/e2e_validate.rs` holds every `.afk` under `examples/` to a
-    /// clean `afkd validate` that reached it.
+    /// clean `afk validate` that reached it.
     const SHIPPED_EXAMPLES: &[ExpectedConfig] = &[
         ExpectedConfig {
             // The tour: one service per clock and watch kind, plus the `agents`

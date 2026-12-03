@@ -1,4 +1,4 @@
-//! The daemon side of the `afkd top` split (ADR-0060): the control listener a running
+//! The daemon side of the `afk top` split (ADR-0060): the control listener a running
 //! daemon always hosts, a broadcasting [`Reporter`] and [`LogSink`] fanning events and
 //! child lines out to every attached client, and a mux funnelling every client's commands
 //! into the one control receiver the supervisor selects on. Here, over the pure
@@ -786,7 +786,7 @@ impl SocketHost {
         inner.plugins_root = plugins.clone();
     }
 
-    /// Hands the host the daemon's memory ceilings, so `afkd @host doctor` answers for them.
+    /// Hands the host the daemon's memory ceilings, so `afk @host doctor` answers for them.
     pub(crate) fn set_memory_ceilings(&self, ceilings: Arc<MemoryCeilings>) {
         lock(&self.shared).memory_ceilings = ceilings;
     }
@@ -1889,7 +1889,7 @@ fn handle_connection(
                             }
                             (triggers.quit)();
                         }
-                        // The lane table to the asker alone, so `afkd queue` reads it
+                        // The lane table to the asker alone, so `afk queue` reads it
                         // without the snapshot. A daemon with no registry has none to give.
                         Command::Lanes => {
                             let lanes = lock(shared).lanes.clone();
@@ -2378,7 +2378,7 @@ fn serve_family_control(
 /// Sends one awaited command and watches its outcome on a detached thread, writing
 /// `Meta::ControlNoOp` or `Meta::ControlRefused` back to the issuing client only, the one
 /// that applied an optimistic badge. Off the mux thread, since a `Stop` parks until the
-/// service joins. Always [`ControlScope::One`]: each copy is its own row in `afkd top`, and
+/// service joins. Always [`ControlScope::One`]: each copy is its own row in `afk top`, and
 /// a one-shot client's family is resolved by [`serve_family_control`], which dispatches
 /// every copy by name.
 fn spawn_ack_watch(
@@ -2441,7 +2441,7 @@ fn carry_run_history(entry: &ServiceState, fresh: ServiceState) -> ServiceState 
 /// stop and the pool retire.
 fn drop_card(shared: &Shared, service: &str, reason: &str) {
     // Remove the status entry first, outside the lock, since it rewrites the file: whoever has
-    // seen the drop finds the service gone from `afkd status` too.
+    // seen the drop finds the service gone from `afk status` too.
     let status = lock(shared).status.clone();
     if let Some(status) = status {
         status.remove_service(service);
@@ -3334,7 +3334,7 @@ mod tests {
         // The daemon's per-service cumulative usage (tokens/cost/turns) folds onto the
         // registry entry as each agent run finishes (host `emit`, under the broadcast
         // lock), so a late attach's snapshot carries the running session total — the seam
-        // that lets `afkd top` seed the header `tok`/`$` from the daemon's real spend
+        // that lets `afk top` seed the header `tok`/`$` from the daemon's real spend
         // rather than a client-side zero that resets on reconnect.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
@@ -4289,7 +4289,7 @@ mod tests {
 
     #[test]
     fn stopping_an_orphan_drops_it_from_the_status_snapshot() {
-        // `afkd status` reads the status snapshot, not top's registry, so a stopped orphan
+        // `afk status` reads the status snapshot, not top's registry, so a stopped orphan
         // must leave it in the same act that pulls its card. Wired as the daemon wires it: the
         // headless reporter folds `stopped` into the one `StatusHandle` the host also holds,
         // and the broadcasting reporter drops the orphan after that fold. The orphan shares its
@@ -4320,7 +4320,7 @@ mod tests {
         observer.service_armed(STOPPED_ORPHAN);
         observer.service_armed(KEEPER);
 
-        // The model a status query answers with, and the file `afkd status` reads.
+        // The model a status query answers with, and the file `afk status` reads.
         let listed = |json: &str| -> Vec<(String, String)> {
             let doc: serde_json::Value = serde_json::from_str(json).expect("status json");
             doc["services"]
@@ -4594,7 +4594,7 @@ mod tests {
         // The `Queued` and `Checking` windows, on the wire. Each broadcasts its own additive
         // event and folds the coarse state, which blanks the `Next Run` countdown — the beat
         // is due, there is nothing left to count down to — and starts **no** run clock:
-        // `busy_ms` stays 0, so the info view's `Total run time` and `afkd status`'s `run`
+        // `busy_ms` stays 0, so the info view's `Total run time` and `afk status`'s `run`
         // never bill a wait or a look at a board that claimed nothing. The badge's own elapsed
         // rides `state_ms`. The check's open is the wait's close (`queued → checking`, never a
         // blink through `armed`), and its own close folds to `armed` — but must NOT go
@@ -5512,7 +5512,7 @@ mod tests {
     #[test]
     fn every_operator_verb_muxes_one_service_into_the_control_receiver() {
         // Each command verb muxes into its `ServiceControl`, addressed with
-        // `ControlScope::One` — ADR-0047 #8's carve-out for `afkd top`: each copy is already
+        // `ControlScope::One` — ADR-0047 #8's carve-out for `afk top`: each copy is already
         // its own row with its own keys and the cursor is on exactly one, so a key must never
         // reach a row the cursor is not on, including one pressed on the **base** row of a
         // live pool, which is the whole shape the family rule would otherwise catch.
@@ -5557,7 +5557,7 @@ mod tests {
     #[test]
     fn a_control_outcome_answers_only_the_client_that_pressed() {
         // A verb the supervisor resolves `NoOp` emits no event whatsoever, so the issuing
-        // client's optimistic badge would tick forever — and a scripted `afkd run <svc>` would
+        // client's optimistic badge would tick forever — and a scripted `afk run <svc>` would
         // sit out its accept deadline for a command the daemon consciously refused (ADR-0079
         // §2a). The host awaits each outcome and answers `Meta::ControlNoOp` to the client
         // that pressed, and only it: no other applied the badge. Only `NoOp` is actionable —
@@ -5632,7 +5632,7 @@ mod tests {
     fn every_control_verbs_word_is_the_label_the_daemon_log_records() {
         // The two surfaces that spell an operator verb: the CLI word an operator types
         // (`ControlVerb::word`) and the label the daemon writes to its own transcript
-        // (`command_label`, ADR-0065). They are what makes `afkd stop <svc>` auditable as
+        // (`command_label`, ADR-0065). They are what makes `afk stop <svc>` auditable as
         // `control from client #N: stop <svc>`, so they are asserted against each other over
         // the shared `ControlVerb::command` mapping rather than as two hand-written strings.
         // A qualified name, since that is what the daemon really knows a service by.
@@ -5767,7 +5767,7 @@ mod tests {
 
     #[test]
     fn afkd_status_this_run_reads_the_clock_afkd_tops_busy_badge_reads() {
-        // Parity of two surfaces over one run in flight: `afkd status`'s `this run` and `afkd
+        // Parity of two surfaces over one run in flight: `afk status`'s `this run` and `afk
         // top`'s Busy badge. Both clocks start on the one `run_started` the production wiring
         // fans out (the host's own stamp, and the status model's through the headless
         // reporter), so the two figures differ by no more than the time between the two reads.

@@ -41,7 +41,7 @@ pub struct RunFacts {
 }
 
 /// How a run ended, as it is reported and recorded: the one word a trace's `ended` record,
-/// `afkd status` and `afkd runs` give for it, one of `ok`, `failed`, `parked` and `stopped`.
+/// `afk status` and `afk runs` give for it, one of `ok`, `failed`, `parked` and `stopped`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunVerdict {

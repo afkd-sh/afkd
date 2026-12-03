@@ -844,7 +844,7 @@ fn bind_run_paths(
 /// adds each read-only path the grant does not name exactly. The
 /// carve-outs come after, and the grant sorts ancestor before descendant, so a backend
 /// binding in order with later-bind-wins renders each one a read-only island in its
-/// read-write parent: a confined agent cannot write what afkd runs unconfined. Which
+/// read-write parent: a confined agent cannot write what the daemon runs unconfined. Which
 /// paths are carved is the worktree adapter's call.
 fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
     if let Some(working_dir) = &dirs.working_dir {

@@ -1,4 +1,4 @@
-//! The `afkd top` wire protocol: a versioned, newline-delimited JSON codec, pure (no I/O,
+//! The `afk top` wire protocol: a versioned, newline-delimited JSON codec, pure (no I/O,
 //! no engine coupling) so the engine stays serializer-free and the wire contract is
 //! round-trip-tested in one place (ADR-0060). The socket side is `afkd_app::host`, the
 //! client `afkd_client::top`.
@@ -321,7 +321,7 @@ pub enum Command {
         /// The service to restart.
         service: String,
     },
-    /// Runs an idle service once, now (`afkd run`).
+    /// Runs an idle service once, now (`afk run`).
     Run {
         /// The service to run.
         service: String,
@@ -329,7 +329,7 @@ pub enum Command {
     /// Force-settles a service wedged in `Stopping`/`Restarting` into a terminal poisoned
     /// state, leaking its thread
     /// ([`ServiceControl::Force`](afkd_engine::control::ServiceControl::Force)). Sent by
-    /// `afkd stop --abandon`.
+    /// `afk stop --abandon`.
     Abandon {
         /// The service to abandon.
         service: String,
@@ -371,7 +371,7 @@ pub enum Command {
     /// [`Meta::Quitting`]; during a quit it changes nothing.
     Quit,
     /// Asks for the daemon's lane table, answered to the asker as [`Meta::Lanes`], so
-    /// `afkd queue` reads the lanes without the attach snapshot. Answered with
+    /// `afk queue` reads the lanes without the attach snapshot. Answered with
     /// [`Meta::Error`] by a daemon that reports no queue capacities.
     Lanes,
     /// An unrecognised command tag, ignored.
@@ -380,7 +380,7 @@ pub enum Command {
 }
 
 /// Whether a reload's new config is live, which the `message` alone cannot say: the
-/// one-shot `afkd reload` exits on it. An older daemon spells no outcome, and the default
+/// one-shot `afk reload` exits on it. An older daemon spells no outcome, and the default
 /// must not read that silence as success.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1673,7 +1673,7 @@ mod tests {
     fn a_reload_frame_without_an_outcome_decodes_as_unknown() {
         // The **older-daemon** direction of the outcome field (§3 skew). A pre-change daemon
         // spells no `outcome` key at all, so `#[serde(default)]` decides what that silence
-        // means — and it must not mean success, or a scripted `afkd reload` would exit 0
+        // means — and it must not mean success, or a scripted `afk reload` would exit 0
         // against a daemon that never told it anything. The line below is one such daemon's
         // applied reload, verdict vectors and all.
         let old = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded: 1 added (parked), 1 orphaned","added":[],"orphaned":["older.chore"],"order":["grp.b","München.清理"]}"#;

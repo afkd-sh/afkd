@@ -1320,7 +1320,7 @@ impl Evaluator<'_, '_> {
             .daemon_call((kind, label, detail), target, request, ctx)
     }
 
-    /// The declared lane `written` names, matched as `afkd queue` matches one, case aside,
+    /// The declared lane `written` names, matched as `afk queue` matches one, case aside,
     /// as the load check matched it. A run passes the name its configuration declares.
     fn declared_lane(&self, written: &str) -> Option<&Queue> {
         let written = fold_name(written);

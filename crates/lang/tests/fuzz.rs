@@ -84,7 +84,7 @@ struct Run {
     problems: Vec<String>,
 }
 
-/// `tree` through the whole front end, as `afkd validate` checks it, every diagnostic
+/// `tree` through the whole front end, as `afk validate` checks it, every diagnostic
 /// rendered. One whose span is off its file is reported instead of rendered.
 fn front_end(tree: &Tree) -> Run {
     let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
@@ -160,7 +160,7 @@ fn cpu_since(start: Duration) -> Duration {
 }
 
 /// Whether `tree` keeps every invariant under `body`, run twice on a thread of
-/// [`LOAD_STACK`], the stack `afkd validate` loads on: each run within `cpu_bound` of the
+/// [`LOAD_STACK`], the stack `afk validate` loads on: each run within `cpu_bound` of the
 /// thread's CPU time, both within `backstop` of wall clock, no span off its file and the
 /// two alike. A worker past the backstop is left behind, as a thread cannot be stopped.
 fn verdict(
@@ -524,7 +524,7 @@ impl Mutation {
         }
     }
 
-    /// `text` after the edit, back to text as `afkd validate` reads a file's bytes.
+    /// `text` after the edit, back to text as `afk validate` reads a file's bytes.
     fn apply(&self, text: &str) -> String {
         let mut bytes = text.as_bytes().to_vec();
         let tokens = || -> Vec<Span> {
@@ -1285,7 +1285,7 @@ const PIECES: &[&str] = &[
     "/*\n*/",
     "/*",
     "*/",
-    "#!/usr/bin/env afkd\n",
+    "#!/usr/bin/env afk\n",
     "\r\n",
     "\t",
     "import \"afkd\"",

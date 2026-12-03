@@ -1,7 +1,7 @@
 // case: fail
 // spec: 3.7, 13.5, 13.8
 // A call to a plugin's action or withable with a wrong argument is reported with its
-// signature in a `note:`, as `afkd doc` prints it: `<leaf>.<name>(…) -> result[…]` for an
+// signature in a `note:`, as `afk doc` prints it: `<leaf>.<name>(…) -> result[…]` for an
 // action, `with <leaf>.<name>(…)` for a withable.
 import "afkd"
 import "svc:manual"

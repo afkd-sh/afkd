@@ -1,4 +1,4 @@
-//! End to end through the real binary: `afkd cloud`, `afkd cloud join` and `afkd cloud leave`
+//! End to end through the real binary: `afk cloud`, `afk cloud join` and `afk cloud leave`
 //! against a loopback stand-in for afkd's server, which answers the server's API. Each run is
 //! under a temp `$HOME`, with `AFKD_CLOUD_URL` pointing at the loopback, so the credential file
 //! lands in the test's own state directory.
@@ -88,7 +88,7 @@ fn credential_file(home: &Path) -> PathBuf {
     state_dir(home).join("cloud.json")
 }
 
-/// Runs `afkd cloud ARGS` under `home`, talking to `server`.
+/// Runs `afk cloud ARGS` under `home`, talking to `server`.
 fn cloud(home: &Path, args: &[&str], server: &str) -> Output {
     let words: Vec<&str> = std::iter::once("cloud")
         .chain(args.iter().copied())
@@ -512,7 +512,7 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-/// The service rows `afkd status` prints, each `(name, state)`.
+/// The service rows `afk status` prints, each `(name, state)`.
 fn status_rows(home: &Path) -> Vec<(String, String)> {
     let out = run_subcommand_args(home, &["status"]);
     stdout(&out)
@@ -525,7 +525,7 @@ fn status_rows(home: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Waits until `afkd status` lists exactly `want`, by name and state; the rows it last read
+/// Waits until `afk status` lists exactly `want`, by name and state; the rows it last read
 /// when it never does.
 fn status_settles(home: &Path, want: &[(&str, &str)]) -> Result<(), Vec<(String, String)>> {
     let deadline = Instant::now() + BUDGET;
@@ -839,7 +839,7 @@ fn a_machine_that_cannot_reach_its_server_says_it_is_waiting_and_runs_nothing() 
     assert!(!reason.is_empty(), "{block}");
     assert!(block["since_ms"].is_u64(), "{block}");
 
-    // `afkd cloud` cannot ask the server either, and says what its daemon is doing.
+    // `afk cloud` cannot ask the server either, and says what its daemon is doing.
     let out = cloud(home.path(), &[], &gone);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
@@ -942,7 +942,7 @@ fn a_plain_http_server_is_warned_of_once_and_another_scheme_refused() {
         .start();
     let warning = plain_warning(server.base_url());
 
-    // A join and `afkd cloud` each warn once, on stderr alone.
+    // A join and `afk cloud` each warn once, on stderr alone.
     let out = cloud(home.path(), &["join", "--key", KEY], server.base_url());
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(stderr(&out), warning);

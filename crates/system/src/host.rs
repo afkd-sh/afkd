@@ -19,7 +19,7 @@ pub fn passwd_home() -> Option<PathBuf> {
         .map(|user| user.dir)
 }
 
-/// The [`Host`] afkd runs on.
+/// The [`Host`] the daemon runs on.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemHost;
 

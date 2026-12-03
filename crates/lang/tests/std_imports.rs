@@ -16,7 +16,7 @@ use crate::support::{
     assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck, with_env,
 };
 
-/// A daily service over `std:fs`, with `at [ "02:00" ]` and the blank line `afkd fmt` puts before
+/// A daily service over `std:fs`, with `at [ "02:00" ]` and the blank line `afk fmt` puts before
 /// the slot.
 const EXAMPLE: &str = r##"import "afkd"
 import "std:fs"

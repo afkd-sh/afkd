@@ -99,7 +99,7 @@ fn a_steps_error_reads_against_the_block_not_the_frame() {
     );
 }
 
-/// A `decl` block of three services, each with one setting `afkd validate` refuses when it
+/// A `decl` block of three services, each with one setting `afk validate` refuses when it
 /// builds the trigger.
 const TRIGGERS: &str = "// 夜間ビルド — nightly ✓\n\
                         nightly :: service(daily) {\n  at \"25:00\"\n\n  \
@@ -114,6 +114,8 @@ const TRIGGERS: &str = "// 夜間ビルド — nightly ✓\n\
 
 #[test]
 fn a_trigger_s_format_errors_read_as_afkd_validate_s() {
+    // The site's checker reports each format error with the message `afk validate` gives,
+    // at the setting's line of the block.
     let found = block(Shape::Decl, TRIGGERS);
     let errors = errors_of(&found);
     let want = [
@@ -678,7 +680,7 @@ fn a_check_answer_is_the_18_1_shape_with_byte_offsets() {
 #[test]
 fn an_empty_webhook_secret_is_the_checks_one_error() {
     // Reference §11.7: the check afkd.sh runs on a code block refuses an empty secret as
-    // `afkd validate` does, at the secret's line and in its words, with no short-secret
+    // `afk validate` does, at the secret's line and in its words, with no short-secret
     // warning beside it.
     let source = "import \"afkd\"\nimport \"svc:webhook\"\n\n\
                   deploy :: service(webhook) {\n  secret \"\"\n\n  \

@@ -58,6 +58,11 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
     ),
     // The test program's root declares this file as a module of it.
     ("crates/cli/tests/main.rs", "mod no_bundled_skills;"),
+    // The afkd-verb gate walks the same file list through this file's `listed`.
+    (
+        "crates/cli/tests/no_afkd_verbs.rs",
+        "use crate::no_bundled_skills::listed;",
+    ),
 ];
 
 /// Whether `path` (repo-relative, `/`-separated) is outside the contract.
@@ -81,7 +86,7 @@ fn mentions(text: &str) -> Vec<(usize, String)> {
 }
 
 /// The paths `git ls-files` lists with `args`, run at the repository root.
-fn listed(root: &Path, args: &[&str]) -> Vec<String> {
+pub(crate) fn listed(root: &Path, args: &[&str]) -> Vec<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)

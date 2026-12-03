@@ -377,7 +377,7 @@ pub(super) fn written(f: &StdFn) -> String {
 /// A parameter as a signature writes it: `~` before a named-only one, `mut ` before one the
 /// caller passes its variable to, no type for one that takes several kinds of value but a
 /// `list` function that takes a proc's, or `fn.compose`'s, list, item and procs, written in
-/// their letters, and a default written `name := value`, as `afkd fmt` prints one whose type
+/// their letters, and a default written `name := value`, as `afk fmt` prints one whose type
 /// is the default's, else `name: T = value`, as for `nil`, `{ }` or `Normal`.
 fn written_param(f: &StdFn, p: &StdParam) -> String {
     let mark = match (p.named_only, p.mutable) {

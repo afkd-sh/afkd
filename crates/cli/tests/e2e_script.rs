@@ -916,7 +916,7 @@ main :: proc() {
     // 05:30 read in UTC is 19800 seconds past the epoch, so the parse reads no other zone.
     assert_eq!(lines[3], "19800 19800", "stdout=\n{stdout}");
 
-    // `afkd validate` loads in the daemon's zone too, and finds nothing wrong.
+    // `afk validate` loads in the daemon's zone too, and finds nothing wrong.
     let out = place.run_with_env(&["validate", path], &[("TZ", "IST-5:30")]);
     let report = text(&out.stdout) + &text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{report}");
@@ -926,7 +926,7 @@ main :: proc() {
 
 #[test]
 fn a_script_that_breaks_lint_rules_runs_with_no_warning() {
-    // An agent on a model afkd does not know and an `as` that renames nothing: `afkd lint`
+    // An agent on a model afkd does not know and an `as` that renames nothing: `afk lint`
     // finds both, and the run prints neither, its `main` running as written.
     let place = Place::new();
     let script = place.write(
@@ -978,7 +978,7 @@ fn the_card_validate_prints(run: &Output, validate: &Output, case: &str) -> Stri
 
 #[test]
 fn a_broken_script_prints_what_validate_prints() {
-    // Parity: a load error reads the same from the script route as from `afkd validate`,
+    // Parity: a load error reads the same from the script route as from `afk validate`,
     // byte for byte, all of it on stderr, and both exit 1; under `--log-format json` too.
     let place = Place::new();
     place.write("shared/shared.afk", "X :: 1\n");
@@ -1030,7 +1030,7 @@ fn a_broken_script_prints_what_validate_prints() {
 fn a_std_package_name_that_begins_one_packages_calls_hints_its_import() {
     // A path no package has, whose name and a `_` begin the calls of one std package, is
     // refused as any unknown package is, the hint writing that package's import and naming its
-    // calls; the script route and `afkd validate` print the same report.
+    // calls; the script route and `afk validate` print the same report.
     let place = Place::new();
     let path = place.write(
         "web.afk",
@@ -1056,7 +1056,7 @@ fn a_std_package_name_that_begins_one_packages_calls_hints_its_import() {
 #[test]
 fn a_map_type_without_its_key_fails_to_load_with_its_fix() {
     // A map's type names its key and its value: a script that writes one with its value type
-    // alone never runs, and the script route and `afkd validate` print the same card, its one
+    // alone never runs, and the script route and `afk validate` print the same card, its one
     // error over the type with the fix that keys the map by str.
     let place = Place::new();
     let path = place.write(
@@ -1083,7 +1083,7 @@ fn a_map_type_without_its_key_fails_to_load_with_its_fix() {
 #[test]
 fn an_agent_called_with_no_jail_fails_to_load_with_its_fix() {
     // A script's `main` calls an agent only where the config says so: one that sends with no
-    // jail in force never runs, and the script route and `afkd validate` print the same card,
+    // jail in force never runs, and the script route and `afk validate` print the same card,
     // its one error at the call with the fix that puts the call in a jail. No agent is
     // installed, since the load refuses the script before it runs.
     let place = Place::new();
@@ -1110,7 +1110,7 @@ fn an_agent_called_with_no_jail_fails_to_load_with_its_fix() {
 #[test]
 fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
     // A name changes only when it is declared `mut`: a script that changes a local or a
-    // parameter without it never runs, and the script route and `afkd validate` print the
+    // parameter without it never runs, and the script route and `afk validate` print the
     // same card, one error at each change, with the fix that declares a local `mut` and the
     // one that copies a parameter into a local.
     let place = Place::new();
@@ -1140,7 +1140,7 @@ fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
 #[test]
 fn a_script_with_a_compound_assignment_or_a_list_plus_fails_to_load_with_its_fix() {
     // There is no `+=`, and `+` joins no lists: a script that writes either never runs, and the
-    // script route and `afkd validate` print the same card, one error at each, with the
+    // script route and `afk validate` print the same card, one error at each, with the
     // assignment written out, the push of a lone item and the call that joins two lists.
     let place = Place::new();
     let path = place.write(
@@ -1188,7 +1188,7 @@ fn a_script_passes_a_variable_to_a_mut_parameter_and_prints_what_it_became() {
 #[test]
 fn a_script_that_passes_a_mut_parameter_a_plain_variable_fails_to_load_with_its_fix() {
     // The call must say that it changes the variable: a script that does not never runs, and the
-    // script route and `afkd validate` print the same card.
+    // script route and `afk validate` print the same card.
     let place = Place::new();
     let path = place.write(
         "plain.afk",
@@ -1446,7 +1446,7 @@ fn adder_replies_11() -> String {
 /// What a fake `claude` that cannot reach its API writes on stderr before it exits 1.
 const ADDER_FAILS: &str = "API Error: 529 overloaded — 過負荷 ✗";
 
-/// Runs `afkd [options] adds.afk` with [`adds`]'s script at `timeout`, its agent a fake
+/// Runs `afk [options] adds.afk` with [`adds`]'s script at `timeout`, its agent a fake
 /// `claude` on `PATH` whose body after the `--version` probe is `answer`.
 fn run_adds(place: &Place, options: &[&str], timeout: &str, answer: &str) -> Output {
     let stub = place.write_executable(
@@ -1776,7 +1776,7 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     );
 
     // A daemon under the same HOME: the reload reaches it over its control socket. A paused
-    // lane beside its config is an `afkd lint` finding, which the reload does not print.
+    // lane beside its config is an `afk lint` finding, which the reload does not print.
     std::fs::create_dir_all(config_dir(place.home.path())).unwrap();
     std::fs::write(daemon_afk(place.home.path()), NEUTRAL).unwrap();
     write_sibling(
@@ -1851,7 +1851,7 @@ impl Place {
         )
     }
 
-    /// Polls `afkd status` within [`BUDGET`] until `service`'s row says `runs 1`. A run is
+    /// Polls `afk status` within [`BUDGET`] until `service`'s row says `runs 1`. A run is
     /// counted once it has finished, a moment after its last step ran. Panics with the last
     /// status read if the count never appears.
     fn wait_for_one_run(&self, service: &str) {
@@ -1925,7 +1925,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     // A script names the daemon's service and lane by a string, and each call goes to the
     // daemon over its control socket, which judges the name: the daemon's own log records
     // the stop and its `on_stop` ran, the lane reads the capacity the script set, folded as
-    // `afkd queue` folds it, and its declared one after the reset. A name the daemon has no
+    // `afk queue` folds it, and its declared one after the reset. A name the daemon has no
     // service or lane by is the call's error, naming the socket.
     let place = Place::new();
     let daemon = place.daemon();
@@ -2329,7 +2329,7 @@ fn a_service_run_reads_nil_and_goes_on() {
     );
 
     let out = run_subcommand_args(home, &["run", "lunchbox.asker"]);
-    assert!(out.status.success(), "afkd run: {}", text(&out.stderr));
+    assert!(out.status.success(), "afk run:{}", text(&out.stderr));
     assert!(
         wait_for(&home.join("after"), BUDGET),
         "the run never went on"
@@ -2807,7 +2807,7 @@ main :: proc(args: list[str]) {
 fn json_decode_reads_its_type_from_brackets_or_the_local() {
     // The type a `json.decode` reads is in its brackets, a type word there being the type
     // beside a local of that name, or without brackets the type the local it goes to
-    // through `??` declares; `afkd validate` finds the file valid and the run decodes both.
+    // through `??` declares; `afk validate` finds the file valid and the run decodes both.
     let place = Place::new();
     let script = place.write(
         "s.afk",
@@ -2840,7 +2840,7 @@ main :: proc() {
 fn a_generic_proc_decodes_json_as_the_type_its_call_gives() {
     // reference §6.7: a proc with type parameters is built once per list of types its uses give
     // it, so `json.decode[T]` inside `parse` reads the text as the `list[int]` the local gives
-    // `T`; `afkd validate` finds the file valid and the run prints what both procs gave.
+    // `T`; `afk validate` finds the file valid and the run prints what both procs gave.
     let place = Place::new();
     let script = place.write(
         "s.afk",
@@ -2881,7 +2881,7 @@ main :: proc() {
 fn a_generic_struct_holds_any_type_through_a_script() {
     // reference §2.5: a struct takes type parameters in brackets on its name; a literal reads
     // them from its fields or from the local it goes to, and a generic proc takes one, so
-    // `afkd validate` finds the file valid and the run prints what each box holds.
+    // `afk validate` finds the file valid and the run prints what each box holds.
     let place = Place::new();
     let script = place.write(
         "s.afk",
@@ -2916,7 +2916,7 @@ main :: proc() {
 fn a_type_alias_with_type_parameters_through_a_script() {
     // reference §2.14: an alias takes type parameters on its name, `Slot[str]` is `Box[str]`,
     // an alias with none fills in a generic struct's types, `Ints`, and one fills in one of
-    // `result`'s, so `afkd validate` finds the file valid and the run prints each value.
+    // `result`'s, so `afk validate` finds the file valid and the run prints each value.
     let place = Place::new();
     let script = place.write(
         "s.afk",
@@ -4410,7 +4410,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
     );
 
     let out = run_subcommand_args(home, &["run", "lunchbox.speaker"]);
-    assert!(out.status.success(), "afkd run: {}", text(&out.stderr));
+    assert!(out.status.success(), "afk run:{}", text(&out.stderr));
     assert!(wait_for(&home.join("after"), BUDGET), "the run never ended");
     place.wait_for_one_run("lunchbox.speaker");
     signal_child(&daemon, libc::SIGINT);
@@ -4451,7 +4451,7 @@ fn mixed(home: &Path) -> String {
     )
 }
 
-/// The `skipped-service` finding for `service`, as `afkd lint` prints it.
+/// The `skipped-service` finding for `service`, as `afk lint` prints it.
 fn skipped(service: &str) -> String {
     format!(
         "warning: skipped-service: {service} is a service and is skipped when the file runs as \
@@ -4473,7 +4473,7 @@ fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
         let stderr = text(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{how}: stderr=\n{stderr}");
         assert_eq!(text(&out.stdout), "main 日本 引数 ✓\n", "{how}");
-        // The skipped services are `afkd lint`'s to report, not the run's.
+        // The skipped services are `afk lint`'s to report, not the run's.
         assert!(
             !stderr.contains("is a service") && !stderr.contains("warning"),
             "{how}: stderr=\n{stderr}"
@@ -4485,13 +4485,13 @@ fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
         std::fs::remove_file(home.join("main-ran")).expect("main ran");
     }
 
-    // `afkd validate` loads it as the daemon does: a daemon config, nothing to say.
+    // `afk validate` loads it as the daemon does: a daemon config, nothing to say.
     let out = place.run(&["validate", file.to_str().unwrap()]);
     let report = text(&out.stdout) + &text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{report}");
     assert!(!report.contains("warning"), "{report}");
 
-    // `afkd lint` finds each declared service skipped, a pool of copies once, in source order.
+    // `afk lint` finds each declared service skipped, a pool of copies once, in source order.
     let out = place.run(&["lint", file.to_str().unwrap()]);
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
@@ -4512,7 +4512,7 @@ fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
 #[test]
 fn a_scripts_service_error_is_reported_by_hand() {
     // The file must stay a valid daemon file: its service's own error is reported by hand
-    // as `afkd validate` reports it, and neither runs.
+    // as `afk validate` reports it, and neither runs.
     let place = Place::new();
     let file = place.write(
         "beat.afk",

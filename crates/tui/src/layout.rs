@@ -232,7 +232,7 @@ pub struct UsageRanges {
     pub waiting_count: Range<usize>,
 }
 
-/// The data behind the `afkd top` title bar: identity and health on the left, telemetry on
+/// The data behind the `afk top` title bar: identity and health on the left, telemetry on
 /// the right. Data rather than a string, so [`plan_header`] can measure, shed whole
 /// segments on a narrow pane, and land the right cluster on the edge.
 #[derive(Debug, Clone, PartialEq)]
@@ -5011,7 +5011,7 @@ mod tests {
 
     #[test]
     fn quitting_keeps_the_selection_in_either_connectivity_state() {
-        // A live drain still navigates, so the bar tracks the cursor — and an `afkd top` client
+        // A live drain still navigates, so the bar tracks the cursor — and an `afk top` client
         // that then loses the socket redraws the frozen board with the bar still there: it does
         // not flip on connectedness at all.
         let mut m = model();

@@ -516,7 +516,7 @@ impl<'a> Builder<'a> {
                     settings,
                 });
             }
-            // A test is run by `afkd test`, and is no part of the program (§3.8).
+            // A test is run by `afk test`, and is no part of the program (§3.8).
             Item::Test(_) => {}
         }
     }

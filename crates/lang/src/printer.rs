@@ -1,4 +1,4 @@
-//! The canonical printer (`afkd fmt`): a file that parses clean, back as the
+//! The canonical printer (`afk fmt`): a file that parses clean, back as the
 //! one style afkd writes, but for the lines between a `// fmt: off` and a `// fmt: on`
 //! (`verbatim`), which it keeps as written. [`fn@format`] settles the spellings the spec
 //! leaves to the formatter (`canon`), prints the tree with its comments and blank lines
@@ -8,19 +8,19 @@
 //!
 //! A top-level constant whose whole value is a struct literal, `NAME :: Team{ … }`, is
 //! written as a settings body, `NAME :: Team { … }`, laid out as a service's settings are
-//! (§5.3), where the declarations `afkd fmt` can see say a body may name the struct: a
+//! (§5.3), where the declarations `afk fmt` can see say a body may name the struct: a
 //! [`TreeDecls`] of the tree it formats, whose index the resolver's own reading of a header
 //! answers from, as the load would. A name the index cannot place, a literal with types in
 //! brackets, of a generic struct or an alias that takes type parameters, of a plugin's, std
 //! or conf pack's type, in code or inside an expression, or holding a `// fmt: off` or
 //! `// fmt: on`, an `if`, `match`, `with`, `jailed`, `parallel`, inline proc or `$` field
 //! value, is left as written, and so is every constant of a test file (`_test.afk`), which
-//! may hold no settings body. [`BodyRewrites`] tells `afkd lint` the same constants.
+//! may hold no settings body. [`BodyRewrites`] tells `afk lint` the same constants.
 //!
 //! A `return` that ends a proc's body, or a block, `match` arm or branch that ends it, is
 //! written as the value alone in a proc that writes its one `-> T`, and taken out in a
 //! declared proc that returns nothing (§4.8). [`droppable_returns`] and `needless_returns`
-//! tell where, which is what `afkd lint`'s `needless-return` reports.
+//! tell where, which is what `afk lint`'s `needless-return` reports.
 
 use std::fmt;
 
@@ -170,7 +170,7 @@ pub(crate) fn needless_returns(file: &ast::File, src: &str) -> Vec<Span> {
     canon::apply(&mut file, src, &Markers::new(src), false, &|_| false)
 }
 
-/// `afkd lint`'s `fmt-marker` findings in package file `src`: each `// fmt: off` and
+/// `afk lint`'s `fmt-marker` findings in package file `src`: each `// fmt: off` and
 /// `// fmt: on` [`fn@format`] reads as a plain comment, in source order. That is a
 /// `// fmt: on` with no stretch open in its container, a marker among the imports, which
 /// `format` sorts, and one inside an expression. A marker between a `// fmt: off` and its
@@ -246,7 +246,7 @@ pub fn fmt_markers(src: &str) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// What `afkd lint` reads of one package file to report only the constants [`fn@format`]
+/// What `afk lint` reads of one package file to report only the constants [`fn@format`]
 /// rewrites as a settings body (§5.3): the file's `// fmt: off` and `// fmt: on` markers, and
 /// which of its items lie between a pair. Read once per file, so judging each of its
 /// constants costs no more than a look.

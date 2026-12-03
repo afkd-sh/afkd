@@ -1,5 +1,5 @@
-//! End-to-end `afkd lint` tests: a config that breaks a rule gets that rule's finding under its
-//! name and exit 1, while `afkd validate` passes the same config with no warning and exit 0, for
+//! End-to-end `afk lint` tests: a config that breaks a rule gets that rule's finding under its
+//! name and exit 1, while `afk validate` passes the same config with no warning and exit 0, for
 //! every rule in `LINT_RULES`; a line one character past the limit is one `line-length` finding
 //! at column 101, in text and in JSON; a line of exactly 100 characters passes, ASCII or
 //! two-byte `å`; a config `validate` refuses gets `validate`'s output byte for byte and no rule
@@ -23,7 +23,7 @@ use crate::common::*;
 /// The shipped examples, whose tour the package-agent case edits.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 
-/// `afkd lint` over the seeded default config with `args` after it, returning
+/// `afk lint` over the seeded default config with `args` after it, returning
 /// `(stdout, stderr, code)`.
 fn lint(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
     let mut words = vec!["lint"];
@@ -42,7 +42,7 @@ fn neutral_with(line: &str) -> (String, usize) {
     (config, NEUTRAL.lines().count() + 1)
 }
 
-/// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
+/// `afk validate` over the seeded default config, returning `(stdout, stderr, code)`.
 fn validate(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
     let mut words = vec!["validate"];
     words.extend(args);
@@ -534,9 +534,9 @@ fn every_rule_is_found_by_lint_and_passed_by_validate() {
 
 #[test]
 fn a_result_nobody_reads_a_local_never_read_and_a_match_missing_a_case_are_load_errors() {
-    // `afkd validate` refuses a config that holds a bare `sh(…)`, a local nothing reads and a
+    // `afk validate` refuses a config that holds a bare `sh(…)`, a local nothing reads and a
     // `match` that leaves a case of its enum with no arm: exit 1, each of the three errors
-    // printed with its hint, and the verdict counts them. `afkd lint` runs no rule on it.
+    // printed with its hint, and the verdict counts them. `afk lint` runs no rule on it.
     let config = "import \"afkd\"; import \"svc:manual\"\n\n\
                   Level :: enum { Low, High }\n\n\
                   watch :: proc(level: Level) {\n  match level {\n    Low => $ echo 日本\n  }\n}\n\n\
@@ -736,7 +736,7 @@ fn a_test_file_is_linted_too_and_no_test_runs() {
     assert!(!stderr.contains("warning"), "{stderr}");
 }
 
-/// `afkd lint` and `afkd validate` over the config `config`: the lint's one finding as its
+/// `afk lint` and `afk validate` over the config `config`: the lint's one finding as its
 /// whole §18.1 block, after asserting that validate passes it with no warning.
 #[track_caller]
 fn lone_finding(config: &str) -> String {
@@ -967,7 +967,7 @@ fn every_example_lints_clean() {
     // returns a value, no example builds a list with `list.push` where `list.map` or
     // `list.filter` gives it, no `match` arm in one takes a value apart only to build it
     // again, no example cuts a text at a line end with `str.split`, a struct constant is
-    // written as a settings body, no proc of one ends on a `return` `afkd fmt` takes out, and
+    // written as a settings body, no proc of one ends on a `return` `afk fmt` takes out, and
     // every declaration and import an example makes is named by it. The tour's `agents/agents.afk`
     // keeps one finding of another rule, a skill no plugin of this test installs, so the
     // assertion holds to these rules alone.

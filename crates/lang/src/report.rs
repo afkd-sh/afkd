@@ -30,7 +30,7 @@ impl Finding {
     }
 }
 
-/// One `afkd lint` rule broken in one file, rendered against that file's text.
+/// One `afk lint` rule broken in one file, rendered against that file's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LintFinding {
     /// The rule it breaks.
@@ -73,8 +73,8 @@ pub struct LoadOutcome {
     pub config: Option<Config>,
     /// Every accumulated fault, ordered by file and position.
     pub errors: Vec<Finding>,
-    /// The checker's warnings, each a finding of the `afkd lint` rule it names, ordered by
-    /// file and position. Only `afkd lint` prints them.
+    /// The checker's warnings, each a finding of the `afk lint` rule it names, ordered by
+    /// file and position. Only `afk lint` prints them.
     pub lints: Vec<LintFinding>,
     /// Whether a fatal fault — a missing entry file, or one not named `.afk` — cut the
     /// load short before anything was read (the count is not exhaustive).
@@ -94,7 +94,7 @@ pub struct LoadOutcome {
     pub wants: Vec<WantEdit>,
 }
 
-/// One `want` that `afkd test --update` writes into a file (§3.8): an `inspect` whose `want` is
+/// One `want` that `afk test --update` writes into a file (§3.8): an `inspect` whose `want` is
 /// missing or differs from what it wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WantEdit {

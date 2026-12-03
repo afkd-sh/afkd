@@ -1,4 +1,4 @@
-//! End-to-end **`afkd fmt`** tests: the real binary formatting real files, directories and
+//! End-to-end **`afk fmt`** tests: the real binary formatting real files, directories and
 //! stdin, observed through what it writes to disk, its two streams and its exit code.
 //!
 //! Every expected text is the printer's own output (`afkd_lang::format`) over
@@ -70,7 +70,7 @@ panels {
 /// caret line has to measure in cells.
 const BROKEN: &str = "// 媒体 ✓ 夜間ビルド\nTOOLS :: [ \"Bash\",\nA :: 1\n";
 
-/// [`MESSY_SETTINGS`] as `afkd fmt` must write it, checked to differ and to be a fixed point.
+/// [`MESSY_SETTINGS`] as `afk fmt` must write it, checked to differ and to be a fixed point.
 fn canonical_settings() -> String {
     let out = afkd_lang::format_settings(MESSY_SETTINGS, afkd_app::agents())
         .expect("MESSY_SETTINGS formats");
@@ -83,7 +83,7 @@ fn canonical_settings() -> String {
     out
 }
 
-/// [`MESSY`] as `afkd fmt` must write it, checked to differ and to be a fixed point.
+/// [`MESSY`] as `afk fmt` must write it, checked to differ and to be a fixed point.
 fn canonical() -> String {
     let out = afkd_lang::format(MESSY, afkd_app::agents()).expect("MESSY formats");
     assert_ne!(out, MESSY, "the fixture must need formatting");
@@ -106,7 +106,7 @@ fn afkd(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
-/// Runs `afkd fmt <args>` in `dir` with `input` on stdin.
+/// Runs `afk fmt <args>` in `dir` with `input` on stdin.
 fn afkd_stdin(dir: &Path, args: &[&str], input: &str) -> (Option<i32>, String, String) {
     let mut cmd = Command::new(afk_path());
     let mut child = clear_layout_env(&mut cmd)
@@ -118,14 +118,14 @@ fn afkd_stdin(dir: &Path, args: &[&str], input: &str) -> (Option<i32>, String, S
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn afkd fmt");
+        .expect("spawn afk fmt");
     child
         .stdin
         .take()
         .expect("piped stdin")
         .write_all(input.as_bytes())
         .expect("write stdin");
-    let output = child.wait_with_output().expect("wait for afkd fmt");
+    let output = child.wait_with_output().expect("wait for afk fmt");
     (
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -276,7 +276,7 @@ site :: service(manual) {
 }
 "#;
 
-/// [`LITERAL_CONSTANT`]'s constant as `afkd fmt` must write it, by hand.
+/// [`LITERAL_CONSTANT`]'s constant as `afk fmt` must write it, by hand.
 const LITERAL_CONSTANT_BODY: &str = r#"// The ingest team 日本.
 DEV_TEAM :: Team {
   key    "DEV" // the key
@@ -330,7 +330,7 @@ fn a_struct_literal_constant_is_rewritten_as_a_body_that_lints_clean_and_validat
     assert_eq!(code, Some(0), "stdout=\n{out}stderr=\n{err}");
 }
 
-/// A config with two returns `afkd fmt` takes out: a block arm's of a tail `match`, and the
+/// A config with two returns `afk fmt` takes out: a block arm's of a tail `match`, and the
 /// bare one that ends a proc returning nothing, with a comment on its line.
 const NEEDLESS_RETURNS: &str = r#"import "afkd"
 import "std:int"
@@ -363,7 +363,7 @@ site :: service(manual) {
 }
 "#;
 
-/// [`NEEDLESS_RETURNS`] as `afkd fmt` must write it, by hand: the value alone, and the comment
+/// [`NEEDLESS_RETURNS`] as `afk fmt` must write it, by hand: the value alone, and the comment
 /// on a line of its own.
 const NEEDLESS_RETURNS_TAKEN_OUT: &str = r#"import "afkd"
 import "std:int"
@@ -685,7 +685,7 @@ fn stdin_keeps_an_arm_value_on_the_line_after_its_arrow() {
 #[test]
 fn stdin_keeps_a_bare_return_list_on_a_proc_an_alias_and_an_inline_proc() {
     // Written by hand: the return types of a proc declaration, of a proc type alias and of an
-    // inline proc held in a local are a bare list, `-> int, str`, which `afkd fmt` spaces after
+    // inline proc held in a local are a bare list, `-> int, str`, which `afk fmt` spaces after
     // each comma and never wraps in parentheses.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -705,7 +705,7 @@ fn stdin_keeps_a_bare_return_list_on_a_proc_an_alias_and_an_inline_proc() {
 
 #[test]
 fn fmt_writes_an_empty_block_and_map_as_empty_braces() {
-    // Written by hand: `{ }` in a match arm, an `if` and a map is out of style, and `afkd
+    // Written by hand: `{ }` in a match arm, an `if` and a map is out of style, and `afk
     // fmt` writes `{}` in its place, which `--check` then accepts.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -788,7 +788,7 @@ fn fmt_prints_a_block_agent_as_a_block() {
 
 #[test]
 fn fmt_refuses_an_old_form_slot_and_leaves_the_file() {
-    // A slot written without its proc is an error, and `afkd fmt` names it with the hint
+    // A slot written without its proc is an error, and `afk fmt` names it with the hint
     // that writes the proc in, rather than rewrite the file: every byte stays as written.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -824,7 +824,7 @@ fn fmt_keeps_comments_inside_an_empty_list() {
     assert_eq!(read(root, "y.afk"), "Y :: [\n  // c\n  // d\n]\n");
 }
 
-/// A package file in `afkd fmt`'s style but for three stretches between `// fmt: off` and
+/// A package file in `afk fmt`'s style but for three stretches between `// fmt: off` and
 /// `// fmt: on`: a top-level table aligned by hand in columns of wide glyphs, items of a
 /// list laid out two to a line, and slot statements the printer would otherwise rewrite,
 /// an `sh("…")` call among them.
@@ -950,7 +950,7 @@ fn entries_under(dir: &Path, into: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// A configuration holding both faults of the issue, as written before `afkd fmt`: a proc that
+/// A configuration holding both faults of the issue, as written before `afk fmt`: a proc that
 /// returns `str?` and ends on `return nil`, and a struct whose proc-type field is 137 columns.
 const FIXES: &str = r#"import "afkd"
 
@@ -964,7 +964,7 @@ Project :: struct {
 #[test]
 fn fmt_output_of_every_bundled_config_loads_and_keeps_the_line_limit() {
     // The shipped examples and the seeded default config, copied beside a file holding both
-    // faults, go through the real `afkd fmt`; then each entry file must still validate, and
+    // faults, go through the real `afk fmt`; then each entry file must still validate, and
     // lint must find no line over the width in what fmt wrote.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

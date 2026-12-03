@@ -1,4 +1,4 @@
-//! `afkd doc`: what a package declares, or one of its names in full, over the std packages,
+//! `afk doc`: what a package declares, or one of its names in full, over the std packages,
 //! the plugins installed on this machine and the config's own packages.
 
 use std::path::Path;
@@ -9,7 +9,7 @@ use afkd_plugin_host::plugins::PluginsRoot;
 
 use crate::factories::ProviderRegistry;
 
-/// What `afkd doc` prints for `package`, or for its `name`: the std packages, the plugins
+/// What `afk doc` prints for `package`, or for its `name`: the std packages, the plugins
 /// installed on this machine and the config whose entry file is `entry`, which adds none when
 /// it is not a readable `.afk` file. A package is named by its whole name or by a short name
 /// only it has.

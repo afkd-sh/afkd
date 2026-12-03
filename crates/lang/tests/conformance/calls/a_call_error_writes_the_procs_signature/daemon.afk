@@ -1,7 +1,7 @@
 // case: fail
 // spec: 3.7, 6.2, 6.7
 // A call to a proc of the config with a wrong argument is reported with the proc's
-// signature in a `note:`, as `afkd doc` prints it: written after its package's name outside
+// signature in a `note:`, as `afk doc` prints it: written after its package's name outside
 // `main`, `apps.deploy(…)`, and bare in `main`, `ship(…)`, with its type parameters, if any,
 // after its name.
 import "afkd"; import "svc:manual"

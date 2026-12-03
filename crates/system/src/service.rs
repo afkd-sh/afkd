@@ -508,7 +508,7 @@ impl ServiceRunner {
     }
 
     /// Interprets `body` under `ctx`, bracketed by the run's `began` and `ended` records on
-    /// the trace sink, so `afkd runs` can tell a run between two top-level steps from one that
+    /// the trace sink, so `afk runs` can tell a run between two top-level steps from one that
     /// has ended; `began` also names the run's root line, [`Body::root`]. Written here because
     /// this is inside the armed window for both scratch
     /// policies; the outcome maps as the `ReportingRunner`'s does, so the two agree. The run's
@@ -2591,7 +2591,7 @@ mod tests {
         // A panic under a run is an afkd bug, but the run is still a run: it is reported
         // `run_failed` with the panic as its reason, its dir is kept, its trace closes failed
         // and its `run.log` says why. Uncaught, the panic unwound past the run's bracket: no
-        // `run_failed`, a dir with an empty `run.log` and no trace, a run `afkd runs` could
+        // `run_failed`, a dir with an empty `run.log` and no trace, a run `afk runs` could
         // not list.
         use afkd_engine::control::ControlHandle;
         use afkd_engine::log::LogSink;
@@ -3002,7 +3002,7 @@ $ touch never"#;
     }
 
     /// The wait for a block's place is part of the run: the run's own end record, which
-    /// `afkd runs` reads its time from, spans it, and the trace holds the wait as a
+    /// `afk runs` reads its time from, spans it, and the trace holds the wait as a
     /// `queue_wait` node closed ok beside the block's `queue` node.
     #[test]
     fn the_lane_wait_is_inside_the_runs_span() {

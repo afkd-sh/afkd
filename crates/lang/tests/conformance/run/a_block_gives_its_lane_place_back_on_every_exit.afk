@@ -25,7 +25,7 @@ site :: service(manual) {
   }
 }
 
-// The `return` is the exit under test, so afkd fmt leaves it.
+// The `return` is the exit under test, so afk fmt leaves it.
 // fmt: off
 leave :: proc() {
   with queue(heavy) {

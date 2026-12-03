@@ -16,7 +16,7 @@ use afkd_wire::paths::ENTRY_FILENAME;
 use crate::plugins::Plugins;
 
 /// How a load reads the config: what the entry file is run as, and whether it reads the tests
-/// (reference §18, §19). Every load but `afkd lint`'s and `afkd test`'s skips tests (§12.3).
+/// (reference §18, §19). Every load but `afk lint`'s and `afk test`'s skips tests (§12.3).
 #[derive(Debug, Clone, Copy)]
 pub enum Reading<'a> {
     /// The daemon's: a daemon config, whose tests are skipped.
@@ -46,7 +46,7 @@ impl<'a> Reading<'a> {
 }
 
 /// The strict load of the config at `path`, which knows the agent kinds `agents`: the config,
-/// or the first fault. Its lint findings are dropped: only `afkd lint` prints them.
+/// or the first fault. Its lint findings are dropped: only `afk lint` prints them.
 ///
 /// # Errors
 ///
@@ -134,7 +134,7 @@ pub fn missing_plugins(
 }
 
 /// Each plugin `files`, a configuration's files as [`strict_memory`] takes them, import, by the
-/// name they import it by, with the version `plugins` holds of it as `afkd plugins` shows it,
+/// name they import it by, with the version `plugins` holds of it as `afk plugins` shows it,
 /// `None` for one it does not hold: what a joined machine tells its server of each configuration.
 /// A file that does not load still names its imports.
 #[must_use]
@@ -190,7 +190,7 @@ fn first_fault(outcome: LoadOutcome) -> Result<Config, ConfigError> {
 }
 
 /// One line naming `finding`: a language fault's headline, or `file:line: message` for any
-/// other fault. `afkd validate` heads each finding's card with it.
+/// other fault. `afk validate` heads each finding's card with it.
 #[must_use]
 pub fn headline(finding: &Finding) -> String {
     match &finding.error {
@@ -219,8 +219,8 @@ pub fn collecting(path: &Path, plugins: &Plugins, agents: &'static [AgentDecl]) 
 }
 
 /// [`collecting`] with the test files and test blocks read as `tests` says (reference §19):
-/// `afkd lint` checks them with [`Tests::Check`], and `afkd test` runs them with
-/// [`Tests::Run`], whose outcomes are [`LoadOutcome::tests`]; `afkd test --update` runs them
+/// `afk lint` checks them with [`Tests::Check`], and `afk test` runs them with
+/// [`Tests::Run`], whose outcomes are [`LoadOutcome::tests`]; `afk test --update` runs them
 /// with [`Tests::Update`], which also finds [`LoadOutcome::wants`]. Every other load skips them.
 #[must_use]
 pub fn collecting_tests(
@@ -290,7 +290,7 @@ fn collect(
     })
 }
 
-/// What `afkd doc` shows of the config at `path`, which knows the agent kinds `agents`: every
+/// What `afk doc` shows of the config at `path`, which knows the agent kinds `agents`: every
 /// std package, then each installed plugin that declares something, by install name, then the
 /// config's own packages, `main` first. A `path` that is not a readable `.afk` file adds none,
 /// and a config with errors still shows the names it declares.
@@ -910,7 +910,7 @@ reviews :: service(kanban.pr) {
 
     /// The daemon's loads, `strict` and `collecting`, skip tests (reference §12.3): a test that
     /// reaches `sh` and a `_test.afk` that is broken are no part of the configuration.
-    /// `collecting_tests` reads them, as `afkd lint` and `afkd test` do.
+    /// `collecting_tests` reads them, as `afk lint` and `afk test` do.
     #[test]
     fn only_a_load_that_reads_tests_sees_them() {
         let plugins = Plugins::default();

@@ -1,5 +1,5 @@
 //! One run, one tree, on every surface that tells it: the `-v` narration a script prints on
-//! stderr, the lines a service's `run.log` keeps and the `afkd trace` of the run the service
+//! stderr, the lines a service's `run.log` keeps and the `afk trace` of the run the service
 //! kept. The three print the same text, for a run that went well and for one that failed, and
 //! the failure shows beneath the step that failed.
 //!
@@ -263,7 +263,7 @@ fn run_once(home: &Path, daemon: Daemon, service: &str) -> PathBuf {
     let out = run_subcommand_args(home, &["run", service]);
     assert!(
         out.status.success(),
-        "afkd run {service}: {}",
+        "afk run {service}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let deadline = std::time::Instant::now() + BUDGET;
@@ -293,7 +293,7 @@ fn run_once(home: &Path, daemon: Daemon, service: &str) -> PathBuf {
     trace.parent().expect("a trace has a run dir").to_path_buf()
 }
 
-/// What `afkd trace` prints for the run kept in `run_dir` of `service`.
+/// What `afk trace` prints for the run kept in `run_dir` of `service`.
 fn trace_of(home: &Path, service: &str, run_dir: &Path) -> String {
     let run = run_dir.file_name().expect("a run dir has a name");
     let pair = format!("{service}/{}", run.to_string_lossy());
@@ -301,7 +301,7 @@ fn trace_of(home: &Path, service: &str, run_dir: &Path) -> String {
     assert_eq!(
         out.status.code(),
         Some(0),
-        "afkd trace {pair}: {}",
+        "afk trace {pair}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -347,7 +347,7 @@ fn v_run_log_and_trace_print_one_tree() {
     assert_eq!(stderr.lines().count(), tree.len(), "nothing but the tree");
 
     // The same steps as a service's run: `run.log` keeps the tree with a stamp and the
-    // service's label before each line, and `afkd trace` of the kept run prints it without.
+    // service's label before each line, and `afk trace` of the kept run prints it without.
     let (home, daemon) = daemon_over(&package(closed_port()));
     let run_dir = run_once(home.path(), daemon, "lunchbox.narrated");
     let run_log = std::fs::read_to_string(run_dir.join("run.log")).expect("the run's run.log");
@@ -403,7 +403,7 @@ fn a_failure_shows_beneath_its_step_on_every_surface() {
         );
     }
 
-    // As a service's run, `run.log` and `afkd trace` tell it the same.
+    // As a service's run, `run.log` and `afk trace` tell it the same.
     let (home, daemon) = daemon_over(&package(port));
     let run_dir = run_once(home.path(), daemon, "lunchbox.failing");
     let run_log = std::fs::read_to_string(run_dir.join("run.log")).expect("the run's run.log");

@@ -2,7 +2,7 @@
 //! arrive. A [`Narration`] is the channel a run's lines go out on and the [`Level`] it shows,
 //! a [`Tree`] turns [`TraceEvent`]s into the [`Line`]s that channel prints, and a
 //! [`Narrator`] is the [`TraceSink`] that renders each event, writes its lines and passes the
-//! event on, so the console, `run.log`, the daemon log and `afkd top` all show the same text.
+//! event on, so the console, `run.log`, the daemon log and `afk top` all show the same text.
 //! [`replay`] renders a finished run's events the same way. No time measured: a span is read
 //! off the event that closes its node. [`format_duration`] and [`signal_name`] stay here too,
 //! for the texts a sleep's label and a failed command's error carry.

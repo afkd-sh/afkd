@@ -1,4 +1,4 @@
-//! The readiness report as the document `afkd @host doctor` reads off a daemon's wire.
+//! The readiness report as the document `afk @host doctor` reads off a daemon's wire.
 //! [`ReadinessReport`] lives in serde-free `afkd-system`, so it crosses through the
 //! [`WireFinding`] mirror here.
 
@@ -136,7 +136,7 @@ mod tests {
     fn an_unknown_outcome_reads_as_indeterminate_and_fails_the_gate() {
         // §3 skew, fail-closed: a newer daemon's verdict this build has no name for must never
         // read as "ready". It decodes to indeterminate, which is what the gate counts as a
-        // failure — so `afkd @host doctor` exits 3 rather than certifying what it could not
+        // failure — so `afk @host doctor` exits 3 rather than certifying what it could not
         // understand.
         let report = from_document(
             r#"{"findings":[{"label":"quantum","outcome":"entangled","reason":"a later verdict"}]}"#,

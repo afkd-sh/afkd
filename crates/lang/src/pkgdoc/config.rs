@@ -1,4 +1,4 @@
-//! The config's own packages for `afkd doc`: each top-level declaration of every loaded
+//! The config's own packages for `afk doc`: each top-level declaration of every loaded
 //! package, written as the source writes it, with the `///` text above it (reference §1.2).
 //! A signature is cut from the source text by the spans of the syntax tree, so it reads as the
 //! author wrote it, and a constant's type and value are what the checker and the resolver

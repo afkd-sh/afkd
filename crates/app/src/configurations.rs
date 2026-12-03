@@ -42,7 +42,7 @@ const WORK_LEAF: &str = ".work";
 pub(crate) struct ConfigurationFault {
     /// The line that says why: the first of `lines`.
     pub why: String,
-    /// Every line that says why: each finding of a config that does not load, as `afkd
+    /// Every line that says why: each finding of a config that does not load, as `afk
     /// validate` heads it, or the one reason it does not run.
     pub lines: Vec<String>,
     /// Whether its last good config still runs in its place.
@@ -101,7 +101,7 @@ fn is_configuration_name(name: &str) -> bool {
 /// # Errors
 ///
 /// Returns each line that says why the configuration does not run: each finding of files that
-/// do not load, as `afkd validate` heads it, or the one reason a config that loads does not run.
+/// do not load, as `afk validate` heads it, or the one reason a config that loads does not run.
 pub(crate) fn prepare(
     name: &str,
     configuration: &Configuration,
@@ -144,7 +144,7 @@ pub(crate) fn prepare(
 
 /// The config of a daemon of its own files, `config` without the services of `instances
 /// on({…})`: they place copies by a machine's name on a server, so a daemon not joined to one
-/// runs none of them. `afkd doctor` says so.
+/// runs none of them. `afk doctor` says so.
 pub(crate) fn own(mut config: Config) -> Config {
     config.services.retain(|service| service.on.is_empty());
     config
@@ -699,7 +699,7 @@ kick :: service(manual) {
              which a configuration cannot set"
             ]
         );
-        // A config that does not load says each fault, as `afkd validate` heads it.
+        // A config that does not load says each fault, as `afk validate` heads it.
         let broken = BTreeMap::from([(
             "daemon.afk".to_owned(),
             develop["daemon.afk"]

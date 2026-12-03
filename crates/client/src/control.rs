@@ -1,7 +1,7 @@
-//! The one-shot control client: `afkd stop <service>` and its siblings, one command frame
+//! The one-shot control client: `afk stop <service>` and its siblings, one command frame
 //! and a read to a verdict for each addressed copy. The daemon never acks success, so each verb
 //! settles on its own event edge: `ServiceArmed` for a `start`, emitted only once `init`
-//! succeeds, which keeps `afkd start` honest about a failing `init`. A `NoOp` is ambiguous,
+//! succeeds, which keeps `afk start` honest about a failing `init`. A `NoOp` is ambiguous,
 //! since a copy already in the asked state gets one too, so the daemon first answers the
 //! command with the copies it took and the state each was in (`Meta::ControlTaken`), or with
 //! `Meta::UnknownService`, and a `NoOp` is read against that state ([`pre_report`]), never
@@ -363,7 +363,7 @@ pub(crate) enum Verdicts {
 }
 
 impl Verdicts {
-    /// The lines `afkd <verb>` prints for them: one per member, or one for the invocation.
+    /// The lines `afk <verb>` prints for them: one per member, or one for the invocation.
     fn reports(self, verb: ControlVerb) -> Vec<Report> {
         match self {
             Self::Members(reports) => reports,
@@ -505,7 +505,7 @@ pub fn run_control(
 }
 
 /// Sends one operator verb to the daemon at `target` and reads what it did: one report per
-/// addressed copy, in family order, or the one refusal, prefixed `afkd <invocation>: `,
+/// addressed copy, in family order, or the one refusal, prefixed `afk <invocation>: `,
 /// when nothing was sent.
 pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Target) -> Vec<Report> {
     let sent = dial::dial(target).and_then(|connected| {
@@ -546,11 +546,11 @@ fn settle_wait() -> Duration {
 }
 
 /// Reads how the reload that just ran armed `service` on the daemon at `target`: one report per
-/// copy, in family order, in the lines `afkd start` prints. The reload starts each service it
+/// copy, in family order, in the lines `afk start` prints. The reload starts each service it
 /// adds that `autostart`s, so this sends nothing to one it finds arming or armed and reads its
 /// arm off the attach snapshot and the frames after it. A copy it finds stopped is one the
 /// reload did not add, as a service a `cloud join` stopped and a leave's reload kept, so that
-/// one is started as `afkd start` starts it.
+/// one is started as `afk start` starts it.
 pub(crate) fn armed_reports(service: &str, target: &mut Target) -> Vec<Report> {
     // Worded as `family_reports` words a command that never reached the daemon.
     let failed = |message: String| vec![draining_refusal(ControlVerb::Start, &message)];
@@ -592,7 +592,7 @@ pub(crate) fn armed_reports(service: &str, target: &mut Target) -> Vec<Report> {
 /// How one copy the reload was to arm reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Armed {
-    /// Settled, in the line `afkd start` prints for it.
+    /// Settled, in the line `afk start` prints for it.
     Said(Report),
     /// Stopped at attach: the reload did not add it, so only a `start` arms it.
     Stopped,
@@ -709,7 +709,7 @@ enum Answered {
 }
 
 /// Writes one `verb` frame for `service` to the daemon `connected` reaches at `endpoint`, the
-/// half of `afkd <verb>` that sends, and reads the daemon's answer within `accept`: the copies
+/// half of `afk <verb>` that sends, and reads the daemon's answer within `accept`: the copies
 /// it took the command to, each with the state it was in. The daemon resolves a base name to
 /// its live copies and answers a name it does not have, which a plain `NoOp` would otherwise
 /// leave reading as "already stopped". `Err` is why the command never reached a service.
@@ -1362,7 +1362,7 @@ mod tests {
             ),
             // A draining daemon answers every operator verb with `Meta::Error`, and a quit
             // refuses per service with `Meta::ControlRefused` (ADR-0026, 2026-10-07). The
-            // text is the daemon's, prefixed `afkd <verb>: ` because it is about the
+            // text is the daemon's, prefixed `afk <verb>: ` because it is about the
             // invocation, not the service's state.
             (
                 "the daemon's refusal",
@@ -1873,10 +1873,10 @@ mod tests {
 
     #[test]
     fn a_reloads_arm_reads_as_afkd_start_reads_it_and_leaves_a_stopped_copy_to_a_start() {
-        // `afkd --install` and `afkd cloud leave` send no `start` to a service the reload
+        // `afkd --install` and `afk cloud leave` send no `start` to a service the reload
         // added: it reads the arm the reload made. A copy live at attach is armed; one
         // `starting` is read to its arm, its unpoisoned crash, or past the settle wait to the
-        // in-flight line, exit 0 — the lines `afkd start` prints; a stopped one is the reload's
+        // in-flight line, exit 0 — the lines `afk start` prints; a stopped one is the reload's
         // to leave, so the caller starts it; and a crashed one fails. Each frame names one copy
         // and settles that copy alone, and a poisoned crash, an abandon, settles nothing.
         type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], Vec<Frame>, Vec<Armed>);

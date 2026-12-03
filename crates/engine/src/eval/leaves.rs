@@ -384,7 +384,7 @@ mod tests {
     /// A control leaf answers with its outcome: a fire-and-forget send has none, a waiting
     /// send the §5a verdict the supervisor answered, a detached one `Undelivered`, and a
     /// quitting daemon's refusal (ADR-0026, 2026-10-07) is `Refused`. `afkd.set_capacity`
-    /// opens one `Lifecycle` node for `afkd trace`.
+    /// opens one `Lifecycle` node for `afk trace`.
     #[test]
     fn a_control_leaf_answers_with_its_outcome() {
         use LifecycleAction::{Restart, Start, Stop};

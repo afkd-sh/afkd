@@ -8,15 +8,15 @@
 //! running. Why a configuration's config does not run goes back over the link among the
 //! machine's [`problems`], for its rows, and so does what each instance it runs is doing and each
 //! run's trace, through its [`feed`]. The server may ask it to start, stop or restart a
-//! configuration's service: it does so to the copies it runs of that service alone, as `afkd
-//! start`, `afkd stop` and `afkd restart` do on the control socket, and answers whether it did.
+//! configuration's service: it does so to the copies it runs of that service alone, as `afk
+//! start`, `afk stop` and `afk restart` do on the control socket, and answers whether it did.
 //! The server may also ask it to set how many runs one of a configuration's queues admits at
-//! once: it sets its lane of that configuration's queue alone, as `afkd queue` does, and answers
+//! once: it sets its lane of that configuration's queue alone, as `afk queue` does, and answers
 //! with the capacity the lane holds now. It tells the server the capacity each queue of each
-//! configuration it runs admits, whenever one changes, by the server's ask, `afkd queue`, a
+//! configuration it runs admits, whenever one changes, by the server's ask, `afk queue`, a
 //! service's `afkd.set_capacity` or a reload that puts the declared one back. It tells the server
 //! the version of each plugin each of its configurations imports, and the server may ask it to
-//! update one: it does so as `afkd update` does, refused when the new version adds a load error to
+//! update one: it does so as `afk update` does, refused when the new version adds a load error to
 //! a configuration importing it, then reads each of those configurations again and restarts their
 //! live services, each run finishing first, and answers with the version it holds now. A start the
 //! server asks of a copy `pool.2` of an `n(N)` pool builds that copy here, whether or not the
@@ -154,11 +154,11 @@ pub(crate) trait Daemon {
     fn reload(&mut self, source: ConfigSource<'_>) -> Result<Applied, String>;
     /// The plugins a configuration's `files` import that are not installed, sorted, each once.
     fn missing_plugins(&self, files: &BTreeMap<String, String>) -> Vec<String>;
-    /// Each plugin a configuration's `files` import, with the version installed, as `afkd
+    /// Each plugin a configuration's `files` import, with the version installed, as `afk
     /// plugins` shows it, `None` for one not installed.
     fn plugin_versions(&self, files: &BTreeMap<String, String>)
         -> BTreeMap<String, Option<String>>;
-    /// Updates the installed `plugin` off the caller's thread, as `afkd update <name>` does,
+    /// Updates the installed `plugin` off the caller's thread, as `afk update <name>` does,
     /// refused when its new version adds a load error to any of `configurations`, each the name
     /// and files of one importing it, and hands how it fared to [`Machine::on_updated`] with
     /// `generation` and `ticket`.
@@ -169,14 +169,14 @@ pub(crate) trait Daemon {
         plugin: &str,
         configurations: Vec<(String, BTreeMap<String, String>)>,
     );
-    /// Installs `plugins` off the caller's thread, as `afkd install <name>` does each, marking
+    /// Installs `plugins` off the caller's thread, as `afk install <name>` does each, marking
     /// each one it places as installed for `organization`'s configurations, and hands what each
     /// did to [`Machine::on_installed`] with `generation` and `ticket`.
     fn install(&self, generation: u64, ticket: u64, organization: &str, plugins: Vec<String>);
     /// The installed plugins a daemon joined to `organization` installed for its configurations,
     /// whichever process placed them, as their marks on disk say, in listing order.
     fn placed(&self, organization: &str) -> Vec<String>;
-    /// Removes `plugin`, one installed for the organization's configurations, as `afkd uninstall
+    /// Removes `plugin`, one installed for the organization's configurations, as `afk uninstall
     /// <name>` does: why not, when the removal is refused.
     fn uninstall(&self, plugin: &str) -> Result<(), String>;
     /// The services armed now, a pool's copies, grown or asked for, under their own names.
@@ -193,7 +193,7 @@ pub(crate) trait Daemon {
     fn restart(&self, service: &str);
     /// Forgets the stopped `service`, a drained configuration's, so nothing of it is left.
     fn forget(&self, service: &str);
-    /// Does `verb` to each of `services` as `afkd <verb>` on the control socket does it, and hands
+    /// Does `verb` to each of `services` as `afk <verb>` on the control socket does it, and hands
     /// `settled` how each one ended, in their order, once each has or [`ANSWER_WAIT`] has passed,
     /// off the caller's thread.
     fn control(&self, verb: ServiceVerb, services: Vec<String>, settled: Settled);
@@ -204,7 +204,7 @@ pub(crate) trait Daemon {
     /// `develop/heavy`, with the capacity it admits now, which a set may have moved from the
     /// declared one.
     fn capacities(&self) -> BTreeMap<String, u32>;
-    /// Sets `lane` to admit `capacity` runs at once, as `afkd queue` does on the control socket,
+    /// Sets `lane` to admit `capacity` runs at once, as `afk queue` does on the control socket,
     /// telling every attached dashboard and the daemon log: the capacity it admits now, `None`
     /// with no such lane.
     fn set_capacity(&self, lane: &str, capacity: u32) -> Option<u32>;
@@ -777,7 +777,7 @@ impl Machine {
     }
 
     /// Does what the server's `call` asks to the copies this machine runs of the service it names,
-    /// in the configuration it names, and to nothing else, as `afkd <verb>` does each on the
+    /// in the configuration it names, and to nothing else, as `afk <verb>` does each on the
     /// control socket, and answers over the link once they settled: done and what was done, or
     /// refused and why. A configuration the machine does not run, as a paused or unpaid machine
     /// runs none, and a name of which no copy is placed on this machine, are refused before
@@ -889,7 +889,7 @@ impl Machine {
     }
 
     /// Sets this machine's lane of the queue the server's `call` names, in the configuration it
-    /// names and in no other, to admit the runs it asks at once, as `afkd queue` does on the
+    /// names and in no other, to admit the runs it asks at once, as `afk queue` does on the
     /// control socket, and answers over the link at once: done with the capacity the lane holds
     /// now, or refused and why.
     fn obey_capacity(&self, call: QueueCapacityCall, daemon: &dyn Daemon) {
@@ -922,7 +922,7 @@ impl Machine {
     }
 
     /// Updates the plugin the server's `call` names, one the configuration it names imports, as
-    /// `afkd update <name>` does, off the main loop, and answers once it ended, by
+    /// `afk update <name>` does, off the main loop, and answers once it ended, by
     /// [`on_updated`](Self::on_updated). A configuration the machine is not in, a plugin the
     /// configuration does not import or that is not installed here, and an update while another is
     /// under way are refused, checked in that order, and answered at once.
@@ -1072,7 +1072,7 @@ impl Machine {
     }
 
     /// Tells the feed the version of each plugin each configuration of the last assignment
-    /// imports, as `afkd plugins` shows it.
+    /// imports, as `afk plugins` shows it.
     fn report_plugins(&self, daemon: &dyn Daemon) {
         let plugins = self
             .held
@@ -1119,7 +1119,7 @@ impl Machine {
         }
         let no_queue = || format!("{configuration} has no queue {queue} on this machine");
         let lane = lane_of(configuration, queue, &daemon.lanes()).ok_or_else(no_queue)?;
-        // Refuse a capacity past the bound, which the socket would clamp, as `afkd queue` refuses
+        // Refuse a capacity past the bound, which the socket would clamp, as `afk queue` refuses
         // one before it dials: the server asked for a number the lane cannot hold.
         if capacity as usize > MAX_QUEUE_CAPACITY {
             return Err(format!(
@@ -1516,7 +1516,7 @@ impl Machine {
     }
 
     /// Removes each plugin installed for the organization's configurations, whichever daemon
-    /// process placed it, as `afkd uninstall` does, and says so. One whose removal is refused, as
+    /// process placed it, as `afk uninstall` does, and says so. One whose removal is refused, as
     /// one the machine's own files import is, stays, said why, and is not tried again while the
     /// organization stays unpaid.
     fn drop_placed(&mut self, daemon: &dyn Daemon) {
@@ -1920,7 +1920,7 @@ fn fault_of(name: &str, why: &str, kept: bool) -> String {
 }
 
 /// What a machine answers for `verb` done to `targets`, the copies it addressed, from how each one
-/// ended, `outcomes` in their order, read as `afkd <verb>` reads its outcome: a no-op is a copy so
+/// ended, `outcomes` in their order, read as `afk <verb>` reads its outcome: a no-op is a copy so
 /// already when `live`, the services armed before the call was sent, says it is, and the daemon
 /// declining otherwise; a timeout is a command taken and still under way. The copies are named
 /// under their configuration.
@@ -4364,7 +4364,7 @@ mod tests {
                 findings.map(str::to_owned).to_vec()
             )]
         );
-        // The line `afkd cloud`'s row says is the first finding's, as before.
+        // The line `afk cloud`'s row says is the first finding's, as before.
         assert_eq!(
             machine.status().fault,
             Some(format!("develop does not run: {}", findings[0]))

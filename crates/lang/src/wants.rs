@@ -1,7 +1,7 @@
-//! Writing the wants `afkd test --update` found into a file (reference §19.5): each
+//! Writing the wants `afk test --update` found into a file (reference §19.5): each
 //! [`WantEdit`] puts what its `inspect` wrote in the `want` of the call, as a string literal,
 //! and nothing else in the file changes but the lines of a statement that stands alone, which
-//! `afkd fmt`'s printer lays out again.
+//! `afk fmt`'s printer lays out again.
 
 use std::collections::HashMap;
 
@@ -35,7 +35,7 @@ struct Call {
 /// comment.
 ///
 /// When the statement that is the call stands alone on its lines, with no comment on them, its
-/// lines are then replaced by what `afkd fmt` prints for it. Nothing else changes.
+/// lines are then replaced by what `afk fmt` prints for it. Nothing else changes.
 ///
 /// `agents` are the agent kinds of the load that found the edits, which the file is read with.
 #[must_use]

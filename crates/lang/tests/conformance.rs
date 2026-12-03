@@ -1,5 +1,5 @@
 //! The language's conformance suite: one folder of small `.afk` cases, each checked by
-//! the whole `afkd validate` pipeline ([`fence::check`] over an in-memory tree), and
+//! the whole `afk validate` pipeline ([`fence::check`] over an in-memory tree), and
 //! this runner of the cases that check, beside the system crate's of the cases that run.
 //!
 //! A case lives in `tests/conformance/<topic>/`. It is one `.afk` file, the tree's
@@ -78,7 +78,7 @@
 //! one: a check or fail case reads no zone, as the docs' check has none.
 //!
 //! A run case may carry `// stop: <line>` after the zone line, before any env line: the run's
-//! stop is wound down, as `afkd stop` drains a run in flight, once a command writes that line
+//! stop is wound down, as `afk stop` drains a run in flight, once a command writes that line
 //! to stdout, and `afkd.is_stopping()` reads true from then on (§17.6). The line is written
 //! whole, without its newline. Only a run case takes one: a check or fail case runs nothing.
 //!
@@ -110,8 +110,8 @@
 //! reach, is claimed by a marker after the kind: `// case: fail // error: …`. Markers
 //! are found in the raw text, so they work where lexing does not. The line is compared,
 //! never the column; `catalogue.txt` pins each kind's full rendering once. A `warning:`
-//! marker claims one of the checker's lint findings, which `afkd lint` reports under its
-//! rule's name and `afkd validate` does not print; the marker matches the message without
+//! marker claims one of the checker's lint findings, which `afk lint` reports under its
+//! rule's name and `afk validate` does not print; the marker matches the message without
 //! the name.
 //!
 //! Markers claim diagnostics greedily in source order, so where two markers on a line
@@ -192,7 +192,7 @@ const EXEMPT: &[(&str, Need, &str)] = &[
     (
         "17.7",
         Need::Both,
-        "the run tree is not stdout, which is all a run case compares; afkd trace and the \
+        "the run tree is not stdout, which is all a run case compares; afk trace and the \
          engine's tests own it",
     ),
     (
@@ -204,26 +204,26 @@ const EXEMPT: &[(&str, Need, &str)] = &[
     (
         "19.3",
         Need::Fail,
-        "a test's errors are raised only by a load that reads tests, `afkd test`'s and \
-         `afkd lint`'s, which a case's is not; tests/test_blocks.rs holds them",
+        "a test's errors are raised only by a load that reads tests, `afk test`'s and \
+         `afk lint`'s, which a case's is not; tests/test_blocks.rs holds them",
     ),
     (
         "19.4",
         Need::Fail,
-        "what `afkd test` runs, prints and exits is the CLI's, which crates/cli/tests/e2e_test.rs \
+        "what `afk test` runs, prints and exits is the CLI's, which crates/cli/tests/e2e_test.rs \
          holds, while a case loads as every other command does, with no test",
     ),
     (
         "19.5",
         Need::Both,
         "a snapshot and an example test are read, run and written only by loads that read tests, \
-         `afkd test`'s, which a case's is not; tests/inspect.rs and the CLI's e2e_test.rs hold them",
+         `afk test`'s, which a case's is not; tests/inspect.rs and the CLI's e2e_test.rs hold them",
     ),
     (
         "14.28",
         Need::Pass,
         "`test.fake_sh`, `test.fake_http` and `test.fake_fs` are called only in a test block, and a test is read and run only by loads \
-         that read tests, `afkd test`'s, which a case's is not; tests/fakes.rs and the CLI's \
+         that read tests, `afk test`'s, which a case's is not; tests/fakes.rs and the CLI's \
          e2e_test_fakes.rs hold it",
     ),
     (

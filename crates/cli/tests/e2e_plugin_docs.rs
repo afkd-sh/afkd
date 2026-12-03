@@ -286,9 +286,9 @@ fn wait_until(budget: Duration, mut f: impl FnMut() -> bool) -> bool {
 
 #[test]
 fn the_documented_manifest_v2_installs_and_lists_what_it_provides() {
-    // The guide's proto 2 manifest, byte for byte, through the real `afkd install`: it
+    // The guide's proto 2 manifest, byte for byte, through the real `afk install`: it
     // passes every install rule the section lists, lands at its scoped name, and
-    // `afkd plugins` words each thing it provides as the section says a config writes it.
+    // `afk plugins` words each thing it provides as the section says a config writes it.
     let dir = home_with("\n");
     let source = dir.path().join("afkd-kanban");
     std::fs::create_dir_all(&source).expect("mk the plugin source");
@@ -1399,8 +1399,8 @@ fn the_documented_struct_reaches_the_plugin_whole() {
 
 #[test]
 fn the_documented_run_manifest_installs_and_lists_its_action() {
-    // The guide's run manifest, byte for byte, through the real `afkd install`: a parameter
-    // typed `afkd.Run?` passes every install rule, and `afkd plugins` lists its action.
+    // The guide's run manifest, byte for byte, through the real `afk install`: a parameter
+    // typed `afkd.Run?` passes every install rule, and `afk plugins` lists its action.
     let dir = home_with("\n");
     let source = dir.path().join("afkd-audit");
     std::fs::create_dir_all(&source).expect("mk the plugin source");
@@ -1427,11 +1427,11 @@ fn the_documented_run_manifest_installs_and_lists_its_action() {
 fn the_documented_run_reaches_the_plugin_as_the_run_it_is_made_in() {
     // The page's run parameter at the surface: `deploy`'s `on_run` passes `run=run`, and the
     // plugin is sent the run's four facts, this host's name, the service, its instance 0 and
-    // the id afkd minted, which `afkd trace` finds the run by. The rest of the `→` line is
+    // the id afkd minted, which `afk trace` finds the run by. The rest of the `→` line is
     // compared with the page's transcript as JSON.
     let home = TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    // Kept, so `afkd trace` finds the run once it has ended ok.
+    // Kept, so `afk trace` finds the run once it has ended ok.
     let config = one_run_rewritten_config(
         "run-config",
         home.path(),

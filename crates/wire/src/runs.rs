@@ -1,9 +1,9 @@
-//! `afkd runs`: which runs are on a daemon's disk, and how each went. The run directories
+//! `afk runs`: which runs are on a daemon's disk, and how each went. The run directories
 //! are the durable record, and [`collect`] reads them, kept and in flight (both
 //! [`RunBases`]), through the same [`backfill::run_listing`] the dashboard uses, so `runs`,
-//! `trace` and `afkd top` cannot disagree about what a run is. The `SERVICE` column is the
+//! `trace` and `afk top` cannot disagree about what a run is. The `SERVICE` column is the
 //! on-disk segment, not the authored spelling: the case fold is not reversible, and the
-//! printed `<service>/<run>` pair is an `afkd trace` argument as-is. Nothing to list is
+//! printed `<service>/<run>` pair is an `afk trace` argument as-is. Nothing to list is
 //! always a [`RunsError`] reason, never an empty table. Over the wire the daemon serializes
 //! the rows through [`to_document`] and its own clock rides the frame, so every `WHEN` is
 //! computed in the answering daemon's domain.
@@ -32,7 +32,7 @@ const GUTTER: usize = 2;
 /// The cell for a figure the run dir does not record.
 const UNKNOWN: &str = "-";
 
-/// The column headers, `SERVICE` and `RUN` first: together they are the `afkd trace` argument.
+/// The column headers, `SERVICE` and `RUN` first: together they are the `afk trace` argument.
 const HEADERS: [&str; 5] = ["SERVICE", "RUN", "WHEN", "TOOK", "OUTCOME"];
 
 /// One listed run, both in memory and on the wire, so a field the wire dropped would make the
@@ -175,7 +175,7 @@ fn rows_for(bases: &RunBases, segment: &str, n: usize) -> Vec<RunRow> {
         .collect()
 }
 
-/// A rendered run listing: the lines `afkd runs` prints.
+/// A rendered run listing: the lines `afk runs` prints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunsReport {
     /// The lines: a remote listing's daemon line, the header, then one per run.
@@ -184,7 +184,7 @@ pub struct RunsReport {
 
 /// Renders rows into the table both transports print, `WHEN` against `now_ms`, the answering
 /// daemon's clock for a remote listing. Neither `SERVICE` nor `RUN` is ever elided: a
-/// shortened run id is no `afkd trace` argument.
+/// shortened run id is no `afk trace` argument.
 #[must_use]
 pub fn render_runs(rows: &[RunRow], now_ms: u64, endpoint: Option<&str>) -> RunsReport {
     let body: Vec<[String; 5]> = rows.iter().map(|row| cells(row, now_ms)).collect();
@@ -203,8 +203,8 @@ pub fn render_runs(rows: &[RunRow], now_ms: u64, endpoint: Option<&str>) -> Runs
     RunsReport { lines }
 }
 
-/// `headers` and `rows` as aligned lines, measured in terminal cells, for `afkd runs` and
-/// `afkd plugins`.
+/// `headers` and `rows` as aligned lines, measured in terminal cells, for `afk runs` and
+/// `afk plugins`.
 pub fn table(headers: &[&str; 5], rows: &[[String; 5]]) -> Vec<String> {
     let mut widths = headers.map(UnicodeWidthStr::width);
     for row in rows {

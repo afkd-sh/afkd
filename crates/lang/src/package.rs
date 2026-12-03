@@ -94,7 +94,7 @@ pub struct LoadOptions<'a> {
     /// host's [`Schemas::agents`](crate::schema::Schemas::agents) declares.
     pub agents: &'static [AgentDecl],
     /// Whether `_test.afk` files and test blocks are read, checked or run (§3.8). Every load
-    /// but `afkd lint`'s and `afkd test`'s skips them.
+    /// but `afk lint`'s and `afk test`'s skips them.
     pub tests: Tests<'a>,
 }
 
@@ -105,12 +105,14 @@ pub enum Tests<'a> {
     /// Reads no `_test.afk` file and drops the test blocks after parsing, so the program, its
     /// call graph and its bounds are what they are without tests. Every load but two.
     Skip,
+    /// Loads, resolves, checks and scans every test file and test block, and runs none:
+    /// `afk lint` and the site's checker.
     Check,
     /// Loads them as `Check` does and runs every test whose name contains one of the names,
-    /// or every test for an empty list: `afkd test`.
+    /// or every test for an empty list: `afk test`.
     Run(&'a [String]),
     /// Runs the tests `Run` does, and an `inspect` whose `want` is missing or differs records
-    /// what it wrote ([`Snapshot`](crate::Snapshot)) in place of failing the test: `afkd test
+    /// what it wrote ([`Snapshot`](crate::Snapshot)) in place of failing the test: `afk test
     /// --update`.
     Update(&'a [String]),
 }
@@ -123,7 +125,7 @@ pub struct FileId(usize);
 
 impl FileId {
     /// The file at `index` of a file list, which need not be a program's sources: a unit
-    /// test's, or the index `afkd fmt` reads a tree's declarations from.
+    /// test's, or the index `afk fmt` reads a tree's declarations from.
     pub(crate) fn at(index: usize) -> Self {
         Self(index)
     }

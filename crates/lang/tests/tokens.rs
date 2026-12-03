@@ -13,7 +13,7 @@ use crate::support;
 /// operator and bracket, every literal form, both comment kinds, a `#!` line, a `$`
 /// line, and interpolation in a string, a `$` line and a backtick string. The `|` is
 /// one the parser reports; the lexer still reads it.
-const EVERY_KIND: &str = r##"#!/usr/bin/env afkd
+const EVERY_KIND: &str = r##"#!/usr/bin/env afk
 import "kanban/tools"
 
 // a line comment
@@ -706,7 +706,7 @@ fn blank_and_comment_lines_collapse_into_one_newline_and_none_leads() {
     let id = |s: &str| Ident(s.to_owned());
     assert_eq!(
         support::kinds(
-            "#!/usr/bin/env afkd\n\n// lead\n/* block */\n\na\n\n\n// mid\n  \nb // tail\n"
+            "#!/usr/bin/env afk\n\n// lead\n/* block */\n\na\n\n\n// mid\n  \nb // tail\n"
         ),
         [id("a"), Newline, id("b"), Newline, Eof]
     );

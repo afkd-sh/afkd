@@ -530,7 +530,7 @@ keeper :: service(interval) {
 
 /// A service's run counters and activity cell in the attach snapshot a fresh client reads off
 /// the daemon at `home`: `(runs_total, run_failures_total, run_time_total_ms,
-/// ok_run_time_total_ms, last_activity_ms)`, the numbers `afkd top`'s info page shows.
+/// ok_run_time_total_ms, last_activity_ms)`, the numbers `afk top`'s info page shows.
 fn snapshot_history(home: &std::path::Path, service: &str) -> (u64, u64, u64, u64, Option<u64>) {
     use std::io::{BufRead as _, BufReader, Write as _};
 

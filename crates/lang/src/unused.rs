@@ -38,7 +38,7 @@ fn is_conf_pack(program: &Program, package: &str) -> bool {
 }
 
 /// The `unused-declaration` findings alone: one per candidate no name reached. Only
-/// `afkd lint` reads them.
+/// `afk lint` reads them.
 #[must_use]
 pub fn unused_declaration_findings<'p>(
     program: &'p Program,

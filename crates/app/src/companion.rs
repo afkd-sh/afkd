@@ -2,7 +2,7 @@
 //! running several, kept alive, told where the control socket is, and ended on the way down. Each
 //! is told its install name, whatever configuration it runs under. Installing a companion is the
 //! opt-in. One line in, one line out, then afkd says nothing more: the child's work is on the
-//! control socket, as any `afkd top` client, so a companion costs no new protocol surface. The
+//! control socket, as any `afk top` client, so a companion costs no new protocol surface. The
 //! socket and the plugin's state directory cross as data, so a companion never re-derives the
 //! home precedence.
 //!

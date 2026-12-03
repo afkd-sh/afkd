@@ -226,7 +226,7 @@ pub struct Resolved<'p> {
     pub(crate) imports_named: HashSet<(FileId, String)>,
 }
 
-/// What an `inspect` wrote that its call's `want` does not say (§3.8), for `afkd test
+/// What an `inspect` wrote that its call's `want` does not say (§3.8), for `afk test
 /// --update` to put in the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -944,7 +944,7 @@ pub(crate) struct Resolver<'p, 'o> {
     /// The test files (§3.8), whose declarations only their package's test files and its tests
     /// see.
     test_files: HashSet<FileId>,
-    /// What `afkd fmt` reads of each file whose struct constants the walk judged, by file.
+    /// What `afk fmt` reads of each file whose struct constants the walk judged, by file.
     body_rewrites: HashMap<FileId, printer::BodyRewrites>,
     /// The package of the test the walk or the run is in, which sees the names of that
     /// package's test files and no other package's.
@@ -2878,9 +2878,9 @@ impl<'p> Resolver<'p, '_> {
 
     /// Warns that top-level constant `decl`, whose whole `value` is a struct literal with no
     /// types in brackets of a struct a settings body may name, is not written as one. Only a
-    /// constant `afkd fmt` rewrites is reported (§16.4): never one of a test file, which may
+    /// constant `afk fmt` rewrites is reported (§16.4): never one of a test file, which may
     /// hold no settings body (§3.8), one with a code field value, one holding or inside a
-    /// `// fmt: off`, or one whose struct a conf pack declares, which `afkd fmt` cannot see.
+    /// `// fmt: off`, or one whose struct a conf pack declares, which `afk fmt` cannot see.
     fn struct_constant_body(&mut self, file: FileId, decl: &ast::Decl, value: &Expr) {
         if self.test_files.contains(&file) {
             return;
@@ -2906,7 +2906,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Whether the declaration `name` names in `file`, or the struct a literal of it builds,
-    /// is a conf pack's (§16.6), which `afkd fmt` does not read.
+    /// is a conf pack's (§16.6), which `afk fmt` does not read.
     fn of_a_conf_pack(&self, file: FileId, name: &QName) -> bool {
         let conf_pack = |pkg: &str| {
             let package = self.program.packages.get(pkg);
@@ -2923,7 +2923,7 @@ impl<'p> Resolver<'p, '_> {
                 .is_some_and(|(pkg, _)| conf_pack(pkg))
     }
 
-    /// Whether `afkd fmt` rewrites top-level constant `decl` of `file` as a settings body, were
+    /// Whether `afk fmt` rewrites top-level constant `decl` of `file` as a settings body, were
     /// the struct its literal names one a body may name: [`printer::BodyRewrites::rewrites`].
     fn fmt_rewrites(&mut self, file: FileId, decl: &ast::Decl) -> bool {
         let program = self.program;

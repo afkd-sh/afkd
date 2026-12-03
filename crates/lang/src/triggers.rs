@@ -260,7 +260,7 @@ pub(crate) fn empty_webhook_secret(line: usize) -> SettingsError {
 /// Runs the format checks of `kind`'s reader on `settings`, in the reader's order, and
 /// reports the first bad setting: a `daily` or `monthly` time, an `hourly` minute and
 /// window, a `webhook` address. The checker calls it on the settings it knows at load, so
-/// it reports what `afkd validate` reports when it builds the trigger. A required setting
+/// it reports what `afk validate` reports when it builds the trigger. A required setting
 /// that is missing is the reader's alone, and any other kind has no format to check.
 pub(crate) fn check_formats(kind: &str, settings: &SettingsTree) -> Result<(), SettingsError> {
     match kind {
@@ -780,7 +780,7 @@ mod tests {
 
     #[test]
     fn monthly_accepts_day_31() {
-        // An overshoot day is legal at parse time: some months skip it, which is `afkd lint`'s
+        // An overshoot day is legal at parse time: some months skip it, which is `afk lint`'s
         // to report, not a fault.
         let cfg = monthly_config(&tree(vec![scalar("day", "31"), scalar("at", "09:00")]))
             .expect("day 31 parses");

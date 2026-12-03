@@ -645,7 +645,7 @@ hold :: service(steady) {
 }
 "#;
 
-/// The row `afkd status` prints under `home` for the service `name`, empty for none.
+/// The row `afk status` prints under `home` for the service `name`, empty for none.
 fn status_row_of(home: &std::path::Path, name: &str) -> String {
     let out = run_subcommand_args(home, &["status"]);
     String::from_utf8_lossy(&out.stdout)

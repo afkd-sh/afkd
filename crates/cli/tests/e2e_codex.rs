@@ -109,7 +109,7 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
     // run unless `$CODEX_HOME/skills/afkd-telegram-telegram/SKILL.md` is really there —
     // invokes the staged `send.py`, which POSTs to the loopback bot. Then it
     // replays the documented event stream, so the run's `run.log` and `trace.jsonl`
-    // show what an attached `afkd top` would.
+    // show what an attached `afk top` would.
     if !python3_available() {
         eprintln!("skipping: python3 not available");
         return;

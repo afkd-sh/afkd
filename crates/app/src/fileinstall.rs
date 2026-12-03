@@ -79,7 +79,7 @@ pub enum InstallFileError {
     Invalid {
         /// The config's entry file, which the report is rendered under.
         entry: PathBuf,
-        /// What `afkd validate` reports for it, boxed so the error is not sized to it.
+        /// What `afk validate` reports for it, boxed so the error is not sized to it.
         report: Box<ValidationReport>,
     },
     /// The config validated and still did not load.
@@ -94,7 +94,7 @@ pub enum InstallFileError {
 }
 
 /// Copies `file` into the default config folder and validates the config with it there, the
-/// whole `afkd validate` pass; `afkd_client::install_file_live` hands it to a running daemon.
+/// whole `afk validate` pass; `afkd_client::install_file_live` hands it to a running daemon.
 ///
 /// # Errors
 ///

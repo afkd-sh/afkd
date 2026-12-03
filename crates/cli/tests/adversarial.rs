@@ -1,5 +1,5 @@
 //! The adversarial corpus: hostile and broken config, each case run through the real
-//! `afkd validate` as a child process held to CPU time, a looser wall-clock backstop and
+//! `afk validate` as a child process held to CPU time, a looser wall-clock backstop and
 //! an address space, so a panic, a hang or a blow-up fails its case and not this test.
 //!
 //! A case is committed or generated. A committed case sits in
@@ -14,13 +14,13 @@
 //! `<topic>/<name>` the same way.
 //!
 //! Each case is written fresh into an empty directory, then checked twice, by
-//! `afkd validate --log-format=json` and by `afkd validate`, with nothing in the
+//! `afk validate --log-format=json` and by `afk validate`, with nothing in the
 //! environment but an empty `HOME` and a `PATH`. The JSON run is held to the errors the case
 //! expects, every diagnostic claimed, so a warning it printed would be unclaimed. The text run
 //! must exit as the JSON run did and print each file's errors as it counted them: the first
 //! [`CAP`], then one `... and N more in <file>` line for the rest. A case whose markers name
-//! warnings, which are `afkd lint` findings, is checked a third time, by
-//! `afkd lint --log-format=json`, held to those. A skipped case may miss either way, abort or
+//! warnings, which are `afk lint` findings, is checked a third time, by
+//! `afk lint --log-format=json`, held to those. A skipped case may miss either way, abort or
 //! time out included, but one that passes must lose its skip line.
 //!
 //! A run that ends on its own must also keep half its CPU bound spare: CPU time grows on a
@@ -64,7 +64,7 @@ struct Bounds {
     wall: Duration,
 }
 
-/// The bounds of every `afkd validate` but a case held to its own: 5 s of CPU time, and 60 s
+/// The bounds of every `afk validate` but a case held to its own: 5 s of CPU time, and 60 s
 /// of wall clock.
 const BOUNDS: Bounds = Bounds {
     cpu: Duration::from_secs(5),
@@ -81,7 +81,7 @@ const FULL_FILE_BOUNDS: Bounds = Bounds {
     wall: Duration::from_secs(60),
 };
 
-/// The address space one `afkd validate` gets: 1 GiB.
+/// The address space one `afk validate` gets: 1 GiB.
 const ADDRESS_SPACE: libc::rlim_t = 1 << 30;
 
 /// The errors the text form prints per file before its `... and N more` line (§18.1).
@@ -1328,7 +1328,7 @@ impl Reported {
 
 /// Every way a JSON run that exited `code` with `stderr` misses `expect`'s diagnostics of
 /// `severity`, and the errors it reported in each file. `validate` is held to the errors a
-/// case expects and `afkd lint` to its warnings, and each exits 1 when it reports any.
+/// case expects and `afk lint` to its warnings, and each exits 1 when it reports any.
 fn json_verdict(
     expect: &Expect,
     severity: Severity,
@@ -1543,7 +1543,7 @@ fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Took) {
         Expect::Clean | Expect::Errors { .. } => false,
     };
     if marks(Severity::Warning) && marks(Severity::Error) {
-        // `afkd lint` runs only on a config `validate` passes.
+        // `afk lint` runs only on a config `validate` passes.
         failures.push("a case that marks errors marks no warning".to_owned());
     } else if marks(Severity::Warning) {
         let (lint, lint_took) = run(&["lint", "--log-format=json"]);
@@ -1795,7 +1795,7 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
         ]
     );
 
-    // `validate` is held to the errors alone and `afkd lint` to the warnings: a warning
+    // `validate` is held to the errors alone and `afk lint` to the warnings: a warning
     // marker is lint's, and a warning `validate` printed is unclaimed.
     let warned = Expect::Marked(vec![(ENTRY.to_owned(), warning(4, "is paused"))]);
     let paused = reported(

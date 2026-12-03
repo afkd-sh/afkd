@@ -1,4 +1,4 @@
-//! `afkd cloud`: joins this machine to an organization on afkd's server, leaves it, or says
+//! `afk cloud`: joins this machine to an organization on afkd's server, leaves it, or says
 //! which it is in. A join goes through RFC 8628's device flow, a link a person opens to pick the
 //! organization, or through an organization's join key, with no browser; either way it ends
 //! with the machine's credential, kept in afkd's credential file ([`afkd_wire::cloud`]).
@@ -88,7 +88,7 @@ const LEAVE: Endpoint = Endpoint {
 /// The poll failure for a code that ran out of time.
 const EXPIRED: &str = "the code expired before it was used; run afk cloud join again";
 
-/// What `afkd cloud` was asked to do.
+/// What `afk cloud` was asked to do.
 #[derive(Clone, PartialEq, Eq)]
 pub enum CloudAction {
     /// Says which organization the machine is in, or that it runs its own files.
@@ -531,7 +531,7 @@ fn rows(rows: &[(&str, &str)]) -> String {
     out
 }
 
-/// What `afkd cloud` prints for a machine the server answered for, `daemon` its daemon's row.
+/// What `afk cloud` prints for a machine the server answered for, `daemon` its daemon's row.
 fn show_block(identity: &Identity, server: &str, daemon: &str) -> String {
     let configurations = if identity.configurations.is_empty() {
         "none: it runs nothing until it is put in one".to_owned()
@@ -684,7 +684,7 @@ pub fn run_cloud(
     }
 }
 
-/// `afkd cloud`: the organization, the machine and its configurations, as the server answers
+/// `afk cloud`: the organization, the machine and its configurations, as the server answers
 /// for the credential at `path`, and what its daemon runs.
 fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
     const VERB: &str = "afk cloud";
@@ -739,7 +739,7 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
     })
 }
 
-/// `afkd cloud join`: joins with `key`, or by the device flow without one, and writes the
+/// `afk cloud join`: joins with `key`, or by the device flow without one, and writes the
 /// credential to `path`. Refused, with nothing sent, while the machine is in an organization.
 fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathError> {
     const VERB: &str = "afk cloud join";
@@ -804,7 +804,7 @@ fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathErro
 
 /// Switches a running daemon off this machine's files once the credential file is written:
 /// stops each live service, then reloads, which reads the file and drops every stopped one. A
-/// run in flight is let finish, as `afkd stop` lets it. A stop that fails still reloads: the
+/// run in flight is let finish, as `afk stop` lets it. A stop that fails still reloads: the
 /// service, still draining, starts no new run. The file stays either way, since the next start
 /// honours it.
 fn stop_running_daemon() -> Result<Outcome, DefaultConfigPathError> {
@@ -920,7 +920,7 @@ fn family_heads(names: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Prints each report as `afkd stop` does, a success on stdout and a failure on stderr, and
+/// Prints each report as `afk stop` does, a success on stdout and a failure on stderr, and
 /// fails when any did.
 fn print_reports(reports: &[Report]) -> Outcome {
     let mut outcome = Outcome::Success;
@@ -956,7 +956,7 @@ fn join_by_link(api: &Api, name: &str, server: &str) -> Result<Joined, String> {
     poll_token(&mut ask, &code, &thread::sleep)
 }
 
-/// `afkd cloud leave`: takes the machine out of its organization and removes the credential at
+/// `afk cloud leave`: takes the machine out of its organization and removes the credential at
 /// `path`. A server that no longer has the machine counts as left; one that cannot be reached
 /// keeps the machine in, so it and the organization's page agree.
 fn leave(

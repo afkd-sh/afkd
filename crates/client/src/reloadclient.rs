@@ -1,4 +1,4 @@
-//! `afkd reload`: [`run_control`](crate::run_control) without a service. A reload is global,
+//! `afk reload`: [`run_control`](crate::run_control) without a service. A reload is global,
 //! so the daemon's one [`Meta::Reloaded`] frame is the verdict, read off its machine-readable
 //! [`ReloadOutcome`], since the prose reads the same either way. It is broadcast, so
 //! a one-shot client can in principle read another's verdict; accepted, since reloads
@@ -47,7 +47,7 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
 }
 
 /// Dials `target`, sends it one reload, and reads back its verdict: the round trip
-/// `afkd reload` and a script's `afkd.reload()` share. `Err` is why the command never reached
+/// `afk reload` and a script's `afkd.reload()` share. `Err` is why the command never reached
 /// the daemon.
 pub(crate) fn request_reload(target: &mut Target) -> Result<Report, String> {
     let connected = dial::dial(target)?;

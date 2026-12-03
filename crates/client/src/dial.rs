@@ -1,4 +1,4 @@
-//! The dial every one-shot CLI verb shares: resolve the endpoint as `afkd top` does, connect
+//! The dial every one-shot CLI verb shares: resolve the endpoint as `afk top` does, connect
 //! with the single password prompt, and read frames until an answer or a deadline. A verb is a
 //! one-shot client, which the daemon sends no snapshot; only the few that read the whole
 //! service list attach in full.

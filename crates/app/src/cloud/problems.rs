@@ -1,11 +1,11 @@
 //! What is wrong on a joined machine now: one list, held in memory, that the link sends whole to
-//! the server on each open and each change, and `status.json` holds for `afkd cloud`. Each
+//! the server on each open and each change, and `status.json` holds for `afk cloud`. Each
 //! source writes its own slot of it and clears it by its own rule: the
 //! [`Machine`](super::Machine) the configurations whose config does not run, each until a save of
 //! it loads; the [`Feed`](super::feed::Feed)'s reporter each failed or crashed run, until a run of
 //! its instance ends ok or its service is no longer placed; the disk watch the disk holding the
 //! runs once it is nearly full, until it has room; and the daemon log each error it records, until
-//! the machine restarts. The machine words every problem here, so the server and `afkd cloud`
+//! the machine restarts. The machine words every problem here, so the server and `afk cloud`
 //! show them as they come.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -46,7 +46,7 @@ const TEST_DISK_USE_ENV: &str = "AFKD_TEST_DISK_USE";
 pub(crate) struct ConfigurationProblem {
     /// A config that does not load or run, or a plugin it imports that cannot be installed.
     pub kind: ProblemKind,
-    /// Each line that says why: each finding as `afkd validate` heads it, or each plugin's.
+    /// Each line that says why: each finding as `afk validate` heads it, or each plugin's.
     pub lines: Vec<String>,
     /// Whether its last good config runs in its place.
     pub kept: bool,
@@ -483,7 +483,7 @@ mod tests {
             .collect()
     }
 
-    /// A config of `develop` whose two findings are heads as `afkd validate` writes them.
+    /// A config of `develop` whose two findings are heads as `afk validate` writes them.
     fn findings(kept: bool) -> ConfigurationProblem {
         ConfigurationProblem {
             kind: ProblemKind::Config,

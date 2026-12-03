@@ -1,4 +1,4 @@
-//! The `afkd status` report: the render of the status document a daemon writes to
+//! The `afk status` report: the render of the status document a daemon writes to
 //! `status.json` and serves over its wire, so a local report and one read off another
 //! daemon print through one renderer. Times are epoch milliseconds, so the reader computes
 //! relative ages with no zone handling.
@@ -23,7 +23,7 @@ pub fn config_path(snapshot: &str) -> Option<PathBuf> {
     value["config_path"].as_str().map(PathBuf::from)
 }
 
-/// The `afkd status` rendering: the header and one line per service.
+/// The `afk status` rendering: the header and one line per service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReport {
     /// The lines to print, header first.
@@ -92,7 +92,7 @@ pub fn render_status(
     StatusReport { lines, running }
 }
 
-/// Returns how long a busy service's run in flight has gone at `now_ms`, the figure `afkd top`'s
+/// Returns how long a busy service's run in flight has gone at `now_ms`, the figure `afk top`'s
 /// Busy badge shows. `None` when the service is not busy, has no run clock, or the daemon is not
 /// `running`, since a dead daemon's clock does not tick.
 #[must_use]

@@ -47,7 +47,7 @@ fn assert_tiles(src: &str) {
 /// string, a `$` line with a flag, an interpolation, an escape and a continuation, keywords
 /// used as words, primitive types, an enum value and a range, and a struct and a constant
 /// of one.
-const SOURCE: &str = r##"#!/usr/bin/env afkd
+const SOURCE: &str = r##"#!/usr/bin/env afk
 /* the nightly build — 夜間 /* nested */ still a comment
    over lines */
 import "@acme/kanban" as board
@@ -98,7 +98,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
     use Role::*;
     let mut wrong = Vec::new();
     for (needle, nth, role) in [
-        ("#!/usr/bin/env afkd", 0, Aside),
+        ("#!/usr/bin/env afk", 0, Aside),
         ("/* nested */", 0, Aside),
         ("   over lines */", 0, Aside),
         ("import", 0, Structure),
@@ -129,7 +129,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("45m", 0, Literal),
         ("queue", 0, Structure),
         ("on_run", 0, Plain),
-        ("afkd", 1, Identity),
+        ("afkd", 0, Identity),
         ("Run", 0, Identity),
         (":=", 0, Operator),
         ("ask", 0, Structure),
@@ -151,7 +151,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("fail", 0, Identity),
         ("\"build failed: ", 0, String),
         ("#{reply.error.message}", 0, Deferred),
-        ("afkd", 2, Identity),
+        ("afkd", 1, Identity),
         ("set_capacity", 0, Plain),
         ("\"heavy\"", 0, String),
         ("heavy", 2, Plain),

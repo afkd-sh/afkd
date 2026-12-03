@@ -374,12 +374,12 @@ mod tests {
         format!("{{\"ev\":\"began\",\"root\":\"{root}\"}}")
     }
 
-    /// The width the render tests cut at, the one `afkd trace` uses off a terminal.
+    /// The width the render tests cut at, the one `afk trace` uses off a terminal.
     const WIDTH: usize = 120;
 
     #[test]
     fn a_loops_passes_render_as_their_steps_with_no_line_of_its_own() {
-        // An offline `afkd trace` of a past run draws the steps of every pass, and the loop
+        // An offline `afk trace` of a past run draws the steps of every pass, and the loop
         // itself, a `times 3` that `break`s after two passes, draws no line.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(TRACE_FILE);
@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_blocks_lane_wait_and_place_render_as_their_own_kinds() {
-        // `afkd trace` of a run whose `with queue` block waited: the wait and the place read
+        // `afk trace` of a run whose `with queue` block waited: the wait and the place read
         // back as their own kinds, not as commands, and draw no line, the place parenting the
         // block's step.
         let dir = tempfile::tempdir().expect("tempdir");
@@ -470,7 +470,7 @@ mod tests {
 
     #[test]
     fn an_http_call_renders_as_its_label_with_its_failure_beneath() {
-        // `afkd trace` of a run whose `net.http_get` was answered and whose `net.http_post`
+        // `afk trace` of a run whose `net.http_get` was answered and whose `net.http_post`
         // was refused: the nodes read back as `http` ones, not commands, each line the label
         // the node opened with, and the refusal a `✗` line beneath its call.
         let dir = tempfile::tempdir().expect("tempdir");
@@ -686,7 +686,7 @@ mod tests {
         // The run's own records settle its verdict and add the root line, nothing else. One
         // adversarial run — nested nodes, multi-line/unicode/quoted labels, a relabel, an
         // agent close with usage, a failed leaf — written bare and bracketed reads back as the
-        // same events (what the dashboard backfill folds) and renders the same `afkd trace`
+        // same events (what the dashboard backfill folds) and renders the same `afk trace`
         // tree, the bracketed one under its root.
         let at = StampTime {
             year: 2026,
@@ -1181,7 +1181,7 @@ mod tests {
     #[test]
     fn trace_jsonl_stays_one_compact_record_per_line() {
         // Boundary guard: `*.jsonl` is one compact JSON object per line — the
-        // newline-delimited contract every line reader (afkd trace / backfill)
+        // newline-delimited contract every line reader (afk trace / backfill)
         // depends on. A "helpful" prettifier would collapse the line count and put
         // newlines *inside* a record; this pins against that. Adversarial input:
         // labels/details carrying embedded newlines and unicode, which a compact
@@ -1300,7 +1300,7 @@ mod tests {
     #[test]
     fn resolve_target_reaches_every_spelling_or_names_why_not() {
         // An existing file resolves to itself and an existing dir to
-        // `<dir>/trace.jsonl`, neither consulting the home anchor. `afkd trace
+        // `<dir>/trace.jsonl`, neither consulting the home anchor. `afk trace
         // <service>/<run>` takes the service as the user knows it and reaches the folded dir
         // the writer minted — a packaged instance copy in mixed case (the last-`/` split
         // keeps the dotted name whole), every case spelling of one corpus (a PascalCase

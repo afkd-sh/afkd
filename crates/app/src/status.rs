@@ -1,6 +1,6 @@
 //! The per-home status snapshot: a running daemon folds its reporter events into a small
 //! per-service model and writes it atomically to `status.json` on each event, which
-//! `afkd status` renders through [`afkd_wire::status`]. Times are epoch milliseconds, so the
+//! `afk status` renders through [`afkd_wire::status`]. Times are epoch milliseconds, so the
 //! reader computes relative ages with no zone handling. Best-effort: a status-file fault never
 //! disturbs the run.
 
@@ -73,7 +73,7 @@ struct StatusModel {
     cloud: Option<CloudStatus>,
 }
 
-/// The state a parked service reads as on `afkd status` and the `afkd top` seed. Boot seeds
+/// The state a parked service reads as on `afk status` and the `afk top` seed. Boot seeds
 /// every service `starting` and lets the parked ones settle; a reload-added service with
 /// `autostart false`, which the reload never arms, has no such edge, so it is seeded here
 /// directly.
@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn a_reload_seeds_parked_like_boot_drops_a_removed_entry_and_a_stray_event_creates_one() {
         // A reload-added `autostart false` service is seeded parked (`stopped`) with zero
-        // counters, so `afkd status` lists it immediately without a run. Parity: it is
+        // counters, so `afk status` lists it immediately without a run. Parity: it is
         // byte-identical in
         // status.json to a boot-config parked service bar its name — the boot-parked net
         // state modelled by its settling edge (`paused(true)`), which `arm_all` emits. A
@@ -941,7 +941,7 @@ mod tests {
     fn a_checking_beat_clears_the_wait_but_never_stomps_a_later_state() {
         // The other close: a claim-bearing beat takes the lane *before* it polls, so it
         // may hold the lane and claim nothing — no `run_started` ever arrives, and
-        // without this pair `afkd status` would print `queued [queue …]` forever. Winning
+        // without this pair `afk status` would print `queued [queue …]` forever. Winning
         // the lane is the check's open: it moves the line to `checking`, drops the lane
         // breadcrumb (the wait is over), and bills nothing; the close then returns it to
         // `idle`, guarded on the entry still reading `checking` so neither a finished run

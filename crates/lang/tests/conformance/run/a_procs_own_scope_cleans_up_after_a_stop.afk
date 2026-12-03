@@ -1,7 +1,7 @@
 // case: run
 // spec: 4.12, 17.6
 // stop: up
-// A stop that lands in the block winds the run's stop down, as `afkd stop` drains a run:
+// A stop that lands in the block winds the run's stop down, as `afk stop` drains a run:
 // the block writes `up`, which is the line that does it, and waits for the drain. The
 // cleanup then runs as code does under a drain, and reads it.
 import "afkd"; import "svc:manual"; import "std:time"

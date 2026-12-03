@@ -19,7 +19,7 @@ use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 use crate::install::{wait_bounded, Bounded, InstallProgress};
 
 /// How long `git clone` may take: without a bound an unreachable host would wedge
-/// `afkd install` with no way to reach the child.
+/// `afk install` with no way to reach the child.
 pub(crate) const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long an anonymous GET may spend dialling, shared with [`crate::pluginindex`].

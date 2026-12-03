@@ -14,7 +14,7 @@ use crate::top::Target;
 
 /// Hands the file installed at `dest` to the daemon, when one runs: reloads it, which starts
 /// each of its services in `arm`, the ones that start with the daemon, and reports each one's
-/// arm. The `parked` ones, `autostart false`, stay stopped. Prints as `afkd reload` and `afkd
+/// arm. The `parked` ones, `autostart false`, stay stopped. Prints as `afk reload` and `afk
 /// start` do. A refused reload, or a service that does not arm, keeps the file and fails.
 ///
 /// # Errors
@@ -51,7 +51,7 @@ pub fn install_file_live(
 /// Reports the arm of each service in `arm` on the daemon at `target`, once a reload ran: the
 /// reload starts the services it adds, so each is read, not started, and only one the reload
 /// did not add, found stopped, is started. Says the `parked` ones, `autostart false`, stay
-/// stopped. Prints as `afkd start` does; a service that does not arm fails.
+/// stopped. Prints as `afk start` does; a service that does not arm fails.
 pub(crate) fn arm_services(target: &mut Target, arm: &[String], parked: &[String]) -> Outcome {
     let mut outcome = Outcome::Success;
     for name in arm {

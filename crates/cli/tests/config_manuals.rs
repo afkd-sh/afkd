@@ -13,7 +13,7 @@
 //! over [`LANGUAGE_PAGES`], and property 4 `llms.txt`-only for the reason given:
 //!
 //! 1. **Every ```` ```conf ```` and ```` ```afk ```` block in [`SNIPPET_PAGES`] is config
-//!    language v2 that `afkd validate` accepts**, and each block declares its own shape
+//!    language v2 that `afk validate` accepts**, and each block declares its own shape
 //!    in-band. The two tags are read alike; the language pages write `afk`. A fence
 //!    with no comment above it is a **complete** file, validated byte-for-byte as the
 //!    entry file `daemon.afk`, so it carries its own imports, and no `package` line:
@@ -41,13 +41,13 @@
 //!    corpus here: what the browser shows a reader is what this test accepts. Both set each
 //!    of [`DOC_SECRETS`] to [`fence::DOC_SECRET`]: a fence that reads a secret at load fails
 //!    the load without it, as it does on a machine that lacks the secret.
-//!    **Every such fence is also in `afkd fmt`'s style**, and so is every
+//!    **Every such fence is also in `afk fmt`'s style**, and so is every
 //!    ```` ```afk fragment ```` one: its text is exactly what [`fence::format_block`] prints
 //!    for it, formatted inside the frame its shape is checked in with only its own lines
 //!    compared, a fragment in the first frame it parses in. A fragment that parses in none
-//!    is named in [`UNFORMATTED_FRAGMENTS`]. `AFKD_BLESS=1` writes `afkd fmt`'s text back
+//!    is named in [`UNFORMATTED_FRAGMENTS`]. `AFKD_BLESS=1` writes `afk fmt`'s text back
 //!    over each fence that differs. The gallery and the tour under `examples/` are held to
-//!    the real `afkd fmt --check` in the same run.
+//!    the real `afk fmt --check` in the same run.
 //! 2. **Every word is documented where it belongs.** Every key and kind of afkd's features
 //!    in each manual ([`feature_rows`] → each manual), so a key documented in one manual and
 //!    missing from the other is red; and every word of the language itself — its keywords,
@@ -1018,7 +1018,7 @@ fn braces_balance(line: &str) -> bool {
     depth == 0
 }
 
-/// The exact text handed to `afkd validate` for a fence of this `shape`: the [`Frame`]
+/// The exact text handed to `afk validate` for a fence of this `shape`: the [`Frame`]
 /// `afkd_lang::fence` checks it in.
 fn wrapped(shape: Shape, block: &str) -> String {
     Frame::new(shape, block, afkd_app::agents()).text
@@ -1033,12 +1033,12 @@ fn snippet_failure(at: &str, shape: Shape, block: &str, text: &str, output: &str
         "{at}: this snippet does not validate (shape: {shape:?}).\n\
          --- the block as written ---\n{block}\
          --- the text handed to the binary ---\n{text}\
-         --- afkd validate ---\n{output}"
+         --- afk validate ---\n{output}"
     )
 }
 
 /// Writes `files` (config-dir-relative path, text) under a fresh `$HOME` with
-/// [`seed_v2_plugins`]' plugins installed, and runs `afkd validate` there in the docs' check
+/// [`seed_v2_plugins`]' plugins installed, and runs `afk validate` there in the docs' check
 /// environment ([`doc_secret_env`]), as [`fence::check`] reads it: whether it exited 0, and
 /// everything it printed. Exit 0 is the criterion; warnings are tolerated.
 fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
@@ -1080,7 +1080,7 @@ fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
     verdict.map_err(|output| snippet_failure(at, shape, block, &text, &output))
 }
 
-/// Checks one package tree: every file written at its path, then one `afkd validate`. A
+/// Checks one package tree: every file written at its path, then one `afk validate`. A
 /// failure names the page and line of the tree's first fence and prints every file.
 fn check_tree(page: &str, files: &[Snippet]) -> Result<(), String> {
     let written: Vec<(&str, &str)> = files
@@ -1107,7 +1107,7 @@ fn check_tree(page: &str, files: &[Snippet]) -> Result<(), String> {
         out
     });
     Err(format!(
-        "{page}:{}: this package tree does not validate.\n{shown}--- afkd validate ---\n{output}",
+        "{page}:{}: this package tree does not validate.\n{shown}--- afk validate ---\n{output}",
         files[0].line
     ))
 }
@@ -1143,18 +1143,18 @@ fn check_unit(page: &str, unit: &Unit) -> Result<(), String> {
     Ok(())
 }
 
-/// The `afk fragment` fences `afkd fmt` cannot format, as `(page, the fence's first
+/// The `afk fragment` fences `afk fmt` cannot format, as `(page, the fence's first
 /// non-blank line)`. A fragment is formatted in the first frame it parses in, a whole file
 /// and then a slot's statements; one that parses in neither is left as written, and must be
 /// named here, so none is skipped unseen. Empty: every fragment the pages hold formats.
 const UNFORMATTED_FRAGMENTS: &[(&str, &str)] = &[];
 
-/// How a reader brings a fence back into `afkd fmt`'s style.
-const BLESS_HINT: &str = "rerun with AFKD_BLESS=1 to write `afkd fmt`'s text over every such \
+/// How a reader brings a fence back into `afk fmt`'s style.
+const BLESS_HINT: &str = "rerun with AFKD_BLESS=1 to write `afk fmt`'s text over every such \
                           fence: AFKD_BLESS=1 cargo test -p afkd --test cli_tests \
                           config_manuals::every_conf_fence_is_in_afkd_fmt_style";
 
-/// A fence, or one alternative of an `each` fence, whose text is not what `afkd fmt`
+/// A fence, or one alternative of an `each` fence, whose text is not what `afk fmt`
 /// prints for it.
 #[derive(Debug)]
 struct Drift {
@@ -1164,14 +1164,14 @@ struct Drift {
     rewrite: Option<Rewrite>,
 }
 
-/// `afkd fmt`'s text for some lines of a page.
+/// `afk fmt`'s text for some lines of a page.
 #[derive(Debug, Clone)]
 struct Rewrite {
     /// The 1-based page line the written text starts on.
     first: usize,
     /// How many lines the written text takes.
     lines: usize,
-    /// What `afkd fmt` prints for them, newline-terminated.
+    /// What `afk fmt` prints for them, newline-terminated.
     text: String,
 }
 
@@ -1184,20 +1184,20 @@ fn first_line(text: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// The failure message for a fence that is not in `afkd fmt`'s style: `at` names the page
+/// The failure message for a fence that is not in `afk fmt`'s style: `at` names the page
 /// and the fence's opening line, the fence's first line is quoted, and both texts are shown.
 fn fmt_failure(at: &str, shape: Shape, written: &str, formatted: &str) -> String {
     format!(
-        "{at}: this fence is not in `afkd fmt`'s style (shape: {shape:?}); it opens with\n  {}\n\
+        "{at}: this fence is not in `afk fmt`'s style (shape: {shape:?}); it opens with\n  {}\n\
          --- the fence as written ---\n{written}\
-         --- as `afkd fmt` prints it ---\n{formatted}\
+         --- as `afk fmt` prints it ---\n{formatted}\
          --- to fix ---\n{BLESS_HINT}",
         first_line(written)
     )
 }
 
-/// `text` of `shape`, written from page line `first` on, against `afkd fmt`'s text for it:
-/// `None` when the two agree. A fence `afkd fmt` cannot format is a drift no rewrite fixes.
+/// `text` of `shape`, written from page line `first` on, against `afk fmt`'s text for it:
+/// `None` when the two agree. A fence `afk fmt` cannot format is a drift no rewrite fixes.
 fn drift_of(at: &str, shape: Shape, text: &str, first: usize) -> Option<Drift> {
     match fence::format_block(shape, text, afkd_app::agents()) {
         Ok(formatted) if formatted == text => None,
@@ -1221,7 +1221,7 @@ fn drift_of(at: &str, shape: Shape, text: &str, first: usize) -> Option<Drift> {
             };
             Some(Drift {
                 message: format!(
-                    "{at}: `afkd fmt` cannot format this fence (shape: {shape:?}): {err}{detail}\n\
+                    "{at}: `afk fmt` cannot format this fence (shape: {shape:?}): {err}{detail}\n\
                      it opens with\n  {}\n--- the fence as written ---\n{text}",
                     first_line(text)
                 ),
@@ -1232,8 +1232,8 @@ fn drift_of(at: &str, shape: Shape, text: &str, first: usize) -> Option<Drift> {
 }
 
 /// The formatting leg of one fence of `page`: every way its text differs from what
-/// `afkd fmt` prints for it, formatted in its shape's frame ([`fence::format_block`]). A
-/// `file` fence is formatted on its own, as `afkd fmt` formats a tree file by file, and an
+/// `afk fmt` prints for it, formatted in its shape's frame ([`fence::format_block`]). A
+/// `file` fence is formatted on its own, as `afk fmt` formats a tree file by file, and an
 /// `each` fence one alternative at a time, each of which must come back as its own one line.
 fn format_leg(page: &str, snippet: &Snippet) -> Vec<Drift> {
     let shape = snippet.shape;
@@ -1266,10 +1266,10 @@ fn format_leg(page: &str, snippet: &Snippet) -> Vec<Drift> {
         drifts.push(match drift.rewrite {
             Some(rewrite) if lines > 1 => Drift {
                 message: format!(
-                    "{at}: `afkd fmt` prints this alternative on {lines} lines, so it cannot \
+                    "{at}: `afk fmt` prints this alternative on {lines} lines, so it cannot \
                      stay one line of an `each` fence — drop `each`, and write the fence as \
-                     `afkd fmt` prints its alternatives; it opens with\n  {}\n\
-                     --- as `afkd fmt` prints it ---\n{}",
+                     `afk fmt` prints its alternatives; it opens with\n  {}\n\
+                     --- as `afk fmt` prints it ---\n{}",
                     first_line(&alternative),
                     rewrite.text
                 ),
@@ -1308,7 +1308,7 @@ fn fragment_fences(page: &str, doc: &str) -> Result<Vec<(usize, String)>, String
 
 /// The formatting leg of `page`'s [`AFK_FRAGMENT`] fences: each one formatted in the first
 /// frame it parses in — a whole file, then a slot's statements — must already be in
-/// `afkd fmt`'s style. One that parses in neither must be in `exempt`, and one in `exempt`
+/// `afk fmt`'s style. One that parses in neither must be in `exempt`, and one in `exempt`
 /// that parses is a stale entry.
 fn fragment_leg(page: &str, doc: &str, exempt: &[(&str, &str)]) -> Result<Vec<Drift>, String> {
     let mut drifts = Vec::new();
@@ -1330,13 +1330,13 @@ fn fragment_leg(page: &str, doc: &str, exempt: &[(&str, &str)]) -> Result<Vec<Dr
         match (frame, listed) {
             (None, true) => {}
             (None, false) => drifts.push(message(format!(
-                "{at}: `afkd fmt` cannot parse this `afk fragment` fence as a whole file or as \
+                "{at}: `afk fmt` cannot parse this `afk fragment` fence as a whole file or as \
                  a slot's statements, and it is not in `UNFORMATTED_FRAGMENTS` — make it \
                  parse, or add `({page:?}, {first:?})` there to leave it as written; it opens \
                  with\n  {first}"
             ))),
             (Some(shape), true) => drifts.push(message(format!(
-                "{at}: `({page:?}, {first:?})` is in `UNFORMATTED_FRAGMENTS`, but `afkd fmt` \
+                "{at}: `({page:?}, {first:?})` is in `UNFORMATTED_FRAGMENTS`, but `afk fmt` \
                  parses this fragment in the `{}` frame — drop it from the list",
                 shape.name()
             ))),
@@ -1381,7 +1381,7 @@ fn bless(page: &str, doc: &str, rewrites: &[Rewrite]) {
 }
 
 /// `text` with one space put before its first non-blank line: the smallest drift from
-/// `afkd fmt`'s style, which every fence must be caught with.
+/// `afk fmt`'s style, which every fence must be caught with.
 fn with_an_extra_space(text: &str) -> String {
     let at = text.len() - text.trim_start().len();
     let line_start = text[..at].rfind('\n').map_or(0, |nl| nl + 1);
@@ -1543,7 +1543,7 @@ fn in_process_plugins() -> fence::Plugins {
 }
 
 /// Checks `input` with [`fence::check`]: `Err` with every error rendered, naming `at`.
-/// Warnings are tolerated, as `afkd validate`'s exit code tolerates them.
+/// Warnings are tolerated, as `afk validate`'s exit code tolerates them.
 fn check_in_process(
     at: &str,
     input: &fence::Input,
@@ -2244,7 +2244,7 @@ fn no_repo_afk_file_or_fence_imports_what_nothing_uses() {
     );
 }
 
-/// The `unused-declaration` and `unused-import` findings `afkd lint` gives the tree `files`, each
+/// The `unused-declaration` and `unused-import` findings `afk lint` gives the tree `files`, each
 /// rendered and named by `at`.
 fn unnamed_in_tree(at: &str, files: &[(String, String)], plugins: &fence::Plugins) -> Vec<String> {
     afkd_lang::lint::lint_tree(files, plugins, &fence::doc_env)
@@ -2320,7 +2320,7 @@ fn no_repo_afk_file_or_fence_writes_a_slot_without_proc() {
 #[test]
 fn no_repo_afk_file_or_fence_takes_more_than_three_positionals() {
     // No fence, example, gallery lesson or fixture declares a proc or a proc type with more
-    // than three positional parameters (reference §16.4): what a reader copies passes `afkd
+    // than three positional parameters (reference §16.4): what a reader copies passes `afk
     // lint`. A proc of four, checked the same way, is found, so the scan is not vacuous.
     fn too_many(diagnostic: &afkd_lang::Diagnostic) -> bool {
         diagnostic.lint == Some(afkd_lang::Lint::TooManyPositionals)
@@ -2347,7 +2347,7 @@ fn no_repo_afk_file_or_fence_takes_more_than_three_positionals() {
 #[test]
 fn no_repo_afk_file_or_fence_returns_more_than_two_values() {
     // No fence, example, gallery lesson or fixture declares a proc or a proc type alias that
-    // returns more than two values (reference §16.4): what a reader copies passes `afkd lint`.
+    // returns more than two values (reference §16.4): what a reader copies passes `afk lint`.
     // A proc of three, checked the same way, is found, so the scan is not vacuous. The
     // conformance cases, the conf packs among them, are held by the conformance runner's
     // no-unclaimed-warning rule instead.
@@ -2375,7 +2375,7 @@ fn no_repo_afk_file_or_fence_returns_more_than_two_values() {
 #[test]
 fn no_repo_afk_file_or_fence_has_a_proc_over_100_lines() {
     // No fence, example, gallery lesson or fixture holds a proc or a slot whose body runs past
-    // 100 lines of code (reference §16.4): what a reader copies passes `afkd lint`. A proc of
+    // 100 lines of code (reference §16.4): what a reader copies passes `afk lint`. A proc of
     // 101, checked the same way, is found, so the scan is not vacuous.
     fn too_long(diagnostic: &afkd_lang::Diagnostic) -> bool {
         diagnostic.lint == Some(afkd_lang::Lint::TooManyLines)
@@ -2403,7 +2403,7 @@ fn no_repo_afk_file_or_fence_has_a_proc_over_100_lines() {
 #[test]
 fn no_repo_afk_file_or_fence_pastes_a_value_into_sh() {
     // No fence, example, gallery lesson or fixture runs an `sh` string holding a `#{…}`, in
-    // the call or through a local (reference §16.4): what a reader copies passes `afkd lint`. A
+    // the call or through a local (reference §16.4): what a reader copies passes `afk lint`. A
     // call that does, checked the same way, is found, so the scan is not vacuous.
     fn pastes(diagnostic: &afkd_lang::Diagnostic) -> bool {
         diagnostic.lint == Some(afkd_lang::Lint::ShInterpolation)
@@ -2434,7 +2434,7 @@ fn no_repo_afk_file_or_fence_pastes_a_value_into_sh() {
 fn no_repo_afk_file_or_fence_builds_a_list_by_push() {
     // No fence, example, gallery lesson or fixture builds a list with `list.push` in a `for`
     // where one `list.map` or `list.filter` call gives it (reference §16.4): what a reader copies
-    // passes `afkd lint`. A map loop, checked the same way, is found, so the scan is not vacuous.
+    // passes `afk lint`. A map loop, checked the same way, is found, so the scan is not vacuous.
     fn pushes(diagnostic: &afkd_lang::Diagnostic) -> bool {
         diagnostic.lint == Some(afkd_lang::Lint::PushLoop)
     }
@@ -2462,7 +2462,7 @@ fn no_repo_afk_file_or_fence_builds_a_list_by_push() {
 fn no_repo_afk_file_or_fence_rebuilds_an_arm() {
     // No fence, example, gallery lesson or fixture has a `match` arm that takes a member apart
     // only to build the same value again (reference §16.4): what a reader copies passes
-    // `afkd lint`. A fence with `Err(e) => Err(e)`, checked the same way, is found once, so the
+    // `afk lint`. A fence with `Err(e) => Err(e)`, checked the same way, is found once, so the
     // scan is not vacuous. The conformance cases are not walked: one of them writes the long
     // form on purpose, to hold the warning.
     fn rebuilds(diagnostic: &afkd_lang::Diagnostic) -> bool {
@@ -2529,7 +2529,7 @@ fn ungrouped_in(at: &str, source: &str) -> Vec<String> {
 fn no_repo_afk_file_or_fence_writes_a_long_number_ungrouped() {
     // No fence of a snippet page and no `.afk` file in the repo, the language's conformance
     // cases included, writes a number of five or more digits before any `.` with no `_`
-    // (reference §16.4): what a reader copies passes `afkd lint`. A long number, checked the
+    // (reference §16.4): what a reader copies passes `afk lint`. A long number, checked the
     // same way, is found, so the scan is not vacuous.
     let found = ungrouped_in("probe.afk", "X :: 20000\n");
     assert_eq!(found.len(), 1, "a long number is found: {found:?}");
@@ -2579,7 +2579,7 @@ fn no_repo_afk_file_or_fence_writes_a_long_number_ungrouped() {
 #[test]
 fn every_conf_fence_is_in_afkd_fmt_style() {
     // The formatting leg of the snippet gate: every validated fence of every snippet page
-    // is exactly what `afkd fmt` prints for it, formatted in the frame its shape is checked
+    // is exactly what `afk fmt` prints for it, formatted in the frame its shape is checked
     // in with only its own lines compared, and so is every `afk fragment` fence. With
     // AFKD_BLESS=1 each fence a rewrite fixes is written back to its page instead; what no
     // rewrite fixes still fails.
@@ -2623,7 +2623,7 @@ fn every_conf_fence_is_in_afkd_fmt_style() {
     }
     assert!(
         failures.is_empty(),
-        "{} fence(s) are not in `afkd fmt`'s style:\n\n{}",
+        "{} fence(s) are not in `afk fmt`'s style:\n\n{}",
         failures.len(),
         failures.join("\n\n")
     );
@@ -2684,7 +2684,7 @@ fn one_extra_space_in_any_fence_fails_the_format_leg() {
 #[test]
 fn every_example_passes_afkd_fmt_check() {
     // The gallery and the tour are `.afk` files a reader copies whole, so the real
-    // command holds them: `afkd fmt --check` over `examples/` changes nothing and says
+    // command holds them: `afk fmt --check` over `examples/` changes nothing and says
     // nothing — and does say so of a lesson one space out of style.
     assert!(
         !example_config_files().is_empty(),
@@ -2700,8 +2700,8 @@ fn every_example_passes_afkd_fmt_check() {
     assert_eq!(
         out.status.code(),
         Some(0),
-        "afkd fmt --check would change these files under examples/:\n{stdout}{stderr}\n\
-         run `afkd fmt examples` and commit the result"
+        "afk fmt --check would change these files under examples/:\n{stdout}{stderr}\n\
+         run `afk fmt examples` and commit the result"
     );
     assert_eq!(stdout, "", "{stderr}");
 
@@ -2732,11 +2732,13 @@ fn found_hints(found: &fence::Found) -> Vec<String> {
         .collect()
 }
 
+/// A fence with a known error, with what `afk validate` says about it, recorded: `{shape, source,
+/// message, line, col, start, end, hints}`, positions in the block's own text.
 const KNOWN_ERROR_FENCE: &str = include_str!("fixtures/known-error-fence.json");
 
 #[test]
 fn the_known_error_fence_reads_the_same_in_validate_and_in_process() {
-    // One half of "a broken block shows the message `afkd validate` prints": the binary
+    // One half of "a broken block shows the message `afk validate` prints": the binary
     // and `fence::check`, the code the browser runs, agree on the fixture's message, and
     // the in-process check places it where the fixture says, in the block's own text. The
     // node test holds the WebAssembly module to the same fixture, so the three agree.
@@ -2751,7 +2753,7 @@ fn the_known_error_fence_reads_the_same_in_validate_and_in_process() {
     assert!(!ok, "the known-error fence validates:\n{output}");
     assert!(
         output.contains(&format!("error: {message}")),
-        "afkd validate does not print the fixture's message {message:?}:\n{output}"
+        "afk validate does not print the fixture's message {message:?}:\n{output}"
     );
 
     let input = fence::Input::Block {
@@ -2880,7 +2882,7 @@ fn a_tracker_fence_without_pick_from_is_refused_as_one_without_api_key_is() {
         );
         assert!(
             output.contains(&format!("error: {message}")),
-            "afkd validate does not print {message:?}:\n{output}"
+            "afk validate does not print {message:?}:\n{output}"
         );
         assert_eq!(errors, [message], "in process, for:\n{source}");
     }
@@ -3121,7 +3123,7 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
     // The fixture is a real config, not a lookalike: the same binary that validates every
     // fence accepts it, so the scan reads what afkd would load.
     let (ok, output) = validate_files(&[(ENTRY_FILE, DEFINE_BEFORE_USE_FIXTURE)]);
-    assert!(ok, "the fixture must be a config afkd validates:\n{output}");
+    assert!(ok, "the fixture must be a config afk validates:\n{output}");
 }
 
 #[test]
@@ -3222,7 +3224,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     assert!(
         ok,
         "the partial frame must define what the fragment references:\n--- validated \
-         ---\n{local}--- afkd validate ---\n{output}"
+         ---\n{local}--- afk validate ---\n{output}"
     );
 
     // The same kind of reference inside a complete fence gets nothing — the fence stands
@@ -3537,7 +3539,7 @@ fn an_afk_fence_is_extracted_like_a_conf_fence() {
 }
 
 /// A page with an `afk fragment` between two validated fences: the fragment is a call
-/// with no agent or service around it, which `afkd validate` would reject on its own.
+/// with no agent or service around it, which `afk validate` would reject on its own.
 const FRAGMENT_PAGE: &str = r#"# Agents
 
 ```afk
@@ -4143,7 +4145,7 @@ fn concepts_names_no_v1_service_identity_or_lane_parallelism() {
 
 /// The phrases that shrink afkd's language to a config format, matched case-insensitively.
 /// "Config" keeps its narrow meaning — the package tree the daemon loads is still "your
-/// config", and `afkd validate` checks one — so only a phrase naming the *language* is
+/// config", and `afk validate` checks one — so only a phrase naming the *language* is
 /// refused.
 const SHRINKING_PHRASES: &[&str] = &[
     "config language",
@@ -4254,7 +4256,7 @@ fn no_page_calls_the_language_a_config_language() {
                   See [Config language v2](lang-v2.md).\n\
                   One row per config-language surface.\n\
                   Written in [the afk language](adr/0083-config-language-v2.md).\n\
-                  Your config is a tree of packages; `afkd validate` checks a config.\n\
+                  Your config is a tree of packages; `afk validate` checks a config.\n\
                   The Configuration Language is gone.\n";
     assert_eq!(
         shrinking_phrases(sample),
@@ -5566,7 +5568,7 @@ const REFUSED_EXAMPLE_FLAG: &str = "--bogus";
 
 /// Every `<binary> …` invocation a page writes **in code voice** — a fenced line whose first
 /// word is exactly `binary` (`afk` or `afkd`), or an inline span that starts one. Prose is
-/// deliberately out of scope: "afkd runs it", "afkd supervises the rest" and "afkd is a
+/// deliberately out of scope: "afk runs it", "afkd supervises the rest" and "afkd is a
 /// supervisor" are English sentences, not command claims, and a scrape that could not tell
 /// them apart would have to allowlist half the dictionary.
 fn invocations(doc: &str, binary: &str) -> Vec<(usize, String)> {
@@ -5795,7 +5797,7 @@ impl<'a> TraceStep<'a> {
     }
 }
 
-/// What `afkd trace` prints for a run rooted at `root` whose `steps` are written, in order,
+/// What `afk trace` prints for a run rooted at `root` whose `steps` are written, in order,
 /// through the real `JsonlTraceSink`, each as its `Opened`, its `Failed` when it has a reason
 /// and its `Closed`, and read back by the real reader at the width off a terminal, 120:
 /// the lines joined by newlines, as the docs' captures show them. The docs' trees are not
@@ -5858,10 +5860,10 @@ fn afkd_trace_dump(root: &str, steps: &[TraceStep<'_>]) -> String {
 
 #[test]
 fn both_pages_show_the_same_run_tree_and_it_is_afkd_trace_s_own_dump() {
-    // `docs/concepts.md` ("a run is a tree") and `docs/cli.md` (`afkd trace`'s output)
+    // `docs/concepts.md` ("a run is a tree") and `docs/cli.md` (`afk trace`'s output)
     // illustrate the *same* artifact, so the two must be one capture rather than two hand
     // copies that drift apart. Byte parity over the whole block, and equality with what
-    // `afkd trace` prints for the run the page describes, so a retyped or re-flowed copy
+    // `afk trace` prints for the run the page describes, so a retyped or re-flowed copy
     // cannot survive.
     let of = |name: &str, doc: &str| {
         fenced_block_containing(doc, "text", "echo one > out/a.txt")
@@ -5872,7 +5874,7 @@ fn both_pages_show_the_same_run_tree_and_it_is_afkd_trace_s_own_dump() {
     assert_eq!(
         cli, concepts,
         "the run tree on docs/cli.md and docs/concepts.md have drifted — they are one \
-         `afkd trace` capture, not two transcriptions"
+         `afk trace` capture, not two transcriptions"
     );
     let dump = afkd_trace_dump(
         "on_run",
@@ -5891,13 +5893,13 @@ fn both_pages_show_the_same_run_tree_and_it_is_afkd_trace_s_own_dump() {
     );
     assert_eq!(
         cli, dump,
-        "the run tree on docs/cli.md and docs/concepts.md is not `afkd trace`'s own dump"
+        "the run tree on docs/cli.md and docs/concepts.md is not `afk trace`'s own dump"
     );
 }
 
 #[test]
 fn the_reference_run_tree_is_the_renderer_s_own_dump_of_the_steps_it_labels() {
-    // The reference's §17.7 tree is what `afkd trace` prints for a run of one step of each
+    // The reference's §17.7 tree is what `afk trace` prints for a run of one step of each
     // kind the table names: the nodes, whose labels are typed here as the config writes them,
     // are written through the real trace writer, read back and drawn by the renderer the dump
     // is a capture of. This pins the block's layout, not the labels: those are pinned where
@@ -5940,7 +5942,7 @@ fn the_reference_run_tree_is_the_renderer_s_own_dump_of_the_steps_it_labels() {
         .expect("the reference shows a `text` run tree");
     assert_eq!(
         shown, dump,
-        "docs/language/reference.md §17.7's run tree is not `afkd trace`'s own dump"
+        "docs/language/reference.md §17.7's run tree is not `afk trace`'s own dump"
     );
 }
 

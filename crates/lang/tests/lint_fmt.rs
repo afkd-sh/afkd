@@ -1,4 +1,4 @@
-//! `afkd lint` and `afkd fmt` over a config tree held in memory (`afkd_lang::lint`,
+//! `afk lint` and `afk fmt` over a config tree held in memory (`afkd_lang::lint`,
 //! `afkd_lang::fmt`), as a caller with no disk runs them.
 
 use std::fmt::Write as _;
@@ -124,7 +124,7 @@ fn lint_tree_asks_for_digit_grouping_and_fmt_leaves_a_number_as_written() {
          if len(output) > 20000 {\n                   ^^^^^\n  hint: write 20_000\n"
     );
 
-    // `afkd fmt` leaves each number as it is written.
+    // `afk fmt` leaves each number as it is written.
     let formatted = format(&daemon, support::agents()).expect("the file parses");
     assert!(formatted.contains("capacity :: 12345.5\n"), "{formatted}");
     assert!(formatted.contains("> 20000 {"), "{formatted}");
@@ -1143,7 +1143,7 @@ fn bodies(files: &[(String, String)]) -> Vec<String> {
     names
 }
 
-/// The constants `afkd lint` asks a settings body for in `files`, loaded from disk with the
+/// The constants `afk lint` asks a settings body for in `files`, loaded from disk with the
 /// provider `plugin` installed, if one, by name.
 fn asked_for(files: &[(String, String)], plugin: Option<&str>) -> Vec<String> {
     let borrowed: Vec<(&str, &str)> = files
@@ -1223,7 +1223,7 @@ fn only_the_literals_a_load_reads_as_a_body_are_flagged_and_rewritten() {
     assert_eq!(asked_for(&formatted.files, None), Vec::<String>::new());
 }
 
-/// The entry file of the parity fixture: every kind of literal the rule and `afkd fmt` judge.
+/// The entry file of the parity fixture: every kind of literal the rule and `afk fmt` judge.
 const PARITY_DAEMON: &str = r#"import "team"
 
 PLAIN :: Team{ key: "a" }
@@ -1285,7 +1285,7 @@ Acct :: tracker.Workspace
 
 #[test]
 fn the_lint_skips_a_literal_with_a_match_field() {
-    // A `match` is code, which a settings body cannot hold. `afkd fmt` cannot lay one out in
+    // A `match` is code, which a settings body cannot hold. `afk fmt` cannot lay one out in
     // a literal's braces, so it never reaches a rewrite, and the lint must not ask for one.
     // (A `$` line is no field value: the parser refuses one.)
     let files = tree(&[(
@@ -1450,7 +1450,7 @@ COUNTS :: [count(""), count("ab")]
 HELD   :: kept()
 "##;
 
-/// What `afkd fmt` writes of [`NEEDLESS_DAEMON_BEFORE`], by hand: the `return` gone, its
+/// What `afk fmt` writes of [`NEEDLESS_DAEMON_BEFORE`], by hand: the `return` gone, its
 /// comment kept on a line of its own.
 const NEEDLESS_DAEMON_AFTER: &str = r#"import "afkd"
 import "std:io"
@@ -1475,7 +1475,7 @@ build :: service(manual) {
 }
 "#;
 
-/// What `afkd fmt` writes of [`NEEDLESS_JOBS_BEFORE`], by hand: each flagged `return` is its
+/// What `afk fmt` writes of [`NEEDLESS_JOBS_BEFORE`], by hand: each flagged `return` is its
 /// value alone, with the comment on the line kept, and the rest is as it was.
 const NEEDLESS_JOBS_AFTER: &str = r##"import "std:int"
 

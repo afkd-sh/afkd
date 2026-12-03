@@ -1,4 +1,4 @@
-//! `afkd doc` through the real binary: a package's names, one entry each with the first line of
+//! `afk doc` through the real binary: a package's names, one entry each with the first line of
 //! its doc under it, and one name in full, over the std packages, the service kinds, a plugin
 //! planted under the pinned `$HOME` and the packages of a config in the working directory. The
 //! text is the reference's and the lexicon's, so each test holds it to the reference where the
@@ -101,7 +101,7 @@ fn rig() -> Rig {
 }
 
 impl Rig {
-    /// `afkd doc ARGS` run in the config directory.
+    /// `afk doc ARGS` run in the config directory.
     fn doc(&self, args: &[&str]) -> Output {
         self.doc_in(self.config.path(), args)
     }

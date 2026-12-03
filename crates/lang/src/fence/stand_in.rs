@@ -1,6 +1,8 @@
 //! The stand-in plugins the docs' fences import or configure, which a check installs in
 //! place of real ones: a manifest each (only the manifest is read, never the plugin), and
-//! the skills a plugin ships.
+//! the skills a plugin ships. The manuals test seeds them on disk for `afk validate`, and
+//! the site's checker reads them in memory, so both check a fence against the same
+//! plugins.
 
 use std::collections::BTreeMap;
 

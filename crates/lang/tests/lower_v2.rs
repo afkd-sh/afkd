@@ -29,7 +29,7 @@ const WIDE_V2: &str = include_str!("fixtures/wide_v2.afk");
 
 /// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind
 /// `card` claims a `kanban.Card`, with a worker kind `fast` and the actions
-/// `comment(card, text)` and `move_to(card, list, ~at)`. `card` declares a hook afkd runs
+/// `comment(card, text)` and `move_to(card, list, ~at)`. `card` declares a hook the daemon runs
 /// at no moment, `on_merged`, beside two it does. `@acme/webui` is a companion with a
 /// config schema, and `@acme/tracker` a provider with one, for the tests that install them.
 struct TestSchemas {

@@ -1,4 +1,4 @@
-//! The three install verbs: `afkd install`, `afkd update` and `afkd uninstall`, the only writer of
+//! The three install verbs: `afk install`, `afk update` and `afk uninstall`, the only writer of
 //! the plugins tree. They are reachable from an operator's terminal, [`install_plugin`] from a
 //! daemon joined to an organization, for each plugin its configuration imports that is not
 //! installed, and [`update_imported`] from such a daemon, for a plugin a member of the organization
@@ -45,7 +45,7 @@ use crate::plugins::{
 use crate::reach::{collect_reachable_refs, ReachableRefs, Within};
 
 /// The staging root's leaf, under the config directory rather than the plugins root, where
-/// a concurrent `afkd plugins` would report a staged manifest; the same filesystem, so the
+/// a concurrent `afk plugins` would report a staged manifest; the same filesystem, so the
 /// final `rename(2)` is atomic.
 pub const STAGING_LEAF: &str = ".plugin-staging";
 
@@ -57,13 +57,13 @@ pub const INSTALLED_FOR_FILENAME: &str = ".afkd-installed-for";
 /// remove it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstalledFor<'a> {
-    /// The operator, by `afkd install`: only `afkd uninstall` removes it.
+    /// The operator, by `afk install`: only `afk uninstall` removes it.
     Operator,
     /// The configurations of the organization named, by a daemon joined to it.
     Organization(&'a str),
 }
 
-/// A successful `afkd install`, as data: the CLI owns the wording and the streams.
+/// A successful `afk install`, as data: the CLI owns the wording and the streams.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallReport {
     /// The install name, also its directory: an unscoped one under `@local`.
@@ -111,7 +111,7 @@ pub enum InstallProgress {
     },
 }
 
-/// A successful `afkd uninstall`.
+/// A successful `afk uninstall`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UninstallReport {
     /// The plugin that was removed.
@@ -121,7 +121,7 @@ pub struct UninstallReport {
     pub warnings: Vec<String>,
 }
 
-/// How one plugin fared in an `afkd update`. Each plugin is attempted whatever befell the
+/// How one plugin fared in an `afk update`. Each plugin is attempted whatever befell the
 /// last, or the no-argument form would be inert on exactly the hosts it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateOutcome {
@@ -171,10 +171,10 @@ pub struct PluginUpdate {
     pub outcome: UpdateOutcome,
 }
 
-/// What `afkd update` did, one entry per plugin it was asked about, in listing order.
+/// What `afk update` did, one entry per plugin it was asked about, in listing order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateReport {
-    /// One entry per plugin, in `afkd plugins` order.
+    /// One entry per plugin, in `afk plugins` order.
     pub plugins: Vec<PluginUpdate>,
     /// Advisory sentences for stderr, raised once for the whole sweep.
     pub warnings: Vec<String>,
@@ -259,7 +259,7 @@ pub enum PluginVerbError {
         /// The fetch layer's own sentence, unchanged.
         problem: String,
     },
-    /// The fetched manifest is missing, unreadable or unbelievable, in `afkd plugins`' words.
+    /// The fetched manifest is missing, unreadable or unbelievable, in `afk plugins`' words.
     #[error("{}: {problem}", path.display())]
     Manifest {
         /// The manifest that was read.
@@ -300,7 +300,7 @@ pub enum PluginVerbError {
          `afk update {name}` to fetch it by name through the index"
     )]
     NoRecordedSource {
-        /// The plugin, as `afkd update` takes it.
+        /// The plugin, as `afk update` takes it.
         name: String,
     },
     /// The config-of-record names one of the plugin's kinds.
@@ -491,7 +491,7 @@ impl Placed {
     }
 }
 
-/// Every plugin under `root`, loaded or refused, in directory order: what `afkd plugins` lists.
+/// Every plugin under `root`, loaded or refused, in directory order: what `afk plugins` lists.
 fn placed_under(root: &Path) -> Vec<Placed> {
     let (plugins, _) = Plugins::load_from(root);
     let mut placed: Vec<Placed> = plugins
@@ -528,10 +528,10 @@ fn find_placed(root: &Path, placed: &[Placed], name: &str) -> Result<Placed, Plu
 /// How `update` came to a plugin whose manifest does not load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asked {
-    /// The operator typed its name: `afkd update NAME`, the same act as `afkd install NAME`,
+    /// The operator typed its name: `afk update NAME`, the same act as `afk install NAME`,
     /// so a name is all that is needed to look it up in the index.
     ByName,
-    /// A bare `afkd update` walked past it. Nobody named it, so the index is never asked.
+    /// A bare `afk update` walked past it. Nobody named it, so the index is never asked.
     InSweep,
 }
 
@@ -624,7 +624,7 @@ fn advance_one(
 }
 
 /// Advances the installed plugin `name`, as the configurations a daemon joined to an organization
-/// runs import it, from its recorded source as `afkd update <name>` does: the same fetch, the same
+/// runs import it, from its recorded source as `afk update <name>` does: the same fetch, the same
 /// version gate and the same placement, the installed-for mark kept. Its new version is checked
 /// against `configurations`, each the name and files of one that imports it, loaded knowing the
 /// agent kinds `agents`, in place of the config of record: one that gains a load error refuses
@@ -1050,7 +1050,7 @@ impl Drop for StagingDir {
     }
 }
 
-/// What `afkd install` was asked for: the word, the source it means, and whether the index
+/// What `afk install` was asked for: the word, the source it means, and whether the index
 /// decided that. Decided from the string and one `exists` probe, never the network, so every
 /// URL and real path installs with the index down.
 struct Requested {
@@ -1633,7 +1633,7 @@ name = "linear"
 version = "{version}"
 proto = 2
 shape = "{shape}"
-# Rewritten by `afkd install` to whatever it actually resolved:
+# Rewritten by `afk install` to whatever it actually resolved:
 source = "https://github.com/example/afkd-linear"
 exec = "afkd-linear"
 {build_line}

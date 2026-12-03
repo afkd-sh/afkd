@@ -46,7 +46,7 @@ impl UreqHttp {
     }
 
     /// A client that sends through the proxy the daemon's environment names: `*_PROXY`,
-    /// minus the hosts `NO_PROXY` lists, as `afkd install`'s fetch does.
+    /// minus the hosts `NO_PROXY` lists, as `afk install`'s fetch does.
     #[must_use]
     pub fn from_env() -> Self {
         Self::new(ureq::Proxy::try_from_env())

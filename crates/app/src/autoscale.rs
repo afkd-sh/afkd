@@ -623,7 +623,7 @@ impl Autoscale {
         }
     }
 
-    /// Drops a retired or crashed ephemeral from the supervisor, `afkd status` and the
+    /// Drops a retired or crashed ephemeral from the supervisor, `afk status` and the
     /// dashboard, on its `Stopped` edge, with the pool lock released.
     fn drop_member(&self, name: &str, reason: &str) {
         self.control.send(ServiceControl::Remove(name.to_owned()));
@@ -3716,7 +3716,7 @@ mod tests {
 
     #[test]
     fn a_retire_takes_the_copy_out_of_afkd_status() {
-        // The status snapshot is `afkd status`'s only source, so a retired copy has to
+        // The status snapshot is `afk status`'s only source, so a retired copy has to
         // leave it — otherwise the dashboard drops the card and the CLI still lists it.
         let dir = tempfile::TempDir::new().unwrap();
         let h = Harness::new(POOLED);

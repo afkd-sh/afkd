@@ -90,7 +90,7 @@ fn sweeps_a_target_afkd_and_spares_a_differently_pathed_one() {
     // The leaked test daemon: exactly `<root>/target/<profile>/afkd`.
     let target_dir = root.path().join("target").join("debug");
     // The control: same binary, same name, a path OUTSIDE `target/` — a production
-    // `~/.local/bin/afkd` / `afkd top` stand-in the sweep must never touch.
+    // `~/.local/bin/afkd` / `afk top` stand-in the sweep must never touch.
     let control_dir = root.path().join("other");
 
     let mut swept = plant_afkd(&target_dir);

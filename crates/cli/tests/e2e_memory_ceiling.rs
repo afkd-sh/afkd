@@ -13,7 +13,7 @@
 //! `AFKD_LIVE_SANDBOX=require` does for the bwrap tests. CI sets it, since the runner is the
 //! only host these cases run on: a skip there would pass as green, so a green Test step
 //! would prove nothing. Every child process the cases start runs against a deadline, and
-//! every failure prints the run logs, `afkd runs` and `daemon.log` it saw.
+//! every failure prints the run logs, `afk runs` and `daemon.log` it saw.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -276,9 +276,8 @@ impl Unit {
 
     /// [`try_afkd`](Self::try_afkd), panicking with the daemon's log when it gives no answer.
     fn afkd(&self, args: &[&str], budget: Duration) -> Output {
-        self.try_afkd(args, budget).unwrap_or_else(|why| {
-            panic!("afkd {args:?}: {why}\ndaemon.log:\n{}", self.daemon_log())
-        })
+        self.try_afkd(args, budget)
+            .unwrap_or_else(|why| panic!("afk {args:?}: {why}\ndaemon.log:\n{}", self.daemon_log()))
     }
 
     /// `systemctl --user ARGS UNIT`'s trimmed stdout, `Err` when it gives no answer within
@@ -328,7 +327,7 @@ impl Unit {
     }
 
     /// What a failing case saw, for its message: for each of `services` every
-    /// `runs/<service>/*/run.log` and `afkd runs <service>`, then `daemon.log` and the run
+    /// `runs/<service>/*/run.log` and `afk runs <service>`, then `daemon.log` and the run
     /// leaves. Each call it makes is bounded by [`SEEN_BUDGET`] and a failure of one is
     /// printed in its place, so this never hangs or panics.
     fn seen(&self, services: &[&str]) -> String {
@@ -359,7 +358,7 @@ impl Unit {
                 ),
                 Err(why) => why,
             };
-            let _ = writeln!(out, "--- afkd runs {service}:\n{listing}");
+            let _ = writeln!(out, "--- afk runs {service}:\n{listing}");
         }
         let _ = writeln!(out, "--- daemon.log:\n{}", self.daemon_log());
         let leaves = match self.leaves(SEEN_BUDGET) {
@@ -388,7 +387,7 @@ impl Unit {
         }
     }
 
-    /// `afkd runs SERVICE`, waited for until its newest row reads `outcome`, for up to
+    /// `afk runs SERVICE`, waited for until its newest row reads `outcome`, for up to
     /// [`BUDGET`] in all. The deadline is checked before each call, and a call is only made
     /// with at least [`MIN_CALL`] left, so a plain timeout returns the last real answer and
     /// only a client that gave no answer in a meaningful share of the budget is reported as
@@ -459,7 +458,7 @@ fn one_run_over_its_ceiling_dies_alone() {
     );
     for service in ["hog", "calm"] {
         let out = unit.afkd(&["run", service], BUDGET);
-        assert!(out.status.success(), "afkd run {service}: {out:?}");
+        assert!(out.status.success(), "afk run {service}: {out:?}");
     }
     let services = ["hog", "calm"];
 
@@ -475,7 +474,7 @@ fn one_run_over_its_ceiling_dies_alone() {
         runs.lines()
             .nth(1)
             .is_some_and(|row| row.ends_with("failed")),
-        "hog's newest run failed; afkd runs hog said:\n{runs}\n{}",
+        "hog's newest run failed; afk runs hog said:\n{runs}\n{}",
         unit.seen(&services)
     );
 
@@ -488,7 +487,7 @@ fn one_run_over_its_ceiling_dies_alone() {
     let runs = unit.wait_for_outcome("calm", "ok");
     assert!(
         runs.lines().nth(1).is_some_and(|row| row.ends_with("ok")),
-        "calm's newest run is ok; afkd runs calm said:\n{runs}\n{}",
+        "calm's newest run is ok; afk runs calm said:\n{runs}\n{}",
         unit.seen(&services)
     );
 
@@ -516,7 +515,7 @@ fn a_run_cannot_swap_past_its_ceiling() {
     let unit = Unit::start();
     for service in ["held", "free"] {
         let out = unit.afkd(&["run", service], BUDGET);
-        assert!(out.status.success(), "afkd run {service}: {out:?}");
+        assert!(out.status.success(), "afk run {service}: {out:?}");
     }
     let services = ["held", "free", "hog"];
     let deadline = Instant::now() + BUDGET;
@@ -570,7 +569,7 @@ fn a_run_cannot_swap_past_its_ceiling() {
         );
     }
     let out = unit.afkd(&["run", "hog"], BUDGET);
-    assert!(out.status.success(), "afkd run hog: {out:?}");
+    assert!(out.status.success(), "afk run hog: {out:?}");
     assert!(
         unit.run_log_with("hog", "out of memory: killed at its 64M memory ceiling")
             .is_some(),

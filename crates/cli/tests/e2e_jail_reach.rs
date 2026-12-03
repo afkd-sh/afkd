@@ -15,7 +15,7 @@
 //! and a plugin action (called from inside the jail, appending to the marker) are cases too.
 //!
 //! The confined test is gated on a host that confines (`bwrap` and usable unprivileged user
-//! namespaces); the always-on test and `afkd validate` of the generated config run everywhere.
+//! namespaces); the always-on test and `afk validate` of the generated config run everywhere.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

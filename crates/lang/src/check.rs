@@ -147,7 +147,7 @@ pub struct Checked {
     /// The shape of the type each `inspect` of a test is passed (§3.8), by file and the call's
     /// span: what tells the writer a `str` that is a member from one that is not.
     pub(crate) inspected: Inspected,
-    /// The type of each top-level constant, by its package and name: what `afkd doc` shows
+    /// The type of each top-level constant, by its package and name: what `afk doc` shows
     /// beside the value the resolver read. Empty unless [`check_with_const_types`] checked:
     /// a load that runs a config has no use for them, and a config of thousands of deep
     /// constants would hold a second copy of their types.
@@ -200,7 +200,7 @@ pub fn check<'p>(
     check_stages(program, resolved, opts, false)
 }
 
-/// [`check`], which also fills [`Checked::const_types`]: what `afkd doc` asks for.
+/// [`check`], which also fills [`Checked::const_types`]: what `afk doc` asks for.
 #[must_use]
 pub fn check_with_const_types<'p>(
     program: &'p Program,
@@ -2768,7 +2768,7 @@ impl<'a> Checker<'a> {
         sig
     }
 
-    /// Top-level proc `decl`'s signature as `afkd doc` prints it, `apps.deploy(target: str)`;
+    /// Top-level proc `decl`'s signature as `afk doc` prints it, `apps.deploy(target: str)`;
     /// `None` for a local proc and a proc of a test file, which it has no entry for.
     fn written_proc(&self, file: FileId, decl: &ast::Decl, proc: &Proc) -> Option<String> {
         if self
@@ -2781,7 +2781,7 @@ impl<'a> Checker<'a> {
         }
         let pkg = self.sites.get(&key(decl))?.pkg;
         let package = self.program.packages.get(pkg)?;
-        // `afkd doc` has no entry for what a test file declares.
+        // `afk doc` has no entry for what a test file declares.
         if package.files.iter().any(|f| f.id == file && f.test) {
             return None;
         }
@@ -9742,7 +9742,7 @@ impl<'a> Checker<'a> {
             .iter()
             .filter(|name| name.kind == kind)
             .collect();
-        // A lane is matched as `afkd queue` matches one, by its folded name.
+        // A lane is matched as `afk queue` matches one, by its folded name.
         let declares = |written: &str| {
             names.iter().any(|name| match kind {
                 DefKind::Queue => fold_name(&name.identity) == fold_name(written),
@@ -10558,7 +10558,7 @@ fn value_sig(sig: &ProcSig) -> Signature {
     }
 }
 
-/// `diag` with a note that writes the callee's signature as `afkd doc` prints it, when it
+/// `diag` with a note that writes the callee's signature as `afk doc` prints it, when it
 /// has an entry there.
 fn signed(diag: Diagnostic, sig: &Signature) -> Diagnostic {
     match &sig.written {
@@ -10744,7 +10744,7 @@ pub(crate) fn plugin_type_value(
 }
 
 /// What a call of the plugin action or withable the manifest declares as `call` binds
-/// against (§16.3): its parameters as declared, returning `ret`, written as `afkd doc`
+/// against (§16.3): its parameters as declared, returning `ret`, written as `afk doc`
 /// writes it, `written`.
 fn plugin_sig(call: &CallSchema, ret: Type, written: String) -> Signature {
     let params = call

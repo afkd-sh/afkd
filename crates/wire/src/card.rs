@@ -1,6 +1,6 @@
 //! The `validate` findings card, composed: what each row says, apart from how the CLI writes
 //! it. Every word comes from the config core's own accessors, so presentation only prints.
-//! A composed [`ValidateCard`] is plain strings and counts, so it is also what `afkd @host
+//! A composed [`ValidateCard`] is plain strings and counts, so it is also what `afk @host
 //! validate` sends: the daemon composes it off its own config and the client renders it
 //! through the one local renderer, so byte-identity is structural. A broken plugin manifest
 //! leads the card, since it is often why a row below says a kind is unknown. A v2 fault's
@@ -21,7 +21,7 @@ use crate::runs::plural;
 pub struct ValidationReport {
     /// Every accumulated fault, located in its source file, in discovery order.
     pub errors: Vec<Finding>,
-    /// The load's lint findings, ordered by file and position, which only `afkd lint` prints.
+    /// The load's lint findings, ordered by file and position, which only `afk lint` prints.
     pub lints: Vec<LintFinding>,
     /// Whether a fatal fault cut the scan short, so the count is not exhaustive.
     pub stopped_early: bool,
@@ -152,7 +152,7 @@ pub fn card_rows(errors: &[Finding], root: &str) -> Vec<CardRow> {
 /// JSON form, the count and the wire card keep every finding.
 pub const MAX_ERRORS_PER_FILE: usize = 200;
 
-/// The line standing for a file's errors past the cap, shared with `afkd fmt`.
+/// The line standing for a file's errors past the cap, shared with `afk fmt`.
 #[must_use]
 pub fn more_errors_line(file: &str, more: usize) -> String {
     format!("... and {more} more in {file}")

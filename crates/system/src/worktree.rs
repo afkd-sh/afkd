@@ -25,7 +25,7 @@ const WORKTREE_DIR: &str = ".afkd/worktrees";
 // A worktree's store lives outside its checkout, so a confined spawn is granted the
 // commondir read-write to commit. Inside it these three are carved read-only: a confined
 // agent that planted a hook, or set `core.hooksPath`, `filter.*` or `core.fsmonitor`,
-// would get code execution in the unconfined git afkd runs around the repo.
+// would get code execution in the unconfined git the daemon runs around the repo.
 
 /// The hooks dir inside the commondir, carved read-only.
 const HOOKS_SUBPATH: &str = "hooks";

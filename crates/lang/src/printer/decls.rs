@@ -1,4 +1,4 @@
-//! The declarations of a config tree, as far as `afkd fmt` can see them: what it reads to
+//! The declarations of a config tree, as far as `afk fmt` can see them: what it reads to
 //! judge whether the struct a top-level constant's literal names may be written as the
 //! header of a settings body (§5.3). The judging is the resolver's own,
 //! [`header_read`], with this index answering where a name is
@@ -16,7 +16,7 @@ use crate::package::{check_path, is_script_file, is_test_name, leaf, FileId};
 use crate::parser::parse;
 use crate::resolve::{header_read, AliasEnds, BodyHeader};
 
-/// The package files of a config tree and the declarations in them, which `afkd fmt` reads
+/// The package files of a config tree and the declarations in them, which `afk fmt` reads
 /// to tell a struct a settings body may name from any other name.
 ///
 /// A file is indexed in the package of its directory, `""` for the config root, and a

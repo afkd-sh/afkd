@@ -620,7 +620,7 @@ fn bare_run_bootstraps_home_then_supervises() {
         Some(0),
         "SIGINT drains the seeded run → exit 0"
     );
-    // The status file outlives the daemon by design (ADR-0059) — `afkd status` crosses
+    // The status file outlives the daemon by design (ADR-0059) — `afk status` crosses
     // it against the run-lock to report "not running". A clean drain now stamps the exit
     // into it, so a raw read of the dead daemon's file is self-describing rather than
     // frozen mid-state with a live-looking pid. Read the post-drain file and prove the
@@ -731,7 +731,7 @@ s :: service(bogus) {
 #[test]
 fn doctor_prints_no_lint_finding() {
     // A config that is VALID but breaks a lint rule (an agent on a model afkd does not know)
-    // prints the host readiness section and no finding: a guess is `afkd lint`'s, not
+    // prints the host readiness section and no finding: a guess is `afk lint`'s, not
     // `doctor`'s. The `claude` agent declares a `claude` executable probe, so running under
     // an empty PATH fails it (exit 3) and the host section is non-trivial.
     //
@@ -1138,7 +1138,7 @@ fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe
 #[test]
 fn lint_finds_only_a_skill_nothing_supplies() {
     // ADR-0017 §5, ADR-0082 amendment: the load may not stat, so a skill name no installed
-    // plugin carries is an `unknown-skill` finding of `afkd lint`, never an error, since a
+    // plugin carries is an `unknown-skill` finding of `afk lint`, never an error, since a
     // skills root on the running host may still hold it, placed at the name in the list.
     // `validate` prints none of it: its stderr is byte-empty either way. The suppression set
     // is an EXACT inventory, not a prefix rule: a plugin's skill named by its bare leaf
@@ -1195,7 +1195,7 @@ fn lint_finds_only_a_skill_nothing_supplies() {
 
 #[test]
 fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
-    // End to end: a name no installed plugin carries but a physical skills root DOES. `afkd lint`
+    // End to end: a name no installed plugin carries but a physical skills root DOES. `afk lint`
     // finds it (the load may not stat, so it cannot know better) while `validate` passes it
     // silently and `doctor`, which may stat, passes it: an operator whose skills live in
     // `~/.config/afkd/skills` is nudged, never blocked.
@@ -1266,7 +1266,7 @@ fn doctor_reads_skill_executables_only_inside_the_frontmatter_fence() {
 
 #[test]
 fn trace_renders_a_run_by_path_and_by_service_run() {
-    // ADR-0068 decision 5, ADR-0075 corrected: `afkd trace` renders a past run's tree to
+    // ADR-0068 decision 5, ADR-0075 corrected: `afk trace` renders a past run's tree to
     // stdout with NO daemon and NO socket, from the committed fixture named two ways — as a
     // file path, which needs no anchor at all (`cmd_in` removes every one), and as
     // `<service>/<run>` under the **state** directory's `runs/`, planted beneath a
@@ -1378,7 +1378,7 @@ fn assert_piped_output_ignores_term(home: &TempDir, args: &[&str], code: i32) {
 
 #[test]
 fn piped_output_is_byte_identical_with_and_without_term() {
-    // `afkd doctor > f` from a shell with `TERM` set must produce a file with no ANSI
+    // `afk doctor > f` from a shell with `TERM` set must produce a file with no ANSI
     // escapes; assert_cmd gives the child a pipe, so this *is* the redirect. `doctor` on a
     // clean interval-only config (zero probes, exit 0) is the stdout half; `validate` on an
     // invalid one (its §18.1 finding on stderr, the `✗ invalid` verdict on stdout, whose
@@ -1386,13 +1386,13 @@ fn piped_output_is_byte_identical_with_and_without_term() {
     for (config, verb, code) in [(VALID, "doctor", 0), (INVALID, "validate", 1)] {
         assert_piped_output_ignores_term(&home_with_config(config), &[verb], code);
     }
-    // A script's type error and `afkd fmt`'s syntax errors, each a §18.1 diagnostic on stderr.
+    // A script's type error and `afk fmt`'s syntax errors, each a §18.1 diagnostic on stderr.
     for (args, code) in [(&["typed.afk"][..], 1), (&["fmt", "broken.afk"], 1)] {
         assert_piped_output_ignores_term(&diagnostic_home(), args, code);
     }
 }
 
-/// Spawns `afkd validate` with `HOME`/CWD at `home`, **stdout on a pty slave** and
+/// Spawns `afk validate` with `HOME`/CWD at `home`, **stdout on a pty slave** and
 /// **stderr on an ordinary pipe** — the mixed shape that proves the two streams are
 /// decided from their own handles. `NO_COLOR` is removed, then `env` is applied on top.
 /// The parent's copy of the slave fd is dropped with the `Command`, so a post-exit drain
@@ -1414,7 +1414,7 @@ fn spawn_validate_with_stdout_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (D
         .stdin(Stdio::null())
         .stdout(Stdio::from(slave))
         .stderr(Stdio::piped());
-    let child = Daemon::new(cmd.spawn().expect("spawn afkd validate"));
+    let child = Daemon::new(cmd.spawn().expect("spawn afk validate"));
     // `cmd` still holds the slave fd it dup'd into the child; while any copy stays open
     // the master never sees end-of-stream. Drop it before anyone reads the master.
     drop(cmd);
@@ -1487,13 +1487,13 @@ fn no_color_suppresses_colour_on_a_tty_stdout() {
 const TYPE_ERROR_SCRIPT: &str =
     "import \"std:io\"\n\nmain :: proc(args: list[str]) {\n  f := 1\n  io.println(f)\n}\n";
 
-/// A script beside a service, which it skips, an `afkd lint` finding; it prints on stdout only.
+/// A script beside a service, which it skips, an `afk lint` finding; it prints on stdout only.
 const SKIPPING_SCRIPT: &str = "import \"afkd\"; import \"std:io\"; import \"svc:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nmain :: proc(args: list[str]) {\n  io.println(\"日本 ✓\")\n}\n";
 
-/// A file `afkd fmt` refuses: a dangling operator, then an unterminated string with a hint.
+/// A file `afk fmt` refuses: a dangling operator, then an unterminated string with a hint.
 const SYNTAX_ERRORS: &str = "x :: 1 +\ny :: \"媒体 open\n";
 
-/// A lane nothing can run on, an `afkd lint` finding with a note and a hint.
+/// A lane nothing can run on, an `afk lint` finding with a note and a hint.
 const PAUSED_LANE: &str = "stray_lane :: queue { capacity 0 }\n";
 
 /// Each command that prints a diagnostic, run in a fresh [`diagnostic_home`]: its arguments,
@@ -1526,7 +1526,7 @@ const BOLD_HINT: &str = "\x1b[0m\x1b[1m\x1b[32mhint:\x1b[0m";
 const BOLD_LOCATION: &str = "\x1b[0m\x1b[1mbad.afk:3:1\x1b[0m";
 
 /// A home whose daemon config is [`VALID`], with the files [`DIAGNOSTIC_RUNS`] name beside it.
-/// Each file `afkd lint` reads sits in a directory of its own, since a daemon config's load
+/// Each file `afk lint` reads sits in a directory of its own, since a daemon config's load
 /// reads every file beside its entry.
 fn diagnostic_home() -> TempDir {
     let home = home_with_config(VALID);
@@ -1590,7 +1590,7 @@ fn diagnostics_stay_plain_on_a_dumb_or_no_color_tty() {
 // [`spawn_bare`] and drives shutdown with [`kill_with`], synchronizing on on-disk
 // markers ([`wait_path`]) rather than fixed sleeps. Timings are generous to stay
 // robust on a loaded machine. (The live dashboard's `q`/`q`,`q`,`y` quit keys are the
-// `afkd top` client's front-end for the same supervisor contract, ADR-0060 [D3].)
+// `afk top` client's front-end for the same supervisor contract, ADR-0060 [D3].)
 
 /// The **master** of a pseudo-terminal whose slave is handed to a spawned child as a
 /// tty-shaped fd (e.g. its stderr, so colour auto-detection sees a terminal). Reading it
@@ -1754,7 +1754,7 @@ worker :: service(interval) {
 #[test]
 fn run_and_validate_render_the_identical_card_for_a_trigger_fault() {
     // A trigger (webhook) missing its required `secret` is a load fault, and
-    // `run_mode` validates up front, so a headless `afkd` run and `afkd validate` render
+    // `run_mode` validates up front, so a headless `afkd` run and `afk validate` render
     // byte-for-byte the SAME findings — stdout, stderr, and exit code all equal.
     let home = home_with_config(
         r#"import "afkd"; import "svc:webhook"
@@ -1784,7 +1784,7 @@ s :: service(webhook) {
 #[test]
 fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
     // The lowering renames a webhook's `secret` to `id` and an fswatch's `match` to `glob`;
-    // every finding on those settings, `validate`'s and `afkd lint`'s, still
+    // every finding on those settings, `validate`'s and `afk lint`'s, still
     // names the key the config wrote.
     // The message after the `daemon.afk:<line>` location never holds the lowered key as a
     // word, so a reader is never sent looking for a setting the config does not have.
@@ -1952,7 +1952,7 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
 
     std::fs::write(
         conf_dir.join("daemon.afk"),
-        "#!/usr/bin/env afkd\n// 監視\nimport \"afkd\"\nimport \"svc:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
+        "#!/usr/bin/env afk\n// 監視\nimport \"afkd\"\nimport \"svc:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
     )
     .expect("write daemon.afk");
     std::fs::write(conf_dir.join("top.conf"), "endpoint \"orion:8788\"\n").expect("top.conf");

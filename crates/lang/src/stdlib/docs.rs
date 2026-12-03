@@ -1,4 +1,4 @@
-//! A std package's entries for `afkd doc`: its functions and its types, worded from the same
+//! A std package's entries for `afk doc`: its functions and its types, worded from the same
 //! tables the lexicon prints, so the command, the lexicon and the reference say one thing.
 
 use std::fmt::Write as _;
@@ -147,7 +147,7 @@ mod tests {
     }
 
     /// The text a load error about a call writes under it is the entry's signature, for every
-    /// function of every package, so the error and `afkd doc` print one datum.
+    /// function of every package, so the error and `afk doc` print one datum.
     #[test]
     fn every_function_signature_is_written_as_its_entry_is() {
         let agents = crate::agent::fixture();

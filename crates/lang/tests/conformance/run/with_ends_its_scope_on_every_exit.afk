@@ -22,7 +22,7 @@ site :: service(manual) {
   }
 }
 
-// The `return` is the exit under test, so afkd fmt leaves it.
+// The `return` is the exit under test, so afk fmt leaves it.
 // fmt: off
 tidy :: proc() {
   with env.vars({ CASE_A: "proc" }) {

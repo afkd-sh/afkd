@@ -160,7 +160,7 @@ impl Stretch {
     }
 }
 
-/// How the printer read the markers of a file, so `afkd lint` can tell the ones it reads
+/// How the printer read the markers of a file, so `afk lint` can tell the ones it reads
 /// as plain comments.
 #[derive(Debug, Default)]
 pub(super) struct Reading {

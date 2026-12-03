@@ -1,5 +1,5 @@
 //! The daemon's [`RunTimes`]: how long each service typically runs, for a graceful quit,
-//! read from the run corpus `afkd runs` lists and the status model's last run time.
+//! read from the run corpus `afk runs` lists and the status model's last run time.
 
 use std::path::PathBuf;
 use std::sync::Arc;

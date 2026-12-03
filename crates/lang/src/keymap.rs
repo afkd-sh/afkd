@@ -1,5 +1,5 @@
 //! The process-wide TUI keymap. [`DEFAULT_KEYS`] is the whole vocabulary: the stock keymap,
-//! the legal `(scope, action)` set and the scope shape. `afkd top`'s keys are built in, so
+//! the legal `(scope, action)` set and the scope shape. `afk top`'s keys are built in, so
 //! every keymap the dashboard runs is the [`Default`]; the `testutil` feature adds a rebound
 //! one, which a test uses to prove a surface reads its keys from the keymap.
 

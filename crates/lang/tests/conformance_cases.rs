@@ -46,7 +46,7 @@ pub(crate) fn agents() -> &'static [AgentDecl] {
 }
 
 /// The topic folder of hostile inputs, which [`cases`] leaves out: the cli crate's
-/// `tests/adversarial.rs` runs each as a child `afkd validate` under a time and memory
+/// `tests/adversarial.rs` runs each as a child `afk validate` under a time and memory
 /// bound, so a hang or a blow-up fails its case and not the runner.
 pub(crate) const ADVERSARIAL: &str = "adversarial";
 

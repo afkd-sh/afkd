@@ -1,4 +1,4 @@
-//! `afkd self-uninstall`: find everything afkd left on this machine and remove it item by
+//! `afk self-uninstall`: find everything afkd left on this machine and remove it item by
 //! item, leaving nothing but the operator's configuration. A read-only survey, then the
 //! daemon stopped, then one removal per chosen [`Item`], in the order the verb asks: run
 //! worktrees and branches per repository (found from the run history's traces, so surveyed
@@ -1074,7 +1074,7 @@ enum LockHolder {
     Unknown,
 }
 
-/// Probes `<state dir>/lock` the way `afkd status` does — opens it without creating it and
+/// Probes `<state dir>/lock` the way `afk status` does — opens it without creating it and
 /// tries the `flock` — but keeps "held, pid unreadable" apart from "free".
 fn lock_holder(state_dir: &Path) -> LockHolder {
     let lock = state_dir.join(paths::RUN_LOCK_FILENAME);

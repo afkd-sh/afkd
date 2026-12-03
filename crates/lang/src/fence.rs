@@ -2,7 +2,7 @@
 //! do: the [`Shape`] a block declares in its `<!-- validate: … -->` line, the [`Frame`] a
 //! partial block is checked inside, the stand-in plugins, and the check itself, with every
 //! diagnostic mapped back into the block's text. It runs the language pipeline over files
-//! held in memory, so it runs in a browser, and is a subset of `afkd validate`: lowering
+//! held in memory, so it runs in a browser, and is a subset of `afk validate`: lowering
 //! and the app's wiring checks are not run. [`check`] and [`build_tree`] evaluate the
 //! config as a machine's load does; [`check_types`] only types a tree, and runs and
 //! evaluates none of it. [`answer_check`] and [`answer_tokenize`] are the JSON protocol
@@ -284,7 +284,7 @@ impl Frame {
     }
 }
 
-/// `block` of `shape` in `afkd fmt`'s style, only the block's own lines handed back, in a load
+/// `block` of `shape` in `afk fmt`'s style, only the block's own lines handed back, in a load
 /// that knows the agent kinds `agents`. A `decl` block is formatted alone, since the printer
 /// only parses and its import hoisting would interleave the frame's definitions. A `steps`
 /// block is formatted in its slot, indented first so a `$` line's continuation comes back as
@@ -383,7 +383,7 @@ impl Found {
     }
 }
 
-/// Checks `input` against `plugins`, as `afkd validate` would with them installed (up to
+/// Checks `input` against `plugins`, as `afk validate` would with them installed (up to
 /// what this crate holds; see the module doc): every error and warning, in order of file
 /// and then position. `env.get("HOME")` reads [`DOC_HOME`], each of the [`DOC_SECRETS`]
 /// reads [`DOC_SECRET`], and every other name is unset. An import of the block that nothing
@@ -550,10 +550,10 @@ fn tree_found(program: &Program, diagnostics: Vec<FileDiagnostic>) -> Vec<Found>
 
 /// Loads, resolves and checks the tree `files` with `plugins` installed and `env` the
 /// environment and `zone` the zone of the `time` calculators, and builds it when that is
-/// clean, as `afkd validate` does: the program, every diagnostic, ordered by file, then by
+/// clean, as `afk validate` does: the program, every diagnostic, ordered by file, then by
 /// where it starts, the `unused-import` findings of a tree with no error among them, the IR
 /// when it built, and the `unused-declaration` and `needless-return` findings of such a tree,
-/// which only `afkd lint` reads. `by_hand` loads the entry
+/// which only `afk lint` reads. `by_hand` loads the entry
 /// file as `afkd FILE` runs it (reference §18). Under [`Evaluation::TypesOnly`] nothing is
 /// evaluated and nothing is built. `tests` says what the load does with test files and test
 /// blocks (§3.8).

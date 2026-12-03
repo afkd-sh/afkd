@@ -149,7 +149,7 @@ impl PluginKind {
     }
 }
 
-/// One installed plugin as `afkd plugins` lists it.
+/// One installed plugin as `afk plugins` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledPlugin {
     /// The path it lives at under the plugins root.
@@ -182,7 +182,7 @@ pub struct InstalledPlugin {
 }
 
 /// A plugin whose directory holds a manifest this afkd refuses: installed, but loaded as
-/// nothing. `afkd plugins` lists it and `afkd update` restores it.
+/// nothing. `afk plugins` lists it and `afk update` restores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedPlugin {
     /// The path it lives at under the plugins root, as a loaded plugin's name is.
@@ -763,7 +763,7 @@ pub(crate) fn one_line(problem: &str) -> String {
         .join(" ")
 }
 
-/// What `afkd plugins` prints: the listing, and one fault per broken manifest.
+/// What `afk plugins` prints: the listing, and one fault per broken manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginsReport {
     /// The lines to print, header first.
@@ -793,7 +793,7 @@ fn supplies(row: &InstalledPlugin) -> String {
     }
 }
 
-/// Composes the `afkd plugins` listing from what is installed under one root: the plugins that
+/// Composes the `afk plugins` listing from what is installed under one root: the plugins that
 /// load and the ones that do not, merged in directory order.
 pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
     let loaded = plugins.installed().len();
@@ -856,7 +856,7 @@ pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> Plugi
     }
 }
 
-/// One fault as `afkd plugins` reports it: the manifest path, then the problem.
+/// One fault as `afk plugins` reports it: the manifest path, then the problem.
 fn fault_line(error: &ConfigError) -> String {
     match error {
         ConfigError::PluginManifest { path, problem } => {
@@ -866,7 +866,7 @@ fn fault_line(error: &ConfigError) -> String {
     }
 }
 
-/// The `afkd plugins` backend: discover and list what is installed here. Purely local, so
+/// The `afk plugins` backend: discover and list what is installed here. Purely local, so
 /// not a `query_*`; an absent root is zero rows, exit 0.
 #[must_use]
 pub fn installed_plugins() -> PluginsReport {
@@ -1597,7 +1597,7 @@ settings = ["port"]
     #[test]
     fn an_unscoped_manifest_lives_under_local_and_a_flat_one_still_loads() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        // Where `afkd install` puts an unscoped plugin: the manifest keeps its bare name.
+        // Where `afk install` puts an unscoped plugin: the manifest keeps its bare name.
         plant(
             tmp.path(),
             "@local/kanban",

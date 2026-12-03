@@ -1,4 +1,4 @@
-//! End-to-end **`afkd @host doctor`** tests (ADR-0014, ADR-0079 §2f): the readiness pass
+//! End-to-end **`afk @host doctor`** tests (ADR-0014, ADR-0079 §2f): the readiness pass
 //! driven as a real process against a real daemon over a real TCP bind.
 //!
 //! The sibling of `e2e_status.rs` / `e2e_runs.rs` — same two-home prologue, same `daemon_with`
@@ -194,8 +194,8 @@ fn empty_bin_dir() -> tempfile::TempDir {
 
 // --- the remote report is the local one, over both verdicts ------------------------------
 
-/// The whole feature in one comparison, run twice: `afkd doctor` on the daemon's own home and
-/// `afkd @127.0.0.1:<port> doctor` from a **second** home print byte-identical stdout and exit
+/// The whole feature in one comparison, run twice: `afk doctor` on the daemon's own home and
+/// `afk @127.0.0.1:<port> doctor` from a **second** home print byte-identical stdout and exit
 /// on the same code — once with the stub on `PATH` (both ready, 0) and once with an empty bin
 /// dir (both not ready, 3).
 ///
@@ -260,7 +260,7 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
 
 /// A jail with a memory ceiling, judged by a local pass, which is never the daemon its
 /// unit starts with `--managed` and so cannot tell whether the host's daemon could make
-/// cgroups: the row is indeterminate and the gate fails, pointing at `afkd @host doctor`,
+/// cgroups: the row is indeterminate and the gate fails, pointing at `afk @host doctor`,
 /// whether or not this host has a confinement backend, since the ceiling is judged first.
 /// The `memory` row says the runs are not capped, and is never what fails. Local only: the
 /// fixture's `PATH` holds its stubs alone, where a daemon finds no `bwrap` and refuses a
@@ -316,7 +316,7 @@ hog :: service(manual) {
 }
 
 /// A service placed by a machine's name, `on({"*": n(1)})`, is one the daemon of a machine not
-/// joined to afkd.sh runs none of, since it has no name in an organization: `afkd doctor` says so
+/// joined to afkd.sh runs none of, since it has no name in an organization: `afk doctor` says so
 /// in a not-ready row of its own, naming the service, and exits 3 on a host that is otherwise
 /// provisioned. The home holds no `cloud.json`.
 #[test]
@@ -391,8 +391,8 @@ fn a_remote_doctor_of_a_config_nested_to_the_bound_matches_the_local_one() {
 /// client that ran the pass **itself** and called it remote.
 ///
 /// The daemon's `PATH` carries the stub and the client's does not, and the client home holds
-/// its own copy of the very same config — so a local `afkd doctor` there is not-ready/3 while
-/// `afkd @host doctor` from that same directory, in that same environment, is ready/0. The two
+/// its own copy of the very same config — so a local `afk doctor` there is not-ready/3 while
+/// `afk @host doctor` from that same directory, in that same environment, is ready/0. The two
 /// answers differ by exactly one thing: which host was probed.
 #[test]
 fn a_remote_doctor_probes_the_daemons_host_not_the_clients() {

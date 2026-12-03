@@ -1,5 +1,5 @@
-//! The `afkd runs` read on both transports: this host's run corpus, or the same question
-//! asked of another daemon, chosen as `afkd top` chooses. As in `afkd status`, the remote
+//! The `afk runs` read on both transports: this host's run corpus, or the same question
+//! asked of another daemon, chosen as `afk top` chooses. As in `afk status`, the remote
 //! answer arrives behind the backfill burst and its stamps render on the daemon's own clock.
 //! An empty served listing can only be a garbled document, since the daemon refuses an
 //! unlistable corpus with its own reason, so it becomes a diagnostic, never a bare header.
@@ -13,10 +13,10 @@ use afkd_wire::runs::{self, render_runs, RunsReport, RUNS_LIMIT};
 
 use crate::dial;
 
-/// How long the daemon has to answer, as for `afkd status`; the listing is bounded work.
+/// How long the daemon has to answer, as for `afk status`; the listing is bounded work.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// What one `afkd runs` resolved to: a listing, or a diagnostic about the corpus or daemon.
+/// What one `afk runs` resolved to: a listing, or a diagnostic about the corpus or daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunsAnswer {
     /// The listing to print, on stdout; the command exits 0.
@@ -46,7 +46,7 @@ pub fn query_runs(service: Option<String>, target: Option<String>) -> RunsAnswer
 }
 
 /// The local read, with this machine's clock. It uses the default base and loads no config,
-/// as `afkd trace` does, so a relocated daemon answers "no run corpus" rather than a
+/// as `afk trace` does, so a relocated daemon answers "no run corpus" rather than a
 /// half-truth. A run still in flight is read off this process's temp dir, which is the
 /// daemon's when they share a `$TMPDIR`.
 fn local(service: Option<&str>) -> RunsAnswer {

@@ -1,4 +1,4 @@
-//! End-to-end **queue verb** tests (ADR-0079 §2e): `afkd queue [NAME] [CAPACITY]` driven as a
+//! End-to-end **queue verb** tests (ADR-0079 §2e): `afk queue [NAME] [CAPACITY]` driven as a
 //! real process against a real daemon over a real socket and a real TCP bind.
 //!
 //! The sibling of `e2e_control.rs`, and it shares that suite's observables: the process's own
@@ -126,7 +126,7 @@ fn free_loopback_port() -> u16 {
 // --- a widen admits the waiting run, and the audit records it ---------------------------
 
 /// The round trip an operator actually types. A lane of one with a run holding it and a
-/// second run parked at its door; one `afkd queue ops.heavy 2` and the waiter runs.
+/// second run parked at its door; one `afk queue ops.heavy 2` and the waiter runs.
 ///
 /// Three properties, which only mean anything together: the verb prints the capacity the lane
 /// **ended up at** and exits 0, the waiting run is admitted (a marker it could not otherwise
@@ -197,7 +197,7 @@ waiter :: service(manual) {
     );
 
     // The control audit carries the lane and the new capacity. The client number is
-    // deliberately not matched — the two `afkd run` invocations above each attached, so this
+    // deliberately not matched — the two `afk run` invocations above each attached, so this
     // client is not `#0`; the record's tail is the fact.
     assert!(
         log(dir.path()).contains(&format!(": queue {LANE} capacity 2")),
@@ -228,9 +228,9 @@ fn a_bad_capacity_refuses_before_anything_dials() {
         assert_eq!(
             code,
             Some(2),
-            "`afkd queue {LANE} {capacity:?}` is a usage error; stdout=\n{out}\nstderr=\n{err}"
+            "`afk queue {LANE} {capacity:?}` is a usage error; stdout=\n{out}\nstderr=\n{err}"
         );
-        assert_eq!(err, expected, "`afkd queue {LANE} {capacity:?}`");
+        assert_eq!(err, expected, "`afk queue {LANE} {capacity:?}`");
         assert!(out.is_empty(), "a refusal says nothing on stdout: {out}");
     }
 }
@@ -270,7 +270,7 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn afkd queue");
+    let mut child = cmd.spawn().expect("spawn afk queue");
     {
         use std::io::Write as _;
         let mut stdin = child.stdin.take().expect("the child's stdin is piped");
@@ -316,7 +316,7 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
 /// which returns `Ready` only after the apply, and no service thread exists in that window.
 ///
 /// **The negative assertion is guarded, and by the sharpest guard available:** after the
-/// absence window the *same live daemon* is unpaused with `afkd queue ops.heavy 1`, and the
+/// absence window the *same live daemon* is unpaused with `afk queue ops.heavy 1`, and the
 /// marker must then appear. Same process, same config, same trigger — the only thing that
 /// changed is the lane — so the earlier absence is attributable to the pause and to nothing
 /// else. A second daemon booted at capacity 1 would prove less.
@@ -407,7 +407,7 @@ blocker :: service(manual) {
 }
 "#;
 
-/// `afkd runs blocker`'s newest row, once `wanted` holds of it, up to [`BUDGET`]. `endpoint`
+/// `afk runs blocker`'s newest row, once `wanted` holds of it, up to [`BUDGET`]. `endpoint`
 /// asks that daemon from `dir`, a client home of its own, where the row follows the daemon's
 /// line and the header.
 fn blocker_outcome(
@@ -436,7 +436,7 @@ fn blocker_outcome(
     }
 }
 
-/// `afkd runs blocker`'s refusal once it lists no run, up to [`BUDGET`]: `(exit code, stdout,
+/// `afk runs blocker`'s refusal once it lists no run, up to [`BUDGET`]: `(exit code, stdout,
 /// stderr)` of the last try.
 fn blocker_unlisted(
     dir: &std::path::Path,
@@ -459,9 +459,9 @@ fn blocker_unlisted(
 }
 
 /// While a lane member holds the lane, the run's step before the block has run, the block's has
-/// not, and every surface reads the run as waiting on the lane: the daemon's transcript, `afkd
+/// not, and every surface reads the run as waiting on the lane: the daemon's transcript, `afk
 /// runs`' OUTCOME on this host and asked of the daemon from a client home whose own `TMPDIR`
-/// holds nothing, `afkd trace` of the run, `status.json` and the `afkd status` line. The run
+/// holds nothing, `afk trace` of the run, `status.json` and the `afk status` line. The run
 /// keeps no dir of its own, so each read finds it in the live base. Released, the block runs
 /// and so does the step after it, and the run ends clean, so it lists nowhere.
 #[test]
@@ -518,13 +518,13 @@ fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
     let row = blocker_outcome(dir.path(), None, waiting);
     assert!(
         waiting(&row),
-        "`afkd runs` does not read the run as waiting: {row:?}"
+        "`afk runs` does not read the run as waiting: {row:?}"
     );
     let client = client_home();
     let remote = blocker_outcome(client.path(), Some(&endpoint), waiting);
     assert!(
         waiting(&remote),
-        "`afkd @{endpoint} runs` does not read the run as waiting: {remote:?}"
+        "`afk @{endpoint} runs` does not read the run as waiting: {remote:?}"
     );
     let run = row
         .split_whitespace()
@@ -544,11 +544,7 @@ fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
         "the run in flight is not in the live base: {run}"
     );
     let (code, tree, err) = afkd(dir.path(), &["trace", &format!("blocker/{run}")]);
-    assert_eq!(
-        code,
-        Some(0),
-        "`afkd trace` of the live run; stderr=\n{err}"
-    );
+    assert_eq!(code, Some(0), "`afk trace` of the live run; stderr=\n{err}");
     // The run's root and the step that ran; the wait on the lane draws no line.
     for node in ["on_run", "touch before.marker"] {
         assert!(
@@ -612,7 +608,7 @@ fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
     drain(daemon);
 }
 
-/// A block on a paused lane waits though nobody holds the lane, and `afkd queue` lets it in:
+/// A block on a paused lane waits though nobody holds the lane, and `afk queue` lets it in:
 /// the same capacity call `afkd.set_capacity` ends in.
 #[test]
 fn a_with_queue_block_on_a_paused_lane_waits_for_afkd_queue() {
@@ -851,7 +847,7 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
 /// A manual service off the lane that reads [`LANE`]'s capacity, sets it from code, reads it,
 /// restores the declared one and reads it again, then writes the three reads, each `-1` where
 /// it came back an `Err`, to `capacity.marker`. The set and the restore name the lane in
-/// another case, which finds it as `afkd queue` does.
+/// another case, which finds it as `afk queue` does.
 const PROBE: &str = r#"import "afkd"; import "std:int"; import "svc:manual"
 
 probe :: service(manual) {
@@ -884,7 +880,7 @@ fn wait_for_capacity(dir: &std::path::Path, want: &str) -> bool {
 
 /// `afkd.get_capacity` reads the lane the daemon runs on, through the real daemon: first the
 /// declared capacity, the one a code `afkd.set_capacity` set and the declared one
-/// `afkd.reset_capacity` put back; then, after `afkd queue ops.heavy 2`, the capacity the
+/// `afkd.reset_capacity` put back; then, after `afk queue ops.heavy 2`, the capacity the
 /// CLI set.
 #[test]
 fn get_capacity_reads_the_declared_the_set_and_the_reset_capacity() {
@@ -930,7 +926,7 @@ fn get_capacity_reads_the_declared_the_set_and_the_reset_capacity() {
 
 // --- `with unqueue(…)`: a block that gives its place back --------------------------------------
 
-/// Polls `afkd status` until the line of `service` holds `needle`, up to [`BUDGET`].
+/// Polls `afk status` until the line of `service` holds `needle`, up to [`BUDGET`].
 fn wait_for_status(dir: &std::path::Path, service: &str, needle: &str) -> bool {
     let deadline = std::time::Instant::now() + BUDGET;
     loop {

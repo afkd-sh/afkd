@@ -1,4 +1,4 @@
-//! What `afkd fmt` settles in the tree before it prints: the import order, in sections
+//! What `afk fmt` settles in the tree before it prints: the import order, in sections
 //! (std with `afkd` first, plugins, the config's own packages), and the
 //! spellings the reference leaves to it (§6.2, §1.7, §4.10, §5.3, §4.8). A default drops a type
 //! its value already gives, an identifier map key loses its quotes, an `sh("…")` assigned

@@ -57,13 +57,13 @@ impl Severity {
     }
 }
 
-/// The `afkd lint` rule a warning breaks. Every warning names one, so a warning is a lint
+/// The `afk lint` rule a warning breaks. Every warning names one, so a warning is a lint
 /// finding and no load prints it (§18.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lint {
     /// A line longer than the limit.
     LineLength,
-    /// A `// fmt: off` or `// fmt: on` that `afkd fmt` reads as a plain comment.
+    /// A `// fmt: off` or `// fmt: on` that `afk fmt` reads as a plain comment.
     FmtMarker,
     /// An integer, or a float's whole part, of five or more digits with no `_` in it.
     DigitGrouping,
@@ -74,7 +74,7 @@ pub enum Lint {
     UnusedValue,
     /// A statement after one that ends every path.
     NeverRuns,
-    /// A `return` that ends a proc's body, or the branch or arm that ends it, which `afkd fmt`
+    /// A `return` that ends a proc's body, or the branch or arm that ends it, which `afk fmt`
     /// takes out.
     NeedlessReturn,
     /// An `sh` or `exec` command that does what a std call does.
@@ -136,7 +136,7 @@ pub enum Lint {
 }
 
 impl Lint {
-    /// Every rule, in the order `afkd lint` prints their findings within a file.
+    /// Every rule, in the order `afk lint` prints their findings within a file.
     pub const ALL: [Self; 33] = [
         Self::LineLength,
         Self::FmtMarker,
@@ -257,7 +257,7 @@ pub struct Diagnostic {
     pub span: Span,
     /// The `hint:`/`note:` lines, in the order they render.
     pub labels: Vec<Label>,
-    /// The `afkd lint` rule a warning breaks; `None` on an error.
+    /// The `afk lint` rule a warning breaks; `None` on an error.
     pub lint: Option<Lint>,
 }
 
@@ -267,7 +267,7 @@ impl Diagnostic {
         Self::new(Severity::Error, None, span, message)
     }
 
-    /// A warning about `span`, a finding of the `afkd lint` rule `lint`.
+    /// A warning about `span`, a finding of the `afk lint` rule `lint`.
     pub fn warning(lint: Lint, span: Span, message: impl Into<String>) -> Self {
         Self::new(Severity::Warning, Some(lint), span, message)
     }
@@ -282,7 +282,7 @@ impl Diagnostic {
         }
     }
 
-    /// The diagnostic as `afkd lint` prints it: its rule's name and `: ` lead the message.
+    /// The diagnostic as `afk lint` prints it: its rule's name and `: ` lead the message.
     /// A diagnostic that breaks no rule is returned as it is.
     #[must_use]
     pub fn named(mut self) -> Self {

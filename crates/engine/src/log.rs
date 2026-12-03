@@ -255,7 +255,7 @@ fn push_json_string(out: &mut String, s: &str) {
 /// The file opens lazily on the first event, so a run that opens no node leaves no
 /// file; a failed open drops the run's events and never faults it. Beside its node events
 /// the file carries `{"ev":"began","root":…}` and `{"ev":"ended",…}` records, which settle the
-/// run's verdict for `afkd runs`: an unsandboxed body opens one root per top-level step,
+/// run's verdict for `afk runs`: an unsandboxed body opens one root per top-level step,
 /// so "every root closed" cannot tell a run between steps from an ended one. Every line is
 /// flushed, so a killed run keeps what it emitted.
 pub struct JsonlTraceSink {

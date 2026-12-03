@@ -1,11 +1,11 @@
-//! End-to-end `afkd install` / `update` / `uninstall` against the **real binary**
+//! End-to-end `afk install` / `update` / `uninstall` against the **real binary**
 //! (ADR-0082 §10/§11): a controlled `$HOME`, a source on disk or on loopback, and the three
 //! surfaces that have to agree afterwards — the listing, `validate`, and the placed tree.
 //!
 //! `e2e_plugins.rs` hand-places a plugin and asks whether discovery finds it; this suite
 //! drives the verbs that do the placing. The two share their manifest fixture through
 //! `common::manifest` deliberately: the install test asserts the *recorded* source against what
-//! `afkd plugins` prints, so both suites must be talking about one plugin or the assertion
+//! `afk plugins` prints, so both suites must be talking about one plugin or the assertion
 //! drifts into a tautology.
 //!
 //! Every leg is hermetic. The tarball leg is served by a one-shot `TcpListener` on
@@ -79,7 +79,7 @@ fn edit_source(source: &Path, manifest_body: &str) {
     std::fs::write(source.join("afkd-plugin.toml"), manifest_body).expect("rewrite manifest");
 }
 
-/// The version `afkd plugins` reports for `name`, or `None` when it lists no such plugin.
+/// The version `afk plugins` reports for `name`, or `None` when it lists no such plugin.
 ///
 /// Read out of the **listing** rather than off disk on purpose: install and update are both about
 /// what the operator is told, and a test that read the manifest directly would pass over a
@@ -91,7 +91,7 @@ fn listed_version(dir: &Path, name: &str) -> Option<String> {
         .and_then(|line| line.split_whitespace().nth(1).map(str::to_owned))
 }
 
-/// The `SOURCE` cell `afkd plugins` reports for `name` — the last column, so it survives a
+/// The `SOURCE` cell `afk plugins` reports for `name` — the last column, so it survives a
 /// `SUPPLIES` cell holding a comma-separated list.
 fn listed_source(dir: &Path, name: &str) -> Option<String> {
     let (out, _, _) = run(dir, &["plugins"]);
@@ -670,7 +670,7 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
     let placed = read_dir_names(&dir.path().join(".local").join("bin"));
     assert!(
         placed.is_empty(),
-        "`afkd install` placed {placed:?} in ~/.local/bin"
+        "`afk install` placed {placed:?} in ~/.local/bin"
     );
     // The plugin itself is there, with its nested executable intact.
     let exec = plugins_root(dir.path())
@@ -1308,7 +1308,7 @@ const SKILL: &str =
                      requires-executables: [afkd-linear]\n---\n\n# linear\n\nRun `afkd-linear \
                      comment` with the issue id.\n";
 
-/// What `afkd plugins` places for a finished release of the fixture: the manifest, the
+/// What `afk plugins` places for a finished release of the fixture: the manifest, the
 /// binary and its skill, and nothing else.
 const FINISHED_TREE: [&str; 5] = [
     "afkd-linear",
@@ -1854,8 +1854,8 @@ fn a_plugin_whose_manifest_does_not_load_is_listed_kept_by_install_and_restored_
 #[test]
 fn a_manifest_that_cannot_be_read_is_restored_through_the_index_by_name_and_never_by_a_sweep() {
     // Not even a `source` can be read from garbage. A bare sweep fails the plugin with the
-    // hint and leaves it, never asking the index; `afkd update NAME` is the operator naming it,
-    // as `afkd install NAME` would, so its name goes through the index once more than the
+    // hint and leaves it, never asking the index; `afk update NAME` is the operator naming it,
+    // as `afk install NAME` would, so its name goes through the index once more than the
     // install did.
     if !tar_available() {
         eprintln!("SKIP: tar is not on PATH");

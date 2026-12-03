@@ -1,4 +1,4 @@
-//! The signature a load error about a call writes is the entry `afkd doc` shows for the
+//! The signature a load error about a call writes is the entry `afk doc` shows for the
 //! callee: one tree loaded for its errors and for its docs, and the `note:` of each error equal
 //! to the matching entry's signature, so the two print one datum.
 
@@ -78,13 +78,13 @@ fn load_both(
     (outcome, docs)
 }
 
-/// The signature `afkd doc` shows of `name` in package `path`.
+/// The signature `afk doc` shows of `name` in package `path`.
 #[track_caller]
 fn documented(docs: &[PackageDoc], path: &str, name: &str) -> String {
     docs.iter()
         .find(|package| package.path == path)
         .and_then(|package| package.entries.iter().find(|entry| entry.name == name))
-        .unwrap_or_else(|| panic!("`afkd doc` has no {path} {name}"))
+        .unwrap_or_else(|| panic!("`afk doc` has no {path} {name}"))
         .signature
         .clone()
 }
@@ -234,7 +234,7 @@ test "deploys" {
         docs.iter()
             .flat_map(|package| &package.entries)
             .all(|entry| entry.name != "check_deploy"),
-        "`afkd doc` has no entry for a test file's proc"
+        "`afk doc` has no entry for a test file's proc"
     );
     let error = rendered(&outcome, "missing argument target of check_deploy");
     assert!(

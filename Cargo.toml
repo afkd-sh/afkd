@@ -25,7 +25,7 @@ members = [
     "crates/tui",      # dashboard view-model + ratatui shell
     "crates/wire",     # the daemon–client contract: control wire, its answers, the home files
     "crates/plugin-host", # installed plugins: install verbs, index, fetch, the plugin protocols
-    "crates/client",   # the daemon's clients: one-shot verbs, daemon calls, afkd top
+    "crates/client",   # the daemon's clients: one-shot verbs, daemon calls, afk top
     "crates/app",      # the daemon: run loop, control listener, reload; wires config -> plan -> run
     "crates/cli",      # the thin binary
 
@@ -34,7 +34,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.859"
+version = "0.2.860"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 homepage = "https://afkd.sh"

@@ -1,4 +1,4 @@
-//! A plugin's entries for `afkd doc`, read from its manifest's schema: its kinds, actions,
+//! A plugin's entries for `afk doc`, read from its manifest's schema: its kinds, actions,
 //! withables and the types it declares. A manifest has no doc text, so an entry has a
 //! signature and what the schema holds of it, and no summary.
 

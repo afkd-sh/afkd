@@ -133,7 +133,7 @@ impl Sandbox {
         Daemon::new(cmd.spawn().expect("spawn afkd"))
     }
 
-    /// Waits until `afkd status` reports the daemon up, and it has rotated the log the
+    /// Waits until `afk status` reports the daemon up, and it has rotated the log the
     /// daemon before it left — the last path a start adds, so a listing taken after this
     /// is the one the daemon keeps while it idles.
     fn wait_until_running(&self) {

@@ -114,7 +114,7 @@ pub fn state_dir() -> Option<PathBuf> {
 pub const RUNS_LEAF: &str = "runs";
 
 /// The run-lock filename: a `flock` a headless run holds, carrying its pid, so a second afkd
-/// refuses and `afkd status` reads liveness.
+/// refuses and `afk status` reads liveness.
 pub const RUN_LOCK_FILENAME: &str = "lock";
 
 /// The status-snapshot filename.
@@ -155,7 +155,7 @@ pub const PLUGINS_SUBDIR_LEAF: &str = "plugins";
 /// directory at its install name, `plugin-state/@acme/kanban`, which every child of the plugin
 /// is handed. A leaf of its own rather than [`PLUGINS_SUBDIR_LEAF`]: under `$AFKD_HOME` both
 /// families are one directory, so `plugins/@acme/kanban` would be the plugin's install
-/// directory itself, which `afkd update` swaps out whole and a confined child must not write.
+/// directory itself, which `afk update` swaps out whole and a confined child must not write.
 pub const PLUGIN_STATE_LEAF: &str = "plugin-state";
 
 /// Resolves one of afkd's two directories: an absolute `$AFKD_HOME` verbatim, flat for both

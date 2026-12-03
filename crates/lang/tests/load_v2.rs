@@ -1088,7 +1088,7 @@ fn the_outcome_lists_each_test_with_its_failures_file_and_line_in_its_packages_t
             ),
         ]
     );
-    // A name selects, as `afkd test shouts` does.
+    // A name selects, as `afk test shouts` does.
     let (_dir, run) = load_tests(&TESTED, Tests::Run(&["shouts".to_owned()]));
     assert_eq!(run.tests.len(), 1);
     // A load with an error runs nothing.
@@ -1131,7 +1131,7 @@ fn the_outcome_carries_the_wants_an_update_found_and_none_when_the_load_has_an_e
     assert_eq!(run.wants, Vec::new());
 }
 
-/// The docs of the config of `files` held in memory, as `afkd doc` reads them.
+/// The docs of the config of `files` held in memory, as `afk doc` reads them.
 fn docs_of(files: &[(&str, &str)], entry: &str) -> Option<Vec<afkd_lang::PackageDoc>> {
     let files: BTreeMap<String, String> = files
         .iter()

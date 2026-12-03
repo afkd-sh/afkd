@@ -4,8 +4,8 @@
 //! service's qualified name alone, so the two must land on one `pkg.name` directory over one
 //! shared fixture.
 //!
-//! The reader here is the daemon's own, [`served_backfill_lines`], folded as a remote `afkd top`
-//! folds it ([`fold_served_backfill`]). A local `afkd top` folds the same runs off disk in the
+//! The reader here is the daemon's own, [`served_backfill_lines`], folded as a remote `afk top`
+//! folds it ([`fold_served_backfill`]). A local `afk top` folds the same runs off disk in the
 //! client crate, which the daemon's crate does not reach; the client's parity pins that fold to
 //! this one, node for node and line for line, so a writer that agrees with the served reader
 //! agrees with both.

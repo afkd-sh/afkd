@@ -230,7 +230,7 @@ fn the_install_form_of_every_name_is_a_mention() {
     // prefix ends in `/`, so the name after it is a whole word, for the hyphenated one too.
     for name in names() {
         for hit in [
-            format!("afkd install @afkd/{name}"),
+            format!("afk install @afkd/{name}"),
             format!("  \"@afkd/{name}\" = {{ version = \"1\" }}"),
             format!("plugins/@afkd/{name}/afkd-plugin.toml"),
         ] {

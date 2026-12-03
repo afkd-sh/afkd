@@ -2019,7 +2019,7 @@ mod tests {
     }
 
     /// `n` syntax errors of one file, each a multi-line §18.1 block under a CJK path with
-    /// wide glyphs ahead of its carets: what `afkd fmt` and a v2 card row both print.
+    /// wide glyphs ahead of its carets: what `afk fmt` and a v2 card row both print.
     fn many_syntax_errors(n: usize) -> Vec<String> {
         (1..=n)
             .map(|line| {
@@ -2031,7 +2031,7 @@ mod tests {
             .collect()
     }
 
-    /// The v2 findings `afkd validate` reports for `diagnostics`, all of file `file`.
+    /// The v2 findings `afk validate` reports for `diagnostics`, all of file `file`.
     fn lang_findings(file: &str, diagnostics: &[String]) -> Vec<Finding> {
         diagnostics
             .iter()
@@ -2080,7 +2080,7 @@ mod tests {
     #[test]
     fn the_card_and_fmt_collapse_one_file_alike() {
         // Parity: one file's syntax errors past the cap print the same bytes on the
-        // `validate` card and from `afkd fmt`, overflow line included, so the two surfaces
+        // `validate` card and from `afk fmt`, overflow line included, so the two surfaces
         // cannot drift on how they cap.
         let diagnostics = many_syntax_errors(afkd_wire::card::MAX_ERRORS_PER_FILE + 7);
         let rows = card_rows(&lang_findings("媒体/a.afk", &diagnostics), "媒体/a.afk");
@@ -3009,16 +3009,16 @@ mod tests {
         let (card, _) = on_sinks(|out| write_findings_card(out, &rows));
         assert_eq!(card, want, "the card");
 
-        // `afkd fmt` on a file that does not parse.
+        // `afk fmt` on a file that does not parse.
         let fault = FmtFault::Syntax(vec![ERROR_BLOCK.to_owned()]);
         let (fmt, _) = on_sinks(|out| write_fmt_fault(out, "t.afk", &fault));
-        assert_eq!(fmt, want, "afkd fmt");
+        assert_eq!(fmt, want, "afk fmt");
 
-        // `afkd lint`'s findings, each block trimmed of its last newline.
+        // `afk lint`'s findings, each block trimmed of its last newline.
         let (want_warning, _) = on_sinks(|out| write_diagnostic(out, WARNING_BLOCK));
         let lines = [WARNING_BLOCK.trim_end()];
         let (lint, _) = on_sinks(|out| write_warning_lines(out, &lines, false));
-        assert_eq!(lint, want_warning, "afkd lint");
+        assert_eq!(lint, want_warning, "afk lint");
         assert!(lint.contains("\u{1b}[33mwarning:"), "{lint:?}");
 
         // Under `--log-format json` nothing is coloured.

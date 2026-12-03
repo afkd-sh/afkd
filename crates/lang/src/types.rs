@@ -1138,7 +1138,7 @@ impl fmt::Display for Type {
             Self::Map(key, value) => write!(f, "map[{key}, {value}]"),
             Self::Result(value, error) => write!(f, "result[{value}, {error}]"),
             // `?` binds to the nearest type, so a proc that returns something is
-            // parenthesized: `(proc() -> bool)?`, as `afkd fmt` prints it.
+            // parenthesized: `(proc() -> bool)?`, as `afk fmt` prints it.
             Self::Optional(inner) if inner.parenthesized() => write!(f, "({inner})?"),
             Self::Optional(inner) => write!(f, "{inner}?"),
             Self::Enum(ty) => match &ty.name {
@@ -1569,8 +1569,8 @@ pub(crate) struct Signature {
     /// first other declared agent kind's, for the call that makes an agent of one (§9.2), or
     /// the declared kinds' `effort`, for a call to an agent of a plugin kind (§9.3).
     pub(crate) other: Option<OtherKind>,
-    /// The signature as `afkd doc` prints it, which a load error about an argument writes
-    /// under it; `None` for a callee `afkd doc` has no entry for.
+    /// The signature as `afk doc` prints it, which a load error about an argument writes
+    /// under it; `None` for a callee `afk doc` has no entry for.
     pub(crate) written: Option<String>,
 }
 
@@ -2580,7 +2580,7 @@ mod tests {
 
     #[test]
     fn proc_types_display_as_fmt_prints_them() {
-        // One spelling of each shape, which `afkd fmt` keeps and the checker's messages
+        // One spelling of each shape, which `afk fmt` keeps and the checker's messages
         // write the same: `?` binds to the nearest type.
         for written in [
             "proc()",
@@ -2687,7 +2687,7 @@ mod tests {
 
     #[test]
     fn a_written_reply_type_reads_as_messages_print_it() {
-        // One spelling of each shape, which `afkd fmt` keeps and the checker's messages
+        // One spelling of each shape, which `afk fmt` keeps and the checker's messages
         // write the same: the reply type in brackets takes a `?` of its own, and so does
         // the type the brackets close.
         for written in [

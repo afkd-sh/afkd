@@ -423,13 +423,13 @@ fn files_holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
     found
 }
 
-/// The service rows `afkd status` prints, by name.
+/// The service rows `afk status` prints, by name.
 fn status_names(home: &Path) -> Vec<String> {
     let out = run_subcommand_args(home, &["status"]);
     names_in(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// The names of the service rows in `said`, what `afkd status` printed.
+/// The names of the service rows in `said`, what `afk status` printed.
 fn names_in(said: &str) -> Vec<String> {
     said.lines()
         .skip(1)
@@ -474,7 +474,7 @@ fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_
     assert_eq!(
         names,
         ["develop/cloud_ticker", "develop/jobs.writer"],
-        "afkd status said:\n{said}\nlog:\n{}",
+        "afk status said:\n{said}\nlog:\n{}",
         log(home.path())
     );
     // Its runs are kept under the configuration's own root, and listed under its name.
@@ -749,7 +749,7 @@ fn an_unpaid_organization_lets_its_run_finish_then_runs_nothing_until_it_is_paid
         "{}",
         log(home.path())
     );
-    eventually_logged(home.path(), "afkd cloud names the configuration", || {
+    eventually_logged(home.path(), "afk cloud names the configuration", || {
         cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
     });
     assert_eq!(cloud_block(home.path())["unpaid"], false);
@@ -774,7 +774,7 @@ fn a_machine_in_no_pool_says_so_once_runs_its_pool_once_added_and_says_so_again_
         "\nDaemon        orbit is in no pool of acme: it runs nothing until it is added to one on {}\n",
         server.base_url()
     );
-    eventually_logged(home.path(), "afkd cloud says it is in no pool", || {
+    eventually_logged(home.path(), "afk cloud says it is in no pool", || {
         cloud_rows(home.path()).contains(&row) && cloud_block(home.path())["unpooled"] == true
     });
 
@@ -799,7 +799,7 @@ fn a_machine_in_no_pool_says_so_once_runs_its_pool_once_added_and_says_so_again_
         !lines(home.path(), "cloud-ticks").is_empty()
     });
     assert_eq!(said_times(), 1, "{}", log(home.path()));
-    eventually_logged(home.path(), "afkd cloud names the configuration", || {
+    eventually_logged(home.path(), "afk cloud names the configuration", || {
         cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
     });
     eventually_logged(home.path(), "the machine is pooled", || {
@@ -907,7 +907,7 @@ fn a_machine_runs_both_services_due_together_on_lanes_that_allow_both() {
         started == ["first", "second"]
     });
 
-    // `afkd cloud` says what the daemon runs. The stand-in has no route for the identity request
+    // `afk cloud` says what the daemon runs. The stand-in has no route for the identity request
     // and answers it `[]`, which names no machine, so the rows are the ones a server that cannot be
     // asked leaves.
     let cloud = || {
@@ -918,7 +918,7 @@ fn a_machine_runs_both_services_due_together_on_lanes_that_allow_both() {
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    eventually("afkd cloud names what the daemon runs", || {
+    eventually("afk cloud names what the daemon runs", || {
         cloud().contains("\nDaemon        runs develop  1 machine live\n")
     });
     fs::write(home.path().join("gate"), "").expect("open the gate");
@@ -964,7 +964,7 @@ fn line_of(frame: &serde_json::Value, instance: &str) -> serde_json::Value {
     frame["instances"]["develop"][instance].clone()
 }
 
-/// Waits until `holds`, within [`BUDGET`], and shows `afkd status`, the daemon log under `home`
+/// Waits until `holds`, within [`BUDGET`], and shows `afk status`, the daemon log under `home`
 /// and every frame the machine sent `server` if it never does.
 fn eventually_sent(home: &Path, server: &CloudLink, what: &str, holds: impl Fn() -> bool) {
     let deadline = Instant::now() + BUDGET;
@@ -1408,7 +1408,7 @@ fn laned(name: &str, extra: &str) -> String {
         .replace("@NAME@", name)
 }
 
-/// The lanes `afkd queue` lists under `home`, each its name and capacity.
+/// The lanes `afk queue` lists under `home`, each its name and capacity.
 fn lanes(home: &Path) -> Vec<(String, String)> {
     let out = run_subcommand_args(home, &["queue"]);
     String::from_utf8_lossy(&out.stdout)
@@ -1422,7 +1422,7 @@ fn lanes(home: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The row `afkd status` prints under `home` for the service `name`, empty for none.
+/// The row `afk status` prints under `home` for the service `name`, empty for none.
 fn status_row(home: &Path, name: &str) -> String {
     let out = run_subcommand_args(home, &["status"]);
     String::from_utf8_lossy(&out.stdout)
@@ -1500,7 +1500,7 @@ fn two_configurations_in_one_frame_run_apart_each_on_its_own_lanes() {
         "develop's two ran at once on a lane of one: {started:?}"
     );
 
-    // `afkd stop ops/builder` stops ops's alone: once the gate opens, develop's go on, and ops's
+    // `afk stop ops/builder` stops ops's alone: once the gate opens, develop's go on, and ops's
     // runs no more.
     let stop = run_subcommand_args(home.path(), &["stop", "ops/builder"]);
     assert_eq!(
@@ -1862,7 +1862,7 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
             "{call}"
         );
     }
-    eventually("afkd cloud names both", || {
+    eventually("afk cloud names both", || {
         cloud_rows(home.path())
             .contains("\nDaemon        runs develop  1 machine live, ops  1 machine live\n")
     });
@@ -1931,7 +1931,7 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
             .iter()
             .any(|name| name.starts_with("ops/"))
     });
-    eventually("afkd cloud names develop alone", || {
+    eventually("afk cloud names develop alone", || {
         cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
     });
     assert_eq!(
@@ -2087,7 +2087,7 @@ fn a_machine_coming_up_lets_the_copy_it_wins_finish_here_and_keeps_the_rest_runn
     assert!(staying.contains(" busy "), "{staying}");
     assert_eq!(runs_of(home.path(), "build_b"), 1, "build_b restarted");
     assert_eq!(runs_of(home.path(), "build_a"), 1, "build_a's run was cut");
-    eventually_logged(home.path(), "afkd cloud counts vega", || {
+    eventually_logged(home.path(), "afk cloud counts vega", || {
         cloud_rows(home.path())
             .contains("\nDaemon        runs develop  2 machines live, ops  1 machine live\n")
     });
@@ -2239,7 +2239,7 @@ pool :: service(manual) {
 /// machine, sorted.
 const PLACED: [&str; 4] = ["build_a", "build_b", "lint", "triage"];
 
-/// Each of `copies` as `afkd status` names it in `develop`.
+/// Each of `copies` as `afk status` names it in `develop`.
 fn in_develop(copies: &[&str]) -> Vec<String> {
     copies
         .iter()
@@ -2316,9 +2316,9 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
         }
     }
 
-    // `afkd cloud` on each counts develop's live machines.
+    // `afk cloud` on each counts develop's live machines.
     for (_, _, home) in &machines {
-        eventually_logged(home.path(), "afkd cloud counts the live machines", || {
+        eventually_logged(home.path(), "afk cloud counts the live machines", || {
             cloud_rows(home.path()).contains("\nDaemon        runs develop  2 machines live\n")
         });
         assert_eq!(
@@ -2440,7 +2440,7 @@ fn a_copy_follows_the_live_machines_and_never_runs_on_two() {
     eventually_logged(orbit.path(), "the frame reloads develop", || {
         log_since(orbit.path(), from).contains("configuration develop: config from")
     });
-    eventually_logged(orbit.path(), "afkd cloud counts one live machine", || {
+    eventually_logged(orbit.path(), "afk cloud counts one live machine", || {
         cloud_rows(orbit.path()).contains("\nDaemon        runs develop  1 machine live\n")
     });
     std::thread::sleep(QUIET);
@@ -2479,7 +2479,7 @@ fn a_copy_follows_the_live_machines_and_never_runs_on_two() {
             status_row(orbit.path(), &name).contains(" stopping ")
         });
     }
-    eventually_logged(nova.path(), "afkd cloud counts two live machines", || {
+    eventually_logged(nova.path(), "afk cloud counts two live machines", || {
         cloud_rows(nova.path()).contains("\nDaemon        runs develop  2 machines live\n")
     });
     std::thread::sleep(QUIET);
@@ -2604,7 +2604,7 @@ fn start_daemon_with_link_clock(home: &Path) -> Daemon {
     start_daemon_with_env(home, &[("AFKD_TEST_LINK_CLOCK", &file)])
 }
 
-/// The services `afkd status` names of a machine that runs `copies` of `develop` and its
+/// The services `afk status` names of a machine that runs `copies` of `develop` and its
 /// `pacer`, sorted.
 fn develop_runs(copies: &[&str]) -> Vec<String> {
     let mut want = in_develop(copies);
@@ -2690,7 +2690,7 @@ fn a_machine_cut_off_stops_its_placed_services_before_they_move() {
     }
     pacer_ticks(orbit.path());
 
-    // At nine none is left in `afkd status` and no run of them still beats; `pacer` ticks on.
+    // At nine none is left in `afk status` and no run of them still beats; `pacer` ticks on.
     link_clock_at(orbit.path(), 9);
     eventually_logged(orbit.path(), "the copies go at nine minutes", || {
         sorted_status(orbit.path()) == ["develop/pacer"]
@@ -3321,7 +3321,7 @@ fn installed_version(home: &Path, name: &str) -> Option<String> {
         .map(|version| version.trim_matches('"').to_owned())
 }
 
-/// What `afkd cloud` prints under `home`: the stand-in has no route for the identity request and
+/// What `afk cloud` prints under `home`: the stand-in has no route for the identity request and
 /// answers it `[]`, which names no machine, so its rows are the ones a server that cannot be asked
 /// leaves.
 fn cloud_rows(home: &Path) -> String {
@@ -3434,7 +3434,7 @@ fn a_machine_joining_a_configuration_whose_plugin_it_lacks_installs_it_first() {
     ] {
         assert!(log_text.contains(line), "no `{line}` in\n{log_text}");
     }
-    eventually_logged(home.path(), "afkd cloud names the configuration", || {
+    eventually_logged(home.path(), "afk cloud names the configuration", || {
         cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
     });
     drain(daemon);
@@ -3559,7 +3559,7 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
         "{}",
         log(home.path())
     );
-    eventually_logged(home.path(), "afkd cloud names the fault", || {
+    eventually_logged(home.path(), "afk cloud names the fault", || {
         cloud_rows(home.path()).contains(&format!(
             "\nDaemon        runs develop  1 machine live; {fault}\n"
         ))
@@ -3591,7 +3591,7 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
     eventually_logged(home.path(), "status.json lists the same problems", || {
         cloud_block(home.path())["problems"] == report["problems"]
     });
-    eventually_logged(home.path(), "afkd cloud lists the problem", || {
+    eventually_logged(home.path(), "afk cloud lists the problem", || {
         cloud_rows(home.path()).contains(&format!(
             "\nProblems, newest first:\n  {}  A plugin of develop cannot be installed\n    \
              {refusal}\n    It keeps running the save before.\n",
@@ -3850,7 +3850,7 @@ const JOIN_KEY: &str = "afk_join_c2VjcmV0LWtleS1mb3ItdHg0Ng";
 /// What a server answers a machine it removed, or whose key it revoked.
 const REMOVED: &str = r#"{"error":"this machine was removed from its organization, or the key it joined with was revoked"}"#;
 
-/// Runs `afkd cloud ARGS` under `home`, joining at `server`.
+/// Runs `afk cloud ARGS` under `home`, joining at `server`.
 fn cloud_at(home: &Path, args: &[&str], server: &str) -> Output {
     let words: Vec<&str> = std::iter::once("cloud")
         .chain(args.iter().copied())
@@ -3866,7 +3866,7 @@ fn cloud_at(home: &Path, args: &[&str], server: &str) -> Output {
     )
 }
 
-/// What `afkd cloud` under `home` prints, and its exit code.
+/// What `afk cloud` under `home` prints, and its exit code.
 fn cloud_said(home: &Path) -> (String, Option<i32>, String) {
     let out = run_subcommand_args_with_env(
         home,
@@ -3880,7 +3880,7 @@ fn cloud_said(home: &Path) -> (String, Option<i32>, String) {
     )
 }
 
-/// The service rows `afkd status` lists under `home`, sorted.
+/// The service rows `afk status` lists under `home`, sorted.
 fn sorted_status(home: &Path) -> Vec<String> {
     let mut names = status_names(home);
     names.sort();
@@ -3913,7 +3913,7 @@ fn a_configuration_dropped_before_its_services_armed_leaves_nothing_listed() {
     // Each `Start` the machine sends the supervisor is held back half a second, as one can be on
     // a loaded machine, so the configuration is dropped before `solo` has armed on every run.
     let daemon = start_daemon_with_env(home.path(), &[("AFKD_TEST_START_DELAY_MS", "500")]);
-    eventually_logged(home.path(), "afkd status lists develop/solo", || {
+    eventually_logged(home.path(), "afk status lists develop/solo", || {
         sorted_status(home.path()) == ["develop/solo"]
     });
 
@@ -4099,7 +4099,7 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
         .map(|home| lines(home.path(), "ticks").len())
         .collect();
 
-    // `afkd cloud` names the organization, the configurations the server says it is in, and the
+    // `afk cloud` names the organization, the configurations the server says it is in, and the
     // count of live machines of each its daemon runs.
     for (home, configurations, runs) in [
         (
@@ -4109,7 +4109,7 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
         ),
         (&nova, "develop", "runs develop  2 machines live"),
     ] {
-        eventually_logged(home.path(), "afkd cloud names what it runs", || {
+        eventually_logged(home.path(), "afk cloud names what it runs", || {
             let (rows, code, _) = cloud_said(home.path());
             code == Some(0)
                 && rows.contains("Organization    acme\n")
@@ -4240,7 +4240,7 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
     eventually_logged(nova.path(), "nova runs nothing", || {
         sorted_status(nova.path()).is_empty()
     });
-    eventually_logged(nova.path(), "afkd cloud says nova is in none", || {
+    eventually_logged(nova.path(), "afk cloud says nova is in none", || {
         cloud_said(nova.path())
             .0
             .contains("Daemon          in no configuration: it runs nothing\n")
@@ -4702,7 +4702,7 @@ fn the_server_sets_one_configurations_queue_capacity_and_no_other() {
     );
     assert_eq!(lanes(home), declared, "a refused frame moved a lane");
 
-    // `afkd reload` reads every configuration again, which puts a lane the server set back too.
+    // `afk reload` reads every configuration again, which puts a lane the server set back too.
     server.push(&capacity_frame(7, "develop", "heavy", 3));
     assert_eq!(answer_to(home, &server, 7), capacity_set(7, 3));
     assert_eq!(
@@ -4749,7 +4749,7 @@ fn the_server_sets_one_configurations_queue_capacity_and_no_other() {
 }
 
 /// `develop`'s queues beside [`CLOUD_LANED`]'s `builder`: a `light` of one, and a `setter` that
-/// stays parked until `afkd start` arms it, when its `on_start` sets `heavy` to 1 from a body.
+/// stays parked until `afk start` arms it, when its `on_start` sets `heavy` to 1 from a body.
 const SETTING_EXTRA: &str = r#"
 light :: queue { capacity 1 }
 
@@ -4856,7 +4856,7 @@ fn a_joined_machine_sends_each_queues_capacity_whenever_it_changes() {
         Some("1")
     );
 
-    // `afkd queue` sets it to 3.
+    // `afk queue` sets it to 3.
     let out = run_subcommand_args(home, &["queue", "develop/heavy", "3"]);
     assert_eq!(
         out.status.code(),
@@ -4871,7 +4871,7 @@ fn a_joined_machine_sends_each_queues_capacity_whenever_it_changes() {
     eventually_sent(
         home,
         &server,
-        "the server is told afkd queue set heavy",
+        "the server is told afk queue set heavy",
         || told(&raised),
     );
 
@@ -5169,7 +5169,7 @@ fn the_server_updates_a_configurations_plugin_and_a_running_build_finishes() {
 
 // --- what is wrong on a joined machine goes to its server ---
 
-/// The minute `problem` dates from, as `afkd cloud` writes it.
+/// The minute `problem` dates from, as `afk cloud` writes it.
 fn minute_of(problem: &serde_json::Value) -> String {
     afkd_system::wallclock::utc_minute(problem["at_ms"].as_u64().expect("a problem's time"))
 }
@@ -5197,7 +5197,7 @@ cloud_ticker :: service(interval) {
 }
 "#;
 
-/// The headline `afkd validate` heads each finding of `text`, a whole config, with, as a home
+/// The headline `afk validate` heads each finding of `text`, a whole config, with, as a home
 /// holding it prints them.
 fn validated(text: &str) -> String {
     let home = dir_with_config(text);
@@ -5229,7 +5229,7 @@ fn a_config_error_shows_with_its_file_and_line_in_the_report_and_afkd_cloud_unti
         last_report(&server) == serde_json::json!({ "problems": [] })
     });
 
-    // A save with two errors: the report heads each as `afkd validate` heads it, and the
+    // A save with two errors: the report heads each as `afk validate` heads it, and the
     // config before keeps running.
     server.set(&frame(
         home.path(),
@@ -5264,7 +5264,7 @@ fn a_config_error_shows_with_its_file_and_line_in_the_report_and_afkd_cloud_unti
         assert!(finding.contains(": error: "), "{finding}");
         assert!(
             validate.contains(finding),
-            "afkd validate heads no finding `{finding}`:\n{validate}"
+            "afk validate heads no finding `{finding}`:\n{validate}"
         );
     }
     eventually_logged(home.path(), "status.json lists the same problems", || {
@@ -5282,7 +5282,7 @@ fn a_config_error_shows_with_its_file_and_line_in_the_report_and_afkd_cloud_unti
         "{rows}"
     );
 
-    // A save that fixes it: the report is empty again, and so is `afkd cloud`'s list.
+    // A save that fixes it: the report is empty again, and so is `afk cloud`'s list.
     server.set(&good.replace("cloud-ticks", "cloud-ticks-2"));
     eventually_logged(home.path(), "the fixing save runs", || {
         !lines(home.path(), "cloud-ticks-2").is_empty()
@@ -5290,7 +5290,7 @@ fn a_config_error_shows_with_its_file_and_line_in_the_report_and_afkd_cloud_unti
     eventually_logged(home.path(), "the server is told it is gone", || {
         last_report(&server) == serde_json::json!({ "problems": [] })
     });
-    eventually_logged(home.path(), "afkd cloud lists no problem", || {
+    eventually_logged(home.path(), "afk cloud lists no problem", || {
         let rows = cloud_rows(home.path());
         rows.contains("\nDaemon ") && !rows.contains("Problems")
     });
@@ -5392,7 +5392,7 @@ fn flaky_runs(home: &Path) -> Vec<[String; 3]> {
         .collect()
 }
 
-/// Asserts that `afkd trace <service>/<id>`, from a line [`CLOUD_FLAKY`] wrote, finds the run.
+/// Asserts that `afk trace <service>/<id>`, from a line [`CLOUD_FLAKY`] wrote, finds the run.
 fn traces(home: &Path, service: &str, id: &str) {
     let pair = format!("{service}/{id}");
     let trace = run_subcommand_args(home, &["trace", &pair]);
@@ -5406,7 +5406,7 @@ fn traces(home: &Path, service: &str, id: &str) {
     assert!(tree.contains("flaky-output-9c1e"), "{pair}: {tree}");
 }
 
-/// Runs `develop/flaky` by hand under `home`, as `afkd run` does.
+/// Runs `develop/flaky` by hand under `home`, as `afk run` does.
 fn run_flaky(home: &Path) {
     let run = run_subcommand_args(home, &["run", "develop/flaky"]);
     assert_eq!(
@@ -5463,7 +5463,7 @@ fn a_failed_run_shows_with_its_service_and_output_until_a_run_of_it_ends_ok() {
     let log = problem["log"].as_str().expect("the end of its output");
     assert!(log.contains("flaky-output-9c1e 監視"), "{log}");
     // The problem names the run as the run names itself: on the machine the organization
-    // knows, and by the id `afkd trace` takes.
+    // knows, and by the id `afk trace` takes.
     let [[machine, service, id]] = flaky_runs(home.path()).try_into().expect("one run");
     assert_eq!(
         (machine.as_str(), service.as_str()),
@@ -5471,7 +5471,7 @@ fn a_failed_run_shows_with_its_service_and_output_until_a_run_of_it_ends_ok() {
     );
     assert_eq!(problem["run"], serde_json::json!(id), "{problem}");
     traces(home.path(), &service, &id);
-    eventually_logged(home.path(), "afkd cloud lists it", || {
+    eventually_logged(home.path(), "afk cloud lists it", || {
         cloud_rows(home.path()).contains(&format!("  {}  flaky failed\n", minute_of(&problem)))
     });
     // status.json lists it without its output.
@@ -5536,7 +5536,7 @@ fn a_disk_past_its_limit_shows_in_the_first_report_and_afkd_cloud() {
         }]),
         "{first}"
     );
-    eventually_logged(home.path(), "afkd cloud lists it", || {
+    eventually_logged(home.path(), "afk cloud lists it", || {
         cloud_rows(home.path()).contains(&format!(
             "\nProblems, newest first:\n  {}  Disk is 95 % full\n    {line}\n",
             minute_of(&first["problems"][0])
@@ -5692,7 +5692,7 @@ fn asker_provider(home: &Path) {
     );
 }
 
-/// Each run `afkd runs` lists under `home`, newest first, as its service, its run and its
+/// Each run `afk runs` lists under `home`, newest first, as its service, its run and its
 /// outcome.
 fn listed_runs(home: &Path) -> Vec<[String; 3]> {
     let out = run_subcommand_args(home, &["runs"]);
@@ -5807,7 +5807,7 @@ fn a_run_whose_item_its_plugin_parked_is_parked_not_failed_in_status_problems_an
         "classify is asked once per run, with afkd's own verdict"
     );
 
-    // The problem names ASK-8's run, and `afkd runs` lists it failed beside ASK-7's, parked.
+    // The problem names ASK-8's run, and `afk runs` lists it failed beside ASK-7's, parked.
     let runs = listed_runs(home.path());
     let [failed, was_parked] = runs.as_slice() else {
         panic!("two runs: {runs:?}")

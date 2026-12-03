@@ -1,4 +1,4 @@
-//! `afkd fmt`: rewrite `.afk` files in the canonical style, or under `--check` only say
+//! `afk fmt`: rewrite `.afk` files in the canonical style, or under `--check` only say
 //! which would change. The printer is chosen by path alone: a plugin's config file is a
 //! settings file, everything else a package file. No fallback tries the other
 //! parser, since a package file whose typo parses as settings would hide its error.
@@ -369,7 +369,7 @@ mod tests {
     fn check_reports_an_sh_call_a_dollar_line_spells() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        // Canonical but for the call: `afkd fmt` writes it as the `$` value.
+        // Canonical but for the call: `afk fmt` writes it as the `$` value.
         let src = "import \"afkd\"\nimport \"svc:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
                    _ = sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
         write(root, "nightly.afk", src);

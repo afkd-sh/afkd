@@ -44,7 +44,7 @@ pub struct V2Options<'a> {
     /// beside services (§3.7). Every daemon-side load leaves it false.
     pub by_hand: bool,
     /// What the load does with `_test.afk` files and test blocks (§3.8): every load but
-    /// `afkd lint`'s and `afkd test`'s skips them.
+    /// `afk lint`'s and `afk test`'s skips them.
     pub tests: Tests<'a>,
 }
 
@@ -167,7 +167,7 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         program: &program,
     };
     // An unused import is the checker's too, like `unused-value`; a declaration nothing names
-    // and a `return` `afkd fmt` takes out are lint's alone. Only a config that loads names
+    // and a `return` `afk fmt` takes out are lint's alone. Only a config that loads names
     // everything.
     let unused = if errors.is_empty() {
         let mut found = crate::unused_findings(&program, &resolved);
@@ -246,7 +246,7 @@ fn stages<'a>(opts: &V2Options<'a>) -> (LoadOptions<'a>, ResolveOptions<'a>, Che
     (load, resolve, check)
 }
 
-/// What `afkd doc` shows of the config whose entry file is `entry`, read from `files`: each
+/// What `afk doc` shows of the config whose entry file is `entry`, read from `files`: each
 /// package's declarations, `main` first, with the types and values the checker and the resolver
 /// found. It loads, resolves and checks as [`load_v2_from`] does and keeps what a config with
 /// errors still names. `None` for an `entry` that is not a `.afk` file.

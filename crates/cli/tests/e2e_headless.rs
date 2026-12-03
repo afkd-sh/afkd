@@ -178,14 +178,14 @@ fn wait_for_daemon_log(dir: &std::path::Path, needle: &str, count: usize) -> boo
     }
 }
 
-/// Runs `afkd status` against the daemon rooted at `dir` and returns its stdout.
+/// Runs `afk status` against the daemon rooted at `dir` and returns its stdout.
 fn status_output(dir: &std::path::Path) -> String {
     let mut cmd = std::process::Command::new(afk_path());
     let out = clear_layout_env(&mut cmd)
         .env("HOME", dir)
         .arg("status")
         .output()
-        .expect("run afkd status");
+        .expect("run afk status");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -244,7 +244,7 @@ fn a_reload_restarts_each_changed_service_once_its_run_finishes_and_starts_what_
         "the reload line names `busy` as waiting for its run: {said}"
     );
 
-    // While its run holds, `afkd status` says `busy` restarts on its new config after it, and
+    // While its run holds, `afk status` says `busy` restarts on its new config after it, and
     // the run's output is not written yet.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let busy_line = loop {
@@ -258,7 +258,7 @@ fn a_reload_restarts_each_changed_service_once_its_run_finishes_and_starts_what_
     };
     assert!(
         busy_line.ends_with("  restarts on its new config after this run"),
-        "`afkd status` says `busy` waits for its run: {busy_line:?}"
+        "`afk status` says `busy` waits for its run: {busy_line:?}"
     );
     assert!(
         !busy_out.exists(),
@@ -311,7 +311,7 @@ fn a_reload_restarts_each_changed_service_once_its_run_finishes_and_starts_what_
         status_line(&stdout, "parked").unwrap_or_else(|| panic!("`parked` not listed: {stdout}"));
     assert!(
         parked_line.contains("stopped"),
-        "`afkd status` shows `parked` stopped: {parked_line}"
+        "`afk status` shows `parked` stopped: {parked_line}"
     );
 
     // A second edit, reloaded by SIGHUP, reaches `idle` the same way.
@@ -357,7 +357,7 @@ fn a_reload_restarts_each_changed_service_once_its_run_finishes_and_starts_what_
 }
 
 /// A pool grows with a plugin installed after the daemon started. The daemon boots on a config
-/// with no plugin; `afkd install` places the poller `@local/inbox`, and a reload brings in a
+/// with no plugin; `afk install` places the poller `@local/inbox`, and a reload brings in a
 /// config whose `n(2)` pool `crew` runs its trigger. The base `crew.0` takes the one item in
 /// the watched dir and holds its run at a gate, so the pool mints `crew.1`, which must build
 /// with the registry the reload discovered: a mint on the boot registry fails with `unknown
@@ -547,7 +547,7 @@ demo :: service(interval) {
 
 #[test]
 fn afkd_status_reports_liveness_and_per_service_state() {
-    // ADR-0059: while a daemon runs, `afkd status` exits 0 and reports the running pid
+    // ADR-0059: while a daemon runs, `afk status` exits 0 and reports the running pid
     // + per-service state; after it stops (lock free) it exits 1 and says "not running".
     let dir = dir_with_config(&main_package(&[], &guarded_service("a")));
     let child = spawn_headless(dir.path(), &[]);
@@ -555,13 +555,13 @@ fn afkd_status_reports_liveness_and_per_service_state() {
     let ran = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
     assert!(ran, "service `a` must run before we query status");
 
-    // `afkd status` against the SAME home reports the running daemon (exit 0).
+    // `afk status` against the SAME home reports the running daemon (exit 0).
     let mut running_cmd = std::process::Command::new(afk_path());
     let running = clear_layout_env(&mut running_cmd)
         .env("HOME", dir.path())
         .arg("status")
         .output()
-        .expect("run afkd status");
+        .expect("run afk status");
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
@@ -594,7 +594,7 @@ fn afkd_status_reports_liveness_and_per_service_state() {
         .env("HOME", dir.path())
         .arg("status")
         .output()
-        .expect("run afkd status");
+        .expect("run afk status");
     assert_eq!(stopped.status.code(), Some(1), "no daemon → status exit 1");
     assert!(
         String::from_utf8_lossy(&stopped.stdout).contains("not running"),
@@ -603,7 +603,7 @@ fn afkd_status_reports_liveness_and_per_service_state() {
     );
 }
 
-/// The `afkd status` service line for `name` (`format!("  {name:<20} ...")`), if present.
+/// The `afk status` service line for `name` (`format!("  {name:<20} ...")`), if present.
 fn status_line(stdout: &str, name: &str) -> Option<String> {
     stdout
         .lines()

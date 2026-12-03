@@ -1,8 +1,8 @@
-//! The host seam: [`Host`], what `std:os` and `std:path` read off the machine afkd runs on
+//! The host seam: [`Host`], what `std:os` and `std:path` read off the machine the daemon runs on
 //! (reference §14.12, §14.18). Satisfied in `afkd-system` and faked in tests, so the engine
 //! never asks the machine itself.
 
-/// What `std:os` and `std:path` read off the machine afkd runs on (reference §14.12,
+/// What `std:os` and `std:path` read off the machine the daemon runs on (reference §14.12,
 /// §14.18): satisfied in `afkd-system`, faked in tests.
 pub trait Host {
     /// The machine's name, as `gethostname(2)` gives it; bytes that are not UTF-8 read as

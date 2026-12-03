@@ -1,5 +1,5 @@
 //! The machine's membership of an organization on afkd's server: the credential file,
-//! `<state dir>/cloud.json`, that `afkd cloud join` writes, `afkd cloud leave` removes, and the
+//! `<state dir>/cloud.json`, that `afk cloud join` writes, `afk cloud leave` removes, and the
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
 //! never in a `.afk` file, readable by its owner alone. A joined daemon's link to the server,
 //! [`LINK_PATH`], carries the [`Assignment`] it runs, each [`ServiceFrame`] that asks it to start,
@@ -134,11 +134,11 @@ pub struct ServiceCall {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServiceVerb {
-    /// Arms it, as `afkd start` does.
+    /// Arms it, as `afk start` does.
     Start,
-    /// Parks it, its run in flight finishing first, as `afkd stop` does.
+    /// Parks it, its run in flight finishing first, as `afk stop` does.
     Stop,
-    /// Drains it and arms it again, as `afkd restart` does.
+    /// Drains it and arms it again, as `afk restart` does.
     Restart,
 }
 
@@ -181,7 +181,7 @@ pub struct QueueCapacityCall {
     pub capacity: u32,
 }
 
-/// The server asking a machine to update one plugin a configuration imports, as `afkd update
+/// The server asking a machine to update one plugin a configuration imports, as `afk update
 /// <name>` does, as one text frame carries it: `{"plugin_update":{…}}`. Sent only to a link whose
 /// [`READS_HEADER`] named [`PLUGIN_UPDATE_FRAME`], and answered with an [`AnswerFrame`] of its
 /// id, which carries the version the machine holds now and, when the plugin moved, the one it
@@ -208,7 +208,7 @@ pub struct PluginUpdateCall {
 
 /// What a machine tells its server of the plugins its configurations import, as one text frame
 /// carries it whole: each configuration it is in, by name, with each plugin its files import, by
-/// the name they import it by, and the version installed on the machine, as `afkd plugins` shows
+/// the name they import it by, and the version installed on the machine, as `afk plugins` shows
 /// it, `null` for one not installed. A frame is the whole of it, never a change to the last one,
 /// so the server takes it in place of the machine's last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,7 +221,7 @@ pub struct PluginsFrame {
 /// What a machine tells its server of the queues its configurations run, as one text frame
 /// carries it whole: each configuration it runs, by name, with each queue it declares, by the
 /// name the configuration gives it, `jobs.heavy`, and the capacity the queue admits now, which a
-/// server's call, `afkd queue`, a service's `afkd.set_capacity` or a reload may have moved from
+/// server's call, `afk queue`, a service's `afkd.set_capacity` or a reload may have moved from
 /// the declared one. A configuration with no queue holds `{}`. A frame is the whole of it, never
 /// a change to the last one, so the server takes it in place of the machine's last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,7 +347,7 @@ pub struct Report {
 }
 
 /// One thing wrong on a machine now: what kind it is, since when, its one-line title, the lines
-/// that say more, and what it is of. The machine words every part; the server and `afkd cloud`
+/// that say more, and what it is of. The machine words every part; the server and `afk cloud`
 /// show them as they come.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -358,7 +358,7 @@ pub struct Problem {
     pub at_ms: u64,
     /// Its title, one line: `The config of develop does not load`.
     pub what: String,
-    /// What it says more, one line each, such as each finding of a config as `afkd validate`
+    /// What it says more, one line each, such as each finding of a config as `afk validate`
     /// heads it; empty when the title says it all.
     pub lines: Vec<String>,
     /// The configuration it is of; absent for a problem of the machine's own, its disk or its
@@ -371,7 +371,7 @@ pub struct Problem {
     /// The instance of a failed run, by its name under its configuration; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
-    /// The id of a failed run, its run dir's name, which `afkd trace <service>/<run>` takes;
+    /// The id of a failed run, its run dir's name, which `afk trace <service>/<run>` takes;
     /// absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
@@ -470,7 +470,7 @@ pub struct TraceFrame {
     pub trace: InstanceTrace,
 }
 
-/// A run's trace event, as `afkd top` is sent it, and the instance whose run it is of.
+/// A run's trace event, as `afk top` is sent it, and the instance whose run it is of.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceTrace {
@@ -497,7 +497,7 @@ pub enum LinkState {
 }
 
 /// What a joined daemon says of its link in `status.json`'s `cloud` block, which a daemon
-/// running its own files leaves out. `afkd cloud` reads it for its `Daemon` row.
+/// running its own files leaves out. `afk cloud` reads it for its `Daemon` row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudStatus {
     /// The server the machine joined, as the credential file holds it.
@@ -1052,6 +1052,9 @@ mod tests {
         );
     }
 
+    /// A report as afkd.sh knows it: a configuration's two findings as `afk validate`
+    /// heads them, a failed run with its run dir and the end of its output, and a disk nearly full,
+    /// newest first, in quotes, wide glyphs and markup.
     const REPORT: &str = r#"{"problems":[{"kind":"config","at_ms":1762900007000,"what":"The config of develop does not load","lines":["daemon.afk:4:3: error: unknown setting `evry` — did you mean `every`?","jobs/ジョブ.afk:2:1: error: `<b>` is not a name"],"configuration":"develop"},{"kind":"run","at_ms":1762900005000,"what":"builder.0 failed twice","lines":["exit 1 in \"cargo test\""],"configuration":"develop","service":"builder","instance":"builder.0","run":"261117-152930-nightly-1","log":"[builder.0] $ cargo test\n監視 failed"},{"kind":"disk","at_ms":1762900000000,"what":"Disk is 94 % full","lines":["/srv/afkd/state has 11 GB left. A build stops when it runs out."]}]}"#;
 
     #[test]
@@ -1361,7 +1364,7 @@ mod tests {
                 text,
                 "the frame round-trips byte for byte"
             );
-            assert_eq!(verb.control().word(), word, "{verb:?} is `afkd {word}`");
+            assert_eq!(verb.control().word(), word, "{verb:?} is `afk {word}`");
         }
 
         let refused = [

@@ -189,7 +189,7 @@ fn a_clean_drain_closes_the_companions_stdin_and_reaps_it() {
 fn a_companion_starts_on_install_with_its_manifest_defaults() {
     // Installed and no file: it runs, is told where the daemon's socket is, and its `hello`
     // carries the manifest's defaults typed — the unwritten keys with no default absent. The
-    // child reaches the daemon over the ordinary control wire, the welcome frame `afkd top`
+    // child reaches the daemon over the ordinary control wire, the welcome frame `afk top`
     // gets, with no new protocol. Removing the install stops it on the next reload, and
     // putting it back starts a fresh child on the one after: the install set is the
     // configuration.

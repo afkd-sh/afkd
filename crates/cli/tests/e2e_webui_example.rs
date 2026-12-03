@@ -5,7 +5,7 @@
 //!
 //! `e2e_install.rs` drives the verbs that place a tree and `e2e_companion.rs` drives the
 //! supervisor that runs one; this suite is the shipped example on top of both. Everything
-//! here is what an operator would see: what `afkd install` printed, what the daemon log
+//! here is what an operator would see: what `afk install` printed, what the daemon log
 //! says, what the page answers, and what the config's own service wrote to disk.
 //!
 //! The example is python3, so every python-driven leg **gates on `python3`** and skips
@@ -29,7 +29,7 @@ use crate::common::*;
 /// The example's name, as the manifest spells it and every verb reads it back.
 const NAME: &str = "@examples/web_ui";
 
-/// The example's root — the directory `afkd install` takes, reached from this crate the
+/// The example's root — the directory `afk install` takes, reached from this crate the
 /// way the doc manuals are. Canonicalized, because the install report echoes the resolved
 /// path and the test compares against it.
 fn example_root() -> PathBuf {

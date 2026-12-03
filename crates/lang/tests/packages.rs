@@ -155,7 +155,7 @@ fn a_tree_without_package_lines_loads() {
     let dir = tree(&[
         (
             "daemon.afk",
-            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"afkd\"; import \"svc:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
+            "#!/usr/bin/env afk\n// the daemon: no package line anywhere\nimport \"shared\"; import \"afkd\"; import \"svc:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
         ),
         ("extra.afk", "REPO :: \"/srv/afkd\"\n"),
         (
@@ -984,7 +984,7 @@ fn file_of(bytes: usize) -> String {
 
 #[test]
 fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
-    // The browser's checker holds the same rule as `afkd validate`: a file of exactly the
+    // The browser's checker holds the same rule as `afk validate`: a file of exactly the
     // limit loads, one byte more is refused before it is parsed, with one error at its
     // start, from memory and from disk alike.
     let limit = MAX_FILE_BYTES as usize;

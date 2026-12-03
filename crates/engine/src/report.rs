@@ -47,7 +47,7 @@ pub trait Reporter: Send + Sync {
         let _ = (service, item);
     }
 
-    /// The run that is ending wrote its run dir `run`, the id `afkd runs` lists and `afkd
+    /// The run that is ending wrote its run dir `run`, the id `afk runs` lists and `afk
     /// trace` takes: fired right before [`run_ok`](Reporter::run_ok) or
     /// [`run_failed`](Reporter::run_failed) for a run whose facts name one, and never for
     /// another.

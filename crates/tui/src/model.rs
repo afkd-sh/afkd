@@ -163,7 +163,7 @@ pub enum RunState {
     /// `q` was pressed: the graceful drain is in flight.
     Quitting {
         /// When the drain began, inside the state so a drain with no start is
-        /// unrepresentable. Under `afkd top` it is back-dated to the daemon's own drain edge.
+        /// unrepresentable. Under `afk top` it is back-dated to the daemon's own drain edge.
         since: Instant,
     },
 }
@@ -1098,7 +1098,7 @@ pub struct UiState {
     /// under the reconnecting overlay. A re-attach reseeds the model, so it clears with no
     /// teardown.
     disconnected: bool,
-    /// The expanded groups, by package name; absent is collapsed. Under `afkd top` it is
+    /// The expanded groups, by package name; absent is collapsed. Under `afk top` it is
     /// held by the daemon across a reconnect, in memory only, so a daemon restart loses it.
     /// A reload never touches it, and a name nothing carries is inert.
     expanded: BTreeSet<String>,
@@ -1210,7 +1210,7 @@ impl UiState {
 }
 
 /// The view state that leaves the client: the expanded groups, the open peeks, grouped or
-/// flat, and the busy lens. Under `afkd top` the app pushes it to the daemon on every change
+/// flat, and the busy lens. Under `afk top` the app pushes it to the daemon on every change
 /// and restores it from the attach snapshot. Serde-free, since `afkd-tui` carries no wire
 /// types; both vectors are sorted and deduped, so `==` is a sound change test.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1293,7 +1293,7 @@ pub struct PendingConfirm {
 /// The whole dashboard: header state plus one card per service.
 #[derive(Debug, Clone)]
 pub struct DashboardModel {
-    /// The version in the header prefix: the daemon's under `afkd top`, else the local build.
+    /// The version in the header prefix: the daemon's under `afk top`, else the local build.
     pub version: String,
     /// The rendering binary's own version, never overwritten; the header shows it only on
     /// skew.
@@ -1303,7 +1303,7 @@ pub struct DashboardModel {
     pub target: Option<String>,
     /// When the dashboard attached.
     pub started: Instant,
-    /// The anchor the header uptime measures from. Under `afkd top` it is back-dated to the
+    /// The anchor the header uptime measures from. Under `afk top` it is back-dated to the
     /// daemon's boot on the client's own clock, from the uptime the wire carries, so no two
     /// machines' wall clocks are ever subtracted.
     pub up_since: Instant,

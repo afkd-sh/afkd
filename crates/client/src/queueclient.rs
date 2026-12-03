@@ -1,4 +1,4 @@
-//! `afkd queue [NAME] [CAPACITY]`: the scripted twin of the dashboard's `+`/`-`. The two read
+//! `afk queue [NAME] [CAPACITY]`: the scripted twin of the dashboard's `+`/`-`. The two read
 //! forms send one `Command::Lanes` and read the daemon's own answer, its lane table, every
 //! declared lane at its live capacity, a drain in progress included, so the client never reads
 //! the attach snapshot, whose size no cap bounds. A lane only `with queue(…)` blocks reach is
@@ -129,7 +129,7 @@ impl Lanes {
 }
 
 /// Dials `target`, reads its lane table, and sets the lane `written` names to `capacity`,
-/// reading the daemon's broadcast: the round trip of `afkd queue NAME N`. `Err` is why the
+/// reading the daemon's broadcast: the round trip of `afk queue NAME N`. `Err` is why the
 /// command never reached the daemon.
 fn request_capacity(target: &mut Target, written: String, capacity: u32) -> Result<Report, String> {
     let mut lanes = request_lanes(target)?;
@@ -150,7 +150,7 @@ pub(crate) fn canonical_lane(lanes: &[LaneState], written: String) -> String {
         .unwrap_or(written)
 }
 
-/// The bare `afkd queue` listing, one row per declared lane in the daemon's order, or the
+/// The bare `afk queue` listing, one row per declared lane in the daemon's order, or the
 /// reason there is none. `pub(crate)` for the parity test against the Queues band.
 pub(crate) fn list_report(lanes: &[LaneState], endpoint: &str) -> Report {
     if lanes.is_empty() {
@@ -172,7 +172,7 @@ pub(crate) fn list_report(lanes: &[LaneState], endpoint: &str) -> Report {
     Report::ok(rows.join("\n"))
 }
 
-/// One lane's capacity as a bare number, what `$(afkd queue heavy)` captures, matched
+/// One lane's capacity as a bare number, what `$(afk queue heavy)` captures, matched
 /// byte-exact against the canonicalized operand. `pub(crate)` for the parity test.
 pub(crate) fn read_report(lanes: &[LaneState], queue: &str, endpoint: &str) -> Report {
     let Some(lane) = lanes.iter().find(|lane| lane.name == queue) else {
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_lane_reads_as_a_bare_number_and_an_undeclared_one_as_a_reason() {
-        // The form a script captures: `$(afkd queue ops.媒体)` must be the number alone,
+        // The form a script captures: `$(afk queue ops.媒体)` must be the number alone,
         // with nothing to strip, whether a service or only a block is on the lane. The lane
         // is matched **byte-exact** against the daemon's own spelling — this client resolves
         // no namespace — so the bare leaf of a qualified lane is a miss that names the lane
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn the_operand_is_canonicalized_onto_the_daemons_spelling() {
-        // A lane name is a name, so `afkd queue OPS.媒体` addresses the daemon's
+        // A lane name is a name, so `afk queue OPS.媒体` addresses the daemon's
         // `ops.媒体`. One canonicalization has to fix all three surfaces the operand feeds
         // — the read, the command frame, and the answer match — so all three are asserted
         // off the same rebind rather than three hand-written cases.
@@ -442,7 +442,7 @@ mod tests {
     #[test]
     fn a_daemon_that_declares_no_lane_is_a_reason_not_an_empty_table() {
         // `runsclient`'s rule, one layer down: there is nothing to list, and a bare header
-        // (or nothing at all at exit 0) would let `afkd queue | wc -l` read a daemon with no
+        // (or nothing at all at exit 0) would let `afk queue | wc -l` read a daemon with no
         // lanes as one whose lanes it merely failed to see.
         assert_eq!(
             list_report(&[], ENDPOINT),

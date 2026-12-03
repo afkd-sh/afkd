@@ -1,4 +1,4 @@
-//! What `afkd doc` shows: each package's names, one entry apiece, and the text that looks
+//! What `afk doc` shows: each package's names, one entry apiece, and the text that looks
 //! one up. A package is named by its whole name, the one it is imported by (`std:list`,
 //! `@afkd/linear`, `harbor/webapp`), or by its short name, the part after the `:` or the last
 //! `/`, when no other package has it. Every entry's text comes from the tables the reference
@@ -34,13 +34,13 @@ pub struct PackageDoc {
 /// One name a package declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryDoc {
-    /// The name `afkd doc PACKAGE NAME` looks it up by: `map`, `Stat`, `hourly`.
+    /// The name `afk doc PACKAGE NAME` looks it up by: `map`, `Stat`, `hourly`.
     pub name: String,
     /// How it is written in code, qualified outside `main`: `list.map(xs: list[T], …)`.
     pub signature: String,
     /// What it is, in words: `None` where nothing says, a plugin's.
     pub summary: Option<String>,
-    /// All of it, as `afkd doc PACKAGE NAME` prints it, its signature first.
+    /// All of it, as `afk doc PACKAGE NAME` prints it, its signature first.
     pub full: String,
 }
 
@@ -204,7 +204,7 @@ fn resolve<'a>(packages: &'a [PackageDoc], asked: &str) -> Result<&'a PackageDoc
     }
 }
 
-/// What `afkd doc package [name]` prints: the package's [`render_package`], or, for a
+/// What `afk doc package [name]` prints: the package's [`render_package`], or, for a
 /// `name`, each entry of it by that name in full. The package is named by its whole name, or
 /// by a short name that one package has; the name by what the entry is called, also written
 /// after the package as a call writes it, `list.map`.

@@ -1,6 +1,6 @@
 //! The folds the parity tests read a run back through, on each side of the cut: a run's events
 //! into a bare [`TraceTree`], and the daemon-served backfill into a seeded [`DashboardModel`],
-//! as a remote `afkd top` folds it. The daemon's tests and the clients' tests both compare
+//! as a remote `afk top` folds it. The daemon's tests and the clients' tests both compare
 //! against them, so they live below both.
 
 use std::path::Path;
@@ -71,7 +71,7 @@ pub fn seed_models(services: &[&str]) -> DashboardModel {
 }
 
 /// Folds the **daemon-served** run backfill for `services` (each a `(name, busy)` pair, read off
-/// `bases`) into a fresh model, exactly as a remote `afkd top` does:
+/// `bases`) into a fresh model, exactly as a remote `afk top` does:
 /// [`served_backfill_lines`] → the wire → [`from_line`] → [`trace_to_engine`] → the replay
 /// folds. Both served bursts are folded — the **tree** ([`Frame::Backfill`] →
 /// `apply_replayed_trace`) and the **log** tail ([`Frame::BackfillLog`] → `apply_served_log`) —

@@ -15,11 +15,11 @@ use afkd_lang::{fold_name, instance_base};
 /// in the slowest band and the quit stops them all at once.
 pub trait RunTimes: Send + Sync {
     /// The elapsed times of up to `n` of `service`'s newest **finished** runs recorded
-    /// on disk (the run dirs `afkd runs` reads), newest first. Empty when it has none.
+    /// on disk (the run dirs `afk runs` reads), newest first. Empty when it has none.
     fn recorded(&self, service: &str, n: usize) -> Vec<Duration>;
 
     /// The time `service`'s last run took, as the daemon holds it in memory (the
-    /// `run 36s` `afkd status` shows), or `None` when it has not run since the daemon
+    /// `run 36s` `afk status` shows), or `None` when it has not run since the daemon
     /// started.
     fn last(&self, service: &str) -> Option<Duration>;
 }

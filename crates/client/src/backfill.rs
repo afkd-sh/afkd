@@ -1,4 +1,4 @@
-//! The on-attach run backfill's fold: a local `afkd top` client folds each service's persisted
+//! The on-attach run backfill's fold: a local `afk top` client folds each service's persisted
 //! runs into its card's run tree, peek and log before live events stream in, since the daemon
 //! keeps no ring and the run files are the only source. It reads through
 //! [`afkd_wire::backfill`]'s window, the one the daemon serves a TCP client, so the two folds
@@ -628,7 +628,7 @@ mod tests {
         }
 
         // Gen A's runs are out of the on-attach tree by design — a client that stayed
-        // connected does not hold them either — but they are not lost: `afkd trace` reads them
+        // connected does not hold them either — but they are not lost: `afk trace` reads them
         // back off the very dir the window skipped.
         let a_events = tracefile::read_trace_events(&a_dirs[0].join(TRACE_FILE));
         assert!(
@@ -636,7 +636,7 @@ mod tests {
                 ev,
                 TraceEvent::Opened { node, .. } if node.label.starts_with("genA")
             )),
-            "the skipped generation's trace still parses for `afkd trace`",
+            "the skipped generation's trace still parses for `afk trace`",
         );
     }
 

@@ -1,5 +1,5 @@
-//! End-to-end **one-shot control verb** tests (ADR-0079 §2a): `afkd start|stop|restart|run
-//! <service>` and `afkd stop --abandon <service>` driven as a real process against a real
+//! End-to-end **one-shot control verb** tests (ADR-0079 §2a): `afk start|stop|restart|run
+//! <service>` and `afk stop --abandon <service>` driven as a real process against a real
 //! daemon over a real socket, and what a run reads of a verb that drains it,
 //! `afkd.is_stopping()`.
 //!
@@ -314,7 +314,7 @@ develop :: service(interval) {
     drain(daemon);
 }
 
-/// A plain `stop` drains: the run in flight runs on to its end. `afkd stop --abandon` is the
+/// A plain `stop` drains: the run in flight runs on to its end. `afk stop --abandon` is the
 /// hard cut — it kills the run's process group **and** cancels the run, so the statement
 /// after the killed step never runs, rather than the rest of the run carrying on after the
 /// operator cut it. The reclaim, well inside the wedge's 30s, proves the group died.
@@ -421,7 +421,7 @@ fn afkd_is_stopping_turns_true_when_a_stop_a_restart_or_a_quit_drains_the_run() 
 
 // --- no daemon reachable --------------------------------------------------------------
 
-/// With nothing listening, **every** verb refuses with the same line `afkd top` prints —
+/// With nothing listening, **every** verb refuses with the same line `afk top` prints —
 /// the same `AttachError::unreachable`, naming the resolved socket path and how to start a
 /// daemon. Swept over all five so a verb cannot quietly grow its own wording.
 #[test]
@@ -432,16 +432,12 @@ fn every_control_verb_with_no_daemon_exits_one_with_the_pointer() {
     for typed in CONTROL_VERBS {
         let verb = typed.join(" ");
         let (code, out, err) = control(dir.path(), &[typed, &[SVC]].concat());
-        assert_eq!(
-            code,
-            Some(1),
-            "`afkd {verb}` with no daemon; stdout=\n{out}"
-        );
+        assert_eq!(code, Some(1), "`afk {verb}` with no daemon; stdout=\n{out}");
         assert!(
             err.contains("no afkd daemon reachable")
                 && err.contains("start one with `afkd`")
                 && err.contains(&expected.display().to_string()),
-            "`afkd {verb}` must print the same pointer `afkd top` does, naming the socket \
+            "`afk {verb}` must print the same pointer `afk top` does, naming the socket \
              it resolved; stderr=\n{err}"
         );
         assert!(
@@ -529,7 +525,7 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let child = Daemon::new(cmd.spawn().expect("spawn afkd stop"));
+    let child = Daemon::new(cmd.spawn().expect("spawn afk stop"));
     // Bounded: a client that parked on a prompt it can never answer is killed here and the
     // test fails loudly rather than hanging the binary.
     let out = wait_or_kill(child, BUDGET);
@@ -747,7 +743,7 @@ fn a_daemon_call_with_no_password_names_the_endpoint_and_never_prompts() {
     drain(daemon);
 }
 
-// --- The sixth verb: `afkd reload` (ADR-0079 §2a amendment) ----------------------------
+// --- The sixth verb: `afk reload` (ADR-0079 §2a amendment) ----------------------------
 
 /// One reload, asked over both transports, must read the same either side of the
 /// wire — so the two `(code, stdout, stderr)` triples are compared to **each other** rather
@@ -789,7 +785,7 @@ fn reload_reads_the_same_either_side_of_the_wire() {
 
     assert_eq!(
         local, remote,
-        "`afkd reload` and `afkd @host reload` are not the same command"
+        "`afk reload` and `afk @host reload` are not the same command"
     );
     assert_eq!(
         local.0,
@@ -824,7 +820,7 @@ fn reload_reads_the_same_either_side_of_the_wire() {
 
 /// A file of `main` that breaks a lint rule and changes nothing for it: `stray.afk`, written
 /// beside the stock tree, declares the lane `stray_lane` at capacity 0, the `paused-queue`
-/// finding of `afkd lint` (reference §16.4).
+/// finding of `afk lint` (reference §16.4).
 const STRAY: &str = "stray.afk";
 
 /// Plants [`STRAY`] in the config dir of `dir`.
@@ -841,7 +837,7 @@ fn stderr_lines(err: &str) -> Vec<&str> {
     err.lines().filter(|l| !l.is_empty()).collect()
 }
 
-/// A lint finding is `afkd lint`'s alone: no verb prints it, and neither does the daemon's
+/// A lint finding is `afk lint`'s alone: no verb prints it, and neither does the daemon's
 /// load. Run from the daemon's own home, so the client reads the very tree that holds a
 /// paused lane, `status`, `queue`, `runs` and `restart` each exit as they always have with no
 /// `stray` line on stderr (`queue` listing the declared lane), and `reload` prints its verdict
@@ -962,7 +958,7 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
     );
     assert_eq!(
         out, "",
-        "a failed reload says nothing on stdout — a `$(afkd reload)` must capture nothing"
+        "a failed reload says nothing on stdout — a `$(afk reload)` must capture nothing"
     );
     assert!(
         err.starts_with("Reload failed · daemon.afk:") && err.contains(": error: "),
@@ -1055,8 +1051,8 @@ holder :: service(interval) {
 "#;
 
 /// A restart of an orphan is the stop `s` is: a reload removes `holder` while its run holds,
-/// and `afkd restart` on the orphan drains it rather than re-arming it. Once the run ends it
-/// is dropped, never armed again, and gone from `afkd status` and from the attach snapshot
+/// and `afk restart` on the orphan drains it rather than re-arming it. Once the run ends it
+/// is dropped, never armed again, and gone from `afk status` and from the attach snapshot
 /// every client reads, so a second restart finds no such service.
 #[test]
 fn restarting_an_orphan_stops_it_and_never_arms_it_again() {

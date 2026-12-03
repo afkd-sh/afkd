@@ -1,9 +1,9 @@
 //! The daemon calls a run cannot serve in its own process (reference §14.6, §14.7, §18.4): a
 //! script's, sent to its daemon over the control socket, and any call made with a `daemon`,
-//! sent over TCP as `afkd @host` sends it, each with the frames the CLI's verbs send. A
+//! sent over TCP as `afk @host` sends it, each with the frames the CLI's verbs send. A
 //! lifecycle call goes through the control client's send and read halves, a lane's capacity
-//! is read off the daemon's answer to a lane query and set as `afkd queue NAME N` sets it, and
-//! a reload and a quit are `afkd reload`'s and a SIGTERM's round trips, none of which reads
+//! is read off the daemon's answer to a lane query and set as `afk queue NAME N` sets it, and
+//! a reload and a quit are `afk reload`'s and a SIGTERM's round trips, none of which reads
 //! the attach snapshot, so a daemon of any size is served. So the waits and the verdict edges
 //! are the CLI's; what is this module's is how a verdict becomes the call's value: `nil`, or
 //! the `message` of its `afkd.Daemon_Error`. A call has no terminal, so it never prompts: a
@@ -75,7 +75,7 @@ impl DaemonDialer for Dialer {
         if report.ok {
             Ok(())
         } else {
-            // The verdict line speaks for `afkd reload`; the body names its own call.
+            // The verdict line speaks for `afk reload`; the body names its own call.
             Err(report
                 .line
                 .strip_prefix("afk reload: ")
@@ -143,7 +143,7 @@ fn attach_failure(err: AttachError, endpoint: &str) -> String {
     }
 }
 
-/// Sends `action` to `service` and every live copy of it, as `afkd <verb>` does, and, when
+/// Sends `action` to `service` and every live copy of it, as `afk <verb>` does, and, when
 /// the call waits, reads each copy's verdict for at most `timeout`. Whatever settled a copy
 /// is `nil`, as in a daemon's run; only a spent wait, a daemon that says nothing, a drain's
 /// refusal and a closed connection are errors.
@@ -204,9 +204,9 @@ fn waited(
     }
 }
 
-/// Reads or sets the lane `written` names, matched by its folded name as `afkd queue`
+/// Reads or sets the lane `written` names, matched by its folded name as `afk queue`
 /// matches one: a read off the daemon's answer to a lane query, a set or a reset sent as
-/// `afkd queue NAME N` sends it, on the same connection.
+/// `afk queue NAME N` sends it, on the same connection.
 fn lane(endpoint: &Target, written: &str, ask: LaneAsk) -> DaemonReply {
     let label = endpoint.label();
     let mut lanes = queueclient::request_lanes_over(dial(endpoint)?, &label)?;
@@ -273,13 +273,13 @@ fn capacity_answer(
     .unwrap_or_else(|| Err(dial::silent(endpoint)))
 }
 
-/// Asks the daemon at `endpoint` to reload, as `afkd reload` does.
+/// Asks the daemon at `endpoint` to reload, as `afk reload` does.
 fn reload(endpoint: &Target) -> DaemonReply {
     let report = reloadclient::reload_over(dial(endpoint)?, &endpoint.label())?;
     if report.ok {
         Ok(None)
     } else {
-        // The verdict line speaks for `afkd reload`; the call names itself.
+        // The verdict line speaks for `afk reload`; the call names itself.
         Err(report
             .line
             .strip_prefix("afk reload: ")

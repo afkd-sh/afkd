@@ -535,7 +535,7 @@ pub enum Manager {
     User,
 }
 
-/// The systemd service whose cgroup afkd runs in, from its cgroup path `rel`: the nearest
+/// The systemd service whose cgroup the daemon runs in, from its cgroup path `rel`: the nearest
 /// `*.service` component, its manager, and the path up to and including it. Below it may
 /// be only plain subgroups (a `DelegateSubgroup=` leaf, a stale `daemon/`), never another
 /// unit's `.slice` or `.scope`, so a process in a login session is not mistaken for one in

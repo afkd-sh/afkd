@@ -1,11 +1,11 @@
-//! End-to-end **faked tests** (reference §19.6): the real `afkd test` over a configuration whose
+//! End-to-end **faked tests** (reference §19.6): the real `afk test` over a configuration whose
 //! proc runs `sh` with an interpolated command and a `$ touch` line, and tests that fake them
 //! with `test.fake_sh`. A matched command runs nothing, a command no fake answers fails its
-//! test with the words below, and `afkd test -h` is the screen that shows how. A second config
+//! test with the words below, and `afk test -h` is the screen that shows how. A second config
 //! fetches a URL with `net.http_get` and fakes the network with `test.fake_http`: a matched URL
 //! is answered, and one no fake matches fails its test. A third proc writes files, and
 //! `test.fake_fs` gives its test an in-memory file system, so the proc writes nothing to the disk;
-//! the example reference §19.6 documents passes as written, and guide §13.4 and `afkd test -h`
+//! the example reference §19.6 documents passes as written, and guide §13.4 and `afk test -h`
 //! show it too; and one proc of realistic `fs` calls, run as a script over real files, prints what
 //! a faked test over the same files must get back.
 
@@ -61,7 +61,7 @@ test "a matched touch runs nothing" {{
     )
 }
 
-/// Runs `afkd test args…` from `dir` and returns `(exit code, stdout, stderr)`.
+/// Runs `afk test args…` from `dir` and returns `(exit code, stdout, stderr)`.
 fn afkd_test(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let mut words = vec!["test"];
     words.extend(args);

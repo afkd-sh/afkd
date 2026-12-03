@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
-description = "The daemon's clients: the one-shot verbs, the calls a run makes to a daemon, and the afkd top client."
+description = "The daemon's clients: the one-shot verbs, the calls a run makes to a daemon, and the afk top client."
 
 [lints]
 workspace = true
@@ -22,10 +22,10 @@ afkd-wire.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The `afkd queue` listing pads its lane column in terminal **cells**, so a CJK or emoji-bearing
+# The `afk queue` listing pads its lane column in terminal **cells**, so a CJK or emoji-bearing
 # lane does not shear the column to its right.
 unicode-width.workspace = true
-# `afkd cloud` joins and leaves an organization on afkd's server over HTTPS.
+# `afk cloud` joins and leaves an organization on afkd's server over HTTPS.
 ureq.workspace = true
 
 [dev-dependencies]

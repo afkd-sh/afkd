@@ -1,4 +1,4 @@
-//! The canonical printer (`afkd_lang::format`, `afkd fmt`): every v2 file
+//! The canonical printer (`afkd_lang::format`, `afk fmt`): every v2 file
 //! in the repo prints to a fixed point that reparses to the same tree, and a
 //! before/after golden for each rule of the style.
 
@@ -87,7 +87,7 @@ fn every_v2_file_prints_to_a_fixed_point_and_reparses_equal() {
     }
 }
 
-/// The repo keeps itself formatted: every v2 file is already what `afkd fmt` would write, so a
+/// The repo keeps itself formatted: every v2 file is already what `afk fmt` would write, so a
 /// file edited out of style fails here rather than drifting until the next sweep.
 #[test]
 fn every_v2_file_in_the_repo_is_formatted() {
@@ -114,7 +114,7 @@ fn every_v2_file_in_the_repo_is_formatted() {
     );
 }
 
-/// The conformance cases, the spec's examples and the manuals' `afk` fences, which `afkd fmt`
+/// The conformance cases, the spec's examples and the manuals' `afk` fences, which `afk fmt`
 /// does not hold to its style, still write a proc's last value without `return`: no `return`
 /// there is one fmt drops. A case or fence that does not parse is read all the same.
 #[test]
@@ -557,7 +557,7 @@ fn a_files_description_stays_at_the_top_with_one_blank_line_after_it() {
 #[test]
 fn a_procs_description_is_formatted_as_it_is_written() {
     // A wrapped item, a colon lined up by hand, `name: text` with no space before the colon,
-    // a deeper `Default:` line and wide text: `afkd fmt` neither moves a colon nor wraps a
+    // a deeper `Default:` line and wide text: `afk fmt` neither moves a colon nor wraps a
     // line, so the file comes back byte for byte.
     let src = "\
 /// Fetches a page over HTTP — 日本 ✓, however ｗｉｄｅ this summary line is and how long it goes on.
@@ -697,7 +697,7 @@ run :: proc(r: result[int, str]) {
 
 #[test]
 fn an_empty_declaration_is_refused_not_printed() {
-    // A struct or enum declares at least one field or member, so `afkd fmt`
+    // A struct or enum declares at least one field or member, so `afk fmt`
     // never reaches the printer's empty form for one: it reports the load error.
     for text in [
         "Empty :: struct {}\n",
@@ -815,6 +815,7 @@ RELEASE :: "v1.2.0"
     assert_format(before, after);
 }
 
+/// The imports of a file with every section, as `afk fmt` lays them out, from any order.
 const SECTIONS_AFTER: &str = r#"import "afkd"
 import "ai:claude"
 import "std:env"
@@ -1268,7 +1269,7 @@ fn a_slot_prints_as_a_proc() {
 
 #[test]
 fn an_old_form_slot_is_refused_not_rewritten() {
-    // A slot written without its proc is an error (reference §10.3), and `afkd fmt` leaves
+    // A slot written without its proc is an error (reference §10.3), and `afk fmt` leaves
     // the file as written rather than add the proc behind the author's back.
     let src = "go :: service(manual) {\n  // 毎晩 ✓\n  on_run(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src, support::agents()) else {
@@ -1300,7 +1301,7 @@ fn an_old_form_slot_is_refused_not_rewritten() {
 #[test]
 fn a_queue_written_with_slots_is_refused_not_rewritten() {
     // A queue's `slots N` is an unknown setting whose hint writes `capacity` (reference §9.1),
-    // and `afkd fmt` leaves the file as written rather than change the key behind the
+    // and `afk fmt` leaves the file as written rather than change the key behind the
     // author's back.
     let src = "// 共有 lane ✓\nheavy :: queue {\n  slots 2 // two at once\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src, support::agents()) else {
@@ -1328,7 +1329,7 @@ fn a_queue_written_with_slots_is_refused_not_rewritten() {
 
 #[test]
 fn ok_and_err_called_as_a_value_print_as_written() {
-    // `Ok(…)` and `Err(…)` are names called like any member's, and `afkd fmt` prints them as
+    // `Ok(…)` and `Err(…)` are names called like any member's, and `afk fmt` prints them as
     // written, as it prints `Okk(…)`.
     for src in [
         "half :: proc(n: int) -> result[int, str] {\n  if n < 0 {\n    return Ok(0) // 半分 ✓\n  }\n  Ok(n / 2)\n}\n",
@@ -1479,7 +1480,7 @@ review :: proc(diff: str) -> bool {
 fn trailing_comments_align_in_a_run() {
     let before = r#"labels :: service(interval) {
   every 1h // hourly
-  description "名前 🦀" // shown in afkd top
+  description "名前 🦀" // shown in afk top
   tint "🧩" /* one glyph */
 }
 "#;
@@ -1487,7 +1488,7 @@ fn trailing_comments_align_in_a_run() {
     // padded: its CJK glyphs and emoji are two columns each.
     let after = r#"labels :: service(interval) {
   every       1h        // hourly
-  description "名前 🦀" // shown in afkd top
+  description "名前 🦀" // shown in afk top
   tint        "🧩"      /* one glyph */
 }
 "#;
@@ -4401,8 +4402,8 @@ fn backtick_strings_in_tab_indented_blocks_copy_verbatim() {
 fn shebang_crlf_and_comment_placements() {
     // `/* the field */` trails `cfg.name`, which ends where its statement does, so it
     // is the statement's own trailing comment and aligns with `w`'s.
-    let before = "#!/usr/bin/env afkd\r\n// top\r\nA :: [\r\n  1, // one\r\n  // before two\r\n  2,\r\n  // end of list\r\n]\r\nf :: proc() {\r\n  x := (1 /* mid */ + 2)\r\n  y := (1 + // why\r\n    2)\r\n  z := max(/* lo */ 1, 2)\r\n  v := cfg./* the field */name\r\n  w := 1 // after v's\r\n  /* a block\r\n     comment */\r\n  // end of block\r\n}\r\n";
-    let after = "#!/usr/bin/env afkd
+    let before = "#!/usr/bin/env afk\r\n// top\r\nA :: [\r\n  1, // one\r\n  // before two\r\n  2,\r\n  // end of list\r\n]\r\nf :: proc() {\r\n  x := (1 /* mid */ + 2)\r\n  y := (1 + // why\r\n    2)\r\n  z := max(/* lo */ 1, 2)\r\n  v := cfg./* the field */name\r\n  w := 1 // after v's\r\n  /* a block\r\n     comment */\r\n  // end of block\r\n}\r\n";
+    let after = "#!/usr/bin/env afk
 // top
 A :: [
   1, // one
@@ -5014,7 +5015,7 @@ last :: proc(xs: list[str]) -> str {
 }
 ";
     assert_format(before, after);
-    // Only the `return` outside the markers is one `afkd lint` reports.
+    // Only the `return` outside the markers is one `afk lint` reports.
     let dropped = afkd_lang::droppable_returns(before);
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert!(

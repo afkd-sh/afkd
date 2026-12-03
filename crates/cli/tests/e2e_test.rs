@@ -1,11 +1,11 @@
-//! End-to-end **`afkd test`** tests (reference §19.4): the real binary over a configuration whose
+//! End-to-end **`afk test`** tests (reference §19.4): the real binary over a configuration whose
 //! packages hold tests, in a package file and in a `_test.afk` beside it, observed through its
 //! stdout, its stderr and its exit code.
 //!
 //! A line a test, `ok   main    name` or `FAIL main    name: reason (file:line)`, then the totals;
 //! exit 0 when every selected test passes, and 1 when one fails or the configuration does not
 //! load, which gets `validate`'s card and runs nothing. Every other command skips the tests: a
-//! broken `_test.afk` breaks neither `afkd validate` nor the daemon.
+//! broken `_test.afk` breaks neither `afk validate` nor the daemon.
 
 use std::path::Path;
 use std::time::Duration;
@@ -73,7 +73,7 @@ fn tested_home() -> tempfile::TempDir {
     dir
 }
 
-/// Runs `afkd test args…` from `dir` and returns `(exit code, stdout, stderr)`.
+/// Runs `afk test args…` from `dir` and returns `(exit code, stdout, stderr)`.
 fn afkd_test(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let mut words = vec!["test"];
     words.extend(args);
@@ -173,8 +173,8 @@ fn a_target_and_a_log_format_are_refused() {
 
 #[test]
 fn validate_and_the_daemon_skip_a_broken_test_file_and_a_test_that_shells_out() {
-    // `daemon_test.afk` does not parse, and a test block calls `sh`: no load but `afkd test`'s
-    // and `afkd lint`'s reads either.
+    // `daemon_test.afk` does not parse, and a test block calls `sh`: no load but `afk test`'s
+    // and `afk lint`'s reads either.
     let shells = format!("{MAIN}\ntest \"shells out\" {{\n  _ = sh(\"git log\")\n}}\n");
     let dir = dir_with_tree(&shells, &[("shared", COMMITS)]);
     write_sibling(dir.path(), "shared/commits_test.afk", COMMITS_TEST);
@@ -203,7 +203,7 @@ fn validate_and_the_daemon_skip_a_broken_test_file_and_a_test_that_shells_out() 
     assert!(report.contains("hello"), "the service is listed:\n{report}");
     drop(daemon);
 
-    // `afkd test` over the same tree reads them, and is the card for the broken file.
+    // `afk test` over the same tree reads them, and is the card for the broken file.
     let (code, stdout, stderr) = afkd_test(dir.path(), &[]);
     assert_eq!(code, Some(1), "stdout=\n{stdout}");
     assert!(stderr.contains("daemon_test.afk:1:"), "{stderr}");
@@ -286,7 +286,7 @@ fn snapshot_home() -> tempfile::TempDir {
     dir
 }
 
-/// `afkd fmt --check` over the config directory of `home`: its exit code and its stdout.
+/// `afk fmt --check` over the config directory of `home`: its exit code and its stdout.
 fn fmt_check(home: &Path) -> (Option<i32>, String) {
     let config = config_dir(home);
     let out = run_subcommand_args(home, &["fmt", "--check", config.to_str().expect("UTF-8")]);
@@ -384,7 +384,7 @@ fn update_writes_every_want_and_nothing_else_and_the_files_then_pass_and_stay_fo
         );
     assert_eq!(read("shared/commits_test.afk"), test_file);
 
-    // Written, they hold: a run passes, and the files are still as `afkd fmt` writes them.
+    // Written, they hold: a run passes, and the files are still as `afk fmt` writes them.
     let (code, stdout, stderr) = afkd_test(dir.path(), &[]);
     assert_eq!((code, stderr.as_str()), (Some(0), ""), "stdout=\n{stdout}");
     assert!(stdout.ends_with("7 passed, 0 failed\n"), "{stdout}");

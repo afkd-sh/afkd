@@ -1000,7 +1000,7 @@ fn another_packages_proc_fields_are_call_nodes_named_by_qualified_struct_constan
 
 // --- §8.1: procs as values ------------------------------------------------------------
 
-/// The example of reference §6.4 as `afkd fmt` keeps it: checks held in a constant as proc
+/// The example of reference §6.4 as `afk fmt` keeps it: checks held in a constant as proc
 /// values, run through `retry_with`, and `report`, a proc told of a failure.
 const PROC_CHECKS: &str = include_str!("../../../lang/tests/fixtures/proc_values/checks.afk");
 
@@ -5271,7 +5271,7 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
         ctx.scratch_dir = dir.into();
         assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed, "{dir}");
         // Parity: `run.id` is the leaf `@{run:name}` renders from the same dir, which is
-        // `RunFacts::run_id` and the `afkd runs` RUN column.
+        // `RunFacts::run_id` and the `afk runs` RUN column.
         let id = &run_ref::context_map(Path::new(dir))["name"];
         let (id, dir) = (shell_quote(id), shell_quote(dir));
         expected.push(format!("echo {id} {dir}"));
@@ -5287,7 +5287,7 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
 
 #[test]
 fn machine_service_and_instance_reach_a_slot_and_a_proc_passed_run() {
-    // reference §17.2: a run names its machine, its service as `afkd trace` takes it, and its
+    // reference §17.2: a run names its machine, its service as `afk trace` takes it, and its
     // copy's `AFKD_INSTANCE`, "0" for a service that carries none.
     let src = service(
         "$ echo #{run.machine} #{run.service} #{run.instance}\nnote(run)",
@@ -5307,7 +5307,7 @@ fn machine_service_and_instance_reach_a_slot_and_a_proc_passed_run() {
         ),
         // An `each` copy reads its string.
         (None, "accounts.2", "accounts.2", Some("b"), "b"),
-        // A joined configuration's copy, which `afkd trace` resolves before its last slash.
+        // A joined configuration's copy, which `afk trace` resolves before its last slash.
         (
             Some("develop"),
             "develop/builder.0",
@@ -12411,7 +12411,7 @@ fn a_block_weight_outside_its_range_at_run_time_fails_at_the_with() {
 #[test]
 fn a_paused_lane_holds_a_block_until_its_capacity_lets_it_in() {
     // At capacity 0 nobody holds the lane, yet the block waits; a capacity set, the call
-    // `afkd.set_capacity` and `afkd queue` both end in, lets it in, and it then fills the
+    // `afkd.set_capacity` and `afk queue` both end in, lets it in, and it then fills the
     // place it took like any run.
     let h = lane_run(
         "$ echo before\nwith queue(heavy) {\n  $ echo inside\n}\n$ echo after",

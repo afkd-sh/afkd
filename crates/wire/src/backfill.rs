@@ -1,4 +1,4 @@
-//! The on-attach run backfill's reads: a local `afkd top` client folds each service's persisted
+//! The on-attach run backfill's reads: a local `afk top` client folds each service's persisted
 //! runs into its card's run tree, peek and log before live events stream in, since the daemon
 //! keeps no ring and the run files are the only source. It reuses the live readers and folds, so
 //! there is no parallel logic. The tree reads the newest daemon generation of run dirs, up to
@@ -326,7 +326,7 @@ pub fn newest_recorded_run_dir(service_runs: &ServiceRuns) -> Option<PathBuf> {
 /// has no verdict and still lists: it is the one an operator most wants to `trace`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunEntry {
-    /// The run dir's name, the `<run>` of an `afkd trace` argument.
+    /// The run dir's name, the `<run>` of an `afk trace` argument.
     pub(crate) run: String,
     /// When the run last wrote output; `None` when unstattable.
     pub(crate) at: Option<SystemTime>,
@@ -337,7 +337,7 @@ pub struct RunEntry {
     pub(crate) waiting: Option<String>,
 }
 
-/// A service's newest `n` run-bearing dirs, newest first: the reader behind `afkd runs`, from
+/// A service's newest `n` run-bearing dirs, newest first: the reader behind `afk runs`, from
 /// the same primitives as the backfill and the seeds. Capped after the run filter, or `n`
 /// newer arming dirs would hide every run.
 #[must_use]

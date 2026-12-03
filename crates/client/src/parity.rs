@@ -74,7 +74,7 @@
 //!     the two paths must land on the same four card counters over one disk — else the page
 //!     would read one history locally and another remotely.
 //!
-//! 15. [`the_local_and_remote_status_reports_render_one_document_the_same_way`] — `afkd
+//! 15. [`the_local_and_remote_status_reports_render_one_document_the_same_way`] — `afk
 //!     status` prints one report over two transports: the local snapshot file, and the same
 //!     document served off another daemon's wire (ADR-0079 §2b). Both end at
 //!     [`render_status`](afkd_wire::status::render_status), so the *only* difference the endpoint
@@ -94,8 +94,8 @@
 //! 17. [`the_reload_line_a_script_prints_equals_the_one_the_footer_flashes`] — one reload
 //!     outcome is reported by two surfaces: the dashboard footer flashes
 //!     [`Meta::Reloaded`](afkd_wire::proto::Meta::Reloaded)'s `message`, and the one-shot
-//!     `afkd reload` prints it beside an exit code. The verb's whole promise is that a
-//!     script reads the *same sentence* an operator watching `afkd top` reads, so the two
+//!     `afk reload` prints it beside an exit code. The verb's whole promise is that a
+//!     script reads the *same sentence* an operator watching `afk top` reads, so the two
 //!     are asserted equal off one shared frame ([`reload_fixture`]) rather than two
 //!     hand-written strings — over the applied *and* the failed frame, since only the
 //!     latter is the fault a build rejection produces.
@@ -107,26 +107,26 @@
 //!
 //! 19. [`the_width_a_script_reads_equals_the_width_the_dashboard_folds`] — one
 //!     [`Meta::QueueCapacity`](afkd_wire::proto::Meta::QueueCapacity) broadcast is read by
-//!     two surfaces: `afkd queue NAME CAPACITY` composes its line from the frame, and every
+//!     two surfaces: `afk queue NAME CAPACITY` composes its line from the frame, and every
 //!     dashboard card on that lane re-stamps its own `queue_capacity` from it. The verb's
-//!     promise is that a script reads the number the operator watching `afkd top` sees, so the
+//!     promise is that a script reads the number the operator watching `afk top` sees, so the
 //!     two are folded off one shared frame ([`queue_lane_fixture`]) and the **numbers**
 //!     compared — the wording is deliberately not pinned, since the footer's phrasing is the
 //!     dashboard's own. The band row reads the same number. Its sibling,
 //!     [`the_queue_reads_and_the_band_read_one_lane_table`], holds the two read surfaces of the
-//!     snapshot's lane table to one set of lanes: `afkd queue` lists what the `Queues` band
+//!     snapshot's lane table to one set of lanes: `afk queue` lists what the `Queues` band
 //!     draws, at the same capacities, and the band's counts are the table's, not the badges'.
 //!
 //! 20. [`a_run_in_flight_reads_alike_off_the_live_base_on_both_transports`] — a run that keeps
 //!     no dir of its own runs under the live base, and every run reader reads it there beside
-//!     the kept corpus: the local `afkd top` and `afkd runs` off this host's disk, the remote
+//!     the kept corpus: the local `afk top` and `afk runs` off this host's disk, the remote
 //!     ones off the daemon's. One corpus split across both bases ([`split_corpus`]) is folded
 //!     and listed both ways, a run in both bases (a failed run mid-copy) read once.
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. The assertions live in the
-//! client crate because that is where the local `afkd top` client (the real consumer of both
+//! client crate because that is where the local `afk top` client (the real consumer of both
 //! surfaces) lives. The fixtures live in [`afkd_wire::testutil`], below every crate whose tests
 //! fold them, so both assertions read one shared fixture: the "one shared fixture, reused by
 //! both" contract.
@@ -429,8 +429,8 @@ fn multi_run_backfill_union_equals_live_union() {
 fn remote_served_tree_equals_local_backfilled_tree() {
     // Criterion 5: a **local** client reads the daemon's `<state dir>/runs` itself; a
     // **remote** one cannot, so the daemon performs that read and serves the events over the
-    // wire. Two paths, one datum — they must build the same tree, or `afkd @orion:8788 top`
-    // renders a different history than `afkd top` on the same daemon.
+    // wire. Two paths, one datum — they must build the same tree, or `afk @orion:8788 top`
+    // renders a different history than `afk top` on the same daemon.
     //
     // One shared on-disk fixture covering both shapes the reader has to get right: a busy
     // service mid-run (`web`, the adversarial `parity_events` in a single in-progress run dir,
@@ -865,7 +865,7 @@ fn remote_served_log_equals_local_backfilled_log() {
     // — a **local** client reads the file itself (`backfill_latest_runs`), a **remote** one has
     // the daemon read it and serve the tail over the wire (`served_backfill_lines` →
     // `Frame::BackfillLog` → `apply_served_log`). Both must reach the ring as byte-identical text,
-    // or `afkd @orion:8788 top` renders a mid-run scrollback differently from `afkd top` on the
+    // or `afk @orion:8788 top` renders a mid-run scrollback differently from `afk top` on the
     // same daemon — and the content-keyed seam could never match across the transports.
     //
     // One shared on-disk fixture: an adversarial `run.log` written through the **real**
@@ -1489,7 +1489,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
 
 #[test]
 fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
-    // Criterion 11: "connect `afkd top` at any instant and see exactly what you would
+    // Criterion 11: "connect `afk top` at any instant and see exactly what you would
     // have, had you been connected from the first millisecond" is the whole contract, so it is
     // asserted directly rather than approximated by two hand-written expected trees.
     //
@@ -1581,7 +1581,7 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
         vec![10, 11, 12, 13, 14, 15, 16],
         "the newest run keeps its own children — the decapitation signature is absent",
     );
-    // Gen A is absent from the tree, but its trace is still on disk for `afkd trace`.
+    // Gen A is absent from the tree, but its trace is still on disk for `afk trace`.
     assert!(
         reconnected_tree.get(115).is_none(),
         "no gen A node is retained on either side",
@@ -1626,7 +1626,7 @@ fn status_document(now_ms: u64) -> String {
 
 #[test]
 fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
-    // Criterion 15: `afkd status` reads one document over two transports — off the local
+    // Criterion 15: `afk status` reads one document over two transports — off the local
     // snapshot file, or off the wire from the daemon an `@host` target names — and prints one
     // report either way. So the endpoint may buy exactly one thing, the header's `afkd@…:`
     // prefix; every service line must come out byte-identical. Rendered from the **same**
@@ -1753,7 +1753,7 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
 
 #[test]
 fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
-    // Criterion 17: `afkd reload`'s contract is that a script reads the one-line outcome the
+    // Criterion 17: `afk reload`'s contract is that a script reads the one-line outcome the
     // dashboard footer flashes — so the two are read off the *same* frame, through each
     // surface's own real code path (`apply_frame` → `flash_message` for the footer,
     // `reloadclient::classify` for the verb), and compared to each other. The footer's line
@@ -2044,7 +2044,7 @@ fn blank_state() -> ServiceState {
 
 #[test]
 fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
-    // Criterion 19: `afkd queue heavy 3`'s contract is that a script reads the capacity the
+    // Criterion 19: `afk queue heavy 3`'s contract is that a script reads the capacity the
     // dashboard is showing — so both are read off the *same* broadcast, through each surface's
     // own real code path (`apply_frame` → the card fold for the board,
     // `queueclient::answered_capacity` for the verb), and compared to each other as numbers.
@@ -2165,7 +2165,7 @@ fn band_lanes(model: &DashboardModel) -> Vec<(String, u32, usize, usize)> {
 
 #[test]
 fn the_queue_reads_and_the_band_read_one_lane_table() {
-    // One table, the daemon's, read by `afkd queue` and by the `Queues` band. Adversarial
+    // One table, the daemon's, read by `afk queue` and by the `Queues` band. Adversarial
     // where a second census would split from it: a wide-unicode qualified lane, a paused lane
     // with a taker waiting at the door, a lane held past a narrowing, and a lane no service's
     // `queue` names, which only a `with queue(…)` block reaches. Every card's badge is idle, so

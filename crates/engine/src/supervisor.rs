@@ -617,7 +617,7 @@ impl Supervisor {
             "Interrupt received: stopping after current work. \
              Press interrupt again to force quit.",
         );
-        // Announced at the one edge every interrupt crosses, so `afkd top` reads `Quitting`
+        // Announced at the one edge every interrupt crosses, so `afk top` reads `Quitting`
         // for every drain, not only an `afkd_quit` one.
         self.reporter.draining();
 
@@ -1194,7 +1194,7 @@ fn rearm(service: &mut Service) {
 
 /// Begins stopping one `Running` service and returns its `Stopping` state; shared by a
 /// control [`Stop`](ServiceControl::Stop) and each quit stage, so a quit stops a service
-/// exactly as `afkd stop` does.
+/// exactly as `afk stop` does.
 ///
 /// The token is wound down, never cancelled: the run in flight finishes and `on_stop`
 /// runs in full; only a `Force` cancels. `service_stopping` is announced at the flip, so
@@ -3650,7 +3650,7 @@ mod tests {
 
     #[test]
     fn a_control_restart_winds_the_run_down_then_re_arms() {
-        // `afkd restart` drains exactly as a stop does: the run in flight is wound down,
+        // `afk restart` drains exactly as a stop does: the run in flight is wound down,
         // not cancelled, so it runs to its end, and `cleanup` runs every statement before
         // the service re-arms. The log reads the whole drain before the second arm, so the
         // run finished first.
@@ -4795,7 +4795,7 @@ mod tests {
             1,
             "the control-Stop announces A once at the flip and the drain must not re-emit, got {seen:?}",
         );
-        // The generic drain edge announces itself exactly once (fed to `afkd top` as
+        // The generic drain edge announces itself exactly once (fed to `afk top` as
         // `Meta::Quitting`) — at the interrupt→drain boundary, regardless of which signal
         // raised it.
         assert_eq!(
@@ -7130,7 +7130,7 @@ mod tests {
 
     #[test]
     fn the_admission_edges_a_control_client_reads() {
-        // The drift guard for `afkd stop <svc>` and its siblings (ADR-0079 §2a). A one-shot
+        // The drift guard for `afk stop <svc>` and its siblings (ADR-0079 §2a). A one-shot
         // control client cannot see the service table: it decides how long to wait from a
         // matrix of "which (verb, state) pairs does the daemon answer *promptly*", derived
         // from these very arms. Each cell below is one row of that matrix, asserted as the
@@ -7369,7 +7369,7 @@ mod tests {
             vec!["init".to_owned(), "cleanup".to_owned(), "init".to_owned()],
         );
         // The re-arm's own edge — and NOT `paused(true)`: the park never reports the crashed
-        // service as merely paused, so the card keeps its `Crashed` alarm (and `afkd status`
+        // service as merely paused, so the card keeps its `Crashed` alarm (and `afk status`
         // its `crashed` word) right up to the re-arm.
         assert!(count_of(&events, "paused:lunchbox.develop:false") >= 1);
         assert_eq!(
@@ -7711,7 +7711,7 @@ mod tests {
 
         // The joiner reports the thread joined; the settle parks it `Stopped` — so a
         // `Start` is now admitted — and re-announces the crash, never a paused service, so
-        // the card keeps its `Crashed` alarm (and `afkd status` its `crashed` word).
+        // the card keeps its `Crashed` alarm (and `afk status` its `crashed` word).
         let Ok(Event::Stopped(name)) = rx.recv() else {
             panic!("the crash park must off-load a joiner that reports the join");
         };
@@ -9530,7 +9530,7 @@ mod tests {
     #[test]
     fn a_family_operand_no_service_carries_reports_nothing() {
         // A run's computed name the daemon has no service by: every verb acks `NoOp`, and none
-        // reports a state for it, so the name never becomes a stopped row in `afkd status`.
+        // reports a state for it, so the name never becomes a stopped row in `afk status`.
         // `SVC` folds to the live `svc`, whose family of one is `svc` itself, so the exact
         // dispatch would miss it too: it is a name no service carries either.
         let stop = StopToken::new();

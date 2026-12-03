@@ -10,7 +10,7 @@ pub(crate) const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The Claude models afkd recognizes: a living list, not a gate. An unknown model still
 /// forwards to `--model` verbatim, so a brand-new one works before this list catches up;
-/// it only earns `afkd lint`'s `unknown-model` finding. Checked against claude 2.1.312's
+/// it only earns `afk lint`'s `unknown-model` finding. Checked against claude 2.1.312's
 /// catalog, newest first within a family so the substring hint names the current
 /// generation. Update it as models ship.
 pub(crate) const KNOWN_MODELS: &[&str] = &[
@@ -101,7 +101,7 @@ pub struct ClaudeAgentConfig {
 
 /// Validates `agent`'s settings into a [`ClaudeAgentConfig`], or reports the first bad
 /// setting. A `model` this worker does not know still validates, since it forwards to the
-/// CLI as written; [`is_known_model`] is `afkd lint`'s to ask.
+/// CLI as written; [`is_known_model`] is `afk lint`'s to ask.
 ///
 /// # Errors
 ///

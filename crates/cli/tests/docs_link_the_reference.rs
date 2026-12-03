@@ -441,7 +441,7 @@ fn a_heading_id_is_the_one_the_site_gives() {
                 ### 7.11 `$` commands\n\
                 \n\
                 ```sh\n\
-                #!/usr/bin/env afkd\n\
+                #!/usr/bin/env afk\n\
                 # a comment in a fence\n\
                 ```\n\
                 \x20 ```afk\n\

@@ -99,7 +99,7 @@ impl Item {
     }
 }
 
-/// `test "name" { … }`: a test of its package, which `afkd test` runs (reference §19).
+/// `test "name" { … }`: a test of its package, which `afk test` runs (reference §19).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Test {
     /// The test's name, a plain string.
@@ -2000,7 +2000,7 @@ pub(crate) fn join_doc(run: &[Comment]) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-/// The comments and blank lines the parser keeps on a node, for `afkd fmt`. A node
+/// The comments and blank lines the parser keeps on a node, for `afk fmt`. A node
 /// without any holds nothing, so an ordinary tree allocates none of it.
 ///
 /// Each comment of the file is on exactly one node:
@@ -2125,7 +2125,7 @@ impl Trivia {
     }
 
     /// Puts a run of leading comments before the ones here, for the comments of a node
-    /// `afkd fmt` takes out, which what comes next in its container now leads.
+    /// `afk fmt` takes out, which what comes next in its container now leads.
     pub(crate) fn prepend_leading(&mut self, comments: Vec<Comment>) {
         if !comments.is_empty() {
             self.data().leading.splice(0..0, comments);
@@ -2137,7 +2137,7 @@ impl Trivia {
         extend(&mut self.data().trailing, comments);
     }
 
-    /// Takes the trailing comments out, for a node `afkd fmt` rewrites into one that holds
+    /// Takes the trailing comments out, for a node `afk fmt` rewrites into one that holds
     /// them elsewhere.
     pub(crate) fn take_trailing(&mut self) -> Vec<Comment> {
         let taken = self
@@ -2176,7 +2176,7 @@ impl Trivia {
     }
 
     /// Moves the trailing comments before the node, after its leading ones, for a node
-    /// `afkd fmt` rewrites into one nothing may follow on its line. The blank lines
+    /// `afk fmt` rewrites into one nothing may follow on its line. The blank lines
     /// before the node now come before the first comment moved.
     pub(crate) fn lead_trailing(&mut self) {
         let Some(data) = self.0.as_deref_mut() else {

@@ -4,7 +4,7 @@
 //! The snapshot is the whole service list, one entry per service, so a daemon of a few hundred
 //! services sends more than [`MAX_LINE`] in the one line. So the one-shot verbs dial as
 //! one-shot clients, which the daemon sends no snapshot, and the daemon resolves their operand
-//! itself, so a verb never reads a line the cap would refuse; only `afkd top`, which paints the
+//! itself, so a verb never reads a line the cap would refuse; only `afk top`, which paints the
 //! whole list, reads the snapshot, and reads it uncapped.
 //!
 //! The fixture is the one `e2e_queue.rs` builds, a lane `ops.heavy` with a manual `lun.holder` on
@@ -102,7 +102,7 @@ fn drain(daemon: Daemon) {
 
 /// The verbs and the dashboard work against a daemon whose snapshot is over the line cap: a
 /// manual service runs, an unknown name is refused by name, a service stops, the lane table
-/// lists, and `afkd top` paints the board from the whole list.
+/// lists, and `afk top` paints the board from the whole list.
 #[test]
 fn the_verbs_and_top_work_against_a_snapshot_over_the_line_cap() {
     let big = big_package();

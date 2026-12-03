@@ -11,7 +11,7 @@
 //! than the link's read tick still sends its start and its end.
 //!
 //! The feed also folds each run's events into the steps still open in it, after the rules
-//! `afkd top`'s run tree reconciles a lost event by. A link that opens mid-run, after a drop or as
+//! `afk top`'s run tree reconciles a lost event by. A link that opens mid-run, after a drop or as
 //! the server restarts, is sent each run's open steps right after the lines, so the server knows
 //! where every run is without the events it missed.
 //!
@@ -851,7 +851,7 @@ impl Feed {
     }
 }
 
-/// Folds `event` into `open`, the steps still open in one run, after the rules `afkd top`'s run
+/// Folds `event` into `open`, the steps still open in one run, after the rules `afk top`'s run
 /// tree reconciles a lost event by: an opening holds its step, and a root's first abandons every
 /// step still held, since a run's roots follow one another; a closing drops its step and every
 /// step held under it, whose own closings were lost; a relabel rewrites a held step's label. Past
@@ -955,7 +955,7 @@ fn lane_under(service: &str, lane: &str) -> String {
 
 /// A [`Reporter`] that forwards every call to `inner`, then folds the run lifecycle into its
 /// feed's lines: a run's start, the item it claimed, its waits for a queue and its end, and a
-/// service's arming, stop and crash. `afkd status` folds the same calls, and the line differs
+/// service's arming, stop and crash. `afk status` folds the same calls, and the line differs
 /// from its row on purpose in three ways, each pinned by
 /// `tests::a_line_tells_what_afkd_status_tells_of_each_instance`: a line has no `checking`,
 /// `starting`, `stopping`, `stopped` or `crashed` and reads each as `idle`; a line names a queue
@@ -1993,7 +1993,7 @@ mod tests {
         );
     }
 
-    /// `afkd status`'s row of each of `develop`'s services, by its name under `develop`: its
+    /// `afk status`'s row of each of `develop`'s services, by its name under `develop`: its
     /// state, its breadcrumb and its run's start.
     fn status_rows(status: &crate::status::StatusHandle) -> BTreeMap<String, (String, Json, Json)> {
         let document: Json = serde_json::from_str(&status.compact_json()).unwrap();
@@ -2032,7 +2032,7 @@ mod tests {
             Arc::new(crate::headless::NoDialer),
         ));
         headless.set_status(Arc::clone(&status));
-        // The feed stamps lines by the system clock, as `afkd status` does.
+        // The feed stamps lines by the system clock, as `afk status` does.
         let feed = Arc::new(Feed::new());
         feed.start("orbit");
         feed.place(&names(&["develop"]), &services, &BTreeMap::new());
@@ -2355,7 +2355,7 @@ mod tests {
         );
     }
 
-    /// The steps `tree` holds open: each one's id, parent and label as `afkd top` shows it.
+    /// The steps `tree` holds open: each one's id, parent and label as `afk top` shows it.
     fn open_steps(tree: &afkd_tui::TraceTree) -> Vec<(u64, Option<u64>, String)> {
         (0..=tree.newest().unwrap_or(0))
             .filter_map(|id| tree.get(id))

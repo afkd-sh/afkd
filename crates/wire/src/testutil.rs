@@ -364,7 +364,7 @@ pub const RUN_LOG_LINE: &str = "260905 10:18:31.250 [lunchbox.develop] claim car
 /// The corpus fixture's packaged service, as the daemon really knows one.
 pub const CORPUS_QUALIFIED: &str = "lunchbox.develop";
 
-/// Its on-disk segment — the spelling the listing prints, and the one `afkd trace` resolves.
+/// Its on-disk segment — the spelling the listing prints, and the one `afk trace` resolves.
 pub const CORPUS_SEGMENT: &str = "lunchbox.develop";
 
 /// The same service shouted. A name's identity ignores case, so this is a **third**

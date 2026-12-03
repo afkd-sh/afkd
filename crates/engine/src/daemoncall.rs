@@ -129,7 +129,7 @@ impl DaemonRequest {
 pub enum DaemonTarget<'a> {
     /// The local daemon, over its control socket.
     Local,
-    /// A daemon over TCP, as `afkd @host` reaches one.
+    /// A daemon over TCP, as `afk @host` reaches one.
     Remote {
         /// The `host:port` to dial.
         addr: &'a str,
@@ -186,7 +186,7 @@ pub trait DaemonDialer: Send + Sync {
     ///
     /// # Errors
     ///
-    /// The daemon's verdict on a refused reload, without the `afkd reload: ` lead its CLI
+    /// The daemon's verdict on a refused reload, without the `afk reload: ` lead its CLI
     /// line has, or why the local daemon was not reached.
     fn reload_local(&self) -> Result<(), String>;
 }

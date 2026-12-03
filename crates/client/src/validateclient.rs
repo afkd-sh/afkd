@@ -1,6 +1,6 @@
-//! `afkd @host validate`: would the config on that host's disk still load, asked of the
+//! `afk @host validate`: would the config on that host's disk still load, asked of the
 //! daemon that would apply it, without applying anything. Remote only on an explicit target,
-//! so `afkd validate ./my.conf` never reports on another machine's config. A document this
+//! so `afk validate ./my.conf` never reports on another machine's config. A document this
 //! build cannot decode is no verdict, since an empty card would render `✓ : valid` about a
 //! config nobody read.
 
@@ -16,7 +16,7 @@ use crate::dial;
 /// without an answer is not a daemon still working.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// What one `afkd @host validate` resolved to: a card, printed through the same renderer as a
+/// What one `afk @host validate` resolved to: a card, printed through the same renderer as a
 /// local run, or a diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidateAnswer {

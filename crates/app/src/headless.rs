@@ -119,7 +119,7 @@ const SETTLE_TICK: Duration = Duration::from_secs(1);
 /// memory only. When `config_path` is a file it warns once, at start, that the config there is not
 /// run. Each reload re-reads the credential file: one that appears starts the link, one that goes
 /// stops it and the configuration's services and reloads the files. A local reload never stops a
-/// service, so `afkd cloud join` stops each one before it reloads.
+/// service, so `afk cloud join` stops each one before it reloads.
 ///
 /// # Errors
 ///
@@ -277,7 +277,7 @@ pub fn run_headless(
     // What every companion is told; `None` means no socket and no companions.
     let mut bound_socket: Option<PathBuf> = None;
     // The default `<state dir>/runs` and the live `<temp>/afkd/runs`, read here so the host
-    // stays env-free: a TCP client's backfill and `afkd runs` read both, the quit ordering the
+    // stays env-free: a TCP client's backfill and `afk runs` read both, the quit ordering the
     // kept one. A `runs_dir` relocation degrades all of them alike, as the local client's own
     // backfill does.
     let run_bases = RunBases::from_env();
@@ -382,7 +382,7 @@ pub fn run_headless(
     let names: Vec<String> = services.iter().map(|svc| svc.name.clone()).collect();
 
     // The status snapshot, best-effort. One handle, two receivers: the reporter folds events
-    // and writes the file, and the socket host answers `afkd @host status` off the same model.
+    // and writes the file, and the socket host answers `afk @host status` off the same model.
     if let Ok(status_path) = status_file_path() {
         let status = Arc::new(StatusHandle::new(status_path, config_path, &names));
         if let Some(host) = &socket_host {
@@ -392,7 +392,7 @@ pub fn run_headless(
     }
 
     // The host gets the live lane registry, so `+`/`-` move the lanes runs wait on, the
-    // config path and plugins root, so `afkd @host doctor` re-reads the file as it is now,
+    // config path and plugins root, so `afk @host doctor` re-reads the file as it is now,
     // and the memory ceilings, so that pass answers for this daemon's cgroups.
     if let Some(host) = &socket_host {
         host.set_lanes(Arc::clone(&queues));
@@ -463,7 +463,7 @@ pub fn run_headless(
         });
     }
     // A capacity moved outside the machine's own loop, by a service's `afkd.set_capacity` or by
-    // `afkd queue` on the socket, wakes it to tell the server.
+    // `afk queue` on the socket, wakes it to tell the server.
     {
         let wake = wake_tx.clone();
         feed.on_lanes_moved(move || {
@@ -532,7 +532,7 @@ pub fn run_headless(
     }
 
     // Version, pid, config, and the armed/parked split from the same `autostart` the attach
-    // snapshot reads, so the log names what `afkd top` shows.
+    // snapshot reads, so the log names what `afk top` shows.
     daemon.started(env!("CARGO_PKG_VERSION"), std::process::id(), config_path);
     // A joined machine runs none of its files: one that still holds a config is told so once,
     // at start, so its operator is not left wondering why an edit does nothing.
@@ -1672,7 +1672,7 @@ fn link_clock() -> Arc<dyn Clock + Send + Sync> {
     Arc::new(SystemClock)
 }
 
-/// Installs the plugin a configuration imports as `plugin`, as `afkd install <plugin>` does,
+/// Installs the plugin a configuration imports as `plugin`, as `afk install <plugin>` does,
 /// marked as installed for `organization`'s configurations. A source that declares another
 /// plugin leaves `plugin` missing, so it fails rather than being fetched again; one an operator
 /// installed meanwhile is there.
@@ -1949,7 +1949,7 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
-/// The `afkd top` list's described cadence: the kind's display noun plus the one facet that
+/// The `afk top` list's described cadence: the kind's display noun plus the one facet that
 /// identifies its schedule (`Every 10m`, `Daily at 02:00`), values echoed as written so the
 /// list and the info view agree. Two or more `at` entries compress to `{Name} ×{n}`; pollers
 /// stay bare. Deliberately not the info view's vocabulary, which reads the config word.
@@ -2372,7 +2372,7 @@ impl Reporter for HeadlessReporter {
         Ok(())
     }
 
-    /// A service's call made with a `daemon`, sent to that daemon as `afkd @host` sends it.
+    /// A service's call made with a `daemon`, sent to that daemon as `afk @host` sends it.
     fn daemon_call(
         &self,
         _service: &str,
@@ -3382,7 +3382,7 @@ mod tests {
             assert_eq!(reload_summary(1, 2, 0, 0, 0, waiting, lanes, true), want);
         }
 
-        // The daemon mints this line and `afkd top` passes it through verbatim, so it is held
+        // The daemon mints this line and `afk top` passes it through verbatim, so it is held
         // to the status line's grammar at its source (`afkd_tui::notice`): a subject-first
         // report, `·` the one separator, no parenthetical, no period, one line — over every
         // branch: each verdict alone and all together, lanes 0/1/2, both arms.
@@ -4058,7 +4058,7 @@ mod tests {
         .expect("both apply");
         let develop_before = cor.configurations["develop"].clone();
         let ops_before = cor.configurations["ops"].clone();
-        // An operator widened both lanes from `afkd top`.
+        // An operator widened both lanes from `afk top`.
         for lane in ["develop/heavy", "ops/heavy"] {
             queues.slot(lane).set_capacity(4);
         }
@@ -4093,7 +4093,7 @@ mod tests {
         assert!(!says("ops/builder"), "ops's builder was touched: {said:?}");
 
         // `develop`'s lane goes back to what its file declares; `ops`'s keeps the operator's
-        // width, and is still a lane the daemon declares, for `afkd queue` and the census.
+        // width, and is still a lane the daemon declares, for `afk queue` and the census.
         assert_eq!(queues.slot("develop/heavy").capacity(), 1);
         assert_eq!(queues.slot("ops/heavy").capacity(), 4);
         assert!(
@@ -4555,7 +4555,7 @@ mod tests {
             );
         };
 
-        // The operator widened the lane from `afkd top`; the file is untouched.
+        // The operator widened the lane from `afk top`; the file is untouched.
         queues.slot("heavy").set_capacity(5);
         reload(&queues, &mut cor);
         assert_eq!(queues.slot("heavy").capacity(), 2, "the reload reset it");
@@ -5220,7 +5220,7 @@ mod tests {
     fn service_abandoned_logs_a_distinct_verb_and_the_reclaim_clears_it() {
         // The missing override, through the **real** reporter over a real `DaemonLog` and a
         // real `StatusHandle` — no double. Without it, a force-abandon would take the trait's
-        // no-op default, so daemon.log would say nothing at all and `afkd status` would keep
+        // no-op default, so daemon.log would say nothing at all and `afk status` would keep
         // showing the service on its last live value (`idle`) while it sat poisoned. The verb is
         // deliberately distinct from `crashed`, so a transcript tells a re-armable init
         // fault from a poisoned abandon.
@@ -5594,7 +5594,7 @@ mod tests {
     }
 
     /// Reloads an empty config-of-record onto `src` with a real status snapshot attached,
-    /// and returns the coarse `state` `afkd status` reads back for `name` — through the
+    /// and returns the coarse `state` `afk status` reads back for `name` — through the
     /// on-disk file, the way the reader gets it.
     fn reloaded_status_state(files: &Tree, name: &str) -> String {
         let (dir, config_path) = write_tree(files);
@@ -5653,8 +5653,8 @@ mod tests {
     #[test]
     fn the_added_wire_seed_and_the_status_seed_agree() {
         // Parity: an added service's initial coarse state is ONE datum folded by two
-        // surfaces — `status.json` (what `afkd status` prints) and the `ServiceState` the
-        // reload pushes onto the host registry (what a late-attaching `afkd top` snapshots).
+        // surfaces — `status.json` (what `afk status` prints) and the `ServiceState` the
+        // reload pushes onto the host registry (what a late-attaching `afk top` snapshots).
         // Assert they read the same value over one shared fixture, not two hand-written
         // strings, and that the value is boot's: `starting` for an add the reload starts,
         // whose own events settle it, and parked for one with `autostart false`, which no

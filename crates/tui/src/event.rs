@@ -1,5 +1,5 @@
 //! The view-model adapter over the engine's [`Reporter`] vocabulary: [`ServiceEvent`] is a
-//! one-to-one transcription of a `Reporter` call, decoded off the wire by `afkd top` and
+//! one-to-one transcription of a `Reporter` call, decoded off the wire by `afk top` and
 //! folded on the main thread.
 
 use std::time::Duration;

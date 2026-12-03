@@ -1,7 +1,7 @@
-//! `afkd lint`'s rules: what a config should keep that loads and runs all the same. A text rule
+//! `afk lint`'s rules: what a config should keep that loads and runs all the same. A text rule
 //! runs over each file of the closure `validate` checked, a load rule takes the checker's
-//! findings, which the load hands to `afkd lint` alone, and a config rule reads the loaded
-//! config. `afkd lint` runs after a clean `validate`, and a new rule is one more [`Lint`] and
+//! findings, which the load hands to `afk lint` alone, and a config rule reads the loaded
+//! config. `afk lint` runs after a clean `validate`, and a new rule is one more [`Lint`] and
 //! one more entry in [`LINT_RULES`]. A finding is a §18.1 warning, rendered as `validate`
 //! renders one, whose message leads with the rule's name.
 //!
@@ -91,7 +91,7 @@ pub struct ConfigFinding {
     pub hint: Option<String>,
 }
 
-/// Every rule `afkd lint` runs, in [`Lint::ALL`]'s order, which is the order its findings
+/// Every rule `afk lint` runs, in [`Lint::ALL`]'s order, which is the order its findings
 /// print within a file.
 pub const LINT_RULES: &[LintRule] = &[
     LintRule {
@@ -257,7 +257,7 @@ pub fn text_findings(file: &SourceFile) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// `finding` of the config rule `lint` as `afkd lint` prints it: rendered against `file`, the
+/// `finding` of the config rule `lint` as `afk lint` prints it: rendered against `file`, the
 /// text of the file it is in, with the caret under its needle on its line, else under the
 /// line's first non-blank character.
 #[must_use]
@@ -306,10 +306,10 @@ pub fn lint_verdict(root: &str, findings: usize, files: usize) -> String {
 /// findings of a load of the entry file by hand, the one load that raises them. They come
 /// back file by file in the load's order, a file outside it last, then in rule order, then by
 /// where each starts. Each diagnostic names its rule in [`Diagnostic::lint`], its message
-/// without the rule's name; [`Diagnostic::named`] gives it as `afkd lint` prints it.
+/// without the rule's name; [`Diagnostic::named`] gives it as `afk lint` prints it.
 ///
 /// No config rule runs, since each reads what this crate does not hold, and the tree's errors
-/// are not among the findings: `afkd lint` lints a tree that loads.
+/// are not among the findings: `afk lint` lints a tree that loads.
 #[must_use]
 pub fn lint_tree(
     files: &[(String, String)],
@@ -424,7 +424,7 @@ fn line_length(file: &SourceFile) -> Vec<Diagnostic> {
     findings
 }
 
-/// The `fmt-marker` rule: one finding per `// fmt: off` or `// fmt: on` that `afkd fmt` reads
+/// The `fmt-marker` rule: one finding per `// fmt: off` or `// fmt: on` that `afk fmt` reads
 /// as a plain comment, at the marker.
 fn fmt_marker(file: &SourceFile) -> Vec<Diagnostic> {
     crate::printer::fmt_markers(file.text())

@@ -5,7 +5,7 @@
 //! with `.`, its proc fields are called, and it is fixed at load. What loads clean and
 //! what each mistake reports are the cases in `conformance/structs/`; these tests pin
 //! what a load makes of one: its syntax tree, its constants' values, its proc fields'
-//! procs and how `afkd fmt` prints it.
+//! procs and how `afk fmt` prints it.
 
 use std::fmt::Write as _;
 
@@ -101,7 +101,7 @@ STAGING :: Target { host = "staging.example.com", notify = nil, on_done = STAGIN
 TARGETS = [ Target{ host: "staging.example.com", notify: nil, on_done: STAGING::on_done, retries: 3 }, Target{ host: "example.com", notify: nil, on_done: nil, retries: 5 } ]
 "#,
     );
-    // `afkd fmt` aligns a constant's keys and keeps a blank line around its proc field, and
+    // `afk fmt` aligns a constant's keys and keeps a blank line around its proc field, and
     // a struct's fields print one per line.
     let formatted = format(src, support::agents()).expect("the example formats");
     assert_text(
@@ -376,7 +376,7 @@ TWO :: Target { host = "two", label = "café — カフェ", labels = { }, mode 
 
 #[test]
 fn a_conf_packs_struct_literal_is_not_asked_for_a_body() {
-    // `afkd fmt` does not read a conf pack's package, so it would not write the literal of a
+    // `afk fmt` does not read a conf pack's package, so it would not write the literal of a
     // struct the pack declares as a body, and the rule does not report it; the literal of the
     // config's own struct beside it is reported.
     let dir = config_dir(&[

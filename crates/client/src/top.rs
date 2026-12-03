@@ -1,4 +1,4 @@
-//! The `afkd top` client, the mirror of `afkd_app::host`: attach to a daemon's control
+//! The `afk top` client, the mirror of `afkd_app::host`: attach to a daemon's control
 //! endpoint, seed the afkd-tui dashboard from the snapshot, fold the event and log stream
 //! into it, and send the operator controls back (ADR-0060).
 //!
@@ -37,7 +37,7 @@ use afkd_wire::proto::{
 use afkd_wire::transport::{write_frame, ControlStream};
 use afkd_wire::Outcome;
 
-/// Where `afkd top` attaches, resolved once so a reconnect targets the same endpoint.
+/// Where `afk top` attaches, resolved once so a reconnect targets the same endpoint.
 pub(crate) enum Target {
     /// The local socket at this path; no password (local trust).
     Uds(PathBuf),
@@ -108,7 +108,7 @@ pub(crate) struct Attached {
     /// The fold state the daemon held at attach, restored so a reconnect keeps its expanded
     /// groups and open peeks. `None` when nobody pushed one (or the daemon restarted).
     view: Option<proto::ViewState>,
-    /// The daemon's declared lanes at attach, the one table `afkd queue` and the Queues band
+    /// The daemon's declared lanes at attach, the one table `afk queue` and the Queues band
     /// read. `None` from an older daemon.
     pub(crate) lanes: Option<Vec<LaneState>>,
 }
@@ -460,7 +460,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
         }
     };
 
-    // The shell is RAII-restored on every return and panic; a no-TTY `afkd top` refuses.
+    // The shell is RAII-restored on every return and panic; a no-TTY `afk top` refuses.
     let mut model = attached_model(&first, &target);
     // The best depth the terminal advertises; `NO_COLOR` still outranks it in the shell, which
     // then asks a 24-bit terminal for its ground to pick the day or night look.
@@ -483,7 +483,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     }
 }
 
-/// How a whole `afkd top` session ended.
+/// How a whole `afk top` session ended.
 enum Session {
     Detached,
     Incompatible(String),
@@ -938,7 +938,7 @@ where
             Repaint::Now
         }
         // The daemon host's load, stamped with this client's `Instant` so the layout can age
-        // it: under `afkd @host:port top` that is not this machine. `Coalesced` buys no paint
+        // it: under `afk @host:port top` that is not this machine. `Coalesced` buys no paint
         // between heartbeats, since the run view, the one place it would, has no strip.
         Frame::Meta(Meta::HostLoad {
             cpu_pct,
@@ -5115,7 +5115,7 @@ mod tests {
 
     #[test]
     fn a_family_row_key_reaches_every_eligible_copy() {
-        // A key on the family row reaches every copy that can take it, as `afkd stop develop`
+        // A key on the family row reaches every copy that can take it, as `afk stop develop`
         // does: one family is one service, so there is no fan-out modal and the ack names the
         // row. A second `x` forces only the wedged copies, listing the family once.
         for (badges, presses, commands, flash, force) in [

@@ -83,7 +83,7 @@ worker :: service(fswatch) {
 }
 
 /// A slot whose parameters leave out their types runs with what its kind passes (reference
-/// §10.3): `afkd validate` takes `on_run proc(run, changes)`, and the daemon's run reads the
+/// §10.3): `afk validate` takes `on_run proc(run, changes)`, and the daemon's run reads the
 /// untyped `changes` as the kind's `list[str]` of changed paths, writing each into `seen.txt`,
 /// and the untyped `run` as the run.
 #[test]

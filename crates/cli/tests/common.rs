@@ -687,7 +687,7 @@ pub(crate) fn drain_exited_pty(master: BorrowedFd<'_>, mut on_bytes: impl FnMut(
 const CAPTURE_ROWS: u16 = 40;
 const CAPTURE_COLS: u16 = 100;
 
-/// A **frame-capturing** TUI session (the `afkd top` client): unlike the headless
+/// A **frame-capturing** TUI session (the `afk top` client): unlike the headless
 /// sentinel harness (which discards any render and asserts on disk), this wires the
 /// child's dashboard **stdout onto the PTY slave**
 /// too, so the alternate-screen paint flows back to the master, and a dedicated reader
@@ -696,7 +696,7 @@ const CAPTURE_COLS: u16 = 100;
 /// [`wait_until`](Self::wait_until) the *rendered* screen satisfies a predicate — a
 /// redraw signal, never a fixed settle sleep.
 pub(crate) struct CapturedTui {
-    /// The `afkd top` client, guarded so a panicking capture test does not leak it (and
+    /// The `afk top` client, guarded so a panicking capture test does not leak it (and
     /// its blocked reader thread). Its `Drop` kills+reaps the client, after which the
     /// `_reader` thread's read is bounded ([`read_pty_until_exit`]) and the thread ends.
     child: Daemon,
@@ -931,7 +931,7 @@ impl CapturedTui {
 /// pipe, and a reader thread starts draining the master into a `vt100::Parser`. Because
 /// the child's stdout now lands on the PTY, the drainer is mandatory — an unread master
 /// would back-pressure the TUI mid-`draw()`. `HOME` is pinned to `dir` exactly as
-/// [`spawn_headless`] does, so `afkd top` resolves the seeded default socket/config.
+/// [`spawn_headless`] does, so `afk top` resolves the seeded default socket/config.
 pub(crate) fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
     spawn_captured_with_env(dir, args, &[])
 }
@@ -1148,7 +1148,7 @@ pub(crate) struct PtyRun {
 }
 
 /// Runs a one-shot subcommand to exit with **stderr on a terminal** and stdout piped — the
-/// shape of an operator running `afkd install … > log`, and the one that lets a test see
+/// shape of an operator running `afk install … > log`, and the one that lets a test see
 /// what a verb draws *only* when stderr is a terminal while still reading stdout apart.
 ///
 /// stdin is null, `HOME` is pinned to `dir` as [`run_subcommand_args`] pins it, no `TERM` or
@@ -1191,7 +1191,7 @@ pub(crate) fn run_with_stderr_on_pty_with_env(
         .stdout(Stdio::piped())
         .stderr(Stdio::from(slave));
     arm_pdeathsig(&mut cmd);
-    let mut child = cmd.spawn().expect("spawn afkd");
+    let mut child = cmd.spawn().expect("spawn afk");
     // Open it while the child is unreaped, so its pid cannot have been reused.
     let exited = pidfd(&child);
     // The `Command` still owns the parent's slave handle; dropping it leaves the child the
@@ -1217,7 +1217,7 @@ pub(crate) fn run_with_stderr_on_pty_with_env(
     if !reap_within(&mut child, Duration::from_secs(60)) {
         let _ = child.kill();
         let _ = child.wait();
-        panic!("afkd {args:?} did not exit within 60s with stderr on a pty");
+        panic!("afk {args:?} did not exit within 60s with stderr on a pty");
     }
     let code = child.wait().expect("reaped status").code();
     let raw = pty_reader.join().expect("pty reader");
@@ -1322,7 +1322,7 @@ pub(crate) fn run_with_stdout(dir: &Path, args: &[&str], stdin: &[u8], stdout: S
     run_feeding(dir, args, &[], stdin, stdout)
 }
 
-/// A pipe's write end whose read end is already closed: the stdout `afkd runs | head` leaves a
+/// A pipe's write end whose read end is already closed: the stdout `afk runs | head` leaves a
 /// command once `head` has read its lines and gone. Every write to it fails with `EPIPE`.
 pub(crate) fn closed_stdout() -> Stdio {
     let (reader, writer) = std::io::pipe().expect("make a pipe");
@@ -1791,7 +1791,7 @@ pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
 ///
 /// Shared rather than copied, because two suites assert about the *same* plugin from
 /// opposite ends: `e2e_plugins.rs` hand-places it and checks that discovery finds it, and
-/// `e2e_install.rs` drives `afkd install` over it and checks the listing that follows. A
+/// `e2e_install.rs` drives `afk install` over it and checks the listing that follows. A
 /// second copy would let the two drift and neither would notice.
 ///
 /// `exec` names `<plugin dir>/afkd-linear`, which the sentinel tests make executable.
@@ -1881,7 +1881,7 @@ name = "is_stale"
 /// A realistic **conf-pack** manifest (ADR-0082 §8): no `exec`, no `build`, no kinds —
 /// the whole payload is the `.afk` files beside it. Shared for the same reason
 /// [`manifest`] is: `e2e_plugins.rs` hand-places it to check the listing tells the three
-/// shapes apart, and `e2e_install.rs` drives `afkd install` over it.
+/// shapes apart, and `e2e_install.rs` drives `afk install` over it.
 pub(crate) fn conf_pack_manifest() -> String {
     r#"# afkd-notes — a working recipe for a note-taking board.
 name = "notes"
@@ -1922,7 +1922,7 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
 }
 
 /// Places a **poller** trigger plugin, `@local/inbox`, under `home`'s plugins root — where
-/// `afkd install` puts an unscoped plugin (reference §13.1): a proto 2 cousin of the guide's
+/// `afk install` puts an unscoped plugin (reference §13.1): a proto 2 cousin of the guide's
 /// `@local/inbox` (docs/plugins.md) with a slowed, never-draining poll, so a `◎ Checking`
 /// window is watchable and a pool always has work.
 ///
@@ -1944,7 +1944,7 @@ pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
 
 /// The poller plugin of [`plant_poller_plugin`] written into `dir`, its manifest named `name`:
 /// `inbox` installs as `@local/inbox` from a path, `@acme/inbox` as itself from an index. The
-/// source tree is the same either way, so a test can plant it where `afkd install` or a joined
+/// source tree is the same either way, so a test can plant it where `afk install` or a joined
 /// machine's index fetch will read it.
 pub(crate) fn write_poller_plugin(dir: &Path, name: &str, poll_delay: Duration) {
     std::fs::create_dir_all(dir).expect("mk the plugin dir");

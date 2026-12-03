@@ -425,7 +425,7 @@ impl StdFn {
         Self { faults, ..self }
     }
 
-    /// The signature a call binds against, with the text `afkd doc` prints for it.
+    /// The signature a call binds against, with the text `afk doc` prints for it.
     pub(crate) fn signature(&self) -> Signature {
         Signature {
             written: Some(lexicon::written(self)),
@@ -445,7 +445,7 @@ impl StdFn {
             .collect()
     }
 
-    /// The signature a call binds against, without the text `afkd doc` prints for it.
+    /// The signature a call binds against, without the text `afk doc` prints for it.
     fn bare_signature(&self) -> Signature {
         let params = self
             .params

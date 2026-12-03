@@ -1,4 +1,4 @@
-//! End-to-end **`afkd status`** tests (ADR-0059, ADR-0079 §2b): the report driven as a real
+//! End-to-end **`afk status`** tests (ADR-0059, ADR-0079 §2b): the report driven as a real
 //! process against a real daemon, over the local snapshot file and over a real TCP bind.
 //!
 //! The sibling of `e2e_control.rs` — same two-home prologue, same `daemon_with` /
@@ -14,7 +14,7 @@
 //! document there is an `afkd` spawn, a config load, a TCP connect, the handshake and the whole
 //! backfill burst — hundreds of milliseconds, several more runs on a short interval. So the fixture
 //! arms an `every 1h` interval (which settles idle and never runs on its own) and is run **once**
-//! by `afkd run`; the next run is an hour out, which freezes `runs 1`, `fail 0` and the `run …`
+//! by `afk run`; the next run is an hour out, which freezes `runs 1`, `fail 0` and the `run …`
 //! figure across the read.
 
 use std::time::Duration;
@@ -178,6 +178,11 @@ fn drain(daemon: Daemon) {
 
 // --- a remote report off a real TCP bind -----------------------------------------------
 
+/// The whole feature in one invocation: `afk @127.0.0.1:<port> status`, run from a
+/// **second** home (so nothing it prints can have come off a local file), exits 0 and prints
+/// the daemon's own report — the endpoint and the daemon's real pid in the header, one line
+/// per configured service, and the same columns the local report carries, including a
+/// `runs`/`fail` pair a run actually incremented.
 #[test]
 fn a_remote_status_reports_the_daemons_own_document() {
     let port = free_loopback_port();
@@ -373,7 +378,7 @@ fn prober_runs(dir: &std::path::Path) -> u64 {
 }
 
 /// `afkd.stop`, `start`, `restart` and `run` of a name the daemon has no service by are a
-/// no-op returning `nil`: the daemon logs no state for the name, and neither `afkd status`
+/// no-op returning `nil`: the daemon logs no state for the name, and neither `afk status`
 /// nor `status.json` grows a row for it.
 #[test]
 fn a_runs_lifecycle_calls_on_a_name_the_daemon_has_no_service_by_add_no_row() {
@@ -454,7 +459,7 @@ parked :: service(manual) {
 "#;
 
 /// A service a reload removed while it was armed stays listed while it runs, and leaves both
-/// `afkd status` and `status.json` once a stop drops it, as it leaves top: the drop is logged
+/// `afk status` and `status.json` once a stop drops it, as it leaves top: the drop is logged
 /// only after its row is gone, so the reads straight after the log line need no wait.
 #[test]
 fn a_stopped_orphan_leaves_status_once_it_is_dropped() {

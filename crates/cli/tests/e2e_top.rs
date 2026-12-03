@@ -1,4 +1,4 @@
-//! End-to-end **`afkd top` client** tests (ADR-0060 §1/§3/§7): a headless daemon on one
+//! End-to-end **`afk top` client** tests (ADR-0060 §1/§3/§7): a headless daemon on one
 //! side, a frame-capturing PTY client on the other.
 //!
 //! The suite's rule: a case lives here only when its behaviour exists **between two real
@@ -16,7 +16,7 @@
 //!
 //! [`spawn_headless`] starts a bare `afkd` (the server/daemon path) with `HOME` pinned to
 //! the tempdir, so it binds `~/.local/state/afkd/sock`; [`wait_for`] the socket confirms it is
-//! up. [`spawn_captured`] then attaches `afkd top` against the **same** `HOME`, so its
+//! up. [`spawn_captured`] then attaches `afk top` against the **same** `HOME`, so its
 //! `socket_path()` resolves to the daemon's socket. Client keys drive the wire; daemon
 //! side effects (a reload marker) and the client's rendered screen are the observables.
 
@@ -69,7 +69,7 @@ fn wait_for_log_count(dir: &std::path::Path, needle: &str, count: usize) -> bool
     }
 }
 
-/// The `afkd status` line naming `service`, polled until it contains `needle` (or [`BUDGET`]
+/// The `afk status` line naming `service`, polled until it contains `needle` (or [`BUDGET`]
 /// expires) and returned either way, so a failure prints what the daemon actually said. The
 /// status file is folded by the daemon's own reporter, which runs *after* the control frame
 /// the transcript records — so a single read straight after a keypress races the fold, and
@@ -92,7 +92,7 @@ fn status_line_containing(dir: &std::path::Path, service: &str, needle: &str) ->
     }
 }
 
-/// Attaches `afkd top` and waits for the painted board. The overview boots **flat** (ADR-0066
+/// Attaches `afk top` and waits for the painted board. The overview boots **flat** (ADR-0066
 /// amendment), so every service is already a top-level, fully-qualified row and the boot cursor
 /// is on the first one — there is no header to expand and **no key is sent**. A case that needs
 /// the grouped tree sends `v` itself (which enters *expanded*, since `seed` seeds every group
@@ -176,10 +176,10 @@ fn footer_key_is_live(tui: &CapturedTui, key: &str, label: &str) -> Option<bool>
     Some(hue(key, label)? == hue("?", "help")?)
 }
 
-/// ADR-0075 — **`afkd top` attaches in all three layout shapes.** The daemon binds
+/// ADR-0075 — **`afk top` attaches in all three layout shapes.** The daemon binds
 /// and the client connects through the *same* resolver, so a split that repointed only one
 /// side would leave the client refusing "no afkd daemon reachable". Drive the real pair —
-/// a headless daemon and a real `afkd top` on a PTY — once per shape:
+/// a headless daemon and a real `afk top` on a PTY — once per shape:
 ///
 /// 1. the bare `$HOME` default (`~/.local/state/afkd/sock`),
 /// 2. both `$XDG_*_HOME` pointed at **distinct** temp dirs (so a resolver that read one
@@ -260,7 +260,7 @@ fn top_attaches_in_all_three_layout_shapes() {
         let tui = spawn_captured_with_env(home, &["top"], &env);
         assert!(
             tui.wait_until(BUDGET, |s| s.contains("Service") && s.contains("svc")),
-            "[{shape}] `afkd top` never attached to the daemon's board; last screen:\n{}",
+            "[{shape}] `afk top` never attached to the daemon's board; last screen:\n{}",
             tui.screen()
         );
         detach_and_drain(tui, daemon);
@@ -514,7 +514,7 @@ svc :: service(interval) {
 /// a slow `on_run` (`sleep 4`).
 const SLOW_MANUAL: &str = "import \"afkd\"; import \"svc:manual\"\nsvc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n";
 
-/// A daemon running [`SLOW_MANUAL`], and an `afkd top` attached to it under `env` whose `t` has
+/// A daemon running [`SLOW_MANUAL`], and an `afk top` attached to it under `env` whose `t` has
 /// forced the run, so the `svc` row reads `▶ Busy`; with the `(row, column)` of the badge's `▶`
 /// glyph. The cell is located by **column position** on the row that carries the badge (never
 /// a byte index: the `▶` is multi-byte, and a wide glyph left of it would slew one), so its
@@ -1010,7 +1010,7 @@ fn top_recedes_a_dead_badge_whole_and_lights_a_run_view_label() {
 }
 
 /// The palette depth end-to-end (ADR-0060 §7): a terminal whose `COLORTERM` advertises 24-bit
-/// colour, as `truecolor` or `24bit`, makes a live `afkd top` paint the `▶ Busy` state cell in
+/// colour, as `truecolor` or `24bit`, makes a live `afk top` paint the `▶ Busy` state cell in
 /// the night look's accent blue `#7aa2f7` instead of the terminal-defined ANSI cyan, and mark
 /// the running row with the one-cell `◆` text mark in that blue. No
 /// file asks for it: the client reads its depth off the terminal alone. The `?` legend then
@@ -1315,7 +1315,7 @@ fn top_wears_the_day_palette_on_a_light_terminal() {
 /// [`SLOW_MANUAL`] does: `grp.alpha` first, `grp.beta` second.
 const TWO_SLOW_MANUAL: &str = "import \"afkd\"; import \"svc:manual\"\nalpha :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\nbeta :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n";
 
-/// A background reply that comes late, end to end: a 24-bit `afkd top` whose terminal holds its
+/// A background reply that comes late, end to end: a 24-bit `afk top` whose terminal holds its
 /// answer to the start-up queries past the 100 ms wait, whole or after its first nine bytes,
 /// paints 16 colours, and the reply crossterm reads afterwards reaches the keymap as no key.
 /// Its `r` would restart the selected service, its `g` jump from `beta` to `alpha`, its `b` turn
@@ -1426,7 +1426,7 @@ fn top_drops_a_background_reply_that_comes_late() {
 const FAILING_MANUAL: &str = "import \"afkd\"; import \"svc:manual\"\nbroken :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ false\n  }\n}\n";
 
 /// The troubled mark on a client that attached **after** the failure: a run of
-/// [`FAILING_MANUAL`] fails before any `afkd top` attaches, so no client folds its live
+/// [`FAILING_MANUAL`] fails before any `afk top` attaches, so no client folds its live
 /// `RunFailed`, and the board still wears the troubled `◇`: bold in the ANSI red at the default
 /// depth, bold and unhued under `NO_COLOR`, and in the alarm red under a 24-bit terminal. The
 /// mark crosses in the attach snapshot, the daemon's own record of a run failed since the
@@ -1529,7 +1529,7 @@ fn top_wears_the_troubled_mark_after_a_failed_run_it_did_not_watch() {
 /// item it cannot start), which is a level above the `QueuedRunner` the keyless path parks in;
 /// an acquire that announced nothing but a scrollback line would leave a plugin poller
 /// waiting behind a lane-mate reading `● Idle` with a blank `Next Run` on every surface — the
-/// dashboard, `afkd status`, and a `daemon.log` with no `queued` line. The window *after*
+/// dashboard, `afk status`, and a `daemon.log` with no `queued` line. The window *after*
 /// the lane would read the same way: identity resolve, stale-claim reap, poll and
 /// claim, tens of seconds of network under a badge saying the service was resting.
 ///
@@ -1539,13 +1539,13 @@ fn top_wears_the_troubled_mark_after_a_failed_run_it_did_not_watch() {
 /// like; the slow route is what makes the check's dwell observable rather than a sub-frame
 /// blink. The row must read `▷ Queued` with the outline `◇` and a blanked `Next Run` behind a
 /// keyless holder, the lane's own row must draw that holder as an executing `◆` and the waiter
-/// as a parked `◇` behind its door, `afkd status` must name the lane (`queued … [queue heavy]`),
+/// as a parked `◇` behind its door, `afk status` must name the lane (`queued … [queue heavy]`),
 /// then — once the lane frees — `◎ Checking` with a dwell that visibly advances, and finally a
 /// plain `● Idle` with a **live** `Next Run`, the reappearing countdown being the only
 /// announcement the close gets. The transcript is read at teardown for its one `queued` line.
 ///
 /// The tail then re-enters the window with a second `[t]` and takes the whole teardown
-/// **inside** it — the stop-during-the-window leg: `afkd status` is read daemon-side between
+/// **inside** it — the stop-during-the-window leg: `afk status` is read daemon-side between
 /// the client's `q` and the `SIGINT`, so the stop demonstrably lands while the beat is still
 /// parked in the plugin's poll rather than merely near it, and the drain must still exit `0`
 /// having logged no run that did not run.
@@ -1618,7 +1618,7 @@ waiter :: service(inbox) {{
     );
 
     // Force a run of `holder` (the boot cursor is on the first row): it takes the lane and holds
-    // it for ten seconds — long enough to watch the dwell climb *and* shell out to `afkd
+    // it for ten seconds — long enough to watch the dwell climb *and* shell out to `afk
     // status` inside the same window.
     tui.send(b"t");
     assert!(
@@ -1667,14 +1667,14 @@ waiter :: service(inbox) {{
         tui.screen()
     );
 
-    // The second surface, over the same live wait: `afkd status` is where the *lane* is
+    // The second surface, over the same live wait: `afk status` is where the *lane* is
     // named (the list row does not render it), which is the whole of "waiting on what".
     let status = run_subcommand(dir.path(), "status");
     let text = String::from_utf8_lossy(&status.stdout).to_string();
     let line = text
         .lines()
         .find(|l| l.contains("waiter"))
-        .unwrap_or_else(|| panic!("no waiter line in `afkd status`:\n{text}"));
+        .unwrap_or_else(|| panic!("no waiter line in `afk status`:\n{text}"));
     assert!(line.contains("queued"), "{line:?}");
     assert!(line.contains("[queue heavy]"), "{line:?}");
 
@@ -1740,7 +1740,7 @@ waiter :: service(inbox) {{
     let line = text
         .lines()
         .find(|l| l.contains("waiter"))
-        .unwrap_or_else(|| panic!("no waiter line in `afkd status`:\n{text}"));
+        .unwrap_or_else(|| panic!("no waiter line in `afk status`:\n{text}"));
     assert!(
         line.contains("checking"),
         "the check window closed before the stop could land in it: {line:?}"
@@ -1931,7 +1931,7 @@ fn tcp_daemon_block(port: u16) -> String {
     format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n")
 }
 
-/// An `afkd @127.0.0.1:<port> top` from an **empty** client home — no config, no services, no
+/// An `afk @127.0.0.1:<port> top` from an **empty** client home — no config, no services, no
 /// runs — that answers the gated daemon's password prompt with `s3cret`. The answer is typed
 /// into the PTY right after the spawn: canonical-mode input queues on the terminal until the
 /// no-echo prompt reads it, which it does only once the daemon has challenged. The client's own
@@ -2376,7 +2376,7 @@ busy :: service(interval) {{
     )
 }
 
-/// A reload that changes a service mid-run lets the run finish, and `afkd top` says so: the
+/// A reload that changes a service mid-run lets the run finish, and `afk top` says so: the
 /// 🕸️ stale marker sits on `busy`'s row while its run holds, and goes once the gate opens and
 /// the service re-arms on its new config. The marker is matched without its VS16, which the
 /// terminal grid may keep apart.
@@ -2440,7 +2440,7 @@ fn one_service_config() -> tempfile::TempDir {
     dir_with_tree("", &[("grp", &hourly("svc"))])
 }
 
-/// End to end: a still-running `afkd top` must adopt the
+/// End to end: a still-running `afk top` must adopt the
 /// **new** daemon's version after a reconnect, not keep showing the old one. Start a daemon at
 /// `AFKD_DAEMON_VERSION=9.9.9`, confirm the header reads 9.9.9, drain it away (the client shows
 /// the reconnecting overlay), then restart at `AFKD_DAEMON_VERSION=8.8.8` on the same HOME. On
@@ -2928,7 +2928,7 @@ wedged :: service(manual) {
 /// independently by two surfaces — `host::BroadcastReporter` for the wire seed and
 /// `StatusHandle` for `status.json` — which is exactly the shape that drifts when each is
 /// tested alone. Both are read here over the *same* held-open `on_start` window on one live
-/// daemon: the board must paint `Starting` and `afkd status` must say `starting` at the same
+/// daemon: the board must paint `Starting` and `afk status` must say `starting` at the same
 /// instant. A synthetic fixture could only assert two hand-written words; this asserts the two
 /// production folds agree about one real service.
 #[test]
@@ -2999,12 +2999,12 @@ svc :: service(interval) {
         second.screen()
     );
 
-    // The second surface over the same live window: `afkd status` reads the status file, whose
+    // The second surface over the same live window: `afk status` reads the status file, whose
     // own `paused(false)` fold must not say `idle`. Both operator surfaces must agree.
     let starting = status_line_containing(dir.path(), "svc", "starting");
     assert!(
         starting.contains("starting"),
-        "`afkd status` must report a mid-init service as starting: {starting:?}"
+        "`afk status` must report a mid-init service as starting: {starting:?}"
     );
 
     // `x` is **live** on a `Starting` card — read off the hue, since the cell is printed
@@ -3112,7 +3112,7 @@ a :: service(interval) {
 }
 "#;
 
-/// A queue lane's row leads with the one-cell `≡` at every colour depth: a live `afkd top`
+/// A queue lane's row leads with the one-cell `≡` at every colour depth: a live `afk top`
 /// over the `ops.heavy` fixture, attached at 16 colours, under `NO_COLOR` and on a 24-bit
 /// terminal, draws the lane as `≡`, one space and the lane's name two cells in, and the
 /// section's text is the same on all three screens. One daemon serves every client: nothing
@@ -3196,7 +3196,7 @@ fn top_leads_a_queue_lane_with_its_text_glyph_at_every_depth() {
 }
 
 /// A queue lane no run holds is drawn dim, as a stopped service's row is, and lights up while a
-/// run holds it: a live `afkd top` at 16 colours reads the `heavy` lane's name in the dark-gray
+/// run holds it: a live `afk top` at 16 colours reads the `heavy` lane's name in the dark-gray
 /// hue with the dim weight while the lane is free, in the default hue at full weight while the
 /// one `holder` run keeps it, and dim again once that run ends.
 #[test]
@@ -3308,7 +3308,7 @@ holder :: service(interval) {
     );
 }
 
-/// **Widening and narrowing a queue lane from `afkd top`**, on a real PTY against a real
+/// **Widening and narrowing a queue lane from `afk top`**, on a real PTY against a real
 /// daemon — end to end, on the one surface a unit test cannot reach.
 ///
 /// The lever exists because the alternative at 2am is editing the config file and reloading:

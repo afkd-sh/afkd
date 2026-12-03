@@ -1900,7 +1900,7 @@ impl<'a> Checker<'a> {
     }
 
     /// §13.2-§13.4, §13.6: the first bad time, minute, window or address of a `kind`
-    /// trigger, in the words and order of the reader `afkd validate` builds it with. It
+    /// trigger, in the words and order of the reader `afk validate` builds it with. It
     /// judges a service only when each of those settings it writes is text known at load.
     fn trigger_formats(&mut self, sc: &Scope<'a>, kind: &str, set: &HashMap<&'a str, &'a Setting>) {
         let mut entries = Vec::new();

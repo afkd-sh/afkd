@@ -182,7 +182,7 @@ impl Notice {
             Self::Lane { queue, capacity } => {
                 format!("Queue {queue} · capacity set to {capacity}")
             }
-            // The daemon owns this sentence, the same bytes `afkd reload` prints.
+            // The daemon owns this sentence, the same bytes `afk reload` prints.
             Self::Reload {
                 message,
                 failed: true,

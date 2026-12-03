@@ -11,7 +11,7 @@
 
 use crate::common::*;
 
-/// `afkd validate` over the seeded default config, returning `(exit code, stdout, stderr)`:
+/// `afk validate` over the seeded default config, returning `(exit code, stdout, stderr)`:
 /// the findings land on stderr and the verdict line on stdout.
 fn validate(dir: &std::path::Path) -> (Option<i32>, String, String) {
     let out = run_subcommand(dir, "validate");

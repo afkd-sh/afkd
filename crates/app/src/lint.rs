@@ -1,4 +1,4 @@
-//! `afkd lint` over a config on disk: the rules, their order and the text rules are
+//! `afk lint` over a config on disk: the rules, their order and the text rules are
 //! `afkd_lang::lint`'s, and this module runs them over the files a clean `validate` loaded,
 //! takes the load's findings, and runs the one config rule, `unknown-model`, which reads afkd's
 //! claude model catalogue.
@@ -156,7 +156,7 @@ mod tests {
     use crate::testconfig::write_tree;
 
     /// Every finding `lint_files` gives for the config at `root`, after the clean `validate`
-    /// `afkd lint` runs first, which reads the test files and test blocks and runs none
+    /// `afk lint` runs first, which reads the test files and test blocks and runs none
     /// (reference §19.4).
     fn lint(root: &Path) -> Vec<LintFinding> {
         let providers = ProviderRegistry::builtin();
@@ -601,7 +601,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
         // One tree with a finding of each kind of source, in two packages and a plugin config
         // file no load reads, written to disk and held in memory: a line of wide glyphs past
         // the margin, a stray `// fmt: on`, an ungrouped long number, an unused value, a
-        // redundant `as`, a proc nothing names that ends on a `return` `afkd fmt` takes out,
+        // redundant `as`, a proc nothing names that ends on a `return` `afk fmt` takes out,
         // an import nothing names, a service beside `main`, and that unread file. Each file
         // also holds a PascalCase type that its code names, which is cased as a type and gives
         // no finding.

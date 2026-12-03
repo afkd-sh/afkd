@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# no-pgrep-wait — refuse a Bash call in an afkd run that runs pgrep or pkill with -f.
+# no-pgrep-wait — refuse a Bash call in a run of afkd's pipeline that runs pgrep or pkill with -f.
 #
 # An agent that starts a check detached and waits for it with `pgrep -f PATTERN` waits forever:
 # the Bash tool runs the loop in a shell whose own command line holds the pattern, so pgrep
@@ -9,7 +9,7 @@
 # at the rule in docs/agents/00-conventions.md: checks run in the foreground, and a detached
 # process is waited on by its pid file or the EXIT= line in its log.
 #
-# It acts only inside an afkd run, where AFKD_SCRATCH_DIR is set; any other session, such as a
+# It acts only inside a run of afkd's pipeline, where AFKD_SCRATCH_DIR is set; any other session, such as a
 # person's own, has every call let through. Only pgrep or pkill in command position counts,
 # with `-f` in any short flag group or `--full`: quoted text and heredoc bodies are not
 # commands, so a grep for the pattern or a commit message that names the rule passes. The

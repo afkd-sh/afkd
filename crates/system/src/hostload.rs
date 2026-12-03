@@ -1,5 +1,5 @@
 //! The host-load sampler (ADR-0080): whole-machine CPU, memory and network read off
-//! `/proc` once a second on the daemon, since `afkd top` is always a client and may be
+//! `/proc` once a second on the daemon, since `afk top` is always a client and may be
 //! attached from another machine. Pure parsers and delta math, plus a thin effectful
 //! [`HostLoadSampler`]. Every reading is the instantaneous one-second delta, unsmoothed,
 //! and any fault yields no sample rather than a wrong one.

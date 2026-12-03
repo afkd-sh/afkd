@@ -1,5 +1,5 @@
 //! Bounded tail read-back of a run's `run.log`, for the on-attach backfill: the daemon keeps
-//! no log ring, so a finished run's output is otherwise lost to `afkd top`. Each line is a
+//! no log ring, so a finished run's output is otherwise lost to `afk top`. Each line is a
 //! 19-byte civil stamp, a space and the text. The read is byte-bounded, so a multi-MB log
 //! never reads whole; an unparseable stamp keeps the whole line with a zero stamp.
 

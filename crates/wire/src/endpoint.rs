@@ -23,9 +23,9 @@ pub fn with_default_port(addr: &str) -> Cow<'_, str> {
     }
 }
 
-/// Resolves the `<host[:port]>` arg to the TCP address `afkd top` dials, or `None` for the
+/// Resolves the `<host[:port]>` arg to the TCP address `afk top` dials, or `None` for the
 /// local UDS. Normalized through [`with_default_port`] here, so the dial and every message name
-/// the same `host:port`. Shared by `afkd top` and the one-shot verbs' dial, so the two cannot
+/// the same `host:port`. Shared by `afk top` and the one-shot verbs' dial, so the two cannot
 /// drift.
 #[must_use]
 pub fn resolve_target(arg: Option<String>) -> Option<String> {
@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn every_endpoint_spelling_dials_a_socket_address() {
-        // A bare IP, v4 or v6, and a portless hostname (the spelling a human types: `afkd
+        // A bare IP, v4 or v6, and a portless hostname (the spelling a human types: `afk
         // @orion top` must dial `orion:8788`) gain the default port; an explicit port passes
         // through byte for byte, borrowed rather than reallocated. A bare IP is checked by
         // re-parsing the result as a `SocketAddr`, so the v6 bracketing is *proven* to be the
@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn a_daemon_call_dials_every_endpoint_the_cli_dials_at_the_same_address() {
-        // The language reads `afkd.connect`'s endpoint on its own, so a script and `afkd
+        // The language reads `afkd.connect`'s endpoint on its own, so a script and `afk
         // @host` could part ways: every spelling the CLI dials, the call dials alike, and the
         // empty ones the CLI passes through unchecked are the call's error.
         for (spelling, _) in every_spelling() {

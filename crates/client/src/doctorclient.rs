@@ -1,6 +1,6 @@
-//! `afkd @host doctor`: the readiness pass a daemon runs on its own host against its own
+//! `afk @host doctor`: the readiness pass a daemon runs on its own host against its own
 //! config, rendered by the same renderer as a local `doctor`. Remote only on an explicit
-//! target, as for `validate`, so `afkd doctor ./my.conf` never probes another machine.
+//! target, as for `validate`, so `afk doctor ./my.conf` never probes another machine.
 //! [`ReadinessReport`] lives in serde-free `afkd-system`, so it crosses as
 //! [`afkd_wire::doctor`]'s document.
 
@@ -18,7 +18,7 @@ use crate::dial;
 /// into an unreachable one.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
-/// What one `afkd @host doctor` resolved to: a report, printed through the same renderer as a
+/// What one `afk @host doctor` resolved to: a report, printed through the same renderer as a
 /// local pass, or a diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DoctorAnswer {

@@ -1,4 +1,4 @@
-//! End-to-end `afkd validate` tests: every shipped example passes the real binary, the
+//! End-to-end `afk validate` tests: every shipped example passes the real binary, the
 //! package-tree listing names every file checked, `validate` stays static (no run
 //! artifacts), and `none` is no setting's word while `password nil` stays valid, and `daily`
 //! and `hourly` take `day`, with `days` an unknown setting, and a service kind
@@ -13,7 +13,7 @@
 //! load on the validating host, one that reaches `sh` is one error naming it and where, and a
 //! constant that reaches itself through procs is one cycle error naming them. A proc a
 //! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
-//! `work_dir` it gives is judged against the jail's binds by `afkd lint` alone. A chain of
+//! `work_dir` it gives is judged against the jail's binds by `afk lint` alone. A chain of
 //! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
 //! A setting takes a word bare, `keep_runs Always`, and a struct's enum field takes a member in
 //! full, bare or a constant of it, while code writes `effort=High` the same way and the dotted
@@ -27,10 +27,10 @@
 //! `DEPLOY_HOOK_SECRET` while that variable is unset. A load that a missing variable fails,
 //! through a proc a setting calls or a computed password that is `nil`, hints at setting the
 //! variable first, in the text and both JSON forms. A hook a plugin's trigger kind declares and
-//! afkd runs at no moment is one error citing the reference.
+//! the daemon runs at no moment is one error citing the reference.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
-//! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
+//! spawn-and-capture (no PTY): `afk validate` resolves the default entry under the
 //! controlled `$HOME` [`dir_with_config`] seeds. Captures are piped (non-TTY), so colour is
 //! auto-stripped and the asserted bytes are the plain text.
 
@@ -47,7 +47,7 @@ const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 /// counted, and the walk finds it the day it lands.
 const MIN_SHIPPED_EXAMPLES: usize = 26;
 
-/// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
+/// `afk validate` over the seeded default config, returning `(stdout, stderr, code)`.
 fn validate(dir: &Path) -> (String, String, Option<i32>) {
     let out = run_subcommand(dir, "validate");
     (
@@ -57,7 +57,7 @@ fn validate(dir: &Path) -> (String, String, Option<i32>) {
     )
 }
 
-/// `afkd validate --log-format=json` over the seeded default config, returning `(stdout,
+/// `afk validate --log-format=json` over the seeded default config, returning `(stdout,
 /// stderr, code)`: each finding is one JSON object on a stderr line of its own.
 fn validate_json(dir: &Path) -> (String, String, Option<i32>) {
     let out = run_subcommand_args(dir, &["validate", "--log-format=json"]);
@@ -95,7 +95,7 @@ fn example_files(root: &Path, dir: &Path, into: &mut Vec<PathBuf>) {
     }
 }
 
-/// The files `afkd validate` says it read, from its `Checked N files under <dir>:` list,
+/// The files `afk validate` says it read, from its `Checked N files under <dir>:` list,
 /// as paths joined onto that directory. A load that read only its entry file prints no
 /// list, so that one file is the whole answer.
 fn checked_files(entry: &Path, stdout: &str) -> Vec<PathBuf> {
@@ -114,7 +114,7 @@ fn checked_files(entry: &Path, stdout: &str) -> Vec<PathBuf> {
 
 #[test]
 fn every_shipped_example_passes_the_real_validate_binary() {
-    // `examples/README.md` promises the reader "Every example passes `afkd validate`" —
+    // `examples/README.md` promises the reader "Every example passes `afk validate`" —
     // the *binary*. The app-side `every_shipped_example_config_is_a_tested_contract`
     // asserts the trigger kinds through the in-process `load`; this is the binary-oracle
     // layer, and it owns the files: every `daemon.afk` validates clean by its own
@@ -711,7 +711,7 @@ fn icon_is_an_unknown_setting_like_any_other() {
 
 #[test]
 fn an_empty_webhook_secret_is_one_error_in_text_and_json() {
-    // Reference §11.7: an empty `secret` is the checker's error at its span, so `afkd validate`
+    // Reference §11.7: an empty `secret` is the checker's error at its span, so `afk validate`
     // stops there and never builds the trigger, whose own fault would say it again; and the
     // short-secret warning does not join it.
     const MESSAGE: &str = "Invalid webhook setting `secret`: setting `secret` must not be \
@@ -1160,7 +1160,7 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
     // into one error, and `doctor`, whose front half is `validate`'s, reports it byte for
     // byte. A config that loads is judged on what the proc gave: its work_dir, named after
     // this host, is not under the jail's binds: `validate` passes it with no warning, and
-    // `afkd lint` finds it once, under `work-dir-unbound`, with the dir.
+    // `afk lint` finds it once, under `work-dir-unbound`, with the dir.
     let host = std::process::Command::new("uname")
         .arg("-n")
         .output()

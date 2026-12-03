@@ -262,7 +262,7 @@ const GONE_PACKAGE_LINES: &[(&str, &str)] = &[
 const GONE_TOOL_SETTINGS: &[&str] = &["allowed_tools", "disallowed_tools"];
 
 /// The retired tool universe as a call writes it, a `tools` list whose first item is a
-/// string, matched where a word starts, with or without the space `afkd fmt` writes after
+/// string, matched where a word starts, with or without the space `afk fmt` writes after
 /// `[`: an agent's own tools go in `allow` (§9.1), and `tools` takes procs (§9.8).
 const GONE_TOOLS_ARGUMENT: &str = "tools=[ \"";
 

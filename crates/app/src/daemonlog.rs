@@ -202,7 +202,7 @@ impl DaemonLog {
         ));
     }
 
-    /// The control socket could not be bound, so `afkd top` cannot attach.
+    /// The control socket could not be bound, so `afk top` cannot attach.
     pub(crate) fn socket_unavailable(&self, err: &str) {
         self.error(&format!("socket unavailable: {err}"));
     }

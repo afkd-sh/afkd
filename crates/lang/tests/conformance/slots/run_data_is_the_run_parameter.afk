@@ -1,7 +1,7 @@
 // case: check
 // spec: 17.2
 // Run data is the run slot's `run` parameter, passed on to procs as an argument: its id and
-// scratch dir, the machine it runs on, and its service as `afkd trace` names it and its copy's
+// scratch dir, the machine it runs on, and its service as `afk trace` names it and its copy's
 // string; the commands' environment carries `$AFKD_SCRATCH_DIR`.
 import "afkd"; import "std:fs"; import "svc:manual"
 

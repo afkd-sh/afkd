@@ -31,9 +31,9 @@ pub(super) fn slot_args(ctx: &RunContext, passed_run: bool, host: &dyn Host) -> 
 }
 
 /// An `afkd.Run`: its scratch dir, and its id, the dir's name — the same leaf
-/// `@{run:name}` renders and `afkd runs` lists; the machine it runs on, by its name in the
+/// `@{run:name}` renders and `afk runs` lists; the machine it runs on, by its name in the
 /// organization it joined or else its hostname; and its service as its run dir's segment, the
-/// part `afkd trace` takes before the slash, with the copy's `AFKD_INSTANCE`, the copy's
+/// part `afk trace` takes before the slash, with the copy's `AFKD_INSTANCE`, the copy's
 /// string under `each` and its index under `n(N)`, "0" for a service that is not copied.
 fn run(ctx: &RunContext, host: &dyn Host) -> Val {
     let scratch_dir = &ctx.scratch_dir;

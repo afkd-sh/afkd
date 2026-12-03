@@ -10,7 +10,7 @@ use afkd_lang::Value;
 use crate::support::{assert_text, build_ir, config_dir, provider, typecheck};
 
 /// The example of reference §6.4 (the case `procs/the_spec_proc_values_example.afk`) as
-/// `afkd fmt` keeps it, with a failure report, which the engine runs too.
+/// `afk fmt` keeps it, with a failure report, which the engine runs too.
 const CHECKS: &str = include_str!("fixtures/proc_values/checks.afk");
 
 /// A proc type in every position a type goes, each called from `go`, and a local proc

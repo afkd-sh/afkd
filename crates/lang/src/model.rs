@@ -292,7 +292,7 @@ impl Service {
     }
 }
 
-/// The trigger hook slots afkd runs: `on_claim` after the plugin claims a unit, and the
+/// The trigger hook slots the daemon runs: `on_claim` after the plugin claims a unit, and the
 /// one of `on_done`, `on_park` or `on_fail` the run's outcome picks after its `finish`.
 pub const HOOK_SLOTS: [&str; 4] = ["on_claim", "on_done", "on_park", "on_fail"];
 
@@ -921,7 +921,7 @@ nightly :: service(interval) {
         assert_eq!(family("a.1", &nested), ["a.1", "a.1.2"]);
     }
 
-    /// The base is matched **folded**, so `afkd stop afkd.develop` reaches a running
+    /// The base is matched **folded**, so `afk stop afkd.develop` reaches a running
     /// `Afkd.Develop.0` — and the members come back in the **snapshot's** spellings,
     /// which is what makes the frame the caller mints land on the daemon's byte-exact
     /// lookup.

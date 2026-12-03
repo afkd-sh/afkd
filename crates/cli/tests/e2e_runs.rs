@@ -9,9 +9,9 @@
 //! ## Why the pair is scraped rather than written down
 //!
 //! The command's whole promise is that the `SERVICE` and `RUN` cells it prints concatenate into
-//! the `<service>/<run>` argument `afkd trace` takes. A test that hand-wrote that pair would
+//! the `<service>/<run>` argument `afk trace` takes. A test that hand-wrote that pair would
 //! prove nothing about the *printer* — so every trace case below reads the two cells back out
-//! of the rendered row and feeds exactly those bytes to a real `afkd trace`. A renderer that
+//! of the rendered row and feeds exactly those bytes to a real `afk trace`. A renderer that
 //! elided a cell, re-spelled a segment, or reordered the columns fails there.
 //!
 //! ## Why the fixture runs exactly once, then stops
@@ -19,7 +19,7 @@
 //! The listing must not grow between the barrier and the assertion, and a repeating trigger
 //! cannot give that: every run mints another run dir. So the fixture arms an `every 1h`
 //! interval (which settles idle and never runs on its own) and is run **once** by
-//! `afkd run`, which freezes the corpus at exactly one run across the read.
+//! `afk run`, which freezes the corpus at exactly one run across the read.
 //!
 //! The one exception is the same-second case: its fixture fails every run on purpose and is
 //! run in pairs, round after round, until one pair falls in one wall-clock second. Each run
@@ -265,7 +265,7 @@ fn a_listed_pair_is_a_trace_argument() {
     let (service, run) = scrape_pair(&out);
     let pair = format!("{service}/{run}");
 
-    // Exactly the bytes the table printed, handed to a real `afkd trace`.
+    // Exactly the bytes the table printed, handed to a real `afk trace`.
     let (code, tree, err) = afkd(dir.path(), &["trace", &pair]);
     assert_eq!(
         code,
@@ -295,9 +295,9 @@ fn a_closed_stdout_ends_the_listing_and_the_tree_quietly() {
         assert_eq!(
             closed.status.code(),
             Some(0),
-            "afkd {args:?} on a closed stdout:\n{err}"
+            "afk {args:?} on a closed stdout:\n{err}"
         );
-        assert_eq!(err, "", "afkd {args:?} says nothing about a closed stdout");
+        assert_eq!(err, "", "afk {args:?} says nothing about a closed stdout");
     }
 
     drain(daemon);
@@ -454,7 +454,7 @@ fn two_failed_runs_in_one_second_are_listed_and_traced_apart() {
 /// --release` has no way to make one), is a failed run: listed `failed`, its trace closed and
 /// its `run.log` naming the panic, counted under `fail`, and the service keeps polling, so a
 /// second run panics too and `on_stop` runs only on the drain. Uncaught, the run was never
-/// reported and its dir held only an empty `run.log`, so `afkd runs` could not list it.
+/// reported and its dir held only an empty `run.log`, so `afk runs` could not list it.
 #[cfg(debug_assertions)]
 #[test]
 fn a_panicking_run_lists_failed_with_its_trace_and_run_log() {
@@ -635,7 +635,7 @@ develop :: service(interval) {
     assert!(home.join("cleaned-up").exists(), "on_stop ran on the drain");
 }
 
-// --- a run names itself as `afkd trace` takes it ---------------------------------------------
+// --- a run names itself as `afk trace` takes it ---------------------------------------------
 
 /// The file each run of [`named_runs_daemon`] adds its line to, in the daemon's work dir.
 const WRITTEN: &str = "written";
@@ -677,7 +677,7 @@ fn named_runs_daemon() -> (tempfile::TempDir, Daemon) {
 }
 
 /// Each of two services writes `run.machine`, `run.service`, `run.instance` and `run.id` from
-/// `on_run`, and the service and id it wrote are the `afkd trace` argument that finds the run.
+/// `on_run`, and the service and id it wrote are the `afk trace` argument that finds the run.
 #[test]
 fn a_runs_machine_service_instance_and_id_name_it_to_afkd_trace() {
     let (dir, daemon) = named_runs_daemon();
@@ -726,7 +726,7 @@ fn a_runs_machine_service_instance_and_id_name_it_to_afkd_trace() {
         assert_eq!(service, copy, "{line:?}");
         assert_eq!(instance, "0", "{line:?}");
 
-        // The written words, handed to a real `afkd trace`.
+        // The written words, handed to a real `afk trace`.
         let pair = format!("{service}/{id}");
         let (code, tree, err) = afkd(home, &["trace", &pair]);
         assert_eq!(

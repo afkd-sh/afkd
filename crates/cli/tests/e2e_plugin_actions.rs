@@ -27,7 +27,7 @@
 //! A fourth, `@test/vault`, declares a struct whose `token` is `secret` (lang-v2 §22.109):
 //! its action echoes what it was sent to stderr and refuses with the token in its reason,
 //! and the config stores a second token into the field by assignment, so every place afkd
-//! prints a value, the console, the daemon log, the run log, the trace and `afkd runs`,
+//! prints a value, the console, the daemon log, the run log, the trace and `afk runs`,
 //! `trace` and `top`, is checked to show `***` and neither token.
 //!
 //! A fifth, `@test/desk`, declares a handle whose `estimate` is an `int?` and whose `due` is
@@ -928,7 +928,7 @@ safe :: service(interval) {{
 fn a_secret_field_is_never_printed_even_by_a_failed_call() {
     // A plugin struct's `secret` field (reference §13.3) is shown as `***` in everything afkd
     // writes: the daemon's transcript and console, the run's `run.log` and `trace.jsonl`,
-    // `afkd runs`, `afkd trace` and `afkd top`. Here a token is built into an account, a
+    // `afk runs`, `afk trace` and `afk top`. Here a token is built into an account, a
     // second one is assigned to a copy's field, both are echoed, and the plugin writes the
     // request to its stderr and refuses quoting the token, which fails the run. The commands
     // and the plugin still get the real tokens.
@@ -976,14 +976,14 @@ fn a_secret_field_is_never_printed_even_by_a_failed_call() {
         .lines()
         .find(|line| line.split_whitespace().next() == Some("safe"))
         .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or_else(|| panic!("`afkd runs` lists the run:\n{runs}"))
+        .unwrap_or_else(|| panic!("`afk runs` lists the run:\n{runs}"))
         .to_owned();
     let trace = run_subcommand_args_with_env(dir, &["trace", &format!("safe/{run_id}")], &[]);
     let trace = String::from_utf8_lossy(&trace.stdout).into_owned();
     let top = spawn_captured(dir, &["top"]);
     assert!(
         top.wait_until(Duration::from_secs(10), |screen| screen.contains("safe")),
-        "`afkd top` shows the service:\n{}",
+        "`afk top` shows the service:\n{}",
         top.screen()
     );
     let frame = top.screen();
@@ -1010,9 +1010,9 @@ fn a_secret_field_is_never_printed_even_by_a_failed_call() {
         ("the console", &console),
         ("run.log", &run_logs),
         ("trace.jsonl", &traces),
-        ("afkd runs", &runs),
-        ("afkd trace", &trace),
-        ("afkd top", &frame),
+        ("afk runs", &runs),
+        ("afk trace", &trace),
+        ("afk top", &frame),
     ];
     // No part of either token shows, in any form afkd writes it in: the second one's `'`
     // is written `'\''` in its `$` line.

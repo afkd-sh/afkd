@@ -1,5 +1,5 @@
-//! The `afkd status` read on both transports: the local snapshot file plus the run-lock, or
-//! the same question asked of another daemon over the control wire, chosen as `afkd top`
+//! The `afk status` read on both transports: the local snapshot file plus the run-lock, or
+//! the same question asked of another daemon over the control wire, chosen as `afk top`
 //! chooses. The remote answer arrives behind the attach's backfill burst, so [`drive`] reads
 //! past every other frame; and the document's stamps are the daemon's, so its own `now_ms`
 //! renders them and no local clock is ever subtracted from a remote stamp.
@@ -17,7 +17,7 @@ use crate::dial;
 /// how skew reads.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// What one `afkd status` resolved to: a report, or a diagnostic about the daemon. The CLI
+/// What one `afk status` resolved to: a report, or a diagnostic about the daemon. The CLI
 /// prints either, which keeps the local output byte-identical.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusAnswer {

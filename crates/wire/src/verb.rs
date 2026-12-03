@@ -4,19 +4,19 @@
 use crate::proto;
 
 /// One of the five operator verbs the CLI exposes; `abandon` is spelled
-/// `afkd stop --abandon`. Here rather than in the CLI, since the CLI and the control client
+/// `afk stop --abandon`. Here rather than in the CLI, since the CLI and the control client
 /// both name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlVerb {
-    /// Re-arms a stopped service (`afkd start <service>`).
+    /// Re-arms a stopped service (`afk start <service>`).
     Start,
-    /// Parks a running service, draining its in-flight run (`afkd stop <service>`).
+    /// Parks a running service, draining its in-flight run (`afk stop <service>`).
     Stop,
-    /// Drains and re-arms in one command (`afkd restart <service>`).
+    /// Drains and re-arms in one command (`afk restart <service>`).
     Restart,
-    /// Runs an armed service once, now (`afkd run <service>`).
+    /// Runs an armed service once, now (`afk run <service>`).
     Run,
-    /// Abandons a service wedged in a stop (`afkd stop --abandon <service>`).
+    /// Abandons a service wedged in a stop (`afk stop --abandon <service>`).
     Abandon,
 }
 

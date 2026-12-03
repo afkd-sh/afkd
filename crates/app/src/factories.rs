@@ -581,7 +581,7 @@ fn hourly_trigger_factory(
 }
 
 /// The `monthly` trigger's factory. A `day` past 28, or a `fifth-<weekday>`, is accepted as
-/// written: a month that lacks it is skipped, which `afkd lint` reports.
+/// written: a month that lacks it is skipped, which `afk lint` reports.
 fn monthly_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -712,7 +712,7 @@ impl WebhookSource for DetachedWebhookSource {
 
 /// The `webhook` trigger's factory: resolve the bind address, which [`webhook_config`]
 /// validates on every path. On the run path the `secret`, lowered to `id`, registers against
-/// the shared server, the secret being the capability. A short secret is an `afkd lint`
+/// the shared server, the secret being the capability. A short secret is an `afk lint`
 /// finding, at its span.
 fn webhook_trigger_factory(
     settings: &SettingsTree,
@@ -1638,7 +1638,7 @@ mod tests {
     #[test]
     fn webhook_trigger_factory_checks_its_id_and_listen() {
         // A short id still builds the trigger (no scratch, not manual), as a 32+-char id
-        // does: its length is an `afkd lint` finding, at its span. `webhook_bind:
+        // does: its length is an `afk lint` finding, at its span. `webhook_bind:
         // false` (the ctx default) uses the detached source, so no socket is bound. A missing
         // `id` and a malformed `host:port` fault at build, tagged with the `webhook` kind and
         // the key as the config writes it (`secret`, lowered to `id`).

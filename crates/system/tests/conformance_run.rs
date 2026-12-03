@@ -62,7 +62,7 @@ const RUN_TOKEN: &str = "run1";
 
 /// The stdout of a run's commands, in the order they wrote it: each streamed line with
 /// its `[source] ` tag taken off, stderr dropped. A case's `// stop:` line winds the run's
-/// stop down once a command writes that line, as `afkd stop` drains a run.
+/// stop down once a command writes that line, as `afk stop` drains a run.
 struct Stdout {
     written: Mutex<Vec<u8>>,
     /// The line, without its newline, and the stop it winds down.
@@ -629,7 +629,7 @@ fail("after the last line")"#,
 
 #[test]
 fn a_stop_line_winds_the_runs_stop_down_once_a_command_writes_it() {
-    // Read before the line and after it, as `afkd stop` drains a run in flight.
+    // Read before the line and after it, as `afk stop` drains a run in flight.
     let text = site(
         "$ echo \"before #{bool.to_str(afkd.is_stopping())} ✓\"\n$ echo up\n$ echo \"after #{bool.to_str(afkd.is_stopping())} ✓\"",
         "",

@@ -10,7 +10,7 @@
 //! moment and each failure rule is read off one run.
 //!
 //! The rest stop the daemon or the service while a run is in flight. A graceful quit
-//! (SIGINT) and a service stop (`afkd stop`, or `afkd.stop` from another service) both
+//! (SIGINT) and a service stop (`afk stop`, or `afkd.stop` from another service) both
 //! drain: the run and its post-run hook finish, no further attempt or poll starts, and a
 //! stop's `on_stop` runs in full. Only an abandon (`e2e_control.rs`) cuts a run, and only a
 //! second interrupt cuts a hook.
@@ -1045,7 +1045,7 @@ fn a_stop_while_the_poll_claims_hands_the_unit_back_marked() {
 }
 
 /// **Through the CLI verb.** A tracker-claimed run is in flight —
-/// `on_claim` moved its card to `Pågående` — when the operator types `afkd stop develop`.
+/// `on_claim` moved its card to `Pågående` — when the operator types `afk stop develop`.
 /// The verb reports the drain in flight; the step then finishes, every statement after it
 /// runs, and `on_done` still moves the card to review and comments its landing. No
 /// second attempt or claim starts, and `on_stop` runs in
@@ -1362,7 +1362,7 @@ fn logged(home: &Path, needle: &str, budget: Duration) -> bool {
     })
 }
 
-/// The rows `afkd runs` lists for `develop`, newest first.
+/// The rows `afk runs` lists for `develop`, newest first.
 fn develop_runs(home: &Path) -> Vec<String> {
     let (out, _, _) = run(home, &["runs"]);
     out.lines()
@@ -1371,7 +1371,7 @@ fn develop_runs(home: &Path) -> Vec<String> {
         .collect()
 }
 
-/// `develop`'s line in `afkd status`.
+/// `develop`'s line in `afk status`.
 fn develop_status(home: &Path) -> String {
     let (out, _, _) = run(home, &["status"]);
     out.lines()
@@ -1409,23 +1409,23 @@ fn assert_given_back_not_given_up(home: &Path, said: &str) {
     assert_one_attempt(home, said);
 }
 
-/// Asserts `afkd runs` and `afkd status` read `develop`'s run as stopped, not failed.
+/// Asserts `afk runs` and `afk status` read `develop`'s run as stopped, not failed.
 fn assert_reads_stopped(home: &Path) {
     let rows = develop_runs(home);
     assert_eq!(rows.len(), 1, "one run: {rows:?}");
     assert!(
         rows[0].ends_with("stopped"),
-        "afkd runs reads the run stopped: {rows:?}"
+        "afk runs reads the run stopped: {rows:?}"
     );
     let status = develop_status(home);
     assert!(
         status.contains("last stopped"),
-        "afkd status reads its last run stopped: {status:?}"
+        "afk status reads its last run stopped: {status:?}"
     );
 }
 
 /// **A stop that cuts a wait on a queue.** `develop`'s run waits for the full lane `heavy`;
-/// `afkd stop develop` cuts the wait. The run ends stopped, not failed: no `on_fail`, no
+/// `afk stop develop` cuts the wait. The run ends stopped, not failed: no `on_fail`, no
 /// attempt marked failed, nothing finished — the claim goes back to the plugin, plainly, for
 /// the next poll of a running copy to claim again.
 #[test]
@@ -1560,7 +1560,7 @@ fn a_stop_that_drains_a_run_inside_its_queue_still_fails_it() {
     let rows = develop_runs(dir);
     assert!(
         rows.len() == 1 && rows[0].ends_with("failed"),
-        "afkd runs reads the run failed: {rows:?}"
+        "afk runs reads the run failed: {rows:?}"
     );
     daemon.signal(libc::SIGINT);
     let out = daemon.reap(BUDGET);
