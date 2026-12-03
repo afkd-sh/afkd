@@ -219,8 +219,8 @@ waiter :: service(manual) {
 fn a_bad_capacity_refuses_before_anything_dials() {
     let dir = tree("", &one_holder());
     let expected = format!(
-        "afkd: queue capacity must be a whole number from 0 to {max}: \
-         afkd queue NAME [0-{max}]",
+        "afk: queue capacity must be a whole number from 0 to {max}: \
+         afk queue NAME [0-{max}]",
         max = afkd_lang::MAX_QUEUE_CAPACITY
     );
     for capacity in ["33", "three", "2.5", ""] {
@@ -262,7 +262,7 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
     // A client home, which runs no daemon of its own.
     let client = client_home();
     let endpoint = format!("127.0.0.1:{port}");
-    let mut cmd = std::process::Command::new(bin_path());
+    let mut cmd = std::process::Command::new(afk_path());
     clear_layout_env(&mut cmd)
         .current_dir(client.path())
         .env("HOME", client.path())

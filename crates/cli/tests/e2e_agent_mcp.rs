@@ -128,7 +128,7 @@ impl Place {
         let script = self.work.join(format!("{name}.afk"));
         std::fs::write(&script, source).expect("write the script");
         let host = std::env::var("PATH").unwrap_or_default();
-        let mut cmd = Command::new(bin_path());
+        let mut cmd = Command::new(afk_path());
         clear_layout_env(&mut cmd)
             .current_dir(&self.work)
             .env("HOME", self.home.path())
@@ -139,7 +139,7 @@ impl Place {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().expect("spawn afkd FILE");
+        let mut child = cmd.spawn().expect("spawn afk FILE");
         let deadline = Instant::now() + BUDGET;
         while child.try_wait().expect("poll the child").is_none() {
             if Instant::now() >= deadline {

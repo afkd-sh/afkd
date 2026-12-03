@@ -1079,7 +1079,7 @@ main :: proc() {
 "#,
     )
     .expect("write the script");
-    let mut cmd = std::process::Command::new(bin_path());
+    let mut cmd = std::process::Command::new(afk_path());
     clear_layout_env(&mut cmd)
         .current_dir(&work)
         .envs(home_env(home))

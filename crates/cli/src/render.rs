@@ -31,6 +31,9 @@ use std::path::{Path, PathBuf};
 /// One-line description of what afkd does, shown under the title.
 const TAGLINE: &str = "Turn tasks from a configurable source into AI-driven changes.";
 
+/// One-line description of the daemon, shown under afkd's title.
+const DAEMON_TAGLINE: &str = "The afkd daemon: it supervises the services of a config, headless.";
+
 /// Where to send users for more than the built-in help can say.
 const DOCS_URL: &str = "https://afkd.sh";
 
@@ -41,15 +44,15 @@ const ITEM_WIDTH: usize = 25;
 /// Label-column width for the (wider) `EXAMPLES` invocations.
 const EXAMPLE_WIDTH: usize = 24;
 
-/// Label-column width for the `OPTIONS` rows of the `afkd test` screen: its usage line's label,
-/// `afkd test [PATH] [NAME…]`, is 24 columns, with the two a row's gutter keeps.
-const TEST_WIDTH: usize = 26;
+/// Label-column width for the `OPTIONS` rows of the `afk test` screen: its usage line's label,
+/// `afk test [PATH] [NAME…]`, is 23 columns, with the two a row's gutter keeps.
+const TEST_WIDTH: usize = 25;
 
-/// Label-column width for the `FAKES` rows of the `afkd test` screen: two clear of the longest,
+/// Label-column width for the `FAKES` rows of the `afk test` screen: two clear of the longest,
 /// `Err({ code, message, stdout, stderr })`, 38.
 const FAKES_WIDTH: usize = 40;
 
-/// The example the `FAKES` section of the `afkd test` screen shows, the one reference §19.6 and
+/// The example the `FAKES` section of the `afk test` screen shows, the one reference §19.6 and
 /// guide §13.4 show: an `upgrade` proc and its test, over the three fakes.
 const FAKES_EXAMPLE: &str = r##"import "std:fs"
 import "std:list"
@@ -124,43 +127,109 @@ fn stderr_buffered() -> BufferedStandardStream {
     BufferedStandardStream::stderr(color_choice(io::stderr().is_terminal()))
 }
 
-/// Prints the help screen to stdout.
-pub(crate) fn help(version: &str) {
-    to_stdout(|out| write_usage(out, version));
+/// Prints afk's help screen to stdout.
+pub(crate) fn afk_help(version: &str) {
+    to_stdout(|out| write_afk_usage(out, version));
 }
 
-/// Renders the title, tagline and the `USAGE`/`COMMANDS`/`OPTIONS`/`EXAMPLES` sections.
-fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
+/// Prints afkd's help screen to stdout.
+pub(crate) fn afkd_help(version: &str) {
+    to_stdout(|out| write_afkd_usage(out, version));
+}
+
+/// Renders afkd's title, tagline and its `USAGE`/`COMMANDS`/`OPTIONS` sections, the last line
+/// pointing to afk's screen, which holds every command a person types.
+fn write_afkd_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     bold(out, "afkd")?;
+    writeln!(out, " {version}")?;
+    writeln!(out, "{DAEMON_TAGLINE}")?;
+    writeln!(out)?;
+
+    header(out, "USAGE")?;
+    row(
+        out,
+        "afkd [PATH]",
+        "Supervise the services (headless; the server/daemon path).",
+        ITEM_WIDTH,
+    )?;
+    writeln!(out)?;
+
+    header(out, "COMMANDS")?;
+    for (label, desc) in [
+        (
+            "tool-proxy SOCKET",
+            "The bridge afkd starts for an agent's tools; not run by hand.",
+        ),
+        (
+            "jail-net NETWORK -- PROGRAM",
+            "The launcher a jail starts through, behind its network walls; not run by hand.",
+        ),
+        (
+            "jail-connect HOST PORT",
+            "The bridge a confined ssh reaches a listed name through, as its ProxyCommand; not run by hand.",
+        ),
+        (
+            "jail-eval SETUP",
+            "The process a jail's code runs in, which afkd starts; not run by hand.",
+        ),
+    ] {
+        row(out, label, desc, ITEM_WIDTH)?;
+    }
+    writeln!(out)?;
+
+    header(out, "OPTIONS")?;
+    for (label, desc) in [
+        (
+            "--managed",
+            "Under a process manager: sweep the daemon's own control group at exit. The packaged unit sets it; never type it by hand.",
+        ),
+        (
+            "--log-format",
+            "console (default) or json: afkd's own log records, on stdout and in daemon.log.",
+        ),
+        ("-h, --help", "Show this help."),
+        ("-V, --version", "Print the version."),
+    ] {
+        row(out, label, desc, ITEM_WIDTH)?;
+    }
+    writeln!(out)?;
+
+    writeln!(out, "Every command a person types is afk's: afk --help.")
+}
+
+/// Renders afk's title, tagline and the `USAGE`/`COMMANDS`/`OPTIONS`/`EXAMPLES` sections.
+fn write_afk_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
+    bold(out, "afk")?;
     writeln!(out, " {version}")?;
     writeln!(out, "{TAGLINE}")?;
     writeln!(out)?;
 
     header(out, "USAGE")?;
-    writeln!(
-        out,
-        "  afkd [PATH]              Supervise the services (headless; the server/daemon path)."
-    )?;
-    writeln!(
-        out,
-        "  afkd [-v] FILE [ARGS...] Run a script once, in the foreground (a file with a main proc)."
-    )?;
-    writeln!(
-        out,
-        "  afkd --install FILE      Copy FILE into the daemon's config, validate it and reload."
-    )?;
-    writeln!(
-        out,
-        "  afkd <command> [PATH]    Run one of the COMMANDS below (not all take a PATH)."
-    )?;
-    writeln!(
-        out,
-        "  afkd @host[:port] top    Aim the dashboard at a daemon on another host."
-    )?;
-    writeln!(
-        out,
-        "  afkd stop SERVICE        Send one control verb to a daemon, without the dashboard."
-    )?;
+    for (label, desc) in [
+        ("afk", "Print this help."),
+        (
+            "afk [-v] FILE [ARGS...]",
+            "Run a script once, in the foreground (a file with a main proc).",
+        ),
+        (
+            "afk --install FILE",
+            "Copy FILE into the daemon's config, validate it and reload.",
+        ),
+        (
+            "afk <command> [PATH]",
+            "Run one of the COMMANDS below (not all take a PATH).",
+        ),
+        (
+            "afk @host[:port] top",
+            "Aim the dashboard at a daemon on another host.",
+        ),
+        (
+            "afk stop SERVICE",
+            "Send one control verb to a daemon, without the dashboard.",
+        ),
+    ] {
+        row(out, label, desc, ITEM_WIDTH)?;
+    }
     writeln!(out)?;
 
     // The bound is **interpolated**, never restated: the help screen and `docs/cli.md` both
@@ -230,22 +299,6 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "Render a past run's tree from its trace.jsonl (offline; no daemon).",
         ),
         (
-            "tool-proxy SOCKET",
-            "The bridge afkd starts for an agent's tools; not run by hand.",
-        ),
-        (
-            "jail-net NETWORK -- PROGRAM",
-            "The launcher a jail starts through, behind its network walls; not run by hand.",
-        ),
-        (
-            "jail-connect HOST PORT",
-            "The bridge a confined ssh reaches a listed name through, as its ProxyCommand.",
-        ),
-        (
-            "jail-eval SETUP",
-            "The process a jail's code runs in, which afkd starts; not run by hand.",
-        ),
-        (
             "fmt [PATH...]",
             "Format .afk files in place (a directory recursively; - for stdin).",
         ),
@@ -295,7 +348,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "--log-format",
-            "console (default) or json: afkd's own log records, a script's narration, or validate/doctor/lint diagnostics.",
+            "console (default) or json: a script's narration, or validate/doctor/lint diagnostics.",
         ),
         (
             "--install FILE",
@@ -341,43 +394,45 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
 
     header(out, "EXAMPLES")?;
     for (label, desc) in [
+        // The one place this screen points to the daemon: bare `afkd` is the process that
+        // supervises, not an `afk <verb>`, and a bare `afk` prints this help.
         (
             "afkd",
-            "Supervise the services headlessly (a server / systemd unit).",
+            "Supervise the services headlessly: the daemon (a server / systemd unit).",
         ),
-        ("afkd validate", "Check daemon.afk is well-formed."),
-        ("afkd doctor", "Check this host can run daemon.afk."),
-        ("afkd top", "Attach the dashboard to a running daemon."),
+        ("afk validate", "Check daemon.afk is well-formed."),
+        ("afk doctor", "Check this host can run daemon.afk."),
+        ("afk top", "Attach the dashboard to a running daemon."),
         (
-            "afkd @10.0.0.4 top",
+            "afk @10.0.0.4 top",
             "Attach to a remote daemon's TCP bind endpoint.",
         ),
         (
-            "afkd @orion stop web",
+            "afk @orion stop web",
             "Stop one service on another host's daemon.",
         ),
         (
-            "afkd runs web",
+            "afk runs web",
             "List a service's recent runs, newest first.",
         ),
         (
-            "afkd trace svc/260714-...",
+            "afk trace svc/260714-...",
             "Render a completed run's tree from its trace.jsonl.",
         ),
         (
-            "afkd queue heavy 3",
+            "afk queue heavy 3",
             "Widen a lane to three, for as long as the daemon lives.",
         ),
         (
-            "afkd install ./my-plugin",
+            "afk install ./my-plugin",
             "Install a plugin from a checkout you already have.",
         ),
         (
-            "afkd fmt --check .",
+            "afk fmt --check .",
             "Fail CI if any .afk file is not formatted.",
         ),
-        ("afkd --help", "Show this help."),
-        ("afkd --version", "Print the version."),
+        ("afk --help", "Show this help."),
+        ("afk --version", "Print the version."),
     ] {
         row(out, label, desc, EXAMPLE_WIDTH)?;
     }
@@ -386,15 +441,15 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     writeln!(out, "See {DOCS_URL} for documentation.")
 }
 
-/// Prints the `afkd test` screen to stdout.
+/// Prints the `afk test` screen to stdout.
 pub(crate) fn test_help(version: &str) {
     to_stdout(|out| write_test_usage(out, version));
 }
 
-/// Renders the title and the `USAGE`/`OPTIONS`/`FAKES` sections of `afkd test -h`: how to name
+/// Renders the title and the `USAGE`/`OPTIONS`/`FAKES` sections of `afk test -h`: how to name
 /// what runs, `--update`, and how a test fakes the commands it reaches (reference §19.6).
 fn write_test_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
-    bold(out, "afkd test")?;
+    bold(out, "afk test")?;
     writeln!(out, " {version}")?;
     writeln!(
         out,
@@ -407,7 +462,7 @@ fn write_test_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     // Written out, not a `row`: its label's `…` is three bytes and one column.
     writeln!(
         out,
-        "  afkd test [PATH] [NAME…]  Run every test of PATH's config, or those whose name holds a NAME (local only)."
+        "  afk test [PATH] [NAME…]  Run every test of PATH's config, or those whose name holds a NAME (local only)."
     )?;
     writeln!(out)?;
 
@@ -560,23 +615,25 @@ fn print_lines(lines: impl IntoIterator<Item = impl Display>) {
     }
 }
 
-/// Renders a fault to stderr as `<who>: <message>`: a bare `afkd` for a refusal of the
-/// invocation itself, `afkd <verb>` where the verb has to be named.
+/// Renders a fault to stderr as `<who>: <message>`: the printing binary, `afk` or `afkd`, for a
+/// refusal of the invocation itself, `afk <verb>` where the verb has to be named.
 pub(crate) fn fault(who: &str, message: impl Display) {
     eprintln!("{who}: {message}");
 }
 
-/// Refuses unrecognized input to stderr, with the `→` line under it when there is one.
-pub(crate) fn refusal(words: &[String], hint: Option<&str>) {
-    for line in refusal_lines(words, hint) {
+/// Refuses unrecognized input to stderr as `binary`, with the `→` line under it when there is
+/// one.
+pub(crate) fn refusal(binary: &str, words: &[String], hint: Option<&str>) {
+    for line in refusal_lines(binary, words, hint) {
         eprintln!("{line}");
     }
 }
 
-/// The exact refusal lines: the body, then the `→` hint when there is one.
-pub(crate) fn refusal_lines(words: &[String], hint: Option<&str>) -> Vec<String> {
+/// The exact refusal lines: the body, which `binary` prints under its own name, then the `→`
+/// hint when there is one.
+pub(crate) fn refusal_lines(binary: &str, words: &[String], hint: Option<&str>) -> Vec<String> {
     let mut lines = vec![format!(
-        "afkd: refusing unrecognized input: {}",
+        "{binary}: refusing unrecognized input: {}",
         words.join(" ")
     )];
     if let Some(hint) = hint {
@@ -587,28 +644,34 @@ pub(crate) fn refusal_lines(words: &[String], hint: Option<&str>) -> Vec<String>
 
 /// A failed script's reason, then where its scratch dir is kept, on stderr.
 pub(crate) fn script_failed(reason: &str, kept: &Path) {
-    eprintln!("afkd: {reason}");
+    eprintln!("afk: {reason}");
     script_kept(kept);
 }
 
 /// An interrupted script's line, then where its scratch dir is kept, on stderr.
 pub(crate) fn script_interrupted(kept: &Path) {
-    eprintln!("afkd: interrupted");
+    eprintln!("afk: interrupted");
     script_kept(kept);
 }
 
 /// Where a script that did not succeed left its scratch dir.
 fn script_kept(kept: &Path) {
-    eprintln!("afkd: the run's scratch dir is kept: {}", kept.display());
+    eprintln!("afk: the run's scratch dir is kept: {}", kept.display());
 }
 
-/// The run-mode refusal for a script, which runs only as `afkd [-v] [--log-format json] PATH
-/// [ARGS...]`.
+/// The run-mode refusal for a script, which runs only as `afk [-v] [--log-format json] PATH
+/// [ARGS...]`: the daemon is never what runs it.
 pub(crate) fn script_needs_bare(path: &str) {
     eprintln!("afkd: {path} is a script");
-    eprintln!(
-        "  → run it as afkd [-v] [--log-format json] {path} [ARGS...], with no other word before the path"
-    );
+    eprintln!("  → {}", script_run_hint(path));
+}
+
+/// The hint for a script `path` that a binary refused to run: it runs from afk, with no other
+/// word before the path.
+pub(crate) fn script_run_hint(path: &str) -> String {
+    format!(
+        "run it as afk [-v] [--log-format json] {path} [ARGS...], with no other word before the path"
+    )
 }
 
 /// The run-mode refusal when no runnable service is configured.
@@ -625,22 +688,22 @@ fn plural(n: usize) -> &'static str {
     }
 }
 
-/// Prints the `afkd plugins` listing, composed in `afkd-app`, to stdout.
+/// Prints the `afk plugins` listing, composed in `afkd-app`, to stdout.
 pub(crate) fn plugins_report(report: &PluginsReport) {
     print_lines(&report.lines);
 }
 
-/// The `afkd install` usage line, for a missing source; the caller exits 2.
+/// The `afk install` usage line, for a missing source; the caller exits 2.
 pub(crate) const INSTALL_USAGE: &str =
-    "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL";
+    "afk: install needs a source: afk install NAME|PATH|GIT_URL|TARBALL_URL";
 
-/// The `afkd doc` usage line, for a missing package; the caller exits 2.
-pub(crate) const DOC_USAGE: &str = "afkd: doc needs a package: afkd doc [PATH] PACKAGE [NAME]";
+/// The `afk doc` usage line, for a missing package; the caller exits 2.
+pub(crate) const DOC_USAGE: &str = "afk: doc needs a package: afk doc [PATH] PACKAGE [NAME]";
 
-/// The `afkd --install` usage line, for a missing file; the caller exits 2.
-pub(crate) const INSTALL_FILE_USAGE: &str = "afkd: --install needs a file: afkd --install FILE";
+/// The `afk --install` usage line, for a missing file; the caller exits 2.
+pub(crate) const INSTALL_FILE_USAGE: &str = "afk: --install needs a file: afk --install FILE";
 
-/// Prints where `afkd --install` put the file, on stdout.
+/// Prints where `afk --install` put the file, on stdout.
 pub(crate) fn file_installed(file: &str, installed: &InstalledFile) {
     stdout::line(format_args!(
         "installed {file} as {}",
@@ -648,17 +711,17 @@ pub(crate) fn file_installed(file: &str, installed: &InstalledFile) {
     ));
 }
 
-/// The `afkd uninstall` usage line, [`INSTALL_USAGE`]'s twin.
+/// The `afk uninstall` usage line, [`INSTALL_USAGE`]'s twin.
 pub(crate) const UNINSTALL_USAGE: &str =
-    "afkd: uninstall needs a plugin: afkd uninstall NAME (as `afkd plugins` names it)";
+    "afk: uninstall needs a plugin: afk uninstall NAME (as `afk plugins` names it)";
 
-/// Prints the `afkd install` confirmation to stdout: what was placed, its version, and the
+/// Prints the `afk install` confirmation to stdout: what was placed, its version, and the
 /// recorded source, echoed because a local path is canonicalised.
 pub(crate) fn install_report(report: &InstallReport) {
     print_lines(install_report_lines(report));
 }
 
-/// The exact `afkd install` confirmation lines.
+/// The exact `afk install` confirmation lines.
 pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
     let mut lines = vec![format!(
         "Installed {} {} ({}) from {}",
@@ -679,14 +742,14 @@ pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
 /// `Display`, carried across the crate boundary as a string.
 const COMPANION_SHAPE: &str = "companion";
 
-/// Prints the `afkd uninstall` confirmation to stdout, and any advisory to stderr.
+/// Prints the `afk uninstall` confirmation to stdout, and any advisory to stderr.
 pub(crate) fn uninstall_report(report: &UninstallReport) {
     stdout::line(format_args!("Uninstalled {}", report.name));
     plugin_verb_warnings(&report.warnings);
 }
 
-/// Prints an `afkd update` sweep: one line per plugin, then the summary. A refusal or fault
-/// goes to stderr, so `afkd update > log` keeps the reasons visible; the summary always
+/// Prints an `afk update` sweep: one line per plugin, then the summary. A refusal or fault
+/// goes to stderr, so `afk update > log` keeps the reasons visible; the summary always
 /// prints on stdout, as the sweep's verdict.
 pub(crate) fn update_report(report: &UpdateReport) {
     plugin_verb_warnings(&report.warnings);
@@ -704,7 +767,7 @@ pub(crate) fn update_report(report: &UpdateReport) {
     stdout::line(update_summary_line(report));
 }
 
-/// One plugin's line in an `afkd update` sweep. A refusal names every service holding one
+/// One plugin's line in an `afk update` sweep. A refusal names every service holding one
 /// of the plugin's kinds and every error its new version would raise in the config: an
 /// operator who fixes only the first is still refused by the next.
 pub(crate) fn update_line(entry: &PluginUpdate) -> String {
@@ -720,18 +783,18 @@ pub(crate) fn update_line(entry: &PluginUpdate) -> String {
             holders,
             problems,
         } => format!(
-            "afkd update: {name}: refused — {}, and {version} breaks the config: {}",
+            "afk update: {name}: refused — {}, and {version} breaks the config: {}",
             holders.join("; "),
             problems.join("; ")
         ),
-        UpdateOutcome::Failed { problem } => format!("afkd update: {name}: {problem}"),
+        UpdateOutcome::Failed { problem } => format!("afk update: {name}: {problem}"),
     }
 }
 
 /// The sweep's trailing verdict, naming only the outcomes that happened.
 pub(crate) fn update_summary_line(report: &UpdateReport) -> String {
     if report.plugins.is_empty() {
-        return "afkd: no plugins installed".to_owned();
+        return "afk: no plugins installed".to_owned();
     }
     let [advanced, current, refused, failed] = report.tally();
     let parts: Vec<String> = [
@@ -751,23 +814,23 @@ pub(crate) fn update_summary_line(report: &UpdateReport) -> String {
 /// exits 0.
 pub(crate) fn plugin_verb_warnings(warnings: &[String]) {
     for warning in warnings {
-        fault("afkd", warning);
+        fault("afk", warning);
     }
 }
 
-/// Prints the `afkd self-uninstall` survey to stdout: one numbered row per item with its
+/// Prints the `afk self-uninstall` survey to stdout: one numbered row per item with its
 /// size, the paths and refs under it, and what is kept or was skipped.
 pub(crate) fn self_uninstall_list(survey: &Survey) {
     print_lines(self_uninstall_list_lines(survey));
 }
 
-/// The exact `afkd self-uninstall` survey lines.
+/// The exact `afk self-uninstall` survey lines.
 pub(crate) fn self_uninstall_list_lines(survey: &Survey) -> Vec<String> {
     let mut lines = Vec::new();
     if survey.items.is_empty() {
         lines.push("nothing of afkd's is left on this machine".to_owned());
     } else {
-        lines.push("afkd self-uninstall — what afkd left on this machine:".to_owned());
+        lines.push("afk self-uninstall — what afkd left on this machine:".to_owned());
     }
     for (index, item) in survey.items.iter().enumerate() {
         lines.push(format!(
@@ -842,13 +905,13 @@ pub(crate) fn self_uninstall_removal(removal: &Removal) {
         eprintln!("skipped {skipped}");
     }
     for note in &removal.notes {
-        fault("afkd", note);
+        fault("afk", note);
     }
 }
 
 /// The off-a-terminal refusal without `--yes`; the caller exits 2.
 pub(crate) const SELF_UNINSTALL_USAGE: &str =
-    "afkd: self-uninstall asks before it removes anything, and there is no terminal to ask on: \
+    "afk: self-uninstall asks before it removes anything, and there is no terminal to ask on: \
      re-run with --yes (add --config to remove your configuration too)";
 
 /// The line before the release binary's download, on stderr beside the install progress.
@@ -856,12 +919,12 @@ pub(crate) fn self_update_downloading(url: &str) {
     eprintln!("Downloading {url}");
 }
 
-/// Prints how `afkd self-update` ended, on stdout.
+/// Prints how `afk self-update` ended, on stdout.
 pub(crate) fn self_update_done(done: &Done) {
     stdout::line(self_update_done_line(done));
 }
 
-/// The exact line for how `afkd self-update` ended: already the newest, or replaced.
+/// The exact line for how `afk self-update` ended: already the newest, or replaced.
 pub(crate) fn self_update_done_line(done: &Done) -> String {
     match done {
         Done::Newest { channel, version } => {
@@ -894,7 +957,7 @@ pub(crate) fn self_update_restarting_line(pid: u32) -> String {
 /// so the caller still exits 0.
 pub(crate) fn self_update_restart_failed(pid: u32, err: &io::Error) {
     fault(
-        "afkd",
+        "afk",
         format_args!(
             "could not restart the daemon (pid {pid}): {err}; restart it yourself, e.g. \
              systemctl restart afkd"
@@ -920,12 +983,12 @@ pub(crate) fn self_update_left_running_line(copy: &RunningCopy) -> String {
     )
 }
 
-/// The `afkd trace` usage line, for a missing run; the caller exits 2.
+/// The `afk trace` usage line, for a missing run; the caller exits 2.
 pub(crate) fn trace_usage() {
-    eprintln!("afkd: trace needs a run: a trace.jsonl path, a run dir, or <service>/<run>");
+    eprintln!("afk: trace needs a run: a trace.jsonl path, a run dir, or <service>/<run>");
 }
 
-/// The usage line for `tool-proxy` given no socket; the caller exits 2.
+/// The usage line for `tool-proxy` given no socket, printed by the daemon; the caller exits 2.
 pub(crate) fn tool_proxy_usage() {
     eprintln!("afkd: tool-proxy needs the socket of the tool server afkd opened for an agent");
 }
@@ -938,33 +1001,31 @@ pub(crate) fn control_usage(verb: afkd_wire::verb::ControlVerb) {
 /// The exact usage line for a control verb.
 pub(crate) fn control_usage_line(verb: afkd_wire::verb::ControlVerb) -> String {
     let invocation = verb.invocation();
-    format!(
-        "afkd: {invocation} needs a service: afkd {invocation} SERVICE (as the daemon names it)"
-    )
+    format!("afk: {invocation} needs a service: afk {invocation} SERVICE (as the daemon names it)")
 }
 
-/// The usage line for an `afkd queue` capacity outside `0..=MAX_QUEUE_CAPACITY`. The daemon
-/// would clamp it, so `afkd queue heavy 99` would quietly do 32, a number a script would go
+/// The usage line for an `afk queue` capacity outside `0..=MAX_QUEUE_CAPACITY`. The daemon
+/// would clamp it, so `afk queue heavy 99` would quietly do 32, a number a script would go
 /// on to trust.
 pub(crate) fn queue_usage() {
     eprintln!("{}", queue_usage_line());
 }
 
-/// The exact `afkd queue` capacity refusal, its bound read from `MAX_QUEUE_CAPACITY`.
+/// The exact `afk queue` capacity refusal, its bound read from `MAX_QUEUE_CAPACITY`.
 pub(crate) fn queue_usage_line() -> String {
     let max = MAX_QUEUE_CAPACITY;
     format!(
-        "afkd: queue capacity must be a whole number from 0 to {max}: \
-         afkd queue NAME [0-{max}]"
+        "afk: queue capacity must be a whole number from 0 to {max}: \
+         afk queue NAME [0-{max}]"
     )
 }
 
-/// Prints one path `afkd fmt` changed, or would change, alone on its line.
+/// Prints one path `afk fmt` changed, or would change, alone on its line.
 pub(crate) fn fmt_changed(path: &str) {
     stdout::line(path);
 }
 
-/// Renders why `afkd fmt` left one file as it was, to stderr. The caller exits 1.
+/// Renders why `afk fmt` left one file as it was, to stderr. The caller exits 1.
 pub(crate) fn fmt_fault(path: &str, fault: &FmtFault) {
     let _ = write_fmt_fault(&mut stderr_stream(), path, fault);
 }
@@ -979,7 +1040,7 @@ fn write_fmt_fault(out: &mut dyn WriteColor, path: &str, fault: &FmtFault) -> io
 
 /// The exact text [`fmt_fault`] writes: a syntax error's diagnostics, the rest past
 /// [`MAX_ERRORS_PER_FILE`](afkd_wire::card::MAX_ERRORS_PER_FILE) collapsed into one line, or one
-/// `afkd fmt: <path>: <reason>` line for any other fault.
+/// `afk fmt: <path>: <reason>` line for any other fault.
 pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
     match fault {
         FmtFault::Syntax(diagnostics) => {
@@ -994,11 +1055,11 @@ pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
             }
             lines
         }
-        _ => vec![format!("afkd fmt: {path}: {fault}\n")],
+        _ => vec![format!("afk fmt: {path}: {fault}\n")],
     }
 }
 
-/// Prints what `afkd test` ran to stdout, a line a test and then the totals, and returns how
+/// Prints what `afk test` ran to stdout, a line a test and then the totals, and returns how
 /// many tests failed.
 pub(crate) fn test_report(tests: &[TestOutcome]) -> usize {
     for line in test_lines(tests) {
@@ -1035,7 +1096,7 @@ pub(crate) fn test_lines(tests: &[TestOutcome]) -> Vec<String> {
     lines
 }
 
-/// Prints a line for each file `afkd test --update` wrote wants into.
+/// Prints a line for each file `afk test --update` wrote wants into.
 pub(crate) fn wants_written(written: &[(PathBuf, usize)]) {
     for line in wants_lines(written) {
         stdout::line(line);
@@ -1051,12 +1112,12 @@ pub(crate) fn wants_lines(written: &[(PathBuf, usize)]) -> Vec<String> {
         .collect()
 }
 
-/// Prints the `afkd status` report, composed in `afkd-app`, to stdout.
+/// Prints the `afk status` report, composed in `afkd-app`, to stdout.
 pub(crate) fn status_report(report: &StatusReport) {
     print_lines(&report.lines);
 }
 
-/// Prints the `afkd runs` listing, composed in `afkd-app`, to stdout.
+/// Prints the `afk runs` listing, composed in `afkd-app`, to stdout.
 pub(crate) fn runs_report(report: &RunsReport) {
     print_lines(&report.lines);
 }
@@ -1440,24 +1501,36 @@ fn finding_id(finding: &ProbeFinding) -> String {
 }
 
 /// Renders an error escaping to the top: the config banner for the two pre-config faults
-/// (HOME unset, bootstrap I/O), else the generic unexpected-error banner with its causes.
-pub(crate) fn error(err: &anyhow::Error) {
+/// (HOME unset, bootstrap I/O), else the generic unexpected-error banner with its causes, which
+/// names `binary`, the one printing it.
+pub(crate) fn error(binary: &str, err: &anyhow::Error) {
     if let Some(path_err) = err.downcast_ref::<DefaultConfigPathError>() {
         // An app-owned type, but to the user a configuration-loading failure.
         config_message(path_err);
     } else if let Some(boot_err) = err.downcast_ref::<BootstrapError>() {
         config_message(boot_err);
     } else {
-        // The cause chain is the only diagnostic available here.
         let mut out = stderr_stream();
-        bold_red(&mut out, "An unexpected error occurred");
-        let _ = writeln!(out);
-        let _ = writeln!(out, "  Please report this if it persists.");
-        for (depth, cause) in err.chain().enumerate() {
-            let indent = "  ".repeat(depth + 1);
-            let _ = writeln!(out, "{indent}{cause}");
-        }
+        let _ = write_unexpected_error(&mut out, binary, err);
     }
+}
+
+/// Writes the generic unexpected-error banner: a bold-red headline naming `binary`, the report
+/// request, then the cause chain, each cause indented one step deeper than the last. The cause
+/// chain is the only diagnostic available at the top.
+fn write_unexpected_error(
+    out: &mut dyn WriteColor,
+    binary: &str,
+    err: &anyhow::Error,
+) -> io::Result<()> {
+    bold_red(out, &format!("An unexpected error occurred in {binary}"));
+    writeln!(out)?;
+    writeln!(out, "  Please report this if it persists.")?;
+    for (depth, cause) in err.chain().enumerate() {
+        let indent = "  ".repeat(depth + 1);
+        writeln!(out, "{indent}{cause}")?;
+    }
+    Ok(())
 }
 
 /// Writes the bold-red "Could not load configuration:" banner with `err`'s message.
@@ -1488,7 +1561,7 @@ pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool, to: Verdic
 }
 
 /// Writes `text` in bold red (best effort), then reset.
-fn bold_red(out: &mut StandardStream, text: &str) {
+fn bold_red(out: &mut dyn WriteColor, text: &str) {
     let mut spec = ColorSpec::new();
     spec.set_fg(Some(Color::Red)).set_bold(true);
     let _ = out.set_color(&spec);
@@ -1578,10 +1651,10 @@ mod tests {
         // is worse than one that quotes none.
         assert_eq!(
             INSTALL_USAGE,
-            "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL"
+            "afk: install needs a source: afk install NAME|PATH|GIT_URL|TARBALL_URL"
         );
         assert!(
-            UNINSTALL_USAGE.starts_with("afkd: uninstall needs a plugin:"),
+            UNINSTALL_USAGE.starts_with("afk: uninstall needs a plugin:"),
             "{}",
             UNINSTALL_USAGE
         );
@@ -1679,7 +1752,7 @@ mod tests {
             vec![
                 // Every holder and every error is on the one line: an operator who fixes only
                 // the first is still refused by the second.
-                "afkd update: linear: refused — trigger linear is held by service cards; \
+                "afk update: linear: refused — trigger linear is held by service cards; \
                  worker linear-bot is held by service cards (agent coder), and 0.4.0 breaks \
                  the config: daemon.afk:7:3: error: unknown setting \"team\" for \
                  service(linear); ops/看板.afk:3:15: error: unknown agent kind \
@@ -1687,8 +1760,7 @@ mod tests {
                     .to_owned(),
                 "notify: 1.2.0 → 1.3.0".to_owned(),
                 "pager: already current at 0.9.1".to_owned(),
-                "afkd update: リニア: GET https://example.com/x.tar.gz answered HTTP 502"
-                    .to_owned(),
+                "afk update: リニア: GET https://example.com/x.tar.gz answered HTTP 502".to_owned(),
             ]
         );
         assert_eq!(
@@ -1701,7 +1773,7 @@ mod tests {
             plugins: Vec::new(),
             warnings: Vec::new(),
         };
-        assert_eq!(update_summary_line(&nothing), "afkd: no plugins installed");
+        assert_eq!(update_summary_line(&nothing), "afk: no plugins installed");
 
         // …and a clean one names only what happened.
         let clean = UpdateReport {
@@ -1730,9 +1802,9 @@ mod tests {
         // bootstrap) to the "Could not load configuration:" banner and any other
         // error to the generic unexpected-error path. Config-core `ConfigError`s never
         // reach here — they render through the aligned findings card — so this
-        // drives none. Both write to stderr; here we only drive each arm so
-        // no renderer is dead (the banner text itself is asserted end-to-end in the
-        // CLI integration tests).
+        // drives none. Both write to stderr, so here we only drive each arm so no
+        // renderer is dead; the generic banner's text is asserted through
+        // `write_unexpected_error` in the next test.
         //
         // The app's `$HOME`-unset path fault routes to the config banner (its own
         // downcast arm, ADR-0020 §7); drive it so that arm is not dead.
@@ -1740,19 +1812,38 @@ mod tests {
             family: afkd_wire::paths::Family::Config,
         }
         .into();
-        error(&home);
+        error("afk", &home);
         // The app's bootstrap fault routes to the SAME config banner (its own
         // downcast arm, ADR-0020 §3); drive both variants so that arm is not dead.
         let boot_home: anyhow::Error = BootstrapError::HomeUnset.into();
-        error(&boot_home);
+        error("afkd", &boot_home);
         let boot_io: anyhow::Error = BootstrapError::Io {
             path: "/nope/.config/afkd".into(),
             source: io::Error::other("disk gone"),
         }
         .into();
-        error(&boot_io);
+        error("afk", &boot_io);
         let generic = anyhow::anyhow!("a non-config failure").context("while doing a thing");
-        error(&generic);
+        error("afk", &generic);
+    }
+
+    #[test]
+    fn the_unexpected_error_banner_names_the_binary_that_prints_it() {
+        let err = anyhow::anyhow!("disk gone")
+            .context("while saving")
+            .context("a non-config failure");
+        for binary in ["afk", "afkd"] {
+            let mut buf = NoColor::new(Vec::new());
+            write_unexpected_error(&mut buf, binary, &err).expect("a Vec sink does not fail");
+            let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+            assert_eq!(
+                text,
+                format!(
+                    "An unexpected error occurred in {binary}\n  Please report this if it \
+                     persists.\n  a non-config failure\n    while saving\n      disk gone\n"
+                ),
+            );
+        }
     }
 
     #[test]
@@ -1779,9 +1870,9 @@ mod tests {
         let mut buf = NoColor::new(Vec::new());
         write_test_usage(&mut buf, "1.2.3").expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
-        assert!(text.starts_with("afkd test 1.2.3\n"), "{text}");
+        assert!(text.starts_with("afk test 1.2.3\n"), "{text}");
         for want in [
-            "USAGE\n  afkd test [PATH] [NAME…]  Run every test",
+            "USAGE\n  afk test [PATH] [NAME…]  Run every test",
             "OPTIONS\n  --update",
             "FAKES\n",
             "import \"std:test\"",
@@ -1819,7 +1910,7 @@ mod tests {
         let column = |line: &str, at: &str| line.find(at).map(|i| line[..i].chars().count());
         let usage = text
             .lines()
-            .find(|l| l.contains("afkd test [PATH]"))
+            .find(|l| l.contains("afk test [PATH]"))
             .unwrap();
         let update = text.lines().find(|l| l.contains("--update")).unwrap();
         assert_eq!(column(usage, "Run every"), column(update, "Write each"));
@@ -1892,12 +1983,12 @@ mod tests {
                 "missing.afk",
                 &FmtFault::Io("No such file or directory (os error 2)".into())
             ),
-            ["afkd fmt: missing.afk: No such file or directory (os error 2)\n"]
+            ["afk fmt: missing.afk: No such file or directory (os error 2)\n"]
         );
         assert_eq!(
             fmt_fault_lines("<stdin>", &FmtFault::Unsound("does not parse".into())),
             [
-                "afkd fmt: <stdin>: the formatted text does not parse (a printer bug); \
+                "afk fmt: <stdin>: the formatted text does not parse (a printer bug); \
               nothing written\n"
             ]
         );
@@ -1984,19 +2075,121 @@ mod tests {
         // carries the operator's own word, so it is worth typing.
         assert_eq!(
             refusal_lines(
+                "afk",
                 &["orion".to_owned()],
-                Some("name the daemon with a target: afkd @orion top")
+                Some("name the daemon with a target: afk @orion top")
             ),
             vec![
-                "afkd: refusing unrecognized input: orion".to_owned(),
-                "  → name the daemon with a target: afkd @orion top".to_owned(),
+                "afk: refusing unrecognized input: orion".to_owned(),
+                "  → name the daemon with a target: afk @orion top".to_owned(),
             ]
         );
         // …and without a hint it is still ONE line: the arrow cannot leak into every
         // refusal. Multiple offenders share the single body line, space-joined.
         assert_eq!(
-            refusal_lines(&["--bogus".to_owned(), "-z".to_owned()], None),
-            vec!["afkd: refusing unrecognized input: --bogus -z".to_owned()]
+            refusal_lines("afk", &["--bogus".to_owned(), "-z".to_owned()], None),
+            vec!["afk: refusing unrecognized input: --bogus -z".to_owned()]
+        );
+        // The binary that prints the refusal names itself: the daemon's carries its own name.
+        assert_eq!(
+            refusal_lines("afkd", &["validate".to_owned()], Some("afk validate")),
+            vec![
+                "afkd: refusing unrecognized input: validate".to_owned(),
+                "  → afk validate".to_owned(),
+            ]
+        );
+    }
+
+    /// A help screen as plain text, its `write` given a colour-free sink.
+    fn screen(write: fn(&mut dyn WriteColor, &str) -> io::Result<()>) -> String {
+        let mut buf = NoColor::new(Vec::new());
+        write(&mut buf, "1.2.3").expect("write");
+        String::from_utf8(buf.into_inner()).expect("utf-8")
+    }
+
+    /// The labels of `section`'s rows: the first column of each indented line up to the blank
+    /// one that ends the section.
+    fn labels(text: &str, section: &str) -> Vec<String> {
+        text.lines()
+            .skip_while(|line| *line != section)
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| line.strip_prefix("  "))
+            .map(|row| row.split("  ").next().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn afks_screen_has_no_daemon_row_but_the_one_example() {
+        let text = screen(write_afk_usage);
+        assert!(text.starts_with("afk 1.2.3\n"), "{text}");
+        assert!(
+            !text.contains("afkd [PATH]"),
+            "the daemon's usage row is afkd's: {text}"
+        );
+        assert!(text.contains("\n  afk  "), "bare afk prints this help");
+        let commands = labels(&text, "COMMANDS");
+        for helper in ["tool-proxy", "jail-net", "jail-connect", "jail-eval"] {
+            assert!(
+                !commands.iter().any(|label| label.starts_with(helper)),
+                "{helper} is the daemon's: {commands:?}"
+            );
+        }
+        assert!(
+            commands.contains(&"validate [PATH]".to_owned()),
+            "{commands:?}"
+        );
+        // The bare daemon is the one row that names `afkd`, under its own label.
+        assert_eq!(
+            labels(&text, "EXAMPLES")
+                .iter()
+                .filter(|label| label.starts_with("afkd"))
+                .collect::<Vec<_>>(),
+            ["afkd"]
+        );
+        assert!(
+            text.contains(
+                "Supervise the services headlessly: the daemon (a server / systemd unit)."
+            ),
+            "{text}"
+        );
+        for row in ["afk validate  ", "afk --help  ", "afk --version  "] {
+            assert!(text.contains(row), "{row}\n{text}");
+        }
+        assert!(!text.contains("afkd validate"), "{text}");
+        assert!(!text.contains("--managed"), "{text}");
+    }
+
+    #[test]
+    fn afkds_screen_lists_its_four_helpers_and_points_to_afk() {
+        let text = screen(write_afkd_usage);
+        assert!(text.starts_with("afkd 1.2.3\n"), "{text}");
+        assert_eq!(labels(&text, "USAGE"), ["afkd [PATH]"]);
+        let commands = labels(&text, "COMMANDS");
+        assert_eq!(
+            commands,
+            [
+                "tool-proxy SOCKET",
+                "jail-net NETWORK -- PROGRAM",
+                "jail-connect HOST PORT",
+                "jail-eval SETUP"
+            ]
+        );
+        for row in text
+            .lines()
+            .skip_while(|line| *line != "COMMANDS")
+            .take_while(|line| !line.is_empty())
+            .skip(1)
+        {
+            assert!(row.ends_with("not run by hand."), "{row}");
+        }
+        assert_eq!(
+            labels(&text, "OPTIONS"),
+            ["--managed", "--log-format", "-h, --help", "-V, --version"]
+        );
+        assert_eq!(
+            text.lines().last(),
+            Some("Every command a person types is afk's: afk --help.")
         );
     }
 
@@ -2706,7 +2899,7 @@ mod tests {
              script"
                 .to_owned(),
             afkd_wire::card::more_errors_line("t.afk", 3) + "\n",
-            "afkd fmt: t.afk: permission denied\n".to_owned(),
+            "afk fmt: t.afk: permission denied\n".to_owned(),
             "  ✗ afkd.conf:7  Unknown trigger kind `媒体`".to_owned(),
         ]
     }

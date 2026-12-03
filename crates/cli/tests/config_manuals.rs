@@ -100,8 +100,9 @@ use afkd_lang::schema::{self, ValueType};
 use afkd_lang::FormatError;
 
 use crate::common::{
-    config_dir, daemon_afk, dir_with_config, doc_secret_env, run_subcommand, run_subcommand_args,
-    run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE, NEUTRAL,
+    config_dir, daemon_afk, dir_with_config, doc_secret_env, run_daemon_args, run_subcommand,
+    run_subcommand_args, run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE,
+    NEUTRAL,
 };
 
 /// The repo-root manual, read at compile time.
@@ -5648,6 +5649,21 @@ fn help_command_words(help: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The command words of **both** binaries' `--help`: `afk`'s every command, and the helpers
+/// `afkd`'s own screen lists. The pages still write `afkd <word>`, so this union is what
+/// they are held to.
+fn real_command_words(dir: &Path) -> BTreeSet<String> {
+    let mut real = BTreeSet::new();
+    for (binary, help) in [
+        ("afk", run_subcommand_args(dir, &["--help"])),
+        ("afkd", run_daemon_args(dir, &["--help"])),
+    ] {
+        assert_eq!(help.status.code(), Some(0), "`{binary} --help` exits 0");
+        real.extend(help_command_words(&String::from_utf8_lossy(&help.stdout)));
+    }
+    real
+}
+
 /// Every option spelling a page names in **prose** — a `-x` or `--flag` token inside a
 /// backtick span. Fences are stripped first (the `prose_lines` device), which is what
 /// keeps `cargo install --path …` out of the afkd option universe: it is a fenced shell
@@ -6018,12 +6034,10 @@ fn every_command_word_the_cli_pages_name_is_a_real_command() {
     // reach the manual. Across the pages: their **union** is the whole command set, so a
     // reference that quietly drops `status` or `self-uninstall` is red too.
     let dir = dir_with_config(NEUTRAL);
-    let help = run_subcommand_args(dir.path(), &["--help"]);
-    assert_eq!(help.status.code(), Some(0), "`afkd --help` exits 0");
-    let real = help_command_words(&String::from_utf8_lossy(&help.stdout));
+    let real = real_command_words(dir.path());
     assert!(
         real.len() >= 6,
-        "the help screen lists only {} commands — the scrape is not reaching COMMANDS: {real:?}",
+        "the help screens list only {} commands — the scrape is not reaching COMMANDS: {real:?}",
         real.len()
     );
 
@@ -6069,11 +6083,11 @@ fn self_uninstall_yes_is_described_by_kind_never_by_item_number() {
 
     let dir = dir_with_config(NEUTRAL);
     let help = run_subcommand_args(dir.path(), &["--help"]);
-    assert_eq!(help.status.code(), Some(0), "`afkd --help` exits 0");
+    assert_eq!(help.status.code(), Some(0), "`afk --help` exits 0");
     let help = String::from_utf8_lossy(&help.stdout);
     let rows: Vec<&str> = help.lines().filter(|line| line.contains("--yes")).collect();
     let [row] = rows[..] else {
-        panic!("`afkd --help` has one `--yes` row, found {rows:?}");
+        panic!("`afk --help` has one `--yes` row, found {rows:?}");
     };
     assert!(
         row.contains("every item but your config") && !names_an_item_number(row),
@@ -6118,12 +6132,10 @@ fn llms_txt_lists_every_command_the_help_screen_lists() {
     // oracle, as it is for the CLI pages; the extra-word direction also keeps the scrape
     // honest, since a scrape that picked up metasyntax would be red here.
     let dir = dir_with_config(NEUTRAL);
-    let help = run_subcommand_args(dir.path(), &["--help"]);
-    assert_eq!(help.status.code(), Some(0), "`afkd --help` exits 0");
-    let real = help_command_words(&String::from_utf8_lossy(&help.stdout));
+    let real = real_command_words(dir.path());
     assert!(
         real.len() >= 6,
-        "the help screen lists only {} commands — the scrape is not reaching COMMANDS: {real:?}",
+        "the help screens list only {} commands — the scrape is not reaching COMMANDS: {real:?}",
         real.len()
     );
 
@@ -6139,8 +6151,8 @@ fn llms_txt_lists_every_command_the_help_screen_lists() {
     assert_eq!(
         listed,
         real,
-        "llms.txt's command list does not match `afkd --help` (missing from llms.txt: {:?}; \
-         not a command `afkd --help` lists: {:?})",
+        "llms.txt's command list does not match `afk --help` and `afkd --help` (missing from \
+         llms.txt: {:?}; not a command either lists: {:?})",
         real.difference(&listed).collect::<Vec<_>>(),
         listed.difference(&real).collect::<Vec<_>>()
     );
@@ -6150,16 +6162,18 @@ fn llms_txt_lists_every_command_the_help_screen_lists() {
 fn every_option_the_cli_pages_name_is_accepted() {
     // Each option spelling the pages print is handed to the real binary. `--help` routes
     // to the help screen (exit 0) **only** when nothing else was unrecognized, so a flag
-    // afkd does not know refuses with exit 2 — which makes this one probe both a green
-    // and a red. The trailing `console` feeds `--log-format` its value and is a harmless
-    // first positional for everything else. A flag scoped to one command is only accepted
-    // beside it, so the probe hands such a flag its owning command words first, and its own
-    // value, if it takes one, in place of the trailing value: `self-uninstall` and
-    // `self-update` refuse any positional at all, and `cloud join` any beyond its action word.
-    // A script's own option comes before its path, so the probe runs it before a script,
-    // which must run.
+    // the binary does not know refuses with exit 2 — which makes this one probe both a
+    // green and a red. Every flag goes to `afk`, bar `--managed`, which only the daemon
+    // takes and `afk` refuses. A flag that takes a value is given one and no flag is given
+    // a stray positional, which `afk` would refuse as a path for `afkd`. A flag scoped to
+    // one command is only accepted beside it, so the probe hands such a flag its owning
+    // command words first: `self-uninstall` and `self-update` refuse any positional at
+    // all, and `cloud join` any beyond its action word. A script's own option comes before
+    // its path, so the probe runs it before a script, which must run.
     const SCRIPT_SCOPED_FLAGS: &[&str] = &["-v", "--verbose"];
+    const DAEMON_FLAGS: &[&str] = &["--managed"];
     const COMMAND_SCOPED_FLAGS: &[(&str, &[&str], Option<&str>)] = &[
+        ("--log-format", &["validate"], Some(PROBE_VALUE)),
         ("--abandon", &["stop"], None),
         ("--check", &["fmt"], None),
         ("--update", &["test"], None),
@@ -6185,7 +6199,8 @@ fn every_option_the_cli_pages_name_is_accepted() {
             .find(|(scoped, _, _)| *scoped == flag);
         let (owner, value) = match scoped {
             Some((_, owner, value)) => (*owner, *value),
-            None => (&[][..], Some(PROBE_VALUE)),
+            None if flag == "--install" => (&[][..], Some(PROBE_VALUE)),
+            None => (&[][..], None),
         };
         let args: Vec<&str> = ["--help"]
             .into_iter()
@@ -6193,7 +6208,12 @@ fn every_option_the_cli_pages_name_is_accepted() {
             .chain([flag])
             .chain(value)
             .collect();
-        run_subcommand_args(dir.path(), &args).status.code()
+        let run = if DAEMON_FLAGS.contains(&flag) {
+            run_daemon_args
+        } else {
+            run_subcommand_args
+        };
+        run(dir.path(), &args).status.code()
     };
 
     // The probe is proved to deny before it is trusted to accept — including the very
@@ -6218,22 +6238,31 @@ fn every_option_the_cli_pages_name_is_accepted() {
     );
     // …and a scoped flag is really scoped: away from its command it refuses, so handing it
     // the command above is what the acceptance rests on, not a flag accepted everywhere.
-    for (scoped, _, _) in COMMAND_SCOPED_FLAGS {
+    for (scoped, _, value) in COMMAND_SCOPED_FLAGS {
+        let args: Vec<&str> = ["--help", scoped].into_iter().chain(*value).collect();
         assert_eq!(
-            run_subcommand_args(dir.path(), &["--help", scoped, PROBE_VALUE])
-                .status
-                .code(),
+            run_subcommand_args(dir.path(), &args).status.code(),
             Some(2),
             "`{scoped}` without its command must refuse"
         );
     }
     for scoped in SCRIPT_SCOPED_FLAGS {
         assert_eq!(
-            run_subcommand_args(dir.path(), &["--help", scoped, PROBE_VALUE])
+            run_subcommand_args(dir.path(), &["--help", scoped])
                 .status
                 .code(),
             Some(2),
             "`{scoped}` without a script must refuse"
+        );
+    }
+    // …and the daemon's flag is the daemon's alone: `afk` refuses it, `afkd` takes it.
+    for flag in DAEMON_FLAGS {
+        assert_eq!(
+            run_subcommand_args(dir.path(), &["--help", flag])
+                .status
+                .code(),
+            Some(2),
+            "afk must refuse `{flag}`, which only afkd takes"
         );
     }
 
@@ -6446,10 +6475,11 @@ fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
                     bare[2]
                 );
             }
+            // A `@scope/leaf` is a plugin's name, which reaches its verb; a target holds no `/`.
             targets.extend(
                 words
                     .iter()
-                    .filter(|w| w.starts_with('@'))
+                    .filter(|w| w.starts_with('@') && !w.contains('/'))
                     .map(ToString::to_string),
             );
         }

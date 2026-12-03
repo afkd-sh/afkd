@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# first-try — how often an agent writes a job that passes `afkd validate` on the first try.
+# first-try — how often an agent writes a job that passes `afk validate` on the first try.
 #
 # For each job description under evals/first-try/tasks/, an agent is given afkd's docs, and
-# nothing else, and writes the job as job/daemon.afk. `afkd validate` then runs on it once.
+# nothing else, and writes the job as job/daemon.afk. `afk validate` then runs on it once.
 # The report is `P/N passed`, with the errors of every job that failed.
 # evals/first-try/README.md says what the score means and how to compare two of them.
 #
@@ -173,7 +173,7 @@ def make_out(given):
     return out
 
 
-def build_afkd():
+def build_afk():
     build = subprocess.run(["cargo", "build", "--locked", "-p", "afkd"], cwd=REPO)
     if build.returncode != 0:
         die("cargo build --locked -p afkd failed")
@@ -183,7 +183,7 @@ def build_afkd():
         check=True,
         stdout=subprocess.PIPE,
     )
-    return Path(json.loads(metadata.stdout)["target_directory"]) / "debug" / "afkd"
+    return Path(json.loads(metadata.stdout)["target_directory"]) / "debug" / "afk"
 
 
 def afkd_env(home):
@@ -255,7 +255,7 @@ def run_agent(argv, cwd, prompt, timeout):
     return child.returncode
 
 
-def run_task(slug, task, out, inputs, afkd, env, argv, timeout):
+def run_task(slug, task, out, inputs, afk, env, argv, timeout):
     text, names = task
     work = out / "tasks" / slug
     shutil.copytree(inputs / "afkd", work / "afkd")
@@ -276,7 +276,7 @@ def run_task(slug, task, out, inputs, afkd, env, argv, timeout):
         return slug, FAILED, "the agent wrote no job/daemon.afk", agent_said(log)
 
     validate = subprocess.run(
-        [str(afkd), "validate", "job/daemon.afk"],
+        [str(afk), "validate", "job/daemon.afk"],
         cwd=work,
         env={**env, **dict.fromkeys(names, ENV_PLACEHOLDER)},
         stdout=subprocess.PIPE,
@@ -286,7 +286,7 @@ def run_task(slug, task, out, inputs, afkd, env, argv, timeout):
     (work / "validate.log").write_text(validate.stdout)
     if validate.returncode == 0:
         return slug, PASSED, "", ""
-    return slug, FAILED, f"afkd validate exited {validate.returncode}", validate.stdout
+    return slug, FAILED, f"afk validate exited {validate.returncode}", validate.stdout
 
 
 def models_used(out, slugs):
@@ -308,7 +308,7 @@ def describe_agent(args, out, slugs):
     return f"claude (model {', '.join(models)})" if models else "claude (claude's default)"
 
 
-def describe_afkd(afkd, built):
+def describe_afk(afk, built):
     if built:
         describe = subprocess.run(
             ["git", "describe", "--always", "--dirty"],
@@ -317,8 +317,8 @@ def describe_afkd(afkd, built):
             text=True,
         )
         return describe.stdout.strip() or "(no git describe)"
-    version = subprocess.run([str(afkd), "--version"], stdout=subprocess.PIPE, text=True)
-    return f"{version.stdout.strip()} at {afkd}"
+    version = subprocess.run([str(afk), "--version"], stdout=subprocess.PIPE, text=True)
+    return f"{version.stdout.strip()} at {afk}"
 
 
 def indent(text):
@@ -349,13 +349,13 @@ def report(outcomes, afkd_name, agent_name):
 def main():
     parser = argparse.ArgumentParser(
         prog="tools/first-try",
-        description="Measure how often an agent writes a job that passes afkd validate "
+        description="Measure how often an agent writes a job that passes afk validate "
         "on the first try.",
     )
     parser.add_argument("slugs", nargs="*", metavar="TASK", help="task file stems to run")
     parser.add_argument("--tasks", type=Path, default=EVAL_DIR / "tasks")
     parser.add_argument("--out", help="work dir, outside any git work tree (default: a temp dir)")
-    parser.add_argument("--afkd", help="afkd binary (default: build this checkout's)")
+    parser.add_argument("--afk", help="afk binary (default: build this checkout's)")
     parser.add_argument("--agent", help="agent command replacing claude, split like a shell")
     parser.add_argument("--model", help="model passed to claude (default: claude's own)")
     parser.add_argument("-j", type=int, default=4, dest="jobs", help="tasks run at once")
@@ -381,25 +381,25 @@ def main():
     out = make_out(args.out)
     print(f"first-try: working in {out}", file=sys.stderr)
 
-    built = args.afkd is None
+    built = args.afk is None
     if built:
-        afkd = build_afkd()
+        afk = build_afk()
     else:
-        found = shutil.which(args.afkd)
+        found = shutil.which(args.afk)
         if found is None:
-            die(f"no afkd binary at {args.afkd}")
-        afkd = Path(found).resolve()
+            die(f"no afk binary at {args.afk}")
+        afk = Path(found).resolve()
     env = afkd_env(out / "home")
     inputs = prepare_inputs(out)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = [
-            pool.submit(run_task, slug, task, out, inputs, afkd, env, argv, args.timeout)
+            pool.submit(run_task, slug, task, out, inputs, afk, env, argv, args.timeout)
             for slug, task in tasks.items()
         ]
         outcomes = sorted(future.result() for future in futures)
 
-    text = report(outcomes, describe_afkd(afkd, built), describe_agent(args, out, tasks))
+    text = report(outcomes, describe_afk(afk, built), describe_agent(args, out, tasks))
     (out / "report.md").write_text(text)
     if all(outcome[1] == NOT_MEASURED for outcome in outcomes):
         first = outcomes[0]

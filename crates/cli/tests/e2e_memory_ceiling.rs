@@ -237,7 +237,7 @@ impl Unit {
                 .args(["-p", &format!("WorkingDirectory={}", work.display())])
                 .arg(format!("--setenv=AFKD_HOME={}", afkd.display()))
                 .arg(format!("--setenv=PATH={path}"))
-                .arg(bin_path())
+                .arg(afkd_path())
                 .arg("--managed"),
             BUDGET,
         );
@@ -267,7 +267,7 @@ impl Unit {
     /// One client invocation against this daemon, `Err` when it gives no answer within
     /// `budget`: past its handshake the client reads with no timeout of its own.
     fn try_afkd(&self, args: &[&str], budget: Duration) -> Result<Output, String> {
-        let mut cmd = Command::new(bin_path());
+        let mut cmd = Command::new(afk_path());
         clear_layout_env(&mut cmd)
             .env("AFKD_HOME", self.afkd_home())
             .args(args);

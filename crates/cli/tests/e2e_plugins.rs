@@ -308,7 +308,7 @@ fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
         "the refused plugin has its row: {out}"
     );
     assert!(
-        err.starts_with("afkd plugins: "),
+        err.starts_with("afk plugins: "),
         "the verb names itself: {err}"
     );
     assert!(

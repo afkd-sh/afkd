@@ -1,4 +1,4 @@
-//! The live progress `afkd install` and `afkd update` draw on a terminal's stderr: a header
+//! The live progress `afk install` and `afk update` draw on a terminal's stderr: a header
 //! per step and under it at most one live line, redrawn in place. The redraw is a bare `\r`
 //! padded to the previous width (no `ESC[K`, so `TERM=dumb` renders it), which only works on
 //! a line that never wraps: so the live line holds no URL and stays under 60 columns.
@@ -175,12 +175,12 @@ impl Progress {
         }
     }
 
-    /// Observes one `afkd install` step.
+    /// Observes one `afk install` step.
     pub(crate) fn install(&self, event: &InstallProgress) {
         lock(&self.screen).observe(None, event);
     }
 
-    /// Observes one step of `plugin`'s `afkd update`.
+    /// Observes one step of `plugin`'s `afk update`.
     pub(crate) fn update(&self, plugin: &str, event: &InstallProgress) {
         lock(&self.screen).observe(Some(plugin), event);
     }

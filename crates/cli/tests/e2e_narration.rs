@@ -398,8 +398,8 @@ fn a_failure_shows_beneath_its_step_on_every_surface() {
             stderr
                 .lines()
                 .skip(tree.len())
-                .all(|line| line.starts_with("afkd: ")),
-            "{options:?}: only afkd's own lines follow:\n{stderr}"
+                .all(|line| line.starts_with("afk: ")),
+            "{options:?}: only afk's own lines follow:\n{stderr}"
         );
     }
 

@@ -694,7 +694,7 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
     let root = install.path().canonicalize().unwrap();
     std::fs::create_dir(root.join("bin")).unwrap();
     let exe = root.join("bin").join("afkd");
-    copy_executable(&bin_path(), &exe);
+    copy_executable(&afkd_path(), &exe);
 
     let ticks_file = root.join("ticks");
     let service = format!(
@@ -738,7 +738,7 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
 
     // The new release: the same afkd with a marker after its end, which ELF ignores, so its
     // sum differs and it still runs.
-    let mut served = std::fs::read(bin_path()).unwrap();
+    let mut served = std::fs::read(afkd_path()).unwrap();
     served.extend_from_slice(b"\nafkd self-update e2e release\n");
     let releases = Releases::release(NIGHTLY, &served);
     let req = Request {
@@ -749,7 +749,7 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
         version: OLD_VERSION.to_owned(),
         proxy: None,
     };
-    let version = Command::new(bin_path()).arg("--version").output().unwrap();
+    let version = Command::new(afkd_path()).arg("--version").output().unwrap();
     let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
 
     let (done, _) = update(&req);
@@ -914,7 +914,7 @@ fn the_source_built_binary_says_so_and_fetches_nothing() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "a refusal exits 1: {stderr}");
     assert!(
-        stderr.starts_with("afkd self-update: this afkd was built from source")
+        stderr.starts_with("afk self-update: this afkd was built from source")
             && stderr.contains("cargo xtask install"),
         "stderr says it was built from source and how it is updated: {stderr}"
     );
@@ -941,7 +941,7 @@ fn self_update_takes_one_channel() {
             "{args:?} is a usage refusal: {stderr}"
         );
         assert!(
-            stderr.starts_with(&format!("afkd: refusing unrecognized input: {offenders}\n")),
+            stderr.starts_with(&format!("afk: refusing unrecognized input: {offenders}\n")),
             "{args:?} names its offenders: {stderr}"
         );
         if let Some(hint) = hint {

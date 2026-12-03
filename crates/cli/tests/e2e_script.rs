@@ -62,9 +62,20 @@ impl Place {
         dirs
     }
 
-    /// `afkd args…` in `cwd`, under this place's `HOME` and `TMPDIR` and `env`.
+    /// `afk args…` in `cwd`, under this place's `HOME` and `TMPDIR` and `env`.
     fn command(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
-        let mut cmd = Command::new(bin_path());
+        self.command_of(&afk_path(), cwd, args, env)
+    }
+
+    /// [`command`](Self::command) for the binary at `program`, `afk` or `afkd`.
+    fn command_of(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Command {
+        let mut cmd = Command::new(program);
         clear_layout_env(&mut cmd)
             .current_dir(cwd)
             .env("HOME", self.home.path())
@@ -77,7 +88,7 @@ impl Place {
         cmd
     }
 
-    /// `afkd args…` run to its end in the script's dir.
+    /// `afk args…` run to its end in the script's dir.
     fn run(&self, args: &[&str]) -> Output {
         self.run_with_env(args, &[])
     }
@@ -85,13 +96,21 @@ impl Place {
     fn run_with_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         self.command(self.files.path(), args, env)
             .output()
+            .expect("run afk")
+    }
+
+    /// `afkd args…` to completion under the same home and files: the daemon binary's own
+    /// refusals, which no script reaches.
+    fn run_daemon(&self, args: &[&str]) -> Output {
+        self.command_of(&afkd_path(), self.files.path(), args, &[])
+            .output()
             .expect("run afkd")
     }
 
     /// The executable `script` run through its `#!` line with `args`, the test binary's
-    /// `afkd` first on `PATH`.
+    /// `afk` first on `PATH`.
     fn exec(&self, script: &Path, args: &[&str]) -> Output {
-        let bin_dir = bin_path()
+        let bin_dir = afk_path()
             .parent()
             .expect("the binary has a parent")
             .to_path_buf();
@@ -494,7 +513,7 @@ fn a_script_whose_random_range_is_empty_fails() {
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "before 日本\n");
     assert!(
-        stderr.lines().any(|line| line.starts_with("afkd: ")
+        stderr.lines().any(|line| line.starts_with("afk: ")
             && line.contains("empty.afk:5: rnd.int: to 1 is not above from 2")),
         "stderr=\n{stderr}"
     );
@@ -577,7 +596,7 @@ fn a_script_that_calls_itself_past_the_depth_limit_fails_naming_the_proc() {
         assert!(
             stderr
                 .lines()
-                .any(|line| line.starts_with("afkd: ") && line.contains(reason)),
+                .any(|line| line.starts_with("afk: ") && line.contains(reason)),
             "{arg}: stderr=\n{stderr}"
         );
     }
@@ -617,7 +636,7 @@ fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
         assert!(
             stderr
                 .lines()
-                .any(|line| line.starts_with("afkd: ") && line.contains(reason)),
+                .any(|line| line.starts_with("afk: ") && line.contains(reason)),
             "{stem}: stderr=\n{stderr}"
         );
         assert_eq!(
@@ -629,7 +648,7 @@ fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
         assert_eq!(kept.len(), 1, "{stem}: {kept:?}");
         assert!(
             stderr.contains(&format!(
-                "afkd: the run's scratch dir is kept: {}",
+                "afk: the run's scratch dir is kept: {}",
                 kept[0].display()
             )),
             "{stem}: stderr=\n{stderr}"
@@ -666,7 +685,7 @@ fn a_script_whose_main_takes_nothing_refuses_arguments() {
         assert!(
             stderr
                 .lines()
-                .any(|line| line == format!("afkd: {path} takes no arguments, given {given}")),
+                .any(|line| line == format!("afk: {path} takes no arguments, given {given}")),
             "{args:?}: stderr=\n{stderr}"
         );
         assert_eq!(place.scratch_dirs("hello"), Vec::<PathBuf>::new());
@@ -745,9 +764,9 @@ main :: proc(args: list[str]) {
     let kept = place.scratch_dirs("wedge");
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert!(
-        stderr.contains("afkd: interrupted")
+        stderr.contains("afk: interrupted")
             && stderr.contains(&format!(
-                "afkd: the run's scratch dir is kept: {}",
+                "afk: the run's scratch dir is kept: {}",
                 kept[0].display()
             )),
         "stderr=\n{stderr}"
@@ -799,7 +818,7 @@ main :: proc(args: list[str]) {
         "before false — 前\n",
         "stderr=\n{stderr}"
     );
-    assert!(stderr.contains("afkd: interrupted"), "stderr=\n{stderr}");
+    assert!(stderr.contains("afk: interrupted"), "stderr=\n{stderr}");
 }
 
 #[test]
@@ -1237,7 +1256,7 @@ fn a_script_runs_through_its_shebang_line() {
     let place = Place::new();
     let script = place.write_executable(
         "hello.afk",
-        "#!/usr/bin/env afkd\nimport \"std:int\"\n\nmain :: proc(args: list[str]) {\n  $ echo #{int.to_str(len(args))} #{args[0] ?? \"\"} #{args[1] ?? \"\"}\n}\n",
+        "#!/usr/bin/env afk\nimport \"std:int\"\n\nmain :: proc(args: list[str]) {\n  $ echo #{int.to_str(len(args))} #{args[0] ?? \"\"} #{args[1] ?? \"\"}\n}\n",
     );
     let out = place.exec(&script, &["a b", "--c"]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
@@ -1589,7 +1608,7 @@ fn a_script_whose_agent_fails_prints_the_failure_without_v() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     let closing: Vec<&str> = stderr
         .lines()
-        .filter(|line| line.starts_with("afkd: ") && !line.contains("did not finish"))
+        .filter(|line| line.starts_with("afk: "))
         .collect();
     assert_eq!(closing.len(), 2, "{stderr}");
     assert!(
@@ -1598,7 +1617,7 @@ fn a_script_whose_agent_fails_prints_the_failure_without_v() {
     );
     assert_eq!(
         closing[1],
-        format!("afkd: the run's scratch dir is kept: {}", kept[0].display())
+        format!("afk: the run's scratch dir is kept: {}", kept[0].display())
     );
 
     // An agent past its deadline is killed: its stderr says why, the deadline and the kill.
@@ -1729,11 +1748,11 @@ fn a_scripts_json_narration_is_one_record_per_line_on_stderr() {
     assert_eq!(plain[0], "afkd: agent 'adder' did not finish; stderr:");
     assert_eq!(plain[1], ADDER_FAILS);
     assert!(
-        plain[2].starts_with("afkd: ") && plain[2].contains("no sum: "),
+        plain[2].starts_with("afk: ") && plain[2].contains("no sum: "),
         "{stderr}"
     );
     assert!(
-        plain[3].starts_with("afkd: the run's scratch dir is kept: "),
+        plain[3].starts_with("afk: the run's scratch dir is kept:"),
         "{stderr}"
     );
 }
@@ -2028,36 +2047,86 @@ fn daemon_quit_from_a_script_drains_the_daemon() {
 
 #[test]
 fn a_script_after_a_flag_is_refused_with_a_hint() {
-    // A word before the path other than a script's own options is the daemon route, which
-    // runs no script: it refuses before it takes the lock or seeds a home, and says how a
-    // script is run where it can tell a script was meant.
+    // A word before the path other than a script's own options is not a script run: `afk`
+    // refuses it, and `afkd`, which runs no script, refuses before it takes the lock or seeds a
+    // home and says how a script is run where it can tell a script was meant.
     let place = Place::new();
     let script = place.write("s.afk", "main :: proc(args: list[str]) {\n}\n");
     let script = script.to_str().unwrap();
     let bare = format!(
-        "→ run it as afkd [-v] [--log-format json] {script} [ARGS...], with no other word \
+        "→ run it as afk [-v] [--log-format json] {script} [ARGS...], with no other word \
          before the path"
     );
-    let verbose = "→ -v belongs to a script: afkd -v FILE [ARGS...]".to_owned();
-    for (words, says) in [
-        (&["--managed"][..], bare.clone()),
-        (&["--log-format=json", "--managed"], bare),
-        (&["-v", "--managed"], verbose.clone()),
-        (&["--verbose", "-v"], verbose),
-        (&["-x"], "afkd: refusing unrecognized input: -x".to_owned()),
+    let verbose = "→ -v belongs to a script: afk -v FILE [ARGS...]".to_owned();
+    // Each row: the binary, the words before the script, the `→` line, and for `afk` the body
+    // line above it. A script is never sent to `afkd`, which would send it straight back.
+    for (daemon, words, says, body) in [
+        (true, &["--managed"][..], bare.clone(), None),
         (
+            true,
+            &["--log-format=json", "--managed"],
+            bare.clone(),
+            None,
+        ),
+        (
+            false,
+            &["-v", "--managed"],
+            verbose.clone(),
+            Some(format!(
+                "afk: refusing unrecognized input: -v --managed {script}"
+            )),
+        ),
+        (
+            false,
+            &["--verbose", "-v"],
+            verbose,
+            Some(format!(
+                "afk: refusing unrecognized input: --verbose -v {script}"
+            )),
+        ),
+        (
+            false,
+            &["-x"],
+            bare.clone(),
+            Some(format!("afk: refusing unrecognized input: -x {script}")),
+        ),
+        (
+            false,
+            &["--managed"],
+            bare.clone(),
+            Some(format!(
+                "afk: refusing unrecognized input: --managed {script}"
+            )),
+        ),
+        (
+            false,
             &["@orion"],
-            "afkd: refusing unrecognized input: @orion".to_owned(),
+            bare,
+            Some(format!("afk: refusing unrecognized input: {script} @orion")),
         ),
     ] {
         let mut argv = words.to_vec();
         argv.push(script);
-        let out = place.run(&argv);
+        let out = if daemon {
+            place.run_daemon(&argv)
+        } else {
+            place.run(&argv)
+        };
         let stderr = text(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{words:?}: stderr=\n{stderr}");
         assert!(
             stderr.lines().any(|line| line.trim_start() == says),
             "{words:?}: stderr=\n{stderr}"
+        );
+        if let Some(body) = body {
+            assert!(
+                stderr.lines().any(|line| line == body),
+                "{words:?}: stderr=\n{stderr}"
+            );
+        }
+        assert!(
+            !stderr.contains("afkd "),
+            "{words:?}: a script is never sent to afkd: stderr=\n{stderr}"
         );
         assert_eq!(text(&out.stdout), "", "{words:?}");
         assert!(!config_dir(place.home.path()).exists(), "{words:?}: seeded");
@@ -2069,7 +2138,7 @@ fn a_script_after_a_flag_is_refused_with_a_hint() {
         let stderr = text(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{argv:?}: stderr=\n{stderr}");
         assert!(
-            stderr.contains("→ -v belongs to a script: afkd -v FILE [ARGS...]"),
+            stderr.contains("→ -v belongs to a script: afk -v FILE [ARGS...]"),
             "{argv:?}: stderr=\n{stderr}"
         );
     }
@@ -2243,7 +2312,7 @@ fn a_service_run_reads_nil_and_goes_on() {
         after = home.join("after").display(),
     );
     write_tree(home, "", &[("lunchbox", &asker)]);
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = Command::new(afkd_path());
     clear_layout_env(&mut cmd)
         .current_dir(home)
         .envs(home_env(home))
@@ -2330,7 +2399,7 @@ fn ctrl_c_while_reading_stops_the_script() {
     reader.join().expect("the stderr reader");
     let stderr = text(&said.lock().unwrap());
     assert_eq!(out.status.code(), Some(130), "stderr=\n{stderr}");
-    assert!(stderr.contains("afkd: interrupted"), "stderr=\n{stderr}");
+    assert!(stderr.contains("afk: interrupted"), "stderr=\n{stderr}");
     assert!(
         !text(&out.stdout).contains("never"),
         "{}",
@@ -2457,7 +2526,7 @@ main :: proc(args: list[str]) {
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "総計 ✓ 0 öre = 0.0 kr\n");
-    let reason = format!("afkd: {script}:15: math.min: the list is empty");
+    let reason = format!("afk: {script}:15: math.min: the list is empty");
     assert!(
         stderr.lines().any(|line| line == reason),
         "stderr=\n{stderr}"
@@ -2657,7 +2726,7 @@ main :: proc(args: list[str]) {
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "");
     let reason = format!(
-        "afkd: {script}:11: csv.decode: invalid separator \";;\": the separator is one \
+        "afk: {script}:11: csv.decode: invalid separator \";;\": the separator is one \
          character other than a quote or a line break"
     );
     assert!(
@@ -3843,7 +3912,7 @@ main :: proc(args: list[str]) {
             "{repo}"
         );
         let reason = format!(
-            "afkd: {script}:{line}: could not create worktree from 'HEAD': the run is inside the \
+            "afk: {script}:{line}: could not create worktree from 'HEAD': the run is inside the \
              worktree {} of the same repository; a parallel branch can cut one of its own",
             outer.display()
         );
@@ -4326,7 +4395,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
         after = home.join("after").display(),
     );
     write_tree(home, "", &[("lunchbox", &speaker)]);
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = Command::new(afkd_path());
     clear_layout_env(&mut cmd)
         .current_dir(home)
         .envs(home_env(home))
@@ -4373,7 +4442,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
 fn mixed(home: &Path) -> String {
     let at = |name: &str| home.join(name).display().to_string();
     format!(
-        "#!/usr/bin/env afkd\nimport \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {{\n  on_start proc() {{\n    $ touch {tick_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {tick_ran}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  $ echo main 日本 #{{args[0] ?? \"\"}}\n  $ touch {main_ran}\n}}\n\npool :: service(manual) {{\n  instances n(1)\n  description \"工作 — one copy\"\n\n  on_start proc() {{\n    $ touch {pool_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {pool_ran}\n  }}\n}}\n",
+        "#!/usr/bin/env afk\nimport \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {{\n  on_start proc() {{\n    $ touch {tick_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {tick_ran}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  $ echo main 日本 #{{args[0] ?? \"\"}}\n  $ touch {main_ran}\n}}\n\npool :: service(manual) {{\n  instances n(1)\n  description \"工作 — one copy\"\n\n  on_start proc() {{\n    $ touch {pool_started}\n  }}\n\n  on_run proc(_run: afkd.Run) {{\n    $ touch {pool_ran}\n  }}\n}}\n",
         tick_started = at("tick-started"),
         tick_ran = at("tick-ran"),
         main_ran = at("main-ran"),
@@ -4630,7 +4699,7 @@ fn install_refuses_and_copies_nothing() {
     assert!(report.contains("is declared twice"), "{report}");
     assert!(
         text(&out.stderr)
-            .contains("afkd --install: the config does not validate with it, so it was not copied"),
+            .contains("afk --install: the config does not validate with it, so it was not copied"),
         "{report}"
     );
     assert_eq!(place.config_listing(), before);
@@ -4665,7 +4734,7 @@ fn install_refuses_and_copies_nothing() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         text(&out.stderr),
-        "afkd: --install needs a file: afkd --install FILE\n"
+        "afk: --install needs a file: afk --install FILE\n"
     );
 
     signal_child(&daemon, libc::SIGINT);

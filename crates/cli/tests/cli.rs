@@ -25,17 +25,29 @@ use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
 
-use crate::common::{self, bin_dir_with_stubs, plant_telegram_plugin, write_sibling, Daemon};
+use crate::common::{
+    self, afk_path, afkd_path, bin_dir_with_stubs, plant_telegram_plugin, write_sibling, Daemon,
+};
 
 /// The compile-time version string the binary prints (e.g. `0.1.0`).
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// A binary command whose working directory is `dir`. Used for the routing/info
+/// An `afk` command whose working directory is `dir`. Used for the routing/info
 /// paths (help, version, no-args, unrecognized) that never load a config, and for
 /// explicit-`[PATH]` tests where the positional — not `$HOME` or the CWD —
 /// selects the file.
 fn cmd_in(dir: &TempDir) -> Command {
-    let mut c = Command::cargo_bin("afkd").expect("binary builds");
+    command_in("afk", dir)
+}
+
+/// [`cmd_in`] for the `afkd` binary: the daemon's own routing paths and bare run.
+fn daemon_in(dir: &TempDir) -> Command {
+    command_in("afkd", dir)
+}
+
+/// The command `bin`, `afk` or `afkd`, whose working directory is `dir` and which has no anchor.
+fn command_in(bin: &str, dir: &TempDir) -> Command {
+    let mut c = Command::cargo_bin(bin).expect("binary builds");
     c.current_dir(dir.path());
     // ADR-0075: afkd resolves its directories from `$AFKD_HOME`, the two `$XDG_*_HOME`
     // vars, then `$HOME`, so a stray value for ANY of them in the developer's environment
@@ -123,11 +135,21 @@ fn flat_entry_in(home: &TempDir) -> String {
     home.path().join("daemon.afk").display().to_string()
 }
 
-/// A binary command whose `HOME` is `home` (and whose CWD is also `home`, kept
+/// An `afk` command whose `HOME` is `home` (and whose CWD is also `home`, kept
 /// neutral). A no-`[PATH]` invocation resolves its default config to
 /// `<home>/.config/afkd/daemon.afk` (ADR-0020 §2, ADR-0075, reference §12.2).
 fn cmd_with_home(home: &TempDir) -> Command {
-    let mut c = Command::cargo_bin("afkd").expect("binary builds");
+    command_with_home("afk", home)
+}
+
+/// [`cmd_with_home`] for the `afkd` binary: the daemon's bare run and its refusals.
+fn daemon_with_home(home: &TempDir) -> Command {
+    command_with_home("afkd", home)
+}
+
+/// The command `bin`, `afk` or `afkd`, whose `HOME` and CWD are `home`.
+fn command_with_home(bin: &str, home: &TempDir) -> Command {
+    let mut c = Command::cargo_bin(bin).expect("binary builds");
     c.current_dir(home.path());
     c.env("HOME", home.path());
     // ADR-0075: `$AFKD_HOME` and each `$XDG_*_HOME` override `$HOME`, so a stray value in
@@ -199,6 +221,11 @@ fn info_flags_ignore_a_broken_config() {
             .arg(flag)
             .assert()
             .code(0)
+            .stdout(predicate::str::contains("afk [-v] FILE [ARGS...]"));
+        daemon_in(&dir)
+            .arg(flag)
+            .assert()
+            .code(0)
             .stdout(predicate::str::contains("afkd [PATH]"));
     }
     let line = match option_env!("AFKD_NIGHTLY_COMMIT") {
@@ -207,6 +234,11 @@ fn info_flags_ignore_a_broken_config() {
     };
     for flag in ["--version", "-V"] {
         cmd_in(&dir).arg(flag).assert().code(0).stdout(line.clone());
+        daemon_in(&dir)
+            .arg(flag)
+            .assert()
+            .code(0)
+            .stdout(line.clone());
     }
 }
 
@@ -216,15 +248,15 @@ fn help_names_the_v2_entry_file_never_afkd_conf() {
     // the reader to a file afkd does not read. The examples name `daemon.afk`, the file
     // afkd loads when no PATH is given.
     for flag in ["--help", "-h"] {
-        let out = cmd_in(&empty_dir()).arg(flag).output().expect("spawn afkd");
-        assert_eq!(out.status.code(), Some(0), "afkd {flag} exits 0");
+        let out = cmd_in(&empty_dir()).arg(flag).output().expect("spawn afk");
+        assert_eq!(out.status.code(), Some(0), "afk {flag} exits 0");
         let help = String::from_utf8(out.stdout).expect("help is UTF-8");
         let stale: Vec<&str> = help.lines().filter(|l| l.contains("afkd.conf")).collect();
         assert!(
             stale.is_empty(),
-            "afkd {flag} names the v1 entry file: {stale:#?}"
+            "afk {flag} names the v1 entry file: {stale:#?}"
         );
-        for invocation in ["afkd validate", "afkd doctor"] {
+        for invocation in ["afk validate", "afk doctor"] {
             // `row` keeps a gutter of at least two spaces, so the label match cannot catch a
             // longer invocation that starts with this one.
             let label = format!("{invocation}  ");
@@ -235,11 +267,11 @@ fn help_names_the_v2_entry_file_never_afkd_conf() {
             assert_eq!(
                 rows.len(),
                 1,
-                "afkd {flag}: one `{invocation}` row: {rows:#?}"
+                "afk {flag}: one `{invocation}` row: {rows:#?}"
             );
             assert!(
                 rows[0].contains("daemon.afk"),
-                "afkd {flag}: the `{invocation}` row names daemon.afk: {:?}",
+                "afk {flag}: the `{invocation}` row names daemon.afk: {:?}",
                 rows[0]
             );
         }
@@ -267,6 +299,22 @@ fn usage_refusals_exit_2() {
             .code(2)
             .stderr(predicate::str::contains(needle));
     }
+    // The daemon's own refusals, under its own name: a flag it does not take, and a word that
+    // is afk's, with the call to type.
+    for (args, needle) in [
+        (
+            &["--bogus"][..],
+            "afkd: refusing unrecognized input: --bogus",
+        ),
+        (&["--install", "a.afk"], "afk --install FILE"),
+        (&["lint"], "afk lint"),
+    ] {
+        daemon_with_home(&empty_home())
+            .args(args)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(needle));
+    }
 }
 
 #[test]
@@ -274,7 +322,7 @@ fn jail_eval_without_its_channel_exits_1_naming_the_variable() {
     // The process a jail's code runs in is started by the daemon, which hands it a descriptor
     // named by `AFKD_JAIL_CHANNEL`; started by hand it has none, and says so before it reads
     // anything else.
-    cmd_with_home(&empty_home())
+    daemon_with_home(&empty_home())
         .env_remove("AFKD_JAIL_CHANNEL")
         .arg("jail-eval")
         .assert()
@@ -284,13 +332,17 @@ fn jail_eval_without_its_channel_exits_1_naming_the_variable() {
 
 #[test]
 fn a_missing_main_config_is_a_finding_on_every_path() {
-    // `./run` is a real file the load refuses by its name, which is what proves the word
-    // was taken as a path and not as the verb.
-    for (args, planted, needle) in [
-        (&["validate"][..], None, "Main config not found"),
-        (&["doctor"], None, "Main config not found"),
-        (&["help"], None, "Main config not found"),
+    // ADR-0029: `help` and `./run` are not command words, so each is the daemon's `[PATH]`;
+    // with `afk validate` and `afk doctor` on an empty home, every path reaches the load
+    // and reports the missing (or misnamed) main file as one finding on the card, exit 1 —
+    // never a usage refusal. `./run` is a real file the load refuses by its name, which is
+    // what proves the word was taken as a path and not as the verb.
+    for (daemon, args, planted, needle) in [
+        (false, &["validate"][..], None, "Main config not found"),
+        (false, &["doctor"], None, "Main config not found"),
+        (true, &["help"], None, "Main config not found"),
         (
+            true,
             &["./run"],
             Some(("run", "gibberish } {")),
             "Not a .afk config file: ./run",
@@ -300,8 +352,12 @@ fn a_missing_main_config_is_a_finding_on_every_path() {
         if let Some((name, content)) = planted {
             std::fs::write(home.path().join(name), content).expect("plant the file");
         }
-        cmd_with_home(&home)
-            .args(args)
+        let mut cmd = if daemon {
+            daemon_with_home(&home)
+        } else {
+            cmd_with_home(&home)
+        };
+        cmd.args(args)
             .assert()
             .code(1)
             .stderr(predicate::str::contains(needle))
@@ -325,7 +381,7 @@ fn a_json_run_on_an_invalid_config_keeps_its_stdout_for_records() {
     ]);
     let entry = dir.path().join("daemon.afk").display().to_string();
 
-    let out = cmd_with_home(&home)
+    let out = daemon_with_home(&home)
         .arg("--log-format=json")
         .arg(&entry)
         .assert()
@@ -351,7 +407,7 @@ fn a_json_run_on_an_invalid_config_keeps_its_stdout_for_records() {
         "the non-ASCII file is named: {files:?}"
     );
 
-    cmd_with_home(&home)
+    daemon_with_home(&home)
         .arg(&entry)
         .assert()
         .code(1)
@@ -375,11 +431,12 @@ fn no_anchor_fails_exit_1_naming_the_directory() {
     ];
     let dir = dir_with(&[("other.afk", INVALID)]);
     let explicit = dir.path().join("other.afk").display().to_string();
-    for (args, needles) in [
-        (vec![], &config_dir[..]),
-        (vec!["validate"], &config_dir),
-        (vec![explicit.as_str()], &config_dir),
+    for (daemon, args, needles) in [
+        (true, vec![], &config_dir[..]),
+        (false, vec!["validate"], &config_dir),
+        (true, vec![explicit.as_str()], &config_dir),
         (
+            false,
             vec!["trace", "no_such_service/260101-000000"],
             &[
                 "no afkd directory anchor is set",
@@ -389,7 +446,13 @@ fn no_anchor_fails_exit_1_naming_the_directory() {
             ],
         ),
     ] {
-        let out = cmd_in(&empty_dir()).args(&args).assert().code(1);
+        let dir = empty_dir();
+        let mut cmd = if daemon {
+            daemon_in(&dir)
+        } else {
+            cmd_in(&dir)
+        };
+        let out = cmd.args(&args).assert().code(1);
         let stderr = String::from_utf8_lossy(&out.get_output().stderr);
         for needle in needles {
             assert!(
@@ -408,7 +471,7 @@ fn no_anchor_fails_exit_1_naming_the_directory() {
 /// [`kill_with`] and reaps via [`reap`].
 fn spawn_bare(home: &TempDir, args: &[&str]) -> Daemon {
     Daemon::new(
-        StdCommand::new(bin_path())
+        StdCommand::new(afkd_path())
             .current_dir(home.path())
             .envs(common::home_env(home.path()))
             .env_remove("AFKD_HOME")
@@ -692,7 +755,7 @@ s :: service(interval) {
 "#,
     );
     let empty = TempDir::new().expect("tempdir for an empty PATH");
-    let bin = assert_cmd::cargo::cargo_bin("afkd");
+    let bin = afk_path();
     let output = StdCommand::new("/bin/sh")
         .arg("-c")
         .arg(format!("'{}' doctor 2>&1", bin.display()))
@@ -1339,7 +1402,7 @@ fn spawn_validate_with_stdout_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (D
     // never holds the slave open; the child's stdout is a `dup2` of it, which does not carry
     // the flag.
     let (master, slave) = common::open_pty(None);
-    let mut cmd = StdCommand::new(bin_path());
+    let mut cmd = StdCommand::new(afk_path());
     cmd.current_dir(home.path())
         .env("HOME", home.path())
         .env_remove("AFKD_HOME")
@@ -1529,11 +1592,6 @@ fn diagnostics_stay_plain_on_a_dumb_or_no_color_tty() {
 // robust on a loaded machine. (The live dashboard's `q`/`q`,`q`,`y` quit keys are the
 // `afkd top` client's front-end for the same supervisor contract, ADR-0060 [D3].)
 
-/// The path to the freshly built `afkd` binary.
-fn bin_path() -> PathBuf {
-    assert_cmd::cargo::cargo_bin("afkd")
-}
-
 /// The **master** of a pseudo-terminal whose slave is handed to a spawned child as a
 /// tty-shaped fd (e.g. its stderr, so colour auto-detection sees a terminal). Reading it
 /// drains whatever the child wrote to its slave.
@@ -1708,7 +1766,7 @@ s :: service(webhook) {
 }
 "#,
     );
-    let run = cmd_with_home(&home).assert().code(1);
+    let run = daemon_with_home(&home).assert().code(1);
     let validate = cmd_with_home(&home).arg("validate").assert().code(1);
     let r = run.get_output();
     let v = validate.get_output();
@@ -1804,7 +1862,7 @@ fn no_path_validate_resolves_the_home_default_config() {
     // config prints the verdict with nothing on stderr.
     let home = home_with_config(VALID);
     let elsewhere = empty_dir(); // a different CWD with no config of its own
-    Command::cargo_bin("afkd")
+    Command::cargo_bin("afk")
         .expect("binary builds")
         .current_dir(elsewhere.path())
         .env("HOME", home.path())
@@ -1841,10 +1899,14 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
     // (a) `validate` on the default path, and (c) the daemon run: one row, naming
     // `daemon.afk`, and a stopped-early verdict.
     for verb in [Some("validate"), None] {
-        let mut cmd = cmd_with_home(&home);
-        if let Some(verb) = verb {
-            cmd.arg(verb);
-        }
+        let mut cmd = match verb {
+            Some(verb) => {
+                let mut cmd = cmd_with_home(&home);
+                cmd.arg(verb);
+                cmd
+            }
+            None => daemon_with_home(&home),
+        };
         let out = cmd.timeout(Duration::from_secs(30)).assert().code(1);
         let out = out.get_output();
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1921,7 +1983,7 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
     let explicit = dir.path().join("other.afk");
     let explicit_str = explicit.display().to_string();
     assert_eq!(explicit, PathBuf::from(&explicit_str)); // path round-trips as given
-    Command::cargo_bin("afkd")
+    Command::cargo_bin("afk")
         .expect("binary builds")
         .current_dir(dir.path())
         .env_remove("HOME")
@@ -1981,7 +2043,7 @@ fn afkd_home_overrides_home_when_both_set() {
     // proves `$HOME` was ignored — had `$HOME` won, the invalid config would have exit-1'd.
     let override_home = afkd_home_with_config(VALID);
     let home = home_with_config(INVALID);
-    Command::cargo_bin("afkd")
+    Command::cargo_bin("afk")
         .expect("binary builds")
         .current_dir(home.path())
         .env("AFKD_HOME", override_home.path())

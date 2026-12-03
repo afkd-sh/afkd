@@ -1,8 +1,9 @@
-//! Argument parsing with `lexopt` (ADR-0029): the raw arguments classify into one [`Route`],
-//! with routing and exit codes decided here rather than by a parser library. The first bare
-//! value is a command word or, failing that, the implicit run's config `PATH`, so a typo runs
-//! `./srvices` and faults on load. An `@host[:port]` word is the invocation's target, decided
-//! before that rule so it is position-free; one holding a `/` is a scoped plugin name instead.
+//! afk's argument parsing with `lexopt` (ADR-0029): the raw arguments classify into one
+//! [`Route`], with routing and exit codes decided here rather than by a parser library. The
+//! first bare value is a command word; any other is a path afk has no use for, which `afkd`
+//! takes, so it is refused with that hint. An `@host[:port]` word is the invocation's target,
+//! decided before that rule so it is position-free; one holding a `/` is a scoped plugin name
+//! instead. The daemon's own arguments are parsed by [`crate::daemon_args`].
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -15,23 +16,12 @@ use lexopt::prelude::*;
 /// The resolved invocation, decided entirely from the arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Route {
-    /// Prints banner, tagline and usage.
+    /// Prints banner, tagline and usage: what a bare `afk` and `afk --help` print.
     Help,
-    /// Prints the help of `afkd test`: its usage, `--update` and the fakes a test may set.
+    /// Prints the help of `afk test`: its usage, `--update` and the fakes a test may set.
     TestHelp,
     /// Prints the version string, with the commit on a nightly release binary.
     Version,
-    /// The working mode, reached by a bare `afkd [PATH]`: load and validate config, then
-    /// supervise headlessly.
-    Run {
-        path: Option<String>,
-        /// Whether `--log-format=json` was given.
-        json: bool,
-        /// Whether `--managed` was given: the daemon is under a process manager and may sweep
-        /// its own cgroup empty as its last act. Never inherited, so a transient `afkd` never
-        /// sweeps.
-        managed: bool,
-    },
     /// Offline validation of a local file, or, with a target, of that daemon's own config. A
     /// positional beside a target is refused rather than a file that crosses.
     Validate {
@@ -88,7 +78,7 @@ pub(crate) enum Route {
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
     },
-    /// Attaches the live dashboard (`afkd top`) to a running daemon.
+    /// Attaches the live dashboard (`afk top`) to a running daemon.
     Top {
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
@@ -102,7 +92,7 @@ pub(crate) enum Route {
     Update(Option<String>),
     /// Removes an installed plugin's directory; `None` is a usage refusal.
     Uninstall(Option<String>),
-    /// `afkd --install FILE`: copy a `.afk` file into the daemon's config folder, validate
+    /// `afk --install FILE`: copy a `.afk` file into the daemon's config folder, validate
     /// the config with it there, and reload a running daemon. `None` is a usage refusal.
     InstallFile(Option<String>),
     /// Removes everything afkd left on this machine, asking per item on a terminal.
@@ -122,9 +112,6 @@ pub(crate) enum Route {
     /// Renders a finished run's tree from its `trace.jsonl`, offline: a path, a run directory
     /// or a `<service>/<run>`. `None` is a usage refusal.
     Trace(Option<String>),
-    /// The bridge an agent's CLI starts to reach the procs it was given as tools, over the
-    /// tool server's socket; `None` is a usage refusal.
-    ToolProxy(Option<String>),
     /// Sends one operator verb to a running daemon and reports what it did.
     Control {
         /// Which verb was typed; `stop --abandon` arrives as [`ControlVerb::Abandon`].
@@ -204,7 +191,6 @@ enum Command {
     SelfUninstall,
     SelfUpdate,
     Trace,
-    ToolProxy,
     /// One of the five control verbs; `stop --abandon` is [`ControlVerb::Abandon`].
     Control(ControlVerb),
     /// Not a [`ControlVerb`]: that enum is service-shaped, and a reload is global.
@@ -215,6 +201,11 @@ enum Command {
     Fmt,
     /// Its one positional is an action word, `join` or `leave`, never a path or a service.
     Cloud,
+}
+
+/// Whether `word` is one of afk's command words, which `afkd` refuses with a hint to afk.
+pub(crate) fn is_command_word(word: &str) -> bool {
+    command_word(word).is_some()
 }
 
 /// The command a bare word names. Every command word is reserved: a config file named
@@ -233,7 +224,6 @@ fn command_word(word: &str) -> Option<Command> {
         "update" => Command::Update,
         "uninstall" => Command::Uninstall,
         "trace" => Command::Trace,
-        "tool-proxy" => Command::ToolProxy,
         "start" => Command::Control(ControlVerb::Start),
         "stop" => Command::Control(ControlVerb::Stop),
         "restart" => Command::Control(ControlVerb::Restart),
@@ -306,7 +296,7 @@ pub(crate) fn script_candidate(words: &[OsString]) -> Option<ScriptCall> {
 }
 
 /// Whether a `--log-format` value asks for JSON: `None` for a value that is neither format.
-fn log_format_is_json(value: &str) -> Option<bool> {
+pub(crate) fn log_format_is_json(value: &str) -> Option<bool> {
     match value {
         "json" => Some(true),
         "console" => Some(false),
@@ -317,7 +307,8 @@ fn log_format_is_json(value: &str) -> Option<bool> {
 fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let mut help = false;
     let mut version = false;
-    // Only the first bare value is classified as a command; `None` is the implicit run.
+    // Only the first bare value is classified as a command; `None` is no command, which is
+    // help, or `--install`.
     let mut command: Option<Command> = None;
     // The first positional; who may consume it is decided once the command word is known.
     let mut positional: Option<String> = None;
@@ -333,7 +324,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // form was typed; `json` is the resolved choice.
     let mut log_format_seen: Option<String> = None;
     let mut json = false;
-    let mut managed = false;
+    // The first bare value that is no command word, refused as a path `afkd` takes: the word as
+    // typed, for the hint.
+    let mut daemon_path: Option<String> = None;
     // `--install FILE`: whether it was given, and its file, `None` when it had none.
     let mut install_seen = false;
     let mut install_file: Option<String> = None;
@@ -393,7 +386,6 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                     log_format_seen = None;
                 }
             }
-            Long("managed") => managed |= bare(&mut parser, "--managed", &mut unrecognized),
             // A script's option, which [`script_candidate`] takes before its path: reaching
             // here, it stands beside no script it could belong to, so it is refused by the word
             // as typed, with a hint.
@@ -457,11 +449,15 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         target_token = Some(word);
                     }
                 } else if command.is_none() && positional.is_none() {
-                    // The first bare value is a reserved command word, or else the implicit
-                    // run's config `PATH`.
-                    match command_word(&word) {
-                        Some(word) => command = Some(word),
-                        None => positional = Some(word),
+                    // The first bare value is a reserved command word, or else a path the
+                    // daemon takes: refused where it stands, so the offenders keep the order
+                    // they were typed in.
+                    if let Some(word) = command_word(&word) {
+                        command = Some(word);
+                    } else {
+                        unrecognized.push(word.clone());
+                        daemon_path = Some(word.clone());
+                        positional = Some(word);
                     }
                 } else if matches!(command, Some(Command::Fmt | Command::Test | Command::Doc)) {
                     // `fmt` takes every later value as a path and `test` as a path or a name,
@@ -528,7 +524,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             .is_some_and(|word| !matches!(word, "join" | "leave"))
     {
         unrecognized.extend(positional.take());
-        cloud_action = Some("afkd cloud takes join or leave: afkd cloud join");
+        cloud_action = Some("afk cloud takes join or leave: afk cloud join");
     }
     let joining = command == Some(Command::Cloud) && positional.as_deref() == Some("join");
     if key_seen && !joining {
@@ -556,7 +552,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             let mut others = gathered.clone();
             others.remove(at);
             unrecognized.extend(others);
-            stdin_alone = Some("stdin is formatted alone: afkd fmt -");
+            stdin_alone = Some("stdin is formatted alone: afk fmt -");
         }
     }
     // `doc` takes a PATH only when its first value looks like one, then the package and its
@@ -570,39 +566,25 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         unrecognized.extend(values);
         doc_words = Some((path, package, name));
     }
-    // `--install FILE` stands alone: beside a command word it is refused by name, and the
-    // implicit run's flags and PATH beside it are refused instead. A target is refused for
-    // every command-less invocation below.
-    if install_seen {
-        if command.is_some() {
-            unrecognized.push("--install".to_owned());
-        } else {
-            if managed {
-                unrecognized.push("--managed".to_owned());
-            }
-            unrecognized.extend(log_format_seen.take());
-            unrecognized.extend(positional.take());
-        }
+    // `--install FILE` stands alone: beside a command word it is refused by name, and a
+    // `--log-format` or path beside it is refused instead. A target is refused for every
+    // command-less invocation below.
+    if install_seen && command.is_some() {
+        unrecognized.push("--install".to_owned());
     }
-    // `--log-format` is valid for the implicit run and for `validate`, `doctor` and `lint`,
-    // whose diagnostics it formats.
+    // `--log-format` is valid for `validate`, `doctor` and `lint`, whose diagnostics it formats;
+    // a script's own is taken before this parse.
     let diagnostics = matches!(
         command,
         Some(Command::Validate | Command::Doctor | Command::Lint)
     );
-    if command.is_some() {
-        // Refused by the canonical flag name, never the value form the operator typed.
-        if let Some(flag) = log_format_seen.filter(|_| !diagnostics) {
-            unrecognized.push(flag);
-        }
-        // `--managed` is run-only: it governs the daemon's exit-time cgroup sweep.
-        if managed {
-            unrecognized.push("--managed".to_owned());
-        }
+    // Refused by the canonical flag name, never the value form the operator typed.
+    if let Some(flag) = log_format_seen.filter(|_| !diagnostics) {
+        unrecognized.push(flag);
     }
     // A target names a daemon, so only the daemon-facing commands may consume it; anywhere
-    // else, the implicit run included, it is refused by the token as typed. This precedes
-    // the refusal check below, so `afkd @orion --help` refuses rather than printing help.
+    // else it is refused by the token as typed. This precedes
+    // the refusal check below, so `afk @orion --help` refuses rather than printing help.
     // The host-local verbs say why in a `→` line.
     let mut host_local = None;
     if !matches!(
@@ -621,7 +603,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         if let Some(token) = target_token {
             unrecognized.push(token);
             // Tied to the push: no target consumed means no hint, which keeps
-            // `afkd @a/b install` mute.
+            // `afk @a/b install` mute.
             host_local = host_local_hint(command);
         }
     }
@@ -646,7 +628,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             if let Some(word) = remote_config_word(command) {
                 let host = target.as_deref().unwrap_or_default();
                 let hint = format!(
-                    "a remote {word} answers for the daemon's own config: afkd @{host} {word}"
+                    "a remote {word} answers for the daemon's own config: afk @{host} {word}"
                 );
                 unrecognized.push(surplus);
                 return Ok(Route::Unrecognized {
@@ -657,7 +639,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             // `top`'s old `<ip:port>` positional is now the `@host[:port]` target, so the
             // refusal says what to type. This is the last offender any path can add.
             if matches!(command, Some(Command::Top)) {
-                let hint = format!("name the daemon with a target: afkd @{surplus} top");
+                let hint = format!("name the daemon with a target: afk @{surplus} top");
                 unrecognized.push(surplus);
                 return Ok(Route::Unrecognized {
                     words: unrecognized,
@@ -669,17 +651,28 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     }
 
     if !unrecognized.is_empty() {
-        let script_option =
-            verbose_seen.then_some("-v belongs to a script: afkd -v FILE [ARGS...]");
+        let script_option = verbose_seen.then_some("-v belongs to a script: afk -v FILE [ARGS...]");
         let hint = host_local
             .or(stdin_alone)
             .or(cloud_action)
             .or(one_channel)
-            .or(script_option);
+            .or(script_option)
+            .map(str::to_owned)
+            // A path with no command word, or an `--install` beside it, is the daemon's, unless
+            // the file is a script: that runs from afk alone, so the hint says how, not `afkd`.
+            .or_else(|| {
+                daemon_path.filter(|_| !install_seen).map(|path| {
+                    if afkd_app::is_script(Path::new(&path)) {
+                        crate::render::script_run_hint(&path)
+                    } else {
+                        format!("afkd {path}")
+                    }
+                })
+            });
         return Ok(match hint {
             Some(hint) => Route::Unrecognized {
                 words: unrecognized,
-                hint: Some(hint.to_owned()),
+                hint: Some(hint),
             },
             None => Route::unrecognized(unrecognized),
         });
@@ -696,11 +689,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     }
     match command {
         None if install_seen => Ok(Route::InstallFile(install_file)),
-        None => Ok(Route::Run {
-            path: positional,
-            json,
-            managed,
-        }),
+        // No word at all: afk prints what it takes. A path was refused above.
+        None => Ok(Route::Help),
         // A positional and a target never arrive together: the block above refuses that.
         Some(Command::Validate) => Ok(Route::Validate {
             path: positional,
@@ -749,7 +739,6 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(Command::Update) => Ok(Route::Update(positional)),
         Some(Command::Uninstall) => Ok(Route::Uninstall(positional)),
         Some(Command::Trace) => Ok(Route::Trace(positional)),
-        Some(Command::ToolProxy) => Ok(Route::ToolProxy(positional)),
         // A missing service is `None` here and a usage line in `main`.
         Some(Command::Control(verb)) => Ok(Route::Control {
             verb,
@@ -808,7 +797,11 @@ fn looks_like_path(word: &str) -> bool {
 /// Whether long `flag` stands bare. An attached value, as in `--managed=1`, is refused by the
 /// word as typed, and the flag then counts as not given. Long options only: inside a short
 /// chain such as `-hV`, the parser would hand back the next option letters as the value.
-fn bare(parser: &mut lexopt::Parser, flag: &str, unrecognized: &mut Vec<String>) -> bool {
+pub(crate) fn bare(
+    parser: &mut lexopt::Parser,
+    flag: &str,
+    unrecognized: &mut Vec<String>,
+) -> bool {
     match parser.optional_value() {
         Some(value) => {
             unrecognized.push(format!("{flag}={}", value.to_string_lossy()));
@@ -918,7 +911,7 @@ mod tests {
         ] {
             assert_eq!(script_candidate(&words(typed)), None, "{typed:?}");
         }
-        // A command word is never a file, so `afkd validate s.afk` validates it.
+        // A command word is never a file, so `afk validate s.afk` validates it.
         for word in [
             "validate",
             "doctor",
@@ -932,7 +925,6 @@ mod tests {
             "update",
             "uninstall",
             "trace",
-            "tool-proxy",
             "start",
             "stop",
             "restart",
@@ -948,10 +940,16 @@ mod tests {
             assert!(command_word(word).is_some(), "{word}");
             assert_eq!(script_candidate(&words(&[word, "s.afk"])), None, "{word}");
         }
+        // The daemon's `tool-proxy` is no word of afk's, so it reads as a file named so.
+        assert!(command_word("tool-proxy").is_none());
+        assert_eq!(
+            script_candidate(&words(&["tool-proxy"])),
+            Some(call("tool-proxy", &[], false, false))
+        );
     }
 
     fn route(args: &[&str]) -> Route {
-        let parser = lexopt::Parser::from_iter(std::iter::once("afkd").chain(args.iter().copied()));
+        let parser = lexopt::Parser::from_iter(std::iter::once("afk").chain(args.iter().copied()));
         parse_from(parser).unwrap()
     }
 
@@ -959,13 +957,9 @@ mod tests {
         word.map(str::to_owned)
     }
 
-    /// The implicit run of `path`, with neither run flag.
-    fn run(path: Option<&str>) -> Route {
-        Route::Run {
-            path: owned(path),
-            json: false,
-            managed: false,
-        }
+    /// The refusal of `path` as a word afk has no use for, hinted to `afkd`.
+    fn daemons(path: &str) -> Route {
+        hinted(&[path], &format!("afkd {path}"))
     }
 
     fn validate(path: Option<&str>, target: Option<&str>, json: bool) -> Route {
@@ -1082,7 +1076,7 @@ mod tests {
 
     #[test]
     fn cloud_takes_one_action_word_and_its_key_belongs_to_join_alone() {
-        const ACTION: &str = "afkd cloud takes join or leave: afkd cloud join";
+        const ACTION: &str = "afk cloud takes join or leave: afk cloud join";
         let join = |key: Option<&str>| Route::Cloud(CloudAction::Join { key: owned(key) });
         // No action word shows, and the key is position-free in both spellings, as typed.
         for (argv, want) in [
@@ -1144,7 +1138,7 @@ mod tests {
         }
         // A reserved word, so a file named `cloud` is spelled `./cloud`.
         assert_eq!(script_candidate(&words(&["cloud"])), None);
-        assert_eq!(route(&["./cloud"]), run(Some("./cloud")));
+        assert_eq!(route(&["./cloud"]), daemons("./cloud"));
     }
 
     #[test]
@@ -1152,40 +1146,8 @@ mod tests {
         use afkd_app::Channel;
         use ControlVerb::{Abandon, Restart, Run, Start, Stop};
         let rows: Vec<(&[&str], Route)> = vec![
-            // The implicit run (ADR-0029): a lone non-reserved value is its PATH — a typo
-            // faults on load rather than refusing, and `help` is no word — and only the BARE
-            // reserved word is a command, so `./run` and `./@thing` name files. A `/`-bearing
-            // `@` word is a plugin scope, never a target (ADR-0079 §2i), so it is a PATH too,
-            // as are the retired `fire` and `force` (ADR-0069).
-            (&[], run(None)),
-            (&["other.conf"], run(Some("other.conf"))),
-            (&["frobnicate"], run(Some("frobnicate"))),
-            (&["unpack-skills"], run(Some("unpack-skills"))),
-            (&["help"], run(Some("help"))),
-            (&["./validate"], run(Some("./validate"))),
-            (&["./run"], run(Some("./run"))),
-            (&["./@thing"], run(Some("./@thing"))),
-            (&["@a/b"], run(Some("@a/b"))),
-            (&["fire"], run(Some("fire"))),
-            // `--log-format` in both spellings (ADR-0059) and `--managed` (ADR-0058) compose
-            // with each other and with a PATH.
-            (
-                &["--log-format", "json", "other.conf"],
-                Route::Run {
-                    path: owned(Some("other.conf")),
-                    json: true,
-                    managed: false,
-                },
-            ),
-            (&["--log-format=console"], run(None)),
-            (
-                &["--managed", "--log-format=json", "other.conf"],
-                Route::Run {
-                    path: owned(Some("other.conf")),
-                    json: true,
-                    managed: true,
-                },
-            ),
+            // No word is the help screen: afk has no run of its own.
+            (&[], Route::Help),
             (&["-h"], Route::Help),
             (&["--help"], Route::Help),
             (&["-V"], Route::Version),
@@ -1315,12 +1277,6 @@ mod tests {
             (
                 &["trace", "run/trace.jsonl"],
                 Route::Trace(owned(Some("run/trace.jsonl"))),
-            ),
-            // The bridge afkd starts for an agent's tools takes the socket it reaches.
-            (&["tool-proxy"], Route::ToolProxy(None)),
-            (
-                &["tool-proxy", "/tmp/afkd-tools-x 日本/s"],
-                Route::ToolProxy(owned(Some("/tmp/afkd-tools-x 日本/s"))),
             ),
             // The control verbs (ADR-0079 §2a) take the service as their positional — a
             // missing one crosses as `None` for `main`'s usage line — and `stop --abandon` is
@@ -1512,12 +1468,12 @@ mod tests {
     fn every_refused_argv_names_its_offenders() {
         const INSTALL: &str =
             "install writes this host's own plugins root: run it on that host instead";
-        const STDIN: &str = "stdin is formatted alone: afkd fmt -";
+        const STDIN: &str = "stdin is formatted alone: afk fmt -";
         const LINT: &str = "lint reads this host's own files: run it on that host instead";
         const TEST: &str = "test reads this host's own files: run it on that host instead";
         const DOC: &str = "doc reads this host's own files: run it on that host instead";
         const ONE_CHANNEL: &str = "self-update moves to one channel: --nightly or --stable";
-        const VERBOSE: &str = "-v belongs to a script: afkd -v FILE [ARGS...]";
+        const VERBOSE: &str = "-v belongs to a script: afk -v FILE [ARGS...]";
         let rows: Vec<(&[&str], Route)> = vec![
             // Unknown switches — `-i` among them since ADR-0060 removed it — and a surplus
             // value refuse, even beside valid words. Only the first bare value is a command
@@ -1525,11 +1481,33 @@ mod tests {
             (&["-i"], refused(&["-i"])),
             (&["--interactive"], refused(&["--interactive"])),
             (&["-z"], refused(&["-z"])),
-            (&["my.conf", "--bogus"], refused(&["--bogus"])),
-            (&["a.conf", "b.conf"], refused(&["b.conf"])),
-            (&["x.afk", "fmt"], refused(&["fmt"])),
             (&["validate", "a.conf", "doctor"], refused(&["doctor"])),
-            (&["fire", "lunchbox.develop"], refused(&["lunchbox.develop"])),
+            // A path with no command word is the daemon's: refused with the offenders in the
+            // order typed, and the hint `afkd` plus the first of them, as typed (ADR-0069: no
+            // alias, a refusal), whatever else follows it.
+            (&["other.conf"], daemons("other.conf")),
+            (&["frobnicate"], daemons("frobnicate")),
+            (&["help"], daemons("help")),
+            (&["./validate"], daemons("./validate")),
+            (&["./run"], daemons("./run")),
+            (&["./@thing"], daemons("./@thing")),
+            (&["fire"], daemons("fire")),
+            (&["my.conf", "--bogus"], hinted(&["my.conf", "--bogus"], "afkd my.conf")),
+            (&["a.conf", "b.conf"], hinted(&["a.conf", "b.conf"], "afkd a.conf")),
+            (&["x.afk", "fmt"], hinted(&["x.afk", "fmt"], "afkd x.afk")),
+            (
+                &["fire", "lunchbox.develop"],
+                hinted(&["fire", "lunchbox.develop"], "afkd fire"),
+            ),
+            // The daemon's own flags and word are no afk's: `--managed` is refused by name,
+            // beside a path or none, and `tool-proxy` is a path.
+            (&["--managed"], refused(&["--managed"])),
+            (&["--managed", "other.conf"], hinted(&["--managed", "other.conf"], "afkd other.conf")),
+            (&["tool-proxy", "a"], hinted(&["tool-proxy", "a"], "afkd tool-proxy")),
+            // `--log-format` has no run to format, here: it belongs to `validate`, `doctor`
+            // and `lint` alone.
+            (&["--log-format=json"], refused(&["--log-format"])),
+            (&["--log-format", "json", "other.conf"], hinted(&["other.conf", "--log-format"], "afkd other.conf")),
             // `--log-format`: an unknown value by its token, a missing one by the flag name and
             // only once, and with a non-diagnostics word by the canonical name.
             (&["--log-format=xml"], refused(&["--log-format=xml"])),
@@ -1559,7 +1537,7 @@ mod tests {
             (&["-hz=1"], refused(&["-z=1"])),
             (&["-zh=1"], refused(&["-z", "-h=1"])),
             (&["--bogus=münchen テスト"], refused(&["--bogus=münchen テスト"])),
-            // The run-only flags behind a command word: one generic block, so a row per verb
+            // The daemon's flag behind a command word: one generic refusal, so a row per verb
             // whose positionals are collected differently.
             (&["validate", "--managed"], refused(&["--managed"])),
             (&["top", "--managed"], refused(&["--managed"])),
@@ -1597,11 +1575,12 @@ mod tests {
             (&["@", "top"], refused(&["@"])),
             (&["@", "@orion", "top"], refused(&["@"])),
             (&["@a", "@b", "top"], refused(&["@b"])),
-            (&["@a/b", "install"], refused(&["install"])),
-            (&["@/run/afkd/sock", "top"], refused(&["top"])),
+            (&["@a/b", "install"], hinted(&["@a/b", "install"], "afkd @a/b")),
+            (&["@a/b"], daemons("@a/b")),
+            (&["@/run/afkd/sock", "top"], hinted(&["@/run/afkd/sock", "top"], "afkd @/run/afkd/sock")),
             // A target on a command that names no daemon refuses mute where there is no verb
-            // to state a rule for — the bare run above, `trace` (its remote form is a live
-            // card), `fmt` — and composes with the run-only-flag block, which decides first.
+            // to state a rule for — no command at all, `trace` (its remote form is a live
+            // card), `fmt` — and composes with the flag block, which decides first.
             (&["@orion", "trace", "x"], refused(&["@orion"])),
             (&["fmt", "@orion", "a.afk"], refused(&["@orion"])),
             (&["@orion", "trace", "--log-format=json"], refused(&["--log-format", "@orion"])),
@@ -1647,18 +1626,18 @@ mod tests {
             // beside a target refuses with the operator's own target and verb echoed back.
             (
                 &["@orion", "validate", "some.conf"],
-                hinted(&["some.conf"], "a remote validate answers for the daemon's own config: afkd @orion validate"),
+                hinted(&["some.conf"], "a remote validate answers for the daemon's own config: afk @orion validate"),
             ),
             (
                 &["doctor", "some.conf", "@münchen.example:9000"],
                 hinted(
                     &["some.conf"],
-                    "a remote doctor answers for the daemon's own config: afkd @münchen.example:9000 doctor",
+                    "a remote doctor answers for the daemon's own config: afk @münchen.example:9000 doctor",
                 ),
             ),
             // `top`'s retired `<ip:port>` positional points at the target spelling (ADR-0069).
-            (&["top", "orion"], hinted(&["orion"], "name the daemon with a target: afkd @orion top")),
-            (&["@orion", "top", "extra"], hinted(&["extra"], "name the daemon with a target: afkd @extra top")),
+            (&["top", "orion"], hinted(&["orion"], "name the daemon with a target: afk @orion top")),
+            (&["@orion", "top", "extra"], hinted(&["extra"], "name the daemon with a target: afk @extra top")),
             // A positional on a verb that takes none — the target opens no slot — and a
             // surplus past the one slot, or `queue`'s two, refuses plainly.
             (&["@orion", "status", "x.conf"], refused(&["x.conf"])),
@@ -1669,8 +1648,6 @@ mod tests {
             (&["self-update", "--nightly", "afkd-x86_64-linux"], refused(&["afkd-x86_64-linux"])),
             (&["stop", "a", "b"], refused(&["b"])),
             (&["trace", "a", "b"], refused(&["b"])),
-            (&["tool-proxy", "a", "b"], refused(&["b"])),
-            (&["@orion", "tool-proxy", "a"], refused(&["@orion"])),
             (&["lint", "a", "b"], refused(&["b"])),
             (&["queue", "ops.heavy", "3", "extra"], refused(&["extra"])),
             // Each command's own flags are refused beside any other command, or none.
@@ -1714,13 +1691,13 @@ mod tests {
             (&["--verbose"], hinted(&["--verbose"], VERBOSE)),
             (&["-v", "validate", "x.afk"], hinted(&["-v"], VERBOSE)),
             (&["status", "--verbose"], hinted(&["--verbose"], VERBOSE)),
-            (&["-v", "daemon.afk"], hinted(&["-v"], VERBOSE)),
+            (&["-v", "daemon.afk"], hinted(&["-v", "daemon.afk"], VERBOSE)),
             (&["-v", "--help"], hinted(&["-v"], VERBOSE)),
             (&["-v", "--verbose"], hinted(&["-v", "--verbose"], VERBOSE)),
             (&["-v=1"], hinted(&["-v=1"], VERBOSE)),
             (&["--verbose=日本"], hinted(&["--verbose=日本"], VERBOSE)),
             (&["-hv"], hinted(&["-v"], VERBOSE)),
-            (&["-v", "--managed", "s.afk"], hinted(&["-v"], VERBOSE)),
+            (&["-v", "--managed", "s.afk"], hinted(&["-v", "--managed", "s.afk"], VERBOSE)),
             (&["@orion", "-v", "lint"], hinted(&["-v", "@orion"], LINT)),
         ];
         for (argv, want) in rows {

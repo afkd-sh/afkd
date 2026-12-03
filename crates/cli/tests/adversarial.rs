@@ -1494,7 +1494,7 @@ fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Took) {
         std::os::unix::fs::symlink(target, &path).expect("a case symlink");
     }
     let run = |args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_afkd"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_afk"));
         cmd.args(args);
         cmd.arg(root.join(ENTRY));
         let started = Instant::now();

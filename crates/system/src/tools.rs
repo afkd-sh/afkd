@@ -63,7 +63,7 @@ fn open_in(
     running: PathBuf,
     open: &OpenDirs,
 ) -> Result<Box<dyn ToolListener>, String> {
-    let command = bridge_binary(running);
+    let command = daemon_binary(running);
     // Only this process's user reaches the socket, and so its tools.
     let dir = tempfile::Builder::new()
         .prefix("afkd-tools-")
@@ -97,12 +97,28 @@ fn open_in(
     }))
 }
 
-/// The afkd binary this process runs, as [`bridge_binary`] reads the path the kernel reports
-/// for it: what a sandbox starts through (ADR-0084) and a confined agent's bridge runs.
+/// The afkd binary this process re-executes, as [`daemon_binary`] reads the path the kernel
+/// reports for it: what a sandbox starts through (ADR-0084) and a confined agent's bridge runs.
 /// `None` when the kernel reports no path.
 #[must_use]
 pub fn afkd_binary() -> Option<PathBuf> {
-    std::env::current_exe().ok().map(bridge_binary)
+    std::env::current_exe().ok().map(daemon_binary)
+}
+
+/// The binary a jail or an agent's bridge starts, given `running`, the path the kernel reports
+/// for this process's own binary: [`bridge_binary`] of it, and when that file is `afk`, the
+/// `afkd` beside it, since only the daemon serves the helper modes (`jail-net`, `jail-eval`,
+/// `tool-proxy`). The ` (deleted)` suffix of a replaced or removed `afk` is no part of its name.
+#[must_use]
+pub fn daemon_binary(running: PathBuf) -> PathBuf {
+    let binary = bridge_binary(running);
+    let name = binary.file_name().map(OsStrExt::as_bytes);
+    let name = name.map(|name| name.strip_suffix(b" (deleted)").unwrap_or(name));
+    if name == Some(b"afk".as_slice()) {
+        binary.with_file_name("afkd")
+    } else {
+        binary
+    }
 }
 
 /// The afkd binary the bridge runs, given `running`, the path the kernel reports for this
@@ -461,6 +477,37 @@ mod tests {
 
         drop(listener);
         assert!(!host.holds(&dir), "closed with its server");
+    }
+
+    #[test]
+    fn the_binary_a_jail_starts_is_afkd_whenever_the_running_file_is_afk() {
+        let dir = tempfile::tempdir().expect("a dir");
+        let (afk, afkd) = (dir.path().join("afk"), dir.path().join("afkd"));
+        std::fs::write(&afk, "afk").expect("afk");
+        std::fs::write(&afkd, "afkd").expect("afkd");
+        let deleted = dir.path().join("afk (deleted)");
+        // `afk`, and an `afk` a rename has replaced, which the kernel reports as deleted.
+        assert_eq!(daemon_binary(afk.clone()), afkd);
+        assert_eq!(daemon_binary(deleted.clone()), afkd, "replaced");
+        // An `afk` removed with nothing in its place is still `afk`: the sibling stands.
+        std::fs::remove_file(&afk).expect("remove afk");
+        assert_eq!(daemon_binary(deleted), afkd, "removed");
+        // `afkd` and any other binary are as they are, the test binary included.
+        assert_eq!(daemon_binary(afkd.clone()), afkd);
+        let running = std::env::current_exe().expect("this test binary");
+        assert_eq!(daemon_binary(running.clone()), running);
+    }
+
+    #[test]
+    fn a_server_opened_from_afk_mounts_afkd() {
+        let dir = tempfile::tempdir().expect("a dir");
+        let (afk, afkd) = (dir.path().join("afk"), dir.path().join("afkd"));
+        std::fs::write(&afk, "afk").expect("afk");
+        std::fs::write(&afkd, "afkd").expect("afkd");
+        let listener = open_in(dir.path(), afk, &OpenDirs::default()).expect("a server opens");
+        let mount = listener.mount();
+        assert_eq!(mount.command, afkd);
+        assert_eq!(mount.read_only, [afkd]);
     }
 
     #[test]

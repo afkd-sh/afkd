@@ -1344,7 +1344,7 @@ publishes no archive for is refused naming the plugin and the platform, and noth
 placed:
 
 ```text
-afkd install: `@afkd/trello` publishes no archive for aarch64-macos, this host's platform (GET https://github.com/afkd-sh/afkd-plugins/releases/download/trello/afkd-trello-aarch64-macos.tar.gz answered HTTP 404); nothing was placed
+afk install: `@afkd/trello` publishes no archive for aarch64-macos, this host's platform (GET https://github.com/afkd-sh/afkd-plugins/releases/download/trello/afkd-trello-aarch64-macos.tar.gz answered HTTP 404); nothing was placed
 ```
 
 A manifest that still declares a `build` line is refused rather than run, by `install` and
@@ -1474,7 +1474,7 @@ declares `build` — is likewise left exactly as it was while the sweep goes on,
 exits `1`:
 
 ```text
-afkd update: @local/linear: refused — trigger linear is held by service cards, and 0.4.0 breaks the config: daemon.afk:15:3: error: unknown setting "team" for service(linear)
+afk update: @local/linear: refused — trigger linear is held by service cards, and 0.4.0 breaks the config: daemon.afk:15:3: error: unknown setting "team" for service(linear)
 @local/notify: 1.2.0 → 1.3.0
 1 advanced, 1 refused
 ```
@@ -1500,7 +1500,7 @@ source, since nobody named it: it fails that plugin, leaves it exactly as it was
 at the name form, and exits `1`:
 
 ```text
-afkd update: @acme/linear: its manifest records no source afkd can read, and a sweep never asks the index; run `afkd update @acme/linear` to fetch it by name through the index
+afk update: @acme/linear: its manifest records no source afkd can read, and a sweep never asks the index; run `afkd update @acme/linear` to fetch it by name through the index
 1 failed
 ```
 
@@ -1549,7 +1549,7 @@ a package file it imports, so the next load never fails on an import of a plugin
 gone:
 
 ```text
-afkd uninstall: plugin `@local/notes` is still imported by the config — `/home/you/.config/afkd/ops/ops.afk:3` imports `@local/notes`; take the `import` out first, then try again
+afk uninstall: plugin `@local/notes` is still imported by the config — `/home/you/.config/afkd/ops/ops.afk:3` imports `@local/notes`; take the `import` out first, then try again
 ```
 
 Nothing is removed on a refusal: your config, the plugin and its state directory are left

@@ -1,9 +1,9 @@
 //! The first-try measurement: **`evals/first-try/tasks/` holds at least twenty everyday
-//! job descriptions, and `tools/first-try` has an agent write each one, runs `afkd
+//! job descriptions, and `tools/first-try` has an agent write each one, runs `afk
 //! validate` on it once, and reports how many passed with the errors of the rest.**
 //!
 //! A real run needs a logged-in agent and money, so these tests stand a `sh` stub in for
-//! the agent through `--agent`, and the real `afkd` behind a wrapper that counts its calls.
+//! the agent through `--agent`, and the real `afk` behind a wrapper that counts its calls.
 //! The stub checks what an agent is handed — the docs alone, without a task's `env:` line,
 //! from outside any git work tree, with auto-memory off — before it writes anything, so a
 //! check that fails turns a pass into a failure the report assertions catch. The default
@@ -34,7 +34,7 @@ const HOOK_SECRET: &str = "FIRST_TRY_HOOK_SECRET";
 /// A variable a task names that no job reads.
 const SPARE_TOKEN: &str = "FIRST_TRY_SPARE_TOKEN";
 
-/// The variables the counting `afkd` records on each call: task 07's secret and the two
+/// The variables the counting `afk` records on each call: task 07's secret and the two
 /// above. [`first_try`] keeps the caller's own values of them out of the harness.
 const RECORDED: &[&str] = &["DEPLOY_HOOK_SECRET", HOOK_SECRET, SPARE_TOKEN];
 
@@ -183,11 +183,11 @@ esac
     format!("sh {}", path.display())
 }
 
-/// An `afkd` that appends its cwd and argv to `calls.txt` under `root`, and its cwd and each
+/// An `afk` that appends its cwd and argv to `calls.txt` under `root`, and its cwd and each
 /// [`RECORDED`] variable's value, `(unset)` for one unset, to `env.txt`, then runs the real
 /// binary.
-fn counting_afkd(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let path = root.join("afkd");
+fn counting_afk(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let path = root.join("afk");
     let calls = root.join("calls.txt");
     let env = root.join("env.txt");
     let mut values = String::new();
@@ -196,16 +196,16 @@ fn counting_afkd(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     }
     let body = format!(
         "#!/bin/sh\necho \"$(pwd) $*\" >> '{calls}'\necho \"$(pwd){values}\" >> '{env}'\n\
-         exec '{afkd}' \"$@\"\n",
+         exec '{afk}' \"$@\"\n",
         calls = calls.display(),
         env = env.display(),
-        afkd = env!("CARGO_BIN_EXE_afkd"),
+        afk = env!("CARGO_BIN_EXE_afk"),
     );
     write_executable(&path, &body);
     (path, calls, env)
 }
 
-/// The one line of `env`, as [`counting_afkd`] writes it, from a call made in `dir`.
+/// The one line of `env`, as [`counting_afk`] writes it, from a call made in `dir`.
 fn env_line_of(env: &str, dir: &Path) -> String {
     let dir = dir.display().to_string();
     let lines: Vec<&str> = env
@@ -300,7 +300,7 @@ fn reports_passes_and_the_errors_of_the_rest() {
     );
     let out_dir = root.path().join("out");
     let agent = stub_agent(root.path());
-    let (afkd, calls, _) = counting_afkd(root.path());
+    let (afk, calls, _) = counting_afk(root.path());
     let out = first_try(&[
         "--tasks",
         tasks.to_str().expect("utf-8 path"),
@@ -308,8 +308,8 @@ fn reports_passes_and_the_errors_of_the_rest() {
         out_dir.to_str().expect("utf-8 path"),
         "--agent",
         &agent,
-        "--afkd",
-        afkd.to_str().expect("utf-8 path"),
+        "--afk",
+        afk.to_str().expect("utf-8 path"),
     ]);
     let report = stdout(&out);
     assert_eq!(out.status.code(), Some(0), "{report}{}", stderr(&out));
@@ -323,7 +323,7 @@ fn reports_passes_and_the_errors_of_the_rest() {
         !report.contains("## a "),
         "the valid job is reported: {report}"
     );
-    assert!(report.contains("## b — afkd validate exited 1"), "{report}");
+    assert!(report.contains("## b — afk validate exited 1"), "{report}");
     assert!(
         report.contains("error: unknown setting \"everyy\" for service(interval)"),
         "{report}"
@@ -375,7 +375,7 @@ fn validate_reads_the_variables_a_task_names() {
     );
     let out_dir = root.path().join("out");
     let agent = stub_agent(root.path());
-    let (afkd, _, env) = counting_afkd(root.path());
+    let (afk, _, env) = counting_afk(root.path());
     let out = first_try(&[
         "--tasks",
         tasks.to_str().expect("utf-8 path"),
@@ -383,8 +383,8 @@ fn validate_reads_the_variables_a_task_names() {
         out_dir.to_str().expect("utf-8 path"),
         "--agent",
         &agent,
-        "--afkd",
-        afkd.to_str().expect("utf-8 path"),
+        "--afk",
+        afk.to_str().expect("utf-8 path"),
     ]);
     let report = stdout(&out);
     assert_eq!(out.status.code(), Some(0), "{report}{}", stderr(&out));
@@ -397,7 +397,7 @@ fn validate_reads_the_variables_a_task_names() {
         !report.contains("## e "),
         "the job given its secret is reported: {report}"
     );
-    assert!(report.contains("## f — afkd validate exited 1"), "{report}");
+    assert!(report.contains("## f — afk validate exited 1"), "{report}");
     assert!(!report.contains("check failed"), "{report}");
     // The job without its secret fails the load, so the pass of the same job is not vacuous.
     let log = fs::read_to_string(out_dir.join("tasks/f/validate.log")).expect("read f's log");
@@ -409,7 +409,7 @@ fn validate_reads_the_variables_a_task_names() {
         !report.contains("## g "),
         "the one-line job given its secret is reported: {report}"
     );
-    assert!(report.contains("## h — afkd validate exited 1"), "{report}");
+    assert!(report.contains("## h — afk validate exited 1"), "{report}");
     let log = fs::read_to_string(out_dir.join("tasks/h/validate.log")).expect("read h's log");
     let failed = format!(": error: failed at load: {HOOK_SECRET} is unset");
     assert!(
@@ -456,15 +456,15 @@ fn the_webhook_task_is_validated_with_its_secret_set() {
     let root = tempfile::tempdir().expect("temp dir");
     let out_dir = root.path().join("out");
     let agent = stub_agent(root.path());
-    let (afkd, _, env) = counting_afkd(root.path());
+    let (afk, _, env) = counting_afk(root.path());
     let out = first_try(&[
         "07-webhook-deploy",
         "--out",
         out_dir.to_str().expect("utf-8 path"),
         "--agent",
         &agent,
-        "--afkd",
-        afkd.to_str().expect("utf-8 path"),
+        "--afk",
+        afk.to_str().expect("utf-8 path"),
     ]);
     let report = stdout(&out);
     assert_eq!(out.status.code(), Some(0), "{report}{}", stderr(&out));
@@ -515,8 +515,8 @@ fn agent_argv_cuts_the_agent_off_and_takes_the_model() {
         out_dir.to_str().expect("utf-8 path"),
         "--agent",
         &agent,
-        "--afkd",
-        env!("CARGO_BIN_EXE_afkd"),
+        "--afk",
+        env!("CARGO_BIN_EXE_afk"),
         "--model",
         "sonnet",
     ]);
@@ -544,8 +544,8 @@ fn harness_faults_exit_two() {
         out_dir.to_str().expect("utf-8 path"),
         "--agent",
         &agent,
-        "--afkd",
-        env!("CARGO_BIN_EXE_afkd"),
+        "--afk",
+        env!("CARGO_BIN_EXE_afk"),
     ]);
     assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
     assert!(
@@ -574,8 +574,8 @@ fn harness_faults_exit_two() {
         out_dir.to_str().expect("utf-8 path"),
         "--agent",
         &agent,
-        "--afkd",
-        env!("CARGO_BIN_EXE_afkd"),
+        "--afk",
+        env!("CARGO_BIN_EXE_afk"),
     ]);
     assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
     let err = stderr(&out);
@@ -601,8 +601,8 @@ fn harness_faults_exit_two() {
         inside.to_str().expect("utf-8 path"),
         "--agent",
         &agent,
-        "--afkd",
-        env!("CARGO_BIN_EXE_afkd"),
+        "--afk",
+        env!("CARGO_BIN_EXE_afk"),
     ]);
     assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
     assert!(
@@ -621,8 +621,8 @@ fn harness_faults_exit_two() {
         out_dir.to_str().expect("utf-8 path"),
         "--agent",
         &agent,
-        "--afkd",
-        env!("CARGO_BIN_EXE_afkd"),
+        "--afk",
+        env!("CARGO_BIN_EXE_afk"),
     ]);
     assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
     assert!(

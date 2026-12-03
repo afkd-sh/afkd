@@ -1,4 +1,4 @@
-//! End-to-end `afkd self-uninstall` through the real binary: a sandbox home with a seeded
+//! End-to-end `afk self-uninstall` through the real binary: a sandbox home with a seeded
 //! config, two killed runs that left their worktrees and `afkd/run/` branches in a scratch
 //! repo (one of them a `keep_runs On_Fail` run whose record lives in temp), each service
 //! working in a plain directory so only its trace names the repo, an installed
@@ -10,7 +10,7 @@
 //! there — and off a terminal without `--yes` nothing may change, the daemon included. A
 //! closed stdout ends the listing and not the removal: `--yes` still removes all it would.
 //!
-//! Every afkd spawned here runs a **copy** of the binary from inside the home (the verb
+//! Every afk spawned here runs a **copy** of the binary from inside the home (the verb
 //! unlinks its own binary), with `$TMPDIR` pinned inside the home too, so neither the build
 //! nor the host's own `<temp>/afkd/runs` can be touched. `systemctl` is a stub that records
 //! its arguments, so the developer's user manager is never reached. Skips loudly without
@@ -71,27 +71,33 @@ impl Sandbox {
         self.home.path()
     }
 
-    /// The installed copy of the binary every invocation runs.
+    /// The installed copy of `afk`, which every verb runs. The daemon is the build's own
+    /// `afkd`: only `afk` unlinks its own binary, and installing two binaries is a later part.
     fn bin(&self) -> PathBuf {
-        self.home().join(".local/bin/afkd")
+        self.home().join(".local/bin/afk")
     }
 
-    /// Puts a fresh copy of the built binary where an install script would.
+    /// Puts a fresh copy of the built `afk` where an install script would.
     fn install_binary(&self) {
         let bin = self.bin();
         std::fs::create_dir_all(bin.parent().expect("a bin dir")).expect("mk the bin dir");
-        copy_executable(&bin_path(), &bin);
+        copy_executable(&afk_path(), &bin);
     }
 
-    /// `afkd <args>` under the sandbox: `$HOME`, `$TMPDIR` inside it, every other anchor
+    /// `afk <args>` under the sandbox: `$HOME`, `$TMPDIR` inside it, every other anchor
     /// cleared, the stub `systemctl` first on `PATH`, stdin null (no terminal).
     fn command(&self, args: &[&str]) -> Command {
+        self.command_of(&self.bin(), args)
+    }
+
+    /// `program args…` under the sandbox, as [`command`](Self::command) runs `afk`.
+    fn command_of(&self, program: &Path, args: &[&str]) -> Command {
         let path = format!(
             "{}:{}",
             self.stub.path().display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        let mut cmd = Command::new(self.bin());
+        let mut cmd = Command::new(program);
         clear_layout_env(&mut cmd)
             .current_dir(self.home())
             .env("HOME", self.home())
@@ -104,9 +110,9 @@ impl Sandbox {
         cmd
     }
 
-    /// Runs a one-shot `afkd <args>` to completion.
+    /// Runs a one-shot `afk <args>` to completion.
     fn run(&self, args: &[&str]) -> (String, String, Option<i32>) {
-        let out = self.command(args).output().expect("run afkd");
+        let out = self.command(args).output().expect("run afk");
         (
             String::from_utf8_lossy(&out.stdout).into_owned(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -116,7 +122,7 @@ impl Sandbox {
 
     /// Spawns the daemon, killed and reaped on drop.
     fn daemon(&self) -> Daemon {
-        let mut cmd = self.command(&[]);
+        let mut cmd = self.command_of(&afkd_path(), &[]);
         arm_pdeathsig(&mut cmd);
         Daemon::new(cmd.spawn().expect("spawn afkd"))
     }
@@ -459,7 +465,7 @@ fn a_closed_stdout_ends_the_listing_and_not_the_removal() {
             .command(args)
             .stdout(closed_stdout())
             .output()
-            .expect("run afkd");
+            .expect("run afk");
         (
             out.status.code(),
             String::from_utf8_lossy(&out.stderr).into_owned(),

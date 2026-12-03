@@ -141,9 +141,9 @@ impl Place {
         self.home.path().join("outside")
     }
 
-    /// `afkd FILE` in the work dir, under this place's `HOME`, with no daemon.
+    /// `afk FILE` in the work dir, under this place's `HOME`, with no daemon.
     fn command(&self, script: &Path) -> Command {
-        let mut cmd = Command::new(bin_path());
+        let mut cmd = Command::new(afk_path());
         clear_layout_env(&mut cmd)
             .current_dir(&self.work)
             .env("HOME", self.home.path())
@@ -158,7 +158,7 @@ impl Place {
 
     /// Runs `script` to its end, within the budget.
     fn run(&self, script: &Path) -> Output {
-        let child = self.command(script).spawn().expect("spawn afkd FILE");
+        let child = self.command(script).spawn().expect("spawn afk FILE");
         finish(child, BUDGET)
     }
 
@@ -173,7 +173,7 @@ impl Place {
 
     /// Runs `config` as the daemon's until every `marker` is in the work dir.
     fn serve(&self, config: &str, markers: &[&str]) -> Output {
-        let child = self.daemon(&bin_path(), config);
+        let child = self.daemon(&afkd_path(), config);
         let appeared = markers
             .iter()
             .all(|marker| wait_for(&self.work.join(marker), BUDGET));
@@ -834,7 +834,7 @@ fn a_daemon_whose_binary_was_replaced_still_reaches_its_tools() {
         .canonicalize()
         .expect("the bin dir's real path")
         .join("afkd");
-    copy_executable(&bin_path(), &copy);
+    copy_executable(&afkd_path(), &copy);
     for name in ["before", "after"] {
         place.calls(name, &[], &[call(1, "whoami", &json!({}))]);
     }
@@ -862,7 +862,7 @@ fn a_daemon_whose_binary_was_replaced_still_reaches_its_tools() {
     let sent = wait_for(&place.work.join("before.marker"), BUDGET);
     if sent {
         // Rename a new file over the running binary, as an install does.
-        copy_executable(&bin_path(), &copy);
+        copy_executable(&afkd_path(), &copy);
     }
     let running = std::fs::read_link(&exe);
     std::fs::write(place.work.join("swapped"), "").expect("write the swap's marker");

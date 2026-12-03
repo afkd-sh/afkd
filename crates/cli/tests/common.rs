@@ -73,8 +73,13 @@ pub(crate) mod cloudlink;
 /// run's observable work has fully completed.
 pub(crate) const DONE: &str = "done.marker";
 
-/// The path to the freshly built `afkd` binary.
-pub(crate) fn bin_path() -> PathBuf {
+/// The path to the freshly built `afk` binary: every verb, script and `--install` goes through it.
+pub(crate) fn afk_path() -> PathBuf {
+    assert_cmd::cargo::cargo_bin("afk")
+}
+
+/// The path to the freshly built `afkd` binary: every bare-run daemon is spawned from it.
+pub(crate) fn afkd_path() -> PathBuf {
     assert_cmd::cargo::cargo_bin("afkd")
 }
 
@@ -1066,7 +1071,7 @@ pub(crate) fn spawn_captured_late(
     // The child's stdout is a *second* handle onto the same slave, so its
     // alternate-screen paint flows to the master (stdin is the slave itself).
     let slave_out = slave.try_clone().expect("dup pty slave for stdout");
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = Command::new(afk_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
         .envs(home_env(dir))
@@ -1174,7 +1179,7 @@ pub(crate) fn run_with_stderr_on_pty_with_env(
         ws_ypixel: 0,
     };
     let (master, slave) = open_pty(Some(winsize));
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = Command::new(afk_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
         .envs(home_env(dir))
@@ -1273,14 +1278,24 @@ pub(crate) fn run_subcommand_args_with_env(
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> Output {
-    let mut cmd = Command::new(bin_path());
+    run_binary_args(&afk_path(), dir, args, extra_env)
+}
+
+/// [`run_subcommand_args`] for the daemon binary, `afkd`: its own help, version and refusals.
+pub(crate) fn run_daemon_args(dir: &Path, args: &[&str]) -> Output {
+    run_binary_args(&afkd_path(), dir, args, &[])
+}
+
+/// `binary args…` to completion, `$HOME` pinned to `dir`, every other anchor cleared.
+fn run_binary_args(binary: &Path, dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(binary);
     clear_layout_env(&mut cmd)
         .current_dir(dir)
         .envs(home_env(dir))
         .envs(extra_env.iter().copied())
         .args(args)
         .output()
-        .expect("run afkd subcommand")
+        .expect("run the binary")
 }
 
 /// Like [`run_subcommand_args`], but with `stdin` piped to the child and closed after it, so a
@@ -1334,7 +1349,7 @@ fn run_feeding(
     stdin: &[u8],
     stdout: Stdio,
 ) -> Output {
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = Command::new(afk_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
         .envs(home_env(dir))
@@ -1383,12 +1398,12 @@ pub(crate) fn spawn_headless_with_env(
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> Daemon {
-    spawn_headless_from(&bin_path(), dir, args, extra_env)
+    spawn_headless_from(&afkd_path(), dir, args, extra_env)
 }
 
 /// Like [`spawn_headless_with_env`], but runs the afkd binary at `bin`, such as a copy a test
 /// replaces while the daemon runs. [`spawn_headless_with_env`] delegates here with
-/// [`bin_path`].
+/// [`afkd_path`].
 pub(crate) fn spawn_headless_from(
     bin: &Path,
     dir: &Path,
@@ -1402,7 +1417,7 @@ pub(crate) fn spawn_headless_from(
 /// Like [`spawn_headless`], but with `stdout` as the daemon's stdout in place of a pipe the
 /// test reads, so its [`Output::stdout`] is empty.
 pub(crate) fn spawn_headless_with_stdout(dir: &Path, args: &[&str], stdout: Stdio) -> Daemon {
-    let mut cmd = headless_command(&bin_path(), dir, args, &[]);
+    let mut cmd = headless_command(&afkd_path(), dir, args, &[]);
     cmd.stdout(stdout);
     Daemon::new(cmd.spawn().expect("spawn afkd (headless)"))
 }
@@ -1435,7 +1450,7 @@ pub(crate) fn spawn_headless_capped(
     address_space: libc::rlim_t,
 ) -> Daemon {
     use std::os::unix::process::CommandExt;
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = Command::new(afkd_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
         .envs(home_env(dir))
@@ -1729,14 +1744,14 @@ pub(crate) fn run_traces(root: &Path, service: &str) -> Vec<PathBuf> {
     traces
 }
 
-/// The tree afkd narrated on `stderr`: from its root line, `root`, to where afkd's own
-/// `afkd: ` lines begin. None of its lines is stamped or tagged, nor holds what the tagged
-/// narration put there.
+/// The tree afk narrated on `stderr`: from its root line, `root`, to where its own `afk: `
+/// lines begin. None of its lines is stamped or tagged, nor holds what the tagged narration
+/// put there.
 pub(crate) fn narration_tree<'a>(stderr: &'a str, root: &str) -> Vec<&'a str> {
     let tree: Vec<&str> = stderr
         .lines()
         .skip_while(|line| *line != root)
-        .take_while(|line| !line.starts_with("afkd: "))
+        .take_while(|line| !line.starts_with("afk: ") && !line.starts_with("afkd: "))
         .collect();
     for line in &tree {
         assert!(

@@ -1,6 +1,6 @@
-# First try: does an agent's job pass `afkd validate`?
+# First try: does an agent's job pass `afk validate`?
 
-afkd's aim is that an agent writes a job that passes `afkd validate` on the first try. This
+afkd's aim is that an agent writes a job that passes `afk validate` on the first try. This
 directory measures how often that holds, so a change to the language, its error messages or
 the docs can be judged against it.
 
@@ -27,7 +27,7 @@ Each task runs in a directory of its own, holding:
 - `job/`, empty. The agent writes the job as `job/daemon.afk`.
 
 The agent reads the description on stdin after `prompt.md`, without its `env:` line. It cannot
-run commands, so it cannot run `afkd validate` itself, and the verdict is its first try.
+run commands, so it cannot run `afk validate` itself, and the verdict is its first try.
 
 ## What the agent is cut off from
 
@@ -70,7 +70,7 @@ tools/first-try 03-watch-rebuild   # the named tasks only
 | Flag | Default | |
 |---|---|---|
 | `--model M` | claude's own default | the model passed to claude |
-| `--afkd PATH` | this checkout's, built with `cargo build --locked -p afkd` | the afkd that validates |
+| `--afk PATH` | this checkout's, built with `cargo build --locked -p afkd` | the afk that validates |
 | `--out DIR` | a new `afkd-first-try-*` dir in the system temp dir | where the work happens, outside any git work tree; it must not exist or be empty |
 | `-j N` | 4 | tasks run at once |
 | `--timeout S` | 1200 | seconds an agent gets |
@@ -89,7 +89,7 @@ The report goes to stdout and to `report.md`. Its first line is the score, as in
 first-try: 17/21 passed, 1 not measured — afkd 406dc0de, agent claude (model claude-opus-5-5), 2026-11-01 18:00 UTC
 ```
 
-- A job **passes** when `afkd validate job/daemon.afk` exits 0. Warnings do not count against
+- A job **passes** when `afk validate job/daemon.afk` exits 0. Warnings do not count against
   it. Validate runs once for each job.
 - A job **fails** when validate exits non-zero, when the agent wrote no `job/daemon.afk`, or
   when the agent ran out of time. The report shows each failed job under `## <slug> — <reason>`,
@@ -103,7 +103,7 @@ first-try: 17/21 passed, 1 not measured — afkd 406dc0de, agent claude (model c
 The model in the first line is the one claude reports using, or the one `--model` named.
 
 Read a passed job and a failed one before trusting a score: open `tasks/<slug>/job/daemon.afk`,
-run `afkd validate` on it by hand, and check it does what its task asks. Validate checks that a
+run `afk validate` on it by hand, and check it does what its task asks. Validate checks that a
 job is well formed, not that it is the job asked for.
 
 ## Comparing a change

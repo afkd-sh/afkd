@@ -176,9 +176,9 @@ fn test_help_prints_the_test_screen_and_exits_0() {
     for flag in ["-h", "--help"] {
         let (code, stdout, stderr) = afkd_test(dir.path(), &[flag]);
         assert_eq!((code, stderr.as_str()), (Some(0), ""), "{flag}");
-        assert!(stdout.starts_with("afkd test "), "{flag}: {stdout}");
+        assert!(stdout.starts_with("afk test "), "{flag}: {stdout}");
         for want in [
-            "afkd test [PATH] [NAME…]",
+            "afk test [PATH] [NAME…]",
             "--update",
             "FAKES",
             "import \"std:test\"",
@@ -481,7 +481,7 @@ fn a_faked_test_gets_what_the_same_proc_prints_over_real_files() {
         "{REPORT_IMPORTS}import \"std:io\"\n\n{REPORT_PROCS}\nmain :: proc() {{\n  io.println(report())\n}}\n"
     );
     std::fs::write(&script, source).expect("write the script");
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = Command::new(afk_path());
     clear_layout_env(&mut cmd)
         .current_dir(work.path())
         .env("HOME", home.path())

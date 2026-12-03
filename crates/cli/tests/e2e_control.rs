@@ -521,7 +521,7 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
     // A client home, and stdin on /dev/null.
     let client = client_home();
     let endpoint = format!("127.0.0.1:{port}");
-    let mut cmd = std::process::Command::new(bin_path());
+    let mut cmd = std::process::Command::new(afk_path());
     clear_layout_env(&mut cmd)
         .current_dir(client.path())
         .env("HOME", client.path())
@@ -571,7 +571,7 @@ fn run_script(home: &std::path::Path, src: &str) -> std::process::Output {
     let script = home.join("work").join("remote.afk");
     std::fs::create_dir_all(script.parent().expect("has a parent")).expect("mk the work dir");
     std::fs::write(&script, src).expect("write the script");
-    let mut cmd = std::process::Command::new(bin_path());
+    let mut cmd = std::process::Command::new(afk_path());
     clear_layout_env(&mut cmd)
         .current_dir(home)
         .envs(home_env(home))
@@ -880,7 +880,7 @@ fn a_paused_lane_prints_no_warning_on_any_verb() {
     assert_eq!(
         stderr_lines(&err),
         vec![format!(
-            "afkd runs: no run corpus at {}",
+            "afk runs: no run corpus at {}",
             runs_root(dir.path()).display()
         )
         .as_str()],

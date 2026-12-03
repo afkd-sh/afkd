@@ -108,7 +108,7 @@ fn afkd(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 
 /// Runs `afkd fmt <args>` in `dir` with `input` on stdin.
 fn afkd_stdin(dir: &Path, args: &[&str], input: &str) -> (Option<i32>, String, String) {
-    let mut cmd = Command::new(bin_path());
+    let mut cmd = Command::new(afk_path());
     let mut child = clear_layout_env(&mut cmd)
         .current_dir(dir)
         .env("HOME", dir)
@@ -194,7 +194,7 @@ fn formats_named_files_in_place_and_lists_only_the_changed() {
     assert_eq!(code, Some(1), "stderr=\n{err}");
     assert_eq!(out, "messy.afk\n");
     assert!(
-        err.starts_with("afkd fmt: missing.afk: No such file or directory"),
+        err.starts_with("afk fmt: missing.afk: No such file or directory"),
         "{err}"
     );
     assert_eq!(read(root, "messy.afk"), canonical);

@@ -230,14 +230,14 @@ fn the_webhook_lesson_fails_its_load_without_its_secret() {
     let lesson = lesson.display().to_string();
     let dir = dir_with_config("");
 
-    let mut unset = std::process::Command::new(bin_path());
+    let mut unset = std::process::Command::new(afk_path());
     let out = clear_layout_env(&mut unset)
         .env_remove(SECRET)
         .current_dir(dir.path())
         .envs(home_env(dir.path()))
         .args(["validate", &lesson])
         .output()
-        .expect("run afkd validate");
+        .expect("run afk validate");
     let (stdout, stderr) = (
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),

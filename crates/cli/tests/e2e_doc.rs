@@ -108,13 +108,13 @@ impl Rig {
 
     /// `afkd ARGS` run in `cwd`, under the pinned `$HOME`.
     fn doc_in(&self, cwd: &Path, args: &[&str]) -> Output {
-        let mut cmd = Command::new(bin_path());
+        let mut cmd = Command::new(afk_path());
         clear_layout_env(&mut cmd)
             .current_dir(cwd)
             .envs(home_env(self.home.path()))
             .args(args)
             .output()
-            .expect("run afkd")
+            .expect("run afk")
     }
 }
 
@@ -322,7 +322,7 @@ fn an_unknown_name_names_the_nearest_and_lists_the_packages_names() {
 fn a_missing_package_is_a_usage_line_and_a_surplus_a_refusal() {
     let rig = rig();
     let err = refused(&rig.doc(&["doc"]), 2);
-    assert!(err.contains("afkd doc [PATH] PACKAGE [NAME]"), "{err}");
+    assert!(err.contains("afk doc [PATH] PACKAGE [NAME]"), "{err}");
     let err = refused(&rig.doc(&["doc", "list", "map", "x"]), 2);
     assert!(err.contains('x'), "{err}");
 }

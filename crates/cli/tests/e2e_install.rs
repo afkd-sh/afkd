@@ -398,7 +398,7 @@ const CARDS_HOLDS_LINEAR: &str = "trigger linear is held by service cards";
 
 /// The line `update` refuses `@local/linear` 0.4.0 with when that version drops the `team`
 /// setting [`holding_config`] sets: the line `docs/cli.md` quotes, byte for byte.
-const LINEAR_BREAKS_REFUSAL: &str = "afkd update: @local/linear: refused — trigger linear is \
+const LINEAR_BREAKS_REFUSAL: &str = "afk update: @local/linear: refused — trigger linear is \
                                      held by service cards, and 0.4.0 breaks the config: \
                                      daemon.afk:15:3: error: unknown setting \"team\" for \
                                      service(linear)";
@@ -894,7 +894,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
         assert_eq!(code, Some(1), "{label}: {out}{err}");
         let at = format!("`{}:{line}` imports `@local/notes`", importer.display());
         let refusal = format!(
-            "afkd uninstall: plugin `@local/notes` is still imported by the config — {at}; \
+            "afk uninstall: plugin `@local/notes` is still imported by the config — {at}; \
              take the `import` out first, then try again"
         );
         assert!(
@@ -1017,7 +1017,7 @@ fn uninstall_refuses_an_action_only_provider_while_the_config_imports_it() {
     let (out, err, code) = run(&["uninstall", "@local/relay"]);
     assert_eq!(code, Some(1), "{out}{err}");
     let refusal = format!(
-        "afkd uninstall: plugin `@local/relay` is still imported by the config — `{}:3` \
+        "afk uninstall: plugin `@local/relay` is still imported by the config — `{}:3` \
          imports `@local/relay`; take the `import` out first, then try again",
         conf.display()
     );
@@ -1889,7 +1889,7 @@ fn a_manifest_that_cannot_be_read_is_restored_through_the_index_by_name_and_neve
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(
         err.lines().any(|line| {
-            line.starts_with("afkd update: @acme/linear:")
+            line.starts_with("afk update: @acme/linear:")
                 && line.contains("afkd update @acme/linear")
         }),
         "{err}"

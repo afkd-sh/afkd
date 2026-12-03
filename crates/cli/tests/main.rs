@@ -67,6 +67,7 @@ mod e2e_steps;
 mod e2e_test;
 mod e2e_test_fakes;
 mod e2e_top;
+mod e2e_two_binaries;
 mod e2e_typed_reply;
 mod e2e_validate;
 mod e2e_watch;

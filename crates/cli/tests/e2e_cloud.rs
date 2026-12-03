@@ -781,7 +781,7 @@ fn a_joined_daemon_starts_running_nothing() {
     let out = drain(daemon);
     assert!(
         stdout(&out).starts_with(
-            "afkd: orbit is joined to acme: it runs none of this machine's files (afkd cloud \
+            "afkd: orbit is joined to acme: it runs none of this machine's files (afk cloud \
              shows its configurations)\n"
         ),
         "{}",
@@ -791,11 +791,11 @@ fn a_joined_daemon_starts_running_nothing() {
 
     // A daemon joined is refused the files a path names.
     plant_membership(home.path(), server.base_url());
-    let out = run_subcommand_args(home.path(), &[daemon_afk(home.path()).to_str().unwrap()]);
+    let out = run_daemon_args(home.path(), &[daemon_afk(home.path()).to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         stderr(&out),
-        "afkd: this machine is joined to acme and runs none of its files; afkd cloud leave \
+        "afkd: this machine is joined to acme and runs none of its files; afk cloud leave \
          first\n"
     );
 }

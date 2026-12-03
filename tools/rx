@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -eu
-# Run the afkd binary, forwarding all args/flags.
-exec cargo run --bin afkd -- "$@"
+# Run the afk binary, forwarding all args/flags. The daemon is `cargo run --bin afkd`.
+exec cargo run --bin afk -- "$@"

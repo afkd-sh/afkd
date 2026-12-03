@@ -180,7 +180,7 @@ fn wait_for_daemon_log(dir: &std::path::Path, needle: &str, count: usize) -> boo
 
 /// Runs `afkd status` against the daemon rooted at `dir` and returns its stdout.
 fn status_output(dir: &std::path::Path) -> String {
-    let mut cmd = std::process::Command::new(bin_path());
+    let mut cmd = std::process::Command::new(afk_path());
     let out = clear_layout_env(&mut cmd)
         .env("HOME", dir)
         .arg("status")
@@ -556,7 +556,7 @@ fn afkd_status_reports_liveness_and_per_service_state() {
     assert!(ran, "service `a` must run before we query status");
 
     // `afkd status` against the SAME home reports the running daemon (exit 0).
-    let mut running_cmd = std::process::Command::new(bin_path());
+    let mut running_cmd = std::process::Command::new(afk_path());
     let running = clear_layout_env(&mut running_cmd)
         .env("HOME", dir.path())
         .arg("status")
@@ -589,7 +589,7 @@ fn afkd_status_reports_liveness_and_per_service_state() {
     assert_eq!(out.status.code(), Some(0), "the daemon drained cleanly");
 
     // After the stop, the lock is free → status exits 1 (not running).
-    let mut stopped_cmd = std::process::Command::new(bin_path());
+    let mut stopped_cmd = std::process::Command::new(afk_path());
     let stopped = clear_layout_env(&mut stopped_cmd)
         .env("HOME", dir.path())
         .arg("status")
