@@ -931,12 +931,17 @@ pub(crate) fn self_update_done_line(done: &Done) -> String {
             format!("afkd {version} is the newest {channel} release: nothing to update.")
         }
         Done::Updated {
-            exe,
+            afk,
+            afkd: daemon,
             channel,
             from,
             to,
             ..
-        } => format!("Updated {}: afkd {from} → {to} ({channel}).", exe.display()),
+        } => format!(
+            "Updated {} and {}: {from} → {to} ({channel}).",
+            afk.display(),
+            daemon.display()
+        ),
     }
 }
 
@@ -971,14 +976,19 @@ pub(crate) fn self_update_left_running(copy: &RunningCopy) {
 }
 
 /// The exact line for a process nothing would start again, which runs the old binary until
-/// it is restarted: its pid and the command it was started as.
+/// it is restarted: its pid, the command it was started as, and which binary it ran, `afk`
+/// or `afkd`, by the file name of its path.
 pub(crate) fn self_update_left_running_line(copy: &RunningCopy) -> String {
-    let command = std::iter::once("afkd")
+    let name = copy
+        .exe
+        .file_name()
+        .map_or_else(|| "afkd".into(), |name| name.to_string_lossy());
+    let command = std::iter::once(&*name)
         .chain(copy.args.iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join(" ");
     format!(
-        "pid {} ({command}) runs the old afkd until it is restarted.",
+        "pid {} ({command}) runs the old {name} until it is restarted.",
         copy.pid
     )
 }
@@ -1584,7 +1594,8 @@ mod tests {
         use afkd_app::{Channel, CopyKind};
         let cli_md = include_str!("../../../docs/cli.md");
         let updated = Done::Updated {
-            exe: PathBuf::from("/home/you/.local/bin/afkd"),
+            afk: PathBuf::from("/home/you/.local/bin/afk"),
+            afkd: PathBuf::from("/home/you/.local/bin/afkd"),
             channel: Channel::Stable,
             from: "0.2.600".to_owned(),
             to: "0.2.612".to_owned(),
@@ -1596,6 +1607,7 @@ mod tests {
         };
         let hand_run = RunningCopy {
             pid: 41207,
+            exe: PathBuf::from("/home/you/.local/bin/afkd"),
             args: Vec::new(),
             kind: CopyKind::Other,
         };
@@ -1615,7 +1627,8 @@ mod tests {
         // A nightly names its commit, a path keeps its spaces and wide glyphs, and a copy is
         // named by the command it was started as.
         let nightly = Done::Updated {
-            exe: PathBuf::from("/opt/my tools/夜間/afkd"),
+            afk: PathBuf::from("/opt/my tools/夜間/afk"),
+            afkd: PathBuf::from("/opt/my tools/夜間/afkd"),
             channel: Channel::Nightly,
             from: "0.2.597 (nightly 1c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ff)".to_owned(),
             to: "0.2.598 (nightly d6dc0f4e8a1b2c3d4e5f60718293a4b5c6d7e8f9)".to_owned(),
@@ -1623,12 +1636,13 @@ mod tests {
         };
         assert_eq!(
             self_update_done_line(&nightly),
-            "Updated /opt/my tools/夜間/afkd: afkd 0.2.597 (nightly \
+            "Updated /opt/my tools/夜間/afk and /opt/my tools/夜間/afkd: 0.2.597 (nightly \
              1c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ff) → 0.2.598 (nightly \
              d6dc0f4e8a1b2c3d4e5f60718293a4b5c6d7e8f9) (nightly)."
         );
         let script = RunningCopy {
             pid: 7,
+            exe: PathBuf::from("/opt/my tools/夜間/afkd"),
             args: vec![
                 "--log-format".into(),
                 "json".into(),
@@ -1640,6 +1654,16 @@ mod tests {
             self_update_left_running_line(&script),
             "pid 7 (afkd --log-format json ./ops/夜間 job.afk) runs the old afkd until it is \
              restarted."
+        );
+        let top = RunningCopy {
+            pid: 7,
+            exe: PathBuf::from("/opt/my tools/夜間/afk"),
+            args: vec!["top".into()],
+            kind: CopyKind::Other,
+        };
+        assert_eq!(
+            self_update_left_running_line(&top),
+            "pid 7 (afk top) runs the old afk until it is restarted."
         );
     }
 

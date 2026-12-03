@@ -1652,16 +1652,18 @@ left dangling, to remove yourself.
 
 ### `afkd self-update` — replace afkd with the newest release
 
-Replaces the running `afkd` binary with the newest release binary of its channel. A
-nightly release binary updates to the newest nightly, and a stable one to the newest
-stable release. `--nightly` or `--stable` moves it to that channel instead, and the new
-binary stays on it from then on: the next plain `self-update` follows the channel the
-binary itself was built for. Naming both is a usage error.
+Replaces the running `afk` binary and the `afkd` beside it with the newest release
+binaries of their channel, as a pair at one version. A nightly release binary updates to
+the newest nightly, and a stable one to the newest stable release. `--nightly` or
+`--stable` moves it to that channel instead, and the new binaries stay on it from then
+on: the next plain `self-update` follows the channel the binary itself was built for.
+Naming both is a usage error.
 
 ```text
 $ afkd self-update
+Downloading <base>/latest/download/afk-x86_64-linux
 Downloading <base>/latest/download/afkd-x86_64-linux
-Updated /home/you/.local/bin/afkd: afkd 0.2.600 → 0.2.612 (stable).
+Updated /home/you/.local/bin/afk and /home/you/.local/bin/afkd: 0.2.600 → 0.2.612 (stable).
 pid 41207 (afkd) runs the old afkd until it is restarted.
 $ afkd self-update
 afkd 0.2.612 is the newest stable release: nothing to update.
@@ -1670,10 +1672,10 @@ afkd 0.2.612 is the newest stable release: nothing to update.
 **Where it downloads from.** The same anonymous URLs as the install script, under a base
 `<base>` that is afkd's releases on GitHub unless `AFKD_RELEASES_URL` replaces it:
 
-| Channel | `SHA256SUMS` | Binary |
+| Channel | `SHA256SUMS` | Binaries |
 |---|---|---|
-| stable | `<base>/latest/download/SHA256SUMS` | `<base>/latest/download/afkd-<arch>-linux` |
-| nightly | `<base>/download/nightly/SHA256SUMS` | `<base>/download/nightly/afkd-<arch>-linux` |
+| stable | `<base>/latest/download/SHA256SUMS` | `<base>/latest/download/afk-<arch>-linux`, `<base>/latest/download/afkd-<arch>-linux` |
+| nightly | `<base>/download/nightly/SHA256SUMS` | `<base>/download/nightly/afk-<arch>-linux`, `<base>/download/nightly/afkd-<arch>-linux` |
 
 `<arch>` is `x86_64` or `aarch64`. `latest` is the release GitHub marks latest, which is
 never the nightly. Set `AFKD_RELEASES_URL` to replace the base, say to a folder of
@@ -1682,14 +1684,16 @@ release files served on loopback (`http://127.0.0.1:8000`, holding
 The first of `ALL_PROXY`, `HTTPS_PROXY` and `HTTP_PROXY` that is set names the proxy it
 goes through, and `NO_PROXY` is honoured.
 
-**What it checks.** It reads the channel's `SHA256SUMS` first. When the installed binary
-already hashes to the sum listed for this machine's binary, it says so and fetches
-nothing else. Otherwise it downloads the binary beside the installed one, prints
-`Downloading <url>` on stderr as it starts, and checks the download against that sum.
-It runs the download's `--version` to read the new version and to prove it runs here,
-and only then renames it over the installed binary. A sum that does not match, a
-download that does not run, or a failed request replaces nothing. With no stable release
-published yet, `afkd self-update --stable` says so and names `--nightly`.
+**What it checks.** It reads the channel's `SHA256SUMS` first, and needs a sum for both
+this machine's `afk` and its `afkd`. When both installed files already hash to their
+sums, it says so and fetches nothing else; an `afkd` that is not installed beside `afk`
+counts as different. Otherwise it downloads each binary beside its installed file, `afk`
+then `afkd`, prints `Downloading <url>` on stderr as each starts, and checks each
+download against its sum. It runs both downloads' `--version` to read the new version
+and to prove they run here, and the two must print the same line. Only then does it
+rename `afkd` into place, and then `afk`. A sum that does not match, a download that
+does not run, two different versions, or a failed request replaces nothing. With no
+stable release published yet, `afkd self-update --stable` says so and names `--nightly`.
 
 **What it refuses.** Each refusal is made before any request, exits `1` and says how the
 binary is updated instead:
@@ -1704,7 +1708,7 @@ binary is updated instead:
 - **a directory it cannot write** — the binary belongs to another user or to a package
   manager. It is refused even when it is already the newest.
 
-**A running daemon.** Before the swap, it finds every other process running the binary.
+**A running daemon.** Before the swap, it finds every other process running either binary.
 A daemon started with `--managed`, as the
 [packaged unit](#running-under-a-service-manager) starts it, is sent the same `SIGTERM`
 drain `systemctl restart` sends. Its process manager then starts the new binary, and its
@@ -1714,8 +1718,9 @@ services carry on as after a manual restart:
 Restarting the daemon (pid 1312): it drains its runs, and its process manager starts the new afkd.
 ```
 
-Any other copy, such as a daemon started by hand, `afkd top` or a script, is left
-running the old binary and named, as in the transcript above. Restart it yourself to
+Any other copy, such as a daemon started by hand, `afk top` or a script, is left
+running the old binary and named with the binary it runs, `afk` or `afkd`, as in the
+transcript above. Restart it yourself to
 move it to the new one. The bridge a daemon starts for an agent's tools, `afkd
 tool-proxy`, ends with its agent and is left alone.
 

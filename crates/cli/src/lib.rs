@@ -272,9 +272,9 @@ fn log_format(json: bool) -> afkd_app::LogFormat {
     }
 }
 
-/// The `afk self-update` mode: replace this binary with the newest release of its channel,
-/// or of the one `channel` names, then restart each daemon a process manager runs from it and
-/// name every other process left on the old binary.
+/// The `afk self-update` mode: replace both binaries, `afk` and `afkd`, with the newest
+/// release of this one's channel, or of the one `channel` names, then restart each daemon a
+/// process manager runs from them and name every other process left on an old binary.
 fn self_update_mode(channel: Option<afkd_app::Channel>) -> Outcome {
     let done = afkd_app::Request::from_env(build(), channel, version())
         .and_then(|req| afkd_app::self_update(&req, &render::self_update_downloading));

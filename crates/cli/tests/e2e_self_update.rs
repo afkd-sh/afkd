@@ -2,11 +2,11 @@
 //! `AFKD_RELEASES_URL` points it at a folder of them: real files in a temp dir, real
 //! requests, and a real daemon whose binary is replaced while it runs.
 //!
-//! The installed "binaries" outside the daemon case are `#!/bin/sh` scripts that print a
-//! version line, so the update runs them as it runs a release binary, and every one is
-//! planted with [`write_executable`] so no descriptor of this process is open on it. The
-//! server records each request's path, so a case can say which files were fetched, or that
-//! nothing was.
+//! The update replaces the pair, `afk` and `afkd`, so every case serves both. The installed
+//! "binaries" outside the daemon cases are `#!/bin/sh` scripts that print a version line,
+//! so the update runs them as it runs a release binary, and every one is planted with
+//! [`write_executable`] so no descriptor of this process is open on it. The server records
+//! each request's path, so a case can say which files were fetched, or that nothing was.
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
@@ -35,7 +35,10 @@ const OLD_VERSION: &str = "0.2.597 (nightly 1c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1
 /// The version line the served script prints.
 const NEW_VERSION: &str = "0.2.598 (nightly d6dc0f4e8a1b2c3d4e5f60718293a4b5c6d7e8f9)";
 
-/// The prefix of the update's temp file, which no case may leave behind.
+/// A version line other than the two above, for a served pair that disagrees.
+const OTHER_VERSION: &str = "0.2.599 (nightly 0123456789abcdef0123456789abcdef01234567)";
+
+/// The prefix of the update's temp files, which no case may leave behind.
 const TEMP_PREFIX: &str = ".afkd-self-update-";
 
 /// Where the nightly's files are served, under the base.
@@ -44,17 +47,23 @@ const NIGHTLY: &str = "/download/nightly";
 /// Where the newest stable release's files are served, under the base.
 const STABLE: &str = "/latest/download";
 
-/// This machine's release binary, as the release workflow names it.
-fn asset() -> String {
+/// This machine's `afk` release binary, as the release workflow names it.
+fn afk_asset() -> String {
+    format!("afk-{}-linux", std::env::consts::ARCH)
+}
+
+/// This machine's `afkd` release binary, as the release workflow names it.
+fn afkd_asset() -> String {
     format!("afkd-{}-linux", std::env::consts::ARCH)
 }
 
-/// The other platform's release binary, which `SHA256SUMS` lists beside this one's.
-fn other_asset() -> &'static str {
+/// The other platform's pair of release binaries, which `SHA256SUMS` lists beside this
+/// one's.
+fn other_assets() -> [&'static str; 2] {
     if std::env::consts::ARCH == "aarch64" {
-        "afkd-x86_64-linux"
+        ["afk-x86_64-linux", "afkd-x86_64-linux"]
     } else {
-        "afkd-aarch64-linux"
+        ["afk-aarch64-linux", "afkd-aarch64-linux"]
     }
 }
 
@@ -77,6 +86,26 @@ fn sums(entries: &[(&str, &str)]) -> Vec<u8> {
 /// A script that prints `version` for `--version`, the stand-in for a release binary.
 fn script(version: &str) -> Vec<u8> {
     format!("#!/bin/sh\necho '{version}'\n").into_bytes()
+}
+
+/// Like [`script`], with a comment that makes its bytes, and so its sum, differ from the
+/// `afk` script of the same version.
+fn afkd_script(version: &str) -> Vec<u8> {
+    let mut body = script(version);
+    body.extend_from_slice(b"# afkd\n");
+    body
+}
+
+/// A `SHA256SUMS` listing this machine's pair for the two bodies and the other platform's
+/// pair, the four lines `tools/release` writes.
+fn pair_sums(cli_body: &[u8], daemon_body: &[u8]) -> Vec<u8> {
+    let [other_cli, other_daemon] = other_assets();
+    sums(&[
+        (&sha256(cli_body), &afk_asset()),
+        (&sha256(daemon_body), &afkd_asset()),
+        (&"e".repeat(64), other_cli),
+        (&"f".repeat(64), other_daemon),
+    ])
 }
 
 /// A loopback that serves release files by path, answers 404 for any other, and records the
@@ -117,13 +146,16 @@ impl Releases {
         }
     }
 
-    /// Serves `body` as this machine's binary under `dir`, with a `SHA256SUMS` that lists its
-    /// sum and the other platform's.
-    fn release(dir: &str, body: &[u8]) -> Self {
-        let listed = sums(&[(&sha256(body), &asset()), (&"e".repeat(64), other_asset())]);
+    /// Serves the two bodies as this machine's pair under `dir`, with a `SHA256SUMS` that
+    /// lists their sums and the other platform's pair.
+    fn release(dir: &str, cli_body: &[u8], daemon_body: &[u8]) -> Self {
         Self::serve(vec![
-            (format!("{dir}/SHA256SUMS"), listed),
-            (format!("{dir}/{}", asset()), body.to_vec()),
+            (
+                format!("{dir}/SHA256SUMS"),
+                pair_sums(cli_body, daemon_body),
+            ),
+            (format!("{dir}/{}", afk_asset()), cli_body.to_vec()),
+            (format!("{dir}/{}", afkd_asset()), daemon_body.to_vec()),
         ])
     }
 
@@ -182,15 +214,23 @@ fn answer(mut stream: TcpStream, files: &[(String, Vec<u8>)], seen: &Mutex<Vec<S
     let _ = stream.flush();
 }
 
-/// An installed afkd: `<root>/bin/afkd`, a script printing [`OLD_VERSION`]. The root has its
-/// symlinks resolved, as `current_exe` reads the path.
+/// An installed pair: `<root>/bin/afk` and `<root>/bin/afkd`, scripts printing
+/// [`OLD_VERSION`]. The root has its symlinks resolved, as `current_exe` reads the path.
 struct Install {
     _dir: TempDir,
-    exe: PathBuf,
+    afk: PathBuf,
+    afkd: PathBuf,
 }
 
 impl Install {
     fn new() -> Self {
+        let install = Self::without_afkd();
+        write_executable(&install.afkd, afkd_script(OLD_VERSION));
+        install
+    }
+
+    /// An install holding only `afk`: `afkd` is the path where it would be.
+    fn without_afkd() -> Self {
         let dir = TempDir::new().expect("the install's dir");
         let root = dir
             .path()
@@ -198,13 +238,26 @@ impl Install {
             .expect("resolve the install's dir");
         let bin = root.join("bin");
         std::fs::create_dir(&bin).expect("mk its bin dir");
-        let exe = bin.join("afkd");
-        write_executable(&exe, script(OLD_VERSION));
-        Self { _dir: dir, exe }
+        let afk = bin.join("afk");
+        write_executable(&afk, script(OLD_VERSION));
+        let daemon = bin.join("afkd");
+        Self {
+            _dir: dir,
+            afk,
+            afkd: daemon,
+        }
     }
 
     fn bin(&self) -> &Path {
-        self.exe.parent().expect("the binary has a dir")
+        self.afk.parent().expect("the binary has a dir")
+    }
+
+    /// The installed `afk` and `afkd` bodies.
+    fn bodies(&self) -> (Vec<u8>, Vec<u8>) {
+        (
+            std::fs::read(&self.afk).expect("read the installed afk"),
+            std::fs::read(&self.afkd).expect("read the installed afkd"),
+        )
     }
 
     /// The update's temp files left beside the binary.
@@ -220,7 +273,8 @@ impl Install {
     /// The request a release binary of `build` makes against `releases`.
     fn request(&self, build: Build, channel: Option<Channel>, releases: &Releases) -> Request {
         Request {
-            exe: self.exe.clone(),
+            afk: self.afk.clone(),
+            afkd: self.afkd.clone(),
             build,
             channel,
             releases: Some(releases.base.clone()),
@@ -245,19 +299,30 @@ fn update(req: &Request) -> (Result<Done, SelfUpdateFault>, Vec<String>) {
     (done, said)
 }
 
-/// The paths a whole update of `channel_dir` requests, in order.
+/// The paths a whole update of `channel_dir` requests, in order: `SHA256SUMS`, `afk`, then
+/// `afkd`.
 fn release_paths(channel_dir: &str) -> Vec<String> {
     vec![
         format!("{channel_dir}/SHA256SUMS"),
-        format!("{channel_dir}/{}", asset()),
+        format!("{channel_dir}/{}", afk_asset()),
+        format!("{channel_dir}/{}", afkd_asset()),
     ]
+}
+
+/// The mode bits of the file at `path`.
+fn mode_of(path: &Path) -> u32 {
+    std::fs::metadata(path)
+        .expect("stat the file")
+        .permissions()
+        .mode()
+        & 0o777
 }
 
 #[test]
 fn a_nightly_updates_to_the_newest_nightly() {
     let install = Install::new();
-    let new = script(NEW_VERSION);
-    let releases = Releases::release(NIGHTLY, &new);
+    let (new_afk, new_afkd) = (script(NEW_VERSION), afkd_script(NEW_VERSION));
+    let releases = Releases::release(NIGHTLY, &new_afk, &new_afkd);
     let req = install.request(Build::Release(Channel::Nightly), None, &releases);
 
     let (done, downloading) = update(&req);
@@ -265,24 +330,28 @@ fn a_nightly_updates_to_the_newest_nightly() {
     assert_eq!(
         done.unwrap(),
         Done::Updated {
-            exe: install.exe.clone(),
+            afk: install.afk.clone(),
+            afkd: install.afkd.clone(),
             channel: Channel::Nightly,
             from: OLD_VERSION.to_owned(),
             to: NEW_VERSION.to_owned(),
             copies: Vec::new(),
         },
-        "the nightly is replaced by the newest nightly"
+        "the nightly pair is replaced by the newest nightly pair"
     );
     assert_eq!(
-        std::fs::read(&install.exe).unwrap(),
-        new,
-        "the installed binary is the served one"
+        install.bodies(),
+        (new_afk, new_afkd),
+        "each installed binary is the served one"
     );
-    let mode = std::fs::metadata(&install.exe)
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o755, "the new binary is executable by all");
+    for exe in [&install.afk, &install.afkd] {
+        assert_eq!(
+            mode_of(exe),
+            0o755,
+            "{} is executable by all",
+            exe.display()
+        );
+    }
     assert_eq!(
         install.temps(),
         Vec::<String>::new(),
@@ -291,22 +360,26 @@ fn a_nightly_updates_to_the_newest_nightly() {
     assert_eq!(
         releases.paths(),
         release_paths(NIGHTLY),
-        "SHA256SUMS then the binary, both the nightly's"
+        "SHA256SUMS, afk then afkd, all the nightly's"
     );
     assert_eq!(
         downloading,
-        vec![format!("{}{NIGHTLY}/{}", releases.base, asset())],
-        "the binary's URL is announced before it is fetched"
+        vec![
+            format!("{}{NIGHTLY}/{}", releases.base, afk_asset()),
+            format!("{}{NIGHTLY}/{}", releases.base, afkd_asset()),
+        ],
+        "each binary's URL is announced before it is fetched, afk first"
     );
 }
 
 #[test]
 fn a_stable_binary_follows_the_latest_stable() {
     let install = Install::new();
-    let releases = Releases::release(STABLE, &script(NEW_VERSION));
+    let (new_afk, new_afkd) = (script(NEW_VERSION), afkd_script(NEW_VERSION));
+    let releases = Releases::release(STABLE, &new_afk, &new_afkd);
     let req = install.request(Build::Release(Channel::Stable), None, &releases);
 
-    let (done, _) = update(&req);
+    let (done, downloading) = update(&req);
 
     assert!(
         matches!(
@@ -318,6 +391,8 @@ fn a_stable_binary_follows_the_latest_stable() {
         ),
         "a stable binary updates on the stable channel, got {done:?}"
     );
+    assert_eq!(install.bodies(), (new_afk, new_afkd), "both are replaced");
+    assert_eq!(downloading.len(), 2, "two URLs are announced");
     assert_eq!(
         releases.paths(),
         release_paths(STABLE),
@@ -332,14 +407,25 @@ fn a_flag_moves_the_binary_to_the_other_channel() {
         (Channel::Nightly, Channel::Stable, STABLE),
     ] {
         let install = Install::new();
-        let releases = Releases::release(dir, &script(NEW_VERSION));
+        let (new_afk, new_afkd) = (script(NEW_VERSION), afkd_script(NEW_VERSION));
+        let releases = Releases::release(dir, &new_afk, &new_afkd);
         let req = install.request(Build::Release(built), Some(asked), &releases);
 
-        let (done, _) = update(&req);
+        let (done, downloading) = update(&req);
 
         assert!(
             matches!(&done, Ok(Done::Updated { channel, .. }) if *channel == asked),
             "a {built} binary asked for {asked} moves to it, got {done:?}"
+        );
+        assert_eq!(
+            install.bodies(),
+            (new_afk, new_afkd),
+            "a {built} binary asked for {asked} has both files replaced"
+        );
+        assert_eq!(
+            downloading.len(),
+            2,
+            "a {built} binary asked for {asked} announces two URLs"
         );
         assert_eq!(
             releases.paths(),
@@ -352,9 +438,9 @@ fn a_flag_moves_the_binary_to_the_other_channel() {
 #[test]
 fn the_newest_binary_is_left_alone() {
     let install = Install::new();
-    let installed = std::fs::read(&install.exe).unwrap();
-    let inode = std::fs::metadata(&install.exe).unwrap().ino();
-    let releases = Releases::release(NIGHTLY, &installed);
+    let installed = install.bodies();
+    let inodes = [&install.afk, &install.afkd].map(|exe| std::fs::metadata(exe).unwrap().ino());
+    let releases = Releases::release(NIGHTLY, &installed.0, &installed.1);
     let req = install.request(Build::Release(Channel::Nightly), None, &releases);
 
     let (done, downloading) = update(&req);
@@ -365,7 +451,7 @@ fn the_newest_binary_is_left_alone() {
             channel: Channel::Nightly,
             version: OLD_VERSION.to_owned(),
         },
-        "the installed binary hashes to the listed sum"
+        "both installed binaries hash to their listed sums"
     );
     assert_eq!(
         releases.paths(),
@@ -377,15 +463,11 @@ fn the_newest_binary_is_left_alone() {
         "nothing is announced: {downloading:?}"
     );
     assert_eq!(
-        std::fs::metadata(&install.exe).unwrap().ino(),
-        inode,
-        "the installed file is the same one"
+        [&install.afk, &install.afkd].map(|exe| std::fs::metadata(exe).unwrap().ino()),
+        inodes,
+        "the installed files are the same ones"
     );
-    assert_eq!(
-        std::fs::read(&install.exe).unwrap(),
-        installed,
-        "and unchanged"
-    );
+    assert_eq!(install.bodies(), installed, "and unchanged");
     assert_eq!(
         install.temps(),
         Vec::<String>::new(),
@@ -396,15 +478,19 @@ fn the_newest_binary_is_left_alone() {
 #[test]
 fn a_tampered_checksum_replaces_nothing() {
     let install = Install::new();
-    let installed = std::fs::read(&install.exe).unwrap();
-    let served = script(NEW_VERSION);
+    let installed = install.bodies();
+    let (served_afk, served_afkd) = (script(NEW_VERSION), afkd_script(NEW_VERSION));
     let listed = "0123456789abcdef".repeat(4);
     let releases = Releases::serve(vec![
         (
             format!("{NIGHTLY}/SHA256SUMS"),
-            sums(&[(&listed, &asset())]),
+            sums(&[
+                (&sha256(&served_afk), &afk_asset()),
+                (&listed, &afkd_asset()),
+            ]),
         ),
-        (format!("{NIGHTLY}/{}", asset()), served.clone()),
+        (format!("{NIGHTLY}/{}", afk_asset()), served_afk),
+        (format!("{NIGHTLY}/{}", afkd_asset()), served_afkd.clone()),
     ]);
     let req = install.request(Build::Release(Channel::Nightly), None, &releases);
 
@@ -414,21 +500,23 @@ fn a_tampered_checksum_replaces_nothing() {
     assert!(
         matches!(
             &fault,
-            SelfUpdateFault::Mismatch { expected, got, .. }
-                if *expected == listed && *got == sha256(&served)
+            SelfUpdateFault::Mismatch { url, expected, got }
+                if url.ends_with(&format!("/{}", afkd_asset()))
+                    && *expected == listed
+                    && *got == sha256(&served_afkd)
         ),
-        "the download's sum differs from the listed one, got {fault:?}"
+        "afkd's download differs from its listed sum, got {fault:?}"
     );
     let said = fault.to_string();
     assert!(
-        said.contains(&listed) && said.contains(&sha256(&served)),
+        said.contains(&listed) && said.contains(&sha256(&served_afkd)),
         "the fault names both sums: {said}"
     );
     assert!(said.contains("nothing was replaced"), "and says so: {said}");
     assert_eq!(
-        std::fs::read(&install.exe).unwrap(),
+        install.bodies(),
         installed,
-        "the installed binary is untouched"
+        "neither installed binary is touched"
     );
     assert_eq!(
         install.temps(),
@@ -464,9 +552,10 @@ fn no_stable_release_yet_points_at_the_nightly() {
 #[test]
 fn an_unlisted_platform_is_a_plain_fault() {
     let install = Install::new();
+    let [other_afk, other_afkd] = other_assets();
     let releases = Releases::serve(vec![(
         format!("{NIGHTLY}/SHA256SUMS"),
-        sums(&[(&"e".repeat(64), other_asset())]),
+        sums(&[(&"e".repeat(64), other_afk), (&"f".repeat(64), other_afkd)]),
     )]);
     let req = install.request(Build::Release(Channel::Nightly), None, &releases);
 
@@ -474,8 +563,8 @@ fn an_unlisted_platform_is_a_plain_fault() {
 
     let fault = done.unwrap_err();
     assert!(
-        matches!(&fault, SelfUpdateFault::NotListed { asset: listed, .. } if *listed == asset()),
-        "SHA256SUMS lists only the other platform, got {fault:?}"
+        matches!(&fault, SelfUpdateFault::NotListed { asset: listed, .. } if *listed == afk_asset()),
+        "SHA256SUMS lists only the other platform, so afk is the first missing, got {fault:?}"
     );
     assert_eq!(
         releases.paths(),
@@ -485,10 +574,47 @@ fn an_unlisted_platform_is_a_plain_fault() {
 }
 
 #[test]
+fn a_sums_file_missing_one_of_the_pair_names_it() {
+    for (listed, missing) in [(afk_asset(), afkd_asset()), (afkd_asset(), afk_asset())] {
+        let install = Install::new();
+        let installed = install.bodies();
+        let releases = Releases::serve(vec![(
+            format!("{NIGHTLY}/SHA256SUMS"),
+            sums(&[(&"a".repeat(64), &listed)]),
+        )]);
+        let req = install.request(Build::Release(Channel::Nightly), None, &releases);
+
+        let (done, downloading) = update(&req);
+
+        let fault = done.unwrap_err();
+        assert!(
+            matches!(&fault, SelfUpdateFault::NotListed { asset, .. } if *asset == missing),
+            "SHA256SUMS lists only {listed}, so {missing} is named, got {fault:?}"
+        );
+        assert!(
+            fault.to_string().contains(&missing),
+            "the message names {missing}: {fault}"
+        );
+        assert_eq!(
+            releases.paths(),
+            vec![format!("{NIGHTLY}/SHA256SUMS")],
+            "no binary is fetched when only {listed} is listed"
+        );
+        assert!(downloading.is_empty(), "nothing is announced");
+        assert_eq!(install.bodies(), installed, "nothing is replaced");
+        assert_eq!(
+            install.temps(),
+            Vec::<String>::new(),
+            "no temp file is left"
+        );
+    }
+}
+
+#[test]
 fn a_source_build_is_refused_before_any_request() {
     let install = Install::new();
-    let installed = std::fs::read(&install.exe).unwrap();
-    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION));
+    let installed = install.bodies();
+    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION), &afkd_script(NEW_VERSION));
     let mut req = install.request(Build::Source, None, &releases);
 
     let (done, _) = update(&req);
@@ -512,9 +638,9 @@ fn a_source_build_is_refused_before_any_request() {
 
     assert_eq!(releases.paths(), Vec::<String>::new(), "no request is made");
     assert_eq!(
-        std::fs::read(&install.exe).unwrap(),
+        install.bodies(),
         installed,
-        "the installed binary is untouched"
+        "the installed binaries are untouched"
     );
     assert_eq!(
         install.temps(),
@@ -525,9 +651,10 @@ fn a_source_build_is_refused_before_any_request() {
 
 #[test]
 fn a_package_managed_binary_is_refused_before_any_request() {
-    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION));
+    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION), &afkd_script(NEW_VERSION));
     let req = Request {
-        exe: PathBuf::from("/usr/bin/afkd"),
+        afk: PathBuf::from("/usr/bin/afk"),
+        afkd: PathBuf::from("/usr/bin/afkd"),
         build: Build::Release(Channel::Stable),
         channel: None,
         releases: Some(releases.base.clone()),
@@ -556,6 +683,31 @@ fn a_package_managed_binary_is_refused_before_any_request() {
 }
 
 #[test]
+fn an_afkd_in_a_package_managers_directory_is_refused_too() {
+    let install = Install::new();
+    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION), &afkd_script(NEW_VERSION));
+    let mut req = install.request(Build::Release(Channel::Nightly), None, &releases);
+    req.afkd = PathBuf::from("/usr/bin/afkd");
+
+    let (done, _) = update(&req);
+
+    let fault = done.unwrap_err();
+    assert!(
+        matches!(
+            &fault,
+            SelfUpdateFault::PackageManaged { exe, dir: "/usr/bin" } if exe == &req.afkd
+        ),
+        "a package-managed afkd is refused though afk is not, got {fault:?}"
+    );
+    assert_eq!(releases.paths(), Vec::<String>::new(), "no request is made");
+    assert_eq!(
+        install.temps(),
+        Vec::<String>::new(),
+        "no temp file is made"
+    );
+}
+
+#[test]
 fn an_unwritable_install_is_refused_before_any_request() {
     // SAFETY: `geteuid` takes no argument and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
@@ -563,9 +715,9 @@ fn an_unwritable_install_is_refused_before_any_request() {
         return;
     }
     let install = Install::new();
-    let installed = std::fs::read(&install.exe).unwrap();
+    let installed = install.bodies();
     // The install is also the newest, so only the refusal can stop the update.
-    let releases = Releases::release(NIGHTLY, &installed);
+    let releases = Releases::release(NIGHTLY, &installed.0, &installed.1);
     let req = install.request(Build::Release(Channel::Nightly), None, &releases);
     let mode = |bits| std::fs::Permissions::from_mode(bits);
     std::fs::set_permissions(install.bin(), mode(0o555)).unwrap();
@@ -586,9 +738,9 @@ fn an_unwritable_install_is_refused_before_any_request() {
     );
     assert_eq!(releases.paths(), Vec::<String>::new(), "no request is made");
     assert_eq!(
-        std::fs::read(&install.exe).unwrap(),
+        install.bodies(),
         installed,
-        "the installed binary is untouched"
+        "the installed binaries are untouched"
     );
 }
 
@@ -616,25 +768,112 @@ fn a_bad_releases_url_is_refused_before_any_request() {
 #[test]
 fn a_download_that_does_not_run_replaces_nothing() {
     let install = Install::new();
-    let installed = std::fs::read(&install.exe).unwrap();
-    let releases = Releases::release(NIGHTLY, b"\x00\x01");
+    let installed = install.bodies();
+    let releases = Releases::release(NIGHTLY, b"\x00\x01", b"\x00\x02");
     let req = install.request(Build::Release(Channel::Nightly), None, &releases);
 
     let (done, _) = update(&req);
 
     let fault = done.unwrap_err();
     assert!(
-        matches!(fault, SelfUpdateFault::DoesNotRun { .. }),
-        "a matching download that is no program does not run, got {fault:?}"
+        matches!(&fault, SelfUpdateFault::DoesNotRun { url, .. } if url.ends_with(&afk_asset())),
+        "a matching download that is no program does not run, naming afk's URL, got {fault:?}"
+    );
+    assert!(
+        fault.to_string().contains(&afk_asset()),
+        "the fault names the download that failed: {fault}"
     );
     assert!(
         fault.to_string().contains("nothing was replaced"),
         "the fault says nothing changed: {fault}"
     );
     assert_eq!(
-        std::fs::read(&install.exe).unwrap(),
+        install.bodies(),
         installed,
-        "the installed binary is untouched"
+        "the installed binaries are untouched"
+    );
+    assert_eq!(
+        install.temps(),
+        Vec::<String>::new(),
+        "no temp file is left"
+    );
+}
+
+#[test]
+fn a_missing_afkd_is_installed_next_to_afk() {
+    let install = Install::without_afkd();
+    // `afk` is already the release's, so only the missing `afkd` makes the pair differ.
+    let cli_body = std::fs::read(&install.afk).unwrap();
+    let daemon_body = afkd_script(OLD_VERSION);
+    let releases = Releases::release(NIGHTLY, &cli_body, &daemon_body);
+    let req = install.request(Build::Release(Channel::Nightly), None, &releases);
+
+    let (done, downloading) = update(&req);
+
+    assert_eq!(
+        done.unwrap(),
+        Done::Updated {
+            afk: install.afk.clone(),
+            afkd: install.afkd.clone(),
+            channel: Channel::Nightly,
+            from: OLD_VERSION.to_owned(),
+            to: OLD_VERSION.to_owned(),
+            copies: Vec::new(),
+        },
+        "a missing afkd is different, not newest"
+    );
+    assert_eq!(
+        std::fs::read(&install.afkd).unwrap(),
+        daemon_body,
+        "afkd is installed beside afk"
+    );
+    assert_eq!(mode_of(&install.afkd), 0o755, "and is executable by all");
+    assert_eq!(
+        std::fs::read(&install.afk).unwrap(),
+        cli_body,
+        "afk holds the served bytes"
+    );
+    assert_eq!(
+        releases.paths(),
+        release_paths(NIGHTLY),
+        "SHA256SUMS, afk then afkd are fetched"
+    );
+    assert_eq!(downloading.len(), 2, "two URLs are announced");
+    assert_eq!(
+        install.temps(),
+        Vec::<String>::new(),
+        "no temp file is left"
+    );
+}
+
+#[test]
+fn a_pair_of_different_versions_replaces_neither() {
+    let install = Install::new();
+    let installed = install.bodies();
+    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION), &afkd_script(OTHER_VERSION));
+    let req = install.request(Build::Release(Channel::Nightly), None, &releases);
+
+    let (done, _) = update(&req);
+
+    let fault = done.unwrap_err();
+    assert!(
+        matches!(
+            &fault,
+            SelfUpdateFault::VersionsDiffer { afk, afkd }
+                if afk == NEW_VERSION && afkd == OTHER_VERSION
+        ),
+        "the two --version lines differ, got {fault:?}"
+    );
+    let said = fault.to_string();
+    assert!(
+        said.contains(NEW_VERSION) && said.contains(OTHER_VERSION),
+        "the fault quotes both lines: {said}"
+    );
+    assert!(said.contains("nothing was replaced"), "and says so: {said}");
+    assert_eq!(
+        install.bodies(),
+        installed,
+        "neither installed binary is touched"
     );
     assert_eq!(
         install.temps(),
@@ -686,17 +925,38 @@ fn accept_within(listener: &UnixListener) -> std::os::unix::net::UnixStream {
     }
 }
 
-#[test]
-fn a_daemon_carries_on_with_its_services_after_the_update() {
-    // The daemon runs a copy of the binary, the one the update replaces; no descriptor of
-    // this process is open on it when it is run.
-    let install = TempDir::new().unwrap();
-    let root = install.path().canonicalize().unwrap();
-    std::fs::create_dir(root.join("bin")).unwrap();
-    let exe = root.join("bin").join("afkd");
-    copy_executable(&afkd_path(), &exe);
+/// A temp install of the real binaries: `<root>/bin/afk` and `<root>/bin/afkd`, copies of
+/// the built ones, planted so no descriptor of this process is open on either.
+fn real_install() -> (TempDir, PathBuf, PathBuf, PathBuf) {
+    let dir = TempDir::new().expect("the install's dir");
+    let root = dir
+        .path()
+        .canonicalize()
+        .expect("resolve the install's dir");
+    std::fs::create_dir(root.join("bin")).expect("mk its bin dir");
+    let afk = root.join("bin").join("afk");
+    let afkd = root.join("bin").join("afkd");
+    copy_executable(&afk_path(), &afk);
+    copy_executable(&afkd_path(), &afkd);
+    (dir, root, afk, afkd)
+}
 
-    let ticks_file = root.join("ticks");
+/// The built binaries each with a marker after its end, which ELF ignores, so the sums
+/// differ and both still run: the new release's `afk` and `afkd`.
+fn marked_release() -> (Vec<u8>, Vec<u8>) {
+    let mark = |path: PathBuf, text: &[u8]| {
+        let mut body = std::fs::read(path).expect("read a built binary");
+        body.extend_from_slice(text);
+        body
+    };
+    (
+        mark(afk_path(), b"\nafk self-update e2e release\n"),
+        mark(afkd_path(), b"\nafkd self-update e2e release\n"),
+    )
+}
+
+/// A home whose daemon runs a service that appends a line to `ticks_file` every 200 ms.
+fn ticking_home(ticks_file: &Path) -> TempDir {
     let service = format!(
         r"t :: service(interval) {{
   every 200ms
@@ -708,7 +968,17 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
 ",
         ticks_file.display()
     );
-    let home = dir_with_config(&format!("{}\n\n{service}", std_imports(&service)));
+    dir_with_config(&format!("{}\n\n{service}", std_imports(&service)))
+}
+
+#[test]
+fn a_daemon_carries_on_with_its_services_after_the_update() {
+    // The daemon runs a copy of the binary, the one the update replaces; no descriptor of
+    // this process is open on it when it is run.
+    let (_install, root, afk, exe) = real_install();
+
+    let ticks_file = root.join("ticks");
+    let home = ticking_home(&ticks_file);
     let daemon = spawn_headless_from(&exe, home.path(), &[], &[]);
     let pid = daemon.id();
     assert!(
@@ -736,13 +1006,13 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
     assert_eq!(exe_of(pid), path, "the daemon runs the installed binary");
     assert_eq!(exe_of(proxy_pid), path, "and so does its tool proxy");
 
-    // The new release: the same afkd with a marker after its end, which ELF ignores, so its
-    // sum differs and it still runs.
-    let mut served = std::fs::read(afkd_path()).unwrap();
-    served.extend_from_slice(b"\nafkd self-update e2e release\n");
-    let releases = Releases::release(NIGHTLY, &served);
+    // The new release: the same pair with a marker after each end, so the sums differ and
+    // both still run.
+    let (served_afk, served_afkd) = marked_release();
+    let releases = Releases::release(NIGHTLY, &served_afk, &served_afkd);
     let req = Request {
-        exe: exe.clone(),
+        afk: afk.clone(),
+        afkd: exe.clone(),
         build: Build::Release(Channel::Nightly),
         channel: None,
         releases: Some(releases.base.clone()),
@@ -765,6 +1035,7 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
         copies,
         vec![RunningCopy {
             pid,
+            exe: exe.clone(),
             args: Vec::new(),
             kind: CopyKind::Other,
         }],
@@ -819,12 +1090,69 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
     );
     assert_eq!(
         std::fs::read(&exe).unwrap(),
-        served,
+        served_afkd,
         "which holds the new release"
+    );
+    assert_eq!(
+        std::fs::read(&afk).unwrap(),
+        served_afk,
+        "and so does afk beside it"
     );
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, Duration::from_secs(30));
     assert_eq!(out.status.code(), Some(0), "the new daemon drains cleanly");
+}
+
+#[test]
+fn a_managed_afkd_copy_is_asked_to_restart() {
+    let (_install, root, afk, afkd) = real_install();
+    let ticks_file = root.join("ticks");
+    let home = ticking_home(&ticks_file);
+    // As the packaged unit starts it.
+    let daemon = spawn_headless_from(&afkd, home.path(), &["--managed"], &[]);
+    let pid = daemon.id();
+    assert!(
+        ticks_pass(&ticks_file, 0),
+        "the managed daemon runs its service before the update"
+    );
+
+    let (served_afk, served_afkd) = marked_release();
+    let releases = Releases::release(NIGHTLY, &served_afk, &served_afkd);
+    let req = Request {
+        afk,
+        afkd: afkd.clone(),
+        build: Build::Release(Channel::Nightly),
+        channel: None,
+        releases: Some(releases.base.clone()),
+        version: OLD_VERSION.to_owned(),
+        proxy: None,
+    };
+
+    let (done, _) = update(&req);
+
+    let Ok(Done::Updated { copies, .. }) = done else {
+        panic!("the update replaces the pair, got {done:?}");
+    };
+    let copy = copies
+        .iter()
+        .find(|copy| copy.pid == pid)
+        .unwrap_or_else(|| panic!("the managed daemon (pid {pid}) is a copy: {copies:?}"));
+    assert_eq!(copy.kind, CopyKind::Managed, "a --managed daemon restarts");
+    assert_eq!(copy.exe, afkd, "it ran the afkd path");
+    assert!(
+        copy.args.iter().any(|arg| arg == "--managed"),
+        "its args hold --managed: {:?}",
+        copy.args
+    );
+
+    ask_to_restart(pid).unwrap();
+    let out = wait_or_kill(daemon, Duration::from_secs(30));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "SIGTERM drains the managed daemon to a clean exit; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
@@ -834,7 +1162,7 @@ fn a_stable_release_missing_its_binary_is_a_plain_http_fault() {
     let install = Install::new();
     let releases = Releases::serve(vec![(
         format!("{STABLE}/SHA256SUMS"),
-        sums(&[(&sha256(&script(NEW_VERSION)), &asset())]),
+        pair_sums(&script(NEW_VERSION), &afkd_script(NEW_VERSION)),
     )]);
     let req = install.request(Build::Release(Channel::Stable), None, &releases);
 
@@ -842,8 +1170,8 @@ fn a_stable_release_missing_its_binary_is_a_plain_http_fault() {
 
     let fault = done.unwrap_err();
     assert!(
-        matches!(&fault, SelfUpdateFault::Http { status: 404, url } if url.ends_with(&asset())),
-        "the missing binary is its own 404, got {fault:?}"
+        matches!(&fault, SelfUpdateFault::Http { status: 404, url } if url.ends_with(&afk_asset())),
+        "the missing afk binary is its own 404, got {fault:?}"
     );
     assert!(
         !fault.to_string().contains("--nightly"),
@@ -851,8 +1179,8 @@ fn a_stable_release_missing_its_binary_is_a_plain_http_fault() {
     );
     assert_eq!(
         releases.paths(),
-        release_paths(STABLE),
-        "SHA256SUMS then the binary"
+        release_paths(STABLE)[..2],
+        "SHA256SUMS then afk, whose 404 stops the update before afkd"
     );
     assert_eq!(
         install.temps(),
@@ -865,8 +1193,8 @@ fn a_stable_release_missing_its_binary_is_a_plain_http_fault() {
 fn an_oversized_sums_file_is_refused() {
     // A server that answers SHA256SUMS with a megabyte is not an afkd release.
     let install = Install::new();
-    let installed = std::fs::read(&install.exe).unwrap();
-    let mut huge = sums(&[(&sha256(&script(NEW_VERSION)), &asset())]);
+    let installed = install.bodies();
+    let mut huge = pair_sums(&script(NEW_VERSION), &afkd_script(NEW_VERSION));
     huge.extend(std::iter::repeat_n(b'#', 1024 * 1024));
     let releases = Releases::serve(vec![(format!("{NIGHTLY}/SHA256SUMS"), huge)]);
     let req = install.request(Build::Release(Channel::Nightly), None, &releases);
@@ -884,9 +1212,9 @@ fn an_oversized_sums_file_is_refused() {
         "no binary is fetched"
     );
     assert_eq!(
-        std::fs::read(&install.exe).unwrap(),
+        install.bodies(),
         installed,
-        "the installed binary is untouched"
+        "the installed binaries are untouched"
     );
     assert_eq!(
         install.temps(),
@@ -903,7 +1231,7 @@ fn the_source_built_binary_says_so_and_fetches_nothing() {
         return;
     }
     let home = TempDir::new().expect("a home");
-    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION));
+    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION), &afkd_script(NEW_VERSION));
 
     let out = run_subcommand_args_with_env(
         home.path(),
@@ -1006,7 +1334,7 @@ fn the_manual_says_where_self_update_downloads_from() {
     let section = section.join("\n");
     // The URLs the cases above serve, relative to the base the manual names.
     for dir in [STABLE, NIGHTLY] {
-        for file in ["SHA256SUMS", "afkd-<arch>-linux"] {
+        for file in ["SHA256SUMS", "afk-<arch>-linux", "afkd-<arch>-linux"] {
             let url = format!("<base>{dir}/{file}");
             assert!(
                 section.contains(&url),

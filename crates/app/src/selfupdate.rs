@@ -1,16 +1,19 @@
-//! `afkd self-update`: replace the installed afkd with the newest release binary of its
-//! channel. The channel is the one the binary was built for, read from its build stamp, or
-//! the one a flag names. The release's `SHA256SUMS` names the newest binary of this
-//! machine's platform: when the installed binary already hashes to it, nothing else is
-//! fetched. Otherwise the binary is downloaded beside the installed one, checked against
-//! that sum, run once to read its version, and renamed over the installed one.
+//! `afk self-update`: replace the installed `afk` and `afkd` with the newest release
+//! binaries of their channel, as a pair at one version. The channel is the one the running
+//! binary was built for, read from its build stamp, or the one a flag names. The release's
+//! `SHA256SUMS` names the newest pair of this machine's platform: when both installed files
+//! already hash to their sums, nothing else is fetched, and a missing `afkd` counts as
+//! different. Otherwise each binary is downloaded beside its installed one and checked
+//! against its sum, both are run once to read their versions, which must be the same line,
+//! and `afkd` and then `afk` are renamed over the installed files.
 //!
 //! Every refusal comes before any request: a source build, a binary in a package manager's
-//! directory, and a directory self-update cannot write, which the temp file the download
-//! goes into probes. The files are fetched from the same anonymous URLs as the install
-//! script, under a base `AFKD_RELEASES_URL` replaces. The other running copies of the binary
-//! are found before the rename, while their `/proc` links still name its path: one a
-//! process manager runs is asked to drain, so its manager starts the new binary.
+//! directory, and a directory self-update cannot write, which the temp files the downloads
+//! go into probe. The files are fetched from the same anonymous URLs as the install
+//! script, under a base `AFKD_RELEASES_URL` replaces. The other running copies of both
+//! binaries are found before the renames, while their `/proc` links still name their
+//! paths: one a process manager runs is asked to drain, so its manager starts the new
+//! binary.
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
@@ -39,7 +42,11 @@ const NIGHTLY_TAG: &str = "nightly";
 /// The flag the process manager's unit starts the daemon with; only the run accepts it.
 const MANAGED_FLAG: &str = "--managed";
 
-/// The prefix of the temp file the download goes into, beside the installed binary.
+/// The file name of the daemon binary, beside the running `afk`.
+const AFKD_BINARY: &str = "afkd";
+
+/// The prefix of the temp files the downloads go into, beside the installed binaries; the
+/// target's file name and the pid follow, so the two never share a name.
 const TEMP_PREFIX: &str = ".afkd-self-update-";
 
 /// The mode the new binary is written with.
@@ -128,8 +135,10 @@ impl Build {
 /// One update, as asked: everything [`self_update`] reads, so a test builds it by hand.
 #[derive(Debug, Clone)]
 pub struct Request {
-    /// The binary to replace: the running one, its symlinks resolved.
-    pub exe: PathBuf,
+    /// The `afk` binary to replace: the running one, its symlinks resolved.
+    pub afk: PathBuf,
+    /// The `afkd` binary to replace: `afkd` in the running binary's directory.
+    pub afkd: PathBuf,
     /// What the running binary is.
     pub build: Build,
     /// The channel a flag named, if one did.
@@ -143,9 +152,9 @@ pub struct Request {
 }
 
 impl Request {
-    /// The request for the running binary: its path, `AFKD_RELEASES_URL` unchecked, so a
-    /// source build is refused as one whatever the variable holds, and the proxy the
-    /// environment names.
+    /// The request for the running binary: its path as `afk` and `afkd` beside it,
+    /// `AFKD_RELEASES_URL` unchecked, so a source build is refused as one whatever the
+    /// variable holds, and the proxy the environment names.
     ///
     /// # Errors
     ///
@@ -156,9 +165,11 @@ impl Request {
         version: String,
     ) -> Result<Self, SelfUpdateFault> {
         // On Linux this reads `/proc/self/exe`, whose target has its symlinks resolved.
-        let exe = std::env::current_exe().map_err(|source| SelfUpdateFault::Locate { source })?;
+        let afk = std::env::current_exe().map_err(|source| SelfUpdateFault::Locate { source })?;
+        let daemon = afk.parent().unwrap_or(Path::new("/")).join(AFKD_BINARY);
         Ok(Self {
-            exe,
+            afk,
+            afkd: daemon,
             build,
             channel,
             releases: std::env::var(RELEASES_URL_ENV).ok(),
@@ -171,24 +182,26 @@ impl Request {
 /// How an update ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Done {
-    /// The installed binary is the channel's newest: nothing was downloaded or changed.
+    /// Both installed binaries are the channel's newest: nothing was downloaded or changed.
     Newest {
         /// The channel checked.
         channel: Channel,
         /// The installed version line.
         version: String,
     },
-    /// The installed binary was replaced.
+    /// The installed pair was replaced.
     Updated {
-        /// The replaced binary's path.
-        exe: PathBuf,
-        /// The channel it is on now.
+        /// The replaced `afk`'s path.
+        afk: PathBuf,
+        /// The replaced `afkd`'s path.
+        afkd: PathBuf,
+        /// The channel they are on now.
         channel: Channel,
-        /// The version line it had.
+        /// The version line the running binary had.
         from: String,
-        /// The version line it has now.
+        /// The version line both have now.
         to: String,
-        /// The other processes that ran the replaced binary, found before the rename.
+        /// The other processes that ran either replaced binary, found before the renames.
         copies: Vec<RunningCopy>,
     },
 }
@@ -202,11 +215,13 @@ pub enum CopyKind {
     Other,
 }
 
-/// Another process that ran the binary when it was replaced.
+/// Another process that ran one of the binaries when it was replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningCopy {
     /// Its pid.
     pub pid: u32,
+    /// The binary it ran: the `afk` or the `afkd` path.
+    pub exe: PathBuf,
     /// Its arguments, without the program name.
     pub args: Vec<String>,
     /// What self-update does with it.
@@ -284,7 +299,7 @@ pub enum SelfUpdateFault {
         /// The most it may hold.
         cap: u64,
     },
-    /// `SHA256SUMS` does not list this machine's binary.
+    /// `SHA256SUMS` does not list one of this machine's binaries.
     #[error("{url} lists no {asset}, this machine's release binary; nothing was replaced")]
     NotListed {
         /// The `SHA256SUMS` URL.
@@ -325,7 +340,7 @@ pub enum SelfUpdateFault {
         /// Why the write failed.
         source: io::Error,
     },
-    /// The installed binary could not be read to compare it with the release.
+    /// An installed binary could not be read to compare it with the release.
     #[error("cannot read {} to compare it with the release ({source})", exe.display())]
     Read {
         /// The installed binary.
@@ -333,11 +348,24 @@ pub enum SelfUpdateFault {
         /// Why the read failed.
         source: io::Error,
     },
-    /// The verified download does not run on this machine.
-    #[error("the download does not run here: {reason}; nothing was replaced")]
+    /// A verified download does not run on this machine.
+    #[error("the download from {url} does not run here: {reason}; nothing was replaced")]
     DoesNotRun {
+        /// The URL of the binary that failed.
+        url: String,
         /// What running its `--version` did.
         reason: String,
+    },
+    /// The two downloads print different `--version` lines, so they are not one release.
+    #[error(
+        "the downloaded afk prints `{afk}` but the downloaded afkd prints `{afkd}`, so they are \
+         not one version; nothing was replaced"
+    )]
+    VersionsDiffer {
+        /// The `--version` line of the downloaded `afk`.
+        afk: String,
+        /// The `--version` line of the downloaded `afkd`.
+        afkd: String,
     },
     /// The running binary's path cannot be read.
     #[error("cannot find the running afkd binary ({source})")]
@@ -355,7 +383,7 @@ pub enum SelfUpdateFault {
     },
 }
 
-/// The temp file the download goes into, removed on drop unless it was renamed into place.
+/// The temp file a download goes into, removed on drop unless it was renamed into place.
 struct TempBinary {
     /// The file's path.
     path: PathBuf,
@@ -364,11 +392,13 @@ struct TempBinary {
 }
 
 impl TempBinary {
-    /// Creates the temp file beside `exe`, mode [`BINARY_MODE`], and the handle to write it
-    /// through. This is the probe for whether the binary's directory can be written.
+    /// Creates the temp file beside `exe`, named for it, mode [`BINARY_MODE`], and the
+    /// handle to write it through. This is the probe for whether the binary's directory can
+    /// be written.
     fn create(exe: &Path) -> Result<(Self, File), SelfUpdateFault> {
         let dir = exe.parent().unwrap_or(Path::new("/"));
-        let path = dir.join(format!("{TEMP_PREFIX}{}", std::process::id()));
+        let name = exe.file_name().unwrap_or_default().to_string_lossy();
+        let path = dir.join(format!("{TEMP_PREFIX}{name}-{}", std::process::id()));
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -407,38 +437,46 @@ impl Drop for TempBinary {
     }
 }
 
-/// Replaces `req.exe` with the newest release binary of its channel, unless it already is
-/// that binary. `downloading` is handed the binary's URL before the download starts.
+/// Replaces `req.afk` and `req.afkd` with the newest release binaries of their channel,
+/// unless both already are those binaries. `downloading` is handed each binary's URL, `afk`
+/// first, before its download starts.
 ///
 /// Every refusal and every fault that needs no request comes first, so a request is only
-/// made for an install self-update may replace.
+/// made for an install self-update may replace. The two downloads are each checked against
+/// their sum and run for their version, which must be the same line, before either file is
+/// replaced; then `afkd` is renamed into place, then `afk`.
 ///
 /// # Errors
 ///
 /// Returns a [`SelfUpdateFault`] for a refusal (a source build, a package manager's
 /// directory, a directory it cannot write), a bad `AFKD_RELEASES_URL`, an unknown platform,
-/// a failed or refused request, a download that does not match its sum or does not run, and
-/// a rename that fails. Nothing has been replaced then.
+/// a failed or refused request, a download that does not match its sum or does not run, two
+/// downloads of different versions, and a rename that fails. Nothing has been replaced
+/// then, unless the second rename, of `afk`, is the one that fails: `afkd` is new by then.
 pub fn self_update(req: &Request, downloading: &dyn Fn(&str)) -> Result<Done, SelfUpdateFault> {
     let Build::Release(built) = req.build else {
         return Err(SelfUpdateFault::SourceBuild);
     };
-    if let Some(dir) = package_manager_dir(&req.exe) {
-        return Err(SelfUpdateFault::PackageManaged {
-            exe: req.exe.clone(),
-            dir,
-        });
+    for exe in [&req.afk, &req.afkd] {
+        if let Some(dir) = package_manager_dir(exe) {
+            return Err(SelfUpdateFault::PackageManaged {
+                exe: exe.clone(),
+                dir,
+            });
+        }
     }
     let base = releases_base(req.releases.as_deref())?;
-    let asset = asset()?;
+    // `cli` is the `afk` binary and `daemon` the `afkd` one, named apart for the lints.
+    let (cli_asset, daemon_asset) = assets()?;
     let channel = req.channel.unwrap_or(built);
-    let (temp, mut file) = TempBinary::create(&req.exe)?;
+    let (cli_temp, cli_file) = TempBinary::create(&req.afk)?;
+    let (daemon_temp, daemon_file) = TempBinary::create(&req.afkd)?;
 
     let agent = agent_config(req.proxy.clone()).new_agent();
     let sums_url = release_url(&base, channel, SUMS_FILE);
     let sums = match get(&agent, &sums_url) {
         // Every release publishes its `SHA256SUMS`, so none at `latest` means no stable
-        // release yet. A 404 later, on the binary, is a broken release instead.
+        // release yet. A 404 later, on a binary, is a broken release instead.
         Err(SelfUpdateFault::Http { status: 404, .. }) if channel == Channel::Stable => {
             return Err(SelfUpdateFault::NoStable { url: sums_url });
         }
@@ -449,44 +487,87 @@ pub fn self_update(req: &Request, downloading: &dyn Fn(&str)) -> Result<Done, Se
     .limit(MAX_SUMS_BYTES)
     .read_to_string()
     .map_err(|err| body_fault(&sums_url, MAX_SUMS_BYTES, &err))?;
-    let Some(expected) = listed_sum(&sums, asset) else {
-        return Err(SelfUpdateFault::NotListed {
-            url: sums_url,
+    let listed = |asset: &'static str| {
+        listed_sum(&sums, asset).ok_or_else(|| SelfUpdateFault::NotListed {
+            url: sums_url.clone(),
             asset,
-        });
+        })
     };
-    if file_sum(&req.exe)? == expected {
+    let cli_expected = listed(cli_asset)?;
+    let daemon_expected = listed(daemon_asset)?;
+    if installed_sum(&req.afk)?.as_deref() == Some(cli_expected.as_str())
+        && installed_sum(&req.afkd)?.as_deref() == Some(daemon_expected.as_str())
+    {
         return Ok(Done::Newest {
             channel,
             version: req.version.clone(),
         });
     }
 
-    let url = release_url(&base, channel, asset);
-    downloading(&url);
-    let body = get(&agent, &url)?
+    let cli_url = release_url(&base, channel, cli_asset);
+    let daemon_url = release_url(&base, channel, daemon_asset);
+    for (url, temp, file, expected) in [
+        (&cli_url, &cli_temp, cli_file, &cli_expected),
+        (&daemon_url, &daemon_temp, daemon_file, &daemon_expected),
+    ] {
+        downloading(url);
+        download(&agent, url, temp, file, expected)?;
+    }
+    let version_line = |url: &String, temp: &TempBinary| {
+        version_of(&temp.path).map_err(|reason| SelfUpdateFault::DoesNotRun {
+            url: url.clone(),
+            reason,
+        })
+    };
+    let cli_version = version_line(&cli_url, &cli_temp)?;
+    let daemon_version = version_line(&daemon_url, &daemon_temp)?;
+    if cli_version != daemon_version {
+        return Err(SelfUpdateFault::VersionsDiffer {
+            afk: cli_version,
+            afkd: daemon_version,
+        });
+    }
+
+    // Read the copies before the renames: after one their `exe` links read `… (deleted)`.
+    let mut copies = running_copies(&req.afkd);
+    copies.extend(running_copies(&req.afk));
+    daemon_temp.rename_over(&req.afkd)?;
+    cli_temp.rename_over(&req.afk)?;
+    Ok(Done::Updated {
+        afk: req.afk.clone(),
+        afkd: req.afkd.clone(),
+        channel,
+        from: req.version.clone(),
+        to: cli_version,
+        copies,
+    })
+}
+
+/// Downloads `url` into `temp` through `file`, which it closes, and checks the download
+/// against the sum `expected`.
+fn download(
+    agent: &ureq::Agent,
+    url: &str,
+    temp: &TempBinary,
+    mut file: File,
+    expected: &str,
+) -> Result<(), SelfUpdateFault> {
+    let body = get(agent, url)?
         .into_body()
         .into_with_config()
         .limit(MAX_BINARY_BYTES)
         .reader();
-    let got = save(body, &mut file, &temp.path, &url)?;
+    let got = save(body, &mut file, &temp.path, url)?;
     // Close this process's write descriptor before the download is run.
     drop(file);
     if got != expected {
-        return Err(SelfUpdateFault::Mismatch { url, expected, got });
+        return Err(SelfUpdateFault::Mismatch {
+            url: url.to_owned(),
+            expected: expected.to_owned(),
+            got,
+        });
     }
-    let to = version_of(&temp.path).map_err(|reason| SelfUpdateFault::DoesNotRun { reason })?;
-
-    // Read the copies before the rename: after it their `exe` links read `… (deleted)`.
-    let copies = running_copies(&req.exe);
-    temp.rename_over(&req.exe)?;
-    Ok(Done::Updated {
-        exe: req.exe.clone(),
-        channel,
-        from: req.version.clone(),
-        to,
-        copies,
-    })
+    Ok(())
 }
 
 /// Asks the daemon `pid` to drain and exit, as `systemctl restart` does: its process
@@ -539,12 +620,13 @@ fn release_url(base: &str, channel: Channel, file: &str) -> String {
     }
 }
 
-/// This machine's release binary, by the names the release workflow publishes.
-fn asset() -> Result<&'static str, SelfUpdateFault> {
+/// This machine's release binaries, `afk` then `afkd`, by the names the release workflow
+/// publishes.
+fn assets() -> Result<(&'static str, &'static str), SelfUpdateFault> {
     use std::env::consts::{ARCH, OS};
     match (OS, ARCH) {
-        ("linux", "x86_64") => Ok("afkd-x86_64-linux"),
-        ("linux", "aarch64") => Ok("afkd-aarch64-linux"),
+        ("linux", "x86_64") => Ok(("afk-x86_64-linux", "afkd-x86_64-linux")),
+        ("linux", "aarch64") => Ok(("afk-aarch64-linux", "afkd-aarch64-linux")),
         (os, arch) => Err(SelfUpdateFault::Platform { arch, os }),
     }
 }
@@ -569,7 +651,8 @@ fn package_manager_dir(exe: &Path) -> Option<&'static str> {
 }
 
 /// The other processes running `exe`, each with what self-update does with it. A tool
-/// proxy is left out, and so is an entry `/proc` does not let this user read.
+/// proxy is left out, and so is an entry `/proc` does not let this user read. Each copy
+/// records `exe` as the binary it ran.
 fn running_copies(exe: &Path) -> Vec<RunningCopy> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
@@ -594,7 +677,12 @@ fn running_copies(exe: &Path) -> Vec<RunningCopy> {
                 _ => args,
             };
             let kind = copy_kind(&args)?;
-            Some(RunningCopy { pid, args, kind })
+            Some(RunningCopy {
+                pid,
+                exe: exe.to_owned(),
+                args,
+                kind,
+            })
         })
         .collect();
     copies.sort_by_key(|copy| copy.pid);
@@ -699,6 +787,17 @@ fn file_sum(exe: &Path) -> Result<String, SelfUpdateFault> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// The SHA-256 of the installed file at `path` in lowercase hex, or `None` when there is
+/// no such file: a missing sibling counts as different from the release.
+fn installed_sum(path: &Path) -> Result<Option<String>, SelfUpdateFault> {
+    match file_sum(path) {
+        Err(SelfUpdateFault::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            Ok(None)
+        }
+        sum => sum.map(Some),
+    }
+}
+
 /// The first line `<binary> --version` prints, or why it did not run.
 fn version_of(binary: &Path) -> Result<String, String> {
     let mut retries = 0;
@@ -743,6 +842,8 @@ fn version_of(binary: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     /// A sum of 64 hex digits, each `digit`.
@@ -897,9 +998,71 @@ mod tests {
     }
 
     #[test]
+    fn listed_sum_reads_each_binary_of_the_pair() {
+        let names = [
+            "afk-x86_64-linux",
+            "afkd-x86_64-linux",
+            "afk-aarch64-linux",
+            "afkd-aarch64-linux",
+        ];
+        let sums = ['1', '2', '3', '4'].map(sum);
+        let published = sums
+            .iter()
+            .zip(names)
+            .fold(String::new(), |mut out, (sum, name)| {
+                let _ = writeln!(out, "{sum}  {name}");
+                out
+            });
+        for (name, expected) in names.into_iter().zip(&sums) {
+            assert_eq!(
+                listed_sum(&published, name).as_ref(),
+                Some(expected),
+                "{name} reads its own sum"
+            );
+        }
+
+        let only_afk = format!("{}  afk-x86_64-linux\n", sum('1'));
+        assert_eq!(
+            listed_sum(&only_afk, "afkd-x86_64-linux"),
+            None,
+            "an afk line is not the afkd line"
+        );
+        assert_eq!(
+            listed_sum(&only_afk, "afk-x86_64-linux"),
+            Some(sum('1')),
+            "the afk line reads its own sum"
+        );
+        let only_afkd = format!("{}  afkd-x86_64-linux\n", sum('2'));
+        assert_eq!(
+            listed_sum(&only_afkd, "afk-x86_64-linux"),
+            None,
+            "an afkd line is not the afk line"
+        );
+        assert_eq!(
+            listed_sum(&only_afkd, "afkd-x86_64-linux"),
+            Some(sum('2')),
+            "the afkd line reads its own sum"
+        );
+    }
+
+    #[test]
+    fn the_assets_are_the_afk_and_afkd_of_this_machine() {
+        if let Ok((afk, afkd)) = assets() {
+            let arch = std::env::consts::ARCH;
+            assert_eq!(afk, format!("afk-{arch}-linux"), "the afk asset");
+            assert_eq!(afkd, format!("afkd-{arch}-linux"), "the afkd asset");
+        }
+    }
+
+    #[test]
     fn a_package_managers_directory_is_refused_by_component() {
         for (exe, dir) in [
+            ("/usr/bin/afk", "/usr/bin"),
             ("/usr/bin/afkd", "/usr/bin"),
+            (
+                "/nix/store/0c5ql3wbbxzhv4j5jgyws9fycgv8c4ac-afkd-0.2.598/bin/afk",
+                "/nix/store",
+            ),
             (
                 "/nix/store/0c5ql3wbbxzhv4j5jgyws9fycgv8c4ac-afkd-0.2.598/bin/afkd",
                 "/nix/store",
@@ -918,6 +1081,7 @@ mod tests {
             );
         }
         for exe in [
+            "/usr/local/bin/afk",
             "/usr/local/bin/afkd",
             "/home/u/.local/bin/afkd",
             "/usr/binx/afkd",

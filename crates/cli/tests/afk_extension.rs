@@ -21,8 +21,8 @@
 //!   [`DIRECTORY_MENTIONS`], and a pair that no longer matches fails the gate.
 //! - **A domain or a key path** (`app.afkd.sh`, `mcp_servers.afkd.command`, the binary's install
 //!   temp `.afkd.new`): a `.` and a letter follow.
-//! - **A field read off a value** (`self.afkd(…)`, `args.afkd`): the daemon's binary in a test
-//!   helper, as [`FIELDS`] lists them.
+//! - **A field read off a value** (`self.afkd(…)`, `args.afkd`, `req.afkd`): the daemon's
+//!   binary in a test helper or a self-update request, as [`FIELDS`] lists them.
 //!
 //! This file spells the old extension to forbid it, so it is outside its own walk.
 
@@ -39,12 +39,16 @@ const OLD: &str = ".afkd";
 const THIS_FILE: &str = "crates/cli/tests/afk_extension.rs";
 
 /// A field named for the daemon, read off a value, and what follows it: `self.afkd(…)` and
-/// `unit.afkd(…)` run the binary in the e2e helpers, and `args.afkd` names it in
-/// `tools/first-try`. The same word before a `:`, a `"` or the end is a file or a scope.
+/// `unit.afkd(…)` run the binary in the e2e helpers, `args.afkd` names it in
+/// `tools/first-try`, and `req.afkd` and `install.afkd` are the `afkd` path of a self-update
+/// request and of its test install. The same word before a `:`, a `"` or the end is a file or
+/// a scope.
 const FIELDS: &[(&str, &[char])] = &[
-    ("self", &['(']),
+    ("self", &['(', ')']),
     ("unit", &['(']),
     ("args", &[' ', ')', '}']),
+    ("req", &[' ', ')', ']', '`', '\n']),
+    ("install", &[')', ',', ']']),
 ];
 
 /// Each bare mention of afkd's own directories that neither a `/`, a `~` nor a following `/` or
@@ -290,6 +294,9 @@ fn a_directory_a_marker_a_domain_and_a_field_are_not_hits() {
         "unit.afkd(&[\"run\", service])",
         "{args.afkd}",
         "built = args.afkd is None",
+        "for exe in [&req.afk, &req.afkd] {",
+        "installed_sum(&req.afkd)?",
+        "std::fs::read(&install.afkd).unwrap()",
     ] {
         assert!(hits(text).is_empty(), "{text}: {:?}", hits(text));
     }
