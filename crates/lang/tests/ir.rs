@@ -10,8 +10,8 @@ use afkd_lang::consts::ProcRef;
 use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
 use afkd_lang::ir::{
     Arg, Callee, Code, DefRef, Else, Expr, Iter, Kind, Origin, ParallelBody, Param, Part, Pattern,
-    Place, PluginConfig, Program, Quote, Setting, SettingValue, Settings, ShellLine, ShellPart,
-    Stmt, StmtKind,
+    Place, PluginConfig, Program, Quote, SendReply, Setting, SettingValue, Settings, ShellLine,
+    ShellPart, Stmt, StmtKind,
 };
 use afkd_lang::{Entries, Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 
@@ -488,6 +488,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
             prompt: Box::new(Expr::Value(text("Implement the next item in TODO.md."))),
             settings: vec![],
             tools: None,
+            reply: SendReply::Own,
         }
     );
     let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();

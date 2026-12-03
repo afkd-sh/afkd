@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
-use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg, ToolItems, ToolList};
+use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg, SendReply, ToolItems, ToolList};
 use afkd_lang::{two_tools_fault, written_name, Agent, ReplyShape, Value};
 use serde::{Deserialize, Serialize};
 
@@ -65,7 +65,14 @@ impl Evaluator<'_, '_> {
     /// is a result (§9.3): `Ok` of the reply's value, or `Err` of why the send failed, never
     /// a fault of its own, but for a setting's value that fails the run as a made agent's
     /// does, or a stop that came while it waited its turn. Every send folds what it spent
-    /// into the run's sums, its agent's and its conversation's.
+    /// into the run's sums, its agent's and its conversation's. A call that names its reply
+    /// type, `agent[T](prompt)`, runs a clone of the agent whose reply is `reply`'s: `T`, or
+    /// text for `Text`; the agent's own holds for `Own`. The clone keeps the agent's name, so
+    /// its conversations and spend are the agent's, and a session's turn is unchanged.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a send is its target, prompt, settings, tools and reply type, in the run's context"
+    )]
     pub(super) fn send(
         &self,
         frame: &mut Frame,
@@ -73,6 +80,7 @@ impl Evaluator<'_, '_> {
         prompt: &Expr,
         settings: &[MadeArg],
         tools: Option<&ToolList>,
+        reply: &SendReply,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
         let (identity, made, session) = match self.eval(frame, agent, ctx)? {
@@ -100,15 +108,27 @@ impl Evaluator<'_, '_> {
             }),
         };
         let made = made.map(|made| Arc::clone(&made.agent));
-        let made = if settings.is_empty() {
+        let made = if settings.is_empty() && matches!(reply, SendReply::Own) {
             made
         } else {
             // An unknown agent is `run_agent`'s to report.
             match made.as_deref().or_else(declared) {
-                Some(base) => Some(Arc::new(
-                    afkd_lang::agent_for_call(base, settings, values)
-                        .map_err(|message| frame.fault(message))?,
-                )),
+                Some(base) => {
+                    let mut called = if settings.is_empty() {
+                        base.clone()
+                    } else {
+                        afkd_lang::agent_for_call(base, settings, values)
+                            .map_err(|message| frame.fault(message))?
+                    };
+                    // The reply type the call names takes the place of the agent's for this
+                    // call alone.
+                    match reply {
+                        SendReply::Own => {}
+                        SendReply::Text => called.reply = None,
+                        SendReply::Typed(shape) => called.reply = Some(ReplyShape::clone(shape)),
+                    }
+                    Some(Arc::new(called))
+                }
                 None => made,
             }
         };

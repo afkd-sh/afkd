@@ -9,7 +9,8 @@
 //! each `Err`'s message to a file. The test reads all three back. `Bad_File` and its fields
 //! are described by `///` lines, so the schema carries the descriptions. One more claude leg
 //! sends through a proc that takes the agent by its written type,
-//! `claude.Agent[list[Bad_File]]`.
+//! `claude.Agent[list[Bad_File]]`, and another asks an untyped agent for that type in the
+//! call, `ask plain[list[Bad_File]](question)`.
 //!
 //! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
 //! sentinel guard makes only the first run do work.
@@ -339,6 +340,62 @@ worker :: service(interval) {{
         seen_schema(dir.path()),
         schema(&lines),
         "the agent's own schema"
+    );
+}
+
+#[test]
+fn a_call_that_names_its_reply_type_hands_the_cli_that_schema_on_an_untyped_agent() {
+    // `plain` declares no reply type: the call's `[list[Bad_File]]` is the one the CLI is
+    // handed with `--json-schema`, and the fitting answer decodes into it.
+    let dir = dir_with_config("");
+    let stub = claude_stub(dir.path());
+    let config = format!(
+        r#"import "afkd"; import "std:int"; import "svc:interval"; import "ai:claude"
+
+{BAD_FILE}
+
+plain :: agent(claude) {{ timeout 5m }}
+
+worker :: service(interval) {{
+  every     100ms
+  work_dir  "{root}"
+  keep_runs Always
+  jail      unconfined
+
+  on_run proc(run: afkd.Run) {{
+    match sh("test ! -f done.marker") {{
+      Ok(_) => {{
+        question := "right"
+        match ask plain[list[Bad_File]](question) {{
+          Ok(found) => {{
+            for bad in found {{
+              $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{int.to_str(bad.lines["日本"] ?? 0)}} #{{int.to_str(len(bad.lines))}} >> {VALUES}
+            }}
+          }}
+          Err(e) => $ echo #{{question}} #{{e.message}} >> {ERRORS}
+        }}
+        $ touch done.marker
+      }}
+      Err(_) => {{ }}
+    }}
+  }}
+}}
+"#,
+        root = dir.path().display(),
+    );
+    std::fs::write(daemon_afk(dir.path()), config).expect("write config");
+
+    let (values, errors) = run(dir.path(), stub.path());
+    assert_eq!(
+        values, FITTING_LINES,
+        "the reply decodes into the call's type"
+    );
+    assert_eq!(errors, "", "the reply fits");
+    let lines = json!({"type": "object", "additionalProperties": {"type": "integer"}});
+    assert_eq!(
+        seen_schema(dir.path()),
+        schema(&lines),
+        "the call's own schema"
     );
 }
 

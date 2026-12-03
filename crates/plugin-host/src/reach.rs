@@ -349,6 +349,7 @@ fn expr_refs(
             prompt,
             settings,
             tools,
+            reply: _,
         } => {
             tool_item_refs(tools.as_ref(), config, refs, seen_workflows);
             expr_refs(agent, config, refs, seen_workflows);

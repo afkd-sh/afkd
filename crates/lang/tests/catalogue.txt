@@ -2803,6 +2803,12 @@ writer :: agent(scribe) -> list[str] { model "scribe-2" }
                            ^^^^^^^^^
   note: an agent of a plugin's worker kind replies with text
   hint: drop the -> and its type
+== check/plugin_agent_call_names_a_reply_type ==
+daemon.afk:6:18: error: only a claude or codex agent declares its reply type
+  _ = ask writer[int]("draft the notes")
+                 ^^^
+  note: an agent of a plugin's worker kind replies with text
+  hint: drop the brackets: ask writer(…)
 == check/plugin_member_of_another_role ==
 daemon.afk:4:11: error: kanban.comment is an action of plugin kanban, not a value
   post := kanban.comment

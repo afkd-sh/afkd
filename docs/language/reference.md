@@ -3736,16 +3736,16 @@ critic :: agent(claude) {
 ### 7.3 Calling an agent
 
 ```text
-ask  = 'ask' call
-call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
+ask  = 'ask' postfix [ '[' type ']' ] '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 ```
 
 `ask` is a reserved word (§1.6) that stands only in front of a call to an agent or a session, and binds to that call alone (§3.1). A call that runs an agent for minutes at a cost is marked where it is written, so it reads differently from a proc call that builds a string.
 
-`ask critic(prompt)` runs the agent once on `prompt`, a `str`, and returns a `result[T, claude.Error]`, `result[T, codex.Error]` for codex: `Ok` of its reply, a `T` for an agent made `claude.agent[T](…)` and the final message as a `str` otherwise, or `Err` of why it failed (§7.4).
+`ask critic(prompt)` runs the agent once on `prompt`, a `str`, and returns a `result[T, claude.Error]`, `result[T, codex.Error]` for codex: `Ok` of its reply, a `T` for an agent made `claude.agent[T](…)`, or named by the call, `ask critic[T](prompt)`, and the final message as a `str` otherwise, or `Err` of why it failed (§7.4).
 
 - **The prompt** is the first argument, passed by position. No prompt, a named one or a prompt of another type is §3.7's argument error, naming the agent as the call writes it.
 - **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, each typed as its setting is (§7.2): `ask critic(prompt, model="opus", effort=High, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again, so `tools=[ ]` takes the agent's tools away for one call (§7.6). Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
+- **The reply type of one call.** A `[T]` right after the callee, `ask critic[Report](prompt)`, `ask c.critic[T](prompt)` or `ask chat[T](prompt)`, names the type this call's reply has, as `claude.agent[T](…)` does for an agent (§7.4): the CLI is handed `T`'s schema, the reply decodes into it and fails as a typed agent's does, and the call returns `result[T, claude.Error]`. `T` is any type a reply may be, `str` included: `ask critic[str](prompt)` hands no schema and replies in text. The `[T]` wins over the agent's reply type for that call alone, as a `model` wins over the agent's setting, so on an agent declared `-> list[Bad_File]`, `ask finder[str](p)` replies in text and `ask finder(p)` in `list[Bad_File]` again. A call without brackets keeps its agent's own reply type. Only an `ask` takes the brackets, and brackets whose type's head names a value stay an index: `ask crew[i](prompt)` and `ask crew[0](prompt)` read an element of `crew`. A type parameter of the proc around the call is not a reply type here, as in `claude.agent[T](…)`.
 - **Known when it runs.** A setting's value may be any expression of its type, a parameter or a local included. One §7.2 refuses is an error where load knows it, as a `timeout` of `0s` written in, and fails the run when the call runs otherwise, as a local agent's does (§7.1).
 - The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`ask c.critic(prompt)`), or a session (§7.5), `ask chat(prompt)`.
 - **`ask` and its call.** `ok(ask critic(p)) ?? ""` falls back on the reply, `match ask critic(p) { … }` matches it as a statement or as a value, and `ask c.critic(p).cost` reads the field off the result (§3.1). A callee that is itself a call, or has one in its field or index chain, is written in parentheses, `ask (pick())(prompt)` or `ask (crew().critic)(prompt)`.
@@ -3796,6 +3796,7 @@ _ = ask builder("Summarise what changed for the changelog")
 - `codex.Effort has no member "Max"`. Hint: `its members are Minimal, Low, Medium, High and Xhigh` (§7.2).
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of critic takes a claude.Effort`.
 - `writer takes no tools`, for `tools` at a call to an agent of a plugin kind (§7.6).
+- `only a claude or codex agent declares its reply type`, at the brackets of `ask writer[int](p)` on an agent of a plugin kind, for any type, `str` too, with the note `an agent of a plugin's worker kind replies with text`. Hint: `drop the brackets: ask writer(…)`. A type that is not JSON data is §7.4's `a reply is JSON data, not a duration`, at the brackets.
 - `timeout must be longer than 0s`, for a `timeout` of `0s` or below known at load. Hint: `write a duration above 0s, such as 30m`.
 - Fails the run, for a `timeout` known only when the call runs: `timeout must be longer than 0s`.
 - `local "notes" is not callable`, for a value that is neither an agent nor a session, with §3.7's note. For a `T?`, `cannot call maybe, a claude.Session?, which may be nil`, with the check-or-fallback hint of §2.6.
@@ -3805,9 +3806,9 @@ _ = ask builder("Summarise what changed for the changelog")
 
 ### 7.4 Results and spend
 
-A call returns a result of its agent kind (§2.13): `result[T, claude.Error]` for a claude agent, `result[T, codex.Error]` for codex, with `T` the agent's reply type. A plugin's worker kind returns `result[echoer.Reply, echoer.Error]` when its manifest declares reply fields, `echoer.Deep_Reply` for its kind `deep`, and `result[str, echoer.Error]` when it declares none. The type is known at load from the call that made the agent, so a call through a parameter, a local or a loop variable has it too.
+A call returns a result of its agent kind (§2.13): `result[T, claude.Error]` for a claude agent, `result[T, codex.Error]` for codex, with `T` the call's `[T]` (§7.3), else the agent's reply type. A plugin's worker kind returns `result[echoer.Reply, echoer.Error]` when its manifest declares reply fields, `echoer.Deep_Reply` for its kind `deep`, and `result[str, echoer.Error]` when it declares none. The type is known at load from the call that made the agent, so a call through a parameter, a local or a loop variable has it too.
 
-- **`Ok`** holds the reply: the agent's type for an agent made `claude.agent[T](…)`, the final message as a `str` otherwise. A plugin kind's reply type holds `value`, the plugin's answer as a `str`, and the fields its manifest's `[[kind.reply]]` tables declare, each of its declared type and at its zero when the plugin did not report it. Reading any other field is an error.
+- **`Ok`** holds the reply: the call's `[T]`, else the agent's type for an agent made `claude.agent[T](…)`, the final message as a `str` otherwise. A plugin kind's reply type holds `value`, the plugin's answer as a `str`, and the fields its manifest's `[[kind.reply]]` tables declare, each of its declared type and at its zero when the plugin did not report it. Reading any other field is an error.
 - **`Err`** holds the kind's error (§2.9), whose `message` says why the call failed: `timed out after 20m`, `stopped at its turn limit`, a reply that does not fit its type (below), or `no reply: ` and the reason the agent's CLI gave, `no reply` alone when it gave none.
 - A result is read with `match`, `ok(…) ??`, `result.is_ok` or `result.is_err` (§14.26) and has no fields (§2.13): a call's `value`, `error`, `session` and `ok` are errors whose hints write the `match`. A plugin kind's reply is an ordinary value (§2.8): stored, passed, returned, and copied like every value. Its fields are read-only, and it never compares.
 
@@ -3880,6 +3881,32 @@ audit :: proc() -> int {
 - **Descriptions.** A described struct, enum or field has its text as `"description"` on the struct's `$defs` entry, on the enum's schema and on the field's property: `"path": {"type": "string", "description": "The file's path, from the repo root."}`. A field whose type is a struct keeps its own beside the `$ref`, and one around an optional, a list or a map sits on that, outside its type's. A member that carries values has its text on its case, and the described members that carry nothing have theirs as `name: text` lines, one each, on the string case, or on a plain enum's schema after its own text and a blank line. A field whose type is a described enum, as `level` above, has the two in one text, the field's first and a blank line between, or the enum's alone when the field has none. A place written as a described type alias (§2.14), the reply type itself, a field's type, a list's or map's item or a type under `?`, has the alias's text there too, after the field's and before the enum's, a blank line between each: with `/// Who signs off.` above `Signer :: str`, `signer: Signer` is `{"type": "string", "description": "Who signs off."}`. Both forms carry them: codex's strict form takes a `"description"` everywhere the open form has one.
 - **The value** is the `Ok`'s `T`, read with `match` or `ok(…) ??`. A reply decodes into the member it names: `"Approve"` into `Approve`, `{"Change": ["rename x"]}` into `Change(["rename x"])`.
 - **A reply that does not fit** is a failed call. The reply is decoded whole or not at all: an answer in text instead of the type, text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction, a word that is not a member of the enum and an object that names no member that carries values each give an `Err`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The call's cost, turns and time still count to its agent's fields, and its node in the run tree is failed.
+
+A call names its reply type itself with a `[T]` after the callee, `ask finder[list[Bad_File]](…)`, on an agent that declares none, or to take another for that call (§7.3). Claude takes a new schema on each turn of a resumed conversation, so a session's turns each name their own (§7.5):
+
+<!-- validate: decl -->
+```afk
+Bad_File :: struct {
+  /// The file's path, from the repo root.
+  path: str,
+  /// Why it is invalid, in one sentence.
+  reason: str,
+}
+
+finder :: agent(claude) { model "sonnet" }
+
+audit :: proc() -> int {
+  match ask finder[list[Bad_File]]("Find every invalid file in the dir — 無効なファイル") {
+    Ok(files) => {
+      for bad in files {
+        $ echo #{bad.path}: #{bad.reason}
+      }
+      len(files)
+    }
+    Err(e) => fail("finder: #{e.message}")
+  }
+}
+```
 
 A reply of an enum whose members carry values names one member, and a `match` reads what it carries. `reviewer` below is handed `{"anyOf": [{"type": "string", "enum": ["Approve"]}, {"type": "object", "properties": {"Change": {"type": "array", "items": {"type": "string"}}}, "required": ["Change"], "additionalProperties": false, "description": "It goes in once these change, one line each."}, …], "description": "What the reviewer decided."}` as `Verdict`'s `$defs` entry, and replies `"Approve"`, `{"Change": ["rename x"]}` or `{"Reject": "it breaks the build"}`:
 
@@ -3955,7 +3982,7 @@ The `session` setting says which conversation a call to the agent continues:
 - **No key** makes a new conversation that lasts as long as the run. Nothing else can name it.
 - **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `Per_Item` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
 - **A local agent** (§7.1) keeps no conversation across runs, so a session made on one takes no key; with none it is a conversation that lasts the run, as any keyless session is.
-- **Calling.** `ask chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `ask chat(prompt, effort=High)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
+- **Calling.** `ask chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `ask chat(prompt, effort=High)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting. A turn's `[T]` (§7.3), `ask chat[Report](prompt)`, holds for that turn only: the conversation goes on, and the next turn names another type or none, replying with the agent's own.
 - **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). Its fields are its kind's spend, summed over the calls on its conversation this run (§7.4), and it does not interpolate. `==` is true when two name the same conversation, so two `claude.session(coder)` are never equal.
 - **Turns.** Within a run, calls on one conversation run one at a time, whichever handle each goes through, in the order they start. A `parallel` branch cancelled while it waits its turn ends without calling the agent.
 - **Plugin kinds** have no sessions: `<leaf>.session(…)` on a plugin with worker kinds is an error, and a manifest may not name an action `session` (§13.5).

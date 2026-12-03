@@ -45,6 +45,13 @@ repo_only :: jail {
   env        "HOME", "PATH", "ANTHROPIC_API_KEY" // the agents' login, CLI and key
 }
 
+// ---- What the reviewer answers ----------------------------------------------------
+// A reply type is JSON data: an enum whose member carries a value is one.
+Verdict :: enum {
+  Approve,
+  Reject(str),
+}
+
 // ---- A reusable proc ------------------------------------------------------------
 // A named, typed sequence of statements that services (or other procs) call. A proc
 // has no context of its own: it runs in its caller's `work_dir`, `env` and jail.
@@ -76,11 +83,18 @@ ship_task :: proc() {
       }
     }
 
-    // 3) Review before handing the work off, with the read-only reviewer.
-    match ask agents.reviewer(
+    // 3) Review before handing the work off, with the read-only reviewer. A `[Verdict]`
+    // after the callee names the type of this call's reply: the CLI is handed its schema
+    // and the answer decodes into it, where `ask agents.reviewer(…)` replies in text.
+    match ask agents.reviewer[Verdict](
       "Review the diff for correctness and clarity. Be strict: do not modify anything.",
     ) {
-      Ok(_) => {}
+      Ok(verdict) => {
+        match verdict {
+          Approve => {}
+          Reject(why) => fail("the reviewer refused it: #{why}")
+        }
+      }
       Err(e) => fail("reviewer: #{e.message}")
     }
   }

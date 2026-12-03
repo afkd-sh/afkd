@@ -53,7 +53,7 @@ run_check :: proc(target: str) -> Check {
 ///
 /// Returns the answer, or why there is none.
 ask_explorer :: proc(question: str) -> str {
-  explorer := claude.agent[str](model="sonnet", allow=["Read", "Grep"])
+  explorer := claude.agent(model="sonnet", allow=["Read", "Grep"])
   match ask explorer(question) {
     Ok(answer) => answer
     Err(e) => "the explorer gave no answer: #{e.message}"

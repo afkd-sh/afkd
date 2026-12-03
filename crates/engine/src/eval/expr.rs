@@ -278,7 +278,8 @@ impl Evaluator<'_, '_> {
                 prompt,
                 settings,
                 tools,
-            } => self.send(frame, agent, prompt, settings, tools.as_ref(), ctx)?,
+                reply,
+            } => self.send(frame, agent, prompt, settings, tools.as_ref(), reply, ctx)?,
             Expr::Shell(line) => process(self.dollar_value(frame, line, ctx)?),
             Expr::Fail(reason) => return Err(self.fail(frame, reason.as_deref(), ctx)),
         };

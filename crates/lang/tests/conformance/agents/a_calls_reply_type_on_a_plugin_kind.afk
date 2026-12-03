@@ -1,0 +1,32 @@
+// case: fail
+// spec: 7.3, 7.4
+// Only a claude or codex agent declares its reply type, a call's included: brackets after the
+// callee of a call to a plugin's worker kind, whatever they hold, `str` too, are an error at
+// the brackets whose hint writes the call without them. A reply is JSON data, and the
+// brackets mean something only on an agent or a session. An index whose head is a value stays
+// an index: an agent read out of a list may be nil.
+import "afkd"; import "svc:manual"; import "ai:claude"
+import "@test/scribe"
+
+writer :: agent(scribe) { model "scribe-2" }
+plain :: agent(claude) { model "sonnet" }
+
+echo :: proc(x: str) -> str {
+  x
+}
+
+site :: service(manual) {
+  jail unconfined
+  on_run proc(_run: afkd.Run) {
+    p := "draft the notes — メモ ✓"
+    _ = ask writer[int](p) // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: ask writer(…)
+    _ = ask writer[str](p) // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: ask writer(…)
+    _ = ask plain[duration](p) // error: a reply is JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+    f := echo
+    _ = ask f[int](p) // error: ask takes a call to an agent or a session
+    crew := [plain, plain]
+    i := 1
+    _ = ask crew[i](p) // error: cannot call crew[i], a claude.Agent?, which may be nil // hint: crew[i] may be nil: give a fallback with crew[i] ?? …, or copy it into a local and check that: x := crew[i], then if x != nil { … }
+    _ = ask crew[0](p) // error: cannot call crew[0], a claude.Agent?, which may be nil // hint: crew[0] may be nil: give a fallback with crew[0] ?? …, or copy it into a local and check that: x := crew[0], then if x != nil { … }
+  }
+}

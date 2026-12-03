@@ -100,6 +100,10 @@ pub struct Checked {
     /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
     /// name: what the IR builder hands the engine to decode a reply with.
     pub(crate) agent_replies: HashMap<(FileId, Span), ReplyShape>,
+    /// The reply type each asked call names, `ask critic[T](prompt)` (§9.3), by the whole
+    /// callee's file and span, `critic[T]`: its shape, or `None` for text, `[str]`. A call that
+    /// names none is not in it.
+    pub(crate) call_replies: HashMap<(FileId, Span), Option<ReplyShape>>,
     /// Each local that a call makes an agent for, `writer := claude.agent(…)` (§9.1), by
     /// its file and name, with the block that declares its settings: what tells the IR
     /// builder, which has no types, the call from a proc's, and what a hint writes.
@@ -446,6 +450,8 @@ struct Checker<'a> {
     joins: HashMap<(FileId, Span), Vec<(&'a Expr, Type)>>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
+    /// The reply type each asked call names, by the whole callee's file and span.
+    call_replies: HashMap<(FileId, Span), Option<ReplyShape>>,
     /// Each local a call makes an agent for, by its file and name, with the block that
     /// declares its settings.
     made_agents: HashMap<(FileId, Span), String>,
@@ -984,7 +990,7 @@ enum Callee<'a> {
     Value(Arc<ProcSig>),
     /// An agent or a session (§9.3): the signature its prompt and the settings the call
     /// sets for itself bind against, the agent's kind, and what it is.
-    Agent(Rc<Signature>, Option<FoundKind>, Askable),
+    Agent(Rc<Signature>, Option<FoundKind>, Askable, AgentKind),
     /// A member of a plugin with no schema, or a callee already reported: its arguments
     /// are only typed.
     Open,
@@ -1112,6 +1118,7 @@ impl<'a> Checker<'a> {
             join_operands: HashSet::new(),
             joins: HashMap::new(),
             agent_replies: HashMap::new(),
+            call_replies: HashMap::new(),
             made_agents: HashMap::new(),
             decode_shapes: HashMap::new(),
             reads_into: HashMap::new(),
@@ -3834,7 +3841,16 @@ impl<'a> Checker<'a> {
                 let shown = self.text(sc.file, callee.span);
                 let form = format!("{ask}{shown}(…)");
                 // An agent's reply is what its call gives, so the call names it.
-                let who = if self.agent_calls.contains(&(sc.file, callee.span)) {
+                // A callee with its reply type, `critic[T]`, is an agent's by its base.
+                let agent = match &callee.kind {
+                    ExprKind::Index { base, .. }
+                        if self.call_replies.contains_key(&(sc.file, callee.span)) =>
+                    {
+                        base.span
+                    }
+                    _ => callee.span,
+                };
+                let who = if self.agent_calls.contains(&(sc.file, agent)) {
                     form.clone()
                 } else {
                     shown.to_owned()
@@ -7291,13 +7307,25 @@ impl<'a> Checker<'a> {
         // (§3.7), and a proc's hold the types of its type parameters, `first[int](xs)`
         // (§8.7): the call is checked against the function or the proc, and a decode kept by
         // the whole callee, which the IR builder looks it up by.
+        // The brackets of an asked call's callee, `ask critic[T](prompt)`, hold the call's
+        // reply type (§9.3) when the resolver read them as one: the call is checked against
+        // the agent or the session, and the bracket judged by `call_reply`.
         let whole = callee.span;
+        let mut reply = None;
         let (callee, bracket) = match &callee.kind {
             ExprKind::Index { base, index }
                 if self.std_callee(sc, base).is_some_and(|f| f.takes_a_type())
                     || self.named_proc(sc, base).is_some() =>
             {
                 (&**base, Some(&**index))
+            }
+            ExprKind::Index { base, index }
+                if self.asked.contains(&(sc.file, expr.span))
+                    && ast::agent_callee(expr).is_none()
+                    && self.resolved.type_args.contains_key(&(sc.file, index.span)) =>
+            {
+                reply = Some(&**index);
+                (&**base, None)
             }
             _ => (callee, None),
         };
@@ -7392,7 +7420,7 @@ impl<'a> Checker<'a> {
         // An agent or a session runs only under an `ask`, and an `ask` stands only before
         // one (§7.3). The call is still bound and typed, so it raises the one error.
         match &found {
-            Callee::Agent(_, _, what) if !self.asked.contains(&(sc.file, expr.span)) => {
+            Callee::Agent(_, _, what, _) if !self.asked.contains(&(sc.file, expr.span)) => {
                 self.not_asked(sc, callee, args, *what);
             }
             Callee::Agent(..) | Callee::Open => {}
@@ -7467,8 +7495,20 @@ impl<'a> Checker<'a> {
                 self.called(sc, To::AnyProc(Arc::clone(&sig)));
                 (Rc::new(value_sig(&sig)), None, Words::Resolver)
             }
-            Callee::Agent(sig, found, _) => {
+            Callee::Agent(sig, found, _, kind) => {
                 self.agent_calls.insert((sc.file, callee.span));
+                // The call's own reply type takes the place of the agent's, in the result.
+                let shown = self.text(sc.file, callee.span);
+                let named =
+                    reply.and_then(|index| self.call_reply(sc.file, whole, index, &kind, shown));
+                let sig = match named {
+                    Some(ty) => {
+                        let result =
+                            Type::Result(Box::new(ty), Box::new(Type::Error(kind.error())));
+                        Rc::new(call_sig(found.as_ref(), result, self.program.agents))
+                    }
+                    None => sig,
+                };
                 // A call with no `ask` is the one error already: it never runs, so it
                 // is not judged for a jail.
                 let asked = self.asked.contains(&(sc.file, expr.span));
@@ -8485,7 +8525,7 @@ impl<'a> Checker<'a> {
         let found = self.agent_kind_found(kind);
         let reply = agent_result(kind, reply, found.as_ref());
         let sig = call_sig(found.as_ref(), reply, self.program.agents);
-        Callee::Agent(Rc::new(sig), found, what)
+        Callee::Agent(Rc::new(sig), found, what, kind.clone())
     }
 
     fn decl_callee(
@@ -10091,6 +10131,7 @@ impl<'a> Checker<'a> {
             agent_calls: self.agent_calls,
             float_sums: self.float_sums,
             agent_replies: self.agent_replies,
+            call_replies: self.call_replies,
             made_agents: self.made_agents,
             decode_shapes: self.decode_shapes,
             encode_shapes: self.encode_shapes,

@@ -15,8 +15,8 @@ use std::ptr;
 use super::{
     Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, MadeAgent, MadeArg,
     MatchArm, Origin, ParallelBody, Param, Part, Pattern, Place, PluginConfig, Proc, Program,
-    Queue, Sandbox, Service, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
-    ToolItem, ToolItems, ToolList,
+    Queue, Sandbox, SendReply, Service, Setting, SettingValue, Settings, ShellLine, ShellPart,
+    Stmt, StmtKind, ToolItem, ToolItems, ToolList,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
@@ -99,6 +99,7 @@ pub fn build<'p>(
         agent_calls: &checked.agent_calls,
         float_sums: &checked.float_sums,
         agent_replies: &checked.agent_replies,
+        call_replies: &checked.call_replies,
         made_agents: &checked.made_agents,
         decode_shapes: &checked.decode_shapes,
         encode_shapes: &checked.encode_shapes,
@@ -154,6 +155,9 @@ struct Builder<'a> {
     float_sums: &'a HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
+    /// The reply type each asked call names, `ask critic[T](prompt)`, by the whole callee's
+    /// file and span: its shape, or `None` for text.
+    call_replies: &'a HashMap<(FileId, Span), Option<ReplyShape>>,
     /// Each local a call makes an agent for, by its file and name, with the block that declares
     /// it with `::` (the builder reads only the key).
     made_agents: &'a HashMap<(FileId, Span), String>,
@@ -2023,7 +2027,9 @@ impl<'a> Builder<'a> {
                 max: max.as_ref().map(|max| self.expr(cx, max)),
                 body: match body {
                     ast::ParallelBody::Block(block) => ParallelBody::Block(self.block(cx, block)),
-                    ast::ParallelBody::For(stmt) => ParallelBody::For(self.for_stmt(cx, stmt)),
+                    ast::ParallelBody::For(stmt) => {
+                        ParallelBody::For(Box::new(self.for_stmt(cx, stmt)))
+                    }
                 },
             },
             ast::StmtKind::With { scope, body } => StmtKind::With {
@@ -2222,7 +2228,7 @@ impl<'a> Builder<'a> {
                 ParallelBody::Block(Block { stmts })
             }
             ast::ParallelBody::For(stmt) => {
-                ParallelBody::For(self.for_stmt_as(cx, stmt, Tail::Value))
+                ParallelBody::For(Box::new(self.for_stmt_as(cx, stmt, Tail::Value)))
             }
         };
         Expr::Parallel {
@@ -2906,12 +2912,19 @@ impl<'a> Builder<'a> {
     }
 
     fn call(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr, args: &[ast::Arg]) -> Expr {
+        // The reply type the call names, `critic[T]`: the agent is the callee's base, and the
+        // bracket's type is never lowered as a value.
+        let named = self.call_replies.get(&(cx.file, callee.span));
+        let head = match (&callee.kind, named) {
+            (ExprKind::Index { base, .. }, Some(_)) => &**base,
+            _ => callee,
+        };
         // Before a static callee, which would read `agents.bot` as a slot's.
-        if self.agent_calls.contains(&(cx.file, callee.span)) {
+        if self.agent_calls.contains(&(cx.file, head.span)) {
             // The prompt is the one positional argument; each named one is a setting the
             // call sets for itself (§9.3).
             if let Some(prompt) = args.iter().find(|arg| arg.name.is_none()) {
-                let agent = Box::new(self.expr(cx, callee));
+                let agent = Box::new(self.expr(cx, head));
                 let prompt = Box::new(self.expr(cx, &prompt.value));
                 let mut settings = Vec::new();
                 let mut tools = None;
@@ -2935,6 +2948,11 @@ impl<'a> Builder<'a> {
                     prompt,
                     settings,
                     tools,
+                    reply: match named {
+                        None => SendReply::Own,
+                        Some(None) => SendReply::Text,
+                        Some(Some(shape)) => SendReply::Typed(Box::new(shape.clone())),
+                    },
                 };
             }
         }
@@ -3686,5 +3704,70 @@ site :: service(manual) {
             checked.value_calls.len()
         );
         assert_eq!(lowered.matches("callee: Slot").count(), 0);
+    }
+
+    #[test]
+    fn a_call_that_names_its_reply_type_sends_with_it() {
+        // `ask agent[T](p)` lowers to a send to the agent itself, never to an index read, with
+        // the reply the call names: `[str]` text, any other `[T]` its shape, and a call with no
+        // brackets keeps the agent's own.
+        use crate::ir::{Expr, SendReply, StmtKind};
+
+        let src = r##"import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"; import "std:str"
+
+Level :: enum { Low, High }
+
+plain :: agent(claude) { model "sonnet" }
+finder :: agent(claude) -> list[str] { model "sonnet" }
+
+asks :: proc(chat: claude.Session) {
+  a := ask plain[int]("1+1 — 日本")
+  b := ask finder[str]("find")
+  c := ask finder[Level]("how bad?")
+  d := ask chat[list[str]]("and now?")
+  e := ask plain("as before")
+  $ echo "#{int.to_str(ok(a) ?? 0)} #{ok(b) ?? ""} #{str.from_enum(ok(c) ?? Low)} #{int.to_str(len(ok(d) ?? []))} #{ok(e) ?? ""}"
+}
+
+site :: service(manual) {
+  jail unconfined
+  on_run proc(_run: afkd.Run) {
+    asks(claude.session(plain))
+  }
+}
+"##;
+        let (checked, built) = checked_and_built(&[("daemon.afk", src)]);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let asks = built
+            .procs
+            .iter()
+            .find(|proc| proc.origin.identity == "asks")
+            .expect("the proc");
+        let sends: Vec<(&Expr, &SendReply)> = asks
+            .code
+            .body
+            .stmts
+            .iter()
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Let {
+                    value: Expr::Send { agent, reply, .. },
+                    ..
+                } => Some((&**agent, reply)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sends.len(), 5, "{sends:?}");
+        for (agent, _) in &sends {
+            assert!(matches!(agent, Expr::Def(_) | Expr::Local(_)), "{agent:?}");
+        }
+        let typed = |reply: &SendReply| match reply {
+            SendReply::Typed(shape) => Some(shape.shown.clone()),
+            _ => None,
+        };
+        assert_eq!(typed(sends[0].1).as_deref(), Some("int"));
+        assert_eq!(sends[1].1, &SendReply::Text);
+        assert_eq!(typed(sends[2].1).as_deref(), Some("Level"));
+        assert_eq!(typed(sends[3].1).as_deref(), Some("list[str]"));
+        assert_eq!(sends[4].1, &SendReply::Own);
     }
 }

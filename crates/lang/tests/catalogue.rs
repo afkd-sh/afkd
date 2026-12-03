@@ -3079,6 +3079,12 @@ fn cases() -> Vec<Case> {
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
+            "check/plugin_agent_call_names_a_reply_type",
+            "only a claude or codex agent declares its reply type",
+            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() {\n  _ = ask writer[int](\"draft the notes\")\n}\n",
+        )
+        .installed(&[("@test/scribe", Provider)]),
+        main_case(
             "check/plugin_member_of_another_role",
             "kanban.comment is an action of plugin kanban, not a value",
             "import \"@test/kanban\"\n\ngo :: proc() {\n  post := kanban.comment\n  _ = post\n}\n",

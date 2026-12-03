@@ -151,19 +151,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let at = written.span;
-        if matches!(kind, AgentKind::Plugin { .. })
-            || matches!(kind, AgentKind::Declared(decl) if !decl.reply)
-        {
-            let message = match agent::or_kinds(self.program.agents, |d| d.reply) {
-                kinds if kinds.is_empty() => "this agent declares no reply type".to_owned(),
-                kinds => format!("only {} agent declares its reply type", article(&kinds)),
-            };
-            self.push(
-                file,
-                Diagnostic::error(at, message)
-                    .note(kind_replies_with_text(kind))
-                    .hint(drop),
-            );
+        if self.refuse_reply(file, at, kind, drop) {
             return;
         }
         let mut defs = Defs::default();
@@ -175,6 +163,80 @@ impl<'a> Checker<'a> {
             Err(Misfit::Data(misfit)) => self.push(file, not_data(REPLY_LEAD, at, misfit, ty)),
             Err(Misfit::Unknown) => {}
         }
+    }
+
+    /// Reports at `at`, in `file`, a reply type written for an agent of `kind` when the kind
+    /// declares none (§9.3): a plugin's worker kind, or a kind declared without a reply. `drop`
+    /// is the hint that takes it away. Whether it was reported.
+    fn refuse_reply(&mut self, file: FileId, at: Span, kind: &AgentKind, drop: &str) -> bool {
+        if !(matches!(kind, AgentKind::Plugin { .. })
+            || matches!(kind, AgentKind::Declared(decl) if !decl.reply))
+        {
+            return false;
+        }
+        let message = match agent::or_kinds(self.program.agents, |d| d.reply) {
+            kinds if kinds.is_empty() => "this agent declares no reply type".to_owned(),
+            kinds => format!("only {} agent declares its reply type", article(&kinds)),
+        };
+        self.push(
+            file,
+            Diagnostic::error(at, message)
+                .note(kind_replies_with_text(kind))
+                .hint(drop),
+        );
+        true
+    }
+
+    /// The reply type the call `shown` names in `index`, the brackets of the callee `critic[T]`
+    /// spanning `whole`, of an agent or a session of `kind` (§9.3): `Some` of the type the
+    /// call's result holds, and the shape the call replies in kept for the IR by `whole`, `None`
+    /// recorded for text. A fault in the type, or a type that is not JSON data, is reported at
+    /// the brackets and gives `Unknown`. A kind that declares no reply type refuses the
+    /// brackets, whatever they hold, and the call keeps its agent's own reply: `None`.
+    pub(super) fn call_reply(
+        &mut self,
+        file: FileId,
+        whole: Span,
+        index: &Expr,
+        kind: &AgentKind,
+        shown: &str,
+    ) -> Option<Type> {
+        let resolved = self.resolved;
+        let Some(ret) = resolved.type_args.get(&(file, index.span)) else {
+            return Some(Type::Unknown);
+        };
+        let before = self.diags.len();
+        self.written_type_faults(file, ret);
+        self.reply_types(file, ret);
+        if self.diags.len() > before {
+            return Some(Type::Unknown);
+        }
+        let drop = format!("drop the brackets: ask {shown}(…)");
+        if self.refuse_reply(file, index.span, kind, &drop) {
+            return None;
+        }
+        let ty = self.written_type(file, ret);
+        match ty {
+            Type::Unknown => {}
+            Type::String => {
+                self.call_replies.insert((file, whole), None);
+            }
+            _ => {
+                let mut defs = Defs::default();
+                match self.shape_written(&ty, Some((file, ret)), &mut defs) {
+                    Ok(root) => {
+                        let shape = defs.into_reply(&ty, root);
+                        self.call_replies.insert((file, whole), Some(shape));
+                    }
+                    Err(Misfit::Data(misfit)) => {
+                        self.push(file, not_data(REPLY_LEAD, index.span, misfit, &ty));
+                        return Some(Type::Unknown);
+                    }
+                    Err(Misfit::Unknown) => return Some(Type::Unknown),
+                }
+            }
+        }
+        Some(ty)
     }
 
     /// The type the call written `shown`, its callee at `callee` and the whole of it with its

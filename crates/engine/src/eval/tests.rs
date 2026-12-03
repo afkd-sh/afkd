@@ -5980,6 +5980,130 @@ fn a_local_typed_agent_replies_with_its_type() {
     assert_eq!(shape.shown, "map[str, int]");
 }
 
+/// What the tasks the worker was handed asked their reply to be, as the shape's `shown`
+/// shows it, in order; `None` for text.
+fn reply_types(h: &Harness) -> Vec<Option<String>> {
+    h.worker
+        .tasks()
+        .into_iter()
+        .map(|task| task.reply.map(|shape| shape.shown))
+        .collect()
+}
+
+#[test]
+fn a_call_that_names_its_reply_type_decodes_it_on_an_untyped_agent() {
+    // `ask agent[int](…)` sends `int`'s schema with that call alone and reads the reply as an
+    // `int`, on a claude agent and on a codex one; a reply that does not fit is an `Err`.
+    for agent in ["builder", "reviewer"] {
+        let body = format!(
+            "for _ in 0..<2 {{\n  match ask {agent}[int](\"1+1 — 日本\") {{\n    Ok(n) => $ echo #{{int.to_str(n + 1)}}\n    Err(e) => $ echo #{{e.message}}\n  }}\n}}"
+        );
+        let h = Harness::new(&body, AGENTS);
+        h.worker
+            .push(finished(Some(1), None, r#"{"value":2}"#, None));
+        h.worker
+            .push(finished(Some(1), None, r#"{"value":"two"}"#, None));
+        assert_eq!(h.run(), Signal::Proceed, "{agent}");
+        let seen = h.commands.seen();
+        assert_eq!(seen[0], "echo '3'", "{agent}");
+        assert!(
+            seen[1].contains("the reply does not fit int"),
+            "{agent}: {seen:?}"
+        );
+        assert_eq!(
+            reply_types(&h),
+            [Some("int".to_owned()), Some("int".to_owned())],
+            "{agent}"
+        );
+    }
+}
+
+#[test]
+fn a_call_without_brackets_keeps_its_agents_text_reply() {
+    let h = Harness::new(
+        "r := ask builder(\"is it safe?\")\n$ printf %s #{ok(r) ?? \"\"}",
+        AGENTS,
+    );
+    h.worker.push(finished(Some(1), None, "yes ✓", None));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["printf %s 'yes ✓'"]);
+    assert_eq!(reply_types(&h), [None]);
+}
+
+#[test]
+fn each_turn_of_a_session_names_its_own_reply_type() {
+    // One conversation, three turns: `[int]`, `[list[str]]`, then none. Each task carries its
+    // own reply type and each reply decodes as it.
+    let h = Harness::new(
+        "chat := claude.session(builder)\nmatch ask chat[int](\"how many?\") {\n  Ok(n) => $ echo #{int.to_str(n)}\n  Err(e) => $ echo #{e.message}\n}\nmatch ask chat[list[str]](\"which?\") {\n  Ok(names) => $ echo #{str.join(names, \"+\")}\n  Err(e) => $ echo #{e.message}\n}\nmatch ask chat(\"anything else?\") {\n  Ok(text) => $ echo #{text}\n  Err(e) => $ echo #{e.message}\n}",
+        AGENTS,
+    );
+    h.worker
+        .push(finished(Some(1), None, r#"{"value":2}"#, None));
+    h.worker
+        .push(finished(Some(1), None, r#"{"value":["a","日本"]}"#, None));
+    h.worker
+        .push(finished(Some(1), None, "no, that is all", None));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '2'", "echo 'a+日本'", "echo 'no, that is all'"]
+    );
+    assert_eq!(
+        reply_types(&h),
+        [Some("int".to_owned()), Some("list[str]".to_owned()), None]
+    );
+    let keys = session_keys(&h);
+    assert!(keys[0].is_some(), "{keys:?}");
+    assert_eq!(keys[0], keys[1]);
+    assert_eq!(keys[1], keys[2]);
+}
+
+#[test]
+fn a_call_names_its_reply_type_over_its_typed_agents() {
+    // `[str]` asks a typed agent for prose, with no schema; `[int]` with a `model` of its own
+    // sends `int`'s schema and the model; a call with no brackets sends the agent's own type.
+    let h = Harness::new(
+        "match ask finder[str](\"describe them\") {\n  Ok(text) => $ echo #{text}\n  Err(e) => $ echo #{e.message}\n}\nmatch ask finder[int](\"how many?\", model=\"opus\") {\n  Ok(n) => $ echo #{int.to_str(n)}\n  Err(e) => $ echo #{e.message}\n}\nmatch ask finder(\"find them\") {\n  Ok(files) => $ echo #{int.to_str(len(files))}\n  Err(e) => $ echo #{e.message}\n}",
+        FINDER,
+    );
+    h.worker
+        .push(finished(Some(1), None, "two files are stale", None));
+    h.worker
+        .push(finished(Some(1), None, r#"{"value":2}"#, None));
+    h.worker.push(finished(
+        Some(1),
+        None,
+        r#"{"value":[{"path":"a","level":"Low","lines":{}}]}"#,
+        None,
+    ));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'two files are stale'", "echo '2'", "echo '1'"]
+    );
+    assert_eq!(
+        reply_types(&h),
+        [
+            None,
+            Some("int".to_owned()),
+            Some("list[Bad_File]".to_owned())
+        ]
+    );
+    let models: Vec<Option<String>> = h
+        .worker
+        .tasks()
+        .iter()
+        .map(|task| {
+            task.made
+                .as_deref()
+                .and_then(|agent| agent.settings.opt_scalar("model"))
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(models, [None, Some("opus".to_owned()), None]);
+}
+
 /// A reply that is not JSON, does not fit the type, that the agent gave up fitting or
 /// answered in text instead is a failed send (§9.3): its result is an `Err` whose message
 /// says where it falls short, it keeps the usage the agent spent, on the agent too, its node

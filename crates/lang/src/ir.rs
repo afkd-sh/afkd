@@ -673,8 +673,8 @@ pub enum Iter {
 pub enum ParallelBody {
     /// Each statement is a branch.
     Block(Block),
-    /// Each iteration is a branch.
-    For(For),
+    /// Each iteration is a branch. Boxed, as a `for` holds two expressions.
+    For(Box<For>),
 }
 
 impl ParallelBody {
@@ -685,6 +685,19 @@ impl ParallelBody {
             Self::For(stmt) => stmt.strip_lines(),
         }
     }
+}
+
+/// The reply type a call names (§9.3): keep the agent's own reply, reply in text, or reply
+/// in this shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SendReply {
+    /// The call names none: the agent's own reply type holds.
+    Own,
+    /// `agent[str](prompt)`: the reply is text, whatever the agent declares.
+    Text,
+    /// `agent[T](prompt)`: the reply is `T`, in this shape. Boxed, as the shape of a `json`
+    /// call is, so an expression stays small.
+    Typed(Box<ReplyShape>),
 }
 
 /// An expression, every name in it resolved.
@@ -794,6 +807,8 @@ pub enum Expr {
         /// The tools the call gives the agent in place of its own, `~tools` (§9.8), evaluated
         /// each time it runs; `None` when it gives none.
         tools: Option<ToolList>,
+        /// The reply type the call names, `agent[T](prompt)` (§9.3).
+        reply: SendReply,
     },
     /// A `$` command as a value (§7.11): each `#{…}` quoted for the quote it stands in, its
     /// outcome an `afkd.Process_Result`.
@@ -936,6 +951,8 @@ impl Expr {
                 prompt,
                 settings,
                 tools,
+                // A shape holds no lines.
+                ..
             } => {
                 agent.strip_lines();
                 prompt.strip_lines();

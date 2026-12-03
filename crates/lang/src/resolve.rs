@@ -3646,7 +3646,12 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Paren(inner) => self.walk_expr(w, inner, VALUE),
             // The asked call is walked as a call is, so its agent's use counts.
-            ExprKind::Ask(call) => self.walk_expr(w, call, VALUE),
+            ExprKind::Ask(call) => match &call.unparen().kind {
+                ExprKind::Call { callee, args } => {
+                    self.walk_call(w, call.unparen(), callee, args, true);
+                }
+                _ => self.walk_expr(w, call, VALUE),
+            },
             ExprKind::Unary { operand, .. } => self.walk_expr(w, operand, VALUE),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.walk_expr(w, lhs, VALUE);
@@ -3676,39 +3681,108 @@ impl<'p> Resolver<'p, '_> {
                 }
                 self.walk_expr(w, index, VALUE);
             }
-            ExprKind::Call { callee, args } => {
-                let mut enums = self.takes_enums(w, expr);
-                if let Some((base, index)) = self.type_bracket(w, callee) {
-                    self.walk_expr(w, base, VALUE);
-                    self.type_argument(w, base, index);
-                } else if let Some(made) = self.makes_agent(w, expr) {
-                    self.walk_made_agent(w, callee, made);
-                } else if let Some((made, fix)) = self.unimported_agent(w, expr) {
-                    // The arguments go to the agent's settings, as with its import, so a
-                    // bare word among them is the checker's to report.
-                    enums = true;
-                    self.std_fix(w.file, made.callee, fix);
-                    self.walk_made_reply(w, made);
-                } else if self.calls_retired_sleep(w, callee) {
-                    let args = Span {
-                        start: callee.span.end,
-                        end: expr.span.end,
-                    };
-                    let args = self.text(w.file, args);
-                    let diag = sleep_moved(callee.span, args, &self.names[&w.file].std);
-                    self.push(w.file, diag);
-                } else {
-                    self.walk_expr(w, callee, VALUE);
+            ExprKind::Call { callee, args } => self.walk_call(w, expr, callee, args, false),
+        }
+    }
+
+    /// A call, `callee(args)`: its callee, then each argument. `asked` when it is the operand of
+    /// an `ask`, whose callee may then carry the call's reply type in brackets,
+    /// `ask critic[T](prompt)` (§9.3).
+    fn walk_call(
+        &mut self,
+        w: &mut Walk<'p>,
+        expr: &'p Expr,
+        callee: &'p Expr,
+        args: &'p [ast::Arg],
+        asked: bool,
+    ) {
+        let mut enums = self.takes_enums(w, expr);
+        if let Some((base, index)) = self.type_bracket(w, callee) {
+            self.walk_expr(w, base, VALUE);
+            self.type_argument(w, base, index);
+        } else if let Some(made) = self.makes_agent(w, expr) {
+            self.walk_made_agent(w, callee, made);
+        } else if let Some((made, fix)) = self.unimported_agent(w, expr) {
+            // The arguments go to the agent's settings, as with its import, so a
+            // bare word among them is the checker's to report.
+            enums = true;
+            self.std_fix(w.file, made.callee, fix);
+            self.walk_made_reply(w, made);
+        } else if let Some((base, index)) = self.reply_bracket(w, callee).filter(|_| asked) {
+            // The brackets hold the call's reply type, read as a type.
+            self.walk_expr(w, base, VALUE);
+            self.record_type_argument(w.file, base, index, false);
+        } else if self.calls_retired_sleep(w, callee) {
+            let args = Span {
+                start: callee.span.end,
+                end: expr.span.end,
+            };
+            let args = self.text(w.file, args);
+            let diag = sleep_moved(callee.span, args, &self.names[&w.file].std);
+            self.push(w.file, diag);
+        } else {
+            self.walk_expr(w, callee, VALUE);
+        }
+        let pos = if enums { ENUM } else { VALUE };
+        for arg in args {
+            if arg.mutable.is_some() {
+                self.walk_mut_arg(w, &arg.value);
+            } else {
+                self.walk_expr(w, &arg.value, pos);
+            }
+        }
+    }
+
+    /// The base and the brackets of `callee` when it carries an asked call's reply type,
+    /// `critic[T]` of `ask critic[T](prompt)` (§9.3): an index whose brackets read as a type,
+    /// unless the type's head names a value, which keeps `ask crew[i](prompt)` an index read.
+    fn reply_bracket<'e>(&self, w: &Walk<'p>, callee: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
+        let ExprKind::Index { base, index } = &callee.kind else {
+            return None;
+        };
+        parser::expr_type(index)?;
+        (!self.names_a_value(w, index)).then_some((&**base, &**index))
+    }
+
+    /// Whether the head of `expr`, read as a type, names a value: a local, a prelude function,
+    /// or a declaration, or a package's member, that is no struct, enum or alias. The head is
+    /// a bare name or a `pkg.member`, seen through parentheses and down an index's base.
+    fn names_a_value(&self, w: &Walk<'p>, expr: &Expr) -> bool {
+        match &expr.unparen().kind {
+            ExprKind::Index { base, .. } => self.names_a_value(w, base),
+            ExprKind::Name(name) => {
+                if w.local(name).is_some() {
+                    return true;
                 }
-                let pos = if enums { ENUM } else { VALUE };
-                for arg in args {
-                    if arg.mutable.is_some() {
-                        self.walk_mut_arg(w, &arg.value);
-                    } else {
-                        self.walk_expr(w, &arg.value, pos);
-                    }
+                // The primitive types, `int` and `float` among them, are type words first.
+                if PRIMITIVE_TYPES.iter().any(|(word, _)| word == name) {
+                    return false;
+                }
+                match self.lookup(w.file, name) {
+                    Some(Target::Prelude(_)) => true,
+                    Some(Target::Decl { decl, .. }) => is_value_decl(decl),
+                    _ => false,
                 }
             }
+            ExprKind::Field {
+                base,
+                member: Member::Name(member),
+            } => {
+                let ExprKind::Name(name) = &base.kind else {
+                    return false;
+                };
+                // A field of a local is a value read.
+                if w.local(name).is_some() {
+                    return true;
+                }
+                let Some(Target::Package(pkg)) = self.lookup_root(w.file, name) else {
+                    return false;
+                };
+                self.tables[pkg]
+                    .get(member.name.as_str())
+                    .is_some_and(|top| is_value_decl(top.decl))
+            }
+            _ => false,
         }
     }
 
@@ -5240,6 +5314,14 @@ fn type_noun(decl: &DeclValue) -> &'static str {
         DeclValue::Alias(_) => "type alias",
         _ => "struct",
     }
+}
+
+/// Whether `decl` declares a value, not a type: anything but a struct, an enum or an alias.
+fn is_value_decl(decl: &ast::Decl) -> bool {
+    !matches!(
+        decl.value,
+        DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_)
+    )
 }
 
 /// Whether `name` is one of §2.5's reserved words, which nothing may declare. No local,

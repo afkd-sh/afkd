@@ -1,0 +1,43 @@
+// case: check
+// spec: 7.3, 7.4, 7.5
+// An asked call names its reply type in brackets after the callee, `ask critic[T](prompt)`,
+// and returns a result of that `T`, on an agent with no reply type, on one that declares
+// another, through a parameter, a field or a session, for codex alike. `[str]` asks for
+// text. A session's next turn names another type, or none. The brackets of an index whose
+// head is a value, `crew[i]`, stay an index (the fail case beside it holds them).
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"; import "std:str"
+
+Level :: enum { Low, High }
+Bad_File :: struct { path: str, reason: str }
+Report :: struct { files: list[Bad_File], level: Level }
+Team :: struct { critic: claude.Agent }
+
+plain :: agent(claude) { model "sonnet" }
+coder :: agent(codex) { model "gpt-5.1-codex" }
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+
+review :: proc(a: claude.Agent, c: Team, p: str) -> str {
+  report: result[Report, claude.Error] = ask a[Report](p)
+  level: result[Level, claude.Error] = ask c.critic[Level](p)
+  "#{str.from_enum(ok(level) ?? Low)} #{int.to_str(len((ok(report) ?? Report{ files: [], level: Low }).files))}"
+}
+
+site :: service(manual) {
+  jail unconfined
+  on_run proc(_run: afkd.Run) {
+    p := "1+1 — 日本"
+    n: result[int, claude.Error] = ask plain[int](p)
+    m: result[int, codex.Error] = ask coder[int](p)
+    text: result[str, claude.Error] = ask plain(p)
+    found: result[list[Bad_File], claude.Error] = ask finder(p)
+    prose: result[str, claude.Error] = ask finder[str](p)
+    graded: result[int, claude.Error] = ask finder[int](p, model="opus")
+    counts: result[map[str, int], claude.Error] = ask plain[map[str, int]](p)
+    chat := claude.session(plain)
+    first: result[int, claude.Error] = ask chat[int](p)
+    second: result[list[str], claude.Error] = ask chat[list[str]]("and now?")
+    last: result[str, claude.Error] = ask chat("once more")
+    $ echo "#{int.to_str(ok(n) ?? 0)} #{int.to_str(ok(m) ?? 0)} #{ok(text) ?? ""} #{int.to_str(len(ok(found) ?? []))} #{ok(prose) ?? ""} #{int.to_str(ok(graded) ?? 0)} #{int.to_str(len(ok(counts) ?? {}))}"
+    $ echo "#{int.to_str(ok(first) ?? 0)} #{int.to_str(len(ok(second) ?? []))} #{ok(last) ?? ""} #{review(plain, Team{ critic: plain }, p)}"
+  }
+}
