@@ -10,11 +10,11 @@
 //! there — and off a terminal without `--yes` nothing may change, the daemon included. A
 //! closed stdout ends the listing and not the removal: `--yes` still removes all it would.
 //!
-//! Every afk spawned here runs a **copy** of the binary from inside the home (the verb
-//! unlinks its own binary), with `$TMPDIR` pinned inside the home too, so neither the build
-//! nor the host's own `<temp>/afkd/runs` can be touched. `systemctl` is a stub that records
-//! its arguments, so the developer's user manager is never reached. Skips loudly without
-//! `git`.
+//! Every afk and afkd spawned here runs a **copy** of its binary from `.local/bin` inside the
+//! home (the verb unlinks both, the daemon's own included), with `$TMPDIR` pinned inside the
+//! home too, so neither the build nor the host's own `<temp>/afkd/runs` can be touched.
+//! `systemctl` is a stub that records its arguments, so the developer's user manager is never
+//! reached. Skips loudly without `git`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -71,17 +71,23 @@ impl Sandbox {
         self.home.path()
     }
 
-    /// The installed copy of `afk`, which every verb runs. The daemon is the build's own
-    /// `afkd`: only `afk` unlinks its own binary, and installing two binaries is a later part.
+    /// The installed copy of `afk`, which every verb runs.
     fn bin(&self) -> PathBuf {
         self.home().join(".local/bin/afk")
     }
 
-    /// Puts a fresh copy of the built `afk` where an install script would.
+    /// The installed copy of `afkd`, which the daemon runs, as a unit's `ExecStart` does.
+    fn daemon_bin(&self) -> PathBuf {
+        self.home().join(".local/bin/afkd")
+    }
+
+    /// Puts a fresh copy of each built binary, `afk` and `afkd`, where an install script
+    /// would.
     fn install_binary(&self) {
         let bin = self.bin();
         std::fs::create_dir_all(bin.parent().expect("a bin dir")).expect("mk the bin dir");
         copy_executable(&afk_path(), &bin);
+        copy_executable(&afkd_path(), &self.daemon_bin());
     }
 
     /// `afk <args>` under the sandbox: `$HOME`, `$TMPDIR` inside it, every other anchor
@@ -120,9 +126,9 @@ impl Sandbox {
         )
     }
 
-    /// Spawns the daemon, killed and reaped on drop.
+    /// Spawns the installed `afkd` as the daemon, killed and reaped on drop.
     fn daemon(&self) -> Daemon {
-        let mut cmd = self.command_of(&afkd_path(), &[]);
+        let mut cmd = self.command_of(&self.daemon_bin(), &[]);
         arm_pdeathsig(&mut cmd);
         Daemon::new(cmd.spawn().expect("spawn afkd"))
     }
@@ -422,6 +428,12 @@ fn yes_keeps_only_the_config_and_yes_config_leaves_nothing() {
         "the daemon drained gracefully"
     );
 
+    assert!(!sandbox.bin().exists(), "afk is gone: {out}{err}");
+    assert!(!sandbox.daemon_bin().exists(), "afkd is gone: {out}{err}");
+    assert!(
+        sandbox.home().join(".local/bin/other-tool").is_file(),
+        "another tool's binary stays"
+    );
     assert_eq!(
         sandbox.listing(),
         sandbox.config_only(),
@@ -509,7 +521,10 @@ fn off_a_terminal_without_yes_it_changes_nothing() {
         format!("run worktrees and afkd/run/ branches in {}", repo.display()),
         "installed plugins".to_owned(),
         "the systemd user unit afkd.service, which runs afkd".to_owned(),
-        format!("the afkd binary {}", sandbox.bin().display()),
+        format!(
+            "the afk and afkd binaries in {}",
+            sandbox.home().join(".local/bin").display()
+        ),
         format!(
             "your configuration in {}",
             config_dir(sandbox.home()).display()

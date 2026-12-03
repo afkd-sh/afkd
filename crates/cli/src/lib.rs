@@ -303,7 +303,7 @@ fn self_update_mode(channel: Option<afkd_app::Channel>) -> Outcome {
 
 /// The `afk self-uninstall` mode: list everything afkd left on this machine, decide what
 /// goes (`--yes`, or one question per item on a terminal), stop the daemon, and remove it.
-/// The configuration goes before the binary, which unlinks itself last.
+/// The configuration goes before the binaries, `afk` and `afkd`, which unlink last.
 fn self_uninstall_mode(yes: bool, config: bool, dry_run: bool) -> Result<Outcome> {
     let survey = afkd_app::survey_self_uninstall()?;
     render::self_uninstall_list(&survey);
@@ -1147,7 +1147,7 @@ mod tests {
             "runtime files: the run lock, the control socket and temp scratch",
             true,
         ),
-        ("the afkd binary /home/ゆき/.local/bin/afkd", true),
+        ("the afk and afkd binaries in /home/ゆき/.local/bin", true),
         ("your configuration in /home/ゆき/.config/afkd", false),
     ];
 

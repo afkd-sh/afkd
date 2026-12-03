@@ -12,8 +12,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-/// The binary we ship to users (built from `crates/cli`).
-const BIN_NAME: &str = "afkd";
+/// The binaries we ship to users, both built from `crates/cli` and installed side by side:
+/// `afk` (every command) and `afkd` (the daemon).
+const BIN_NAMES: [&str; 2] = ["afk", "afkd"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -63,89 +64,102 @@ fn route(args: &[String]) -> Action {
 
 /// The usage banner printed for a missing or unknown subcommand.
 fn usage() -> &'static str {
-    "usage: cargo xtask <command>\n\ncommands:\n  install    build the release `afkd` binary and copy it to ~/.local/bin/"
+    "usage: cargo xtask <command>\n\ncommands:\n  install    build the release `afk` and `afkd` binaries and copy both to ~/.local/bin/"
 }
 
-/// Builds the release `afkd` binary and installs it into `~/.local/bin`, which needs no root
-/// and is on most distros' `$PATH`. The target dir honours `CARGO_TARGET_DIR`, else the
-/// workspace root's `target/`, whatever the caller's working directory.
+/// Builds the release `afk` and `afkd` binaries and installs both into `~/.local/bin`, which
+/// needs no root and is on most distros' `$PATH`. The target dir honours `CARGO_TARGET_DIR`,
+/// else the workspace root's `target/`, whatever the caller's working directory.
 fn install() -> Result<(), String> {
     let workspace_root = workspace_root();
-    let source = built_binary_path(&workspace_root);
+    let source_dir = built_dir(&workspace_root);
     let dest_dir = install_dir()?;
 
     // The real build, kept out of `install_core` so its tests never spawn a process.
     let build = || run_cargo_build(&workspace_root);
 
-    install_core(build, &source, &dest_dir, &dir_on_path)
+    install_core(build, &source_dir, &dest_dir, &dir_on_path)
 }
 
-/// Spawns the real `cargo build --release --bin afkd`, streaming cargo's output.
+/// Spawns the real `cargo build --release --bin afk --bin afkd`, streaming cargo's output.
 fn run_cargo_build(workspace_root: &Path) -> Result<(), String> {
+    let mut args = vec!["build", "--release"];
+    for name in BIN_NAMES {
+        args.extend(["--bin", name]);
+    }
     let status = Command::new(cargo_bin())
         .current_dir(workspace_root)
-        .args(["build", "--release", "--bin", BIN_NAME])
+        .args(&args)
         .status()
         .map_err(|e| format!("failed to spawn cargo: {e}"))?;
     if !status.success() {
-        return Err(format!("`cargo build --release --bin {BIN_NAME}` failed"));
+        return Err(format!("`cargo {}` failed", args.join(" ")));
     }
     Ok(())
 }
 
 /// The orchestration of `install`, its effects and paths injected so tests can run it
-/// against temp dirs. `build` runs first and aborts on error; `on_path` decides the
-/// `$PATH` hint. Binary only: the config template ships inside the binary.
+/// against temp dirs. `build` runs first and aborts on error; `source_dir` is where it left
+/// the binaries, and every one of [`BIN_NAMES`] must be there before any is copied; `on_path`
+/// decides the `$PATH` hint. Binaries only: the config template ships inside them.
 fn install_core(
     mut build: impl FnMut() -> Result<(), String>,
-    source: &Path,
+    source_dir: &Path,
     dest_dir: &Path,
     on_path: &dyn Fn(&Path) -> bool,
 ) -> Result<(), String> {
     build()?;
 
-    if !source.is_file() {
-        return Err(format!(
-            "expected built binary at {} but it is missing",
-            source.display()
-        ));
+    for name in BIN_NAMES {
+        let source = source_dir.join(name);
+        if !source.is_file() {
+            return Err(format!(
+                "expected built binary at {} but it is missing",
+                source.display()
+            ));
+        }
     }
 
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("failed to create {}: {e}", dest_dir.display()))?;
-    let dest = dest_dir.join(BIN_NAME);
 
-    // A sibling temp renamed over `dest` gives the binary a fresh inode, which is what
-    // makes self-update work: the running process's text image cannot be truncated
-    // (`ETXTBSY`), but its unlinked old inode survives until it exits. A stale temp from
-    // a crashed run is just overwritten.
-    let temp = dest_dir.join(".afkd.new");
-    fs::copy(source, &temp).map_err(|e| {
-        format!(
-            "failed to copy {} -> {}: {e}",
-            source.display(),
-            temp.display()
-        )
-    })?;
+    for name in BIN_NAMES {
+        let source = source_dir.join(name);
+        let dest = dest_dir.join(name);
 
-    // Explicit, so the result is executable even with unusual source perms.
-    fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("failed to chmod {}: {e}", temp.display()))?;
+        // A sibling temp renamed over `dest` gives the binary a fresh inode, which is what
+        // makes self-update work: the running process's text image cannot be truncated
+        // (`ETXTBSY`), but its unlinked old inode survives until it exits. A stale temp from
+        // a crashed run is just overwritten.
+        let temp = dest_dir.join(format!(".{name}.new"));
+        fs::copy(&source, &temp).map_err(|e| {
+            format!(
+                "failed to copy {} -> {}: {e}",
+                source.display(),
+                temp.display()
+            )
+        })?;
 
-    fs::rename(&temp, &dest).map_err(|e| {
-        format!(
-            "failed to rename {} -> {}: {e}",
-            temp.display(),
-            dest.display()
-        )
-    })?;
+        // Explicit, so the result is executable even with unusual source perms.
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("failed to chmod {}: {e}", temp.display()))?;
 
-    println!("installed {} -> {}", source.display(), dest.display());
+        fs::rename(&temp, &dest).map_err(|e| {
+            format!(
+                "failed to rename {} -> {}: {e}",
+                temp.display(),
+                dest.display()
+            )
+        })?;
+
+        println!("installed {} -> {}", source.display(), dest.display());
+    }
 
     if !on_path(dest_dir) {
         println!(
-            "note: {} is not on your $PATH; add it to run `{BIN_NAME}` directly",
-            dest_dir.display()
+            "note: {} is not on your $PATH; add it to run `{}` directly",
+            dest_dir.display(),
+            BIN_NAMES[0]
         );
     }
 
@@ -167,9 +181,9 @@ fn workspace_root() -> PathBuf {
         .unwrap_or(manifest_dir)
 }
 
-/// Path to the built release binary, honouring `CARGO_TARGET_DIR`.
-fn built_binary_path(workspace_root: &Path) -> PathBuf {
-    target_dir(workspace_root).join("release").join(BIN_NAME)
+/// The directory the release build leaves its binaries in, honouring `CARGO_TARGET_DIR`.
+fn built_dir(workspace_root: &Path) -> PathBuf {
+    target_dir(workspace_root).join("release")
 }
 
 /// The cargo target directory: `$CARGO_TARGET_DIR` if set, else
@@ -234,21 +248,18 @@ mod tests {
     }
 
     #[test]
-    fn built_binary_path_uses_workspace_target_release() {
-        // With CARGO_TARGET_DIR unset the path is EXACTLY <root>/target/release/<bin>.
+    fn built_dir_uses_workspace_target_release() {
+        // With CARGO_TARGET_DIR unset the dir is EXACTLY <root>/target/release.
         // The env is process-global but it is controllable — the file's own
         // ENV_LOCK/swap_env do it for four other tests — so this asserts the whole
-        // path rather than a `release/afkd` suffix, which a helper that ignored
+        // path rather than a `target/release` suffix, which a helper that ignored
         // `workspace_root` altogether would also satisfy. The env is restored before
         // the assertion so a failure cannot leak a cleared var into a sibling test.
         let _guard = ENV_LOCK.lock().unwrap();
         let prior = swap_env("CARGO_TARGET_DIR", None);
-        let got = built_binary_path(Path::new("/some/root"));
+        let got = built_dir(Path::new("/some/root"));
         restore_env("CARGO_TARGET_DIR", prior);
-        assert_eq!(
-            got,
-            PathBuf::from("/some/root/target/release").join(BIN_NAME)
-        );
+        assert_eq!(got, PathBuf::from("/some/root/target/release"));
     }
 
     #[test]
@@ -271,24 +282,30 @@ mod tests {
         );
     }
 
-    /// Builds a temp source binary (mode 0o644), returning `(tmp, source_bin)`. The
-    /// source is deliberately non-executable so the chmod-to-0o755 step is
-    /// observable. The install is binary-only (ADR-0020 §6), so no skills tree.
+    /// The contents `fixture` gives the built binary `name`, distinct per binary.
+    fn built_contents(name: &str) -> Vec<u8> {
+        format!("#!/bin/sh\necho {name}\n").into_bytes()
+    }
+
+    /// Builds a temp source dir holding both binaries (mode 0o644), returning
+    /// `(tmp, source_dir)`. The sources are deliberately non-executable so the
+    /// chmod-to-0o755 step is observable. The install is binaries-only (ADR-0020 §6), so
+    /// no skills tree.
     fn fixture() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path();
-
-        let source = root.join("build").join("release").join(BIN_NAME);
-        fs::create_dir_all(source.parent().unwrap()).expect("create release dir");
-        fs::write(&source, b"#!/bin/sh\necho afkd\n").expect("write fake binary");
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).expect("chmod source");
-
-        (tmp, source)
+        let source_dir = tmp.path().join("build").join("release");
+        fs::create_dir_all(&source_dir).expect("create release dir");
+        for name in BIN_NAMES {
+            let source = source_dir.join(name);
+            fs::write(&source, built_contents(name)).expect("write fake binary");
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).expect("chmod source");
+        }
+        (tmp, source_dir)
     }
 
     #[test]
-    fn install_core_copies_the_binary_and_sets_its_mode() {
-        let (tmp, source) = fixture();
+    fn install_core_copies_both_binaries_and_sets_their_mode() {
+        let (tmp, source_dir) = fixture();
         let dest_dir = tmp.path().join("nested").join("bin");
 
         let mut built = false;
@@ -298,58 +315,81 @@ mod tests {
                 built = true;
                 Ok(())
             },
-            &source,
+            &source_dir,
             &dest_dir,
             &|_| false,
         )
         .expect("install_core succeeds");
         assert!(built, "build action ran");
 
-        // Binary copied and chmod'd to 0o755 (dest dir was created on the way).
-        let dest_bin = dest_dir.join(BIN_NAME);
-        assert!(dest_bin.is_file(), "binary copied");
-        let mode = fs::metadata(&dest_bin).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o755, "binary chmod 0o755 (got {mode:o})");
+        // Both binaries copied and chmod'd to 0o755 (dest dir was created on the way).
+        for name in BIN_NAMES {
+            let dest_bin = dest_dir.join(name);
+            assert!(dest_bin.is_file(), "{name} copied");
+            let mode = fs::metadata(&dest_bin).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "{name} chmod 0o755 (got {mode:o})");
+            assert_eq!(
+                fs::read(&dest_bin).unwrap(),
+                built_contents(name),
+                "{name} is its own build"
+            );
+        }
 
-        // Binary-only install: no skills tree is dropped beside the binary.
+        // Binaries-only install: no skills tree and no temp is left beside them.
         assert!(
             !dest_dir.join("skills").exists(),
             "installer drops no skills tree (ADR-0020 §6)"
         );
+        let mut left: Vec<_> = fs::read_dir(&dest_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["afk", "afkd"], "no temp left behind");
     }
 
     #[test]
     fn install_core_aborts_when_the_build_fails() {
         // A failing build action aborts before any copy happens.
-        let (tmp, source) = fixture();
+        let (tmp, source_dir) = fixture();
         let dest_dir = tmp.path().join("bin");
-        let err = install_core(|| Err("boom".to_owned()), &source, &dest_dir, &|_| true)
+        let err = install_core(|| Err("boom".to_owned()), &source_dir, &dest_dir, &|_| true)
             .expect_err("build failure aborts install");
         assert_eq!(err, "boom");
         assert!(!dest_dir.exists(), "no copy attempted after a failed build");
     }
 
     #[test]
-    fn install_core_errors_when_the_built_binary_is_missing() {
-        // If the build "succeeds" but the artifact is absent, the install errors
-        // with a message naming the missing path.
-        let (tmp, _source) = fixture();
-        let missing = tmp.path().join("build").join("release").join("absent-bin");
+    fn install_core_errors_with_only_afk_built_and_leaves_the_dest_empty() {
+        // The build "succeeds" but `afkd` is absent: the error names its path, and `afk`,
+        // which is there, is not installed either.
+        let (tmp, source_dir) = fixture();
+        fs::remove_file(source_dir.join("afkd")).expect("remove built afkd");
         let dest_dir = tmp.path().join("bin");
-        let err = install_core(|| Ok(()), &missing, &dest_dir, &|_| true)
-            .expect_err("missing artifact errors");
-        assert!(err.contains("absent-bin"), "names missing path: {err}");
+        fs::create_dir_all(&dest_dir).expect("create dest dir");
+
+        let err = install_core(|| Ok(()), &source_dir, &dest_dir, &|_| true)
+            .expect_err("only afk built errors");
+        assert!(
+            err.contains(source_dir.join("afkd").to_str().unwrap()),
+            "names the missing path: {err}"
+        );
+        assert_eq!(
+            fs::read_dir(&dest_dir).unwrap().count(),
+            0,
+            "the dest dir is left empty"
+        );
     }
 
     #[test]
     fn install_core_reports_a_dest_dir_failure_with_the_path() {
         // If the dest dir can't be created (here: a regular file already sits at
         // that path), the step surfaces a human-readable error naming it.
-        let (tmp, source) = fixture();
+        let (tmp, source_dir) = fixture();
         let dest_dir = tmp.path().join("not-a-dir");
         fs::write(&dest_dir, b"i am a file").expect("seed a file where a dir is expected");
 
-        let err = install_core(|| Ok(()), &source, &dest_dir, &|_| true)
+        let err = install_core(|| Ok(()), &source_dir, &dest_dir, &|_| true)
             .expect_err("creating a dir over a file must error");
         assert!(
             err.contains("not-a-dir"),
@@ -360,62 +400,76 @@ mod tests {
     #[test]
     fn install_core_reports_a_rename_failure_with_the_paths() {
         // The temp file writes fine, but if the atomic rename onto `dest` fails
-        // (here: a *directory* already occupies the dest binary path), the error
-        // names the temp -> dest paths.
-        let (tmp, source) = fixture();
-        let dest_dir = tmp.path().join("bin");
-        // Block the rename by pre-creating a directory at <dest_dir>/afkd.
-        fs::create_dir_all(dest_dir.join(BIN_NAME)).expect("seed dir over the binary dest");
+        // (here: a *directory* already occupies one binary's dest path), the error
+        // names the temp -> dest paths. Each binary is blocked in turn.
+        for blocked in BIN_NAMES {
+            let (tmp, source_dir) = fixture();
+            let dest_dir = tmp.path().join("bin");
+            // Block the rename by pre-creating a directory at <dest_dir>/<blocked>.
+            fs::create_dir_all(dest_dir.join(blocked)).expect("seed dir over the binary dest");
 
-        let err = install_core(|| Ok(()), &source, &dest_dir, &|_| true)
-            .expect_err("renaming onto a directory must error");
-        assert!(err.contains(BIN_NAME), "names the binary dest: {err}");
-        assert!(err.contains("failed to rename"), "is a rename error: {err}");
+            let err = install_core(|| Ok(()), &source_dir, &dest_dir, &|_| true)
+                .expect_err("renaming onto a directory must error");
+            assert!(
+                err.contains(dest_dir.join(blocked).to_str().unwrap()),
+                "names the {blocked} dest: {err}"
+            );
+            assert!(err.contains("failed to rename"), "is a rename error: {err}");
+        }
     }
 
     #[test]
     fn install_core_swaps_in_a_fresh_inode_on_reinstall() {
         // Self-update relies on the install being a temp-write + atomic rename,
         // not a truncate-in-place: two successive installs into the same dest
-        // dir must leave `dest` on a **different inode** so the directory watch
+        // dir must leave each binary on a **different inode** so the directory watch
         // sees a new file swapped into place (ADR-0049 §7).
         use std::os::unix::fs::MetadataExt;
 
-        let (tmp, source) = fixture();
+        let (tmp, source_dir) = fixture();
         let dest_dir = tmp.path().join("bin");
-        let dest_bin = dest_dir.join(BIN_NAME);
 
-        install_core(|| Ok(()), &source, &dest_dir, &|_| true).expect("first install");
-        let first_ino = fs::metadata(&dest_bin).unwrap().ino();
+        install_core(|| Ok(()), &source_dir, &dest_dir, &|_| true).expect("first install");
+        let first: Vec<u64> = BIN_NAMES
+            .map(|name| fs::metadata(dest_dir.join(name)).unwrap().ino())
+            .to_vec();
 
-        install_core(|| Ok(()), &source, &dest_dir, &|_| true).expect("second install");
-        let second_ino = fs::metadata(&dest_bin).unwrap().ino();
+        install_core(|| Ok(()), &source_dir, &dest_dir, &|_| true).expect("second install");
+        let second: Vec<u64> = BIN_NAMES
+            .map(|name| fs::metadata(dest_dir.join(name)).unwrap().ino())
+            .to_vec();
 
-        assert_ne!(
-            first_ino, second_ino,
-            "reinstall swaps in a fresh inode (temp + rename, not in-place)"
-        );
+        for ((name, first), second) in BIN_NAMES.iter().zip(first).zip(second) {
+            assert_ne!(
+                first, second,
+                "reinstall swaps in a fresh inode for {name} (temp + rename, not in-place)"
+            );
+        }
     }
 
     #[test]
-    fn install_core_replaces_an_existing_dest_with_the_new_contents() {
-        // Re-installing over an existing binary replaces its contents (the swap
+    fn install_core_replaces_existing_dests_with_the_new_contents() {
+        // Re-installing over existing binaries replaces their contents (the swap
         // that can't clobber a running process — ADR-0049 §7).
-        let (tmp, source) = fixture();
+        let (tmp, source_dir) = fixture();
         let dest_dir = tmp.path().join("bin");
-        let dest_bin = dest_dir.join(BIN_NAME);
 
-        // Seed a stale binary at the dest so the install must replace it.
+        // Seed stale binaries at the dests so the install must replace them.
         fs::create_dir_all(&dest_dir).expect("create dest dir");
-        fs::write(&dest_bin, b"stale contents").expect("seed stale binary");
+        for name in BIN_NAMES {
+            fs::write(dest_dir.join(name), b"stale contents").expect("seed stale binary");
+        }
 
-        install_core(|| Ok(()), &source, &dest_dir, &|_| true).expect("install over stale");
+        install_core(|| Ok(()), &source_dir, &dest_dir, &|_| true).expect("install over stale");
 
-        let got = fs::read(&dest_bin).expect("read installed binary");
-        assert_eq!(
-            got, b"#!/bin/sh\necho afkd\n",
-            "install replaced the stale contents"
-        );
+        for name in BIN_NAMES {
+            let got = fs::read(dest_dir.join(name)).expect("read installed binary");
+            assert_eq!(
+                got,
+                built_contents(name),
+                "install replaced the stale {name}"
+            );
+        }
     }
 
     #[test]
@@ -487,7 +541,10 @@ mod tests {
         // A "cargo" that exits non-zero -> a build-failed error.
         swap_env("CARGO", Some("/bin/false"));
         let err = run_cargo_build(here).expect_err("non-zero exit -> Err");
-        assert!(err.contains("cargo build"), "names the failed build: {err}");
+        assert!(
+            err.contains("cargo build --release --bin afk --bin afkd"),
+            "names the failed build: {err}"
+        );
         restore_env("CARGO", prior);
     }
 
@@ -495,8 +552,8 @@ mod tests {
     fn run_install_drives_the_full_flow_against_temp_dirs() {
         // Drive the real `install()` (via `run(["install"])`) end-to-end with the
         // build stubbed by pointing $CARGO at `/bin/true`, the target dir + HOME
-        // at tempdirs, and a fake built artifact pre-placed where
-        // `built_binary_path` expects it. This exercises `run`'s Install arm +
+        // at tempdirs, and fake built artifacts pre-placed where
+        // `built_dir` expects them. This exercises `run`'s Install arm +
         // `install` + `run_cargo_build`'s success path without a real compile or
         // writing the real ~/.local/bin.
         let _guard = ENV_LOCK.lock().unwrap();
@@ -505,9 +562,12 @@ mod tests {
         let target = tmp.path().join("target");
         let release = target.join("release");
         fs::create_dir_all(&release).expect("create release dir");
-        let artifact = release.join(BIN_NAME);
-        fs::write(&artifact, b"#!/bin/sh\n").expect("write fake artifact");
-        fs::set_permissions(&artifact, fs::Permissions::from_mode(0o644)).expect("chmod artifact");
+        for name in BIN_NAMES {
+            let artifact = release.join(name);
+            fs::write(&artifact, b"#!/bin/sh\n").expect("write fake artifact");
+            fs::set_permissions(&artifact, fs::Permissions::from_mode(0o644))
+                .expect("chmod artifact");
+        }
 
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).expect("create home");
@@ -523,10 +583,12 @@ mod tests {
         restore_env("HOME", prior_home);
 
         assert_eq!(code, ExitCode::SUCCESS);
-        let installed = home.join(".local").join("bin").join(BIN_NAME);
-        assert!(installed.is_file(), "binary landed in ~/.local/bin");
-        let mode = fs::metadata(&installed).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o755, "installed binary is 0o755");
+        for name in BIN_NAMES {
+            let installed = home.join(".local").join("bin").join(name);
+            assert!(installed.is_file(), "{name} landed in ~/.local/bin");
+            let mode = fs::metadata(&installed).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "installed {name} is 0o755");
+        }
     }
 
     #[test]

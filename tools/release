@@ -7,19 +7,37 @@ set -eu
 #
 #   version                          the workspace version, [workspace.package] in Cargo.toml
 #   resolve EVENT REF SHA            channel=, stamp= and expected= lines for $GITHUB_OUTPUT
-#   sums DIR                         writes DIR/SHA256SUMS over the two binaries
+#   pack DIR                         writes DIR/afkd-<arch>-linux.tar.gz per arch, holding that
+#                                    arch's `afk` and `afkd` (mode 0755, at the top level)
+#   sums DIR                         writes DIR/SHA256SUMS over the four bare binaries and the
+#                                    two tarballs
 #   notes CHANNEL                    the release notes
-#   publish CHANNEL DIR [--dry-run]  publishes DIR's three files as the CHANNEL release
+#   publish CHANNEL DIR [--dry-run]  publishes DIR's six files and SHA256SUMS as the CHANNEL
+#                                    release
+#
+# The release ships `afk` (every command) and `afkd` (the daemon) together at one version, as
+# four bare per-arch binaries `afk-<arch>-linux` and `afkd-<arch>-linux`, which self-update's
+# per-file sums and the external afkd.sh install script fetch, and as a tarball per arch.
 #
 # A channel is `nightly`, or a stable tag `vX.Y.Z` that equals `v` and the workspace
 # version, as ADR-0077 gives every commit a version of its own.
 
-bins=(afkd-x86_64-linux afkd-aarch64-linux)
+arches=(x86_64 aarch64)
+bins=()
+packs=()
+for arch in "${arches[@]}"; do
+  bins+=("afk-$arch-linux" "afkd-$arch-linux")
+done
+for arch in "${arches[@]}"; do
+  packs+=("afkd-$arch-linux.tar.gz")
+done
+assets=("${bins[@]}" "${packs[@]}")
+stage=
 dry=
 
 usage() {
-  echo "usage: tools/release version | resolve EVENT REF SHA | sums DIR | notes CHANNEL |" \
-    "publish CHANNEL DIR [--dry-run]" >&2
+  echo "usage: tools/release version | resolve EVENT REF SHA | pack DIR | sums DIR |" \
+    "notes CHANNEL | publish CHANNEL DIR [--dry-run]" >&2
   exit 2
 }
 
@@ -70,13 +88,36 @@ resolve() {
   printf 'channel=%s\nstamp=%s\nexpected=%s\n' "$channel" "$stamp" "$expected"
 }
 
-sums() {
-  local dir=$1 bin lines
-  for bin in "${bins[@]}"; do
-    [ -f "$dir/$bin" ] || die "$dir/$bin is missing"
+# Dies, naming the first of the files $2... that is not in directory $1.
+require_files() {
+  local dir=$1 file
+  shift
+  for file in "$@"; do
+    [ -f "$dir/$file" ] || die "$dir/$file is missing"
   done
-  # Bare names, so `sha256sum -c SHA256SUMS` beside the downloaded binaries checks them.
-  lines=$(cd "$dir" && sha256sum "${bins[@]}")
+}
+
+# Writes DIR/afkd-<arch>-linux.tar.gz per arch: that arch's `afk` and `afkd` at the top level,
+# named exactly so, mode 0755, owned by 0:0. It writes nothing unless all four bare files exist.
+pack() {
+  local dir=$1 arch
+  require_files "$dir" "${bins[@]}"
+  stage=$(mktemp -d)
+  trap 'rm -rf "$stage"' EXIT
+  for arch in "${arches[@]}"; do
+    cp "$dir/afk-$arch-linux" "$stage/afk"
+    cp "$dir/afkd-$arch-linux" "$stage/afkd"
+    chmod 0755 "$stage/afk" "$stage/afkd"
+    tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$dir/afkd-$arch-linux.tar.gz" \
+      afk afkd
+  done
+}
+
+sums() {
+  local dir=$1 lines
+  require_files "$dir" "${assets[@]}"
+  # Bare names, so `sha256sum -c SHA256SUMS` beside the downloaded files checks them.
+  lines=$(cd "$dir" && sha256sum "${assets[@]}")
   printf '%s\n' "$lines" > "$dir/SHA256SUMS"
 }
 
@@ -129,7 +170,11 @@ publish() {
     *) usage ;;
   esac
   check_channel "$channel"
-  local files=("$dir/${bins[0]}" "$dir/${bins[1]}" "$dir/SHA256SUMS")
+  local files=()
+  for file in "${assets[@]}"; do
+    files+=("$dir/$file")
+  done
+  files+=("$dir/SHA256SUMS")
   for file in "${files[@]}"; do
     [ -f "$file" ] || die "$file is missing"
   done
@@ -165,6 +210,7 @@ shift
 case "$command" in
   version) [ $# -eq 0 ] || usage; workspace_version ;;
   resolve) [ $# -eq 3 ] || usage; resolve "$@" ;;
+  pack) [ $# -eq 1 ] || usage; pack "$1" ;;
   sums) [ $# -eq 1 ] || usage; sums "$1" ;;
   notes) [ $# -eq 1 ] || usage; notes "$1" ;;
   publish) [ $# -eq 2 ] || [ $# -eq 3 ] || usage; publish "$@" ;;

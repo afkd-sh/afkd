@@ -1,11 +1,12 @@
-//! The release contract: **`tools/release` publishes the two binaries and their checksums as
-//! the channel its run is for, and refuses any other before it changes anything.**
+//! The release contract: **`tools/release` publishes the `afk` and `afkd` binaries of each
+//! arch, bare and packed together in a tarball, and their checksums as the channel its run is
+//! for, and refuses any other before it changes anything.**
 //!
 //! `.github/workflows/release.yml` holds no release logic of its own: it asks the script which
-//! channel a run is (`resolve`), writes the checksums with it (`sums`) and publishes with it
-//! (`publish`). Each case runs the real script in a temp repository with a bare `origin` and a
-//! fake `gh` first on `PATH`, which logs every call and answers `release view` from a
-//! directory of the releases that exist. The real `gh` is never run.
+//! channel a run is (`resolve`), packs the tarballs (`pack`), writes the checksums (`sums`) and
+//! publishes (`publish`) with it. Each case runs the real script in a temp repository with a
+//! bare `origin` and a fake `gh` first on `PATH`, which logs every call and answers
+//! `release view` from a directory of the releases that exist. The real `gh` is never run.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -47,13 +48,26 @@ if [ "$1" = release ] && [ "$2" = view ]; then
 fi
 "#;
 
-/// The two binaries a release carries, in the order `SHA256SUMS` lists them.
-const BINARIES: [&str; 2] = ["afkd-x86_64-linux", "afkd-aarch64-linux"];
+/// The four bare binaries a release carries, `afk` then `afkd` of each arch, as the workflow
+/// copies them into `dist`.
+const BINARIES: [&str; 4] = [
+    "afk-x86_64-linux",
+    "afkd-x86_64-linux",
+    "afk-aarch64-linux",
+    "afkd-aarch64-linux",
+];
 
-/// The three files every publish uploads, as the script is handed `dist`.
-const FILES: [&str; 3] = [
+/// The two tarballs `pack` writes, each holding its arch's `afk` and `afkd`.
+const PACKS: [&str; 2] = ["afkd-x86_64-linux.tar.gz", "afkd-aarch64-linux.tar.gz"];
+
+/// The seven files every publish uploads, as the script is handed `dist`, in upload order.
+const FILES: [&str; 7] = [
+    "dist/afk-x86_64-linux",
     "dist/afkd-x86_64-linux",
+    "dist/afk-aarch64-linux",
     "dist/afkd-aarch64-linux",
+    "dist/afkd-x86_64-linux.tar.gz",
+    "dist/afkd-aarch64-linux.tar.gz",
     "dist/SHA256SUMS",
 ];
 
@@ -97,8 +111,9 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// A temp repository on `master` with `.gitignore`d `dist/` holding the two binaries and their
-/// `SHA256SUMS`, its bare `origin`, and the fake `gh` with its log and its releases.
+/// A temp repository on `master` with `.gitignore`d `dist/` holding the four binaries, the two
+/// tarballs and their `SHA256SUMS`, its bare `origin`, and the fake `gh` with its log and its
+/// releases.
 struct Fixture {
     root: TempDir,
 }
@@ -137,10 +152,15 @@ impl Fixture {
         fs::create_dir(work.join("dist")).expect("make dist");
         for name in BINARIES {
             let body = format!("\x7fELF stand-in for {name}\n");
-            fs::write(work.join("dist").join(name), body).expect("write binary");
+            let path = work.join("dist").join(name);
+            fs::write(&path, body).expect("write binary");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
+                .expect("make the stand-in non-executable");
         }
-        let out = fixture.release(&["sums", "dist"]);
-        assert!(out.status.success(), "sums failed: {}", stderr(&out));
+        for verb in ["pack", "sums"] {
+            let out = fixture.release(&[verb, "dist"]);
+            assert!(out.status.success(), "{verb} failed: {}", stderr(&out));
+        }
         fixture
     }
 
@@ -497,7 +517,86 @@ fn a_dry_run_prints_what_it_would_change_and_changes_nothing() {
 }
 
 #[test]
-fn sums_lists_both_binaries_by_bare_name_and_needs_both() {
+fn pack_holds_exactly_afk_and_afkd_per_arch_byte_equal_to_the_bare_files() {
+    let fixture = Fixture::new();
+    let dist = fixture.work().join("dist");
+    for (arch, pack) in ["x86_64", "aarch64"].into_iter().zip(PACKS) {
+        let tarball = dist.join(pack);
+        let listing = Command::new("tar")
+            .arg("-tvzf")
+            .arg(&tarball)
+            .output()
+            .expect("run tar -t");
+        assert!(
+            listing.status.success(),
+            "tar -t failed: {}",
+            stderr(&listing)
+        );
+        let entries: Vec<(String, String, String)> = stdout(&listing)
+            .lines()
+            .map(|line| {
+                let mut fields = line.split_whitespace();
+                let mode = fields.next().expect("a mode").to_owned();
+                let owner = fields.next().expect("an owner").to_owned();
+                let name = line.split_whitespace().last().expect("a name").to_owned();
+                (mode, owner, name)
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("-rwxr-xr-x".to_owned(), "0/0".to_owned(), "afk".to_owned()),
+                ("-rwxr-xr-x".to_owned(), "0/0".to_owned(), "afkd".to_owned()),
+            ],
+            "{pack} lists exactly afk and afkd, mode 0755, owned by 0:0, without a `./`"
+        );
+
+        let out = TempDir::new().expect("temp dir");
+        let extract = Command::new("tar")
+            .arg("-xzf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(out.path())
+            .output()
+            .expect("run tar -x");
+        assert!(
+            extract.status.success(),
+            "tar -x failed: {}",
+            stderr(&extract)
+        );
+        for name in ["afk", "afkd"] {
+            assert_eq!(
+                fs::read(out.path().join(name)).expect("read extracted file"),
+                fs::read(dist.join(format!("{name}-{arch}-linux"))).expect("read bare file"),
+                "{pack}'s {name} is the bare {name}-{arch}-linux"
+            );
+        }
+    }
+}
+
+#[test]
+fn pack_refuses_a_missing_bare_binary_and_writes_no_tarball() {
+    let fixture = Fixture::new();
+    let dist = fixture.work().join("dist");
+    for pack in PACKS {
+        fs::remove_file(dist.join(pack)).expect("remove tarball");
+    }
+    fs::remove_file(dist.join("afk-aarch64-linux")).expect("remove arm64 afk");
+
+    let out = fixture.release(&["pack", "dist"]);
+    assert!(!out.status.success(), "pack passed without a binary");
+    assert!(
+        stderr(&out).contains("dist/afk-aarch64-linux is missing"),
+        "pack named no missing binary: {}",
+        stderr(&out)
+    );
+    for pack in PACKS {
+        assert!(!dist.join(pack).exists(), "a failed pack wrote {pack}");
+    }
+}
+
+#[test]
+fn sums_lists_all_six_files_by_bare_name_and_needs_all() {
     let fixture = Fixture::new();
     let dist = fixture.work().join("dist");
     let sums = fs::read_to_string(dist.join("SHA256SUMS")).expect("read SHA256SUMS");
@@ -505,9 +604,10 @@ fn sums_lists_both_binaries_by_bare_name_and_needs_both() {
         .lines()
         .map(|line| line.split_once("  ").expect("hash, two spaces, name").1)
         .collect();
+    let expected: Vec<_> = BINARIES.into_iter().chain(PACKS).collect();
     assert_eq!(
-        names, BINARIES,
-        "one line per binary, in order, by bare name"
+        names, expected,
+        "one line per binary then per tarball, in order, by bare name"
     );
     let check = Command::new("sha256sum")
         .args(["-c", "SHA256SUMS"])
@@ -521,12 +621,12 @@ fn sums_lists_both_binaries_by_bare_name_and_needs_both() {
     );
 
     fs::remove_file(dist.join("SHA256SUMS")).expect("remove SHA256SUMS");
-    fs::remove_file(dist.join(BINARIES[1])).expect("remove arm64 binary");
+    fs::remove_file(dist.join(PACKS[1])).expect("remove arm64 tarball");
     let out = fixture.release(&["sums", "dist"]);
-    assert!(!out.status.success(), "sums passed without a binary");
+    assert!(!out.status.success(), "sums passed without a tarball");
     assert!(
-        stderr(&out).contains("dist/afkd-aarch64-linux is missing"),
-        "sums named no missing binary: {}",
+        stderr(&out).contains("dist/afkd-aarch64-linux.tar.gz is missing"),
+        "sums named no missing tarball: {}",
         stderr(&out)
     );
     assert!(
@@ -597,6 +697,15 @@ fn resolve_expects_the_line_the_binary_prints() {
         .output()
         .expect("run afkd --version");
     let line = String::from_utf8(afkd.stdout).expect("UTF-8 version");
+    let afk = Command::new(env!("CARGO_BIN_EXE_afk"))
+        .arg("--version")
+        .output()
+        .expect("run afk --version");
+    assert_eq!(
+        String::from_utf8(afk.stdout).expect("UTF-8 version"),
+        line,
+        "afk and afkd print the same version line"
+    );
     let (event, git_ref, sha) = match option_env!("AFKD_NIGHTLY_COMMIT") {
         Some(stamp) if !stamp.is_empty() => ("push", "refs/heads/master", stamp),
         _ => (
@@ -615,7 +724,7 @@ fn resolve_expects_the_line_the_binary_prints() {
         stdout(&out)
             .lines()
             .any(|l| l == format!("expected={}", line.trim_end())),
-        "resolve expects another line than afkd prints ({line:?}): {}",
+        "resolve expects another line than afk and afkd print ({line:?}): {}",
         stdout(&out)
     );
 }

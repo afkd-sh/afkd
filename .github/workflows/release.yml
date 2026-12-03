@@ -12,6 +12,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - tools/release
+      - crates/cli/tests/release_tool.rs
 
 # Least privilege: only the publish job writes, and it builds nothing.
 permissions:
@@ -59,14 +60,18 @@ jobs:
           mkdir -p dist
           for arch in x86_64 aarch64; do
             cargo zigbuild --release --locked -p afkd --target "$arch-unknown-linux-musl"
-            cp "target/$arch-unknown-linux-musl/release/afkd" "dist/afkd-$arch-linux"
+            for bin in afk afkd; do
+              cp "target/$arch-unknown-linux-musl/release/$bin" "dist/$bin-$arch-linux"
+            done
           done
+          tools/release pack dist
           tools/release sums dist
           cat dist/SHA256SUMS
       # A static binary has no program interpreter to load it.
       - name: Static
         run: |
-          for bin in dist/afkd-x86_64-linux dist/afkd-aarch64-linux; do
+          for bin in dist/afk-x86_64-linux dist/afkd-x86_64-linux \
+            dist/afk-aarch64-linux dist/afkd-aarch64-linux; do
             headers=$(readelf -lW "$bin")
             if [[ $headers == *INTERP* ]]; then
               echo "$bin is dynamically linked" >&2
@@ -83,13 +88,15 @@ jobs:
           for pair in x86_64:linux/amd64 aarch64:linux/arm64; do
             arch=${pair%%:*} platform=${pair#*:}
             for image in debian:stable-slim alpine:latest; do
-              got=$(docker run --rm --platform "$platform" -v "$PWD/dist:/dist:ro" "$image" \
-                "/dist/afkd-$arch-linux" --version)
-              echo "$image $platform: $got"
-              if [ "$got" != "$EXPECTED" ]; then
-                echo "expected: $EXPECTED" >&2
-                exit 1
-              fi
+              for bin in afk afkd; do
+                got=$(docker run --rm --platform "$platform" -v "$PWD/dist:/dist:ro" "$image" \
+                  "/dist/$bin-$arch-linux" --version)
+                echo "$bin $image $platform: $got"
+                if [ "$got" != "$EXPECTED" ]; then
+                  echo "expected: $EXPECTED" >&2
+                  exit 1
+                fi
+              done
             done
           done
       # Read-only: it looks the release up and prints what publishing would change.
@@ -130,5 +137,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          chmod +x dist/afkd-x86_64-linux dist/afkd-aarch64-linux
+          chmod +x dist/afk-x86_64-linux dist/afkd-x86_64-linux \
+            dist/afk-aarch64-linux dist/afkd-aarch64-linux
           tools/release publish "$CHANNEL" dist

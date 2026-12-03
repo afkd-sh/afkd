@@ -1575,7 +1575,7 @@ It finds, in this order:
 3. **installed plugins**, their state directories and the install verbs' staging scratch;
 4. a **systemd user unit** that runs afkd, with its `wants` links and drop-ins;
 5. **runtime files**: the run lock, the control socket, and this home's temp scratch;
-6. **the binary itself**, unlinked at the very end;
+6. **the `afk` and `afkd` binaries** beside the running one, unlinked at the very end;
 7. **your configuration**, asked last.
 
 On a terminal it lists them with their sizes, then asks once per item. An empty reply

@@ -1,4 +1,5 @@
-# Reference template. Copy to /etc/systemd/system/afkd.service, edit the marked
+# Reference template. Put both binaries, `afk` (every command) and `afkd` (the daemon),
+# in /usr/local/bin, then copy this to /etc/systemd/system/afkd.service, edit the marked
 # lines, then: systemctl daemon-reload && systemctl enable --now afkd
 # Reload config: systemctl reload afkd
 # Logs: journalctl -u afkd -f -o cat | jq .   — under a daemon this is afkd's own
@@ -42,7 +43,7 @@ ExecReload=/bin/kill -HUP $MAINPID
 # jail (`memory "8G"`, `swap "1G"`) or else 80 % of what this unit may use. A run that
 # reaches it is OOM-killed alone; afkd and every other run carry on. afkd reads this
 # setting from systemd at start: without it, runs go uncapped, a jail that sets a
-# ceiling refuses its steps, and afkd says so at start and in `afkd doctor`. Do not add
+# ceiling refuses its steps, and afkd says so at start and in `afk doctor`. Do not add
 # ProtectControlGroups=yes, which makes that tree read-only.
 Delegate=yes
 # A run killed at its ceiling also counts in this unit's own memory.events, and the

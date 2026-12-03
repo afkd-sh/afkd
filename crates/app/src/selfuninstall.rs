@@ -2,11 +2,11 @@
 //! item, leaving nothing but the operator's configuration. A read-only survey, then the
 //! daemon stopped, then one removal per chosen [`Item`], in the order the verb asks: run
 //! worktrees and branches per repository (found from the run history's traces, so surveyed
-//! first), history and state, plugins, a user systemd unit, runtime files, the binary, the
-//! configuration. Only what afkd made goes: in a repository that is decided by afkd's own
-//! namespaces alone, and nothing is forced. Every environment and config read happens once,
-//! in [`Layout::from_env`], through the daemon's own resolvers; below it everything is pure
-//! over a [`Layout`].
+//! first), history and state, plugins, a user systemd unit, runtime files, the `afk` and `afkd`
+//! binaries beside the running one, the configuration. Only what afkd made goes: in a
+//! repository that is decided by afkd's own namespaces alone, and nothing is forced. Every
+//! environment and config read happens once, in [`Layout::from_env`], through the daemon's own
+//! resolvers; below it everything is pure over a [`Layout`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -49,6 +49,9 @@ const STATE_FILES: [&str; 6] = [
     paths::CODEX_SESSIONS_FILENAME,
 ];
 
+/// The binaries one release installs together, `afk` then `afkd`.
+const BINARY_NAMES: [&str; 2] = ["afk", "afkd"];
+
 /// The system unit directories: a unit there is the operator's or a package's, so it is
 /// listed as kept, never removed.
 const SYSTEM_UNIT_DIRS: [&str; 4] = [
@@ -83,8 +86,9 @@ pub(crate) struct Layout {
     user_unit_dir: Option<PathBuf>,
     /// Where a system unit is written.
     system_unit_dirs: Vec<PathBuf>,
-    /// The running binary.
-    exe: Option<PathBuf>,
+    /// The `afk` and `afkd` binaries beside the running one: the paths, whether or not
+    /// each exists.
+    binaries: Vec<PathBuf>,
 }
 
 impl Layout {
@@ -103,7 +107,7 @@ impl Layout {
             config_unread: None,
             user_unit_dir: paths::systemd_user_unit_dir(),
             system_unit_dirs: SYSTEM_UNIT_DIRS.iter().map(PathBuf::from).collect(),
-            exe: std::env::current_exe().ok(),
+            binaries: std::env::current_exe().map_or_default(|exe| binaries_beside(&exe)),
             config_dir,
             state_dir,
         };
@@ -156,6 +160,14 @@ impl Layout {
     }
 }
 
+/// The two binaries a release installs side by side, `afk` (every command) and `afkd` (the
+/// daemon), as they sit beside the running binary `exe`: `<exe's dir>/afk` and
+/// `<exe's dir>/afkd`. Nothing else in that directory is named.
+fn binaries_beside(exe: &Path) -> Vec<PathBuf> {
+    let dir = exe.parent().unwrap_or(Path::new(""));
+    BINARY_NAMES.iter().map(|name| dir.join(name)).collect()
+}
+
 /// Every run-directory segment a service may have written under, each copy of an instance
 /// family included, since a pool mints its copies at run time.
 fn service_segments(config: &Config) -> BTreeMap<String, String> {
@@ -189,7 +201,7 @@ pub enum ItemKind {
     UserUnit,
     /// The run lock, the control socket and this home's temp scratch.
     Runtime,
-    /// The `afkd` binary.
+    /// The `afk` and `afkd` binaries beside the running one, whichever of them are there.
     Binary,
     /// The operator's configuration.
     Config,
@@ -1003,16 +1015,27 @@ fn runtime_item(layout: &Layout) -> Option<Item> {
     )
 }
 
-/// Item 6: the running binary, unlinked last of all.
+/// Item 6: the `afk` and `afkd` binaries beside the running one, unlinked last of all. Only
+/// those that exist are listed, and `None` when neither does.
 fn binary_item(layout: &Layout) -> Option<Item> {
-    let exe = layout.exe.clone()?;
-    paths_item(
-        ItemKind::Binary,
-        format!("the afkd binary {}", exe.display()),
-        vec![exe],
-        Vec::new(),
-        Vec::new(),
-    )
+    let present: Vec<PathBuf> = layout
+        .binaries
+        .iter()
+        .filter(|path| path.symlink_metadata().is_ok())
+        .cloned()
+        .collect();
+    let label = match present.as_slice() {
+        [] => return None,
+        [one] => {
+            let name = one.file_name().unwrap_or_default().to_string_lossy();
+            format!("the {name} binary {}", one.display())
+        }
+        [first, ..] => {
+            let dir = first.parent().unwrap_or(Path::new(""));
+            format!("the afk and afkd binaries in {}", dir.display())
+        }
+    };
+    paths_item(ItemKind::Binary, label, present, Vec::new(), Vec::new())
 }
 
 /// Item 7: the whole config directory — under `$AFKD_HOME` that is afkd's one directory,
@@ -1324,7 +1347,7 @@ mod tests {
             config_unread: None,
             user_unit_dir: Some(root.join("units")),
             system_unit_dirs: vec![root.join("system-units")],
-            exe: None,
+            binaries: Vec::new(),
         }
     }
 
@@ -2115,5 +2138,136 @@ mod tests {
         assert!(segments.contains_key("develop"), "{segments:?}");
         assert!(segments.contains_key("develop.0") && segments.contains_key("develop.9"));
         assert_eq!(segments.len(), 1 + MAX_INSTANCES);
+    }
+
+    /// A bin directory under `root` whose path has a space and CJK characters, holding `afk`,
+    /// `afkd` and an `afkd-helper` that is not afkd's to remove, and a `Layout` whose binaries
+    /// are the two beside the stand-in running binary `afkd`.
+    fn bin_layout(root: &Path) -> (PathBuf, Layout) {
+        let bin = root.join("ゆき の bin");
+        for name in ["afk", "afkd", "afkd-helper"] {
+            write(&bin.join(name), name);
+        }
+        let mut layout = layout(root);
+        layout.binaries = binaries_beside(&bin.join("afkd"));
+        (bin, layout)
+    }
+
+    #[test]
+    fn the_binaries_are_the_afk_and_afkd_beside_the_running_one() {
+        assert_eq!(
+            binaries_beside(Path::new("/home/ゆき/.local/bin/afkd")),
+            [
+                PathBuf::from("/home/ゆき/.local/bin/afk"),
+                PathBuf::from("/home/ゆき/.local/bin/afkd"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_binary_item_names_both_binaries_and_lists_both_paths() {
+        let root = TempDir::new().expect("tempdir");
+        let (bin, layout) = bin_layout(root.path());
+
+        let survey = survey_at(layout);
+        let binary = item(&survey, &ItemKind::Binary);
+        assert_eq!(
+            binary.label,
+            format!("the afk and afkd binaries in {}", bin.display())
+        );
+        assert_eq!(
+            binary.details,
+            [
+                bin.join("afk").display().to_string(),
+                bin.join("afkd").display().to_string(),
+            ]
+        );
+        assert_eq!(binary.bytes, "afk".len() as u64 + "afkd".len() as u64);
+    }
+
+    #[test]
+    fn removing_the_binary_item_removes_both_and_leaves_other_files() {
+        let root = TempDir::new().expect("tempdir");
+        let (bin, layout) = bin_layout(root.path());
+
+        let survey = survey_at(layout);
+        let removal = remove_item(item(&survey, &ItemKind::Binary));
+        assert!(removal.skipped.is_empty(), "{removal:?}");
+        assert_eq!(
+            removal.removed,
+            [
+                bin.join("afk").display().to_string(),
+                bin.join("afkd").display().to_string(),
+            ]
+        );
+        assert!(!bin.join("afk").exists() && !bin.join("afkd").exists());
+        assert!(
+            bin.join("afkd-helper").exists(),
+            "afkd-helper is not afkd's"
+        );
+    }
+
+    #[test]
+    fn one_binary_present_gives_the_one_binary_label() {
+        let root = TempDir::new().expect("tempdir");
+        let (bin, layout) = bin_layout(root.path());
+        std::fs::remove_file(bin.join("afkd")).expect("remove afkd");
+
+        let survey = survey_at(layout);
+        let binary = item(&survey, &ItemKind::Binary);
+        assert_eq!(
+            binary.label,
+            format!("the afk binary {}", bin.join("afk").display())
+        );
+        assert_eq!(binary.details, [bin.join("afk").display().to_string()]);
+    }
+
+    #[test]
+    fn a_dangling_symlink_counts_as_a_present_binary() {
+        let root = TempDir::new().expect("tempdir");
+        let (bin, layout) = bin_layout(root.path());
+        std::fs::remove_file(bin.join("afk")).expect("remove afk");
+        std::fs::remove_file(bin.join("afkd")).expect("remove afkd");
+        symlink(root.path().join("nowhere"), bin.join("afkd")).expect("link afkd");
+
+        let survey = survey_at(layout);
+        let binary = item(&survey, &ItemKind::Binary);
+        assert_eq!(
+            binary.label,
+            format!("the afkd binary {}", bin.join("afkd").display())
+        );
+    }
+
+    #[test]
+    fn neither_binary_present_gives_no_binary_item() {
+        let root = TempDir::new().expect("tempdir");
+        let (bin, layout) = bin_layout(root.path());
+        std::fs::remove_file(bin.join("afk")).expect("remove afk");
+        std::fs::remove_file(bin.join("afkd")).expect("remove afkd");
+
+        let survey = survey_at(layout);
+        assert!(
+            survey
+                .items
+                .iter()
+                .all(|item| item.kind != ItemKind::Binary),
+            "{:#?}",
+            survey.items
+        );
+    }
+
+    #[test]
+    fn the_binary_item_comes_after_runtime_and_before_config() {
+        let root = TempDir::new().expect("tempdir");
+        let (_bin, layout) = bin_layout(root.path());
+        write(&layout.state_dir.join(paths::RUN_LOCK_FILENAME), "");
+        write(&layout.config_dir.join(paths::ENTRY_FILENAME), "");
+
+        let survey = survey_at(layout);
+        let kinds: Vec<&ItemKind> = survey.items.iter().map(|item| &item.kind).collect();
+        assert_eq!(
+            kinds,
+            [&ItemKind::Runtime, &ItemKind::Binary, &ItemKind::Config]
+        );
     }
 }
