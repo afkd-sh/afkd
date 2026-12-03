@@ -17,6 +17,6 @@
 //     file you can leave lying in the directory.
 //
 // The services are reached as `jobs.nightly_backup` and `jobs.hourly_report`: that is
-// their name in `afkd top`, on the command line, and for their run directories.
+// their name in `afk top`, on the command line, and for their run directories.
 
 import "jobs"

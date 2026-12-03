@@ -16,7 +16,7 @@ a word, the [glossary](glossary.md) is the table.
 A **service** is one configured project: a name, a working directory, exactly one
 trigger, and the code to run each time that trigger goes off. It is the thing afkd
 owns a loop for — starting it, running it, restarting it, reporting on it — and it is
-the row you see in `afkd top`.
+the row you see in `afk top`.
 
 Everything else in the config hangs off a service, or is shared between several.
 A config with no service loads fine and supervises nothing.
@@ -40,7 +40,7 @@ services declared in `docs/` are `docs.build` and `docs.deploy`, and the dashboa
 groups them under `docs`, while the config root's own services — package main —
 keep their plain names. There is no `group` setting. Names are case-sensitive and
 written `lower_snake`, and two names in one package that differ only in case are a
-load error, so an identity is shown and stored exactly as written: in `afkd top`, in
+load error, so an identity is shown and stored exactly as written: in `afk top`, in
 the run directory and in the worktree branch a run cuts. Two service settings
 change how many run at once, in opposite directions:
 `instances n(N)` makes a pool of up to N independent copies of one service
@@ -64,8 +64,8 @@ service, and the kind is part of the config:
 - **the filesystem** — `fswatch`, which debounces a burst of saves into one event;
 - **inbound** — `webhook`, an HTTP request that rings a doorbell;
 - **work trackers** — Trello, Gitea, GitHub and GitLab, through their plugins
-  (`afkd install @afkd/trello`, …), which poll a board and turn each item into work;
-- **`manual`** — nothing runs it automatically; you press `t` in `afkd top`.
+  (`afk install @afkd/trello`, …), which poll a board and turn each item into work;
+- **`manual`** — nothing runs it automatically; you press `t` in `afk top`.
 
 Each time a trigger goes off, the service gets a **run**. The trigger is the
 standing condition; the run is the event. Runs of one service are serial — afkd
@@ -92,7 +92,7 @@ permissions you give the agent. afkd sets no floor of its own under either.
 
 A **run** is one execution of a service's `on_run`. Each run gets its own scratch
 directory, its own `run.log`, and a `trace.jsonl` you can re-render later with
-`afkd trace`. Each time the trigger goes off, one run starts.
+`afk trace`. Each time the trigger goes off, one run starts.
 
 A **step** is one node of the run: a `$` line (a shell command), an agent call
 (`ask reviewer("…")`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
@@ -108,7 +108,7 @@ setting's value, `on_run proc(_run) { … }`, or named, `on_run build`, and run
 once when it starts, once per run, and once when it stops.
 
 Steps nest, and a run is therefore a tree rather than a list. That is exactly what
-`afkd trace` prints — here for an `on_run` of a `$` line, a `fan_out()` proc that runs a
+`afk trace` prints — here for an `on_run` of a `$` line, a `fan_out()` proc that runs a
 `parallel` of two `$` lines, and three more `$` lines. The proc is a line of its own with
 its steps indented beneath it, and a scope such as `parallel` draws no line of its own:
 
@@ -168,7 +168,7 @@ variables its commands get. Attaching it to a region — `jailed repo_only { …
 
 Confinement is **fail-closed by construction**. If a policy needs a confinement
 backend and none is installed, the spawn fails rather than quietly running
-unconfined; that is what `afkd doctor` is checking when it prints a
+unconfined; that is what `afk doctor` is checking when it prints a
 `jail <name>` row. Every restriction you attach is a ceiling, never a loophole.
 
 ```conf
@@ -190,13 +190,14 @@ own, so a step can always write its run's artifacts there.
 
 A bare `afkd` is the **daemon**: the headless supervisor that owns the services,
 starts the runs its triggers call for, and writes the logs. It is what a systemd
-unit runs, and only one may own a given state directory at a time.
+unit runs, and only one may own a given state directory at a time. `afk` is the other
+binary, installed beside it, and takes every command a person types.
 
-`afkd top` is a **client**: it attaches to a running daemon — over a local socket,
+`afk top` is a **client**: it attaches to a running daemon — over a local socket,
 or a TCP endpoint if the daemon was configured to listen on one — and renders what
 it is doing. Which daemon is a property of the invocation, written `@host[:port]`
-anywhere in the line: `afkd @orion top` watches the one on `orion`. Attaching
-changes nothing; detaching with `q` leaves the daemon running. `afkd status` is
+anywhere in the line: `afk @orion top` watches the one on `orion`. Attaching
+changes nothing; detaching with `q` leaves the daemon running. `afk status` is
 the one-shot version of the same question.
 
 This split is why the dashboard can be closed and reopened without interrupting

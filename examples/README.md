@@ -16,13 +16,13 @@ Three kinds of example live here:
   end, so you can read or copy it in isolation. The two lessons about packages,
   [`12-import`](gallery/12-import/) and [`28-drop-in-directory`](gallery/28-drop-in-directory/),
   carry the package they import in a subdirectory beside it. Every example passes
-  `afkd validate`, the webhook lesson with the `DEPLOY_HOOK_SECRET` it reads set.
+  `afk validate`, the webhook lesson with the `DEPLOY_HOOK_SECRET` it reads set.
 
 - **Plugin** — [`plugins/@examples/web_ui/`](plugins/@examples/web_ui/) is the one thing
   under this directory that is not a config: an installable
   [companion plugin](../docs/plugins.md#companion-plugins-the-control-wire) the daemon runs
   beside itself, serving the service board as a page you can run services from.
-  `afkd install ./examples/plugins/@examples/web_ui` is the whole opt-in: every installed
+  `afk install ./examples/plugins/@examples/web_ui` is the whole opt-in: every installed
   companion runs, with its settings in `plugins/@examples/web_ui.afk`. It also ships a
   [skill](../docs/plugins.md#shipping-a-skill), `board-tour`, which an agent reaches as
   `skills "@examples/web_ui/board-tour"` once the plugin is installed.
@@ -66,12 +66,12 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`29-queue-priority`](gallery/29-queue-priority/) | `name :: queue` + a service's `queue name(priority=…, weight=…)` — a lane spanning services, who a freed lane goes to next, and how lane-mates at one level share it. |
 | [`30-procs-as-tools`](gallery/30-procs-as-tools/) | `tools=[ run_check, report_to ]`, with `report_to := fn.partial(report, file=…)`, and `///` lines, a `Parameters:` block and a `Returns` paragraph — procs an agent may call, run as the config's own code. |
 
-> **`doctor` note:** there is no config keyword for host requirements. `afkd doctor`
+> **`doctor` note:** there is no config keyword for host requirements. `afk doctor`
 > *derives* its readiness probes from what a config uses — e.g. `06-jail` uses a
 > jail, so doctor checks that a confinement backend is present.
 
 Validate any lesson by naming its entry file:
 
 ```sh
-afkd validate examples/gallery/02-interval-job/daemon.afk
+afk validate examples/gallery/02-interval-job/daemon.afk
 ```

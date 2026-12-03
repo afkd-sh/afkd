@@ -15,13 +15,13 @@
 //   * its parameters and its return are JSON data: str, int, float, bool, an enum, a
 //     struct, or a list, map or optional of them.
 //
-// `afkd validate` refuses a tool with no description, a parameter with no item and a
-// value with no `Returns` paragraph, and `afkd lint` asks every described proc for them.
+// `afk validate` refuses a tool with no description, a parameter with no item and a
+// value with no `Returns` paragraph, and `afk lint` asks every described proc for them.
 // `fn.partial(p, name=value)` sets a parameter the agent should not see: here the report
 // file, which is the run's to choose. Kept in a constant, or in a local nothing assigns
 // again, as `report_to` is below, it is the same tool.
 //
-// The process that runs the agent serves its tools, the daemon here or `afkd FILE` for a
+// The process that runs the agent serves its tools, the daemon here or `afk FILE` for a
 // script, one server per call, so two agents never reach each other's. A proc that fails
 // answers the agent with its message, and the agent goes on. A tool may call an agent of
 // its own: `ask_explorer` starts a read-only subagent.

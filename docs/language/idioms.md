@@ -1,8 +1,8 @@
 # Writing afk the way afk is written
 
-This page teaches an agent that writes the afk language to write afk, and not Rust or Go in afk's syntax. Where it disagrees with what you remember of another language, the page wins. It lists no signature, so it never falls behind the std: look every one up with `afkd doc <package> [<name>]` (see [`afkd doc`](../cli.md#afkd-doc-path-package-name--look-a-name-up)) and never write one from memory. `afkd doc str` lists the names of `str`, and `afkd doc str join` shows one in full.
+This page teaches an agent that writes the afk language to write afk, and not Rust or Go in afk's syntax. Where it disagrees with what you remember of another language, the page wins. It lists no signature, so it never falls behind the std: look every one up with `afk doc <package> [<name>]` (see [`afk doc`](../cli.md#afk-doc-path-package-name--look-a-name-up)) and never write one from memory. `afk doc str` lists the names of `str`, and `afk doc str join` shows one in full.
 
-Each wrong form below sits in a `text` fence and each right form in an `afk` fence that `afkd validate` accepts and `afkd lint` passes. The rules behind them are in the [language reference](reference.md).
+Each wrong form below sits in a `text` fence and each right form in an `afk` fence that `afk validate` accepts and `afk lint` passes. The rules behind them are in the [language reference](reference.md).
 
 ## The habits agents bring
 
@@ -260,16 +260,16 @@ is_over :: proc(stage: Stage) -> bool {
 
 ## Where each mistake shows up
 
-Three things can catch a mistake: `afkd validate` refuses the config at load, `afkd lint` flags it on a config that loads, or nothing does until the code runs. A mistake that shows nowhere is the reason this page exists.
+Three things can catch a mistake: `afk validate` refuses the config at load, `afk lint` flags it on a config that loads, or nothing does until the code runs. A mistake that shows nowhere is the reason this page exists.
 
 | Mistake | Where it shows | What shows |
 | --- | --- | --- |
-| A call through the wrong package, `list.join` for `str.join` | `afkd validate`, at load | an unknown-name error that names the package's members, [§3.6](reference.md#36-field-access-and-indexing) |
-| A list built with `push` in a loop | `afkd lint` | `push-loop`, [§16.4](reference.md#164-warnings), [§14.24](reference.md#1424-list) |
-| `mut` where nothing changes | `afkd lint` | `unused-mut`, [§4.3](reference.md#43-locals) |
-| A dropped `result` | `afkd validate`, at load | the error that a result is never used, [§4.2](reference.md#42-expression-statements) |
-| A dropped value that is no `result`, as `len(names)` alone | `afkd lint` | `unused-value`, [§4.2](reference.md#42-expression-statements) |
-| A needless `return` | `afkd lint` | `needless-return`, [§4.8](reference.md#48-return) |
+| A call through the wrong package, `list.join` for `str.join` | `afk validate`, at load | an unknown-name error that names the package's members, [§3.6](reference.md#36-field-access-and-indexing) |
+| A list built with `push` in a loop | `afk lint` | `push-loop`, [§16.4](reference.md#164-warnings), [§14.24](reference.md#1424-list) |
+| `mut` where nothing changes | `afk lint` | `unused-mut`, [§4.3](reference.md#43-locals) |
+| A dropped `result` | `afk validate`, at load | the error that a result is never used, [§4.2](reference.md#42-expression-statements) |
+| A dropped value that is no `result`, as `len(names)` alone | `afk lint` | `unused-value`, [§4.2](reference.md#42-expression-statements) |
+| A needless `return` | `afk lint` | `needless-return`, [§4.8](reference.md#48-return) |
 | A qualified enum member where the type is known | nothing, it loads and lints clean | [§2.4](reference.md#24-enums) |
 | A proc declared apart that one place uses | nothing, it loads and lints clean | [§6.4](reference.md#64-procs-as-values) |
 | A nested call, a missing blank line, a comment that says how, a long `match` name, a member in a doc comment without backticks | nothing, each loads and lints clean | [§1.2](reference.md#12-comments), [§4.14](reference.md#414-match) |

@@ -8,7 +8,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 
 **Part 1: Getting started**
 
-1. [A first service](#1-a-first-service): [the config file](#11-the-config-file), [checking it](#12-check-it-with-afkd-validate), [starting the daemon](#13-start-the-daemon-and-run-it), [where it runs, and its slots](#14-where-it-runs-and-its-slots), [the whole config](#15-the-whole-config)
+1. [A first service](#1-a-first-service): [the config file](#11-the-config-file), [checking it](#12-check-it-with-afk-validate), [starting the daemon](#13-start-the-daemon-and-run-it), [where it runs, and its slots](#14-where-it-runs-and-its-slots), [the whole config](#15-the-whole-config)
 2. [Triggers](#2-triggers): [`interval`](#21-on-a-timer-interval), [`daily`](#22-at-a-time-of-day-daily), [`fswatch`](#23-when-files-change-fswatch), [`webhook`](#24-when-a-request-arrives-webhook), [`manual`](#25-when-you-ask-manual), [the whole config](#26-the-whole-config)
 3. [Running commands](#3-running-commands): [`$` lines](#31--lines), [values in a command](#32-putting-values-in-a-command), [keeping the result](#33-keeping-the-result), [options](#34-options), [reading a result](#35-reading-a-result), [the whole config](#36-the-whole-config)
 4. [A first agent](#4-a-first-agent): [making an agent](#41-making-an-agent), [calling an agent](#42-calling-an-agent), [reading the reply](#43-reading-the-reply), [the whole config](#44-the-whole-config)
@@ -26,7 +26,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 
 11. [Packages](#11-packages): [more files, one package](#111-more-files-one-package), [a package of your own](#112-a-package-of-your-own), [what a package shares](#113-what-a-package-shares), [sharing between packages](#114-sharing-between-packages), [the whole config](#115-the-whole-config)
 12. [Plugins and a tracker pipeline](#12-plugins-and-a-tracker-pipeline): [installing a plugin](#121-installing-a-plugin), [importing it](#122-importing-it), [a tracker service](#123-a-tracker-service), [hooks and actions](#124-hooks-and-actions), [the pipeline](#125-the-pipeline), [the whole config](#126-the-whole-config)
-13. [Conventions and style](#13-conventions-and-style): [naming rules](#131-naming-rules-enforced), [naming procs and actions](#132-naming-procs-and-actions-style), [naming slots' parameters](#133-naming-slots-parameters), [laying out a package](#134-laying-out-a-package), [a struct or a map](#135-a-struct-or-a-map), [`afkd fmt`](#136-afkd-fmt), [the whole config](#137-the-whole-config)
+13. [Conventions and style](#13-conventions-and-style): [naming rules](#131-naming-rules-enforced), [naming procs and actions](#132-naming-procs-and-actions-style), [naming slots' parameters](#133-naming-slots-parameters), [laying out a package](#134-laying-out-a-package), [a struct or a map](#135-a-struct-or-a-map), [`afk fmt`](#136-afk-fmt), [the whole config](#137-the-whole-config)
 14. [Scripts](#14-scripts): [writing a script](#141-writing-a-script), [running it](#142-running-it), [what a script holds](#143-what-a-script-holds), [its machine, text and data](#144-its-machine-text-and-data), [handing its services to the daemon](#145-handing-its-services-to-the-daemon)
 
 ## 1. A first service
@@ -56,19 +56,19 @@ Line by line:
 
 Full rules: [declaring a service](reference.md#101-declaring-a-service), [slots](reference.md#103-slots), [std imports](reference.md#125-std-imports).
 
-### 1.2 Check it with `afkd validate`
+### 1.2 Check it with `afk validate`
 
 Before you start anything, check the file:
 
 ```sh
-afkd validate
+afk validate
 ```
 
 ```text
 ✓ /home/you/.config/afkd/daemon.afk: valid
 ```
 
-With no path, `afkd validate` checks the entry file. It loads the config the way the daemon would and runs nothing.
+With no path, `afk validate` checks the entry file. It loads the config the way the daemon would and runs nothing.
 
 Now make a mistake. Say you add the directory the service should run in (section 1.4), and spell its key `workdir` instead of `work_dir`. The check refuses the file:
 
@@ -82,9 +82,9 @@ daemon.afk:5:3: error: unknown setting "workdir" for service(manual)
 
 Each fault names the file, line and column, marks the code at fault, and usually carries a `hint:` that writes the fix. Every fault in the file is reported in one pass, and the command exits `1`, so a script or a commit hook can run it. The daemon refuses a config with an error in the same way, so a mistake never reaches a run.
 
-`afkd fmt` rewrites a file in the language's one layout, aligning settings and spacing slots, and `afkd fmt --check` only lists what it would change. Every example in this guide is in that layout.
+`afk fmt` rewrites a file in the language's one layout, aligning settings and spacing slots, and `afk fmt --check` only lists what it would change. Every example in this guide is in that layout.
 
-Full rules: [`afkd validate`](../cli.md#afkd-validate-path--check-a-config-offline), [`afkd fmt`](../cli.md#afkd-fmt-path--format-config-files), [the diagnostic shape](reference.md#162-the-diagnostic-shape).
+Full rules: [`afk validate`](../cli.md#afk-validate-path--check-a-config-offline), [`afk fmt`](../cli.md#afk-fmt-path--format-config-files), [the diagnostic shape](reference.md#162-the-diagnostic-shape).
 
 ### 1.3 Start the daemon and run it
 
@@ -108,7 +108,7 @@ The first line is the plan: the service, its trigger and the directory its runs 
 From a second terminal, ask for a run:
 
 ```sh
-afkd run hello
+afk run hello
 ```
 
 ```text
@@ -130,9 +130,9 @@ What the command printed goes to the run's log, `run.log`, in a directory of its
 261017 08:10:29.434 [hello] [echo] hello from afkd
 ```
 
-`afkd top` opens the live dashboard on the same daemon: it lists `hello`, and `t` runs the selected service. Ctrl-C in the daemon's terminal stops it gracefully, letting a run in flight finish first.
+`afk top` opens the live dashboard on the same daemon: it lists `hello`, and `t` runs the selected service. Ctrl-C in the daemon's terminal stops it gracefully, letting a run in flight finish first.
 
-Full rules: [`afkd`](../cli.md#afkd-path--supervise), [`afkd run`](../cli.md#afkd-run-service--run-it-now), [`afkd top`](../cli.md#afkd-top--the-live-dashboard).
+Full rules: [`afkd`](../cli.md#afkd-path--supervise), [`afk run`](../cli.md#afk-run-service--run-it-now), [`afk top`](../cli.md#afk-top--the-live-dashboard).
 
 ### 1.4 Where it runs, and its slots
 
@@ -189,7 +189,7 @@ hello :: service(manual) {
 }
 ```
 
-Run `afkd validate`, restart the daemon, and `afkd run hello` again. The startup log now shows `on_start` running, and the run's directory holds `when.txt`.
+Run `afk validate`, restart the daemon, and `afk run hello` again. The startup log now shows `on_start` running, and the run's directory holds `when.txt`.
 
 ## 2. Triggers
 
@@ -328,7 +328,7 @@ tidy :: service(manual) {
 }
 ```
 
-Run it with `afkd run tidy`, or with `t` in `afkd top`. Either one runs a service of any kind, not only a `manual` one.
+Run it with `afk run tidy`, or with `t` in `afk top`. Either one runs a service of any kind, not only a `manual` one.
 
 Full rules: [`manual`](reference.md#118-manual).
 
@@ -413,7 +413,7 @@ Full rules: [constants](reference.md#52-constants).
 
 ## 3. Running commands
 
-Most of a run's work is commands. afkd runs one with a `$` line, and a command that needs options, or is held in a string, with the `sh(…)` and `exec(…)` functions. This chapter builds a nightly build of a project at `/home/you/src/app`.
+Most of a run's work is commands. afkd executes one with a `$` line, and a command that needs options, or is held in a string, with the `sh(…)` and `exec(…)` functions. This chapter builds a nightly build of a project at `/home/you/src/app`.
 
 ### 3.1 `$` lines
 
@@ -443,10 +443,10 @@ Here `git pull` failed, because `work_dir` was not a repository yet. The run's l
 261017 08:14:46.646 [nightly]     ✗ git pull --ff-only failed: exit status 128
 ```
 
-`afkd runs` lists a service's runs in flight and the ones it kept, by default its failed ones, and how each ended:
+`afk runs` lists a service's runs in flight and the ones it kept, by default its failed ones, and how each ended:
 
 ```sh
-afkd runs nightly
+afk runs nightly
 ```
 
 ```text
@@ -517,7 +517,7 @@ if Err(e) := exec(["cp", "target/release/app", archive], timeout=1m, capture=fal
 }
 ```
 
-- **`sh(cmd)`** runs a command held in a string, such as a constant or a script built in code, and takes the options as named arguments: `sh(CHECK, timeout=10m)`. Unlike a `$` line, `#{x}` in its string is not quoted: it inserts shell text, and `afkd lint` warns at it, with the safe form to write instead. `sh` never fails the run by itself, even as a statement on its own: read its result, as above, or drop it on purpose with `_ = sh(…)`. As the right side of `:=`, `tests := sh("cargo test", timeout=30m)`, it gives the result, as in §3.3.
+- **`sh(cmd)`** runs a command held in a string, such as a constant or a script built in code, and takes the options as named arguments: `sh(CHECK, timeout=10m)`. Unlike a `$` line, `#{x}` in its string is not quoted: it inserts shell text, and `afk lint` warns at it, with the safe form to write instead. `sh` never fails the run by itself, even as a statement on its own: read its result, as above, or drop it on purpose with `_ = sh(…)`. As the right side of `:=`, `tests := sh("cargo test", timeout=30m)`, it gives the result, as in §3.3.
 - **`exec`** takes a list: a program and its arguments, `exec([ "cp", from, to ])`, with the same options and result, and no shell reads any item, so `archive` reaches `cp` as one argument, its space included. It is for a command built from data.
 - **`capture=false`** holds no output, which a statement has no use for: it still reaches the run's log.
 
@@ -632,10 +632,10 @@ pick :: proc(model: str) -> str {
 }
 ```
 
-The agent runs the vendor's command-line tool, which has to be installed. `afkd doctor` checks the host for everything a config needs:
+The agent runs the vendor's command-line tool, which has to be installed. `afk doctor` checks the host for everything a config needs:
 
 ```sh
-afkd doctor
+afk doctor
 ```
 
 ```text
@@ -644,7 +644,7 @@ afkd doctor
 ✓ ready — 1 of 1 checks passed
 ```
 
-Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings](reference.md#72-agent-settings), [`afkd doctor`](../cli.md#afkd-doctor-path--check-the-host).
+Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings](reference.md#72-agent-settings), [`afk doctor`](../cli.md#afk-doctor-path--check-the-host).
 
 ### 4.2 Calling an agent
 
@@ -893,9 +893,9 @@ nightly :: service(daily) {
 
 `0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "std:time"`.
 
-`afkd.is_stopping()`, from `import "afkd"`, is `true` once `afkd stop`, a restart or a quit drains the run. A stop lets the run finish and wakes `time.sleep` at once, so a loop that did not check would run its remaining tries back to back. `retry` checks before each try and ends the run with the reason.
+`afkd.is_stopping()`, from `import "afkd"`, is `true` once `afk stop`, a restart or a quit drains the run. A stop lets the run finish and wakes `time.sleep` at once, so a loop that did not check would run its remaining tries back to back. `retry` checks before each try and ends the run with the reason.
 
-A loop can also stop on the clock. This one calls the researcher with one row of a catalogue at a time, and stops after half an hour even if rows remain, or as soon as a stop drains the run, rather than calling the researcher on after `afkd stop`:
+A loop can also stop on the clock. This one calls the researcher with one row of a catalogue at a time, and stops after half an hour even if rows remain, or as soon as a stop drains the run, rather than calling the researcher on after `afk stop`:
 
 <!-- validate: steps -->
 ```afk
@@ -974,7 +974,7 @@ nightly :: service(daily) {
 }
 ```
 
-- A name is immutable unless it is declared `mut`, so `mut failed := 0` can take the `failed = failed + 1` below, and a name that is not `mut` holds its value to the end of its block. `mut` covers the whole value: through a `mut` name its fields and items change too. A name changed without it is `` `failed` is not mut ``, hinted `declare it mut failed := …`, and a `mut` that nothing changes is a warning, `` `failed` is mut but never changed ``, from `afkd lint`. In a destructuring it stands before each name it marks, `a, mut b := f()`, and in a `match` arm before the name it binds, `Ok(mut v) => …`.
+- A name is immutable unless it is declared `mut`, so `mut failed := 0` can take the `failed = failed + 1` below, and a name that is not `mut` holds its value to the end of its block. `mut` covers the whole value: through a `mut` name its fields and items change too. A name changed without it is `` `failed` is not mut ``, hinted `declare it mut failed := …`, and a `mut` that nothing changes is a warning, `` `failed` is mut but never changed ``, from `afk lint`. In a destructuring it stands before each name it marks, `a, mut b := f()`, and in a `match` arm before the name it binds, `Ok(mut v) => …`.
 - `-> int, str` declares two return values, written bare, and `return failed, first` gives both, in order. A proc that returns several values ends on `return`, its last line too. A proc type of several values, nested in another type, is named with an alias first, `Counts :: proc(cmds: list[str]) -> int, str`.
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
@@ -1111,7 +1111,7 @@ branches_for :: proc(names: list[str], prefix: str) -> list[str] {
 
 - **It reads the types from the call.** `list.filter` passes each name as a `str` and wants a `bool` back, so `proc(n) { … }` writes neither. After `:=`, where nothing says so, the types are written: `keep := proc(n: str) -> bool { … }`.
 - **It sees what the local was.** `prefix` is copied when the proc is made, so a later change to it is not seen, and the proc cannot assign to it: copy it into a local of its own first.
-- **`::` is for a proc that needs no local.** `name :: proc(…) { … }` is bound at load and reads none, which is also what `afkd lint` asks of a `name := proc(…) { … }` that reads none.
+- **`::` is for a proc that needs no local.** `name :: proc(…) { … }` is bound at load and reads none, which is also what `afk lint` asks of a `name := proc(…) { … }` that reads none.
 
 Full rules: [`fn.partial`](reference.md#66-fnpartial), [procs as values](reference.md#64-procs-as-values).
 
@@ -1331,7 +1331,7 @@ Full rules: [structs](reference.md#25-structs), [naming conventions](reference.m
 
 ### 6.2 Building and reading one
 
-A constant of a struct is written as a settings body, with the struct's fields as its keys, as a service's settings are. `afkd lint` asks for the body wherever a top-level constant is only a literal, `Team{ key: "DEV", … }`, and `afkd fmt` writes it:
+A constant of a struct is written as a settings body, with the struct's fields as its keys, as a service's settings are. `afk lint` asks for the body wherever a top-level constant is only a literal, `Team{ key: "DEV", … }`, and `afk fmt` writes it:
 
 <!-- validate: decl -->
 ```afk
@@ -1407,7 +1407,7 @@ nightly :: service(daily) {
 ```
 
 - `Check{ field: value, … }` builds one in code, as `quick` does. A field with no default and not written `T?` must be set; a field with a default, `retries := 3`, or a `T?` field may be left out, and then holds its default or `nil`.
-- `Check{ name, cmd, timeout: 5m }` fills `name` and `cmd` from the parameters of those names: a field alone is `name: name`, and `afkd fmt` writes it so.
+- `Check{ name, cmd, timeout: 5m }` fills `name` and `cmd` from the parameters of those names: a field alone is `name: name`, and `afk fmt` writes it so.
 - `check.cmd` reads a field.
 - A struct is a type like any other: a parameter, a return value, a list item.
 - A struct can take type parameters, as a proc can: `Box[T] :: struct { value: T, seen: list[T] }` holds any type, written `Box[int]` where a type is, and `Box{ value: 3, seen: [ ] }` reads its `T` from `value`.
@@ -1489,7 +1489,7 @@ count_failures :: proc() -> int {
 ```
 
 - `CHECKS` is a `list[Check]`, and `for check in CHECKS` walks it in order.
-- `afkd fmt` keeps a literal on one line while it fits, and writes one field per line when it does not, as for the tests.
+- `afk fmt` keeps a literal on one line while it fits, and writes one field per line when it does not, as for the tests.
 - A struct is a value, with fields that may have defaults. A constant of one may also be written as a settings body, with code of its own in proc fields, as section 13.5 shows.
 
 Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.md#46-for), [settings bodies](reference.md#53-settings-bodies).
@@ -1611,7 +1611,7 @@ build_jail :: jail {
 }
 ```
 
-- `network` lists the `name:port` entries a confined command may reach, such as `"github.com:443"` or `"localhost:5432"`, and it reaches nothing else. `[]` reaches nothing at all. Names go through a proxy afkd runs, so a command that reads `HTTPS_PROXY`, as `git`, `cargo`, `curl` and the agents' tools do, reaches a listed name.
+- `network` lists the `name:port` entries a confined command may reach, such as `"github.com:443"` or `"localhost:5432"`, and it reaches nothing else. `[]` reaches nothing at all. Names go through a proxy afkd starts, so a command that reads `HTTPS_PROXY`, as `git`, `cargo`, `curl` and the agents' tools do, reaches a listed name.
 - `read_write` and `read_only` list what a confined command can see, each an absolute path. Here that is the repository and cargo's cache, read-write, and the system and the Rust toolchain, read-only.
 - `env` names the daemon's environment variables a confined command gets, and it gets no others. `cargo` is found through `PATH` and finds its cache and toolchain through `HOME`, so `build_jail` passes those two. The service's own `env` setting and afkd's variables, such as `AFKD_SCRATCH_DIR`, reach it whatever the list names.
 - The run's directory, `run.scratch_dir`, is always bound read-write, so it is never listed.
@@ -1693,7 +1693,7 @@ verify :: service(manual) {
 }
 ```
 
-- `work_dir` belongs at or under a path the jail binds, or its commands would start in a directory they cannot see. `afkd lint` reports it when it is not.
+- `work_dir` belongs at or under a path the jail binds, or its commands would start in a directory they cannot see. `afk lint` reports it when it is not.
 - Wrapping every slot of a service in the same `jailed` block is a load error: the setting says it once.
 
 Full rules: [applying a jail](reference.md#82-applying-a-jail), [service settings](reference.md#102-service-settings).
@@ -2428,7 +2428,7 @@ _ = $ cargo clean --doc
 - A proc that returns a result is a call like any other: the failure is the caller's to read.
 
 
-A call left on a line of its own would drop its result without a word, so a result nobody reads is a load error. `afkd validate` refuses the config, and the hint says to match it or to drop it on purpose:
+A call left on a line of its own would drop its result without a word, so a result nobody reads is a load error. `afk validate` refuses the config, and the hint says to match it or to drop it on purpose:
 
 ```text
 daemon.afk:8:5: error: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used
@@ -2438,7 +2438,7 @@ daemon.afk:8:5: error: the result[afkd.Process_Result, afkd.Process_Error] that 
 ✗ /home/you/.config/afkd/daemon.afk: invalid — 1 error
 ```
 
-Any other value a call gives and nothing reads, such as the `int` of `len(files)`, is the `unused-value` warning, which `afkd lint` reports and `afkd validate` passes.
+Any other value a call gives and nothing reads, such as the `int` of `len(files)`, is the `unused-value` warning, which `afk lint` reports and `afk validate` passes.
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
 
@@ -2494,7 +2494,7 @@ match (lines[1] ?? "") |> str.trim |> int.from_str {
 ```
 
 - `(lines[1] ?? "") |> str.trim |> int.from_str` is the call `int.from_str(str.trim(lines[1] ?? ""))`: it trims the line, then parses it, and the `match` reads the parse's result. `x |> f(a)` is `f(x, a)`, so a call after `|>` writes only the arguments after the first.
-- A chain too long for its line is broken before each `|>`, one step a line, and `afkd fmt` writes a long one so.
+- A chain too long for its line is broken before each `|>`, one step a line, and `afk fmt` writes a long one so.
 
 **Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and `json.decode` reads it whole as a type the config declares for it, so a loop over the rows of an answer is written in afk:
 
@@ -2736,17 +2736,17 @@ Full rules: [packages](reference.md#121-packages), [`import`](reference.md#124-i
 ### 11.3 What a package shares
 
 - Every top-level name of `build` is visible to its files, and to every file that imports it as `build.name`. There is no private name.
-- A service in a package is known by its package and its name, `build.verify`, everywhere outside the config: on the command line, in the runs directory and in `afkd top`, which groups `build`'s services under `build`. Package main's services keep their bare names.
+- A service in a package is known by its package and its name, `build.verify`, everywhere outside the config: on the command line, in the runs directory and in `afk top`, which groups `build`'s services under `build`. Package main's services keep their bare names.
 
 ```sh
-afkd run build.verify
+afk run build.verify
 ```
 
 ```text
 build.verify: run started
 ```
 
-Its runs go under `~/.local/state/afkd/runs/build.verify/`. Inside the config, the name is whatever the importing file calls the package: `build.verify` beside `import "build"`, `ci.verify` beside `import "build" as ci`. The service's own name, outside the config, stays `build.verify`. A package in a nested directory is named by its whole path: `acme/web.deploy` on the command line, in `afkd top`'s group `acme/web` and under `runs/acme/web.deploy/`, so `acme/web` and `wharf/web` are two packages whose services never meet.
+Its runs go under `~/.local/state/afkd/runs/build.verify/`. Inside the config, the name is whatever the importing file calls the package: `build.verify` beside `import "build"`, `ci.verify` beside `import "build" as ci`. The service's own name, outside the config, stays `build.verify`. A package in a nested directory is named by its whole path: `acme/web.deploy` on the command line, in `afk top`'s group `acme/web` and under `runs/acme/web.deploy/`, so `acme/web` and `wharf/web` are two packages whose services never meet.
 
 Full rules: [name resolution](reference.md#126-name-resolution), [qualified identity](reference.md#127-qualified-identity).
 
@@ -2792,7 +2792,7 @@ nightly :: service(daily) {
 }
 ```
 
-- While the block waits, `afkd top` shows `nightly` as `Queued`, waiting on `heavy`, and `afkd runs` lists its run as `waiting on heavy`. The wait is part of the run's time.
+- While the block waits, `afk top` shows `nightly` as `Queued`, waiting on `heavy`, and `afk runs` lists its run as `waiting on heavy`. The wait is part of the run's time.
 - A block on a lane the run already holds goes straight through, so `with queue(heavy)` in a service that has `queue heavy` takes no second place. Wrapping the whole of `on_run` in one `with queue(…)` is a load error: the `queue` setting says it once.
 
 Full rules: [`import`](reference.md#124-import), [queues](reference.md#9-queues), [a block on a lane](reference.md#94-a-block-on-a-lane).
@@ -2973,8 +2973,8 @@ So far every run started on a clock, a change, a request or a hand. A tracker st
 Trackers are not built into afkd. Each is a plugin: a program installed beside afkd that adds trigger kinds, actions and types to the language. Install the Trello one, and list what is installed:
 
 ```sh
-afkd install @afkd/trello
-afkd plugins
+afk install @afkd/trello
+afk plugins
 ```
 
 `@afkd/gitea`, `@afkd/gitlab` and `@afkd/github` are installed the same way. This one is a provider, a plugin a config imports. A plugin can take two other shapes: a companion runs whenever it is installed and is never imported, and a conf pack is a package of `.afk` files, imported as a plugin and used as a package.
@@ -3139,14 +3139,14 @@ Full rules: [agents and replies](reference.md#7-agents-and-replies), [sessions](
 
 ### 12.6 The whole config
 
-One package, `pipeline`, holds the agents in one file and the service in another. The service's identity is `pipeline.develop`, so `afkd stop pipeline.develop` stops it taking cards until `afkd start pipeline.develop`. The plugin also ships a write-back skill, `@afkd/trello/trello`: named in an agent's `skills` setting, it lets the agent comment on its card itself.
+One package, `pipeline`, holds the agents in one file and the service in another. The service's identity is `pipeline.develop`, so `afk stop pipeline.develop` stops it taking cards until `afk start pipeline.develop`. The plugin also ships a write-back skill, `@afkd/trello/trello`: named in an agent's `skills` setting, it lets the agent comment on its card itself.
 
 ```text
 ~/.config/afkd/
   daemon.afk              package main: imports pipeline
   pipeline/agents.afk     the jail and the two agents
   pipeline/develop.afk    the gate and the tracker service
-  plugins/@afkd/trello/    the installed plugin, which afkd install put there
+  plugins/@afkd/trello/    the installed plugin, which afk install put there
 ```
 
 <!-- validate: file daemon.afk -->
@@ -3289,7 +3289,7 @@ develop :: service(trello) {
 
 ## 13. Conventions and style
 
-Some of the language's conventions are rules, and a config that breaks one does not load. Others are style: afkd loads the config either way, and following them keeps one config reading like the next. This chapter covers both, and `afkd fmt`, which writes the layout for you.
+Some of the language's conventions are rules, and a config that breaks one does not load. Others are style: afkd loads the config either way, and following them keeps one config reading like the next. This chapter covers both, and `afk fmt`, which writes the layout for you.
 
 ### 13.1 Naming rules (enforced)
 
@@ -3436,7 +3436,7 @@ Full rules: [slots](reference.md#103-slots), [`self` and service values](referen
 
 Top-level names can come in any order, but a reader finds them faster in this one:
 
-1. the imports, which `afkd fmt` lays out in three sections: std with `afkd` first, then plugins, then the config's own packages;
+1. the imports, which `afk fmt` lays out in three sections: std with `afkd` first, then plugins, then the config's own packages;
 2. the constants, each `struct` or `enum` right above the first constant that uses it;
 3. the definitions: jails, queues and agents;
 4. the procs;
@@ -3444,9 +3444,9 @@ Top-level names can come in any order, but a reader finds them faster in this on
 
 Within a package, give each concern a file of its own, as chapter 12 does with `agents.afk` and `develop.afk`, and as chapter 11 does with `checks.afk` and `services.afk`. Each file follows the same order.
 
-A package's tests sit beside the code they test: a `test` block, `test "rejects a full stop" { … }`, in a file of the package, or in a `_test.afk` file next to it, such as `checks_test.afk` beside `checks.afk`, which sees every name of the package and holds tests, procs and constants only. `afkd test` runs them and prints a line a test; every other command skips them, so a test file that does not load never breaks the config.
+A package's tests sit beside the code they test: a `test` block, `test "rejects a full stop" { … }`, in a file of the package, or in a `_test.afk` file next to it, such as `checks_test.afk` beside `checks.afk`, which sees every name of the package and holds tests, procs and constants only. `afk test` runs them and prints a line a test; every other command skips them, so a test file that does not load never breaks the config.
 
-A test that compares a value writes it out with `inspect(value, want="…")`, which fails the test unless the value written as source is `want`, and `afkd test --update` writes the `want` of each `inspect` that has none, or a stale one, into the file. A fenced block written ```` ```afk test ```` in the `///` description of a proc is a test too, so the example it shows is run.
+A test that compares a value writes it out with `inspect(value, want="…")`, which fails the test unless the value written as source is `want`, and `afk test --update` writes the `want` of each `inspect` that has none, or a stale one, into the file. A fenced block written ```` ```afk test ```` in the `///` description of a proc is a test too, so the example it shows is run.
 
 A test may not run the commands its package's procs run: `sh`, `exec` and a `$` line are load errors in a test, so it would run nothing. It fakes them instead. `import "std:test"` and a call of `test.fake_sh(command, answer)` in its body make it a faked test, and each command its code reaches, in the body or in the procs it calls, is answered by the last fake whose `command` matches it, where `*` is any text and every other character is itself. Nothing runs, and a command no fake answers fails the test, `no test.fake_sh answers git rev-parse main`, at the line that ran it. The import is the test's alone, so the example is a fragment:
 
@@ -3476,7 +3476,7 @@ test "a missing branch reads as nothing yet" {
 }
 ```
 
-`Ok("text")` answers as a command that printed that text, and `Err({ code: 128, message: "unknown revision" })` as one that failed: `code` is 1, `message` is `exit status <code>` and the output is `""` unless the literal says. `afkd test -h` shows it all.
+`Ok("text")` answers as a command that printed that text, and `Err({ code: 128, message: "unknown revision" })` as one that failed: `code` is 1, `message` is `exit status <code>` and the output is `""` unless the literal says. `afk test -h` shows it all.
 
 The network is faked the same way, with `test.fake_http(url, answer)`: each `net.http_get`, `net.http_post` and `net.http_request` the code reaches is answered by the last fake whose `url` matches the whole URL, whatever the method, and sends nothing. A URL no fake answers fails the test, `no test.fake_http answers https://api.example.com/v2/latest`, at the call:
 
@@ -3508,7 +3508,7 @@ test "a refused connection reads as unreachable" {
 
 `Ok({ status: 200, body: "v2 日本" })` answers with a response whose `headers` are `{ }` unless the literal gives `headers`, and `Err({ message: "connection refused" })` with a `net.Http_Error`; a `status` of 404 or 500 is still an `Ok`, as it is for a real call.
 
-The files are faked with `test.fake_fs(files)`, whose map of paths to text goes into an in-memory file system the test has to itself: rooted at `/`, which is its current directory, with `/home/test` made, and gone when the test ends. Every `fs` call but `fs.temp_dir` and `fs.lock`, and `path.abs` and `path.home`, reads and writes it, in the test and in the procs it calls, so the disk is never touched and a call fails with the words a real one does. Here the three fakes set up an `upgrade` for two apps, and `afkd test --update` wrote the two `want`s:
+The files are faked with `test.fake_fs(files)`, whose map of paths to text goes into an in-memory file system the test has to itself: rooted at `/`, which is its current directory, with `/home/test` made, and gone when the test ends. Every `fs` call but `fs.temp_dir` and `fs.lock`, and `path.abs` and `path.home`, reads and writes it, in the test and in the procs it calls, so the disk is never touched and a call fails with the words a real one does. Here the three fakes set up an `upgrade` for two apps, and `afk test --update` wrote the two `want`s:
 
 ```afk fragment
 import "std:fs"
@@ -3598,9 +3598,9 @@ deploy_target :: proc(t: Target) {
 
 Full rules: [structs](reference.md#25-structs), [settings bodies](reference.md#53-settings-bodies), [lists and maps](reference.md#23-lists-and-maps).
 
-### 13.6 `afkd fmt`
+### 13.6 `afk fmt`
 
-`afkd fmt` rewrites `.afk` files in the language's one layout, so a diff only ever shows a change in meaning. Given this file:
+`afk fmt` rewrites `.afk` files in the language's one layout, so a diff only ever shows a change in meaning. Given this file:
 
 ```text
 import "svc:manual"
@@ -3669,11 +3669,11 @@ publish :: service(manual) {
 - It puts each of the `;`-separated settings on a line of its own, and aligns the values of consecutive settings.
 - It drops a setting's list brackets, and writes a map key that is a name, `ops`, without quotes. `"web-ui"` is not a name, so it keeps them.
 - It writes `sh("…")` with one plain string after `:=` as the `$` line that runs the same command. A bare `sh("…")` statement stays, since a `$` line would fail the run where `sh` does not.
-- It drops the `return` of a `return value` that ends a proc's body, since a proc returns its last value, and the bare `return` that ends a proc that returns nothing, keeping its comment. An early `return` stays, and so do `return a, b` and `return $ …`. `afkd lint` flags each one it drops as `needless-return`.
+- It drops the `return` of a `return value` that ends a proc's body, since a proc returns its last value, and the bare `return` that ends a proc that returns nothing, keeping its comment. An early `return` stays, and so do `return a, b` and `return $ …`. `afk lint` flags each one it drops as `needless-return`.
 - A list or parameter list that does not fit in 100 columns breaks into one item per line, as `agent_jail`'s `read_only` does in chapter 12.
 - A short block written on one line, such as the `if`, stays on one line.
 
-Lines you lay out by hand go between a `// fmt: off` and a `// fmt: on`, each on a line of its own, and `afkd fmt` writes them back exactly as they stand. Here the map stays aligned over four lines, where it would otherwise be put on one:
+Lines you lay out by hand go between a `// fmt: off` and a `// fmt: on`, each on a line of its own, and `afk fmt` writes them back exactly as they stand. Here the map stays aligned over four lines, where it would otherwise be put on one:
 
 <!-- validate: decl -->
 ```afk
@@ -3688,19 +3688,19 @@ CHANNELS :: {
 RETRIES :: 3
 ```
 
-The markers go between whole statements, settings, declarations, list items or map entries. A `// fmt: off` with no `// fmt: on` keeps the rest of its block, or of the file. A marker anywhere else, such as among a call's arguments, is a plain comment, which `afkd lint` reports under `fmt-marker`.
+The markers go between whole statements, settings, declarations, list items or map entries. A `// fmt: off` with no `// fmt: on` keeps the rest of its block, or of the file. A marker anywhere else, such as among a call's arguments, is a plain comment, which `afk lint` reports under `fmt-marker`.
 
 It never loads the config, so it formats a file with a load error, but not one that does not parse.
 
 ```sh
-afkd fmt                 # every .afk file under the current directory
-afkd fmt build           # every .afk file under build/
-afkd fmt --check .       # change nothing; list what would change, and exit 1 if anything would
+afk fmt                  # every .afk file under the current directory
+afk fmt build            # every .afk file under build/
+afk fmt --check .        # change nothing; list what would change, and exit 1 if anything would
 ```
 
-A walk skips `plugins/`, which holds what `afkd install` put there. `afkd fmt --check` on the file above prints its path, `./daemon.afk`, and exits `1`, so a CI step that runs `afkd fmt --check .` fails until the config is formatted.
+A walk skips `plugins/`, which holds what `afk install` put there. `afk fmt --check` on the file above prints its path, `./daemon.afk`, and exits `1`, so a CI step that runs `afk fmt --check .` fails until the config is formatted.
 
-Full rules: [`afkd fmt`](../cli.md#afkd-fmt-path--format-config-files).
+Full rules: [`afk fmt`](../cli.md#afk-fmt-path--format-config-files).
 
 ### 13.7 The whole config
 
@@ -3827,12 +3827,12 @@ main :: proc() {
 }
 ```
 
-Run it with `afkd hello.afk`, and it prints its line and exits 0.
+Run it with `afk hello.afk`, and it prints its line and exits 0.
 
 A script that takes arguments names them as `main`'s one parameter. Save this as `do_something.afk`:
 
 ```afk
-#!/usr/bin/env afkd
+#!/usr/bin/env afk
 import "ai:claude"
 import "std:git"
 
@@ -3853,42 +3853,42 @@ main :: proc(args: list[str]) {
 ```
 
 - `main` takes nothing, `main :: proc()`, or its arguments, `main :: proc(args: list[str])`. It never takes the run.
-- `args` is every word after the file's path, as typed, flags included, so `afkd do_something.afk -v` hands `main` the `-v`. A script whose `main` takes nothing refuses any: `afkd hello.afk x` exits 1 before its first line, with `afkd: hello.afk takes no arguments, given 1`.
+- `args` is every word after the file's path, as typed, flags included, so `afk do_something.afk -v` hands `main` the `-v`. A script whose `main` takes nothing refuses any: `afk hello.afk x` exits 1 before its first line, with `afk: hello.afk takes no arguments, given 1`.
 - `$AFKD_SCRATCH_DIR` is a fresh directory for this run, as in a service, which every command and agent sees. It is removed when `main` returns, and kept when the script fails.
-- The file may declare services too. Run by hand, it still runs as a script: each service is skipped, which `afkd lint` reports. Loaded by the daemon, by `afkd validate` or by `afkd reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.
+- The file may declare services too. Run by hand, it still runs as a script: each service is skipped, which `afk lint` reports. Loaded by the daemon, by `afk validate` or by `afk reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.
 
 ### 14.2 Running it
 
 Run it from the repository it reviews:
 
 ```sh
-afkd do_something.afk feature/x
+afk do_something.afk feature/x
 ```
 
 Or make it executable, `chmod +x do_something.afk`, and run `./do_something.afk feature/x`: the `#!` line does the same.
 
-- The commands' output goes to the terminal as from a shell, so stdout holds only what the script prints. afkd writes on stderr only what went wrong: a command or a call that failed, and the error a failed run ends with.
-- `afkd -v do_something.afk feature/x` adds afkd's narration on stderr: each step the run takes as a line, indented under the proc it ran in, an agent's words beneath its line, and its end line, `reviewer  done in 4m12s, 31 turns, 1.2M tokens, $3.40`. Without `-v` only a failed step is written, with the lines above it. `--log-format json` before the path writes each of afkd's lines as a JSON record instead.
+- The commands' output goes to the terminal as from a shell, so stdout holds only what the script prints. afk writes on stderr only what went wrong: a command or a call that failed, and the error a failed run ends with.
+- `afk -v do_something.afk feature/x` adds afk's narration on stderr: each step the run takes as a line, indented under the proc it ran in, an agent's words beneath its line, and its end line, `reviewer  done in 4m12s, 31 turns, 1.2M tokens, $3.40`. Without `-v` only a failed step is written, with the lines above it. `--log-format json` before the path writes each of afk's lines as a JSON record instead.
 - The current directory is where you ran it, so `git.worktree` checks the branch out of that repository.
 - Ctrl-C stops it: the running command is stopped, the worktree is removed, and it exits with 130.
 
 Run without a branch, it fails at its first line, exits 1, and says where its scratch directory is:
 
 ```text
-$ afkd do_something.afk
-afkd: do_something.afk:11: usage: do_something.afk <branch>
-afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
+$ afk do_something.afk
+afk: do_something.afk:11: usage: do_something.afk <branch>
+afk: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
 
 ### 14.3 What a script holds
 
 - A script is loaded alone. Other `.afk` files beside it are never read, so scripts kept in one folder never collide.
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
-- It declares constants, structs, enums, type aliases, procs, agents and jails. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
+- It declares constants, structs, enums, type aliases, procs, agents and jails. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afk lint` reports, and a service's own errors are still reported.
 - `afkd.reload()` asks your running daemon to reload its config, and gives an `Err` when none is running.
 - `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
-- `afkd.stop("lunchbox.develop", wait=true)`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
-- Each of these calls takes a daemon last, as `daemon`, to act on another machine's daemon the way `afkd @orion stop` does. `afkd.connect("orion")` names it, and the password is the one you write as `afkd.connect("orion", password=…)`. A gated daemon's call with none gives an `Err` that says to write one, and never prompts.
+- `afkd.stop("lunchbox.develop", wait=true)`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afk stop` and `afk queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
+- Each of these calls takes a daemon last, as `daemon`, to act on another machine's daemon the way `afk @orion stop` does. `afkd.connect("orion")` names it, and the password is the one you write as `afkd.connect("orion", password=…)`. A gated daemon's call with none gives an `Err` that says to write one, and never prompts.
 
 This script stops a service on two machines, logging in with the password in `AFKD_PASSWORD`, then reloads the daemon on this one:
 
@@ -3915,10 +3915,10 @@ main :: proc(args: list[str]) {
 ```
 
 ```sh
-afkd stop_everywhere.afk orion build-box.lan:9000
+afk stop_everywhere.afk orion build-box.lan:9000
 ```
 
-- It can ask you for input through the `io` package, `import "std:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afkd review.afk` answers it too. A service has no one to ask, so there it is always `nil`.
+- It can ask you for input through the `io` package, `import "std:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afk review.afk` answers it too. A service has no one to ask, so there it is always `nil`.
 
 This script asks for the branch instead of taking it as an argument:
 
@@ -4002,7 +4002,7 @@ main :: proc() {
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afk`:
 
 ```afk
-#!/usr/bin/env afkd
+#!/usr/bin/env afk
 import "svc:manual"
 
 pull :: proc() {
@@ -4020,21 +4020,21 @@ main :: proc() {
 }
 ```
 
-- `afkd update.afk` runs `main`, which pulls at once. It skips `update`, since a script runs no service itself.
+- `afk update.afk` runs `main`, which pulls at once. It skips `update`, since a script runs no service itself.
 - `pull` is an ordinary proc that both share. By hand, `main` cannot name `update`, since the script skips it.
 
-`afkd --install update.afk` hands the file to the daemon:
+`afk --install update.afk` hands the file to the daemon:
 
 ```text
-$ afkd --install update.afk
+$ afk --install update.afk
 installed update.afk as /home/me/.config/afkd/update.afk
 Config reloaded · 1 added
 update: armed
 ```
 
-- It copies the file into the daemon's config folder (`~/.config/afkd`), beside `daemon.afk`. It validates the config with the file there, as `afkd validate` does.
-- A running daemon then reloads and starts the file's services, so `afkd run update` runs it by its own name. With no daemon running, the services start with it.
-- A service written `autostart false` stays stopped, as it would at boot, until `afkd start` arms it.
+- It copies the file into the daemon's config folder (`~/.config/afkd`), beside `daemon.afk`. It validates the config with the file there, as `afk validate` does.
+- A running daemon then reloads and starts the file's services, so `afk run update` runs it by its own name. With no daemon running, the services start with it.
+- A service written `autostart false` stays stopped, as it would at boot, until `afk start` arms it.
 - It refuses, and copies nothing, when the config does not validate with the file or a file of that name is already there.
 - The file joins package main, and each file's `main` is its own, so a second installed file with its own `main` installs beside the first. No other file can call it.
 

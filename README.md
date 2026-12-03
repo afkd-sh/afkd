@@ -5,7 +5,7 @@ afkd is a daemon that supervises AI agents — systemd for AI agents.
 It is programmed in the afk language, a hybrid scripting language: one language for
 scripts you run now, services the daemon runs on a schedule, agents you call with a
 prompt, and the shell lines between them. You describe a job once — when it runs,
-what it does, and which agent does it — and afkd runs it while you are away from
+what it does, and which agent does it — and afkd carries it out while you are away from
 keyboard: on a clock, on a file change, on an inbound webhook, or on a card landing
 in a tracker's list. Every command it runs on your behalf goes through one
 confinement seam, and every run leaves a log and a replayable trace behind. It is
@@ -22,12 +22,12 @@ Codex.
 You need Linux, a Rust toolchain (`cargo`), and `git`. Everything else is
 per-feature rather than up front: the `claude` CLI only when a service actually
 calls a Claude agent, Bubblewrap (`bwrap`) only when code runs under a
-declared `jail`. `afkd doctor` reports which of them *your* config wants.
+declared `jail`. `afk doctor` reports which of them *your* config wants.
 
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd
 cd afkd
-# provides the `afkd` command
+# provides the `afk` and `afkd` commands
 cargo install --path crates/cli
 # seeds ~/.config/afkd/daemon.afk, then supervises
 afkd
@@ -68,8 +68,8 @@ morning_review :: service(daily) {
 Check it, see what it needs, then run it:
 
 ```sh
-afkd validate
-afkd doctor
+afk validate
+afk doctor
 afkd
 ```
 

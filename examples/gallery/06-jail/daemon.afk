@@ -13,7 +13,7 @@
 // confined command gets no other of the daemon's variables. Paths MUST be absolute.
 // Every jail also binds the run's own scratch dir read-write, so it is never listed.
 //
-// Note: a config that uses a jail is also what `afkd doctor` reads a host-readiness
+// Note: a config that uses a jail is also what `afk doctor` reads a host-readiness
 // probe from (it must find a confinement backend). The probe is DERIVED from this
 // usage; there is no `needs`/`requires` keyword to declare it.
 

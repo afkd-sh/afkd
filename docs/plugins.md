@@ -1,6 +1,6 @@
 # Writing an afkd plugin
 
-A plugin is a separate executable, in any language, that afkd runs as a child and talks
+A plugin is a separate executable, in any language, that afkd starts as a child and talks
 to over newline-delimited JSON — or, for a conf pack, a directory of config files and no
 executable at all.
 
@@ -13,7 +13,7 @@ This page is for the person writing that program. The operator's side — instal
 plugin, importing it in a [config](language/reference.md#131-importing-a-plugin) and
 writing the service that names its kind, importing a conf pack — is in
 [the configuration manual](configuration.md#a-kind-can-come-from-a-plugin) and
-[the CLI reference](cli.md#afkd-plugins--what-is-installed); this page links across to
+[the CLI reference](cli.md#afk-plugins--what-is-installed); this page links across to
 them rather than repeating them.
 
 ## The three shapes
@@ -36,7 +36,7 @@ Which one do you want?
   service to run when it has an item. That is a **provider** with a trigger `[[kind]]`.
 - You have an agent runner that is not Claude Code or Codex. That is a **provider** with a
   worker `[[kind]]`.
-- You want to watch or drive a running daemon from something that is not `afkd top`. That
+- You want to watch or drive a running daemon from something that is not `afk top`. That
   is a **companion**, and it extends nothing: the daemon runs it alongside itself, and it
   attaches to the daemon's control socket and speaks the same protocol the dashboard and
   the scripted verbs already speak. Every installed companion runs, configured by its
@@ -63,12 +63,12 @@ is installed in the `@local` scope, so a manifest named `inbox` lives at `@local
 ```
 
 A scope holds exactly one level of plugins: `@scope/leaf/deeper` is not a plugin, and
-neither is a manifest sitting in a bare `@scope` directly. `afkd install` creates
-the scope directory, and `afkd uninstall` removes it again once the last plugin leaves —
+neither is a manifest sitting in a bare `@scope` directly. `afk install` creates
+the scope directory, and `afk uninstall` removes it again once the last plugin leaves —
 so a scope is never something you make by hand. Two scopes may hold the same leaf:
 `@examples/web_ui` and `@other/web_ui` are two different plugins, installed side by side,
 and a config file tells them apart by the full install name it imports. Every verb names an
-unscoped plugin by its install name too: `afkd update @local/inbox`. A flat
+unscoped plugin by its install name too: `afk update @local/inbox`. A flat
 `plugins/inbox/` placed before the `@local` scope existed still loads and updates where it
 is, under the name `inbox`. What your plugin keeps between calls does not go here: afkd
 gives each installed plugin a directory of its own under its state directory
@@ -81,7 +81,7 @@ Discovery is strict in four ways worth knowing before you debug one:
 - **A directory with no `afkd-plugin.toml` is not a plugin** and is passed over in
   silence. An editor backup or a stray checkout under the plugins root is not a fault.
 - **A manifest afkd cannot read, parse or believe is a named load fault**, reported the
-  same way by `afkd validate`, `afkd doctor`, `afkd plugins` and a daemon start alike. It
+  same way by `afk validate`, `afk doctor`, `afk plugins` and a daemon start alike. It
   is never a directory quietly skipped: a config whose meaning depends on what is
   installed must not quietly mean something else.
 - **A built-in kind is never shadowed.** A manifest declaring a kind afkd already has is
@@ -94,15 +94,15 @@ nothing is reported. afkd never creates it for you.
 
 ## The manifest
 
-`afkd-plugin.toml` is read as **data** and never run. That is what lets `afkd validate`
-and `afkd doctor` answer completely offline, without ever spawning a stranger's binary.
+`afkd-plugin.toml` is read as **data** and never run. That is what lets `afk validate`
+and `afk doctor` answer completely offline, without ever spawning a stranger's binary.
 
 Eleven top-level keys:
 
 | Key | Type | Required | What it is |
 |---|---|---|---|
 | `name` | string | yes | the plugin's name: a scoped `@scope/leaf`, or an unscoped one that installs as `@local/<name>` — the path it lives at under the plugins root either way |
-| `version` | string | yes | your version, shown by `afkd plugins` |
+| `version` | string | yes | your version, shown by `afk plugins` |
 | `proto` | integer | yes | the plugin protocol version you speak: `2`, the protocol this page documents |
 | `shape` | string | yes | `provider`, `companion` or `conf-pack` |
 | `source` | string | yes | where it came from; the install verbs rewrite this in place |
@@ -118,7 +118,7 @@ refused, and a `conf-pack` *with* one is refused too, because a conf pack's whol
 is config files and there is nothing to run.
 
 There is no `build` key: afkd never builds a plugin, so what you publish is what runs. A
-manifest that still declares one is refused by `afkd install` and `afkd update`; one an
+manifest that still declares one is refused by `afk install` and `afk update`; one an
 older afkd already placed keeps loading until it is updated.
 
 Unknown top-level keys are tolerated, so a newer plugin's extra field is not a fault on an
@@ -407,7 +407,7 @@ with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
 ```
 
-`afkd plugins` lists them the same way: `service kanban, service kanban.pr, agent
+`afk plugins` lists them the same way: `service kanban, service kanban.pr, agent
 kanban.fast, action kanban.move_to, withable kanban.lock`.
 
 ### The tables
@@ -467,7 +467,7 @@ send loses its milliseconds, and one afkd sends you is a whole second's.
 
 The text type is `str`
 ([reference §2.2](language/reference.md#22-primitive-types)). A field typed `string`,
-`list[string]` or `map[str, string]` is refused by `afkd install` and `afkd update`, and an
+`list[string]` or `map[str, string]` is refused by `afk install` and `afk update`, and an
 installed one is a load fault at its manifest, the refusal any type that is none gets,
 with the type it means written after:
 ``declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write `str` ``.
@@ -519,7 +519,7 @@ your triggers hand over, and one that names `list[<Type>]` hands back many
 
 ### What install refuses
 
-A manifest v2 that installs is one a config can use: `afkd install` and `afkd update`
+A manifest v2 that installs is one a config can use: `afk install` and `afk update`
 validate the staged tree through discovery, so each rule below refuses the manifest before
 anything is placed, and names the rule.
 
@@ -659,12 +659,12 @@ Three things follow from naming it that way, and they are the reason for it:
 **Every shape may ship skills.** A skill is data, so the rules that make `exec`
 shape-conditional do not apply here: a provider, a companion and a conf pack may each carry
 one. A conf pack shipping a service recipe plus the skill that recipe names is the obvious
-bundle. `afkd plugins` lists them in the `SUPPLIES` column, beside any kinds.
+bundle. `afk plugins` lists them in the `SUPPLIES` column, beside any kinds.
 
 Nothing auto-attaches. Your trigger being in use hands your skill to no agent: it reaches
-one only where a config's `skills` list names it. `afkd validate` raises no note for a name
+one only where a config's `skills` list names it. `afk validate` raises no note for a name
 an installed plugin supplies, and still raises one when nothing supplies it — a typo in
-either half of `@local/inbox/triage` is caught. `afkd doctor` resolves the name against your
+either half of `@local/inbox/triage` is caught. `afk doctor` resolves the name against your
 plugin's `skills` directory and probes whatever the skill's own `requires-executables`
 frontmatter declares.
 
@@ -964,9 +964,9 @@ slots make.
   path into it for later: under `keep_runs On_Fail`, the default, the directory is in the
   OS temp dir, and as soon as `classify` returns it is deleted (clean) or moved onto the
   runs tree (park or failed). A run you park is parked wherever afkd reports runs, whatever
-  its signal — even a run that ended with `fail`, as one that asks a person does: `afkd
+  its signal — even a run that ended with `fail`, as one that asks a person does: `afk
   status` counts it apart from the failures, the app's problems and notifications leave it
-  out, and the run's record and `afkd runs` say `parked`, not `failed`.
+  out, and the run's record and `afk runs` say `parked`, not `failed`.
 - **The calls share one child.** A `renew` or a `comments` can arrive while you are between
   other calls, never during one: afkd sends one request at a time and waits for its reply.
 - **A bare run gets none of them.** `{"fire":true}` with no unit has nothing to release,
@@ -1953,7 +1953,7 @@ build one in a constant, `ACCOUNT :: helpdesk.Account{ … }`, or pass it as a s
 kind.
 
 - **`secret = true` is a credential afkd never prints.** It marks a `str` field whose value
-  afkd shows as `***` in every log line, the run's trace, `afkd top` and every error, a
+  afkd shows as `***` in every log line, the run's trace, `afk top` and every error, a
   failed call's included. A value is masked from the moment it enters a secret field,
   however it enters: a literal, a constant, an assignment, or a value your plugin hands over,
   and so is each form afkd writes it in, so the escaped copy in a request you echo to your
@@ -2062,7 +2062,7 @@ deploy :: service(interval) {
 
 The `machine` and `id` are the run's own, this host's name and the id afkd minted for it,
 so a remote service can name the run back to an operator, who reads it with
-`afkd trace deploy/260916-220000`. The run's `scratch_dir` is a path on afkd's machine and is
+`afk trace deploy/260916-220000`. The run's `scratch_dir` is a path on afkd's machine and is
 not sent. A call that passes `run=nil` sends `"run":null`, and one that leaves it out,
 `audit.record("deployed")`, sends no `run` at all. A proc that takes `run: afkd.Run` may pass
 on the run its caller was passed. A withable's parameter takes the run the same way.
@@ -2146,8 +2146,8 @@ mode `0700`, before it starts a child of yours, and every child is handed its pa
 child for one call's `call`, a scope child's `enter` and a worker's `run`. Take the path from
 there rather than derive it.
 
-- **It lasts.** Calls, restarts and `afkd update` leave it as it is. `afkd uninstall`
-  removes it with your plugin, and so does `afkd self-uninstall`.
+- **It lasts.** Calls, restarts and `afk update` leave it as it is. `afk uninstall`
+  removes it with your plugin, and so does `afk self-uninstall`.
 - **A confined child may write it.** A child for one call, a scope's child and a worker run
   under the calling service's jail, and afkd grants your directory read-write whatever
   that jail says. The grant is this one directory and nothing else of afkd's state. Like
@@ -2245,7 +2245,7 @@ further and will not decode.
 ## Companion plugins: the control wire
 
 A companion extends nothing. It is a client: the daemon starts it beside itself, tells it
-which control socket to attach to, and from there it speaks the same protocol `afkd top`
+which control socket to attach to, and from there it speaks the same protocol `afk top`
 and the scripted verbs speak.
 
 **Installing is the opt-in**
@@ -2473,20 +2473,20 @@ A forced run of a trigger plugin's service polls it off-cadence first, which is 
 
 That client demonstrates the wire; it is not a plugin. A companion of exactly this shape
 ships in the repo: [`examples/plugins/@examples/web_ui/`](../examples/plugins/@examples/web_ui/)
-installs with `afkd install`, reads its port out of its settings file, and serves the
+installs with `afk install`, reads its port out of its settings file, and serves the
 service list as a page you can run from.
 
 The plugins afkd provides are published from
 [`afkd-sh/afkd-plugins`](https://github.com/afkd-sh/afkd-plugins) and listed in the index, so
-`afkd install <name>` places one by name.
+`afk install <name>` places one by name.
 
 ## The four verbs, from your side
 
-The operator's view of `afkd install`, `update`, `uninstall` and `plugins` is in
-[the CLI reference](cli.md#afkd-install-source--fetch-a-plugin-and-place-it). What matters
+The operator's view of `afk install`, `update`, `uninstall` and `plugins` is in
+[the CLI reference](cli.md#afk-install-source--fetch-a-plugin-and-place-it). What matters
 on your side is what they do to **your repository**.
 
-`afkd install` takes the whole tree — your clone, your tarball, your directory — and
+`afk install` takes the whole tree — your clone, your tarball, your directory — and
 copies it into a staging directory under the operator's config directory. So your
 repository's root **is** the plugin's directory: `afkd-plugin.toml` sits at the top level,
 and `exec` is relative to it. There is no packaging step and no manifest of files; what is
@@ -2501,7 +2501,7 @@ declares `build` is refused, by `install` and `update` alike.
 
 The `source` you were installed from is **rewritten into the placed manifest** — a URL
 verbatim, a local path made absolute, and for a named install the URL your index entry
-resolved to. That recorded value is exactly what `afkd update` re-fetches later: it never
+resolved to. That recorded value is exactly what `afk update` re-fetches later: it never
 goes back to the index, so an update re-fetches the same URL or the same path and places
 what it finds there. The one exception is a plugin an older afkd installed as source from a
 tarball URL, whose manifest still declares `build`: its name is looked up once, and the
@@ -2515,7 +2515,7 @@ Two consequences for how you version:
   naming `update`. Renaming your plugin is therefore a *different plugin*, not a new
   version of this one.
 - **The operator names it by its install name.** An unscoped `inbox` is installed as
-  `@local/inbox`, and `afkd plugins`, `update` and `uninstall` all call it that.
+  `@local/inbox`, and `afk plugins`, `update` and `uninstall` all call it that.
 - **Both verbs refuse while a live config names one of your kinds**, naming the service
   that holds it. An operator has to stop using your kind before they can move it.
 
@@ -2527,7 +2527,7 @@ word is a config path, so `afkd web` would mean "supervise the file named web".
 
 ## Publishing a plugin
 
-`afkd install` takes a bare name, a path or a URL. The three *fetch* legs are decided from
+`afk install` takes a bare name, a path or a URL. The three *fetch* legs are decided from
 the string alone:
 
 | What you publish | What it must serve |
@@ -2549,7 +2549,7 @@ triggers a fetch, a daemon on its own files installs nothing, and a reload never
 machine joined to an organization installs what its configuration imports, so there the
 organization's members choose your plugin for it. Write accordingly, and expect to be read.
 
-### Getting listed, so `afkd install <your-name>` works
+### Getting listed, so `afk install <your-name>` works
 
 **afkd hosts names, not code.** The index is one static file, served at
 <https://afkd.sh/plugins.json>, mapping a name to wherever *you* already publish. afkd stores no binaries and serves no uploads; your
@@ -2575,7 +2575,7 @@ change in afkd. Give the object to add to `plugins`:
   the file's own test in afkd's CI, and an operator who somehow met it would be told the
   index is malformed rather than that their plugin is unlisted. afkd does not cross-check
   the key against the manifest, so a key that merely *disagrees* installs a plugin under a
-  name the operator did not ask for, which they will see in `afkd plugins` and you will hear
+  name the operator did not ask for, which they will see in `afk plugins` and you will hear
   about.
 - `source` is the only field an entry has, and it must be a git or a tarball URL — the same
   two remote legs as the table above. A local path is refused: it is nonsense on every host
@@ -2588,7 +2588,7 @@ the paragraph above still holds in full — no signature, no checksum, no publis
 The index is a phone book, not a gatekeeper, and moderation is whatever code review of that
 one file amounts to.
 
-**An entry is read at install time only.** `afkd update` advances the source it recorded
+**An entry is read at install time only.** `afk update` advances the source it recorded
 when it installed you, not your entry, so editing your entry does **not** move anyone who
 already has you installed — and equally, nobody else editing it can re-point a daemon that
 is already running your trigger. If you move to a new home, say so; your operators
@@ -2600,5 +2600,5 @@ uninstall and install by name again.
   importing your plugin and writing the service that names your kind.
 - [The afk language](language/reference.md) — the reference: plugins and leaf names (§13),
   slots (§10.3), plugin trigger kinds and their hooks (§11.9) and failure (§4.13).
-- [CLI](cli.md#afkd-plugins--what-is-installed) — the four verbs as an operator runs them.
+- [CLI](cli.md#afk-plugins--what-is-installed) — the four verbs as an operator runs them.
 - [Concepts](concepts.md) — service, trigger, run, step, agent, jail, daemon.

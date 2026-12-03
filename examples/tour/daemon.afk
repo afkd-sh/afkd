@@ -3,8 +3,8 @@
 //
 // This is the entry file, so its directory is package `main`. The agents live in their
 // own package, the `agents/` directory beside this file, loaded with one `import`; its
-// definitions are then `agents.<name>`. `afkd top` takes no settings: its keys are built
-// in, and `afkd @host top` names a daemon on another machine.
+// definitions are then `agents.<name>`. `afk top` takes no settings: its keys are built
+// in, and `afk @host top` names a daemon on another machine.
 
 import "std:fs"
 import "std:git"
@@ -19,8 +19,8 @@ import "agents"
 // `runs_dir` is the root every service's run tree lives under: each run's `run.log`
 // and scratch dir go to `<runs_dir>/<service>/<run id>/`. Omit it for the default,
 // `~/.local/state/afkd/runs`. `listen` and `password` open a TCP endpoint for a
-// remote `afkd top`; an unset `AFKD_PASSWORD` fails the load, and `password nil` binds
-// it unauthenticated, which `afkd lint` reports. The block is valid only in
+// remote `afk top`; an unset `AFKD_PASSWORD` fails the load, and `password nil` binds
+// it unauthenticated, which `afk lint` reports. The block is valid only in
 // `package main`.
 // daemon {
 //   runs_dir "/var/lib/afkd/runs"

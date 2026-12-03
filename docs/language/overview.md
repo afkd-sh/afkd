@@ -2,7 +2,7 @@
 
 afk is one language for work you run now, services the daemon runs on a schedule, agents you call with a prompt, and the shell lines in between.
 
-This page tours the language by example, a feature per section. Every example is a complete config file that `afkd validate` accepts as it stands, so any of them can be copied into `~/.config/afkd/daemon.afk` and run. Each section ends by naming the sections of the [language reference](reference.md) that hold its full rules.
+This page tours the language by example, a feature per section. Every example is a complete config file that `afk validate` accepts as it stands, so any of them can be copied into `~/.config/afkd/daemon.afk` and run. Each section ends by naming the sections of the [language reference](reference.md) that hold its full rules.
 
 ## Contents
 
@@ -47,7 +47,7 @@ hello :: service(manual) {
 Save it as `~/.config/afkd/daemon.afk`, start the daemon with a bare `afkd`, and run it from another terminal:
 
 ```sh
-afkd run hello
+afk run hello
 ```
 
 The smallest scheduled service is the same shape with a different trigger. The daemon runs it every 30 minutes, with nobody asking:
@@ -352,7 +352,7 @@ Full rules: [constants](reference.md#52-constants), [locals](reference.md#43-loc
 
 ### Inference and annotation
 
-Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: result[str, claude.Error] = ask coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
+Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: result[str, claude.Error] = ask coder(task)`, which its value must fit; `afk fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
 ```afk
 import "std:int"
@@ -556,7 +556,7 @@ nightly :: service(daily) {
 
 `APP` still reads `main` afterwards: `release` is a copy. A field filled from a local or parameter of its own name is written alone, as `nightly_repo` writes `Repo{ path, branch, checks: … }`.
 
-A top-level constant of a struct is written as a settings body, the way an agent or a service is: the same constant, with the same value, read as `DEV_TEAM`, and `afkd lint` asks for it where a literal stands (`afkd fmt` writes it). A field left out holds its default or `nil`, a lone item is a list of one, and a proc field is written in place, as the proc `DEV_TEAM::on_done`.
+A top-level constant of a struct is written as a settings body, the way an agent or a service is: the same constant, with the same value, read as `DEV_TEAM`, and `afk lint` asks for it where a literal stands (`afk fmt` writes it). A field left out holds its default or `nil`, a lone item is a list of one, and a proc field is written in place, as the proc `DEV_TEAM::on_done`.
 
 <!-- validate: decl -->
 ```afk
@@ -981,7 +981,7 @@ Full rules: [parameters](reference.md#62-parameters), [calls](reference.md#37-ca
 
 ### Return values
 
-`-> T` names the type a proc returns, and the body's last line is the value it returns, as `failed` below. `return value` leaves early with one, and every path ends on its value, a `return` or a `fail`. A last line that gives nothing, such as a `$` line, is a load error, and `afkd fmt` drops a `return` that ends the body. An enum works as a return type too. A proc without `-> T` returns nothing, so it can only be called as a statement.
+`-> T` names the type a proc returns, and the body's last line is the value it returns, as `failed` below. `return value` leaves early with one, and every path ends on its value, a `return` or a `fail`. A last line that gives nothing, such as a `$` line, is a load error, and `afk fmt` drops a `return` that ends the body. An enum works as a return type too. A proc without `-> T` returns nothing, so it can only be called as a statement.
 
 ```afk
 import "std:int"
@@ -1220,7 +1220,7 @@ Full rules: [`fail`](reference.md#49-fail), [failure rules](reference.md#413-fai
 
 No call fails the run by itself. A call that can fail returns a `result[T, E]`: `sh`, `exec` and `git.fetch` return a `result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders and the `net` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions a `result[nil, E]`, `Ok()` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `Err`, read with `match` or given a fallback with `ok(…) ??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
-A call whose `result` is never used, standing alone as a statement, is a load error, with a hint that writes the `match` and the `_ =`; any other value never used is a warning, which `afkd lint` reports. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as a write to an index out of range.
+A call whose `result` is never used, standing alone as a statement, is a load error, with a hint that writes the `match` and the `_ =`; any other value never used is a warning, which `afk lint` reports. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as a write to an index out of range.
 
 ```afk
 import "afkd"
@@ -1357,7 +1357,7 @@ Full rules: [shell lines](reference.md#410-shell-lines).
 
 ### `sh`
 
-`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string, which goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below, and `afkd lint` warns at a `#{x}` in it, with the safe form to write instead. `exec(argv)` takes the same named arguments and a list instead, a program and its arguments, `exec([ "docker", "stop", name ])`: no shell reads any item, and each one reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and a `$` line, which takes none, always is; there is no "no limit", so a long command writes its bound in an `sh` or `exec` call. `detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
+`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string, which goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below, and `afk lint` warns at a `#{x}` in it, with the safe form to write instead. `exec(argv)` takes the same named arguments and a list instead, a program and its arguments, `exec([ "docker", "stop", name ])`: no shell reads any item, and each one reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and a `$` line, which takes none, always is; there is no "no limit", so a long command writes its bound in an `sh` or `exec` call. `detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
 
 ```afk
 import "svc:manual"
@@ -1775,7 +1775,7 @@ A jail confines what commands and agents can reach. `with` runs a block inside a
 
 ### Jails
 
-`name :: jail { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. `env` names the daemon's environment variables its commands and agents get, and they get no others, beside what the config sets for the run. The service setting `jail name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or `afkd lint` reports it.
+`name :: jail { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. `env` names the daemon's environment variables its commands and agents get, and they get no others, beside what the config sets for the run. The service setting `jail name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or `afk lint` reports it.
 
 ```afk
 import "ai:claude"
@@ -2135,7 +2135,7 @@ Full rules: [lifecycle](reference.md#104-lifecycle), [slots](reference.md#103-sl
 
 ### The run parameter
 
-`on_run` and the hooks run after it receive the run first, as an `afkd.Run`: `run.id`, the run's directory name, and `run.scratch_dir`, a directory of its own; `run.machine`, the machine's name in its organization or its hostname; and `run.service` and `run.instance`, the service as `afkd trace` takes it and the copy's string, a `str`: its string under `each(LIST)`, its index under `n(N)`, `"0"` for a service that is not copied. There is no ambient run, so a proc that needs run data takes it as an argument. `on_start`, `on_stop` and `on_claim`, which runs before the run exists, belong to no run, so they cannot call such a proc. Commands still find the scratch directory in `$AFKD_SCRATCH_DIR`.
+`on_run` and the hooks run after it receive the run first, as an `afkd.Run`: `run.id`, the run's directory name, and `run.scratch_dir`, a directory of its own; `run.machine`, the machine's name in its organization or its hostname; and `run.service` and `run.instance`, the service as `afk trace` takes it and the copy's string, a `str`: its string under `each(LIST)`, its index under `n(N)`, `"0"` for a service that is not copied. There is no ambient run, so a proc that needs run data takes it as an argument. `on_start`, `on_stop` and `on_claim`, which runs before the run exists, belong to no run, so they cannot call such a proc. Commands still find the scratch directory in `$AFKD_SCRATCH_DIR`.
 
 ```afk
 import "afkd"
@@ -2275,7 +2275,7 @@ Full rules: [`hourly`](reference.md#114-hourly).
 
 ### `monthly`
 
-`day` lists day tokens: an int from 1 to 31, `Last` for the month's last day, or an ordinal and a weekday such as `First_Mon`, `Last_Fri` or `Last_Weekday`, the last business day. `at` and `timezone` work as in `daily`. A numeric day above 28 runs only in the months that have it, and `afkd lint` reports it.
+`day` lists day tokens: an int from 1 to 31, `Last` for the month's last day, or an ordinal and a weekday such as `First_Mon`, `Last_Fri` or `Last_Weekday`, the last business day. `at` and `timezone` work as in `daily`. A numeric day above 28 runs only in the months that have it, and `afk lint` reports it.
 
 ```afk
 import "svc:monthly"
@@ -2328,7 +2328,7 @@ Full rules: [`fswatch`](reference.md#116-fswatch).
 
 ### `webhook`
 
-A request to `/hook/<secret>` on the `listen` address, `127.0.0.1:8787` by default, runs the service. The secret is the authentication, so make it long and random; `afkd lint` reports a short one. Services sharing a `listen` share one server, routed by secret. `request.path` shows the secret as `***`, and `request.body` is untrusted text of at most 64 KiB.
+A request to `/hook/<secret>` on the `listen` address, `127.0.0.1:8787` by default, runs the service. The secret is the authentication, so make it long and random; `afk lint` reports a short one. Services sharing a `listen` share one server, routed by secret. `request.path` shows the secret as `***`, and `request.body` is untrusted text of at most 64 KiB.
 
 ```afk
 import "std:env"
@@ -2367,7 +2367,7 @@ Full rules: [`webhook`](reference.md#117-webhook).
 
 ### `manual`
 
-`manual` has no keys. The service runs only when asked: the dashboard's run-now key, `afkd run NAME`, or `afkd.run(...)` from another service.
+`manual` has no keys. The service runs only when asked: the dashboard's run-now key, `afk run NAME`, or `afkd.run(...)` from another service.
 
 ```afk
 import "svc:manual"
@@ -2382,7 +2382,7 @@ release :: service(manual) {
 ```
 
 ```sh
-afkd run release
+afk run release
 ```
 
 Full rules: [`manual`](reference.md#118-manual).
@@ -2792,7 +2792,7 @@ config_watch :: service(fswatch) {
   debounce 2s
 
   on_run proc(_run, changes) {
-    check := sh("afkd validate", timeout=1m)
+    check := sh("afk validate", timeout=1m)
     match check {
       Ok(_) => {}
       Err(e) => {
@@ -2822,9 +2822,7 @@ Full rules: [`afkd`: reload, quit and capacity](reference.md#147-afkd-reload-qui
 
 ### Another daemon
 
-Every daemon call takes it last, as `daemon`, and sends what the CLI sends over TCP. The password is
-the one the call writes, and a call that writes none dials with none. A daemon that is down or
-refuses the password is the call's error, naming the endpoint, and a call never prompts.
+`afkd.connect("orion")` names the daemon on another machine as `afk @orion stop` does: a host and a port, 8788 unless written. Every daemon call takes it last, as `daemon`, and sends what the CLI sends over TCP. The password is the one the call writes, and a call that writes none dials with none. A daemon that is down or refuses the password is the call's error, naming the endpoint, and a call never prompts.
 
 ```afk
 import "afkd"
@@ -2852,4 +2850,4 @@ Full rules: [`afkd`: services](reference.md#146-afkd-services), [`afkd`: reload,
 
 ## Where to go next
 
-The [language guide](guide.md) teaches the language task by task, each chapter ending in a complete config. The [language reference](reference.md) holds every rule this page skips. The [configuration manual](../configuration.md) lists every setting, the `daemon` block included, and the [plugin guide](../plugins.md) shows how to write a plugin of your own. The [CLI reference](../cli.md) covers `afkd run`, `afkd validate` and the other commands.
+The [language guide](guide.md) teaches the language task by task, each chapter ending in a complete config. The [language reference](reference.md) holds every rule this page skips. The [configuration manual](../configuration.md) lists every setting, the `daemon` block included, and the [plugin guide](../plugins.md) shows how to write a plugin of your own. The [CLI reference](../cli.md) covers `afk run`, `afk validate` and the other commands.

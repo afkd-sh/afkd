@@ -1,19 +1,50 @@
 # CLI reference
 
-Every command the `afkd` binary answers to, what each one prints, where it keeps
-its files, and the exit code it returns.
+Every command the `afk` and `afkd` binaries answer to, what each one prints, where
+afkd keeps its files, and the exit code each returns. `afk` takes every command a person
+types: the verbs, scripts, `--install` and the `@host` target. `afkd` takes the daemon's
+own words alone: `afkd [PATH]` with `--managed` and `--log-format`, and the helpers it
+starts itself.
 
-Supervising is the **default action**: a bare `afkd` supervises, and `afkd run
-SERVICE` runs one service once on a daemon that already is. Everything else is a
+Supervising is the daemon's **default action**: a bare `afkd` supervises, and `afk run
+SERVICE` runs one service once on a daemon that already is. Everything `afk` takes is a
 named command word, and help is the ordinary `-h` / `--help` flag rather than a
 command. The first bare word decides: a word
-afkd recognises is the command, and anything else is a config path for the
-implicit run — so `afkd ./validate` runs a file called `validate` rather than
-validating. When that first word names a script, a file with a `main` proc, afkd runs
-it once instead and hands it every word after it.
+afk recognises is the command, and anything else is a file, so `afk ./validate` runs a
+file called `validate` rather than validating. When that first word names a script, a
+file with a `main` proc, afk runs it once and hands it every word after it. A config
+path is the daemon's: `afkd [PATH]`.
 
 New here? [Getting started](getting-started.md) walks the install and the first
 run; this page is the reference.
+
+---
+
+## afk and afkd
+
+Two binaries are built from the one source tree and installed side by side, so a person
+types `afk` and the machine runs `afkd`:
+
+| Binary | Takes | Is for |
+|---|---|---|
+| `afk` | every command, script, `--install` and `@host` target | what a person types: `afk validate`, `afk top`, `afk @orion stop web`, `afk build.afk` |
+| `afkd` | `afkd [PATH]`, `--managed`, `--log-format`, `tool-proxy` and the `jail-*` helpers | the daemon, and the helpers it starts itself: not run by hand |
+
+- **afk is the command line.** Every verb in this page, a script's path and its
+  arguments, `--install FILE` and the `@host[:port]` target are afk's, as is a script's
+  `#!/usr/bin/env afk` line.
+- **afkd is the daemon.** `afkd [PATH]` supervises the config headlessly, `--managed`
+  tells it a process manager started it, and `--log-format` sets the format of its own
+  records. `tool-proxy` and the `jail-*` helpers are programs it starts for an agent's
+  tools and a jail, not commands.
+- **afkd refuses an afk word.** A verb, `--install` or an `@host` target typed to afkd
+  exits `2` and names the afk command to type instead, as `afk <word>`: a refusal and
+  not an alias, so a script that types the wrong binary fails loudly rather than
+  working by accident.
+- **The pair is one product.** A release ships both binaries and an
+  `afkd-<arch>-linux.tar.gz` archive holding both, and `afk self-update`,
+  `cargo xtask install`, `afk self-uninstall` and the systemd unit handle the two together,
+  at one version. Building the `crates/cli` package from source yields both.
 
 ---
 
@@ -22,38 +53,38 @@ run; this page is the reference.
 | Invocation | Takes | What it does |
 |---|---|---|
 | `afkd [PATH]` | an optional config path | Supervises the services, headlessly. The default action, and the only mode that seeds a missing config. |
-| `afkd FILE [ARGS...]` | a script, then its arguments | Runs a script once, in the foreground, with no daemon: a `.afk` file with a `main` proc. Stdout is what the script prints and stderr only what went wrong; `-v` before the path adds afkd's narration. Any service it declares is skipped, and `afkd lint` names it. |
-| `afkd --install FILE` | one `.afk` file | Copies the file into the daemon's config folder, validates the config with it there, reloads a running daemon, whose reload starts the file's services, and prints each one's arm. |
-| `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No agents. With an `@host` target, asks that daemon whether the config on *its* disk still loads — the dry run a reload is not. |
-| `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
-| `afkd lint [PATH]` | an optional config path | `validate`, then the lint rules over the config and every file it loads. Local files only. |
-| `afkd test [PATH] [NAME…]` | an optional config path, then optional test names | Runs the tests of the config's packages, its `test "name" { … }` blocks and `_test.afk` files, or those whose name holds a `NAME`. Prints a line a test, then the totals; with `--update`, also writes each `inspect`'s missing or changed `want` into its file. Local files only. |
-| `afkd doc [PATH] PACKAGE [NAME]` | an optional config path, a package, an optional name | Shows what a package declares, one entry for each name, or one name in full: the std packages, the installed plugins and the config's own packages. Local only. |
-| `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
-| `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
-| `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
-| `afkd plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
-| `afkd install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name — flat or scoped `@scope/leaf` — looked up in afkd's published index, validates it, and places it under your config directory. |
-| `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself: that is `afkd self-update`. |
-| `afkd uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root, and its state directory. |
-| `afkd self-uninstall` | nothing | Removes everything afkd left on this machine, asking per item, and keeps your configuration unless told otherwise. |
-| `afkd self-update` | nothing | Replaces this afkd with the newest release binary of its channel, nightly or stable, after checking its checksum. `--nightly` or `--stable` moves it to that channel. |
-| `afkd trace [PATH]` | a run to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
+| `afk FILE [ARGS...]` | a script, then its arguments | Runs a script once, in the foreground, with no daemon: a `.afk` file with a `main` proc. Stdout is what the script prints and stderr only what went wrong; `-v` before the path adds afk's narration. Any service it declares is skipped, and `afk lint` names it. |
+| `afk --install FILE` | one `.afk` file | Copies the file into the daemon's config folder, validates the config with it there, reloads a running daemon, whose reload starts the file's services, and prints each one's arm. |
+| `afk validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No agents. With an `@host` target, asks that daemon whether the config on *its* disk still loads — the dry run a reload is not. |
+| `afk doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
+| `afk lint [PATH]` | an optional config path | `validate`, then the lint rules over the config and every file it loads. Local files only. |
+| `afk test [PATH] [NAME…]` | an optional config path, then optional test names | Runs the tests of the config's packages, its `test "name" { … }` blocks and `_test.afk` files, or those whose name holds a `NAME`. Prints a line a test, then the totals; with `--update`, also writes each `inspect`'s missing or changed `want` into its file. Local files only. |
+| `afk doc [PATH] PACKAGE [NAME]` | an optional config path, a package, an optional name | Shows what a package declares, one entry for each name, or one name in full: the std packages, the installed plugins and the config's own packages. Local only. |
+| `afk status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
+| `afk runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afk trace`. |
+| `afk top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
+| `afk plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
+| `afk install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name — flat or scoped `@scope/leaf` — looked up in afkd's published index, validates it, and places it under your config directory. |
+| `afk update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself: that is `afk self-update`. |
+| `afk uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root, and its state directory. |
+| `afk self-uninstall` | nothing | Removes everything afkd left on this machine, asking per item, and keeps your configuration unless told otherwise. |
+| `afk self-update` | nothing | Replaces this `afk` and the `afkd` beside it, as a pair at one version, with the newest release binaries of their channel, nightly or stable, after checking each checksum. `--nightly` or `--stable` moves them to that channel. |
+| `afk trace [PATH]` | a run to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
 | `afkd tool-proxy SOCKET` | the socket of a tool server | The bridge afkd starts for an agent given procs as tools: its CLI runs it as an MCP server. Not one you run by hand. |
 | `afkd jail-net NETWORK -- PROGRAM…` | a jail's network and what it runs | The launcher every jail starts through: it raises the network walls and runs the program behind them. Not one you run by hand. |
 | `afkd jail-connect HOST PORT` | a listed name and port | The bridge a confined `ssh` reaches a listed name through, as its `ProxyCommand`. |
 | `afkd jail-eval SETUP…` | a jail's setup | The process a jail's code runs in: the daemon starts it under the jail's confinement and sends it the block over a socket. Not one you run by hand. |
-| `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
-| `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
-| `afkd restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |
-| `afkd run SERVICE` | one service name | Runs an armed service now, once. |
-| `afkd stop --abandon SERVICE` | one service name | Abandons a service wedged in a stop. |
-| `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
-| `afkd queue [NAME] [CAPACITY]` | an optional lane, an optional capacity | Lists a daemon's queue lanes, reads one lane's capacity, or sets it for as long as the daemon lives. |
-| `afkd fmt [PATH...]` | files, directories, or `-` | Rewrites `.afk` files in the one canonical style, in place; with `--check`, only lists the ones that would change. |
-| `afkd cloud` | nothing | Says which organization on app.afkd.sh this machine is joined to, as which machine and in which configurations, and what its daemon runs, or that it runs its own files. |
-| `afkd cloud join [--key KEY]` | an optional join key | Joins this machine to an organization, by a link a person opens or with the organization's join key. |
-| `afkd cloud leave` | nothing | Takes this machine out of its organization and deletes its credential. |
+| `afk start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
+| `afk stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
+| `afk restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |
+| `afk run SERVICE` | one service name | Runs an armed service now, once. |
+| `afk stop --abandon SERVICE` | one service name | Abandons a service wedged in a stop. |
+| `afk reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
+| `afk queue [NAME] [CAPACITY]` | an optional lane, an optional capacity | Lists a daemon's queue lanes, reads one lane's capacity, or sets it for as long as the daemon lives. |
+| `afk fmt [PATH...]` | files, directories, or `-` | Rewrites `.afk` files in the one canonical style, in place; with `--check`, only lists the ones that would change. |
+| `afk cloud` | nothing | Says which organization on app.afkd.sh this machine is joined to, as which machine and in which configurations, and what its daemon runs, or that it runs its own files. |
+| `afk cloud join [--key KEY]` | an optional join key | Joins this machine to an organization, by a link a person opens or with the organization's join key. |
+| `afk cloud leave` | nothing | Takes this machine out of its organization and deletes its credential. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/daemon.afk`). At most one positional argument is accepted:
@@ -79,8 +110,8 @@ an action word, `join` or `leave`, and nothing beyond it; omit it and `cloud` sa
 organization the machine is in.
 
 Every command word is reserved, so a config file that happens to share one of
-their names is spelled with a path: `afkd ./stop` runs a file called `stop`,
-exactly as `afkd ./validate` runs one called `validate`.
+their names is spelled with a path: `afk ./stop` runs a file called `stop`,
+exactly as `afk ./validate` runs one called `validate`.
 
 One argument belongs to the invocation rather than to a command: a value written
 `@host[:port]` is the **target**, the daemon to aim at. It can go anywhere in the
@@ -105,7 +136,7 @@ afkd: supervising 1 service(s) - Ctrl-C to stop
 260822 16:55:27.741 service welcome: armed
 ```
 
-A busier run, abridged: an agent works inside a jail and a command fails. `afkd top`
+A busier run, abridged: an agent works inside a jail and a command fails. `afk top`
 renders these very lines, indentation and all.
 
 ```text
@@ -130,7 +161,7 @@ columns ends in `…`.
 
 An interrupt (`Ctrl-C`, or `SIGTERM` under a service manager) begins a graceful
 quit: the services stop in bands by their typical run time, slowest first, each band
-stopped the way `afkd stop` stops one service and waited for before the next, so a
+stopped the way `afk stop` stops one service and waited for before the next, so a
 service in a later band keeps working until its band is reached and no run in flight is
 cut. A service that keeps a detached process alive stops last, then the process exits
 `0`. Each band is named on stderr as it begins (`quit: stopping 30m to 2h - …`). A
@@ -140,18 +171,18 @@ config in place.
 This is the only mode that writes: the run lock, the control socket, the daemon
 log, and one directory per run.
 
-### `afkd FILE [ARGS...]` — run a script
+### `afk FILE [ARGS...]` — run a script
 
 A script is a `.afk` file that declares a `main` proc. When the first word on the
 command line names one, after `-v` or `--log-format` if either is given, afkd loads that file alone and runs its `main` once, in the
 foreground, in the current directory, then exits. A file that also declares services
-still runs this way: each service is skipped, and nothing is printed about it: `afkd lint`
-reports each one as `skipped-service`. Loaded by the daemon or by `afkd validate`, the same file is a daemon config, and its `main` is
+still runs this way: each service is skipped, and nothing is printed about it: `afk lint`
+reports each one as `skipped-service`. Loaded by the daemon or by `afk validate`, the same file is a daemon config, and its `main` is
 never called. There is no daemon, no
 lock and no config tree: the folder around the script is never read.
 
 ```afk
-#!/usr/bin/env afkd
+#!/usr/bin/env afk
 import "ai:claude"
 import "std:git"
 
@@ -172,7 +203,7 @@ main :: proc(args: list[str]) {
 ```
 
 ```sh
-afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
+afk ~/Desktop/do_something.afk feature/x     # or ./do_something.afk feature/x
 ```
 
 - **Arguments.** Every word after the path reaches `main`'s `args` verbatim, including
@@ -181,9 +212,9 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
   any other word before it, the line is the supervising mode's, which refuses a script
   with exit `2` and the line to type instead. A script whose `main` takes nothing,
   `main :: proc()`, refuses any word after its path: it exits `1` before its first line
-  with `afkd: <file> takes no arguments, given <n>`.
-- **The `#!` line.** Executing the file runs `afkd FILE ARGS...`, so a script with
-  `#!/usr/bin/env afkd` as its first line and its execute bit set runs on its own.
+  with `afk: <file> takes no arguments, given <n>`.
+- **The `#!` line.** Executing the file runs `afk FILE ARGS...`, so a script with
+  `#!/usr/bin/env afk` as its first line and its execute bit set runs on its own.
 - **Output.** The commands write to the terminal as from a shell, so stdout holds only
   what the script prints. On stderr afkd writes only what went wrong: each failed step
   with the lines above it, `main`, the procs it ran in and the step itself, then its
@@ -195,10 +226,10 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
   width, and an agent's own lines that are not events.
   `--log-format json` writes each of those lines as one JSON object,
   `{"ts","service","stream","message"}`, with the script's name as its `service` and the
-  line, indentation and all, as its `message`; the closing `afkd:` lines stay plain text.
+  line, indentation and all, as its `message`; the closing `afk:` lines stay plain text.
 
   ```text
-  $ afkd -v test.afk
+  $ afk -v test.afk
   main
     add(1, 10)
       ag  Respond with the sum of 1 + 10…
@@ -210,50 +241,50 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
   fails, its path printed last.
 - **Exit codes.** `0` when `main` returns; `1` when the run fails, when it is given
   arguments its `main` does not take, or when the file does not load, which prints
-  what `afkd validate` prints for it, all of it on stderr, its verdict line too; `130`
+  what `afk validate` prints for it, all of it on stderr, its verdict line too; `130`
   on `Ctrl-C`, after the running command is stopped and every open `with` scope has
   torn down.
 
 Run with no branch, the script above fails at its first line:
 
 ```text
-$ afkd do_something.afk
-afkd: do_something.afk:11: usage: do_something.afk <branch>
-afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
+$ afk do_something.afk
+afk: do_something.afk:11: usage: do_something.afk <branch>
+afk: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
 
 The language's rules for a script are its own chapter: [Scripts](language/reference.md#18-scripts).
 
-### `afkd --install FILE` — hand a file's services to the daemon
+### `afk --install FILE` — hand a file's services to the daemon
 
 Copies `FILE` into the daemon's config folder (`~/.config/afkd`), beside `daemon.afk`,
 so its services run in the daemon by their own names. The option comes before the file,
 since every word after a script's path is the script's own.
 
 ```text
-$ afkd --install update.afk
+$ afk --install update.afk
 installed update.afk as /home/you/.config/afkd/update.afk
 Config reloaded · 1 added
 update: armed
 ```
 
 - **Validated in place.** The config is validated with the file there, exactly as
-  `afkd validate` would. A config that does not validate prints that card, then
-  `afkd --install: the config does not validate with it, so it was not copied`, and the
+  `afk validate` would. A config that does not validate prints that card, then
+  `afk --install: the config does not validate with it, so it was not copied`, and the
   file is taken back out.
 - **Never overwrites.** A file of that name already in the folder is refused, and so are
   `daemon.afk` and anything not named `.afk`. Nothing is copied.
 - **Reload and start.** A running daemon reloads, and the reload starts each of the file's
-  services as it adds it, as the daemon starts them when it boots. `afkd --install` waits
-  for each one's arm and prints it as `afkd start` would, so `afkd run update` works at
-  once. A service written `autostart false` stays stopped, with a line saying `afkd start`
+  services as it adds it, as the daemon starts them when it boots. `afk --install` waits
+  for each one's arm and prints it as `afk start` would, so `afk run update` works at
+  once. A service written `autostart false` stays stopped, with a line saying `afk start`
   arms it. With no daemon running, it says so: the services start with the daemon.
 - **Its own `main`.** The file joins package main, where each file's `main` is local to
   it, so files that each declare one install side by side.
 - **Exit codes.** `0` once the file is in place and the daemon took it; `1` for a refusal,
   or when the reload or a start fails, which keeps the file; `2` with no file.
 
-### `afkd validate [PATH]` — check a config offline
+### `afk validate [PATH]` — check a config offline
 
 Loads and constructs the config through both layers and discards the result. A
 clean config prints a one-line verdict, and — when the config pulls in other files
@@ -278,7 +309,7 @@ Every fault is reported in one pass, not only the first.
 
 `validate` reports only what keeps a config from running. Something that loads and runs
 but may be a mistake, such as a model afkd does not know or `day 31`, is a guess, and
-[`afkd lint`](#afkd-lint-path--hold-a-config-to-its-lint-rules) makes it: `validate`,
+[`afk lint`](#afk-lint-path--hold-a-config-to-its-lint-rules) makes it: `validate`,
 `doctor`, the daemon's load and a script run print no warning, and none changes their exit
 code.
 
@@ -287,9 +318,14 @@ apart. A script run that does not load prints the same card all on stderr, since
 stdout is what the script prints. Unknown keys are rejected with a "did you mean …?"
 hint rather than silently ignored. Exit `0` when valid, `1` when not.
 
+Name a daemon with an `@host[:port]` target and the check runs against *that*
+machine's disk, over the control wire `afk top` attaches to — so "is the config
+sitting on orion right now actually loadable?" is answerable without a shell on
+orion:
+
 ```sh
-afkd @orion validate
-afkd validate @orion:9000    # the target is position-free
+afk @orion validate
+afk validate @orion:9000    # the target is position-free
 ```
 
 Nothing is applied: this is the dry run a reload is not. The daemon re-reads its
@@ -301,7 +337,10 @@ no verdict at all, so a script can never read "could not ask" as "invalid".
 
 Two things are deliberately asymmetric with the local check:
 
-- The `[PATH]` is the local check's alone.
+- **It answers for the daemon's own config**, never one you name, so
+  `afk @orion validate some.afk` is a usage refusal — the client cannot read a
+  file on orion, and a served command must not become a file reader for anyone who
+  can open the port. The `[PATH]` is the local check's alone.
 - **Nothing crosses but the card.** The daemon composes the findings and sends
   those, so its config file itself is never shipped anywhere.
 
@@ -311,7 +350,7 @@ concurrency limit. The answer describes the config as it stands **now**, which i
 also what a reload would load, and may differ from what the running daemon booted
 on.
 
-### `afkd doctor [PATH]` — check the host
+### `afk doctor [PATH]` — check the host
 
 Everything `validate` does, plus one readiness row per thing the config actually
 needs: a worker CLI that must be on `PATH`, a jail policy that must be
@@ -345,9 +384,9 @@ daemon of its own files runs none of them.
 ```
 
 A jail that sets a `memory` or `swap` ceiling also needs afkd to make
-cgroups, so its row fails where afkd cannot. A local `afkd doctor` is never the
+cgroups, so its row fails where afkd cannot. A local `afk doctor` is never the
 daemon its unit starts, so it cannot tell whether that daemon can. It marks
-the row as not determined and points at `afkd @host doctor`, which asks the
+the row as not determined and points at `afk @host doctor`, which asks the
 running daemon.
 
 An invalid config still exits `1` here — `doctor` never reports on a config it
@@ -355,9 +394,13 @@ could not build. A *valid* config on an unready host exits `3`, deliberately
 distinct, so automation can route "fix your config" and "provision your box" to
 different people.
 
+Name a daemon with an `@host[:port]` target and the pass runs on *that* machine,
+against the config that daemon loaded, over the control wire `afk top` attaches
+to — so "can orion still run its config?" is answerable without a shell on orion:
+
 ```sh
-afkd @orion doctor
-afkd doctor @orion:9000    # the target is position-free
+afk @orion doctor
+afk doctor @orion:9000    # the target is position-free
 ```
 
 The report is the one above, byte for byte — one renderer, both transports — and
@@ -367,7 +410,9 @@ that refused the pass, exits `1` with the reason on stderr and prints no report:
 
 Three things are deliberately asymmetric with the local pass:
 
-- The `[PATH]` is the local pass's alone.
+- **It answers for the daemon's own config**, never one you name, so
+  `afk @orion doctor some.afk` is a usage refusal — the client cannot read a
+  file on orion. The `[PATH]` is the local pass's alone.
 - **The endpoint must be authenticated.** A readiness pass runs real programs, so
   a daemon whose `daemon` block opted out with `password nil` refuses it — while
   still answering `status`, `runs` and `queue` as before. Give the endpoint a real
@@ -383,16 +428,16 @@ one, so a query arriving while another is in flight is refused rather than
 queued, and the answer describes the config as it stands **now** — which is also
 what a reload would load, and may differ from what the running daemon booted on.
 
-### `afkd lint [PATH]` — hold a config to its lint rules
+### `afk lint [PATH]` — hold a config to its lint rules
 
 Some things a config should keep are not faults: the config loads and runs all the
-same, so `afkd validate` passes it. `afkd lint` checks them. It runs everything
+same, so `afk validate` passes it. `afk lint` checks them. It runs everything
 `validate` does first, in the same process. A config `validate` refuses gets
 `validate`'s card and its verdict, exits `1`, and no rule runs on it. On a config
 that loads, every rule runs: `line-length`, `fmt-marker` and `digit-grouping` over
 every file `validate` checked, the main file and every package file it reaches, and
 the rest over what the load found in them. `skipped-service` reads the entry file as
-`afkd FILE` would run it by hand, and `unknown-model` reads each agent of the loaded
+`afk FILE` would run it by hand, and `unknown-model` reads each agent of the loaded
 config.
 
 | Rule | What it checks |
@@ -436,8 +481,8 @@ of 100 `å` passes and a CRLF file counts as an LF one. Code, strings, prose blo
 and comments count alike.
 
 A local, a loop variable or a name a `match` arm binds that nothing reads is no lint
-finding but a load error, as a call's `result` that nothing reads is: `afkd validate`
-refuses the config. `unused-parameter` is the warning `afkd validate` prints too. Each
+finding but a load error, as a call's `result` that nothing reads is: `afk validate`
+refuses the config. `unused-parameter` is the warning `afk validate` prints too. Each
 names the unread name and hints `rename it _x if it is unread on purpose`, and a
 name that starts with `_` is never reported. A `~` named-only parameter is exempt, since
 its name is part of its proc's type, and a `mut` parameter the proc writes or passes on
@@ -490,13 +535,13 @@ tells you to run it on that host instead. It reads the `_test.afk` files and the
 blocks of the config, which `validate` does not, holds them to the same rules, and
 runs none of them.
 
-### `afkd test [PATH] [NAME…]` — run a config's tests
+### `afk test [PATH] [NAME…]` — run a config's tests
 
 A configuration's procs are tested beside the code they test: a `test "rejects a full
 stop" { … }` block in any package file, or in a `_test.afk` file next to it, such as
 `commits_test.afk` beside `commits.afk`. Every other command skips both, so a test
 adds nothing to the configuration and a test file that does not load never breaks
-it. `afkd test` loads the config at `PATH`, `daemon.afk` by default, with the test
+it. `afk test` loads the config at `PATH`, `daemon.afk` by default, with the test
 files of every package it loads, and runs every test, or only those whose name holds
 one of the `NAME`s. The first word is the `PATH` only when it ends in `.afk`; every
 other word is a `NAME`.
@@ -554,15 +599,15 @@ updated shared/commits_test.afk: 1 want(s)
 A test that fails, or stops before its end, writes nothing, and neither does a config
 that does not load. A call reached twice, in a loop, must write the same text each time,
 or its test fails. When the statement that holds the call stands alone on its
-lines, with no comment on them, those lines are laid out as `afkd fmt` prints them;
+lines, with no comment on them, those lines are laid out as `afk fmt` prints them;
 otherwise only the `want`'s text changes, or `want="…"` is added after the call's last
-argument. Nothing else in the file changes. Run `afkd fmt --check` afterwards, as for
+argument. Nothing else in the file changes. Run `afk fmt --check` afterwards, as for
 any file.
 
 A fenced block written ```` ```afk test ```` in the `///` description of a top-level
 declaration is a test of its package too, named for the declaration and the line of its
 opening fence, `check_conventional_commit (commits.afk:62)`. It sees what a test in that
-file sees, and `afkd test` runs it with the rest. A failure names the line of the comment
+file sees, and `afk test` runs it with the rest. A failure names the line of the comment
 that failed, and `--update` fills in its `inspect`s there, changing only the `want`'s
 text: a line in a comment is never laid out again. A block left open ends with its comment.
 Other fenced blocks in a description are shown and not run.
@@ -643,18 +688,18 @@ test "an app that is behind is restarted and its version rewritten" {
 }
 ```
 
-`afkd test -h` prints a screen of its own, the usage, `--update` and the fakes, where
-`afkd -h` prints the main one; `test.fake_sh`, `test.fake_http` and `test.fake_fs`
+`afk test -h` prints a screen of its own, the usage, `--update` and the fakes, where
+`afk -h` prints the main one; `test.fake_sh`, `test.fake_http` and `test.fake_fs`
 anywhere but a test block are a load error, `test.fake_sh is only for tests`,
 `test.fake_http is only for tests` and `test.fake_fs is only for tests`.
 
-### `afkd doc [PATH] PACKAGE [NAME]` — look a name up
+### `afk doc [PATH] PACKAGE [NAME]` — look a name up
 
-`afkd doc` shows what a package offers, so a config is written from what the package
+`afk doc` shows what a package offers, so a config is written from what the package
 declares rather than from a guess at its name or its arguments. It covers the std packages
 (`afkd`, `std:*`, `svc:*` and `ai:*`), the plugins installed on this machine and the config's
 own packages, and its text is the reference's and the standard library lexicon's: what
-`afkd doc list` prints for `list.map` is what §14.24 says of it.
+`afk doc list` prints for `list.map` is what §14.24 says of it.
 
 A package is named by its **whole name**, the one it is imported by: `std:list`,
 `svc:manual`, `ai:claude`, `@afkd/linear`, a conf pack's install name, a package of the
@@ -667,15 +712,15 @@ The first word after `doc` is the `PATH` of the config only when it looks like o
 `.afk`, is `.` or `..`, or starts with `./`, `../` or `/`. A package's import path never does.
 `PATH` is a file, or a directory, whose `daemon.afk` is read, and is the current directory by
 default, unlike the other commands. A directory without a `daemon.afk` has no config packages,
-so `afkd doc list` works anywhere, and a config that does not load still has the names it
+so `afk doc list` works anywhere, and a config that does not load still has the names it
 declares shown.
 
-With a package alone, `afkd doc` prints one entry for each name the package declares, in the
+With a package alone, `afk doc` prints one entry for each name the package declares, in the
 order the reference gives them: its signature as it is written in code, then the first line of
 its doc, indented four spaces.
 
 ```text
-$ afkd doc list
+$ afk doc list
 list.push(mut xs: list[T], x: T)
     adds `x` at the end of the caller's `xs`, as a `mut` argument changes it (§3.7)
 list.concat(a: list[T], b: list[T]) -> list[T]
@@ -683,14 +728,14 @@ list.concat(a: list[T], b: list[T]) -> list[T]
 …
 ```
 
-With a name, `afkd doc` prints that one declaration in full: a function's signature and doc, its
+With a name, `afk doc` prints that one declaration in full: a function's signature and doc, its
 parameters, what it returns, its errors and the faults that fail the run; an enum with each
 member and its doc; a struct with each field, its type, default and doc; a constant with its type
 and value; and a service kind with each setting, its type, default and notes, and each slot with
 the parameters it is passed.
 
 ```text
-$ afkd doc list map
+$ afk doc list map
 list.map(xs: list[T], f: proc(x: T) -> U) -> list[U]
 
 each item of `xs` through `f`, in order
@@ -709,7 +754,7 @@ manifest holds, and no doc line.
 
 A constant's value is the one the load computes, with the environment as it is. Each text a
 plugin struct's `secret` field holds, which a run shows as `***` (reference §13.3), shows as
-`***` in a value here too, so `afkd doc main WS` never prints a token.
+`***` in a value here too, so `afk doc main WS` never prints a token.
 
 An unknown package or name is an error on stderr, exit `1`, that lists the packages, or the
 package's names, and names the nearest one when there is one:
@@ -725,7 +770,7 @@ list declares push, concat, contains, …
 A package without a name is a usage line, exit `2`. `doc` reads this host's files only, so an
 `@host` target and `--log-format` are usage refusals.
 
-### `afkd status` — is a daemon running?
+### `afk status` — is a daemon running?
 
 A one-shot read of the per-home status snapshot and the run lock. It starts
 nothing and reads no config.
@@ -736,7 +781,7 @@ afkd: running (pid 1019044, up 1s) · 0 tok · $0.00
 ```
 
 With no daemon on this state directory it says so — and exits `1`, so
-`afkd status && …` gates on liveness:
+`afk status && …` gates on liveness:
 
 ```text
 afkd: not running (last seen 5s ago) · 0 tok · $0.00
@@ -744,12 +789,12 @@ afkd: not running (last seen 5s ago) · 0 tok · $0.00
 ```
 
 Name a daemon with an `@host[:port]` target and the same report comes off *that*
-daemon instead, over the control wire `afkd top` attaches to — no ssh, no
+daemon instead, over the control wire `afk top` attaches to — no ssh, no
 full-screen dashboard to read with your eyes:
 
 ```sh
-afkd @orion status
-afkd status @orion:9000    # the target is position-free
+afk @orion status
+afk status @orion:9000    # the target is position-free
 ```
 
 The remote report is the same one line per service, with the endpoint on the
@@ -771,7 +816,7 @@ there is one.
 
 `run` is the total time of every run since the daemon started, the one in flight
 included. A busy service adds `this run`, how long its run in flight has gone,
-which is the figure `afkd top`'s Busy badge shows. With the daemon not running,
+which is the figure `afk top`'s Busy badge shows. With the daemon not running,
 neither figure counts a run that was in flight, so `this run` is not printed.
 
 A service a reload changed while its run was in flight finishes that run on its old config,
@@ -786,7 +831,7 @@ Every relative age in it — the uptime, `this run`, `last ok … ago` — is co
 reads them right. Exit `0` when the daemon answered and `1` when it could not be
 reached: the same liveness gate, aimed at another host.
 
-### `afkd runs [SERVICE]` — what has this daemon run?
+### `afk runs [SERVICE]` — what has this daemon run?
 
 A kept run — a failed one, or every run of a `keep_runs Always` service — keeps its
 `trace.jsonl` and `run.log` under `~/.local/state/afkd/runs/<service>/<run>/`. The
@@ -807,7 +852,7 @@ abridged to its steps and the failing test:
 261018 16:18:28.767 [nightly]   $ git push
 ```
 
-The runs tree is the durable record of what a daemon has done. `afkd runs` reads it
+The runs tree is the durable record of what a daemon has done. `afk runs` reads it
 back: which runs are there, how long ago, how long each took, and how each ended.
 
 ```text
@@ -825,18 +870,18 @@ A run that has not ended reads `unfinished`, or `waiting on <lane>` while one of
 `with queue(…)` blocks waits for a place on that lane.
 
 A run still in flight of a service under the default `keep_runs On_Fail` is not under the
-runs tree yet: it runs in `$TMPDIR/afkd/runs/<service>/<run>/`, and `afkd runs` lists it
+runs tree yet: it runs in `$TMPDIR/afkd/runs/<service>/<run>/`, and `afk runs` lists it
 from there. Once it ends it is deleted, or moved onto the runs tree if it failed, so it
-lists once. Run a local `afkd runs` with the daemon's `$TMPDIR` to see these runs; a
+lists once. Run a local `afk runs` with the daemon's `$TMPDIR` to see these runs; a
 remote one reads the daemon's own.
 
 The `SERVICE` and `RUN` cells concatenate into the argument
-[`afkd trace`](#afkd-trace-path--re-render-a-run) takes, so reading a run's
+[`afk trace`](#afk-trace-path--re-render-a-run) takes, so reading a run's
 tree is a copy of two columns:
 
 ```sh
-afkd runs lunchbox.develop
-afkd trace lunchbox.develop/260905-101831-card-DW0mkCWQ-1
+afk runs lunchbox.develop
+afk trace lunchbox.develop/260905-101831-card-DW0mkCWQ-1
 ```
 
 Bare, it lists every service that has runs. Given a service it narrows to that one,
@@ -849,16 +894,16 @@ a service that armed and never ran, or the lifecycle pass a reload of a jailed
 service persists — is not a run and is never listed.
 
 Name a daemon with an `@host[:port]` target and the listing comes off *that*
-daemon's disk instead, over the control wire `afkd top` attaches to:
+daemon's disk instead, over the control wire `afk top` attaches to:
 
 ```sh
-afkd @orion runs
-afkd runs @orion lunchbox.develop    # the target is position-free
+afk @orion runs
+afk runs @orion lunchbox.develop    # the target is position-free
 ```
 
 The remote listing carries one extra header line naming the daemon that answered,
 and every age in it is computed on the **answering daemon's** clock, so a client
-whose own clock is hours out still reads them right. `afkd trace` itself stays
+whose own clock is hours out still reads them right. `afk trace` itself stays
 offline and local: `runs` names another host's runs, it does not serve them.
 
 There is never an empty table. A home with no afkd directory, a state directory
@@ -866,7 +911,7 @@ with no run corpus, a service afkd has no directory for, a service whose
 directories recorded no run, and a daemon that could not be reached each print
 their own one-line reason on stderr and exit `1`.
 
-### `afkd top` — the live dashboard
+### `afk top` — the live dashboard
 
 Attaches a full-screen TUI to a running daemon and drives it: one row per service
 with its state, trigger, last activity and next run, plus a per-service run view
@@ -891,10 +936,10 @@ With no target it attaches over the local control socket. Name a daemon with an
 `password` in its `daemon` block:
 
 ```sh
-afkd @10.0.0.4:8787 top
+afk @10.0.0.4:8787 top
 ```
 
-The target is position-free: `afkd top @10.0.0.4:8787` is the same invocation.
+The target is position-free: `afk top @10.0.0.4:8787` is the same invocation.
 It takes an IPv4 or IPv6 address (bracket a v6 that carries a port,
 `@[::1]:9000`) or a DNS name.
 `top` itself takes no positional, so a bare address after it is a usage error
@@ -902,7 +947,7 @@ pointing at the target spelling.
 
 `q` detaches and leaves the daemon running. Exits `1` if no daemon is reachable.
 Every key, the mark ladder and the run view are in
-[The afkd top dashboard](#the-afkd-top-dashboard) below.
+[The afk top dashboard](#the-afk-top-dashboard) below.
 
 ### The control verbs — drive a daemon from a script
 
@@ -912,10 +957,10 @@ invocation, with no TUI. They are what goes in a deploy step, a systemd
 `ExecStartPre`, or a `$` line in another service's code:
 
 ```sh
-afkd stop lunchbox.develop            # the local daemon
-afkd @orion stop lunchbox.develop     # orion:8788
-afkd @orion:9000 restart noodles.discuss
-afkd start lunchbox.develop @orion    # the target is position-free
+afk stop lunchbox.develop            # the local daemon
+afk @orion stop lunchbox.develop     # orion:8788
+afk @orion:9000 restart noodles.discuss
+afk start lunchbox.develop @orion    # the target is position-free
 ```
 
 The five service verbs each take one service name, named as the daemon names it
@@ -926,7 +971,7 @@ service list before anything is sent, so a typo is refused rather than silently
 doing nothing:
 
 ```text
-afkd stop: no service named lunchbox.develp at /home/you/.local/state/afkd/sock
+afk stop: no service named lunchbox.develp at /home/you/.local/state/afkd/sock
 ```
 
 Each prints one line per addressed copy — in family order, whichever copy answered
@@ -940,7 +985,7 @@ lunchbox.develop: the daemon did not run it (state: stopped)
 ```
 
 ```text
-$ afkd restart bosse
+$ afk restart bosse
 bosse.0: restarted
 bosse.1: restarted
 bosse.2: restarting - not armed yet
@@ -948,7 +993,7 @@ bosse.3: restarted
 ```
 
 ```text
-$ afkd stop bosse.2
+$ afk stop bosse.2
 bosse.2: stopped
 ```
 
@@ -962,11 +1007,14 @@ or `restart` of a service the quit has stopped or is stopping is refused, and th
 exits `1` naming the shutdown:
 
 ```text
-afkd start: The daemon is shutting down
+afk start: The daemon is shutting down
 ```
 
-Its password is the one the call writes, and none when it writes none. It never prompts:
-a gated daemon and no password is the call's error, naming the endpoint:
+The same commands go out from afkd's own code: `afkd.stop("lunchbox.develop",
+wait=true, daemon=afkd.connect("orion"))` in a service or a script sends the frames `afk
+@orion stop lunchbox.develop` sends, over TCP. Its password is the one the call
+writes, and none when it writes none. It never prompts: a gated daemon and no
+password is the call's error, naming the endpoint:
 
 ```text
 afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, password=…)
@@ -975,7 +1023,7 @@ afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.conn
 See
 [`afkd`: services](language/reference.md#146-afkd-services).
 
-### `afkd start SERVICE` — re-arm a stopped service
+### `afk start SERVICE` — re-arm a stopped service
 
 Reports `armed` only once the service's `on_start` has actually **succeeded** —
 which is the whole point of the verb over a blind "command sent". A service whose
@@ -994,10 +1042,10 @@ working on it:
 lunchbox.develop: starting - on_start has not finished
 ```
 
-So `afkd start x && deploy` proceeds on an accepted arm; a script that needs the
+So `afk start x && deploy` proceeds on an accepted arm; a script that needs the
 stronger guarantee should look for the word `armed` in the output.
 
-### `afkd stop SERVICE` — park a service
+### `afk stop SERVICE` — park a service
 
 Drains the run in flight, runs `on_stop`, and parks the service. Reports
 `stopped` on the park. A drain that is still running after 30 seconds is reported
@@ -1010,7 +1058,7 @@ lunchbox.develop: draining a run in flight
 The service stays parked until something starts it: a `stop` survives a reload,
 and only a `start`, a `restart` or a daemon restart re-arms it.
 
-### `afkd restart SERVICE` — drain and re-arm
+### `afk restart SERVICE` — drain and re-arm
 
 `stop` then `start`, decided by the daemon so the two cannot interleave with
 anything else. It reports `restarted` once the fresh `on_start` has succeeded, and —
@@ -1019,14 +1067,14 @@ like `start` — an `on_start` fault exits `1` with the fault's text.
 An orphan, a service a reload removed while it ran, has no definition left to
 re-arm: its restart is a `stop`, and prints a stop's lines.
 
-### `afkd run SERVICE` — run it now
+### `afk run SERVICE` — run it now
 
 Runs an armed service once, now, whatever its trigger says, and it is the only
 way to run a `manual` service at all — the shell equivalent of the
 dashboard's `t`. It reports `run started` when the run begins:
 
 ```text
-afkd run ops.nightly_backup
+afk run ops.nightly_backup
 ```
 
 A service that is stopped, crashed or draining has nothing to run, so the daemon
@@ -1035,9 +1083,9 @@ but cannot start it until the run in flight ends, which is reported as
 `run delivered - it has not started yet`.
 
 A config file named `run` is spelled `./run`: the bare word is this verb, and
-`afkd run` with no service is a usage error (exit `2`).
+`afk run` with no service is a usage error (exit `2`).
 
-### `afkd stop --abandon SERVICE` — abandon a wedged stop
+### `afk stop --abandon SERVICE` — abandon a wedged stop
 
 The escape hatch for a service stuck draining because its own work will not stop:
 the daemon force-settles it, kills the run's process group — so the run stops at its
@@ -1046,7 +1094,7 @@ waiting on it. A plain `stop` never cuts a run; this is the only verb that does.
 Reports `abandoned`. It is valid **only** on a service that is mid-stop; anywhere
 else the daemon declines and it exits `1`.
 `--abandon` is a flag on `stop` and nothing else, so it may sit anywhere in the
-arguments (`afkd stop lunchbox.develop --abandon` is the same invocation).
+arguments (`afk stop lunchbox.develop --abandon` is the same invocation).
 
 An abandoned service is poisoned until its leaked thread finally exits, and until
 then `start` and `restart` refuse it:
@@ -1055,15 +1103,15 @@ then `start` and `restart` refuse it:
 lunchbox.develop: force-abandoned - the daemon will not re-arm it until its thread joins
 ```
 
-### `afkd reload` — re-read a daemon's config
+### `afk reload` — re-read a daemon's config
 
 The sixth verb, and the only one that names no service: it asks the daemon to
 re-read the config it was started with and apply it — the same cold reload
 `SIGHUP` and the dashboard's `Ctrl+R` trigger — and then waits for the answer.
 
 ```sh
-afkd reload                 # the local daemon
-afkd @orion reload          # orion:8788
+afk reload                 # the local daemon
+afk @orion reload          # orion:8788
 ```
 
 It prints the one line the dashboard footer flashes, and the exit code says
@@ -1081,17 +1129,17 @@ Reload failed · unknown property in service block: bogus_key (line 4) · previo
 ```
 
 A reload prints no warning: a config that loads is applied, and what may still be a
-mistake in it is [`afkd lint`](#afkd-lint-path--hold-a-config-to-its-lint-rules)'s to
+mistake in it is [`afk lint`](#afk-lint-path--hold-a-config-to-its-lint-rules)'s to
 report. A failed reload's diagnostic is the daemon's, about the file on its own disk, so a
 reload of a remote daemon reports that host's config, not yours.
 
 That exit code is the whole reason the verb exists. Signalling `SIGHUP` returns the
 moment the signal is delivered, long before the reload is even built, so it can only
-ever exit `0` — including for a config that is broken. `afkd reload` is what a deploy
+ever exit `0` — including for a config that is broken. `afk reload` is what a deploy
 step should gate on:
 
 ```sh
-afkd reload || { echo "config did not load; the old one is still running" >&2; exit 1; }
+afk reload || { echo "config did not load; the old one is still running" >&2; exit 1; }
 ```
 
 A reload that changes nothing is not a failure — it exits `0` and says so
@@ -1109,26 +1157,26 @@ cut short, and restarts the moment it ends. The line names each one that waits:
 Config reloaded · 1 added, 2 changed · lunchbox.develop restarts once its run finishes
 ```
 
-`afkd status` and `afkd top`'s 🕸️ mark say the same of it until it restarts. A changed
+`afk status` and `afk top`'s 🕸️ mark say the same of it until it restarts. A changed
 stopped service stays stopped, on its new recipe, and a removed running service becomes
-an orphan: it keeps running, and `afkd restart` on it stops it as `afkd stop` does. A
+an orphan: it keeps running, and `afk restart` on it stops it as `afk stop` does. A
 rename is a removal plus an addition: the old name's orphan keeps running beside the new
-name, which starts as its `autostart` says, until you stop the orphan with `afkd stop` (or
-`afkd restart`). The one thing a reload cannot apply is the `daemon`
+name, which starts as its `autostart` says, until you stop the orphan with `afk stop` (or
+`afk restart`). The one thing a reload cannot apply is the `daemon`
 block's `listen` and `password` — the daemon holds the endpoint it bound at startup,
 and says so in its log rather than changing nothing silently.
 
-### `afkd queue [NAME] [CAPACITY]` — read or set a lane's capacity
+### `afk queue [NAME] [CAPACITY]` — read or set a lane's capacity
 
 The seventh verb, and the scripted twin of the dashboard's `+` / `-`: it reads how
 many runs a [queue](configuration.md#queues) lane admits at once — its capacity — and
 sets it. Three forms, chosen by how much you type:
 
 ```sh
-afkd queue                  # every lane this daemon declares, and its capacity
-afkd queue ops.heavy        # one lane's current capacity, the number alone
-afkd queue ops.heavy 3      # set it, and print what the lane ended up at
-afkd @orion queue ops.heavy 3
+afk queue                  # every lane this daemon declares, and its capacity
+afk queue ops.heavy        # one lane's current capacity, the number alone
+afk queue ops.heavy 3      # set it, and print what the lane ended up at
+afk @orion queue ops.heavy 3
 ```
 
 The listing is one plain row per lane, sorted, with no header — a lane only a
@@ -1159,8 +1207,8 @@ right instrument for a temporary decision, and what `afkd.set_capacity(...)` doe
 a service's own code:
 
 ```sh
-afkd queue build 1                       # hold the build host to one job
-trap 'afkd queue build 3' EXIT           # and put the lane back, whatever happens
+afk queue build 1                       # hold the build host to one job
+trap 'afk queue build 3' EXIT           # and put the lane back, whatever happens
 ./scripts/deploy.sh
 ```
 
@@ -1184,10 +1232,10 @@ services' band of the quit is reached. A number that is not a whole number from 
 back a capacity nobody asked for:
 
 ```text
-afkd: queue capacity must be a whole number from 0 to 32: afkd queue NAME [0-32]
+afk: queue capacity must be a whole number from 0 to 32: afk queue NAME [0-32]
 ```
 
-### `afkd plugins` — what is installed
+### `afk plugins` — what is installed
 
 A service or agent kind, an action, or a [skill](configuration.md#skills), can come
 from a plugin installed beside your config rather than from the binary; see
@@ -1236,23 +1284,23 @@ NAME          VERSION  SHAPE      SUPPLIES        SOURCE
 ```
 
 ```text
-afkd plugins: /home/you/.config/afkd/plugins/@local/zed/afkd-plugin.toml: declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)
+afk plugins: /home/you/.config/afkd/plugins/@local/zed/afkd-plugin.toml: declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)
 ```
 
-[`afkd update`](#afkd-update-name--advance-installed-plugins) replaces such a plugin.
+[`afk update`](#afk-update-name--advance-installed-plugins) replaces such a plugin.
 
 Takes no arguments, and no `@host` target — it answers for the machine it runs on.
 
-### `afkd install SOURCE` — fetch a plugin and place it
+### `afk install SOURCE` — fetch a plugin and place it
 
-`afkd plugins` lists what is installed; this is what puts it there. The source is a
+`afk plugins` lists what is installed; this is what puts it there. The source is a
 bare name, a local path, a git URL or a `.tar.gz` URL:
 
 ```sh
-afkd install @afkd/linear                                  # a name, via the index
-afkd install ./afkd-linear                                 # a checkout you already have
-afkd install https://github.com/example/afkd-linear        # cloned, shallow
-afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
+afk install @afkd/linear                                  # a name, via the index
+afk install ./afkd-linear                                 # a checkout you already have
+afk install https://github.com/example/afkd-linear        # cloned, shallow
+afk install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
 ```
 
 Installing by name prints what was placed and the source the index resolved it to:
@@ -1262,7 +1310,7 @@ Installed @afkd/linear 0.1.0 (provider) from https://github.com/afkd-sh/afkd-plu
 ```
 
 **An unscoped plugin is installed in the `@local` scope**: a manifest named `linear` is
-placed at `plugins/@local/linear/`, and `afkd plugins`, `update` and `uninstall` all name
+placed at `plugins/@local/linear/`, and `afk plugins`, `update` and `uninstall` all name
 it `@local/linear` from then on — a config file imports it by that name too. A scoped
 plugin keeps its own name. A plugin placed flat at `plugins/linear/` before the `@local`
 scope existed keeps loading, and updating, where it is, under its old name; installing
@@ -1286,11 +1334,11 @@ None of it reaches a pipe or a file: with stderr redirected, the confirmation or
 is all there is.
 
 `@examples/web_ui`, the companion in this repository, is installed from a checkout by path
-— `afkd install ./examples/plugins/@examples/web_ui` — and not by name: it is an example that
+— `afk install ./examples/plugins/@examples/web_ui` — and not by name: it is an example that
 lives inside this repository, so the index has no entry to answer with. The plugins afkd
-provides are listed there, and `afkd install <name>` places one by name off the index below.
+provides are listed there, and `afk install <name>` places one by name off the index below.
 
-The source afkd resolved is written into the placed manifest: that is what `afkd
+The source afkd resolved is written into the placed manifest: that is what `afk
 update` re-resolves later, and what the `SOURCE` column shows. A local path is
 recorded absolute, so a later update does not depend on where you were standing; a
 URL is recorded exactly as you typed it. A clone's `.git` is not carried into your
@@ -1322,7 +1370,7 @@ is down never reads as "no such plugin".
 the placed manifest — for a name-installed plugin, the URL the index resolved to at
 install time. So an entry edited afterwards cannot re-point a plugin a daemon is already
 running, and an index outage cannot break an update. If a plugin moves to a new home,
-`afkd uninstall` it and install it by name again. There is one bounded exception, for a
+`afk uninstall` it and install it by name again. There is one bounded exception, for a
 plugin an older afkd installed as source from a tarball URL — its placed manifest still
 declares `build`. `update` looks its name up once, and takes the answer only if it names
 an archive in that recorded URL's own release directory (the same scheme, host and path up
@@ -1368,7 +1416,7 @@ port 8770
 
 After the install, the next `afkd` (or the next reload) spawns the companion beside the
 supervisor, hands it the control socket it just bound and its settings, restarts it if it
-dies, and closes its stdin on the way down. `afkd install` places **nothing** on your `PATH` —
+dies, and closes its stdin on the way down. `afk install` places **nothing** on your `PATH` —
 there is no `afkd-<name>` command and afkd never writes into `~/.local/bin`, so the
 install path is never a way to get something executable onto your machine by name. A
 git-style subcommand — the binary followed by the plugin's own name — is deliberately not
@@ -1392,15 +1440,15 @@ it. **afkd does not touch your config**: a file loads the pack's package with on
 the rule — and so do `update`, `uninstall` and `plugins`:
 
 ```text
-afkd @orion install @afkd/linear
-afkd: refusing unrecognized input: @orion
+afk @orion install @afkd/linear
+afk: refusing unrecognized input: @orion
   → install writes this host's own plugins root: run it on that host instead
 ```
 
 Placing a plugin on another host would change little there on its own: a provider and a
 conf pack are armed by *config* — a service naming a kind, an `import` — and a companion
 by the next reload, and afkd will not edit a config file it cannot see or reload a daemon
-nobody asked it to. You have to reach that host anyway, and once there `afkd install` is
+nobody asked it to. You have to reach that host anyway, and once there `afk install` is
 one more line. The other half is the security property: an install places a stranger's
 executable, so carrying it on the wire would turn a control channel that only starts,
 stops, runs and reads into one that fetches arbitrary code onto the host on the daemon's
@@ -1412,7 +1460,7 @@ thing between you and a stranger's code is that you typed the source yourself: a
 running its own files never installs anything, no config key triggers a fetch, and a reload
 never installs. A machine joined to an organization is the one exception: it installs the
 plugins its configuration imports ([what a joined machine
-runs](#afkd-cloud--join-this-machine-to-an-organization)), so joining lets the organization's
+runs](#afk-cloud--join-this-machine-to-an-organization)), so joining lets the organization's
 members choose what it fetches. Read what you install.
 
 **Bounds.** A clone is given 120 seconds, after which its whole process group is ended
@@ -1420,18 +1468,18 @@ and the install fails saying so. A tarball's body is capped at 64 MiB while it s
 and an archive member that would be written outside the staging directory refuses the
 whole archive.
 
-### `afkd update [NAME]` — advance installed plugins
+### `afk update [NAME]` — advance installed plugins
 
 **This updates your plugins, not afkd itself.** A release binary updates itself with
-[`afkd self-update`](#afkd-self-update--replace-afkd-with-the-newest-release), and a source
+[`afk self-update`](#afk-self-update--replace-afk-and-afkd-with-the-newest-release), and a source
 build with a `git pull` and a rebuild — see [getting started](getting-started.md) — while
 this verb re-fetches each installed plugin's recorded source and advances it.
 
 With a name it advances that one plugin; with none it sweeps every installed plugin:
 
 ```sh
-afkd update @local/linear   # one plugin
-afkd update                 # every one of them
+afk update @local/linear   # one plugin
+afk update                 # every one of them
 ```
 
 ```text
@@ -1441,7 +1489,7 @@ afkd update                 # every one of them
 ```
 
 On a terminal it shows the same progress as
-[`afkd install`](#afkd-install-source--fetch-a-plugin-and-place-it), each step's line led
+[`afk install`](#afk-install-source--fetch-a-plugin-and-place-it), each step's line led
 by the plugin it is for, so a sweep reads plugin by plugin.
 
 Each plugin advances from **its own recorded source** — the path or URL in its placed
@@ -1449,10 +1497,10 @@ manifest — and never from the index, whether it was installed by name or by UR
 two exceptions. One is a plugin an older afkd installed as source from a tarball URL, whose
 manifest still declares `build`: its name is looked up once, the answer is taken only inside
 that URL's own release directory, and it then lands its finished release instead of
-building. See [`afkd install`](#afkd-install-source--fetch-a-plugin-and-place-it) for why,
+building. See [`afk install`](#afk-install-source--fetch-a-plugin-and-place-it) for why,
 and for what to do when a plugin moves. The other is a plugin whose manifest cannot be read
 at all, which goes through the index by name only when you type that name, as
-`afkd update NAME`; a bare `afkd update` never asks the index for it, as the paragraph on
+`afk update NAME`; a bare `afk update` never asks the index for it, as the paragraph on
 a plugin whose manifest does not load describes below.
 
 Whether there is anything to advance is decided on the version the fetched manifest
@@ -1466,7 +1514,7 @@ before placing it. With no errors the plugin advances. Otherwise it is
 refused, naming each service that holds it and each error the new version would cause —
 a kind or setting your config uses that is gone, say, or a setting whose type changed —
 and nothing is placed. A running daemon keeps the kinds it loaded with your config, so
-run [`afkd reload`](#afkd-reload--re-read-a-daemons-config) after an update to load your
+run [`afk reload`](#afk-reload--re-read-a-daemons-config) after an update to load your
 config against the new version. In the sweep a refusal applies to **that plugin alone**:
 it is skipped and named, every other plugin still advances, and the sweep exits `1`. A
 plugin that fails — an unreachable source, a manifest afkd cannot believe, one that still
@@ -1479,15 +1527,15 @@ afk update: @local/linear: refused — trigger linear is held by service cards, 
 1 advanced, 1 refused
 ```
 
-**A plugin whose manifest does not load is replaced, not advanced.** `afkd plugins` lists
+**A plugin whose manifest does not load is replaced, not advanced.** `afk plugins` lists
 it with `—` for its version, so there is nothing to compare: any fetched version that
 loads takes its place. It is fetched from the `source` its old manifest records, read for
 that line alone. When even that cannot be read, the plugin's name goes through the index,
-as `afkd install NAME` would, but only for `afkd update NAME`, where you typed the name. The
+as `afk install NAME` would, but only for `afk update NAME`, where you typed the name. The
 fetched tree is checked in staging like any other and swapped in with the same single
-rename, the [installed-for mark](#afkd-install-source--fetch-a-plugin-and-place-it) kept,
+rename, the [installed-for mark](#afk-install-source--fetch-a-plugin-and-place-it) kept,
 and a tree that does not load either leaves the old directory exactly as it was. A bare
-`afkd update` sweeps these too, and counts one as advanced when its manifest records a
+`afk update` sweeps these too, and counts one as advanced when its manifest records a
 source it can read:
 
 ```text
@@ -1495,28 +1543,28 @@ source it can read:
 1 advanced
 ```
 
-A bare `afkd update` never asks the index for a plugin whose manifest records no readable
+A bare `afk update` never asks the index for a plugin whose manifest records no readable
 source, since nobody named it: it fails that plugin, leaves it exactly as it was, hints
 at the name form, and exits `1`:
 
 ```text
-afk update: @acme/linear: its manifest records no source afkd can read, and a sweep never asks the index; run `afkd update @acme/linear` to fetch it by name through the index
+afk update: @acme/linear: its manifest records no source afkd can read, and a sweep never asks the index; run `afk update @acme/linear` to fetch it by name through the index
 1 failed
 ```
 
 `install` and `update` agree on what is installed because both go by the plugin's
-directory: a plugin whose manifest does not load is still installed, so `afkd install`
-refuses it with the hint to run `afkd update`, and a directory holding no manifest at
-all is updated through the index by `afkd update NAME`. `afkd uninstall` still names only plugins that
+directory: a plugin whose manifest does not load is still installed, so `afk install`
+refuses it with the hint to run `afk update`, and a directory holding no manifest at
+all is updated through the index by `afk update NAME`. `afk uninstall` still names only plugins that
 load.
 
-So a bare `afkd update` exits `0` only when every plugin advanced or was already
+So a bare `afk update` exits `0` only when every plugin advanced or was already
 current. A name that is not an installed directory is a `1`, with the nearest installed
 spelling as a hint (`@local/linear` for a bare `linear`) — and so is a source that has
 since renamed itself, which is a *different* plugin rather than a new version of this one:
 uninstall the old name and install the new one if that is what the author meant.
 
-### `afkd uninstall NAME` — remove an installed plugin
+### `afk uninstall NAME` — remove an installed plugin
 
 Removes the plugin's directory under the plugins root, which is all afkd ever placed, and
 the [state directory](plugins.md#a-directory-that-outlives-the-call) afkd gave its
@@ -1529,7 +1577,7 @@ cannot be named, the plugin is still removed, and one line on stderr says its st
 directory, if it has one, is left.
 
 ```sh
-afkd uninstall @local/linear
+afk uninstall @local/linear
 ```
 
 ```text
@@ -1559,7 +1607,7 @@ again.
 The directory is moved aside and cleared from there, so your plugins root never holds
 a half-removed tree.
 
-### `afkd self-uninstall` — remove afkd from this machine
+### `afk self-uninstall` — remove afkd from this machine
 
 Removes everything afkd created, so that afterwards nothing is left but the
 configuration you wrote. It is not the plain `uninstall`, which removes one plugin.
@@ -1583,7 +1631,7 @@ takes the default, which is yes for every item but the unit and your configurati
 Answering yes to everything leaves zero trace of afkd.
 
 ```text
-afkd self-uninstall — what afkd left on this machine:
+afk self-uninstall — what afkd left on this machine:
   1. run worktrees and afkd/run/ branches in /srv/shop (412.0 KiB)
        worktree /srv/shop/.afkd/worktrees/develop/261021-045741 on afkd/run/develop/261021-045741
        branch afkd/run/develop/261021-045741
@@ -1646,11 +1694,11 @@ It honours `$AFKD_HOME` and the `$XDG_*` variables exactly as the daemon does, s
 cleans the directories that daemon used. Under `$AFKD_HOME`, configuration and state are
 one directory: items 2 to 5 remove their own files from it, and only your configuration
 takes the directory itself. The shared base directories — `~/.config`,
-`~/.local/state`, `~/.local/bin`, `~/.config/systemd/user` — always stay. The binary is
-the file the running `afkd` was started from: a symlink to it (say in `~/.local/bin`) is
-left dangling, to remove yourself.
+`~/.local/state`, `~/.local/bin`, `~/.config/systemd/user` — always stay. The binaries are
+the files the running `afk` was started from and the `afkd` beside it: a symlink to either
+(say in `~/.local/bin`) is left dangling, to remove yourself.
 
-### `afkd self-update` — replace afkd with the newest release
+### `afk self-update` — replace afk and afkd with the newest release
 
 Replaces the running `afk` binary and the `afkd` beside it with the newest release
 binaries of their channel, as a pair at one version. A nightly release binary updates to
@@ -1660,22 +1708,27 @@ on: the next plain `self-update` follows the channel the binary itself was built
 Naming both is a usage error.
 
 ```text
-$ afkd self-update
+$ afk self-update
 Downloading <base>/latest/download/afk-x86_64-linux
 Downloading <base>/latest/download/afkd-x86_64-linux
 Updated /home/you/.local/bin/afk and /home/you/.local/bin/afkd: 0.2.600 → 0.2.612 (stable).
 pid 41207 (afkd) runs the old afkd until it is restarted.
-$ afkd self-update
+$ afk self-update
 afkd 0.2.612 is the newest stable release: nothing to update.
 ```
 
-**Where it downloads from.** The same anonymous URLs as the install script, under a base
-`<base>` that is afkd's releases on GitHub unless `AFKD_RELEASES_URL` replaces it:
+**Where it downloads from.** Anonymous URLs under a base `<base>` that is afkd's releases
+on GitHub unless `AFKD_RELEASES_URL` replaces it:
 
-| Channel | `SHA256SUMS` | Binaries |
-|---|---|---|
-| stable | `<base>/latest/download/SHA256SUMS` | `<base>/latest/download/afk-<arch>-linux`, `<base>/latest/download/afkd-<arch>-linux` |
-| nightly | `<base>/download/nightly/SHA256SUMS` | `<base>/download/nightly/afk-<arch>-linux`, `<base>/download/nightly/afkd-<arch>-linux` |
+| Channel | `SHA256SUMS` | Binaries | Archive |
+|---|---|---|---|
+| stable | `<base>/latest/download/SHA256SUMS` | `<base>/latest/download/afk-<arch>-linux`, `<base>/latest/download/afkd-<arch>-linux` | `<base>/latest/download/afkd-<arch>-linux.tar.gz` |
+| nightly | `<base>/download/nightly/SHA256SUMS` | `<base>/download/nightly/afk-<arch>-linux`, `<base>/download/nightly/afkd-<arch>-linux` | `<base>/download/nightly/afkd-<arch>-linux.tar.gz` |
+
+The archive holds both binaries at its top level, `afk` and `afkd`, each mode `0755`: it
+is the one file for the install script to fetch, and `SHA256SUMS` lists it beside the four
+bare binaries. `afk self-update` fetches the two binaries and checks each against its own
+sum; it never downloads the archive.
 
 `<arch>` is `x86_64` or `aarch64`. `latest` is the release GitHub marks latest, which is
 never the nightly. Set `AFKD_RELEASES_URL` to replace the base, say to a folder of
@@ -1693,7 +1746,7 @@ download against its sum. It runs both downloads' `--version` to read the new ve
 and to prove they run here, and the two must print the same line. Only then does it
 rename `afkd` into place, and then `afk`. A sum that does not match, a download that
 does not run, two different versions, or a failed request replaces nothing. With no
-stable release published yet, `afkd self-update --stable` says so and names `--nightly`.
+stable release published yet, `afk self-update --stable` says so and names `--nightly`.
 
 **What it refuses.** Each refusal is made before any request, exits `1` and says how the
 binary is updated instead:
@@ -1724,7 +1777,7 @@ transcript above. Restart it yourself to
 move it to the new one. The bridge a daemon starts for an agent's tools, `afkd
 tool-proxy`, ends with its agent and is left alone.
 
-### `afkd trace [PATH]` — re-render a run
+### `afk trace [PATH]` — re-render a run
 
 A kept run — a failed one, or every run of a `keep_runs Always` service — has a
 `trace.jsonl` beside its `run.log`, and a run still in flight under `keep_runs
@@ -1733,9 +1786,9 @@ either back and prints the run tree, with no daemon and no socket involved, for 
 that finished days ago or one still running.
 
 ```sh
-afkd trace build_docs/260822-165218   # <service>/<run>
-afkd trace path/to/run                # a run directory
-afkd trace path/to/run/trace.jsonl    # the file itself
+afk trace build_docs/260822-165218   # <service>/<run>
+afk trace path/to/run                # a run directory
+afk trace path/to/run/trace.jsonl    # the file itself
 ```
 
 ```text
@@ -1751,8 +1804,10 @@ on_run
 
 The output is the tree the run narrated: the lines of its `run.log` without the time and
 the label, what an agent said and each `✗ <step> failed: <why>` included. Each line is cut
-at the terminal's width, or at 120 columns when the output is not a terminal, so two dumps
-of the same run are byte-identical in a pipe.
+at the terminal's width, or at 120 columns when the output is not a terminal, so two
+dumps of the same run are byte-identical in a pipe. It is an offline inspector, not a
+reflowing live view — for the live tree, with its sizes and times, open the same run in
+`afk top`.
 
 Given no argument at all it prints a usage line and exits `2` — it has to be told
 which run. A target that resolves to nothing exits `1`.
@@ -1799,7 +1854,7 @@ gives `git` over ssh in `GIT_SSH_COMMAND`; plain `ssh` to a name takes the same
 `ProxyCommand="afkd jail-connect %h %p"` as an option. A refused name exits `1` with the proxy's
 answer.
 
-### `afkd fmt [PATH...]` — format config files
+### `afk fmt [PATH...]` — format config files
 
 Rewrites `.afk` files in the one canonical style the language has — the alignment,
 spacing, blank lines and line breaks are the formatter's, so a diff only ever shows what
@@ -1807,16 +1862,16 @@ changed in meaning. It reads and writes files and nothing else: no config is loa
 daemon is asked.
 
 ```sh
-afkd fmt                        # every .afk under the current directory
-afkd fmt bosse.afk other.afk    # these files
-afkd fmt my_dir                 # every .afk under my_dir, recursively
-afkd fmt --check my_dir         # change nothing; exit 1 and list what would change
-afkd fmt -                      # stdin to stdout, for editors
+afk fmt                        # every .afk under the current directory
+afk fmt bosse.afk other.afk    # these files
+afk fmt my_dir                 # every .afk under my_dir, recursively
+afk fmt --check my_dir         # change nothing; exit 1 and list what would change
+afk fmt -                      # stdin to stdout, for editors
 ```
 
 A **directory** is walked recursively for files ending in `.afk`, in name order. The
 walk skips any entry whose name starts with a dot, any directory named `plugins` (what
-`afkd install` placed is not your source) and any symlink to a directory. Those rules
+`afk install` placed is not your source) and any symlink to a directory. Those rules
 apply only to what the walk finds: a directory or file you name is always used, and a
 named file is formatted whatever its extension. Globs are your shell's.
 
@@ -1860,7 +1915,7 @@ same path `--check` prints for a file it would change. Every file is tried, even
 one fails.
 
 A file that does not parse is left as it is, and its errors are printed on stderr in the
-same shape `afkd validate` uses:
+same shape `afk validate` uses:
 
 ```text
 my_dir/broken.afk:3:3: error: expected `,` or `]`, found `::`
@@ -1872,7 +1927,7 @@ A top-level constant whose whole value is a struct literal, `DEV_TEAM :: Team{ k
 is rewritten as a settings body, `DEV_TEAM :: Team { key "DEV" … }`, one `field value` setting
 for each `field: value`, laid out as a service's settings are, with its comments and `///`
 description in place. A value that is a list, a map, a call or a nested literal keeps its form
-in the setting. `afkd fmt` reads the packages of the tree it is given, the directory argument
+in the setting. `afk fmt` reads the packages of the tree it is given, the directory argument
 or `.` as the config root, or a file argument's own directory with the packages its files
 import, and rewrites only a literal whose struct those declarations say a body may name: a
 struct, or an alias that takes no type parameters and ends at one, of the file's package or of
@@ -1884,8 +1939,8 @@ holding a comment) for a field, or holding a
 `// fmt: off` or `// fmt: on`, or inside a `// fmt: off` stretch. A file read alone, as `-`
 reads standard input, places only the structs it declares itself. A constant of a `_test.afk`
 file ([test files](language/reference.md#192-test-files)), which may hold no settings body, is
-neither reported nor rewritten. The `afkd lint` rule `struct-constant-body` reports each
-constant `afkd fmt` would rewrite when it is run on the config's directory.
+neither reported nor rewritten. The `afk lint` rule `struct-constant-body` reports each
+constant `afk fmt` would rewrite when it is run on the config's directory.
 
 With `-`, the formatted text goes to stdout even when nothing changed, so an editor can
 always replace its buffer with it; `--check` writes no text and prints `<stdin>` when the
@@ -1894,13 +1949,13 @@ error.
 
 It exits `0` when every file is formatted (or already was), `1` when any file did not
 parse or could not be read or written, and `1` under `--check` when anything would
-change. To keep a repository formatted, run `afkd fmt --check .` in CI.
+change. To keep a repository formatted, run `afk fmt --check .` in CI.
 
 Lines laid out by hand, such as a map aligned as a table, are kept by a `// fmt: off`
 and a `// fmt: on`, each a comment on a line of its own. The lines between them are written
 back exactly as they stand, and the rest of the file is formatted, the two markers
 included, so `--check` reports nothing for a file that differs only between them. Here the
-map stays aligned over four lines, where `afkd fmt` would put it on one:
+map stays aligned over four lines, where `afk fmt` would put it on one:
 
 <!-- validate: decl -->
 ```afk
@@ -1918,16 +1973,16 @@ RETRIES :: 3
 The markers go between whole statements, settings, declarations, list items or map
 entries. A `// fmt: off` with no `// fmt: on` after it keeps the rest of its block, list or
 map, or of the file at the top level. Anywhere else, such as among a call's arguments or
-among the imports, which `afkd fmt` always lays out itself, a marker is a plain comment, and so is a
-`// fmt: on` with no `// fmt: off` before it in its block. `afkd lint` reports each of
+among the imports, which `afk fmt` always lays out itself, a marker is a plain comment, and so is a
+`// fmt: on` with no `// fmt: off` before it in its block. `afk lint` reports each of
 those under `fmt-marker`.
 
-### `afkd cloud` — join this machine to an organization
+### `afk cloud` — join this machine to an organization
 
-afkd runs in one of two modes. On its own, it runs the config in its files. Joined to an
+The daemon works in one of two modes. On its own, it runs the config in its files. Joined to an
 organization on [app.afkd.sh](https://app.afkd.sh), it is one of that organization's
-**machines**, named after its hostname. `afkd cloud join` and `afkd cloud leave`
-move the machine between the two, and a bare `afkd cloud` says which it is in:
+**machines**, named after its hostname. `afk cloud join` and `afk cloud leave`
+move the machine between the two, and a bare `afk cloud` says which it is in:
 
 ```text
 Organization    acme
@@ -1948,14 +2003,14 @@ owner pays for it`, naming the organization; `orbit is in no pool of acme: it ru
 is added to one on https://app.afkd.sh`, naming the machine, the organization and the server;
 `waiting for` the server, with the reason, while it `runs nothing` or `still runs` the configuration
 it was sent; `refused by` the server; or, on a daemon not reloaded since the join, `runs this
-machine's own files: afkd reload links it`. While a configuration's plugins install, the row adds
+machine's own files: afk reload links it`. While a configuration's plugins install, the row adds
 `installing` them `for` that configuration, and once the configuration it was sent does not run, it
 adds why.
 
-On its own, it prints `This machine is in no organization: afkd runs its own files,` and the
+On its own, it prints `This machine is in no organization: it runs its own files,` and the
 path of the config it runs.
 
-**Joining by a link.** `afkd cloud join` prints a link and a short code, the OAuth device flow
+**Joining by a link.** `afk cloud join` prints a link and a short code, the OAuth device flow
 `gh auth login` uses, then waits:
 
 ```text
@@ -1967,13 +2022,13 @@ orbit joined acme. It runs nothing until it is put in a configuration.
 
 Open the link on any machine, sign in, check that the page shows the same code, and pick one
 of the organizations you are in. The command then ends by naming the organization it joined.
-A code lives 15 minutes; once it expires, run `afkd cloud join` again.
+A code lives 15 minutes; once it expires, run `afk cloud join` again.
 
-**Joining with a key.** `afkd cloud join --key KEY` joins with a join key from the
+**Joining with a key.** `afk cloud join --key KEY` joins with a join key from the
 organization's Join keys page, with no browser, so a script can join many machines. Revoking
 the key on that page removes every machine that joined with it.
 
-**One organization at a time.** On a joined machine, `afkd cloud join` is refused, names the
+**One organization at a time.** On a joined machine, `afk cloud join` is refused, names the
 organization to leave first, and sends nothing.
 
 **What a joined machine runs.** A joined daemon runs none of the config in its files and
@@ -1995,8 +2050,8 @@ under the configuration, `companion develop/@acme/webui: started (pid=…)`.
 
 **Names under the configuration.** A joined daemon names what a configuration declares under
 the configuration's URL, the last part of its address on app.afkd.sh: its service `builder` is
-`develop/builder` in `afkd status`, `afkd top`, `afkd runs`, `status.json` and the daemon log, and
-`afkd start`, `afkd stop` and `afkd queue` take it so, as `afkd queue develop/heavy`. The
+`develop/builder` in `afk status`, `afk top`, `afk runs`, `status.json` and the daemon log, and
+`afk start`, `afk stop` and `afk queue` take it so, as `afk queue develop/heavy`. The
 configuration `develop` has the same name and URL; a configuration named `Nightly renders` has the
 URL `nightly-renders`, so its service `builder` is `nightly-renders/builder`, never `Nightly
 renders/builder`. Renaming it on app.afkd.sh keeps the URL, so its services, queues, runs and run
@@ -2010,16 +2065,16 @@ files keeps the bare names.
 
 **Plugins it lacks.** A configuration may import a plugin this machine has not installed.
 Before it loads the configuration's files, when it is put in the configuration, on each change
-saved there and when its daemon restarts, the machine installs each such plugin as `afkd install
+saved there and when its daemon restarts, the machine installs each such plugin as `afk install
 <name>` does: it looks the name up in the plugin index, fetches what the plugin's source holds
 at that moment and places it in its plugins directory. A plugin installed already is left as it
 is until a member updates it on the configuration's Settings page on app.afkd.sh (*What the
 server may ask*, below), so two machines of one configuration can run different versions of it.
 The machine tells the server the version of each plugin each of its configurations imports, as
-`afkd plugins` shows it, or that one is not installed, as its link opens and again whenever one
+`afk plugins` shows it, or that one is not installed, as its link opens and again whenever one
 changes, and the Settings page lists them by machine. While a plugin
 installs, the configuration importing it runs what it ran, the machine's other configurations
-run as sent, and `afkd cloud` says so:
+run as sent, and `afk cloud` says so:
 
 ```text
 Daemon          runs develop  1 machine live; installing @acme/jobs for develop
@@ -2034,7 +2089,7 @@ machine also tells the server, as one of its problems (below), until the configu
 Daemon          runs develop  1 machine live; develop's last save does not run, so it keeps running the one before: plugin `@acme/notes` could not be installed: no plugin named `@acme/notes` is listed in the index at https://afkd.sh/plugins.json
 ```
 
-Each plugin is tried once: the next change saved in the configuration, or `afkd reload` on the
+Each plugin is tried once: the next change saved in the configuration, or `afk reload` on the
 machine, tries it again. Since a saved `import` is all it takes, joining an organization lets
 its members choose which plugins this machine fetches. A machine on its own files never
 installs a plugin by itself: a config importing one that is not installed is refused.
@@ -2044,9 +2099,9 @@ service it adds starts as its `autostart` says, a running service it changes res
 config at once when idle or once its run in flight ends, a build in flight keeping going to its
 end, and one it removes goes. The machine's other configurations are not read again, and nothing
 of theirs restarts. On a joined machine no one stands by to stop a removed service, so the daemon
-stops it as `afkd stop` does, its run in flight finishing first. Taken out of a configuration, or with that configuration deleted, the machine lets that
+stops it as `afk stop` does, its run in flight finishing first. Taken out of a configuration, or with that configuration deleted, the machine lets that
 configuration's runs finish and drops its config, while its other configurations run on; put in
-another, it starts that one's services at once. `afkd reload` on the machine reads every
+another, it starts that one's services at once. `afk reload` on the machine reads every
 configuration again.
 
 **Several machines in one configuration.** The machines of one configuration share its services
@@ -2074,7 +2129,7 @@ list: every machine the pattern matches runs every copy. A machine no pattern ma
 of it. A pattern is a machine's
 name in which `*` stands for any run of characters; of those that match, the one with the most
 characters other than `*` wins, and the first written wins a tie. A service of which the machine
-runs no copy is not loaded there and is not in its `afkd status`, while the queues, agents
+runs no copy is not loaded there and is not in its `afk status`, while the queues, agents
 and jails it names still are. A configuration of one live machine runs everything on it that
 its name matches. When its live machines or the copies run elsewhere change, the machine reloads
 that configuration alone: a service that moves away finishes its run and goes, one that moves
@@ -2097,7 +2152,7 @@ pacer :: service(interval) {
 
 A `build` that runs on the machines you name, here those whose name starts `alpha-`, and on no
 other: they load it stopped, and it starts only where you start it, with
-`afkd start develop/build` on that machine, or `afkd @orion start develop/build` from another.
+`afk start develop/build` on that machine, or `afk @orion start develop/build` from another.
 
 ```conf
 import "svc:manual"
@@ -2129,11 +2184,11 @@ them again: the machine starts the ones it wins, as it does for any frame.
 while one is not, the server sends its machines no configuration and says why. A machine does
 what it does when it is taken out: its runs in flight finish, it drops the configurations'
 configs and starts nothing more. Once their services have stopped, it also removes each plugin
-a daemon on the machine installed for them, whenever it did, as `afkd uninstall` does. Each
+a daemon on the machine installed for them, whenever it did, as `afk uninstall` does. Each
 plugin a joined daemon installs for the organization's configurations holds a file
-`.afkd-installed-for` naming the organization, which `afkd update` keeps. One installed with
-`afkd install` is never marked and stays, and so does one the machine's own files use; the daemon
-log says why. `afkd cloud` says so:
+`.afkd-installed-for` naming the organization, which `afk update` keeps. One installed with
+`afk install` is never marked and stays, and so does one the machine's own files use; the daemon
+log says why. `afk cloud` says so:
 
 ```text
 Daemon          acme is not paid for: it runs nothing until an owner pays for it
@@ -2154,7 +2209,7 @@ cloud: orbit is in no pool of acme; it runs nothing until it is added to one on 
 
 The line comes once after the link, and again only when the machine is taken out of its last pool;
 a link that reopens and sends the same word adds none. Adding the machine to a pool on
-app.afkd.sh runs that pool's configurations at once, with no restart and no new line. `afkd cloud`
+app.afkd.sh runs that pool's configurations at once, with no restart and no new line. `afk cloud`
 says so:
 
 ```text
@@ -2172,7 +2227,7 @@ the trigger claimed one, or `waiting` for a queue, and since when. A line of a c
 `n(N)` pool is marked `pool`, with the pool's N, so the server never asks for a copy past it.
 It sends every line again
 whenever one changes and each time the link opens, so a configuration's page on app.afkd.sh lists
-each instance with the machine it runs on. It also sends each run's trace as `afkd top` gets it,
+each instance with the machine it runs on. It also sends each run's trace as `afk top` gets it,
 every step as it opens and closes, with its label, the command of a `$` line as it ran included.
 Each time the link opens it sends, right after the lines, the steps still open in each run in
 flight, so the server knows where every run is; the rest of what a run did while the link was
@@ -2180,7 +2235,7 @@ down is not sent later.
 
 It also says what each queue of each configuration it runs admits now, so a configuration's page
 shows what each machine runs, not only what the configuration declares. The machine sends it each
-time the link opens and whenever one changes, whether the server set it, `afkd queue` did, a
+time the link opens and whenever one changes, whether the server set it, `afk queue` did, a
 service's `afkd.set_capacity` did, or a reload put back the declared one. Each queue goes by the
 name its configuration declares it by, `jobs.heavy` for a package's, and a configuration with no
 queue is sent with none.
@@ -2194,7 +2249,7 @@ the rest. Each kind goes by its own rule:
 
 | Problem | Title | Lines | Goes |
 |---|---|---|---|
-| A config that does not load or run | `The config of develop does not load` | each error as `afkd validate` heads it, `daemon.afk:5:12: error: …`, at most 20, then `and N more`; a config that loads but cannot run here says why in one line; `It keeps running the save before.` while the config before runs on | once a save of that configuration loads, or the machine is taken out of it |
+| A config that does not load or run | `The config of develop does not load` | each error as `afk validate` heads it, `daemon.afk:5:12: error: …`, at most 20, then `and N more`; a config that loads but cannot run here says why in one line; `It keeps running the save before.` while the config before runs on | once a save of that configuration loads, or the machine is taken out of it |
 | A plugin that cannot be installed | `A plugin of develop cannot be installed` | the install's refusal, one line per plugin | once it installs |
 | A run that failed, or its service crashed | `builder.0 failed`, `builder.0 failed twice`, `builder.0 failed 3 times`, `builder.0 crashed` | why it failed; the server is also sent the last 40 lines of the run's output, at most 8 KiB | once a run of that instance ends ok, or the machine no longer runs its service |
 | The disk holding the state directory nearly full | `Disk is 94 % full` | `<state dir> has 11 GB left. A build stops when it runs out.` | once less than 90 % of it is in use and 2 GiB or more are free, measured every minute |
@@ -2202,7 +2257,7 @@ the rest. Each kind goes by its own rule:
 
 An installed plugin whose manifest does not read keeps every configuration from loading, so it
 shows as each configuration's config problem, its line `plugin manifest: <path>: …`, and goes
-once a save loads with the plugin mended. `afkd cloud` lists the same problems under its rows:
+once a save loads with the plugin mended. `afk cloud` lists the same problems under its rows:
 
 ```text
 Daemon          runs develop  1 machine live; develop's last save does not run, so it keeps running the one before: daemon.afk:5:12: error: unknown name "soon"
@@ -2217,14 +2272,14 @@ Problems, newest first:
 ```
 
 On app.afkd.sh the machine has a row in each configuration it is in, and each row shows that
-configuration's problems and the machine's own, its disk and its daemon, while `afkd cloud`
+configuration's problems and the machine's own, its disk and its daemon, while `afk cloud`
 lists them all.
 
 **What the server may ask.** The server may ask the machine to start, stop or restart one of a
 configuration's services, as an AI signed in to the configuration does with its
 `start_service`, `stop_service` and `restart_service` tools ([Connecting your own
-AI](ai-clients.md)). The machine does to each copy of that service it runs what `afkd start`,
-`afkd stop` or `afkd restart` does on its control socket, and to nothing else: another
+AI](ai-clients.md)). The machine does to each copy of that service it runs what `afk start`,
+`afk stop` or `afk restart` does on its control socket, and to nothing else: another
 configuration's service of the same name runs on. It answers over the link what it did,
 `stopped`, `armed` or `restarted`, naming the copies when it holds several, or that the service
 was so already, or why not: it does not run that configuration, it holds no copy of the service,
@@ -2241,22 +2296,22 @@ log names each ask:
 cloud: https://app.afkd.sh asks to stop develop's jobs.writer
 ```
 
-A stop holds as `afkd stop` on the machine does: a change saved in the configuration and `afkd
+A stop holds as `afk stop` on the machine does: a change saved in the configuration and `afk
 reload` leave the service stopped, until it is started again, the daemon restarts, or the
 configuration comes to the machine afresh, as when the machine is taken out of it and put back or
 the organization is paid for again; a change that removes the service removes it.
 
 The server may also ask the machine to set how many runs one of a configuration's queues admits
 at once, as a member does with the − and + on the queue's card on the configuration's Graph. The
-machine sets its lane of that configuration's queue as `afkd queue develop/heavy 3` does on its
+machine sets its lane of that configuration's queue as `afk queue develop/heavy 3` does on its
 control socket, and no other configuration's lane of the same name, and answers with the capacity
 the lane holds now, `capacity 3`, or why not: it does not run that configuration, the
 configuration has no such queue on it, or the capacity is not 0 to 32. Each machine of the
 configuration has a lane of its own, so on each machine the queue runs that many at once. The
-capacity lives in the daemon's memory, as `afkd queue`'s does: a save in another configuration
-leaves it, while a change saved in this one, a machine put in or taken out of it, `afkd reload`
+capacity lives in the daemon's memory, as `afk queue`'s does: a save in another configuration
+leaves it, while a change saved in this one, a machine put in or taken out of it, `afk reload`
 and a restart put the declared capacity back. The daemon log names each ask, and the change in
-the words `afkd queue` leaves:
+the words `afk queue` leaves:
 
 ```text
 cloud: https://app.afkd.sh asks to set develop's queue heavy to capacity 3
@@ -2265,7 +2320,7 @@ control from the server: queue develop/heavy capacity 3
 
 The server may also ask the machine to update one plugin a configuration imports, as a member
 does with the Update on the plugin's row of the configuration's Settings page, which asks every
-machine of the configuration. The machine updates it as `afkd update @acme/jobs` does: it fetches
+machine of the configuration. The machine updates it as `afk update @acme/jobs` does: it fetches
 the source the plugin was installed from, never one the server names, and moves it only when that
 source declares another version in its manifest, so a push that does not raise the version
 changes nothing. Before it places the new version, the machine loads each of its configurations
@@ -2300,7 +2355,7 @@ nothing until it is sent one. A credential the server refuses runs nothing until
 takes it again.
 
 **Waiting for the server.** A machine that cannot reach its server keeps trying, and
-`afkd cloud`'s `Daemon` row says so, with the reason the last try gave:
+`afk cloud`'s `Daemon` row says so, with the reason the last try gave:
 
 ```text
 Organization  acme
@@ -2309,7 +2364,7 @@ Daemon        waiting for https://app.afkd.sh (cannot connect to app.afkd.sh:443
 ```
 
 It runs nothing until the server sends it a configuration, or keeps running the one it was sent
-before the link dropped. `afkd cloud` itself exits `1` there, since it could not ask the server
+before the link dropped. `afk cloud` itself exits `1` there, since it could not ask the server
 either. A joined daemon's `status.json` carries the same state in a `cloud` block: `server`, `link`
 (`connecting`, `connected`, `waiting` or `refused`), the `configurations` it runs, a list of their
 URLs, `[]` until it is sent one, `assigned`, whether it has taken an assignment since it started,
@@ -2322,8 +2377,8 @@ organization is not paid for, `unpooled`, `true` while the machine is in no pool
 Started bare, `afkd` names the organization; given a config path, it is refused until you
 leave. When its config directory still holds a `daemon.afk`, the daemon also warns once as it
 starts, in the terminal and the daemon log, that the config there is not run and that
-`afkd cloud leave` goes back to it. On a machine whose daemon is running, `afkd cloud join`
-stops each of its services, as `afkd stop` does, so a run in flight finishes and no new one
+`afk cloud leave` goes back to it. On a machine whose daemon is running, `afk cloud join`
+stops each of its services, as `afk stop` does, so a run in flight finishes and no new one
 starts, and then reloads it. A credential file that cannot be read keeps the daemon from
 starting, and a reload from going live, rather than run the files of a machine meant to run an
 organization's configurations.
@@ -2333,14 +2388,14 @@ organization's configurations.
 server keeps only its hash.
 
 **Removed on the page.** An owner removes a machine on the organization's Machines page. A
-machine removed there, or one whose key was revoked, is refused at once: `afkd cloud` says it
+machine removed there, or one whose key was revoked, is refused at once: `afk cloud` says it
 was removed and exits `1`. It stays joined on this machine, running nothing, until you leave.
 
-**Leaving.** `afkd cloud leave` takes the machine out of its organization and deletes the
+**Leaving.** `afk cloud leave` takes the machine out of its organization and deletes the
 credential, so afkd goes back to the config in its files. A running daemon closes its link,
 stops its configurations' services so a run in flight finishes, and reloads its files, which
-starts the services that start with it; `afkd cloud leave` prints each one's arm, as
-[`afkd --install`](#afkd---install-file--hand-a-files-services-to-the-daemon) does. One with
+starts the services that start with it; `afk cloud leave` prints each one's arm, as
+[`afk --install`](#afk---install-file--hand-a-files-services-to-the-daemon) does. One with
 `autostart false` stays stopped. A machine the server has already
 removed counts as left. When the server cannot be reached, the machine stays in and the
 command exits `1`, so the machine and the organization's Machines page agree: remove the machine
@@ -2354,9 +2409,9 @@ that the page may still list the machine.
 
 ---
 
-## The afkd top dashboard
+## The afk top dashboard
 
-Every key `afkd top` answers to, and what the screen is telling you. In the
+Every key `afk top` answers to, and what the screen is telling you. In the
 service list, plus the keys that work everywhere:
 
 | Key         | Action                                             |
@@ -2439,7 +2494,7 @@ its `o` view and peek show every copy's runs and log lines together, in the orde
 arrived. Every key on the row reaches every live copy
 at once, as naming the base on the command line does — `s`, `x`, `t` and `r` send one
 command per copy, with no confirm for the one service — and no key reaches one copy
-alone; `afkd stop develop.1` still does that from the shell. As an `auto` pool mints and
+alone; `afk stop develop.1` still does that from the shell. As an `auto` pool mints and
 retires copies the count and the state move in place: the row never appears, vanishes
 or moves, and neither does the cursor. `/` finds the row by a copy's name too
 (`develop.1`), and the `Queues` section keeps counting each copy's slot, since each one
@@ -2473,7 +2528,7 @@ content is taller than the pane a 1-column `░` track / `█` thumb scrollbar r
 edge — proportional to what is on screen, tracking the scroll offset (and the frontier
 under follow), hidden when everything fits.
 
-`afkd top` picks its colours from the terminal it runs in, on the machine you sit at, so a
+`afk top` picks its colours from the terminal it runs in, on the machine you sit at, so a
 session attached over TCP paints as a local one would. When `COLORTERM` says `truecolor` or
 `24bit` it paints the night look, a 24-bit palette in afkd's own colours: its own text and
 gray tones on every cell, the `▶ Busy` accent in `#7aa2f7`, a deep blue parked `◇`, a `─`
@@ -2496,18 +2551,18 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `self-update`, `cloud`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The four verbs that read and write this host's own plugins root, `plugins`, `install`, `update` and `uninstall`, then `lint`, which reads this host's config files, `self-uninstall` and `self-update`, and `cloud`, which joins this machine to an organization, say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
-| `-v`, `--verbose` | a script, before its path | Narrates each step of the script's run on stderr, in the supervising mode's format, with an agent's live output. Without it, stderr holds only what went wrong: [Output](#afkd-file-args--run-a-script). |
-| `--log-format console\|json` | the bare run, a script before its path, `afkd validate`, `afkd doctor` and `afkd lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. For a script, the format of afkd's lines on stderr, its narration and what went wrong; stdout stays the script's own. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. The run under `json` writes an invalid config's findings the same way but prints no verdict, so its stdout holds JSON records alone and exit `1` is the verdict. |
-| `--install FILE` | alone | Copies a `.afk` file into the daemon's config folder and hands it to a running daemon: [`afkd --install FILE`](#afkd---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |
+| `@host[:port]` | `afk top`, `afk status`, `afk doctor`, `afk validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afk @orion top` and `afk top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `self-update`, `cloud`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The four verbs that read and write this host's own plugins root, `plugins`, `install`, `update` and `uninstall`, then `lint`, which reads this host's config files, `self-uninstall` and `self-update`, and `cloud`, which joins this machine to an organization, say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
+| `-v`, `--verbose` | a script, before its path | Narrates each step of the script's run on stderr, in the supervising mode's format, with an agent's live output. Without it, stderr holds only what went wrong: [Output](#afk-file-args--run-a-script). |
+| `--log-format console\|json` | the bare run, a script before its path, `afk validate`, `afk doctor` and `afk lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. For a script, the format of afk's lines on stderr, its narration and what went wrong; stdout stays the script's own. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. The run under `json` writes an invalid config's findings the same way but prints no verdict, so its stdout holds JSON records alone and exit `1` is the verdict. |
+| `--install FILE` | alone | Copies a `.afk` file into the daemon's config folder and hands it to a running daemon: [`afk --install FILE`](#afk---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
-| `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
-| `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
-| `--update` | `afkd test` only | Writes each `inspect`'s missing or changed `want` into its file, and prints a line for each file it wrote: [`afkd test`](#afkd-test-path-name--run-a-configs-tests). Anywhere in the arguments; beside any other command it is unrecognised input. |
-| `--key KEY` | `afkd cloud join` only | Joins with the organization's join key, from its Join keys page, with no browser: [`afkd cloud join --key KEY`](#afkd-cloud--join-this-machine-to-an-organization). Anywhere in the arguments; with no key, given twice, or beside any other command it is unrecognised input. |
-| `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes every item but your configuration without asking, `--config` adds the configuration too, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
-| `--nightly`, `--stable` | `afkd self-update` only | Moves afkd to the newest release of that channel: the nightly built from every master push, or the newest stable release. One of the two at most. Anywhere in the arguments; beside any other command they are unrecognised input. |
-| `-h`, `--help` | anywhere | Prints the usage screen and exits `0`; beside `test`, `afkd test -h` prints the test screen instead: its usage, `--update` and the fakes a test may set, for commands, the network and the file system ([`afkd test`](#afkd-test-path-name--run-a-configs-tests)). |
+| `--abandon` | `afk stop` only | Makes the stop an abandon: `afk stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
+| `--check` | `afk fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
+| `--update` | `afk test` only | Writes each `inspect`'s missing or changed `want` into its file, and prints a line for each file it wrote: [`afk test`](#afk-test-path-name--run-a-configs-tests). Anywhere in the arguments; beside any other command it is unrecognised input. |
+| `--key KEY` | `afk cloud join` only | Joins with the organization's join key, from its Join keys page, with no browser: [`afk cloud join --key KEY`](#afk-cloud--join-this-machine-to-an-organization). Anywhere in the arguments; with no key, given twice, or beside any other command it is unrecognised input. |
+| `--yes`, `--config`, `--dry-run` | `afk self-uninstall` only | `--yes` removes every item but your configuration without asking, `--config` adds the configuration too, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
+| `--nightly`, `--stable` | `afk self-update` only | Moves afk and afkd to the newest release of that channel: the nightly built from every master push, or the newest stable release. One of the two at most. Anywhere in the arguments; beside any other command they are unrecognised input. |
+| `-h`, `--help` | anywhere | Prints the usage screen and exits `0`; beside `test`, `afk test -h` prints the test screen instead: its usage, `--update` and the fakes a test may set, for commands, the network and the file system ([`afk test`](#afk-test-path-name--run-a-configs-tests)). |
 | `-V`, `--version` | anywhere | Prints the version string and exits `0`: `0.2.600`, or on a nightly release binary `0.2.600 (nightly <commit>)` with the full commit hash it was built from. |
 
 `--managed` is run-only, `--log-format` belongs to the run, a script, `validate`, `doctor`
@@ -2517,7 +2572,7 @@ given alongside any other command word they are unrecognised input, refused by n
 even when the rest of the invocation is valid:
 
 ```text
-afkd: refusing unrecognized input: --bogus
+afk: refusing unrecognized input: --bogus
 ```
 
 ---
@@ -2544,7 +2599,7 @@ user reaches for. A relative or blank value of any of these counts as unset.
 Only one daemon may own a given **state** directory at a time, whatever config it
 loads: a second one refuses on the lock.
 
-[`afkd self-uninstall`](#afkd-self-uninstall--remove-afkd-from-this-machine) removes
+[`afk self-uninstall`](#afk-self-uninstall--remove-afkd-from-this-machine) removes
 all of it but your config family, and that too when asked.
 
 ---
@@ -2553,9 +2608,9 @@ all of it but your config family, and that too when asked.
 
 A bare `afkd` is already headless: no TTY, structured logs to stdout, signals
 handled. **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
-the config (with no answer — `afkd reload` is the same reload with one),
+the config (with no answer — `afk reload` is the same reload with one),
 and the pid-stamped state lock above refuses a second instance;
-`afkd status` prints what a running one is doing, from the `status.json` beside
+`afk status` prints what a running one is doing, from the `status.json` beside
 that lock.
 
 To run it unattended under systemd, use the reference unit at
@@ -2590,7 +2645,7 @@ systemctl --user show -p Delegate -p OOMPolicy afkd   # a user unit
 ```
 
 Otherwise runs go uncapped, as before, and afkd says why once at start in
-`daemon.log` and on the `memory` row of `afkd doctor`. A jail that sets its
+`daemon.log` and on the `memory` row of `afk doctor`. A jail that sets its
 own ceiling refuses its steps then, rather than run them uncapped.
 
 An existing install needs those three lines added by hand, because a self-update
@@ -2627,9 +2682,9 @@ prints that transcript where you can see it.
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain, or a script stopped by `Ctrl-C`. |
 
-A closed stdout, as `head` leaves it in `afkd runs | head` once it has its lines, ends what a
+A closed stdout, as `head` leaves it in `afk runs | head` once it has its lines, ends what a
 command prints as its answer and not the command: it runs to its end, says nothing about it and
-exits with its own code, so `afkd self-uninstall --yes | head` still removes all it lists. Any
+exits with its own code, so `afk self-uninstall --yes | head` still removes all it lists. Any
 other fault writing that answer, such as a full disk, is named on stderr and turns a `0` into a
 `1`. Three writers keep their own rule. The lines a running daemon prints on stdout, the service
 plan or joined line it starts with and the records it logs, are dropped when they cannot be

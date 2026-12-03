@@ -4,7 +4,7 @@ An AI client you already use — claude.ai, Claude Desktop, Claude Code, or any 
 speaks the Model Context Protocol (MCP) — can read and change a configuration on
 [app.afkd.sh](https://app.afkd.sh). It signs in to one configuration, reads its files, its
 machines and its runs, and, when you allow it to write, writes the configuration's files, checks
-them as `afkd validate`, `afkd lint` and `afkd fmt` do, saves them to the configuration's
+them as `afk validate`, `afk lint` and `afk fmt` do, saves them to the configuration's
 machines, and starts, stops and restarts the configuration's services on them.
 
 ## The URL to add
@@ -53,8 +53,8 @@ client writes the files.
   `import` line in `daemon.afk`. Each write lands in a **draft** that only this client sees, and
   answers what `validate` finds in the configuration it leaves, so the model fixes its own mistakes
   before it saves. Nothing reaches a machine.
-- **`validate`**, **`lint`** and **`fmt`** check the draft as `afkd validate`, `afkd lint` and
-  `afkd fmt` do. `fmt` writes its changes into the draft.
+- **`validate`**, **`lint`** and **`fmt`** check the draft as `afk validate`, `afk lint` and
+  `afk fmt` do. `fmt` writes its changes into the draft.
 - **`save`** sends the draft to the configuration's machines, as a save in the editor does. It
   refuses a draft that does not load, so a configuration that does not load never reaches a
   machine. It also refuses to write over a file someone else saved after the client wrote it, and
@@ -63,12 +63,12 @@ client writes the files.
 - **`start_service`**, **`stop_service`** and **`restart_service`** start, stop and restart one of
   the configuration's services, named as the configuration declares it, such as `jobs.writer`.
   Every machine of the configuration is asked, and each does to the copies of the service it runs
-  what `afkd start`, `afkd stop` and `afkd restart` do there, so a stop lets a run in flight
+  what `afk start`, `afk stop` and `afk restart` do there, so a stop lets a run in flight
   finish first. The tool answers what each machine said: that it did it, or found it so already,
   or why not, or that it is offline, or that its afkd is older than these tools and was not
   asked, or that it did not answer in time. On a configuration of several machines, one that runs
   no copy of the service says so, which is no failure. A stopped service stays stopped through
-  later saves, as after `afkd stop` on the machine, until it is started again.
+  later saves, as after `afk stop` on the machine, until it is started again.
 
 The server tells the model the order to work in: read the language's manual first (afkd's
 `llms.txt`, which the server offers as a resource), then write, validate and save.

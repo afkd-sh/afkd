@@ -4,7 +4,7 @@ From a bare Linux box to a supervised service: install afkd, watch the `welcome`
 service it seeds for you, and find out where it keeps its files.
 
 afkd is a supervisor. You describe *what* should happen — triggers, procs,
-agents, jails — in a config, and afkd runs it: on a clock, on a file
+agents, jails — in a config, and afkd carries it out: on a clock, on a file
 change, on a webhook, or on a card landing in a work tracker. This page gets the
 first one running. [Concepts](concepts.md) explains the pieces, the
 [language guide](language/guide.md) teaches the language and the
@@ -29,7 +29,7 @@ when your config actually calls an agent, and Bubblewrap (`bwrap`) only
 when code runs under a jail, a `jailed` block or a service's `jail` setting. A
 config that just runs shell commands needs neither, and neither does the `welcome`
 service you are about to run.
-`afkd doctor` (below) reports which of them *your* config wants, so you never have
+`afk doctor` (below) reports which of them *your* config wants, so you never have
 to guess.
 
 ---
@@ -39,7 +39,7 @@ to guess.
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd
 cd afkd
-# provides the `afkd` command
+# provides the `afk` and `afkd` commands
 cargo install --path crates/cli
 # seeds ~/.config/afkd/daemon.afk, then supervises
 afkd
@@ -105,7 +105,7 @@ rather than killing it.
 
 ### The dashboard
 
-Leave that daemon running and open a second terminal. `afkd top` attaches a live
+Leave that daemon running and open a second terminal. `afk top` attaches a live
 board to it — one row per service, with its state, its trigger, how long since it
 last spoke and when it runs next:
 
@@ -129,7 +129,7 @@ collapsible run tree), `Enter` peeks at it, `x` stops it, and `?` lists every ke
 among them `s`, which starts it again.
 
 The board does not have to be on this machine: a daemon configured to listen is
-named by an `@host[:port]` target, so `afkd @orion top` watches the one on
+named by an `@host[:port]` target, so `afk @orion top` watches the one on
 `orion` ([CLI reference](cli.md#options)).
 
 ### Check an edit before you trust it
@@ -138,8 +138,8 @@ Now edit the config — uncomment a block, or add a service of your own — and 
 it **offline**, with no network and no daemon:
 
 ```sh
-afkd validate                        # does it load and construct?
-afkd doctor                          # …and can this host actually run it?
+afk validate                         # does it load and construct?
+afk doctor                           # …and can this host actually run it?
 ```
 
 `validate` answers with a verdict and, when something is wrong, one card per fault

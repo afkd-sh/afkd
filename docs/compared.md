@@ -28,13 +28,13 @@ A daemon on your Linux machine runs **services**. Each has one trigger (`interva
 code written in the afk language, where shell lines, agent calls and ordinary code sit in one
 file ([Concepts](concepts.md), [Triggers](configuration.md#triggers)). The agents are Claude
 Code and Codex, and a plugin can add others ([Agents](configuration.md#agents)).
-`afkd validate` checks the whole config before anything runs
-([CLI](cli.md#afkd-validate-path--check-a-config-offline)). A jail, Bubblewrap on Linux,
+`afk validate` checks the whole config before anything runs
+([CLI](cli.md#afk-validate-path--check-a-config-offline)). A jail, Bubblewrap on Linux,
 confines every command in its region to the paths and network hosts it lists, and with no
 backend installed the command fails rather than run unconfined
 ([Jails](configuration.md#jails)). A run leaves a `run.log` and a trace that
-`afkd trace` draws as a tree, and `afkd top` shows the services live
-([CLI](cli.md#afkd-trace-path--re-render-a-run)).
+`afk trace` draws as a tree, and `afk top` shows the services live
+([CLI](cli.md#afk-trace-path--re-render-a-run)).
 
 ---
 
@@ -59,7 +59,7 @@ file change or a webhook as well as a clock ([Triggers](configuration.md#trigger
 card in an issue tracker ([Issue trackers](configuration.md#issue-trackers)). Each jail
 lists the network hosts it reaches, and nothing else is reached
 ([Jails](configuration.md#jails)). A failed run's tree can be read back days later
-([`afkd trace`](cli.md#afkd-trace-path--re-render-a-run)).
+([`afk trace`](cli.md#afk-trace-path--re-render-a-run)).
 
 **Where they are the better pick.** One command on a schedule is one crontab line or one timer
 unit, with no language to learn and no daemon of afkd's to keep running. afkd itself runs
@@ -90,7 +90,7 @@ Or it starts on something that is not a repository event, such as a file change 
 machine or a local webhook ([Triggers](configuration.md#triggers)).
 
 **Where it is the better pick.** CI for a shared repository: runs on its pull requests, a new
-machine for each, on Ubuntu, Windows or macOS, and nothing for you to keep running. afkd runs
+machine for each, on Ubuntu, Windows or macOS, and nothing for you to keep running. afkd works
 on one Linux machine that you keep.
 
 ---
@@ -123,8 +123,8 @@ lines and an agent with its tools in the same program, confined by a jail, with 
 machine that holds the code ([Jails](configuration.md#jails)). n8n's Execute Command
 node runs on the host that runs n8n, and is disabled by default from n8n 2.0
 ([Execute Command](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.executecommand/)).
-The program is text you review, diff and check with `afkd validate`
-([CLI](cli.md#afkd-validate-path--check-a-config-offline)).
+The program is text you review, diff and check with `afk validate`
+([CLI](cli.md#afk-validate-path--check-a-config-offline)).
 
 **Where they are the better pick.** Connecting SaaS apps, such as a CRM, a spreadsheet and
 mail, through ready-made integrations: Zapier's thousands of apps, n8n's nodes. Building on a

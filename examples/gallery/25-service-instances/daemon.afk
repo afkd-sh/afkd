@@ -20,12 +20,12 @@
 // copy that is not alive.
 //
 // The AUTHORED name addresses the whole family: `afkd.restart("card_worker", wait=true)` in
-// another service's code, and `afkd restart card_worker` from the shell, reach every copy
-// that runs, while `afkd stop card_worker.1` reaches that copy alone.
+// another service's code, and `afk restart card_worker` from the shell, reach every copy
+// that runs, while `afk stop card_worker.1` reaches that copy alone.
 //
 // A pool buys THROUGHPUT only behind a claim-bearing trigger, a tracker plugin's kind, where
 // the extra copies pull the next unclaimed item off the shared queue. On a timer or a watch
-// trigger every copy would run its own schedule instead (more runs, not capacity), so `afkd
+// trigger every copy would run its own schedule instead (more runs, not capacity), so `afk
 // lint` reports it. It also reports one beside a `queue` of capacity 1, whose lane would
 // serialize the copies right back into one. A copy waiting at its lane's door before it has
 // claimed anything counts as idle, so a shut lane sheds the waiting copies the same way. No
@@ -47,7 +47,7 @@
 // start the copies above it. `on` gives each machine that a pattern matches a pool of its own.
 // A pattern is a machine's name in which `*` stands for any run of characters; where several
 // match, the one with the most characters other than `*` wins, and a machine none matches
-// runs nothing of the service. A daemon that is not joined runs no `on` service, and `afkd
+// runs nothing of the service. A daemon that is not joined runs no `on` service, and `afk
 // doctor` says so.
 
 import "svc:interval"

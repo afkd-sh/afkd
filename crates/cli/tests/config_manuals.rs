@@ -658,7 +658,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "companion",
     // Markdown fence info strings `llms.txt` explains.
     "conf",
-    // Service state words `afkd top` / `afkd status` print, and the peek's placeholder.
+    // Service state words `afk top` / `afk status` print, and the peek's placeholder.
     "queued",
     "checking",
     "empty",
@@ -5564,12 +5564,13 @@ const PROBE_VALUE: &str = "console";
 /// the page's example is proved to be a real refusal rather than an invented one.
 const REFUSED_EXAMPLE_FLAG: &str = "--bogus";
 
-/// Every `afkd …` invocation a page writes **in code voice** — a fenced line whose first
-/// word is exactly `afkd`, or an inline span that starts one. Prose is deliberately out of
-/// scope: "afkd runs it", "afkd supervises the rest" and "afkd is a supervisor" are English
-/// sentences, not command claims, and a scrape that could not tell them apart would have to
-/// allowlist half the dictionary.
-fn afkd_invocations(doc: &str) -> Vec<(usize, String)> {
+/// Every `<binary> …` invocation a page writes **in code voice** — a fenced line whose first
+/// word is exactly `binary` (`afk` or `afkd`), or an inline span that starts one. Prose is
+/// deliberately out of scope: "afkd runs it", "afkd supervises the rest" and "afkd is a
+/// supervisor" are English sentences, not command claims, and a scrape that could not tell
+/// them apart would have to allowlist half the dictionary.
+fn invocations(doc: &str, binary: &str) -> Vec<(usize, String)> {
+    let spaced = format!("{binary} ");
     let mut out = Vec::new();
     let mut in_fence = false;
     for (idx, line) in doc.lines().enumerate() {
@@ -5579,12 +5580,12 @@ fn afkd_invocations(doc: &str) -> Vec<(usize, String)> {
         }
         if in_fence {
             let text = line.trim();
-            if text == "afkd" || text.starts_with("afkd ") {
+            if text == binary || text.starts_with(&spaced) {
                 out.push((idx + 1, text.to_owned()));
             }
         } else {
             for span in inline_code_spans(line) {
-                if span == "afkd" || span.starts_with("afkd ") {
+                if span == binary || span.starts_with(&spaced) {
                     out.push((idx + 1, span.to_owned()));
                 }
             }
@@ -5593,7 +5594,7 @@ fn afkd_invocations(doc: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// The command word of an `afkd …` invocation, or `None` when it names none.
+/// The command word of an `afk …` or `afkd …` invocation, or `None` when it names none.
 ///
 /// `None` is the right answer for three real shapes: a bare `` `afkd` ``, the implicit
 /// run's `afkd [PATH]` (whose second word is metasyntax, not a command), and a console
@@ -5614,15 +5615,18 @@ fn is_command_word(word: &str) -> bool {
 
 /// The command words `llms.txt`'s command list names, read out of its `text` block.
 ///
-/// An entry is a line that starts with `afkd ` at column 0; its continuation lines are
-/// indented, so they drop out. A target word (`[@host[:port]]`, `[@host]`) is skipped, and
+/// An entry is a line that starts with `afk ` or `afkd ` at column 0; its continuation lines
+/// are indented, so they drop out. A target word (`[@host[:port]]`, `[@host]`) is skipped, and
 /// the word after it is split on `|`, so `start|stop|restart|run` is four commands. A piece
 /// is kept only when it is spelt as a command word, which drops `[PATH]`, `FILE`,
 /// `--install`, `--version` and `--help`.
 fn llms_command_words(block: &str) -> BTreeSet<String> {
     block
         .lines()
-        .filter_map(|line| line.strip_prefix("afkd "))
+        .filter_map(|line| {
+            line.strip_prefix("afk ")
+                .or_else(|| line.strip_prefix("afkd "))
+        })
         .filter_map(|rest| {
             rest.split_whitespace()
                 .find(|word| !word.starts_with("[@") && !word.starts_with('@'))
@@ -5649,19 +5653,18 @@ fn help_command_words(help: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The command words of **both** binaries' `--help`: `afk`'s every command, and the helpers
-/// `afkd`'s own screen lists. The pages still write `afkd <word>`, so this union is what
-/// they are held to.
-fn real_command_words(dir: &Path) -> BTreeSet<String> {
-    let mut real = BTreeSet::new();
-    for (binary, help) in [
-        ("afk", run_subcommand_args(dir, &["--help"])),
-        ("afkd", run_daemon_args(dir, &["--help"])),
-    ] {
+/// The command words of each binary's `--help`, as `(afk's, afkd's)`: afk's every command a
+/// person types, and the helpers afkd's own screen lists. The pages write `afk <word>` for the
+/// first and `afkd <word>` for the second, so each set holds one spelling to its own binary.
+fn real_command_words(dir: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
+    let words = |binary: &str, help: std::process::Output| {
         assert_eq!(help.status.code(), Some(0), "`{binary} --help` exits 0");
-        real.extend(help_command_words(&String::from_utf8_lossy(&help.stdout)));
-    }
-    real
+        help_command_words(&String::from_utf8_lossy(&help.stdout))
+    };
+    (
+        words("afk", run_subcommand_args(dir, &["--help"])),
+        words("afkd", run_daemon_args(dir, &["--help"])),
+    )
 }
 
 /// Every option spelling a page names in **prose** — a `-x` or `--flag` token inside a
@@ -6030,41 +6033,59 @@ fn every_command_word_the_cli_pages_name_is_a_real_command() {
     // it for config: scrape what the pages tell an operator to type, and hold it against
     // the `COMMANDS` section the shipped `--help` prints.
     //
-    // Two directions, both needed. Per page: no invented word, so `afkd serve` cannot
-    // reach the manual. Across the pages: their **union** is the whole command set, so a
-    // reference that quietly drops `status` or `self-uninstall` is red too.
+    // Two directions, both needed. Per page: no invented word, so `afk serve` cannot reach
+    // the manual, and an `afk …` word is one of afk's while an `afkd …` word is one of
+    // afkd's helpers. Across the pages: their **union** is both whole command sets, so a
+    // reference that quietly drops `status`, `self-uninstall` or `tool-proxy` is red too.
     let dir = dir_with_config(NEUTRAL);
-    let real = real_command_words(dir.path());
+    let (client_words, daemon_words) = real_command_words(dir.path());
     assert!(
-        real.len() >= 6,
-        "the help screens list only {} commands — the scrape is not reaching COMMANDS: {real:?}",
-        real.len()
+        client_words.len() >= 6 && !daemon_words.is_empty(),
+        "the help screens list only {} and {} commands — the scrape is not reaching COMMANDS: \
+         {client_words:?} {daemon_words:?}",
+        client_words.len(),
+        daemon_words.len()
     );
 
-    let mut named: BTreeSet<String> = BTreeSet::new();
+    let mut named_client: BTreeSet<String> = BTreeSet::new();
+    let mut named_daemon: BTreeSet<String> = BTreeSet::new();
     for (name, doc) in CLI_PAGES {
-        let invocations = afkd_invocations(doc);
-        assert!(
-            !invocations.is_empty(),
-            "{name} writes no `afkd …` invocation at all — the scrape cannot pass vacuously"
-        );
-        for (line, invocation) in invocations {
-            let Some(word) = command_word(&invocation) else {
-                continue;
-            };
-            assert!(
-                real.contains(word),
-                "{name}:{line}: `{invocation}` names `{word}`, which is not one of the \
-                 binary's commands {real:?}"
-            );
-            named.insert(word.to_owned());
+        for (binary, real, seen) in [
+            ("afk", &client_words, &mut named_client),
+            ("afkd", &daemon_words, &mut named_daemon),
+        ] {
+            let found = invocations(doc, binary);
+            if binary == "afk" {
+                assert!(
+                    !found.is_empty(),
+                    "{name} writes no `afk …` invocation at all — the scrape cannot pass \
+                     vacuously"
+                );
+            }
+            for (line, invocation) in found {
+                let Some(word) = command_word(&invocation) else {
+                    continue;
+                };
+                assert!(
+                    real.contains(word),
+                    "{name}:{line}: `{invocation}` names `{word}`, which is not one of \
+                     {binary}'s commands {real:?}"
+                );
+                seen.insert(word.to_owned());
+            }
         }
     }
     assert_eq!(
-        named,
-        real,
-        "the CLI pages do not name every command the binary has (missing: {:?})",
-        real.difference(&named).collect::<Vec<_>>()
+        named_client,
+        client_words,
+        "the CLI pages do not name every command afk has (missing: {:?})",
+        client_words.difference(&named_client).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        named_daemon,
+        daemon_words,
+        "the CLI pages do not name every helper afkd has (missing: {:?})",
+        daemon_words.difference(&named_daemon).collect::<Vec<_>>()
     );
 }
 
@@ -6132,14 +6153,15 @@ fn llms_txt_lists_every_command_the_help_screen_lists() {
     // oracle, as it is for the CLI pages; the extra-word direction also keeps the scrape
     // honest, since a scrape that picked up metasyntax would be red here.
     let dir = dir_with_config(NEUTRAL);
-    let real = real_command_words(dir.path());
+    let (client_words, daemon_words) = real_command_words(dir.path());
+    let real: BTreeSet<String> = client_words.union(&daemon_words).cloned().collect();
     assert!(
         real.len() >= 6,
         "the help screens list only {} commands — the scrape is not reaching COMMANDS: {real:?}",
         real.len()
     );
 
-    let block = fenced_block_containing(LLMS_TXT, "text", "afkd --install FILE")
+    let block = fenced_block_containing(LLMS_TXT, "text", "afk --install FILE")
         .expect("llms.txt's §2 `text` block holds the command list");
     let listed = llms_command_words(&block);
     assert!(
@@ -6296,28 +6318,28 @@ fn every_option_the_cli_pages_name_is_accepted() {
 
 #[test]
 fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
-    // `afkd update` has one naming hazard and one behavioural one, and neither is visible
+    // `afk update` has one naming hazard and one behavioural one, and neither is visible
     // to any other property here: the command-word probe sees the *word*, the option probe
     // sees flags, and the exit-code probe sees codes. Both hazards are resolved in prose or
     // nowhere.
     //
-    // 1. **A bare `afkd update` updates your plugins, not afkd.** Every reader assumes
+    // 1. **A bare `afk update` updates your plugins, not afkd.** Every reader assumes
     //    otherwise, and afkd's own update is a different thing entirely (a pull and a
     //    rebuild, ADR-0049) — so the section has to say both halves in one place.
     // 2. **What the sweep does with a plugin it must refuse.** ADR-0082 §10 leaves the
     //    choice open, so the manual must *document* the choice: a held plugin is
     //    skipped and named, every other plugin still advances, and the sweep exits 1.
-    let section = doc_section(CLI_MD, "### `afkd update [NAME]`");
+    let section = doc_section(CLI_MD, "### `afk update [NAME]`");
     assert!(
         section.lines().count() >= 10,
-        "the `afkd update` section folds to {} line(s) — the scrape is not reaching it",
+        "the `afk update` section folds to {} line(s) — the scrape is not reaching it",
         section.lines().count()
     );
 
     let lower = section.to_lowercase();
     assert!(
         lower.contains("not afkd itself") || lower.contains("not afkd "),
-        "the `afkd update` section must say the verb does not update afkd itself:\n{section}"
+        "the `afk update` section must say the verb does not update afkd itself:\n{section}"
     );
     assert!(
         lower.contains("plugins"),
@@ -6326,31 +6348,31 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
     for needle in ["refused", "skipped and named", "still advances", "`1`"] {
         assert!(
             section.contains(needle) || lower.contains(&needle.to_lowercase()),
-            "the `afkd update` section does not say what the sweep does with a held \
+            "the `afk update` section does not say what the sweep does with a held \
              plugin — {needle:?} is missing:\n{section}"
         );
     }
 
     // The two sibling verbs are documented as sections too, so the union the command-word
     // property checks is not being satisfied by a table row alone.
-    for heading in ["### `afkd install SOURCE`", "### `afkd uninstall NAME`"] {
+    for heading in ["### `afk install SOURCE`", "### `afk uninstall NAME`"] {
         let body = doc_section(CLI_MD, heading);
         assert!(body.lines().count() >= 6, "{heading} has no body:\n{body}");
     }
 
     // The security sentence: the install path states plainly that it verifies nothing,
     // rather than letting a reader assume it does.
-    let install = doc_section(CLI_MD, "### `afkd install SOURCE`").to_lowercase();
+    let install = doc_section(CLI_MD, "### `afk install SOURCE`").to_lowercase();
     assert!(
         install.contains("no signing") && install.contains("no verification"),
-        "the `afkd install` section must say plainly that nothing is verified"
+        "the `afk install` section must say plainly that nothing is verified"
     );
     // …and the clone's and the download's bounds, so a timeout reads as a stated limit
     // rather than a mystery.
     for needle in ["120 seconds", "64 mib"] {
         assert!(
             install.contains(needle),
-            "the `afkd install` section does not state its {needle} bound"
+            "the `afk install` section does not state its {needle} bound"
         );
     }
     // A plugin arrives finished: nothing is compiled here, and a compiled one is fetched for
@@ -6358,7 +6380,7 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
     for needle in ["never builds", "{platform}"] {
         assert!(
             install.contains(needle),
-            "the `afkd install` section does not say a plugin is downloaded finished — \
+            "the `afk install` section does not say a plugin is downloaded finished — \
              {needle:?} is missing"
         );
     }
@@ -6372,7 +6394,7 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
     let flat = install.split_whitespace().collect::<Vec<_>>().join(" ");
     for needle in [
         "https://afkd.sh/plugins.json",
-        "afkd install @afkd/linear",
+        "afk install @afkd/linear",
         "names, not code",
         "not a review",
         "not an endorsement",
@@ -6382,19 +6404,19 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
     ] {
         assert!(
             flat.contains(&needle.to_lowercase()),
-            "the `afkd install` section does not describe the name index — {needle:?} is \
+            "the `afk install` section does not describe the name index — {needle:?} is \
              missing"
         );
     }
     // …and `update`'s decided behaviour, stated in both sections a reader might land in.
     assert!(
         flat.contains("never comes back to the index"),
-        "the `afkd install` section must say `update` does not re-resolve through the index"
+        "the `afk install` section must say `update` does not re-resolve through the index"
     );
     let flat_update = section.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         flat_update.to_lowercase().contains("never from the index"),
-        "the `afkd update` section must say a plugin advances from its recorded source, \
+        "the `afk update` section must say a plugin advances from its recorded source, \
          not the index:\n{section}"
     );
 }
@@ -6427,12 +6449,12 @@ fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
     // invisible to the option sweep above — this is the gate that holds the pages to it.
     //
     // Two directions, like every other page property here. **Backwards:** no page may write
-    // `afkd top <host>` again, since the binary now refuses it. **Forwards:** every `@…` a
+    // `afk top <host>` again, since the binary now refuses it. **Forwards:** every `@…` a
     // page tells an operator to type is handed to the real binary and must survive the
     // grammar.
     //
     // The probe appends `--bogus` so the target is *parsed* and then the invocation refuses
-    // on the flag — no dial is ever attempted (an accepted `afkd @host top` would sit in a
+    // on the flag — no dial is ever attempted (an accepted `afk @host top` would sit in a
     // TCP connect). An accepted target is therefore "refused, but not named"; a rejected one
     // names itself alongside the flag.
     let dir = dir_with_config(NEUTRAL);
@@ -6441,7 +6463,7 @@ fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
         assert_eq!(
             out.status.code(),
             Some(2),
-            "`afkd {target} top {REFUSED_EXAMPLE_FLAG}` must refuse on the flag"
+            "`afk {target} top {REFUSED_EXAMPLE_FLAG}` must refuse on the flag"
         );
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
@@ -6457,11 +6479,13 @@ fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
 
     let mut targets = BTreeSet::new();
     for (name, doc) in CLI_PAGES {
-        for (line, invocation) in afkd_invocations(doc) {
+        for (line, invocation) in invocations(doc, "afk") {
             let words: Vec<&str> = invocation.split_whitespace().collect();
-            // Backwards: with the (position-free) targets taken out, `afkd top` must be the
+            // Backwards: with the (position-free) targets taken out, `afk top` must be the
             // whole invocation — the retired `<ip:port>` positional is a usage refusal now,
             // so a page naming one is telling an operator to type something that exits 2.
+            // Stripping first is what makes `afk @orion top orion` fail too, rather than
+            // only the shape where `top` happens to sit second.
             let bare: Vec<&str> = words
                 .iter()
                 .copied()
@@ -6502,13 +6526,13 @@ fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
         targets.len()
     );
     let names_both_orders = CLI_PAGES.iter().any(|(_, doc)| {
-        let invocations = afkd_invocations(doc);
-        let leading = invocations.iter().any(|(_, i)| {
+        let found = invocations(doc, "afk");
+        let leading = found.iter().any(|(_, i)| {
             i.split_whitespace()
                 .nth(1)
                 .is_some_and(|w| w.starts_with('@'))
         });
-        let trailing = invocations.iter().any(|(_, i)| {
+        let trailing = found.iter().any(|(_, i)| {
             i.split_whitespace()
                 .nth(2)
                 .is_some_and(|w| w.starts_with('@'))
@@ -6524,9 +6548,9 @@ fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
 
 #[test]
 fn the_cli_page_lists_every_lint_rule() {
-    // The `afkd lint` section's rule table is `LINT_RULES`, row for row and in order, so a
+    // The `afk lint` section's rule table is `LINT_RULES`, row for row and in order, so a
     // documented rule that does not exist and a rule left undocumented are both red.
-    let body = doc_section(CLI_MD, "### `afkd lint [PATH]`");
+    let body = doc_section(CLI_MD, "### `afk lint [PATH]`");
     let documented: Vec<&str> = body
         .lines()
         .filter(|line| line.starts_with("| `"))
@@ -6537,7 +6561,7 @@ fn the_cli_page_lists_every_lint_rule() {
         .collect();
     assert_eq!(
         documented, rules,
-        "the `afkd lint` section of docs/cli.md does not tabulate exactly the rules lint runs"
+        "the `afk lint` section of docs/cli.md does not tabulate exactly the rules lint runs"
     );
 }
 
@@ -7134,21 +7158,21 @@ fn the_conf_pack_shape_is_documented_in_the_config_and_cli_manuals() {
         let end = rest.find("\n### ").unwrap_or(rest.len());
         rest[..end].to_string()
     };
-    let listing = section("### `afkd plugins`");
+    let listing = section("### `afk plugins`");
     assert!(
         listing.contains("conf-pack") && listing.contains("companion"),
         "the sample listing must show a conf pack beside the other shapes: {listing}"
     );
-    let install = section("### `afkd install SOURCE`");
+    let install = section("### `afk install SOURCE`");
     for claim in ["conf pack", "no executable", "does not touch your config"] {
-        assert!(install.contains(claim), "`afkd install` drops {claim:?}");
+        assert!(install.contains(claim), "`afk install` drops {claim:?}");
     }
-    let uninstall = section("### `afkd uninstall NAME`");
+    let uninstall = section("### `afk uninstall NAME`");
     assert!(
         uninstall.contains("conf pack")
             && uninstall.contains("still imports")
             && uninstall.contains("take the `import` out first"),
-        "`afkd uninstall` must say a conf pack a file still imports is refused, and what \
+        "`afk uninstall` must say a conf pack a file still imports is refused, and what \
          to do about it: {uninstall}"
     );
 }

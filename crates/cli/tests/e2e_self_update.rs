@@ -1322,19 +1322,24 @@ fn the_manual_says_where_self_update_downloads_from() {
     let manual = read("docs/cli.md");
     let section: Vec<&str> = manual
         .lines()
-        .skip_while(|line| !line.starts_with("### `afkd self-update`"))
+        .skip_while(|line| !line.starts_with("### `afk self-update`"))
         .enumerate()
         .take_while(|(i, line)| *i == 0 || !line.starts_with("### "))
         .map(|(_, line)| line)
         .collect();
     assert!(
         !section.is_empty(),
-        "docs/cli.md has an `afkd self-update` section"
+        "docs/cli.md has an `afk self-update` section"
     );
     let section = section.join("\n");
     // The URLs the cases above serve, relative to the base the manual names.
     for dir in [STABLE, NIGHTLY] {
-        for file in ["SHA256SUMS", "afk-<arch>-linux", "afkd-<arch>-linux"] {
+        for file in [
+            "SHA256SUMS",
+            "afk-<arch>-linux",
+            "afkd-<arch>-linux",
+            "afkd-<arch>-linux.tar.gz",
+        ] {
             let url = format!("<base>{dir}/{file}");
             assert!(
                 section.contains(&url),
@@ -1342,6 +1347,11 @@ fn the_manual_says_where_self_update_downloads_from() {
             );
         }
     }
+    let flat = section.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("both binaries"),
+        "the self-update section says the archive holds both binaries:\n{section}"
+    );
     assert!(
         section.contains("`AFKD_RELEASES_URL` replaces it"),
         "the self-update section says AFKD_RELEASES_URL replaces the base:\n{section}"
@@ -1350,7 +1360,7 @@ fn the_manual_says_where_self_update_downloads_from() {
     let commands = read("llms.txt");
     let entry: Vec<&str> = commands
         .lines()
-        .skip_while(|line| !line.starts_with("afkd self-update"))
+        .skip_while(|line| !line.starts_with("afk self-update"))
         .enumerate()
         .take_while(|(i, line)| *i == 0 || line.starts_with(' '))
         .map(|(_, line)| line.trim())

@@ -31,7 +31,7 @@ Each entry in `services` carries the whole row the page draws:
 | `name` | the service's fully-qualified name, namespace included |
 | `group` | the namespace alone, or empty for an ungrouped service |
 | `state` | the coarse word below |
-| `trigger_label` | what runs it, as `afkd top` spells it |
+| `trigger_label` | what runs it, as `afk top` spells it |
 | `queue` | the queue cell — empty when nothing is waiting |
 | `confined` | whether the service runs in a jail |
 | `busy_ms` | how long the current run has been going, or `null` when there is none |
@@ -44,7 +44,7 @@ Each entry in `services` carries the whole row the page draws:
 The two durations are relative and the companion advances them between
 snapshots, so read them as "about", not as a clock.
 
-A service's `state` is the daemon's own coarse word, the same one `afkd top`
+A service's `state` is the daemon's own coarse word, the same one `afk top`
 badges: `starting`, `armed`, `busy`, `queued`, `checking`, `stopping`,
 `stopped` or `crashed`. Report the states you were asked about and nothing
 else; the board is a read surface, and this skill does not drive the daemon.

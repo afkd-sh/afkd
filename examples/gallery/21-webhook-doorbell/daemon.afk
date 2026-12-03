@@ -11,7 +11,7 @@
 // `POST /hook/<secret>` whose `<secret>` matches runs the service; every non-match is
 // a uniform 404 with no side effect. Security rests entirely on the secret being
 // long, random, and unguessable: a CAPABILITY URL. A secret shorter than 32
-// characters is an `afkd lint` finding. Generate one with `openssl rand -hex 32`.
+// characters is an `afk lint` finding. Generate one with `openssl rand -hex 32`.
 //
 // The secret never sits in the file, so the config can be committed and shared: the
 // service reads it from the daemon's environment as `DEPLOY_HOOK_SECRET`, and the CI

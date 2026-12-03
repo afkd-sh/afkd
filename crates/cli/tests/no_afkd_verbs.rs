@@ -9,17 +9,23 @@
 //! - every **string literal** outside test code under `crates/*/src`, as `no_retired_words`
 //!   reads them;
 //! - every **`.afk` asset** the app ships under `crates/app/assets`, comments included;
-//! - both binaries' **help screens and refusal hints**.
+//! - both binaries' **help screens and refusal hints**;
+//! - every line of the **manual pages** ([`manual_pages`]): the pages afkd.sh publishes
+//!   (`llms.txt` among them), README.md, CONTRIBUTING.md, docs/README.md, docs/tui-style.md and
+//!   the Markdown and `.afk` files under examples/, where `#!/usr/bin/env afkd` is refused too.
 //!
 //! The match is a whole-word one ([`afkd_commands`]), so prose that names the product passes:
 //! `afkd starts`, `afkd.set_capacity`, `@afkd/telegram`, `afkd daemon.afk` and `afkd 1.2.3`.
 //! There is no allowlist: a sentence whose subject is afkd and whose verb is also a command
-//! word (`afkd runs its own files`) is reworded. Rust comments and `docs/` are out of scope.
+//! word (`afkd runs its own files`) is reworded. Rust comments, the decision records, the
+//! archive and the internal notes (the reviews, the coverage docs, the language-v2 notes and
+//! the agent notes) are out of scope.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::common::*;
+use crate::no_private_repo_links::PUBLISHED;
 use crate::no_retired_words::{rust_text, sources};
 
 /// The words `afk --help` lists as commands, checked both ways against its `COMMANDS` rows by
@@ -127,6 +133,43 @@ fn offenders(path: &str, pieces: &[(usize, String)]) -> Vec<String> {
     found
 }
 
+/// Every `.md` and `.afk` file under `dir`, as repo-relative paths, in order.
+fn example_files(root: &Path, dir: &Path, found: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
+        let path = entry.expect("a directory entry").path();
+        if path.is_dir() {
+            example_files(root, &path, found);
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext == "md" || ext == "afk")
+        {
+            let relative = path.strip_prefix(root).expect("a path under the root");
+            found.push(relative.to_string_lossy().into_owned());
+        }
+    }
+}
+
+/// The pages a reader reads outside the binaries, as repo-relative paths: the ones afkd.sh
+/// publishes ([`PUBLISHED`], `llms.txt` included), the front door and the contributor's page,
+/// the docs index, the TUI style page and the examples' Markdown and `.afk` files.
+fn manual_pages(root: &Path) -> Vec<String> {
+    let mut pages: Vec<String> = PUBLISHED.iter().map(|page| (*page).to_owned()).collect();
+    pages.extend(
+        [
+            "README.md",
+            "CONTRIBUTING.md",
+            "docs/README.md",
+            "docs/tui-style.md",
+        ]
+        .map(str::to_owned),
+    );
+    let mut examples = Vec::new();
+    example_files(root, &root.join("examples"), &mut examples);
+    examples.sort();
+    pages.extend(examples);
+    pages
+}
+
 /// The `.afk` assets the app ships, as `(repo-relative path, lines)`.
 fn assets() -> Vec<(String, Vec<(usize, String)>)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/assets");
@@ -181,6 +224,46 @@ fn no_printed_command_names_afkd() {
         hits.is_empty(),
         "text that prints an `afkd` command: afk takes every command, afkd is the daemon alone, \
          so write `afk <verb>` and `afk @host <verb>`:\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn no_manual_page_names_an_afkd_command() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pages = manual_pages(&root);
+    assert!(
+        pages.iter().any(|page| page == "docs/cli.md")
+            && pages.iter().any(|page| page == "llms.txt")
+            && pages.iter().any(|page| {
+                page.starts_with("examples/")
+                    && Path::new(page)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("afk"))
+            }),
+        "the page list misses cli.md, llms.txt or an example: {pages:?}"
+    );
+
+    let mut hits = Vec::new();
+    for page in &pages {
+        let text =
+            std::fs::read_to_string(root.join(page)).unwrap_or_else(|e| panic!("read {page}: {e}"));
+        let lines: Vec<(usize, String)> = text
+            .lines()
+            .enumerate()
+            .map(|(i, line)| (i + 1, line.to_owned()))
+            .collect();
+        hits.extend(offenders(page, &lines));
+        for (line, text) in &lines {
+            if text.contains("#!/usr/bin/env afkd") {
+                hits.push(format!("{page}:{line}: {}", text.trim()));
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "pages that tell a reader to type an `afkd` command: afk takes every command, afkd is \
+         the daemon alone, so write `afk <verb>`, `afk @host <verb>` and `#!/usr/bin/env afk`:\n{}",
         hits.join("\n")
     );
 }

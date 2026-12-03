@@ -24,13 +24,14 @@ to an absolute path collapses both into that one directory, used verbatim — it
 own directory, not a `$HOME` stand-in — and wins over both `$XDG_*` and `$HOME`. A relative
 or blank value of any of them counts as unset.
 
-An entry file may begin with a `#!/usr/bin/env afkd` line, which the language ignores on
-a file's very first line. A bare path is a run, so with the executable bit set
-(`chmod +x daemon.afk`) the file runs directly (`./daemon.afk`), and editors can detect
-the filetype by content rather than name.
+A file may begin with a `#!/usr/bin/env afk` line, which the language ignores on
+a file's very first line. A script is run by the afk command, so with the executable bit set
+(`chmod +x do_something.afk`) it runs directly (`./do_something.afk`), and editors can
+detect the filetype by content rather than name. The daemon is started as `afkd`, with the
+config path if it is not the default.
 
-> **Verify before you depend on it.** `afkd validate` loads and checks the whole tree
-> offline; `afkd doctor` adds a host-readiness probe. Unknown keys and names are
+> **Verify before you depend on it.** `afk validate` loads and checks the whole tree
+> offline; `afk doctor` adds a host-readiness probe. Unknown keys and names are
 > rejected with a "did you mean …?" hint, never silently ignored.
 
 ---
@@ -116,7 +117,7 @@ declares beside afkd's three.
 
 `claude` runs the Claude Code CLI. `permission_mode` is written in Ada_Case, and afkd
 passes claude its own spelling, `bypassPermissions` for `Bypass_Permissions`. `model` is free text — an unrecognized model is an
-`afkd lint` finding and is forwarded verbatim, so a brand-new model works before afkd learns
+`afk lint` finding and is forwarded verbatim, so a brand-new model works before afkd learns
 its name.
 
 An agent's own tools are what `allow` gives and `deny` takes away. Each item is a tool's
@@ -356,7 +357,7 @@ Bubblewrap (`bwrap`) on Linux.
 - **`network` lists what the jail reaches**, as `name:port` entries: `"github.com:443"`,
   `"*.crates.io:443"`, `"192.0.2.10:22"`, or `"localhost:5432"` for a service on the
   machine itself (`"localhost:*"` for every port). Nothing else is reached, and `network []`
-  reaches nothing. Names go through a proxy afkd runs, named in the `*_PROXY` variables, and
+  reaches nothing. Names go through a proxy afkd starts, named in the `*_PROXY` variables, and
   no UDP leaves. See [the reference](language/reference.md#81-declaring-a-jail).
 - **`env` names the daemon's environment variables a confined step gets**, each with the
   daemon's value: `env "HOME", "PATH"`. It gets no others, so a jail with no `env` passes
@@ -385,7 +386,7 @@ Bubblewrap (`bwrap`) on Linux.
   path under `read_only` is bound as a plain file. Every jail gets the backend's own
   minimal `/dev`, and no host device beyond it unless the policy names it.
 - A service with a `jail` whose `work_dir` is not at or under a bound path is an
-  `afkd lint` finding: its commands would start somewhere that does not exist in the box.
+  `afk lint` finding: its commands would start somewhere that does not exist in the box.
 
 **A jail confines processes, not just a filesystem.** Every confined step runs in its
 own **pid namespace**, so when the step ends — normally, faulting, on its deadline or on a
@@ -527,12 +528,12 @@ heavy :: queue { capacity 0 }
 ```
 
 Every member's run that comes due now waits, announced exactly as a wait on a full lane is —
-the `▷ Queued` badge in `afkd top`, `queued (heavy)` in the daemon log. Nothing is lost and
+the `▷ Queued` badge in `afk top`, `queued (heavy)` in the daemon log. Nothing is lost and
 nothing is cut: runs already holding the lane run to their own end, and putting the capacity
 back to 1 or more releases the waiters at once, by level, then share, then arrival. Pausing is an
-edit plus a reload, `afkd queue heavy 0` for a hold that lasts until the next reload, or
-`afkd.set_capacity("heavy", 0)` from code. `afkd lint` names a lane declared paused, so a hold
-is never a silent one, and `afkd validate` passes it. That is the move for the
+edit plus a reload, `afk queue heavy 0` for a hold that lasts until the next reload, or
+`afkd.set_capacity("heavy", 0)` from code. `afk lint` names a lane declared paused, so a hold
+is never a silent one, and `afk validate` passes it. That is the move for the
 hour the build host is down or the month the agent budget is spent: the work piles up
 against the lane and goes when the lane comes back, without touching a single member.
 
@@ -639,10 +640,10 @@ waits minutes to start. Instead a beat that comes due on a held lane waits at it
 touches the tracker **not at all**, and the lane is released between beats so waiters get
 their turn. A stop during the wait ends the beat with nothing claimed.
 
-While a service waits for the lane its `afkd top` row reads `▷ Queued <elapsed>` — its own
-state, with a blank `Next Run` — and `afkd status` prints it as `queued` with a trailing
+While a service waits for the lane its `afk top` row reads `▷ Queued <elapsed>` — its own
+state, with a blank `Next Run` — and `afk status` prints it as `queued` with a trailing
 `[queue heavy]`; neither bills the wait as run time. A claim-bearing service that wins the
-lane moves to `◎ Checking <elapsed>` (`checking` in `afkd status`) while it asks its board
+lane moves to `◎ Checking <elapsed>` (`checking` in `afk status`) while it asks its board
 for work, then to `▶ Busy` if it claimed something or back to `● Idle` if it did not. A
 `Queued` service can be stopped (`x`), which abandons the wait; it cannot be run now (`t`),
 since its turn is already pending. The info view (`i`) names the lane on a `Queue` row under
@@ -698,7 +699,7 @@ The change takes effect at once — widening admits a waiting run immediately, a
 never stops a running one — and lives **only in the daemon's memory**: nothing is written to
 the config, to `status.json` or to any state file, and a restart or **any** reload puts the
 declared number back and tells every attached dashboard. The number is the lane's, not the
-card's, so every card on it reads the same on every attached dashboard. `afkd queue` is the
+card's, so every card on it reads the same on every attached dashboard. `afk queue` is the
 scripted twin, and `afkd.set_capacity(lane, n)` / `afkd.reset_capacity(lane)` the in-code one,
 beside `afkd.get_capacity(lane)`, which reads the capacity as it is now (see [the standard
 library](language/reference.md#14-standard-library)).
@@ -793,7 +794,7 @@ it again with `s`. It covers runs only: a faulted `on_start` already stops the s
 a faulted `on_stop` is logged and ignored.
 
 `description` says what the service is **for**, in one sentence. It is shown as the
-full-width `About` band at the top of the service's info page in `afkd top` (`i` from the
+full-width `About` band at the top of the service's info page in `afk top` (`i` from the
 list), wrapped to at most two rows. It is cosmetic: editing it and reloading repaints the
 card with no restart asked for.
 
@@ -881,13 +882,13 @@ failure is still promoted onto disk where you look for it, transcripts included 
 kept as symlinks. On a tracker trigger each attempt is its own run, so an item that fails
 once and then succeeds keeps the failed attempt and drops the clean one.
 
-`afkd runs`, `afkd trace` and the run tree `afkd top` fills in when it attaches read a run
-in flight from `$TMPDIR/afkd/runs/` as well as the kept runs. A remote `afkd runs` or
-`afkd top` reads the daemon's own `$TMPDIR`. A local one reads its own, so run it with the
+`afk runs`, `afk trace` and the run tree `afk top` fills in when it attaches read a run
+in flight from `$TMPDIR/afkd/runs/` as well as the kept runs. A remote `afk runs` or
+`afk top` reads the daemon's own `$TMPDIR`. A local one reads its own, so run it with the
 daemon's.
 
 A restarted daemon seeds a service's `Runs`, `Failures`, `Avg run time` and `Last activity`
-on `afkd top`'s info page from its kept runs only under `Always`, where they are every run
+on `afk top`'s info page from its kept runs only under `Always`, where they are every run
 it made. An `On_Fail` service's kept runs are only its failures, so it starts those counts
 afresh at each daemon start. Under either, a run still in `$TMPDIR/afkd/runs/` dates the
 service's `Last activity`.
@@ -925,10 +926,10 @@ count beside `AFKD_INSTANCE`: a pool resizes, so a shard by a count cannot be so
 
 On a machine of its own, `n(N)` runs a pool of up to N copies there, `each(LIST)` runs every
 copy of its list, and a service of `on` runs nowhere: it places copies by a machine's name in
-its organization, which a machine of its own has none of, and `afkd doctor` reports each such
+its organization, which a machine of its own has none of, and `afk doctor` reports each such
 service as not ready. On a machine joined to
 a configuration with others ([Several machines in one
-configuration](cli.md#afkd-cloud--join-this-machine-to-an-organization)), `n(1)` is one copy on
+configuration](cli.md#afk-cloud--join-this-machine-to-an-organization)), `n(1)` is one copy on
 one live machine, placed on the machine whose id gives the highest first 8 bytes, read
 big-endian, of the SHA-256 of the service's name, a NUL byte and the id, and started there only
 once no other machine runs it, so it runs on one machine only and a machine coming or going
@@ -960,8 +961,8 @@ pacer :: service(interval) {
 ```
 
 A build that runs on the machines you name is an `on` service with `autostart false`: those
-machines load it stopped, and it runs only where it is started, with `afkd start develop/build`
-on that machine or `afkd @orion start develop/build` from another. A machine no pattern matches
+machines load it stopped, and it runs only where it is started, with `afk start develop/build`
+on that machine or `afk @orion start develop/build` from another. A machine no pattern matches
 loads none of it.
 
 ```conf
@@ -1019,7 +1020,7 @@ by marking each with the pool's N, so the server never asks past it.
 
 A pool only adds **capacity** behind a claim-bearing trigger, where an extra copy claims the
 next item; on a clock, watch or webhook trigger each copy runs its own schedule, which is an
-`afkd lint` finding, as is a pool on a lane of capacity 1 (the lane serializes the copies). A
+`afk lint` finding, as is a pool on a lane of capacity 1 (the lane serializes the copies). A
 copy waiting at a lane's door is never counted as capacity,
 so on a lane of capacity `N` a pool settles at `N` running copies plus one waiting, and on a
 paused lane it grows nothing at all.
@@ -1030,9 +1031,9 @@ stays. So a pool on a paused lane shrinks back to `develop.0`, waiting alone. A 
 with a run already due is never retired for age, since stopping it would lose that run.
 
 The plain name addresses every copy — `afkd.stop("develop", wait=true)` stops them all, and
-`afkd restart develop` restarts them all — while `develop.1` addresses one, and
+`afk restart develop` restarts them all — while `develop.1` addresses one, and
 `"develop.#{int.to_str(i)}"` a computed one in code. The names `develop.0` to `develop.9` are reserved
-whenever a count is above 1. `afkd top` shows the copies as one row, `develop ×3`, whose keys
+whenever a count is above 1. `afk top` shows the copies as one row, `develop ×3`, whose keys
 reach every copy.
 
 ### Slots and payloads
@@ -1062,13 +1063,13 @@ its hooks) and what each is passed.
   unused. A type that is written must be the kind's. A missing or extra parameter, or another
   type, is an error whose hint writes the head: `write on_run proc(run, changes)`.
 - Every run slot is passed the run first, an `afkd.Run`: `run.id` is the run's directory
-  name under `runs/<identity>/` — what `afkd runs` lists — and `run.scratch_dir` its
+  name under `runs/<identity>/` — what `afk runs` lists — and `run.scratch_dir` its
   scratch directory. `run.machine` is the machine's name in the organization it joined on
   app.afkd.sh, or its hostname while it has joined none; `run.service` is the `<identity>`,
-  the service as `afkd trace` takes it before the slash; and `run.instance` is the copy's
+  the service as `afk trace` takes it before the slash; and `run.instance` is the copy's
   string, a `str`, as `$AFKD_INSTANCE` holds it: the copy's string under `each(LIST)`, its
   index under `n(N)`, and `"0"` for a service that is not copied. So
-  `afkd trace <service>/<id>` finds the run. There is no ambient run: code that needs run
+  `afk trace <service>/<id>` finds the run. There is no ambient run: code that needs run
   data takes it from this parameter, and a proc that needs it is passed it.
 - Slots return no value, are never called directly, and no proc is assigned to one.
 
@@ -1179,7 +1180,7 @@ Runs when a fixed duration elapses.
 
 `every` is the **gap between** runs, not a rate: the next wait begins when a run finishes,
 so runs never overlap. The **first run is after one full period**, not at startup — running
-at startup is `on_start proc()`'s job. A run asked for by hand counts: the `t` key, `afkd run` or
+at startup is `on_start proc()`'s job. A run asked for by hand counts: the `t` key, `afk run` or
 `afkd.run(…)` starts a fresh period (a fresh jitter draw for a range) from that run, so
 running an `every 24h` service by hand postpones its next run by a whole new day.
 
@@ -1277,10 +1278,10 @@ Saturday. `Weekday` belongs to `monthly`'s `day` only; `daily` and `hourly` want
 `Last_Weekday` are both the 30th while `Last_Fri` is the 26th.
 
 A numeric day above 28 runs only in the months that have it — no clamp, no shift — and
-`afkd lint` reports it, as it does a `Fifth_<Weekday>` over a named day; use `Last` for "the
+`afk lint` reports it, as it does a `Fifth_<Weekday>` over a named day; use `Last` for "the
 last day of every month". The first to fourth of a weekday always occur, `Last_<Weekday>` always
 exists, and every class ordinal up to `Fifth_Weekday` occurs in every month (the shortest
-month holds exactly 20 business days), so `afkd lint` reports none of those.
+month holds exactly 20 business days), so `afk lint` reports none of those.
 
 <!-- validate: decl -->
 ```conf
@@ -1359,7 +1360,7 @@ outside, on demand.
 **The secret is the authentication.** A request to `POST /hook/<secret>` (a `GET` works too)
 whose secret matches runs the service; the secret is compared in constant time, and anything
 else is a uniform `404` with no side effect. So it must be a long, unguessable random string —
-a **capability URL**: a secret shorter than 32 characters loads, and `afkd lint` reports it.
+a **capability URL**: a secret shorter than 32 characters loads, and `afk lint` reports it.
 Choose something like `openssl rand -hex 32`, and keep it out of the config text: read it with
 `env.get(…) ?? fail(…)`, so an unset variable fails the load rather than loading a fallback.
 
@@ -1401,7 +1402,7 @@ deploy :: service(webhook) {
 ### `manual`
 
 No keys. The service starts and runs only on demand: the dashboard's run-now key (`t`),
-`afkd run`, or `afkd.run(…)` from another service. That is the way to say "only when I
+`afk run`, or `afkd.run(…)` from another service. That is the way to say "only when I
 ask".
 
 <!-- validate: decl -->
@@ -1481,10 +1482,10 @@ Trello, Gitea, GitLab and GitHub triggers are plugins: install the one you use, 
 the file that uses it, and its kinds become trigger kinds like any other.
 
 ```text
-afkd install @afkd/trello     service(trello)
-afkd install @afkd/gitea      service(gitea) for issues, service(gitea.pr) for pull requests
-afkd install @afkd/gitlab     service(gitlab) for issues, service(gitlab.mr) for merge requests
-afkd install @afkd/github     service(github) for issues, service(github.pr) for pull requests
+afk install @afkd/trello      service(trello)
+afk install @afkd/gitea       service(gitea) for issues, service(gitea.pr) for pull requests
+afk install @afkd/gitlab      service(gitlab) for issues, service(gitlab.mr) for merge requests
+afk install @afkd/github      service(github) for issues, service(github.pr) for pull requests
 ```
 
 Each plugin's README — `https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/<name>#readme`
@@ -1623,10 +1624,10 @@ jitter range, their defaults), which settings are code slots and what each is pa
 plugin's actions and handle types, and what the kind needs on the host. afkd reads
 all of that as data, so a plugin kind's block is checked exactly as a compiled-in one is — a
 misspelled setting gets the same did-you-mean, a missing required one points at the block,
-an action called with the wrong handle is a load error, and `afkd doctor` probes the tools
+an action called with the wrong handle is a load error, and `afk doctor` probes the tools
 the manifest names. afkd **reads** a manifest and never runs a plugin to ask, so
-`afkd validate` and `afkd doctor` stay offline and spawn nothing. `afkd plugins` lists what is
-installed ([CLI](cli.md#afkd-plugins--what-is-installed)); writing one is
+`afk validate` and `afk doctor` stay offline and spawn nothing. `afk plugins` lists what is
+installed ([CLI](cli.md#afk-plugins--what-is-installed)); writing one is
 [Writing an afkd plugin](plugins.md).
 
 ---
@@ -1641,7 +1642,7 @@ under the name it imports it `as`:
 - `import "@scope/name"` makes the plugin's kinds, actions and withables available in that
   file, under its leaf name. Using a plugin a file does not import is an error with an
   import hint; importing one that is not installed is an error with an install hint.
-- A leaf is an identifier and never a reserved word (`afkd install` refuses otherwise).
+- A leaf is an identifier and never a reserved word (`afk install` refuses otherwise).
   Several installed plugins may share a leaf; a file importing two of them renames all but one
   with `as` — `import "@acme/trello" as acme_trello`. `as` renames any plugin import, clash
   or not: beside `import "@afkd/trello" as board` the file writes `service(board)` and
@@ -1674,12 +1675,12 @@ The manifest side is [Writing an afkd plugin](plugins.md).
 
 ### Companions: plugin config files
 
-A **companion** is a plugin afkd runs alongside itself for as long as it runs — a web UI on
+A **companion** is a plugin afkd starts alongside itself for as long as it runs — a web UI on
 a port, a notifier — which code never calls and a file never imports. Installing one is its
 opt-in: every installed companion runs at startup and on reload, and uninstalling it is how to
 stop it. Its settings, if it takes any, live in one file named by its install name, beside its
 directory — `plugins/@examples/web_ui.afk` next to `plugins/@examples/web_ui/`, never inside
-it, since `afkd update` replaces the directory:
+it, since `afk update` replaces the directory:
 
 <!-- validate: companion -->
 ```conf
@@ -1697,7 +1698,7 @@ The two keys are the ones the repo's example companion declares, in
 - No file means the manifest's defaults; a missing required key — in the file, or with no
   file at all — is an error.
 - A file for a plugin that is not installed, or one with no config schema, is an
-  `afkd lint` finding and is ignored. A reload picks up an install, an uninstall or a changed
+  `afk lint` finding and is ignored. A reload picks up an install, an uninstall or a changed
   file.
 
 A **provider** may declare a config schema too. Its file is checked the same way, and its
@@ -1709,7 +1710,7 @@ than in the `env` of every service that calls it.
 
 A **conf pack** is a plugin with no executable and no protocol, only config — a working
 service recipe, a jail policy, a set of named agents — and optionally skills
-([CLI](cli.md#afkd-install-source--fetch-a-plugin-and-place-it)). Imported like any plugin,
+([CLI](cli.md#afk-install-source--fetch-a-plugin-and-place-it)). Imported like any plugin,
 it makes available a **package**: the pack's definitions.
 
 ```text
@@ -1783,9 +1784,9 @@ it is staged under the flattened segment `kanban-commenting`, which is internal 
 spelling never changes.)
 
 **A name that resolves nowhere is dropped silently at run time**, and the agent runs without
-it. Two commands catch it first, and disagree deliberately: `afkd lint` **reports** it — it
+it. Two commands catch it first, and disagree deliberately: `afk lint` **reports** it — it
 never touches the filesystem, so it can prove a name is provided by an installed plugin but
-never that it is absent — while `afkd doctor` **fails** it (exit 3), since checking
+never that it is absent — while `afk doctor` **fails** it (exit 3), since checking
 the config against *this* host is its job, naming each place it looked. So a skill you keep in
 `~/.config/afkd/skills` is reported by `lint` and passed by `doctor`: that pair is intended.
 
@@ -1819,7 +1820,7 @@ daemon {
   it is started, and a running one restarts on it as soon as it has no run in flight, a run
   in flight finishing under the old root.
 - `listen` without `password` is an error. The one way out is `password nil`, the literal
-  `nil` written as the value, which binds deliberately unauthenticated, and `afkd lint`
+  `nil` written as the value, which binds deliberately unauthenticated, and `afk lint`
   reports it — anyone who can reach the address can attach, and afkd speaks plaintext either way.
   Nothing computed opens the endpoint: a password that is `nil` at load (an unset variable,
   a constant) is an error naming the variable, and so is a `nil` written into the value, as
@@ -1833,16 +1834,16 @@ daemon {
 - The daemon binds its endpoint **once, at startup**. A reload notices a changed `listen` or
   `password` and says so, but only restarting afkd binds the new address.
 
-`afkd top` reads no file of its own: it attaches over the local socket, or to the daemon an
+`afk top` reads no file of its own: it attaches over the local socket, or to the daemon an
 `@host[:port]` target names, and asks for the password when that daemon wants one. Its keys
-and colours are in [The afkd top dashboard](cli.md#the-afkd-top-dashboard).
+and colours are in [The afk top dashboard](cli.md#the-afk-top-dashboard).
 
 ---
 
 ## Validation
 
-`afkd validate`, the daemon at startup and every reload check everything below before
-anything runs; a reload that fails leaves the running config in place. `afkd doctor` adds the host probes on top: every executable a definition needs (the
+`afk validate`, the daemon at startup and every reload check everything below before
+anything runs; a reload that fails leaves the running config in place. `afk doctor` adds the host probes on top: every executable a definition needs (the
 agent runtime, a skill's tools) must resolve on `PATH` and run, and every jail must be
 enforceable by the platform backend. Neither checks that a `work_dir` exists or that a
 prompt file is there — that surfaces at run time.
@@ -1877,9 +1878,9 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return`, `break` or `continue` in a branch, every slot of a service wrapped in the same jail or `env.vars` |
 | daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a missing required plugin config key, an uninstalled or unimported plugin |
 
-`afkd validate` reports errors only. What loads and runs but may be a mistake is an
-`afkd lint` finding, `file:line:col: warning: <rule>: message`, and the
-[rule list](cli.md#afkd-lint-path--hold-a-config-to-its-lint-rules) names each: a paused lane,
+`afk validate` reports errors only. What loads and runs but may be a mistake is an
+`afk lint` finding, `file:line:col: warning: <rule>: message`, and the
+[rule list](cli.md#afk-lint-path--hold-a-config-to-its-lint-rules) names each: a paused lane,
 a short webhook `secret`, an `instances` pool above one copy behind a trigger
 that claims nothing or on a lane of capacity 1, a `monthly` day above 28 or a
 `fifth_<weekday>`, an unresolved skill, an unknown

@@ -26,7 +26,7 @@ dev_server :: service(interval) {
 
   // `autostart` decides whether the service starts at boot; it defaults to `true`.
   // With `autostart false` the service boots stopped, its trigger not armed, until
-  // you start it with `s` in `afkd top`. `on_start` is not skipped, only DEFERRED: it
+  // you start it with `s` in `afk top`. `on_start` is not skipped, only DEFERRED: it
   // runs at that start, so the server launches when you sit down to work, not at
   // every boot.
   autostart false

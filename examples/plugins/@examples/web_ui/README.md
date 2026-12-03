@@ -16,13 +16,13 @@ One step: installing a companion is its opt-in. Under a config in the afk langua
 uninstalling it is how to stop it.
 
 ```console
-$ afkd install ./examples/plugins/@examples/web_ui
+$ afk install ./examples/plugins/@examples/web_ui
 Installed @examples/web_ui 0.2.0 (companion) from /home/you/src/afkd/examples/plugins/@examples/web_ui
   → the daemon runs it from its next start or reload, configured by plugins/@examples/web_ui.afk
 ```
 
 Its settings live in their own file, named by its install name and sitting beside its
-install directory, so `afkd update` never replaces it:
+install directory, so `afk update` never replaces it:
 
 ```conf
 // ~/.config/afkd/plugins/@examples/web_ui.afk
@@ -38,7 +38,7 @@ companion @examples/web_ui: out (serving http://127.0.0.1:8770)
 ```
 
 No file means the manifest's defaults; a key the manifest does not declare fails
-`afkd validate` rather than being quietly ignored.
+`afk validate` rather than being quietly ignored.
 
 ## The skill it ships
 
@@ -112,7 +112,7 @@ coercion fails.
   implemented.
 - **No LAN.** The listener binds `127.0.0.1` and there is no `host` setting, so there is no
   way to put an unauthenticated daemon-driving page on a network by mistake.
-- **No run trees.** `trace` frames are read and ignored: no tree rendering, no `afkd top`
+- **No run trees.** `trace` frames are read and ignored: no tree rendering, no `afk top`
   parity.
 - **No `abandon`, no `status`.** The wire carries both and the page offers neither. `abandon`
   abandons a wedged service and leaks its thread, which wants a confirmation this page is not

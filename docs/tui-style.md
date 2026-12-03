@@ -1,6 +1,6 @@
 # TUI style contract
 
-The single "one thing to read" before you touch an `afkd top` render surface
+The single "one thing to read" before you touch an `afk top` render surface
 (list / run (the combined tree+log view, [ADR-0071](adr/0071-split-run-view.md) and
 [ADR-0076](adr/0076-one-pane-output-view.md)) / info / footer / help / modal /
 flash). It states the
@@ -320,7 +320,7 @@ exactly as a selected stopped row does, and a run taking the lane lights it agai
 the row's own weight. *Enforced by*
 `shell::tests::a_lane_no_run_holds_recedes_as_a_stopped_row_in_every_palette` (a lane
 held 0 and held 1, off the bar and on it, in all four palettes) and
-`top_dims_a_queue_lane_no_run_holds_and_lights_it_while_one_does` (a live `afkd top`
+`top_dims_a_queue_lane_no_run_holds_and_lights_it_while_one_does` (a live `afk top`
 at 16 colours, dim while the lane is free, lit while a run holds it).
 
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
@@ -667,7 +667,7 @@ first, live clocks last** — `Trigger`, then `Next Run`, then `Last Activity`
 (`shell::visible_columns`) — so the columns that survive keep their full named
 width instead of every `Constraint::Length` being crushed together. `Trigger`
 goes first because it is the cadence the `.conf` already states, it does not
-change while afkd runs, and it is the widest reserve of the three, so dropping it
+change while afkd is up, and it is the widest reserve of the three, so dropping it
 buys the most width per column shed; the two that outlive it are the live signals
 the dashboard is open for. Shedding any of them stays non-lossy — all three are
 spelled in full on the info view (`i`). `Service` and `State` are **never**
