@@ -1,10 +1,10 @@
 //! End-to-end test for what an agent has spent this run (reference §7.4), through the real
 //! binary.
 //!
-//! A service runs a proc twice that reads its typed agent's reply with `ok(…) ??`, then prints
-//! the agent's `cost` and `turns`. A fake `claude` on the child's `PATH` answers each prompt
-//! with a reply of the type and its envelope's usage; the test reads the run's log back: the
-//! second print holds the sums of both sends, and the run goes on with both values.
+//! A service runs a proc twice that asks its agent for an `int` and reads it with `ok(…) ??`,
+//! then prints the agent's `cost` and `turns`. A fake `claude` on the child's `PATH` answers
+//! each prompt with a reply of the type and its envelope's usage; the test reads the run's log
+//! back: the second print holds the sums of both sends, and the run goes on with both values.
 //!
 //! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
 //! sentinel guard makes only the first run do work.
@@ -23,10 +23,10 @@ fn config(work: &Path) -> String {
     format!(
         r#"import "afkd"; import "std:float"; import "std:int"; import "std:io"; import "svc:interval"; import "ai:claude"
 
-adder :: agent(claude) -> int {{ timeout 5m }}
+adder :: agent(claude) {{ timeout 5m }}
 
 double :: proc(x: int) -> int {{
-  sum := ok(ask adder("add #{{int.to_str(x)}} and #{{int.to_str(x)}}")) ?? fail("no sum")
+  sum := ok(ask adder[int]("add #{{int.to_str(x)}} and #{{int.to_str(x)}}")) ?? fail("no sum")
   io.println("adder has cost $#{{float.to_str(adder.cost)}} in #{{int.to_str(adder.turns)}} turns this run")
   return sum
 }}

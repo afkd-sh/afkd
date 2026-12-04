@@ -1,7 +1,7 @@
 // case: check
 // spec: 1.2, 7.4
 // `///` lines directly above a struct, an enum or a struct field describe it, and the
-// schema a typed agent is handed carries the text, for claude and codex alike. A local
+// schema a call that names the type is handed carries the text, for claude and codex alike. A local
 // struct or enum is described as a top-level one is. A `//` comment describes nothing,
 // `///` above a proc describes the proc and no schema, and `///` above a constant or an
 // enum member is a plain comment.
@@ -34,8 +34,8 @@ Owner :: struct { name: str }
 /// The prompt the auditor is sent.
 ASK :: "audit the dir"
 
-auditor :: agent(claude) -> list[Finding] { model "sonnet" }
-counter :: agent(codex) -> map[str, Finding]
+auditor :: agent(claude) { model "sonnet" }
+counter :: agent(codex)
 
 /// Reads the findings a file holds.
 ///
@@ -59,7 +59,7 @@ read :: proc(text: str) -> int {
 site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
-    match ask auditor(ASK) {
+    match ask auditor[list[Finding]](ASK) {
       Ok(found) => {
         for f in found {
           $ echo "#{f.file} #{str.from_enum(f.severity)} #{f.reason}"
@@ -67,7 +67,7 @@ site :: service(manual) {
       }
       Err(e) => fail(e.message)
     }
-    counted := ask counter(ASK)
+    counted := ask counter[map[str, Finding]](ASK)
     $ echo "#{int.to_str(len(ok(counted) ?? {}))} #{int.to_str(read("[]"))}"
   }
 }

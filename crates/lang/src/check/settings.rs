@@ -1041,7 +1041,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Agent `decl` declared as a block, `agent(kind) -> T { … }` (§9.1): its settings checked
+    /// Agent `decl` declared as a block, `agent(kind) { … }` (§9.1): its settings checked
     /// as any body's against its kind's, each hint written as a block writes it, then held to
     /// the rules its call's arguments are, by the same checks.
     fn agent_block(
@@ -1273,7 +1273,8 @@ impl<'a> Checker<'a> {
     /// its arguments bound against its kind's parameters as code's are, so any value of a
     /// parameter's type is taken, then the rules of each value known at load. A local
     /// keeps no conversation, so a `session` other than `Fresh` is refused. Its type is
-    /// the agent's; `Unknown` when its kind is not known, which is reported.
+    /// the agent's, and brackets on its callee are refused (§9.3): a reply type is named at
+    /// each call. `Unknown` when its kind is not known, which is reported.
     pub(super) fn agent_local(
         &mut self,
         sc: &mut Scope<'a>,
@@ -1291,7 +1292,7 @@ impl<'a> Checker<'a> {
         };
         let block = self.agent_as_block(sc.file, &name.name, &kind, &made);
         let kind = self.found_agent_kind(found.kind.clone());
-        let reply = self.made_reply(sc.file, name.span, &made, kind.as_ref());
+        self.made_takes_no_reply(sc.file, &name.name, kind.as_ref(), &made, true);
         let shown = self.text(sc.file, made.callee);
         let sig = agent_params(&found, self.program.agents);
         let bound = self.bind(sc, call.span, &sig, made.args, shown, Words::Agent);
@@ -1307,7 +1308,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.made_agents.insert((sc.file, name.span), block);
-        kind.map_or(Type::Unknown, |kind| Type::Agent(kind, Box::new(reply)))
+        kind.map_or(Type::Unknown, Type::Agent)
     }
 
     /// Reports `call`, a call that makes an agent where no `:=` local takes it (§9.1): an
@@ -1345,10 +1346,10 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Refuses agent `decl`'s block written as a local's value, `x := agent(kind) -> T { … }`,
-    /// with the call that makes a local agent in its place: its kind's callee, its reply type
-    /// in brackets and each setting as a named argument (§9.1). Its settings are not checked:
-    /// the agent still declares its kind and reply type, so nothing that uses it is reported.
+    /// Refuses agent `decl`'s block written as a local's value, `x := agent(kind) { … }`,
+    /// with the call that makes a local agent in its place: its kind's callee and each
+    /// setting as a named argument (§9.1). Its settings are not checked: the agent still
+    /// declares its kind, so nothing that uses it is reported.
     fn local_agent_block(
         &mut self,
         sc: &Scope<'a>,
@@ -1374,16 +1375,13 @@ impl<'a> Checker<'a> {
             [leaf, ..] => format!("{}.{AGENT_CALL}", leaf.name),
             [] => return,
         };
-        // The form ends at its kind's `)`, or at its reply type.
+        // The form ends at its kind's `)`, or at its reply type, which the call to write
+        // does not carry: an agent takes none.
         let src = self.program.source(file).text();
         let close = src[kind.span.end..]
             .find(')')
             .map_or(kind.span.end, |at| kind.span.end + at + 1);
         let end = def.ret.as_ref().map_or(close, |ret| ret.span.end);
-        let reply = def
-            .ret
-            .as_ref()
-            .map_or_default(|ret| format!("[{}]", self.text(file, ret.span)));
         let settings = found.as_ref().map(|found| &found.schema.settings);
         // A body's `tools` is a kind's own tools, which its call gives in `allow`.
         let takes_allow = settings.is_some_and(|schema| schema.key("allow").is_some());
@@ -1419,7 +1417,7 @@ impl<'a> Checker<'a> {
                 format!("{LOCAL_AGENT_BLOCK}: {callee}(…)"),
             )
             .hint(format!(
-                "write {} := {callee}{reply}({})",
+                "write {} := {callee}({})",
                 decl.name.name,
                 args.join(", ")
             )),
@@ -1468,9 +1466,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The block that declares agent `name` with the settings of `callee`, a call of `found`
-    /// named `kind`: `name :: agent(kind) -> T { k v; … }`, its reply type after `->` and each
-    /// named argument as a setting, one line with the settings apart by `;`. A call with no
-    /// named argument gives a block with no braces.
+    /// named `kind`: `name :: agent(kind) { k v; … }`, each named argument as a setting, one
+    /// line with the settings apart by `;`. A call with no named argument gives a block with
+    /// no braces. An agent takes no reply type, so any brackets of the call are left out.
     fn agent_as_block(
         &self,
         file: FileId,
@@ -1479,9 +1477,6 @@ impl<'a> Checker<'a> {
         callee: &AgentCallee<'_>,
     ) -> String {
         let block = format!("{}({})", DefKind::Agent.as_str(), kind_text(kind));
-        let reply = callee
-            .reply
-            .map_or_default(|reply| format!(" -> {}", self.text(file, reply.span)));
         let settings: Vec<String> = callee
             .args
             .iter()
@@ -1499,7 +1494,7 @@ impl<'a> Checker<'a> {
         } else {
             format!(" {{ {} }}", settings.join("; "))
         };
-        format!("{name} :: {block}{reply}{body}")
+        format!("{name} :: {block}{body}")
     }
 
     /// The setting an agent call's argument `value` is written as, for a key of type `ty`

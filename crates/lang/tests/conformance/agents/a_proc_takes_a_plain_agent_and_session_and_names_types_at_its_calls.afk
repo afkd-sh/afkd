@@ -1,0 +1,39 @@
+// case: check
+// spec: 7.3, 7.5, 2.8
+// A proc that takes a plain `claude.Agent` or `claude.Session` asks it for any type, each call
+// its own: one agent and one session answer in a list, a struct and text in turn, and
+// `claude.session(agent)` is a plain session whatever the agent it is made on. One parameter
+// type takes agents however they are made, a block's, a local's and a package's, and codex alike.
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
+
+Bad_File :: struct { path: str, reason: str }
+Report :: struct { files: list[Bad_File], note: str? }
+
+finder :: agent(claude) { model "sonnet" }
+counter :: agent(codex) { model "gpt-5.1-codex" }
+
+survey :: proc(a: claude.Agent, s: claude.Session) -> int {
+  files := ok(ask a[list[Bad_File]]("find every invalid file — 日本 ✓")) ?? []
+  report := ok(ask a[Report]("report")) ?? Report{ files: [], note: nil }
+  said := ok(ask a("say it in a line")) ?? ""
+  first := ok(ask s[int]("how many?")) ?? 0
+  again := ok(ask s[list[str]]("which?")) ?? []
+  last := ok(ask s("once more")) ?? ""
+  len(files) + len(report.files) + len(said) + first + len(again) + len(last)
+}
+
+count :: proc(a: codex.Agent, s: codex.Session) -> int {
+  (ok(ask a[int]("count")) ?? 0) + (ok(ask s[int]("and now?")) ?? 0)
+}
+
+site :: service(manual) {
+  jail unconfined
+  on_run proc(_run: afkd.Run) {
+    local := claude.agent(model="haiku")
+    chat := claude.session(finder, key="files")
+    fresh := claude.session(local)
+    other := codex.session(counter)
+    total := survey(finder, chat) + survey(local, fresh) + count(counter, other)
+    $ echo "#{int.to_str(total)}"
+  }
+}

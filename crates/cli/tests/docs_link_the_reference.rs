@@ -484,7 +484,7 @@ fn a_link_target_resolves_against_its_page() {
         None,
         "a URL names no file of the repository"
     );
-    let line = "日本 a [`[[kind.reply]]`](#the-tables) field, `claude.agent[T](…)` and \
+    let line = "日本 a [`[[kind.reply]]`](#the-tables) field, `json.decode[T](…)` and \
                 [§4.10](reference.md#410-shell-lines) ✓";
     let targets = link_targets(line);
     assert_eq!(

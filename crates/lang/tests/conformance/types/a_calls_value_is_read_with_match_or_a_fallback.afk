@@ -1,22 +1,22 @@
 // case: check
 // spec: 3.5, 4.14, 7.4
-// A typed agent's value is read off its call's result with `match` or `ok(…) ??`, and once read
-// it is an ordinary value: a list iterates and indexes, a struct's fields read, and an
-// optional one in a local narrows on its own nil check.
+// A call's value, the type its brackets name, is read off its result with `match` or
+// `ok(…) ??`, and once read it is an ordinary value: a list iterates and indexes, a struct's
+// fields read, and an optional one in a local narrows on its own nil check.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 
 Bad_File :: struct { path: str, reason: str, lines: map[str, int] }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
-worst :: agent(codex) -> Bad_File { model "gpt-5.1-codex" }
-maybe :: agent(claude) -> Bad_File? { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
+worst :: agent(codex) { model "gpt-5.1-codex" }
+maybe :: agent(claude) { model "sonnet" }
 
 count :: proc(files: list[Bad_File]) -> int {
   len(files)
 }
 
 first_path :: proc() -> str {
-  files := ok(ask finder("find all invalid files in the dir")) ?? []
+  files := ok(ask finder[list[Bad_File]]("find all invalid files in the dir")) ?? []
   if len(files) == 0 { return "" }
   (files[0] ?? fail("no file")).path
 }
@@ -24,7 +24,7 @@ first_path :: proc() -> str {
 site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
-    match ask finder("find all invalid files in the dir — 日本") {
+    match ask finder[list[Bad_File]]("find all invalid files in the dir — 日本") {
       Ok(found) => {
         for bad in found {
           $ echo "#{bad.path}: #{bad.reason} #{int.to_str(bad.lines["日本"] ?? 0)}"
@@ -35,8 +35,8 @@ site :: service(manual) {
       }
       Err(e) => fail("finder: #{e.message}")
     }
-    path := (ok(ask worst("the worst one")) ?? Bad_File{ path: "", reason: "", lines: {} }).path
-    copied := ok(ask maybe("the worst one, if any"))
+    path := (ok(ask worst[Bad_File]("the worst one")) ?? Bad_File{ path: "", reason: "", lines: {} }).path
+    copied := ok(ask maybe[Bad_File?]("the worst one, if any"))
     if copied != nil {
       $ echo "#{copied.reason}"
     }

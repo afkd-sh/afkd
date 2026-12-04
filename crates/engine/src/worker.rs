@@ -83,8 +83,8 @@ pub struct WorkerTask {
     /// The conversation key a session value names, which wins over the agent's `session`
     /// setting; `None` for a plain send.
     pub session: Option<String>,
-    /// The shape the agent's reply is decoded into, declared in brackets, `claude.agent[T](…)`
-    /// (reference §7.4), which a provider whose CLI takes a JSON schema hands on; `None` for
+    /// The shape the reply is decoded into, which the call names in brackets, `ask critic[T](…)`
+    /// (reference §7.4), and a provider whose CLI takes a JSON schema hands on; `None` for
     /// text.
     pub reply: Option<ReplyShape>,
     /// The whole agent when a local's call made it as its code ran,

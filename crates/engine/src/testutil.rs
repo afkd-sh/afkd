@@ -2820,7 +2820,7 @@ pub fn send_stmt(agent: &str, prompt: &str) -> ir::Stmt {
         prompt: Box::new(ir::Expr::Value(Value::Str(prompt.to_owned()))),
         settings: Vec::new(),
         tools: None,
-        reply: ir::SendReply::Own,
+        reply: ir::SendReply::Text,
     }))
 }
 

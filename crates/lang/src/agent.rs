@@ -28,7 +28,8 @@ pub struct AgentDecl {
     pub settings: Vec<AgentSetting>,
     /// Whether its package has `<kind>.session(…)`, a conversation with an agent (§9.5).
     pub session: bool,
-    /// Whether `<kind>.agent[T](…)` declares the type its reply is decoded into (§9.3).
+    /// Whether a call to its agents, `ask critic[T](…)`, names the type its reply is decoded
+    /// into (§9.3).
     pub reply: bool,
     /// What its agents' and sessions' sends have spent this run, as their fields: of `cost`,
     /// `turns` and `duration` (§9.3, §9.5).

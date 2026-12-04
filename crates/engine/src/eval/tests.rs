@@ -5924,16 +5924,16 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
     assert_eq!(h.closed("builder").1, 2000);
 }
 
-/// A typed agent (§9.3): a struct of each JSON type there is, a map keyed by wide text,
-/// an optional field, and a list of the struct as the reply.
-const FINDER: &str = "\nLevel :: enum { Low, High }\n\nBad_File :: struct { path: str, level: Level, lines: map[str, int], note: str? }\n\nfinder :: agent(claude) -> list[Bad_File] {\n  timeout 20m\n}\n";
+/// An agent (§9.3) and the types its calls reply with: a struct of each JSON type there is,
+/// a map keyed by wide text, an optional field, and a list of the struct as the reply.
+const FINDER: &str = "\nLevel :: enum { Low, High }\n\nBad_File :: struct { path: str, level: Level, lines: map[str, int], note: str? }\n\nfinder :: agent(claude) {\n  timeout 20m\n}\n";
 
 #[test]
-fn a_typed_reply_reads_as_the_agents_type() {
+fn a_typed_reply_reads_as_the_calls_type() {
     // The task carries the shape, the reply decodes whole, and `match` reads its value: an
     // absent or `null` optional is nil, a map key keeps its wide text.
     let h = Harness::new(
-        "match ask finder(\"find the invalid files\") {\n  Ok(files) => {\n    for bad in files {\n      $ echo #{bad.path} #{str.from_enum(bad.level)} #{int.to_str(bad.lines[\"日本\"] ?? -1)} #{bad.note ?? \"none\"}\n    }\n    $ echo #{int.to_str(finder.turns)} #{int.to_str(len(files))}\n  }\n  Err(e) => fail(e.message)\n}",
+        "match ask finder[list[Bad_File]](\"find the invalid files\") {\n  Ok(files) => {\n    for bad in files {\n      $ echo #{bad.path} #{str.from_enum(bad.level)} #{int.to_str(bad.lines[\"日本\"] ?? -1)} #{bad.note ?? \"none\"}\n    }\n    $ echo #{int.to_str(finder.turns)} #{int.to_str(len(files))}\n  }\n  Err(e) => fail(e.message)\n}",
         FINDER,
     );
     let text = r#"{"value":[{"path":"src/ünï.rs","level":"High","lines":{"日本":7,"a":1},"note":null},{"path":"docs/a b.md","level":"Low","lines":{},"note":"line one\nline two ✓"},{"path":"x","level":"Low","lines":{"日本":-3}}]}"#;
@@ -5958,10 +5958,10 @@ fn a_typed_reply_reads_as_the_agents_type() {
 }
 
 #[test]
-fn a_local_typed_agent_replies_with_its_type() {
-    // A typed agent declared inside the slot is hoisted with its reply's shape.
+fn a_local_agent_replies_with_its_calls_type() {
+    // An agent declared inside the slot is hoisted, and its call's reply shape is the call's.
     let h = Harness::new(
-        "counter :: agent(codex) -> map[str, int] {\n  timeout 5m\n}\nr := ask counter(\"count the files — 日本\")\nm := ok(r) ?? {}\n$ echo #{int.to_str(m[\"日本\"] ?? 0)} #{int.to_str(len(m))}",
+        "counter :: agent(codex) {\n  timeout 5m\n}\nr := ask counter[map[str, int]](\"count the files — 日本\")\nm := ok(r) ?? {}\n$ echo #{int.to_str(m[\"日本\"] ?? 0)} #{int.to_str(len(m))}",
         "",
     );
     h.worker.push(finished(
@@ -5973,10 +5973,7 @@ fn a_local_typed_agent_replies_with_its_type() {
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo '3' '2'"]);
     let tasks = h.worker.tasks();
-    let shape = tasks[0]
-        .reply
-        .as_ref()
-        .expect("the hoisted agent keeps its shape");
+    let shape = tasks[0].reply.as_ref().expect("the call carries its shape");
     assert_eq!(shape.shown, "map[str, int]");
 }
 
@@ -5991,7 +5988,7 @@ fn reply_types(h: &Harness) -> Vec<Option<String>> {
 }
 
 #[test]
-fn a_call_that_names_its_reply_type_decodes_it_on_an_untyped_agent() {
+fn a_call_that_names_its_reply_type_decodes_it() {
     // `ask agent[int](…)` sends `int`'s schema with that call alone and reads the reply as an
     // `int`, on a claude agent and on a codex one; a reply that does not fit is an `Err`.
     for agent in ["builder", "reviewer"] {
@@ -6019,7 +6016,7 @@ fn a_call_that_names_its_reply_type_decodes_it_on_an_untyped_agent() {
 }
 
 #[test]
-fn a_call_without_brackets_keeps_its_agents_text_reply() {
+fn a_call_without_brackets_replies_with_text() {
     let h = Harness::new(
         "r := ask builder(\"is it safe?\")\n$ printf %s #{ok(r) ?? \"\"}",
         AGENTS,
@@ -6060,11 +6057,34 @@ fn each_turn_of_a_session_names_its_own_reply_type() {
 }
 
 #[test]
-fn a_call_names_its_reply_type_over_its_typed_agents() {
-    // `[str]` asks a typed agent for prose, with no schema; `[int]` with a `model` of its own
-    // sends `int`'s schema and the model; a call with no brackets sends the agent's own type.
+fn a_proc_on_a_plain_agent_and_session_decodes_each_calls_type() {
+    // The proc takes a plain `claude.Agent` and `claude.Session`, which carry no reply type:
+    // each call in it names its own, and a call with none replies with text.
     let h = Harness::new(
-        "match ask finder[str](\"describe them\") {\n  Ok(text) => $ echo #{text}\n  Err(e) => $ echo #{e.message}\n}\nmatch ask finder[int](\"how many?\", model=\"opus\") {\n  Ok(n) => $ echo #{int.to_str(n)}\n  Err(e) => $ echo #{e.message}\n}\nmatch ask finder(\"find them\") {\n  Ok(files) => $ echo #{int.to_str(len(files))}\n  Err(e) => $ echo #{e.message}\n}",
+        "chat := claude.session(builder)\n$ echo #{survey(builder, chat)}",
+        &format!(
+            "{AGENTS}\nsurvey :: proc(a: claude.Agent, s: claude.Session) -> str {{\n  n := ok(ask a[int](\"count\")) ?? 0\n  names := ok(ask s[list[str]](\"names\")) ?? []\n  text := ok(ask s(\"more\")) ?? \"\"\n  \"#{{int.to_str(n)}} #{{str.join(names, \"+\")}} #{{text}}\"\n}}\n"
+        ),
+    );
+    h.worker
+        .push(finished(Some(1), None, r#"{"value":2}"#, None));
+    h.worker
+        .push(finished(Some(1), None, r#"{"value":["a","日本"]}"#, None));
+    h.worker.push(finished(Some(1), None, "that is all", None));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '2 a+日本 that is all'"]);
+    assert_eq!(
+        reply_types(&h),
+        [Some("int".to_owned()), Some("list[str]".to_owned()), None]
+    );
+}
+
+#[test]
+fn each_call_on_one_agent_names_its_own_reply_type() {
+    // `[str]` asks for prose, with no schema; `[int]` with a `model` of its own sends `int`'s
+    // schema and the model; `[list[Bad_File]]` sends the struct's. One agent, three types.
+    let h = Harness::new(
+        "match ask finder[str](\"describe them\") {\n  Ok(text) => $ echo #{text}\n  Err(e) => $ echo #{e.message}\n}\nmatch ask finder[int](\"how many?\", model=\"opus\") {\n  Ok(n) => $ echo #{int.to_str(n)}\n  Err(e) => $ echo #{e.message}\n}\nmatch ask finder[list[Bad_File]](\"find them\") {\n  Ok(files) => $ echo #{int.to_str(len(files))}\n  Err(e) => $ echo #{e.message}\n}",
         FINDER,
     );
     h.worker
@@ -6188,7 +6208,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
     ];
     for (outcome, message) in rows {
         let h = Harness::new(
-            "match ask finder(\"find the invalid files\") {\n  Ok(_) => $ echo fits\n  Err(e) => $ echo #{e.message}\n}\n$ echo #{int.to_str(finder.turns)} #{float.to_str(finder.cost)}",
+            "match ask finder[list[Bad_File]](\"find the invalid files\") {\n  Ok(_) => $ echo fits\n  Err(e) => $ echo #{e.message}\n}\n$ echo #{int.to_str(finder.turns)} #{float.to_str(finder.cost)}",
             FINDER,
         );
         h.worker.push(outcome);
@@ -6229,7 +6249,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
 }
 
 /// A send that does not finish gives an `Err` whose message says why (§9.3), and so does a
-/// reply that does not fit the agent's type.
+/// reply that does not fit the call's type.
 #[test]
 fn a_failed_send_reaches_err_with_its_message() {
     let h = Harness::new(
@@ -6265,7 +6285,7 @@ fn a_failed_send_reaches_err_with_its_message() {
     assert_eq!(h.worker.tasks().len(), 7);
 
     let h = Harness::new(
-        "match ask finder(\"find the invalid files — 日本\") {\n  Ok(files) => $ echo #{int.to_str(len(files))}\n  Err(e) => $ echo #{e.message}\n}",
+        "match ask finder[list[Bad_File]](\"find the invalid files — 日本\") {\n  Ok(files) => $ echo #{int.to_str(len(files))}\n  Err(e) => $ echo #{e.message}\n}",
         FINDER,
     );
     let text = r#"{"value":[{"path":"src/ünï.rs","level":"Urgent","lines":{}}]}"#;
@@ -6277,16 +6297,16 @@ fn a_failed_send_reaches_err_with_its_message() {
     );
 }
 
-/// Typed agents (§9.3) whose replies are enums with members that carry values (§5.2): a
+/// Agents (§9.3) whose calls reply with enums with members that carry values (§5.2): a
 /// list, a string, several values, and a struct.
-const VERDICTS: &str = "\nVerdict :: enum { Approve, Change(list[str]), Reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { Queued, Running(int), Failed(str, int), Done(Ran) }\n\nreviewer :: agent(claude) -> Verdict {\n  timeout 20m\n}\n\nbuilder :: agent(codex) -> Build {\n  timeout 20m\n}\n";
+const VERDICTS: &str = "\nVerdict :: enum { Approve, Change(list[str]), Reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { Queued, Running(int), Failed(str, int), Done(Ran) }\n\nreviewer :: agent(claude) {\n  timeout 20m\n}\n\nbuilder :: agent(codex) {\n  timeout 20m\n}\n";
 
 #[test]
 fn a_typed_reply_decodes_into_the_member_it_names() {
     // Each reply reaches the arm of the member it names, which reads the values it carries;
     // one that names no member is an `Err` that says where it falls short.
     let h = Harness::new(
-        "for _ in 0..<5 {\n  match ask reviewer(\"review the diff — 日本\") {\n    Ok(verdict) => {\n      match verdict {\n        Approve => $ echo approve\n        Change(items) => {\n          for item in items {\n            $ echo change #{item}\n          }\n        }\n        Reject(why) => $ echo reject #{why}\n      }\n    }\n    Err(e) => $ echo #{e.message}\n  }\n}",
+        "for _ in 0..<5 {\n  match ask reviewer[Verdict](\"review the diff — 日本\") {\n    Ok(verdict) => {\n      match verdict {\n        Approve => $ echo approve\n        Change(items) => {\n          for item in items {\n            $ echo change #{item}\n          }\n        }\n        Reject(why) => $ echo reject #{why}\n      }\n    }\n    Err(e) => $ echo #{e.message}\n  }\n}",
         VERDICTS,
     );
     for text in [
@@ -6312,7 +6332,7 @@ fn a_typed_reply_decodes_into_the_member_it_names() {
     );
 
     let h = Harness::new(
-        "for _ in 0..<5 {\n  b := ok(ask builder(\"build it\")) ?? Build.Queued\n  match b {\n    Queued => $ echo queued\n    Running(lane) => $ echo running #{int.to_str(lane)}\n    Failed(why, code) => $ echo failed #{why} #{int.to_str(code)}\n    Done(ran) => $ echo done #{ran.sha} #{int.to_str(ran.took)}\n  }\n}",
+        "for _ in 0..<5 {\n  b := ok(ask builder[Build](\"build it\")) ?? Build.Queued\n  match b {\n    Queued => $ echo queued\n    Running(lane) => $ echo running #{int.to_str(lane)}\n    Failed(why, code) => $ echo failed #{why} #{int.to_str(code)}\n    Done(ran) => $ echo done #{ran.sha} #{int.to_str(ran.took)}\n  }\n}",
         VERDICTS,
     );
     for text in [

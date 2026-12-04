@@ -1,16 +1,16 @@
-//! End-to-end tests for a typed agent's reply (reference §7.4), through the real binary.
+//! End-to-end tests for a call's typed reply (reference §7.4), through the real binary.
 //!
-//! One leg per compiled-in kind. A service sends one `[list[Bad_File]]` agent a prompt
-//! per answer a fake CLI on the child's `PATH` gives: one that fits, one in prose instead
-//! of the type, one of the wrong shape, for claude one that ran out of its retries to fit,
-//! and for codex one that opens as JSON and breaks off.
+//! One leg per compiled-in kind. A service sends one agent, with `[list[Bad_File]]` after it at
+//! each call, a prompt per answer a fake CLI on the child's `PATH` gives: one that fits, one in
+//! prose instead of the type, one of the wrong shape, for claude one that ran out of its retries
+//! to fit, and for codex one that opens as JSON and breaks off.
 //! The fake records the schema it was handed, from claude's `--json-schema` argument or
 //! codex's `--output-schema` file, and the service writes each item of the `Ok` value and
 //! each `Err`'s message to a file. The test reads all three back. `Bad_File` and its fields
 //! are described by `///` lines, so the schema carries the descriptions. One more claude leg
-//! sends through a proc that takes the agent by its written type,
-//! `claude.Agent[list[Bad_File]]`, and another asks an untyped agent for that type in the
-//! call, `ask plain[list[Bad_File]](question)`.
+//! sends through a proc that takes the agent by its written type, the plain `claude.Agent`,
+//! and names the reply type at its own call, and another asks for that type of an agent
+//! with no setting, `ask plain[list[Bad_File]](question)`.
 //!
 //! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
 //! sentinel guard makes only the first run do work.
@@ -62,8 +62,8 @@ Bad_File :: struct {
 const BAD_FILE_DESCRIPTION: &str =
     "A file the review found wrong — 日本 and \"ünï\" alike.\nEach file is reported once.";
 
-/// A config whose one run sends `finder`, an agent of `kind` declared
-/// `-> list[Bad_File]`, each of `prompts`, and writes what each reply holds.
+/// A config whose one run sends `finder`, an agent of `kind`, each of `prompts` as a call that
+/// names `list[Bad_File]`, and writes what each reply holds.
 fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
     let prompts: Vec<String> = prompts.iter().map(|p| format!("\"{p}\"")).collect();
     format!(
@@ -71,7 +71,7 @@ fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
 
 {BAD_FILE}
 
-finder :: agent({kind}) -> list[Bad_File] {{ timeout 5m }}
+finder :: agent({kind}) {{ timeout 5m }}
 
 worker :: service(interval) {{
   every     100ms
@@ -83,7 +83,7 @@ worker :: service(interval) {{
     match sh("test ! -f done.marker") {{
       Ok(_) => {{
         for question in [ {prompts} ] {{
-          match ask finder(question) {{
+          match ask finder[list[Bad_File]](question) {{
             Ok(found) => {{
               for bad in found {{
                 $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{int.to_str(bad.lines["日本"] ?? 0)}} #{{int.to_str(len(bad.lines))}} >> {VALUES}
@@ -226,7 +226,7 @@ fn claude_stub(dir: &Path) -> tempfile::TempDir {
 }
 
 #[test]
-fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not() {
+fn a_claude_call_is_handed_the_schema_and_its_reply_fits_or_says_why_not() {
     let dir = dir_with_config("");
     let stub = claude_stub(dir.path());
     let config = config(
@@ -283,10 +283,10 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
 }
 
 #[test]
-fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
-    // The send is in a proc that takes the agent as a `claude.Agent[list[Bad_File]]`
-    // and returns its `result[list[Bad_File], claude.Error]`: the agent's own schema is handed
-    // to the CLI and its reply decodes, as a send where the agent is declared does.
+fn an_agent_passed_into_a_proc_replies_with_the_type_its_call_names() {
+    // The send is in a proc that takes the agent as a plain `claude.Agent` and returns its
+    // `result[list[Bad_File], claude.Error]`: the call's own schema is handed to the CLI and
+    // its reply decodes, as a send where the agent is declared does.
     let dir = dir_with_config("");
     let stub = claude_stub(dir.path());
     let config = format!(
@@ -294,10 +294,10 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
 
 {BAD_FILE}
 
-finder :: agent(claude) -> list[Bad_File] {{ timeout 5m }}
+finder :: agent(claude) {{ timeout 5m }}
 
-relay :: proc(a: claude.Agent[list[Bad_File]], question: str) -> result[list[Bad_File], claude.Error] {{
-  return ask a(question)
+relay :: proc(a: claude.Agent, question: str) -> result[list[Bad_File], claude.Error] {{
+  return ask a[list[Bad_File]](question)
 }}
 
 worker :: service(interval) {{
@@ -339,14 +339,14 @@ worker :: service(interval) {{
     assert_eq!(
         seen_schema(dir.path()),
         schema(&lines),
-        "the agent's own schema"
+        "the call's own schema"
     );
 }
 
 #[test]
-fn a_call_that_names_its_reply_type_hands_the_cli_that_schema_on_an_untyped_agent() {
-    // `plain` declares no reply type: the call's `[list[Bad_File]]` is the one the CLI is
-    // handed with `--json-schema`, and the fitting answer decodes into it.
+fn a_call_that_names_its_reply_type_hands_the_cli_that_schema() {
+    // `plain` has only a timeout: the call's `[list[Bad_File]]` is the type the CLI is handed
+    // with `--json-schema`, and the fitting answer decodes into it.
     let dir = dir_with_config("");
     let stub = claude_stub(dir.path());
     let config = format!(
@@ -400,7 +400,7 @@ worker :: service(interval) {{
 }
 
 #[test]
-fn a_typed_codex_agent_is_handed_the_schema_file_and_its_reply_fits_or_says_why_not() {
+fn a_codex_call_is_handed_the_schema_file_and_its_reply_fits_or_says_why_not() {
     let dir = dir_with_config("");
     // codex writes a map as key and value pairs, the strict form it was handed.
     let pairs = |answer: &str| {

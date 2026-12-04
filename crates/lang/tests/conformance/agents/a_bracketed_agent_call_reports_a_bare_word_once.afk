@@ -3,19 +3,19 @@
 // A word the call that makes a local agent passes whole, with nothing of that name in scope, is
 // reported once, by the setting it goes to: a string setting's word as a string missing its
 // quotes, an enum setting's as a word that is no member of the enum. The call reports it the same
-// whether it writes the reply type in brackets or not, for claude and codex and for a plugin's
-// kinds, whose brackets are an error of their own.
+// whether it writes the retired brackets after `agent` or not, for claude and codex and for a
+// plugin's kinds, whose brackets are the error of an agent that takes no reply type.
 import "ai:claude"
 import "ai:codex"
 import "@test/scribe"
 
 main :: proc() {
-  _critic := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
+  _critic := claude.agent[int](model=opus) // error: an agent takes no reply type // hint: drop the brackets, and name the type at each call: ask _critic[int](…) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
   _plain := claude.agent(model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
-  _checker := codex.agent[list[str]](effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
+  _checker := codex.agent[list[str]](effort=Hihg) // error: an agent takes no reply type // hint: drop the brackets, and name the type at each call: ask _checker[list[str]](…) // error: unknown name "Hihg" // hint: did you mean High?
   _quick := codex.agent(effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
-  _writer := scribe.agent[int](model=draft) // error: only a claude or codex agent declares its reply type // error: unknown name "draft" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "draft"
+  _writer := scribe.agent[int](model=draft) // error: an agent takes no reply type // hint: drop the brackets // error: unknown name "draft" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "draft"
   _scribbler := scribe.agent(model=draft) // error: unknown name "draft" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "draft"
-  _thinker := scribe.deep_agent[int](tier=Larg) // error: only a claude or codex agent declares its reply type // error: unknown name "Larg" // hint: did you mean Large?
+  _thinker := scribe.deep_agent[int](tier=Larg) // error: an agent takes no reply type // hint: drop the brackets // error: unknown name "Larg" // hint: did you mean Large?
   _deep := scribe.deep_agent(tier=Larg) // error: unknown name "Larg" // hint: did you mean Large?
 }

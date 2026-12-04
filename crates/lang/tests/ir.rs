@@ -488,7 +488,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
             prompt: Box::new(Expr::Value(text("Implement the next item in TODO.md."))),
             settings: vec![],
             tools: None,
-            reply: SendReply::Own,
+            reply: SendReply::Text,
         }
     );
     let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();
@@ -3415,7 +3415,7 @@ fn a_plugin_kinds_own_tools_key_lowers_as_a_setting() {
 }
 
 #[test]
-fn a_block_agent_in_a_procs_block_lowers_under_its_owner_with_its_settings_reply_and_tools() {
+fn a_block_agent_in_a_procs_block_lowers_under_its_owner_with_its_settings_and_tools() {
     // A block agent in a proc's block lowers under `site::critic`, owned by the proc it is
     // declared in, with its settings, its reply shape and its tools.
     let config = |inner: &str| {
@@ -3441,7 +3441,7 @@ site :: service(manual) {{
   jail unconfined
   on_run proc(run: afkd.Run) {{
 {inner}
-    match ask critic("review the diff — 差分") {{
+    match ask critic[Verdict]("review the diff — 差分") {{
       Ok(verdict) => $ echo "#{{verdict.notes}}"
       Err(e) => fail("critic: #{{e.message}}")
     }}
@@ -3452,7 +3452,7 @@ site :: service(manual) {{
         )
     };
     let block = config(
-        r#"    critic :: agent(claude) -> Verdict {
+        r#"    critic :: agent(claude) {
       model           "opus — 日本"
       effort          EFFORT
       permission_mode Dont_Ask
@@ -3485,7 +3485,10 @@ site :: service(manual) {{
     assert_eq!(agents.len(), 2, "both agents lower: {agents:?}");
     let identities: Vec<&str> = agents.iter().map(|a| a.0.as_str()).collect();
     assert_eq!(identities, ["site::critic", "site::helper"]);
-    assert!(agents[0].4.is_some(), "the critic replies with a Verdict");
+    assert!(
+        agents.iter().all(|agent| agent.4.is_none()),
+        "an agent carries no reply type, its calls name theirs"
+    );
     assert_eq!(agents[0].5.len(), 1, "the critic calls run_check as a tool");
     let keys = |settings: &Settings| -> Vec<String> {
         settings.entries.iter().map(|e| e.key.clone()).collect()

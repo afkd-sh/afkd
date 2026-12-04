@@ -110,8 +110,10 @@ pub struct Agent {
     pub kind: Kind,
     /// Its settings, afkd's common keys and the kind's together.
     pub settings: Settings,
-    /// The shape of its reply, declared in brackets, `claude.agent[T](…)` (§9.3); `None` for
-    /// text.
+    /// The shape its worker's reply is decoded into (§9.3); `None` for text. An agent takes no
+    /// reply type, so the builder leaves it `None` on every agent it declares or makes: it is
+    /// the engine's per-call carrier, which a send sets from the call's [`SendReply`] before
+    /// the worker task copies it.
     pub reply: Option<ReplyShape>,
     /// The procs it calls as tools, its `~tools` (§9.8): known at load for an agent declared
     /// with `::`; empty for a local's, whose [`MadeAgent`] gives them as its call runs.
@@ -687,13 +689,11 @@ impl ParallelBody {
     }
 }
 
-/// The reply type a call names (§9.3): keep the agent's own reply, reply in text, or reply
-/// in this shape.
+/// The reply type a call names (§9.3): reply in text, or reply in this shape. An agent or a
+/// session takes no reply type of its own, so a call names it or replies in text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SendReply {
-    /// The call names none: the agent's own reply type holds.
-    Own,
-    /// `agent[str](prompt)`: the reply is text, whatever the agent declares.
+    /// `agent(prompt)` or `agent[str](prompt)`: the reply is text.
     Text,
     /// `agent[T](prompt)`: the reply is `T`, in this shape. Boxed, as the shape of a `json`
     /// call is, so an expression stays small.
@@ -807,7 +807,7 @@ pub enum Expr {
         /// The tools the call gives the agent in place of its own, `~tools` (§9.8), evaluated
         /// each time it runs; `None` when it gives none.
         tools: Option<ToolList>,
-        /// The reply type the call names, `agent[T](prompt)` (§9.3).
+        /// The reply type the call names, `agent[T](prompt)` (§9.3); text without one.
         reply: SendReply,
     },
     /// A `$` command as a value (§7.11): each `#{…}` quoted for the quote it stands in, its

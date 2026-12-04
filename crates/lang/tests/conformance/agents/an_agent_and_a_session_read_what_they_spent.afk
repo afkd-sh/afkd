@@ -2,8 +2,8 @@
 // spec: 7.4, 7.5
 // An agent and a session read what their sends have spent this run: a claude one its `cost`,
 // `turns` and `duration`, a codex one its `turns` and `duration`, and an agent of a plugin's
-// worker kind its `duration`. A typed agent, a local one and a copy of a session read them
-// alike.
+// worker kind its `duration`. An agent a call named a reply type for, a local one and a copy
+// of a session read them alike.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:float"; import "std:int"; import "std:duration"
 
 import "@test/scribe"
@@ -14,8 +14,8 @@ critic :: agent(claude) { model "opus" }
 rev :: agent(codex) { model "gpt-5.1-codex" }
 writer :: agent(scribe) { model "scribe-2" }
 
-spent :: proc(finder: claude.Agent[list[Bad_File]]) -> float {
-  _ = ask finder("find every invalid file in the dir — 日本 ✓")
+spent :: proc(finder: claude.Agent) -> float {
+  _ = ask finder[list[Bad_File]]("find every invalid file in the dir — 日本 ✓")
   finder.cost
 }
 
@@ -43,7 +43,7 @@ site :: service(manual) {
     $ echo "pair: #{int.to_str(pair.turns)} turns over #{duration.to_str(pair.duration)}"
 
     local := claude.agent(timeout=5m)
-    finder := claude.agent[list[Bad_File]](timeout=5m)
+    finder := claude.agent(timeout=5m)
     _ = ask local("one line")
     $ echo "local: #{int.to_str(local.turns)} turns, finder: \$#{float.to_str(spent(finder))}"
 

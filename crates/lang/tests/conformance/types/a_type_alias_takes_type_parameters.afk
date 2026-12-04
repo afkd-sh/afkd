@@ -7,7 +7,7 @@
 // literal through either builds the struct, an alias with type parameters reading its own
 // from its brackets, the type expected or the struct's fields, so Dup's one T is both of
 // Pair's and Wrapped's T is read inside a list. A struct ends a chain, so Forest loads, and
-// an alias of an agent type still takes a reply type. A type parameter takes no name of an
+// an alias of an agent type is that agent type. A type parameter takes no name of an
 // alias or a struct, so keep's V, Wrap's S and hold's B are free names, and Id[T] :: T
 // names its type parameter alone. An alias's type is held to 256 types and no depth, so
 // Deep, 33 lists deep, loads as the type written out in a parameter does, and so does
@@ -74,8 +74,8 @@ named :: proc(job: Odd[int]) -> str {
   job.name
 }
 
-judge :: proc(bot: Bot[Verdict]) -> bool {
-  (ok(ask bot("ok?")) ?? Verdict{ ok: false }).ok
+judge :: proc(bot: Bot) -> bool {
+  (ok(ask bot[Verdict]("ok?")) ?? Verdict{ ok: false }).ok
 }
 
 read :: proc() -> int {

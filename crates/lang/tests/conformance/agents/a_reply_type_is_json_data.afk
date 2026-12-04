@@ -2,8 +2,8 @@
 // spec: 7.4
 // A reply's type is JSON data. A duration, a std value, an agent, or a struct with a
 // field of none of the JSON types, or an enum with a member carrying one, is refused at
-// the type, naming where it sits. A plugin worker kind's agent replies with text and
-// declares no other type.
+// the brackets of the call that names it, naming where it sits. A plugin worker kind's agent
+// replies with text and takes no other type.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 import "@test/scribe"
 
@@ -12,19 +12,22 @@ Tree :: struct { name: str, kids: list[Tree], run: afkd.Run? }
 Lane :: enum { Queued, After(duration) }
 Gate :: enum { Queued, Passed(int), Failed(str, duration) }
 
-waits :: agent(claude) -> duration // error: a reply is JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-boxed :: agent(codex) -> afkd.Jail // error: a reply is JSON data, not an afkd.Jail
-nested :: agent(claude) -> list[claude.Agent] // error: a reply is JSON data, not a list[claude.Agent]
-files :: agent(claude) -> list[Bad_File] // error: a reply is JSON data, and Bad_File.when is a duration
-forest :: agent(codex) -> map[str, Tree?] // error: a reply is JSON data, and Tree.run is an afkd.Run?
-lanes :: agent(claude) -> Lane // error: a reply is JSON data, and Lane.After is a duration
-gates :: agent(codex) -> list[Gate?] // error: a reply is JSON data, and Gate.Failed.1 is a duration
-writer :: agent(scribe) -> list[str] { model "scribe-2" } // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the -> and its type
-thinker :: agent(scribe.deep) -> str { tier Large }
+critic :: agent(claude)
+checker :: agent(codex)
+writer :: agent(scribe) { model "scribe-2" }
+thinker :: agent(scribe.deep) { tier Large }
 
 site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
+    _ = ask critic[duration]("how long?") // error: a reply is JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+    _ = ask checker[afkd.Jail]("where?") // error: a reply is JSON data, not an afkd.Jail
+    _ = ask critic[list[claude.Agent]]("who?") // error: a reply is JSON data, not a list[claude.Agent]
+    _ = ask critic[list[Bad_File]]("which files?") // error: a reply is JSON data, and Bad_File.when is a duration
+    _ = ask checker[map[str, Tree?]]("the forest") // error: a reply is JSON data, and Tree.run is an afkd.Run?
+    _ = ask critic[Lane]("which lane?") // error: a reply is JSON data, and Lane.After is a duration
+    _ = ask checker[list[Gate?]]("which gates?") // error: a reply is JSON data, and Gate.Failed.1 is a duration
+    _ = ask writer[list[str]]("draft ✓") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: ask writer(…)
     r := ask thinker("think it over ✓")
     $ echo "#{ok(r) ?? ""}"
   }

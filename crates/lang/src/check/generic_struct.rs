@@ -66,7 +66,7 @@ fn grown_past(span: Span, shown: &str, grown: &str) -> Diagnostic {
 }
 
 /// Each struct type `ty` holds, itself included, in its lists, maps, optionals, results,
-/// proc types, replies and types, in order.
+/// proc types and types, in order.
 fn structs_in<'t>(ty: &'t Type, out: &mut Vec<&'t Type>) {
     match ty {
         Type::Struct { args, .. } => {
@@ -80,7 +80,6 @@ fn structs_in<'t>(ty: &'t Type, out: &mut Vec<&'t Type>) {
             structs_in(one, out);
             structs_in(other, out);
         }
-        Type::Agent(_, reply) | Type::Session(_, reply) => structs_in(reply, out),
         Type::Proc(sig) => {
             for param in &sig.params {
                 structs_in(&param.ty, out);
@@ -273,9 +272,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether the brackets after type `name`, written in `file`, hold its types rather than
-    /// a reply type (§5.8, §5.12, §9.3): it is a struct or a type alias, but an alias of an
-    /// agent or session type, which takes a reply type as the type does.
+    /// Whether the brackets after type `name`, written in `file`, hold its types (§5.8, §5.12,
+    /// §9.3): it is a struct or a type alias, but an alias of an agent or session type, which
+    /// takes none as the type does, and whose brackets are refused as the type's are.
     pub(super) fn brackets_hold_types(&self, file: FileId, name: &QName) -> bool {
         if self.generic_type(file, name).is_some() {
             return true;
@@ -283,7 +282,7 @@ impl<'a> Checker<'a> {
         match self.alias_as_written(file, name) {
             Some((decl, alias)) => !matches!(
                 self.alias_type(decl, alias),
-                Type::Agent(..) | Type::Session(..)
+                Type::Agent(_) | Type::Session(_)
             ),
             None => false,
         }
@@ -328,13 +327,13 @@ impl<'a> Checker<'a> {
 
     /// Reports the `brackets` after type alias `name`, written in `file`, when it takes no
     /// type parameters: `Ints takes no types: it is Box[int]` (§5.12). An alias of an agent
-    /// or session type takes its reply type there, as the type does (§9.3).
+    /// or session type is left to `reply_types`, which refuses its brackets as the type's (§9.3).
     fn alias_takes_none(&mut self, file: FileId, name: &QName, brackets: Span) {
         let Some((decl, alias)) = self.alias_as_written(file, name) else {
             return;
         };
         let named = self.alias_type(decl, alias);
-        if matches!(named, Type::Agent(..) | Type::Session(..) | Type::Unknown) {
+        if matches!(named, Type::Agent(_) | Type::Session(_) | Type::Unknown) {
             return;
         }
         let shown = self.text(file, name.span);

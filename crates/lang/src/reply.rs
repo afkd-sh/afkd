@@ -1,4 +1,4 @@
-//! The shape of an agent's typed reply (reference §7.4): what `claude.agent[T](…)` declares,
+//! The shape of a typed reply (reference §7.4): what the `[T]` of `ask agent[T](…)` names,
 //! as the JSON a reply of it is, and the JSON schemas the agent's CLI is handed so it
 //! answers in that shape. Vendor-blind: a provider picks the [`SchemaForm`] its CLI
 //! takes, and the engine decodes every reply against the one shape.
@@ -572,6 +572,34 @@ mod tests {
         }
     }
 
+    /// The shape each `ask a[T](…)` among the top-level statements of proc `name`'s body
+    /// names for its reply, in order: an agent takes no reply type, so a call's brackets are
+    /// where a shape is read from.
+    fn asked(config: &crate::model::Config, name: &str) -> Vec<ReplyShape> {
+        use crate::ir::{Expr, SendReply, StmtKind};
+
+        let proc = config
+            .workflows
+            .iter()
+            .find(|w| w.name == name)
+            .unwrap_or_else(|| panic!("a proc {name}"));
+        proc.code
+            .body
+            .stmts
+            .iter()
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Let { value, .. } | StmtKind::Discard(value) => match value {
+                    Expr::Send {
+                        reply: SendReply::Typed(shape),
+                        ..
+                    } => Some(ReplyShape::clone(shape)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     fn strict_object(properties: &Json, required: &[&str]) -> Json {
         json!({
             "type": "object",
@@ -633,27 +661,26 @@ mod tests {
     fn a_map_keyed_by_an_enum_names_its_members_as_its_keys() {
         // An enum key's members bound the keys in both forms; a `str` key bounds none, so
         // its map is written as any other object of its values.
-        let src = "import \"ai:claude\"
+        let src = r#"import "ai:claude"
 
 /// Where a build ships — 出荷先.
 Target :: enum { Staging, Production }
 
-counter :: agent(claude) -> map[Target, int] {
+counter :: agent(claude) {
   timeout 5m
 }
 
-tally :: agent(claude) -> map[str, int] {
-  timeout 5m
+go :: proc() {
+  _ = ask counter[map[Target, int]]("count")
+  _ = ask counter[map[str, int]]("tally")
 }
-";
+"#;
         let config = crate::testload::v2(&[("daemon.afk", src)]);
-        let reply = |name: &str| {
-            config
-                .agents
-                .iter()
-                .find(|a| a.name == name)
-                .and_then(|a| a.reply.clone())
-                .unwrap_or_else(|| panic!("{name}'s reply shape"))
+        let replies = asked(&config, "go");
+        let reply = |name: &str| match (name, replies.as_slice()) {
+            ("counter", [counter, _]) => counter.clone(),
+            ("tally", [_, tally]) => tally.clone(),
+            _ => panic!("{name}'s reply shape"),
         };
         let target = json!({
             "type": "string",
@@ -725,15 +752,19 @@ Level :: enum { Low, High }
 // A person.
 Owner :: struct { name: str }
 
-finder :: agent(claude) -> list[Bad_File] {
+finder :: agent(claude) {
   timeout 5m
+}
+
+go :: proc() {
+  _ = ask finder[list[Bad_File]](\"find\")
 }
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
-        let finder = config.agents.iter().find(|a| a.name == "finder");
-        let reply = finder
-            .and_then(|a| a.reply.as_ref())
-            .expect("finder's reply shape");
+        let replies = asked(&config, "go");
+        let [reply] = replies.as_slice() else {
+            panic!("finder's reply shape: {replies:?}");
+        };
         let level = json!({
             "type": "string",
             "enum": ["Low", "High"],
@@ -806,7 +837,7 @@ finder :: agent(claude) -> list[Bad_File] {
     #[test]
     fn an_alias_carries_its_description_where_it_is_used() {
         // `///` lines describe an alias (§5.12), and each position written as the alias
-        // carries them: the agent's `[T]`, a field, a list's item, under `?`, and an alias of
+        // carries them: a call's `[T]`, a field, a list's item, under `?`, and an alias of
         // a described enum or of a map. A field's text comes first, then the alias's, then
         // the enum's. An alias with no `///` lines adds nothing, and an alias of an alias
         // carries both texts, the outer one first.
@@ -844,15 +875,19 @@ Bad_File :: struct {
   lines: Counts,
 }
 
-finder :: agent(claude) -> Findings {
+finder :: agent(claude) {
   timeout 5m
+}
+
+go :: proc() {
+  _ = ask finder[Findings](\"find\")
 }
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
-        let finder = config.agents.iter().find(|a| a.name == "finder");
-        let reply = finder
-            .and_then(|a| a.reply.as_ref())
-            .expect("finder's reply shape");
+        let replies = asked(&config, "go");
+        let [reply] = replies.as_slice() else {
+            panic!("finder's reply shape: {replies:?}");
+        };
         let name =
             json!({"type": "string", "description": "A person's name, as written: 山田 太郎."});
         let sure = json!({
@@ -934,7 +969,7 @@ finder :: agent(claude) -> Findings {
     #[test]
     fn an_alias_with_type_parameters_carries_its_description_written_with_its_types() {
         // A `///` line on an alias that takes type parameters (§5.12) describes each
-        // position written as the alias with its types, the agent's `[T]` and a field, as it
+        // position written as the alias with its types, a call's `[T]` and a field, as it
         // does one written as an alias that takes none.
         let src = "import \"ai:claude\"
 
@@ -943,15 +978,19 @@ Labels[T] :: list[T]
 
 Finding :: struct { tags: Labels[str] }
 
-finder :: agent(claude) -> Labels[Finding] {
+finder :: agent(claude) {
   timeout 5m
+}
+
+go :: proc() {
+  _ = ask finder[Labels[Finding]](\"find\")
 }
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
-        let finder = config.agents.iter().find(|a| a.name == "finder");
-        let reply = finder
-            .and_then(|a| a.reply.as_ref())
-            .expect("finder's reply shape");
+        let replies = asked(&config, "go");
+        let [reply] = replies.as_slice() else {
+            panic!("finder's reply shape: {replies:?}");
+        };
         let text = "Names, each once — 名前.";
         let described = |items: Json| json!({"type": "array", "items": items, "description": text});
         let mut want = strict_object(
@@ -998,24 +1037,29 @@ Build :: enum {
   Done(Ran),
 }
 
-reviewer :: agent(claude) -> Verdict { model \"sonnet\" }
-builder :: agent(claude) -> Build { model \"sonnet\" }
+reviewer :: agent(claude) { model \"sonnet\" }
+builder :: agent(claude) { model \"sonnet\" }
 
 review :: proc(diff: str) -> int {
-  verdict := ok(ask reviewer(\"Review this diff:\\n#{diff}\")) ?? fail(\"no verdict\")
+  verdict := ok(ask reviewer[Verdict](\"Review this diff:\\n#{diff}\")) ?? fail(\"no verdict\")
   match verdict {
     Approve => 0
     Change(items) => len(items)
     Reject(why) => fail(\"rejected: #{why}\")
   }
 }
+
+go :: proc() {
+  _ = ask reviewer[Verdict](\"verdict\")
+  _ = ask builder[Build](\"build\")
+}
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
-        let reply = |name: &str| {
-            let agent = config.agents.iter().find(|a| a.name == name);
-            agent
-                .and_then(|a| a.reply.clone())
-                .unwrap_or_else(|| panic!("{name}'s reply shape"))
+        let replies = asked(&config, "go");
+        let reply = |name: &str| match (name, replies.as_slice()) {
+            ("reviewer", [reviewer, _]) => reviewer.clone(),
+            ("builder", [_, builder]) => builder.clone(),
+            _ => panic!("{name}'s reply shape"),
         };
         let with_defs = |root: &str, defs: Json| {
             let mut want = strict_object(
@@ -1108,13 +1152,21 @@ Mood :: enum {
   Meh,
 }
 
-leveler :: agent(claude) -> Level
-mooder :: agent(claude) -> Mood
+asker :: agent(claude)
+
+go :: proc() {
+  _ = ask asker[Level](\"level\")
+  _ = ask asker[Mood](\"mood\")
+}
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let replies = asked(&config, "go");
         let value = |name: &str| {
-            let agent = config.agents.iter().find(|a| a.name == name);
-            let reply = agent.and_then(|a| a.reply.as_ref()).expect("a reply shape");
+            let reply = match (name, replies.as_slice()) {
+                ("leveler", [leveler, _]) => leveler,
+                ("mooder", [_, mooder]) => mooder,
+                _ => panic!("{name}'s reply shape"),
+            };
             reply.schema(SchemaForm::Open)["properties"]["value"].clone()
         };
         assert_eq!(
@@ -1164,15 +1216,25 @@ mooder :: agent(claude) -> Mood
 import \"ai:claude\"
 import \"std:time\"
 
-dayer :: agent(claude) -> time.Weekday
-leveler :: agent(claude) -> afkd.Priority
-effort :: agent(claude) -> claude.Effort
-by_day :: agent(claude) -> map[time.Weekday, int]
+asker :: agent(claude)
+
+go :: proc() {
+  _ = ask asker[time.Weekday](\"day\")
+  _ = ask asker[afkd.Priority](\"level\")
+  _ = ask asker[claude.Effort](\"effort\")
+  _ = ask asker[map[time.Weekday, int]](\"by day\")
+}
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let replies = asked(&config, "go");
         let value = |name: &str| {
-            let agent = config.agents.iter().find(|a| a.name == name);
-            let reply = agent.and_then(|a| a.reply.as_ref()).expect("a reply shape");
+            let reply = match (name, replies.as_slice()) {
+                ("dayer", [dayer, ..]) => dayer,
+                ("leveler", [_, leveler, ..]) => leveler,
+                ("effort", [_, _, effort, _]) => effort,
+                ("by_day", [.., by_day]) => by_day,
+                _ => panic!("{name}'s reply shape"),
+            };
             reply.schema(SchemaForm::Open)["properties"]["value"].clone()
         };
         let weekday = std_text("std:time", "Weekday");
@@ -1214,13 +1276,17 @@ by_day :: agent(claude) -> map[time.Weekday, int]
 
 Expr :: enum { Lit(int), Add(list[Expr]), Neg(Expr?, str) }
 
-parser :: agent(codex) -> map[str, Expr]
+parser :: agent(codex)
+
+go :: proc() {
+  _ = ask parser[map[str, Expr]](\"parse\")
+}
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
-        let parser = config.agents.iter().find(|a| a.name == "parser");
-        let reply = parser
-            .and_then(|a| a.reply.as_ref())
-            .expect("parser's reply shape");
+        let replies = asked(&config, "go");
+        let [reply] = replies.as_slice() else {
+            panic!("parser's reply shape: {replies:?}");
+        };
         let expr = json!({"$ref": "#/$defs/Expr"});
         let mut want = strict_object(
             &json!({"value": {"type": "object", "additionalProperties": expr}}),

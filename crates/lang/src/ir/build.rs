@@ -98,7 +98,6 @@ pub fn build<'p>(
         value_calls: &checked.value_calls,
         agent_calls: &checked.agent_calls,
         float_sums: &checked.float_sums,
-        agent_replies: &checked.agent_replies,
         call_replies: &checked.call_replies,
         made_agents: &checked.made_agents,
         decode_shapes: &checked.decode_shapes,
@@ -153,8 +152,6 @@ struct Builder<'a> {
     agent_calls: &'a HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]`, by file and span.
     float_sums: &'a HashSet<(FileId, Span)>,
-    /// The shape of each agent's reply that is not text, by the agent's file and name.
-    agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
     /// The reply type each asked call names, `ask critic[T](prompt)`, by the whole callee's
     /// file and span: its shape, or `None` for text.
     call_replies: &'a HashMap<(FileId, Span), Option<ReplyShape>>,
@@ -729,7 +726,6 @@ impl<'a> Builder<'a> {
                     return;
                 };
                 let (settings, tools) = self.agent_body(cx, body, &schema.settings);
-                let reply = self.agent_replies.get(&(file, decl.name.span)).cloned();
                 // Its tools are resolved once every proc is built.
                 if let Some(tools) = tools {
                     self.declared.push(DeclaredTools {
@@ -742,7 +738,8 @@ impl<'a> Builder<'a> {
                     origin,
                     kind,
                     settings,
-                    reply,
+                    // An agent takes no reply type: each send names its own.
+                    reply: None,
                     tools: Vec::new(),
                 });
             }
@@ -1890,7 +1887,7 @@ impl<'a> Builder<'a> {
             },
             kind,
             settings: Settings { entries },
-            reply: self.agent_replies.get(&(file, name.span)).cloned(),
+            reply: None,
             tools: Vec::new(),
         };
         if built.is_none() {
@@ -2948,9 +2945,9 @@ impl<'a> Builder<'a> {
                     prompt,
                     settings,
                     tools,
+                    // A call without brackets replies with text.
                     reply: match named {
-                        None => SendReply::Own,
-                        Some(None) => SendReply::Text,
+                        None | Some(None) => SendReply::Text,
                         Some(Some(shape)) => SendReply::Typed(Box::new(shape.clone())),
                     },
                 };
@@ -3379,17 +3376,42 @@ report :: proc() -> int {
 
     #[test]
     fn a_generic_structs_reply_shape_writes_its_types() {
-        // reference §2.5, §7.4: an agent that replies with a struct that takes type parameters
+        // reference §2.5, §7.4: a call that replies with a struct that takes type parameters
         // gets the struct's shape with its types written in, under a `$defs` key of plain
         // word characters.
+        use crate::ir::{Expr, SendReply, StmtKind};
+
         let daemon = r#"import "ai:claude"
 
 Box[T] :: struct { value: T, seen: list[T] }
 
-judge :: agent(claude) -> Box[int?] { model "haiku" }
+judge :: agent(claude) { model "haiku" }
+
+go :: proc() {
+  _ = ask judge[Box[int?]]("rate it")
+}
 "#;
-        let (_, built) = checked_and_built(&[("daemon.afk", daemon)]);
-        let reply = built.agents[0].reply.as_ref().expect("a reply shape");
+        let (checked, built) = checked_and_built(&[("daemon.afk", daemon)]);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert_eq!(built.agents[0].reply, None, "an agent takes no reply type");
+        let go = built
+            .procs
+            .iter()
+            .find(|proc| proc.origin.identity == "go")
+            .expect("the proc");
+        let reply = go
+            .code
+            .body
+            .stmts
+            .iter()
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Discard(Expr::Send {
+                    reply: SendReply::Typed(shape),
+                    ..
+                }) => Some(shape),
+                _ => None,
+            })
+            .expect("a send that names its reply shape");
         let [boxed] = reply.structs.as_slice() else {
             panic!("one struct, not {:?}", reply.structs);
         };
@@ -3710,7 +3732,7 @@ site :: service(manual) {
     fn a_call_that_names_its_reply_type_sends_with_it() {
         // `ask agent[T](p)` lowers to a send to the agent itself, never to an index read, with
         // the reply the call names: `[str]` text, any other `[T]` its shape, and a call with no
-        // brackets keeps the agent's own.
+        // brackets text too, an agent taking no reply type of its own.
         use crate::ir::{Expr, SendReply, StmtKind};
 
         let src = r##"import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"; import "std:str"
@@ -3718,7 +3740,7 @@ site :: service(manual) {
 Level :: enum { Low, High }
 
 plain :: agent(claude) { model "sonnet" }
-finder :: agent(claude) -> list[str] { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
 
 asks :: proc(chat: claude.Session) {
   a := ask plain[int]("1+1 — 日本")
@@ -3762,12 +3784,12 @@ site :: service(manual) {
         }
         let typed = |reply: &SendReply| match reply {
             SendReply::Typed(shape) => Some(shape.shown.clone()),
-            _ => None,
+            SendReply::Text => None,
         };
         assert_eq!(typed(sends[0].1).as_deref(), Some("int"));
         assert_eq!(sends[1].1, &SendReply::Text);
         assert_eq!(typed(sends[2].1).as_deref(), Some("Level"));
         assert_eq!(typed(sends[3].1).as_deref(), Some("list[str]"));
-        assert_eq!(sends[4].1, &SendReply::Own);
+        assert_eq!(sends[4].1, &SendReply::Text);
     }
 }

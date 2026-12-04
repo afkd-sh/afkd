@@ -610,8 +610,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "parser/reply_type_after_an_arrow",
-            "a reply type is written in brackets",
-            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(ok(ask a(\"find every invalid file — 日本 ✓\"))?? [])\n}\n",
+            "a reply type is named at the call",
+            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(ok(ask a[list[Bad_File]](\"find every invalid file — 日本 ✓\"))?? [])\n}\n",
         ),
         main_case(
             "parser/bang_written_as_a_type",
@@ -2889,11 +2889,21 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/reply_type_not_json_data",
             "a reply is JSON data, and Bad_File.when is a duration",
-            "import \"ai:claude\"\n\nBad_File :: struct { path: str, when: duration }\n\nfinder :: agent(claude) -> list[Bad_File] { model \"sonnet\" }\n",
+            "import \"ai:claude\"\n\nBad_File :: struct { path: str, when: duration }\n\nfinder :: agent(claude) { model \"sonnet\" }\n\ngo :: proc() {\n  _ = ask finder[list[Bad_File]](\"find — 探す\")\n}\n",
+        ),
+        main_case(
+            "check/agent_block_takes_no_reply_type",
+            "an agent takes no reply type",
+            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\nfinder :: agent(claude) -> list[Bad_File] { model \"sonnet\" }\n",
+        ),
+        main_case(
+            "check/agent_call_takes_no_reply_type",
+            "an agent takes no reply type",
+            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  finder := claude.agent[int](model=\"sonnet\")\n  return ok(ask finder(\"count — 数える\")) ?? \"\"\n}\n",
         ),
         main_case(
             "check/reply_type_on_a_type_without_replies",
-            "only a claude or codex agent or session type has a reply type",
+            "afkd.Run takes no type in brackets",
             "import \"afkd\"\n\ncount :: proc(run: afkd.Run[int]) -> int {\n  _ = run\n  return 0\n}\n",
         ),
         main_case(
@@ -2979,8 +2989,8 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message writes the brackets to add"),
         main_case(
-            "check/agent_takes_one_reply_type",
-            "claude.Agent takes one reply type in its brackets",
+            "check/agent_type_takes_no_reply_type",
+            "claude.Agent takes no reply type",
             "import \"ai:claude\"\n\nconsult :: proc(a: claude.Agent[int, str]) -> int {\n  _ = a\n  0\n}\n",
         ),
         main_case(
@@ -3050,12 +3060,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/top_level_agent_call",
             "an agent declared with :: is a block: agent(claude) { … }",
-            "import \"ai:claude\"\n\nVerdict :: struct { pass: bool, notes: str }\n\ncritic :: claude.agent[Verdict](model=\"opus\", effort=High, allow=[ \"Read\", \"Grep — 日本\" ])\n",
+            "import \"ai:claude\"\n\nVerdict :: struct { pass: bool, notes: str }\n\ncritic :: claude.agent(model=\"opus\", effort=High, allow=[ \"Read\", \"Grep — 日本\" ])\n",
         ),
         main_case(
             "check/local_agent_block",
             "a local agent is made by a call: claude.agent(…)",
-            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ngo :: proc() -> int {\n  finder := agent(claude) -> list[Bad_File] {\n    model \"sonnet\"\n    effort High\n    tools \"Read\", \"Grep\"\n    skills \"review — 日本\"\n  }\n  files: list[Bad_File] = ok(ask finder(\"find every invalid file\")) ?? [ ]\n  return len(files)\n}\n",
+            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ngo :: proc() -> int {\n  finder := agent(claude) {\n    model \"sonnet\"\n    effort High\n    tools \"Read\", \"Grep\"\n    skills \"review — 日本\"\n  }\n  files: list[Bad_File] = ok(ask finder[list[Bad_File]](\"find every invalid file\")) ?? [ ]\n  return len(files)\n}\n",
         ),
         main_case(
             "check/agent_call_outside_a_local",
@@ -3074,7 +3084,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/plugin_agent_declares_a_reply_type",
-            "only a claude or codex agent declares its reply type",
+            "an agent takes no reply type",
             "import \"@test/scribe\"\n\nwriter :: agent(scribe) -> list[str] { model \"scribe-2\" }\n",
         )
         .installed(&[("@test/scribe", Provider)]),
@@ -4303,7 +4313,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 539;
+const SITES: usize = 541;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -21,7 +21,7 @@ Owners :: map[str, str]?
 Job :: Check
 Mood :: Verdict
 Run_Of :: afkd.Run
-Critic :: claude.Agent[Mood]
+Critic :: claude.Agent
 Card_Of :: kanban.Card
 Place :: Target
 Each :: proc(dirs: Paths) -> Text
@@ -56,7 +56,7 @@ STAGING :: Target {
 CHECKS :: [ Check{ name: "lint", step: retry, dirs: [ "src" ], owners: nil, mood: Mood.Yes } ]
 MOODS :: { lint: Mood.No }
 
-judge :: agent(claude) -> Mood { model "opus" }
+judge :: agent(claude) { model "opus" }
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
@@ -119,7 +119,7 @@ title :: proc(card: Card_Of) -> str {
 }
 
 asked :: proc(critic: Critic) -> Mood {
-  ok(ask critic("is it ready?")) ?? Mood.No
+  ok(ask critic[Mood]("is it ready?")) ?? Mood.No
 }
 
 dirs_of :: proc(place: Place) -> list[str] {

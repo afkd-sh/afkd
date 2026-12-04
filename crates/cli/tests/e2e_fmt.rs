@@ -769,12 +769,12 @@ fn fmt_writes_a_list_literal_with_no_space_inside_its_brackets() {
 
 #[test]
 fn fmt_prints_a_block_agent_as_a_block() {
-    // The real binary keeps a block agent a block: its reply type after `->`, one setting a
-    // line lined up as any body's, and a bare list kept bare; `--check` takes its own output.
+    // The real binary keeps a block agent a block: one setting a line lined up as any body's,
+    // and a bare list kept bare; `--check` takes its own output.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let messy = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude)->Verdict {\n  model \"opus — 日本\"\n  effort High\n  timeout 30m\n  allow \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
-    let canonical = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude) -> Verdict {\n  model   \"opus — 日本\"\n  effort  High\n  timeout 30m\n  allow   \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
+    let messy = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude){\n  model \"opus — 日本\"\n  effort High\n  timeout 30m\n  allow \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
+    let canonical = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude) {\n  model   \"opus — 日本\"\n  effort  High\n  timeout 30m\n  allow   \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
     write(root, "d/agents.afk", messy);
     let (code, out, err) = afkd(root, &["fmt", "d/agents.afk"]);
     assert_eq!(

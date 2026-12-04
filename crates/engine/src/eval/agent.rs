@@ -67,8 +67,9 @@ impl Evaluator<'_, '_> {
     /// does, or a stop that came while it waited its turn. Every send folds what it spent
     /// into the run's sums, its agent's and its conversation's. A call that names its reply
     /// type, `agent[T](prompt)`, runs a clone of the agent whose reply is `reply`'s: `T`, or
-    /// text for `Text`; the agent's own holds for `Own`. The clone keeps the agent's name, so
-    /// its conversations and spend are the agent's, and a session's turn is unchanged.
+    /// text for `Text`, which a call without brackets has, an agent taking no reply type of
+    /// its own. The clone keeps the agent's name, so its conversations and spend are the
+    /// agent's, and a session's turn is unchanged.
     #[expect(
         clippy::too_many_arguments,
         reason = "a send is its target, prompt, settings, tools and reply type, in the run's context"
@@ -108,7 +109,9 @@ impl Evaluator<'_, '_> {
             }),
         };
         let made = made.map(|made| Arc::clone(&made.agent));
-        let made = if settings.is_empty() && matches!(reply, SendReply::Own) {
+        // An agent takes no reply type, so none of its own is set: with no settings and a text
+        // reply the agent is sent as it is.
+        let made = if settings.is_empty() && matches!(reply, SendReply::Text) {
             made
         } else {
             // An unknown agent is `run_agent`'s to report.
@@ -120,10 +123,8 @@ impl Evaluator<'_, '_> {
                         afkd_lang::agent_for_call(base, settings, values)
                             .map_err(|message| frame.fault(message))?
                     };
-                    // The reply type the call names takes the place of the agent's for this
-                    // call alone.
+                    // The reply type the call names is the agent's for this call alone.
                     match reply {
-                        SendReply::Own => {}
                         SendReply::Text => called.reply = None,
                         SendReply::Typed(shape) => called.reply = Some(ReplyShape::clone(shape)),
                     }

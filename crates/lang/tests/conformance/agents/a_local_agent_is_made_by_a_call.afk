@@ -2,7 +2,8 @@
 // spec: 7.1, 7.2, 7.4, 5.4
 // A block is no local's form: `x := agent(kind) { … }` is an error whose hint writes the
 // call, its settings as named arguments, an enum's word as its member, a list as a list, a
-// `tools` of strings in `allow` and the reply type in brackets. The local is still the
+// `tools` of strings in `allow`. An agent takes no reply type, so one written after `->` sits
+// inside the error and the hint leaves it out. The local is still the
 // agent, read as the code around it reads, so what uses it reports nothing more.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"
 
@@ -14,14 +15,14 @@ site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
     writer := agent(claude) { model "opus"; effort High } // error: a local agent is made by a call: claude.agent(…) // hint: write writer := claude.agent(model="opus", effort=High)
-    finder := agent(claude) -> list[Bad_File] { // error: a local agent is made by a call: claude.agent(…) // hint: write finder := claude.agent[list[Bad_File]](model="sonnet", allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
+    finder := agent(claude) -> list[Bad_File] { // error: a local agent is made by a call: claude.agent(…) // hint: write finder := claude.agent(model="sonnet", allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
       model   "sonnet"
       tools   "Read", "Grep"
       skills  "review — 日本"
     }
     fast := agent(kanban.fast) { tier Large } // error: a local agent is made by a call: kanban.fast_agent(…) // hint: write fast := kanban.fast_agent(tier=Large)
     quick := agent(claude) // error: a local agent is made by a call: claude.agent(…) // hint: write quick := claude.agent()
-    files: list[Bad_File] = ok(ask finder("find every invalid file")) ?? []
+    files: list[Bad_File] = ok(ask finder[list[Bad_File]]("find every invalid file")) ?? []
     $ echo "#{int.to_str(len(files))} #{ok(ask writer("w")) ?? ""} #{ok(ask fast("f")) ?? ""} #{ok(ask quick("q")) ?? ""}"
   }
 }

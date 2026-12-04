@@ -77,7 +77,7 @@ fix_ci :: service(manual) {
 
   on_run proc(run) {
     report_to := fn.partial(report, file="#{run.scratch_dir}/report.md")
-    fixer := claude.agent[str](
+    fixer := claude.agent(
       model="opus",
       allow=["Read", "Edit"],
       tools=[run_check, ask_explorer, report_to],

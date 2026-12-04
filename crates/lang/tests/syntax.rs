@@ -83,16 +83,13 @@ fn a_call_argument_that_is_only_a_type_parses_as_one() {
     // are a type (§3.7), positional or named; the checker says where one may stand.
     assert_expr("f(t, list[Row?])", "f(t, <type list[Row?]>)");
     assert_expr("f(t, (Row)?)", "f(t, <type Row?>)");
-    assert_expr(
-        "f(claude.Agent[Row]?, 1)",
-        "f(<type claude.Agent[Row]?>, 1)",
-    );
+    assert_expr("f(shared.Box[Row]?, 1)", "f(<type shared.Box[Row]?>, 1)");
     assert_expr("f(t, T=list[Row?])", "f(t, T=<type list[Row?]>)");
     assert_expr("len(list[int]?)", "len(<type list[int]?>)");
     // An expression that also spells a type stays an expression: the resolver reads what
     // it names.
     assert_expr("f(t, list[Row])", "f(t, list[Row])");
-    assert_expr("f(claude.Agent[Row], 1)", "f(claude.Agent[Row], 1)");
+    assert_expr("f(shared.Box[Row], 1)", "f(shared.Box[Row], 1)");
     assert_expr("f(x + 1, (y))", "f((x + 1), (y))");
     // What reads as neither keeps the expression's own error.
     for (src, error) in [
@@ -1675,10 +1672,11 @@ p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> boo
 }
 
 #[test]
-fn a_written_agent_type_takes_its_reply_type_in_brackets() {
-    // The brackets after a named type hold its reply type (§5.1, §9.3), which takes a `?`
-    // of its own, and a `?` after them makes the typed agent optional. A proc type returns
-    // a typed agent.
+fn brackets_after_an_agent_type_parse_as_a_type_with_types_in_brackets() {
+    // The parser reads brackets after any named type as its types (§5.1), `claude.Agent`'s
+    // included, which the checker refuses as an agent or session type takes none (§9.3,
+    // `conformance/types/an_agent_or_session_type_takes_no_reply_type.afk`). Each type in
+    // them takes a `?` of its own, and a `?` after them makes the whole type optional.
     let src = "p :: proc(a: claude.Agent[list[Bad_File]?], b: claude.Agent[list[Bad_File]]?, c: proc() -> codex.Session[int]) -> claude.Reply[Bad_File] {
 }
 ";
@@ -1699,15 +1697,15 @@ fn a_written_agent_type_takes_its_reply_type_in_brackets() {
         .map(|p| p.ty.as_ref().expect("typed"))
         .collect();
     let TypeKind::Applied { name, args } = &types[0].kind else {
-        panic!("a typed agent, not {:?}", types[0].kind);
+        panic!("an applied type, not {:?}", types[0].kind);
     };
-    let [reply] = args.as_slice() else {
-        panic!("one reply type, not {args:?}");
+    let [inner] = args.as_slice() else {
+        panic!("one type in brackets, not {args:?}");
     };
     assert_eq!(&src[name.span.start..name.span.end], "claude.Agent");
     assert!(
-        matches!(reply.kind, TypeKind::Optional(_)),
-        "claude.Agent[list[Bad_File]?] replies with a list[Bad_File]?"
+        matches!(inner.kind, TypeKind::Optional(_)),
+        "the type in claude.Agent[list[Bad_File]?] is a list[Bad_File]?"
     );
     assert_eq!(
         &src[types[0].span.start..types[0].span.end],
@@ -1715,23 +1713,24 @@ fn a_written_agent_type_takes_its_reply_type_in_brackets() {
     );
     assert!(
         matches!(&types[1].kind, TypeKind::Optional(inner) if matches!(inner.kind, TypeKind::Applied { .. })),
-        "claude.Agent[list[Bad_File]]? is an optional typed agent"
+        "claude.Agent[list[Bad_File]]? is an optional applied type"
     );
     assert!(
         matches!(&types[2].kind, TypeKind::Proc(sig)
             if matches!(sig.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Applied { .. }))),
-        "proc() -> codex.Session[int] returns a typed session"
+        "proc() -> codex.Session[int] returns an applied type"
     );
     assert!(
         matches!(proc.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Applied { .. })),
-        "the proc returns a typed reply"
+        "the proc returns an applied type"
     );
 }
 
 #[test]
 fn brackets_that_hold_no_type_after_an_agent_call_are_one_error() {
-    // Brackets holding something other than a type are the reply-type error, and brackets
-    // holding nothing that parses are only the parse error at that spot.
+    // Brackets holding something other than a type are one error that says to drop them (an
+    // agent takes no reply type, §9.3), and brackets holding nothing that parses are only the
+    // parse error at that spot.
     for (value, error) in [
         (
             "claude.agent[1 + 2](model=\"sonnet — 日本 ✓\")",

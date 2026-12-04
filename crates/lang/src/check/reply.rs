@@ -1,9 +1,10 @@
-//! The checker's half of an agent's reply type (reference §7.4): the `[T]` of
-//! `claude.agent[T](…)` names JSON data, on a kind whose CLI takes a schema, and its shape
-//! is what the IR hands the engine to decode a reply with. The `[T]` of a written agent,
-//! session or reply type, `claude.Agent[T]`, is judged here too, and so are the type
-//! `json.decode[T](text)` reads its text as and the type of the value `json.encode(value)`
-//! writes (§14.10), whose shapes are a reply's.
+//! The checker's half of a call's reply type (reference §7.4): the `[T]` of `ask agent[T](…)`
+//! names JSON data, on a kind whose CLI takes a schema, and its shape is what the IR hands
+//! the engine to decode a reply with. An agent or a session takes no reply type, so the
+//! `-> T` of an agent block, the `[T]` of `claude.agent[T](…)` and the `[T]` of a written
+//! `claude.Agent[T]` or `claude.Session[T]` are refused here, and so are the brackets of any
+//! other type that takes none. The type `json.decode[T](text)` reads its text as and the
+//! type of the value `json.encode(value)` writes (§14.10) have shapes that are a reply's.
 
 use super::{key, Checker, Scope};
 use crate::agent;
@@ -19,6 +20,11 @@ use crate::types::{article, show_types, with_article as a, AgentKind, EnumType, 
 
 /// How a reply's error names what must be JSON data.
 const REPLY_LEAD: &str = "a reply is";
+
+/// How the errors for a reply type written on an agent or a session end: `an agent takes no
+/// reply type`, `claude.Agent takes no reply type`. The retired-spelling check reads it
+/// ([`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling)).
+pub(crate) const TAKES_NO_REPLY_TYPE: &str = " takes no reply type";
 
 /// Why a reply type has no shape.
 pub(super) enum Misfit {
@@ -60,109 +66,96 @@ impl Defs {
 }
 
 impl<'a> Checker<'a> {
-    /// The type the replies of agent definition `def` of `decl` have: its `[T]`, or
-    /// `str` without one (§9.3).
-    pub(super) fn agent_reply_type(&self, decl: &'a ast::Decl, def: &Definition) -> Type {
-        let Some(ret) = &def.ret else {
-            return Type::String;
-        };
-        self.sites
-            .get(&key(decl))
-            .map_or(Type::Unknown, |site| self.written_type(site.file, ret))
-    }
-
-    /// Checks the `-> T` or `[T]` of agent definition `def` of `decl`, in `file` (§9.3), and
-    /// keeps the shape of a reply that is not text for the IR, by the agent's name.
-    pub(super) fn agent_reply(&mut self, file: FileId, decl: &'a ast::Decl, def: &Definition) {
-        let Some(ret) = &def.ret else {
-            return;
-        };
-        // A fault inside the reply type is the one to fix first, so the whole type is
-        // judged only once nothing in it is reported.
-        let before = self.diags.len();
-        self.map_keys(file, ret);
-        self.reply_types(file, ret);
-        if self.diags.len() > before {
-            return;
-        }
-        let ty = self.agent_reply_type(decl, def);
-        let Some(kind) = self.agent_kind(decl, def) else {
-            return;
-        };
-        let drop = match def.arg.as_ref() {
-            Some(kind) if def.call.is_some() => {
-                format!("drop the brackets: {}(…)", self.text(file, kind.span))
-            }
-            _ => "drop the -> and its type".to_owned(),
-        };
-        self.reply_shape(file, ret, &ty, &kind, &drop, decl.name.span);
-    }
-
-    /// The type local agent `name` replies with, made by `made` of kind `kind` in `file`
-    /// (§9.1, §9.3): its `[T]`, as the resolver read it, or `str` without one; checked
-    /// as a definition's, and its shape kept for the IR by the local's name. Brackets that
-    /// hold no type are reported, and the agent replies with a type already explained.
-    pub(super) fn made_reply(
+    /// Refuses the reply type agent definition `def` of `decl`, in `file`, is written with
+    /// (§9.3): an agent takes none, each call names its own. A block's `-> T` is reported at
+    /// the arrow and its type; the brackets of a `::` call that makes it, `claude.agent[T](…)`,
+    /// which is refused as a form too, are reported as a local's are. The hint writes this
+    /// agent's call with the type as written, `ask counter[int](…)`, for a kind that declares
+    /// a reply type, and only drops the type for one that does not.
+    pub(super) fn agent_takes_no_reply(
         &mut self,
         file: FileId,
-        name: Span,
-        made: &AgentCallee<'_>,
-        kind: Option<&AgentKind>,
-    ) -> Type {
-        let Some(reply) = made.reply else {
-            return Type::String;
+        decl: &'a ast::Decl,
+        def: &Definition,
+    ) {
+        let kind = self.agent_kind(decl, def);
+        if let Some(call) = def.call.as_deref() {
+            // The parser reported brackets that hold no type, and kept none in `def.ret`.
+            if let (Some(made), Some(_)) = (ast::agent_callee(call), &def.ret) {
+                self.made_takes_no_reply(file, &decl.name.name, kind.as_ref(), &made, false);
+            }
+            return;
+        }
+        let Some(ret) = &def.ret else {
+            return;
         };
-        let resolved = self.resolved;
-        let Some(ret) = resolved.type_args.get(&(file, reply.span)) else {
+        let src = self.program.source(file).text();
+        let start = src[..ret.span.start].rfind("->").unwrap_or(ret.span.start);
+        let hint = match kind {
+            Some(AgentKind::Declared(kind)) if kind.reply => format!(
+                "drop the -> and its type, and name it at each call: ask {}[{}](…)",
+                decl.name.name,
+                &src[ret.span.start..ret.span.end],
+            ),
+            _ => "drop the -> and its type".to_owned(),
+        };
+        self.push(
+            file,
+            Diagnostic::error(
+                Span::new(start, ret.span.end),
+                format!("an agent{TAKES_NO_REPLY_TYPE}"),
+            )
+            .hint(hint),
+        );
+    }
+
+    /// Refuses the brackets of `made`, the call that makes the agent `name` of `kind`,
+    /// `claude.agent[T](…)` (§9.1, §9.3): an agent takes no reply type, so the error is at the
+    /// brackets, with the call to write in their place when the kind declares a reply type,
+    /// `ask name[T](…)` with the type as written, and only to drop them when it does not. A
+    /// local's brackets that hold no type, which the parser does not see, are reported when
+    /// `local`, as a `::` call's are by the parser.
+    pub(super) fn made_takes_no_reply(
+        &mut self,
+        file: FileId,
+        name: &str,
+        kind: Option<&AgentKind>,
+        made: &AgentCallee<'_>,
+        local: bool,
+    ) {
+        let Some(reply) = made.reply else {
+            return;
+        };
+        let no_type = local && !self.resolved.type_args.contains_key(&(file, reply.span));
+        if no_type {
             if !matches!(reply.kind, ast::ExprKind::Error) {
                 let shown = self.text(file, made.callee);
                 self.push(file, reply_not_a_type(reply.span, shown));
             }
-            return Type::Unknown;
+            return;
+        }
+        let src = self.program.source(file).text();
+        let open = src[..reply.span.start]
+            .rfind('[')
+            .unwrap_or(reply.span.start);
+        let close = src[reply.span.end..]
+            .find(']')
+            .map_or(reply.span.end, |at| reply.span.end + at + 1);
+        let hint = match kind {
+            Some(AgentKind::Declared(kind)) if kind.reply => format!(
+                "drop the brackets, and name the type at each call: ask {name}[{}](…)",
+                &src[reply.span.start..reply.span.end],
+            ),
+            _ => "drop the brackets".to_owned(),
         };
-        let before = self.diags.len();
-        self.written_type_faults(file, ret);
-        self.reply_types(file, ret);
-        if self.diags.len() > before {
-            return Type::Unknown;
-        }
-        let ty = self.written_type(file, ret);
-        if let Some(kind) = kind {
-            let drop = format!("drop the brackets: {}(…)", self.text(file, made.callee));
-            self.reply_shape(file, ret, &ty, kind, &drop, name);
-        }
-        ty
-    }
-
-    /// Judges `ty`, the reply type an agent of kind `kind` writes as `written` in `file`
-    /// (§9.3): only an agent of a kind declared with a reply declares one, `drop` the hint
-    /// that takes it away, and it is JSON data, whose shape is kept for the IR under `name`,
-    /// the agent's name.
-    fn reply_shape(
-        &mut self,
-        file: FileId,
-        written: &ast::Type,
-        ty: &Type,
-        kind: &AgentKind,
-        drop: &str,
-        name: Span,
-    ) {
-        if *ty == Type::String || *ty == Type::Unknown {
-            return;
-        }
-        let at = written.span;
-        if self.refuse_reply(file, at, kind, drop) {
-            return;
-        }
-        let mut defs = Defs::default();
-        match self.shape_written(ty, Some((file, written)), &mut defs) {
-            Ok(root) => {
-                let shape = defs.into_reply(ty, root);
-                self.agent_replies.insert((file, name), shape);
-            }
-            Err(Misfit::Data(misfit)) => self.push(file, not_data(REPLY_LEAD, at, misfit, ty)),
-            Err(Misfit::Unknown) => {}
-        }
+        self.push(
+            file,
+            Diagnostic::error(
+                Span::new(open, close),
+                format!("an agent{TAKES_NO_REPLY_TYPE}"),
+            )
+            .hint(hint),
+        );
     }
 
     /// Reports at `at`, in `file`, a reply type written for an agent of `kind` when the kind
@@ -192,7 +185,9 @@ impl<'a> Checker<'a> {
     /// call's result holds, and the shape the call replies in kept for the IR by `whole`, `None`
     /// recorded for text. A fault in the type, or a type that is not JSON data, is reported at
     /// the brackets and gives `Unknown`. A kind that declares no reply type refuses the
-    /// brackets, whatever they hold, and the call keeps its agent's own reply: `None`.
+    /// brackets, whatever they hold, and the call replies as one without brackets does, with
+    /// text or the plugin kind's Reply: `None`. This is the one source of a reply that is not
+    /// text.
     pub(super) fn call_reply(
         &mut self,
         file: FileId,
@@ -455,8 +450,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Checks each `[T]` written in type `ty`, in `file` (§9.3): only the agent or session
-    /// type of a kind declared with a reply has a reply type, and it is JSON data.
+    /// Checks each brackets written in type `ty`, in `file` (§9.3): an agent or session type
+    /// takes no reply type, and no other type but a struct or alias that takes type
+    /// parameters takes a type in brackets.
     pub(super) fn reply_types(&mut self, file: FileId, ty: &ast::Type) {
         match &ty.kind {
             ast::TypeKind::List(item) | ast::TypeKind::Optional(item) => {
@@ -478,80 +474,38 @@ impl<'a> Checker<'a> {
                     self.reply_types(file, arg);
                 }
             }
-            ast::TypeKind::Applied { name, args } => match args.as_slice() {
-                [reply] => self.written_reply(file, ty.span, name, reply),
-                [first, ..] => self.many_replies(file, ty.span, name, first),
-                [] => {}
-            },
+            ast::TypeKind::Applied { name, args } => {
+                self.written_brackets(file, ty.span, name, args);
+            }
             _ => {}
         }
     }
 
     /// Reports the brackets after type `name`, in `file`, the whole type at `span`, holding
-    /// more than one type: an agent or session type takes one reply type, and any other
-    /// type is judged by its `first`, as one reply type would be (§9.3).
-    fn many_replies(&mut self, file: FileId, span: Span, name: &QName, first: &ast::Type) {
-        match self.named_type(file, name) {
-            Type::Agent(AgentKind::Declared(decl), _)
-            | Type::Session(AgentKind::Declared(decl), _)
-                if decl.reply =>
-            {
-                let shown = self.text(file, name.span);
-                self.push(
-                    file,
-                    Diagnostic::error(
-                        span,
-                        format!("{shown} takes one reply type in its brackets"),
-                    )
-                    .hint(format!("write the type its replies have: {shown}[T]")),
-                );
-            }
-            _ => self.written_reply(file, span, name, first),
-        }
-    }
-
-    /// Checks the reply type `reply` written after type `name`, in `file`, the whole type
-    /// at `span`. A fault inside `reply` is reported first and alone.
-    fn written_reply(&mut self, file: FileId, span: Span, name: &QName, reply: &ast::Type) {
+    /// the types `args` (§9.3): an agent or session type takes no reply type, so its brackets
+    /// are refused with the plain type to write, and any other type that takes none, as a
+    /// struct that takes no type parameters, takes no type in brackets. A fault inside `args`
+    /// is reported first and alone.
+    fn written_brackets(&mut self, file: FileId, span: Span, name: &QName, args: &[ast::Type]) {
         let before = self.diags.len();
-        self.reply_types(file, reply);
+        for arg in args {
+            self.reply_types(file, arg);
+        }
         if self.diags.len() > before {
             return;
         }
-        let named = self.named_type(file, name);
-        let note = match &named {
+        let shown = self.text(file, name.span);
+        let diag = match self.named_type(file, name) {
             // The resolver reported the name.
             Type::Unknown => return,
-            Type::Agent(AgentKind::Declared(decl), _)
-            | Type::Session(AgentKind::Declared(decl), _)
-                if decl.reply =>
-            {
-                let ty = self.written_type(file, reply);
-                if ty == Type::String || ty == Type::Unknown {
-                    return;
-                }
-                if let Err(Misfit::Data(at)) = self.shape(&ty, &mut Defs::default()) {
-                    self.push(file, not_data(REPLY_LEAD, reply.span, at, &ty));
-                }
-                return;
+            Type::Agent(_) | Type::Session(_) => {
+                Diagnostic::error(span, format!("{shown}{TAKES_NO_REPLY_TYPE}"))
+                    .hint(format!("write {shown}"))
             }
-            Type::Agent(kind, _)
-            | Type::Reply(kind @ AgentKind::Plugin { .. })
-            | Type::Session(kind @ AgentKind::Declared(_), _) => Some(kind_replies_with_text(kind)),
-            _ => None,
+            _ => Diagnostic::error(span, format!("{shown} takes no type in brackets"))
+                .hint("drop the brackets and their type"),
         };
-        let message = match agent::or_kinds(self.program.agents, |d| d.reply) {
-            kinds if kinds.is_empty() => "this type has no reply type".to_owned(),
-            kinds => format!(
-                "only {} agent or session type has a reply type",
-                article(&kinds)
-            ),
-        };
-        let mut diag = Diagnostic::error(span, message);
-        if let Some(note) = note {
-            diag = diag.note(note);
-        }
-        self.push(file, diag.hint("drop the brackets and their type"));
+        self.push(file, diag);
     }
 
     /// The shape of reply type `ty`, each struct and enum with a member that carries values

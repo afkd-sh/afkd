@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use super::{short_of, EntryDoc, PackageDoc};
-use crate::ast::{doc_text, Decl, DeclValue, DefKind, Item, Proc};
+use crate::ast::{doc_text, Decl, DeclValue, Item, Proc};
 use crate::check::Checked;
 use crate::diag::Span;
 use crate::doc::proc_description;
@@ -285,11 +285,6 @@ impl Cx<'_, '_> {
                 let mut kind = def.kind.as_str().to_owned();
                 if let Some(arg) = &def.arg {
                     kind = format!("{kind}({})", self.text(arg.span));
-                }
-                if def.kind == DefKind::Agent {
-                    if let Some(ret) = &def.ret {
-                        kind = format!("{kind} -> {}", self.text(ret.span));
-                    }
                 }
                 let signature = format!("{q}{name} :: {kind}");
                 let full = format!(

@@ -206,10 +206,11 @@ pub struct AliasDecl {
 }
 
 /// A definition: its kind, the kind argument in parentheses, and its settings. An agent is
-/// declared as a block, `agent(claude) -> T { … }`, in every block (reference §7.1). The
-/// call `claude.agent[T](…)` is kept only so the load can refuse `name :: claude.agent(…)`:
+/// declared as a block, `agent(claude) { … }`, in every block (reference §7.1). The
+/// call `claude.agent(…)` is kept only so the load can refuse `name :: claude.agent(…)`:
 /// an agent declared with `::` is a block. A block written as a local's value,
-/// `x := agent(claude) { … }`, is read as a block, so it is refused once.
+/// `x := agent(claude) { … }`, is read as a block, so it is refused once. An agent takes no
+/// reply type: one written after `->` or in the call's brackets is kept only to be refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Definition {
     /// `queue`, `jail`, `agent` or `service`.
@@ -220,12 +221,12 @@ pub struct Definition {
     /// `claude.agent(…)`, `kanban.fast` in `agent(kanban.fast)` and `kanban.fast_agent(…)`,
     /// spanning a call's callee.
     pub arg: Option<QName>,
-    /// The `-> T` of an agent's block or the `[T]` of its call, the type of its reply; none
-    /// is `str`.
+    /// The `-> T` of an agent's block or the `[T]` of its call, as written: an agent takes no
+    /// reply type, so the checker refuses it (reference §7.1).
     pub ret: Option<Type>,
     /// The settings; a bare `queue`, a bare `agent(kind)` and an agent's call have none.
     pub body: Option<Body>,
-    /// The call that makes an agent, as written: `claude.agent[T](model="opus")`. Boxed, so
+    /// The call that makes an agent, as written: `claude.agent(model="opus")`. Boxed, so
     /// no definition grows.
     pub call: Option<Box<Expr>>,
     /// Whether it is an agent's block written as a local's value, `x := agent(claude) { … }`,
@@ -323,7 +324,7 @@ pub(crate) fn kind_written(
     }
 }
 
-/// The parts of a call that makes an agent, as written: `claude.agent[T](…)`,
+/// The parts of a call that makes an agent, as written: `claude.agent(…)`,
 /// `kanban.fast_agent(…)` (reference §7.1).
 #[derive(Debug, Clone, Copy)]
 pub struct AgentCallee<'a> {
@@ -338,7 +339,8 @@ pub struct AgentCallee<'a> {
     pub member: Span,
     /// From the leaf to the member's end: `claude.agent`.
     pub callee: Span,
-    /// The reply type in brackets, as written; none without them.
+    /// The brackets after the member, as written, which an agent takes none of (§9.3): kept
+    /// only so the checker can refuse them; none without them.
     pub reply: Option<&'a Expr>,
     /// The call's arguments.
     pub args: &'a [Arg],
@@ -376,7 +378,7 @@ pub fn makes_agent(member: &str) -> bool {
 }
 
 /// The parts of `expr` when it is a call that makes an agent by its shape: `<leaf>.agent(…)`
-/// or `<leaf>.<kind>_agent(…)`, with or without a reply type in brackets. Whether the leaf
+/// or `<leaf>.<kind>_agent(…)`, with or without the brackets it is refused for. Whether the leaf
 /// is an agent package or a plugin is the resolver's to judge.
 #[must_use]
 pub fn agent_callee(expr: &Expr) -> Option<AgentCallee<'_>> {
@@ -613,10 +615,10 @@ pub enum TypeKind {
     /// handle type such as `kanban.Card`, or a user struct, enum or type alias,
     /// bare (`Repo`) or of another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
-    /// A named type with types in brackets: an agent, session or reply type and the type of
-    /// its reply's value, `claude.Agent[list[Bad_File]]` (reference §7.3), or a struct that
-    /// takes type parameters with its types, `Pair[int, str]` (§2.5). The checker judges
-    /// which the name is and how many types it takes.
+    /// A named type with types in brackets: a struct or an alias that takes type parameters
+    /// with its types, `Pair[int, str]` (§2.5), or, written and refused, an agent or session
+    /// type with a reply type, `claude.Agent[list[Bad_File]]` (reference §7.3). The checker
+    /// judges which the name is and how many types it takes.
     Applied {
         /// The named type; boxed, so no type grows.
         name: Box<QName>,

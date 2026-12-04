@@ -17,8 +17,8 @@ use afkd_lang::schema::{
 use afkd_lang::types::Type;
 use afkd_lang::{
     lower, semantically_eq, CheckOptions, Config, Copies, Evaluation, InstalledPlugin, LoadOptions,
-    PluginConfig, PluginShape, PoolSpec, QueuePriority, ReplyShape, ResolveOptions, SettingsEntry,
-    SettingsTree, SettingsValue, Shape, StripSpans,
+    PluginConfig, PluginShape, PoolSpec, QueuePriority, ResolveOptions, SettingsEntry,
+    SettingsTree, SettingsValue, StripSpans,
 };
 
 use crate::support;
@@ -994,14 +994,14 @@ triage :: service(tracker) {
 #[test]
 fn an_agent_a_call_makes_lowers_to_the_model_its_arguments_write() {
     // §9.1, §9.2: each argument is the setting its name is, a member the word it names and a
-    // list its items, a constant's value read at load; the bracketed reply type is the
-    // shape the reply decodes into. The model is written out by hand.
+    // list its items, a constant's value read at load; the agent holds no reply type, a call
+    // names its own. The model is written out by hand.
     let config = v2(
         r#"import "ai:claude"
 
 GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
 
-counter :: agent(claude) -> int {
+counter :: agent(claude) {
   model           "opus — 日本"
   timeout         20m
   effort          High
@@ -1058,13 +1058,8 @@ counter :: agent(claude) -> int {
         "a compiled-in kind sends the plugin none"
     );
     assert_eq!(
-        counter.reply,
-        Some(ReplyShape {
-            shown: "int".to_owned(),
-            root: Shape::Int,
-            structs: Vec::new(),
-            enums: Vec::new(),
-        })
+        counter.reply, None,
+        "an agent takes no reply type: each call names its own"
     );
 }
 

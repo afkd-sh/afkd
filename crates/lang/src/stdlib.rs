@@ -62,10 +62,10 @@ enum StdTy {
     FsStat,
     ProcessResult,
     Scope,
-    /// An agent of the package's kind, whatever its reply type.
+    /// An agent of the package's kind.
     Agent,
-    /// A session with an agent of the package's kind, which replies with the type the
-    /// call's `Agent` argument does.
+    /// A session with an agent of the package's kind: each call on it names its own reply
+    /// type.
     Session,
     /// A list, map or string.
     Sized,
@@ -174,10 +174,8 @@ impl StdTy {
     /// The type, in a function of `agent`'s package if any: an [`Agent`](Self::Agent) or a
     /// [`Session`](Self::Session) is of that package's kind.
     fn ty(self, agent: Option<&'static AgentDecl>) -> Type {
-        let declared = |made: fn(AgentKind, Box<Type>) -> Type| {
-            agent.map_or(Type::Unknown, |decl| {
-                made(AgentKind::Declared(decl), Box::new(Type::Unknown))
-            })
+        let declared = |made: fn(AgentKind) -> Type| {
+            agent.map_or(Type::Unknown, |decl| made(AgentKind::Declared(decl)))
         };
         match self {
             Self::Int => Type::Int,
@@ -811,10 +809,7 @@ const SESSION_FN: StdFn = fun(
     None,
     SESSION,
     &[
-        pos("agent", StdTy::Agent).described(
-            "The agent of the package's kind to converse with, whose reply type the session \
-             replies with.",
-        ),
+        pos("agent", StdTy::Agent).described("The agent of the package's kind to converse with."),
         named_default("key", StdTy::OptStr, "nil").described(
             "The key that names the conversation, `nil` by default, which makes a new one; a \
              key resumes the conversation made under it. A key must not be empty.",
@@ -823,7 +818,7 @@ const SESSION_FN: StdFn = fun(
     Some(StdTy::Session),
     "makes or resumes a conversation with an agent of the package's kind (§7.5)",
 )
-.giving("A session with the agent, which replies with the agent's reply type.")
+.giving("A session with the agent, each of whose turns names its reply type at the call.")
 .faulting(&["<fn>: the key is empty"]);
 
 /// The retired name of [`SESSION`], which is an error naming it.
@@ -3439,13 +3434,17 @@ mod tests {
                 )],
                 "{kind}.session's key is named-only"
             );
-            let own = Type::Agent(
-                AgentKind::Declared(agent::find(agents, kind).unwrap()),
-                Box::new(Type::Unknown),
-            );
+            let own = Type::Agent(AgentKind::Declared(agent::find(agents, kind).unwrap()));
             assert!(
                 matches!(&sig.params[0].ty, ParamTy::Is(ty) if *ty == own),
                 "{kind}.session takes an agent of its own kind"
+            );
+            assert_eq!(
+                sig.rets,
+                [Type::Session(AgentKind::Declared(
+                    agent::find(agents, kind).unwrap()
+                ))],
+                "{kind}.session makes a plain session"
             );
             assert_eq!(
                 session_of(kind, SESSION_OPEN, agents).map(|f| (f.ns, f.name)),

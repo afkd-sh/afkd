@@ -1,10 +1,10 @@
 // case: fail
 // spec: 5.1, 7.1
 // An agent declared with `::` is its block: one made by the call is an error whose
-// hint writes the block, its kind in parentheses, its reply type after `->` and each named
-// argument as a setting, an enum's member as its word, a list as its items and a value over
-// more than one line as `…`. The error sits on the call's first line, its callee and
-// brackets, and the call is still bound and checked, so the agent is what it was.
+// hint writes the block, its kind in parentheses and each named argument as a setting, an
+// enum's member as its word, a list as its items and a value over more than one line as `…`.
+// The error sits on the call's first line, and the call is still bound and checked, so the
+// agent is what it was.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:bool"; import "std:int"
 import "ai:codex" as ai_codex
 import "@test/kanban"
@@ -21,12 +21,12 @@ run_check :: proc(path: str) -> str {
   "checked #{path}"
 }
 
-critic :: claude.agent[Verdict](model="opus", effort=High, timeout=30m) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write critic :: agent(claude) -> Verdict { model "opus"; effort High; timeout 30m }
+critic :: claude.agent(model="opus", effort=High, timeout=30m) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write critic :: agent(claude) { model "opus"; effort High; timeout 30m }
 reader :: claude.agent(allow=[ "Read", "Grep" ], deny=[ ]) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write reader :: agent(claude) { allow "Read", "Grep"; deny [ ] }
 checker :: claude.agent(tools=[ run_check ], session=Shared) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write checker :: agent(claude) { tools run_check; session Shared }
 quick :: claude.agent() // error: an agent declared with :: is a block: agent(claude) { … } // hint: write quick :: agent(claude)
 fast :: kanban.fast_agent(tier=Large) // error: an agent declared with :: is a block: agent(kanban.fast) { … } // hint: write fast :: agent(kanban.fast) { tier Large }
-lister :: ai_codex.agent[list[str]](model="gpt-5.1-codex", effort=Minimal) // error: an agent declared with :: is a block: agent(ai_codex) { … } // hint: write lister :: agent(ai_codex) -> list[str] { model "gpt-5.1-codex"; effort Minimal }
+lister :: ai_codex.agent(model="gpt-5.1-codex", effort=Minimal) // error: an agent declared with :: is a block: agent(ai_codex) { … } // hint: write lister :: agent(ai_codex) { model "gpt-5.1-codex"; effort Minimal }
 writer :: claude.agent( // error: an agent declared with :: is a block: agent(claude) { … } // hint: write writer :: agent(claude) { model …; allow "Read", "Bash(grep -r 日本 *)"; effort Low }
   model=(
     "opus"
@@ -41,10 +41,10 @@ writer :: claude.agent( // error: an agent declared with :: is a block: agent(cl
 site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
-    verdict: Verdict = ok(ask critic("review this")) ?? Verdict{ pass: false, notes: "" }
+    verdict: Verdict = ok(ask critic[Verdict]("review this")) ?? Verdict{ pass: false, notes: "" }
     $ echo "#{bool.to_str(verdict.pass)} #{ok(ask reader("r")) ?? ""} #{ok(ask checker("c")) ?? ""} #{ok(ask quick("q")) ?? ""}"
     $ echo "#{ok(ask fast("f")) ?? ""} #{ok(ask writer("w")) ?? ""}"
-    words: list[str] = ok(ask lister("name three")) ?? []
+    words: list[str] = ok(ask lister[list[str]]("name three")) ?? []
     $ echo "#{int.to_str(len(words))}"
   }
 }

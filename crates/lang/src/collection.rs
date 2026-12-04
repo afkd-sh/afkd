@@ -723,10 +723,12 @@ pub(crate) fn agent_moved(span: Span, decl: &AgentDecl, alias: Option<&str>) -> 
 
 /// Whether `diagnostic` is the error for a way of writing an agent that the checker
 /// recognises but the language does not have: an import as `vendor:<kind>`, a reply type
-/// written as `-> T` inside a type, a conversation opened with `session_open`, a local agent
-/// declared as a block, `x := agent(kind) { … }`, or an agent declared with `::` and made by
-/// its call, `name :: claude.agent(…)`, `agents` declaring the agent kinds. The repo's own
-/// files and examples must give none.
+/// written on an agent or a session, as the `-> T` of an agent block, the `[T]` of
+/// `claude.agent[T](…)`, the `[T]` of `claude.Agent[T]` or `claude.Session[T]`, or the
+/// `-> T` after a type, a conversation opened with `session_open`, a local agent declared as
+/// a block, `x := agent(kind) { … }`, or an agent declared with `::` and made by its call,
+/// `name :: claude.agent(…)`, `agents` declaring the agent kinds. The repo's own files and
+/// examples must give none.
 #[must_use]
 pub fn writes_a_retired_agent_spelling(diagnostic: &Diagnostic, agents: &[AgentDecl]) -> bool {
     let session_open = format!("has no value \"{}\"", stdlib::SESSION_OPEN);
@@ -738,6 +740,9 @@ pub fn writes_a_retired_agent_spelling(diagnostic: &Diagnostic, agents: &[AgentD
                 &format!("write import \"{}\"", decl.path),
             )
         }) || diagnostic.message == crate::parser::REPLY_ARROW
+            || diagnostic
+                .message
+                .ends_with(crate::check::TAKES_NO_REPLY_TYPE)
             || (diagnostic.message.starts_with("std package ")
                 && diagnostic.message.ends_with(&session_open))
             || [
@@ -1876,6 +1881,13 @@ mod tests {
         let error = Diagnostic::error;
         for (message, retired) in [
             (crate::parser::REPLY_ARROW, true),
+            ("an agent takes no reply type", true),
+            ("claude.Agent takes no reply type", true),
+            ("claude.Session takes no reply type", true),
+            ("scribe.Agent takes no reply type", true),
+            ("afkd.Run takes no type in brackets", false),
+            ("an agent takes a reply type", false),
+            ("a reply type is written in brackets", false),
             ("std package claude has no value \"session_open\"", true),
             ("std package cx has no value \"session_open\"", true),
             ("a local agent is made by a call: claude.agent(…)", true),
@@ -2316,7 +2328,7 @@ mod tests {
     fn checker_fields(ty: &Type) -> Vec<&'static str> {
         match ty {
             Type::Service => SERVICE_FIELDS.to_vec(),
-            Type::Agent(kind, _) | Type::Session(kind, _) => agent_fields(kind),
+            Type::Agent(kind) | Type::Session(kind) => agent_fields(kind),
             other => builtin_field(other, "").map_or_default(|(_, fields)| fields.to_vec()),
         }
     }

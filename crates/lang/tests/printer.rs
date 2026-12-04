@@ -1081,8 +1081,10 @@ maybe :: proc(
 }
 
 #[test]
-fn an_agents_reply_type_prints_in_its_calls_brackets() {
-    // The brackets hug the member and the reply type, as a list's do, with a redundant pair
+fn the_brackets_of_a_refused_agent_call_print_as_any_brackets_do() {
+    // The checker refuses brackets on the call that makes an agent, an agent takes no reply
+    // type (§9.3), but the printer formats what was written, so the file reads the same
+    // after: the brackets hug the member and the type, as a list's do, with a redundant pair
     // of parentheses dropped; a call short enough for one line joins it.
     assert_format_keeps_values(
         r#"import "ai:claude"
@@ -1108,15 +1110,13 @@ plain  :: claude.agent(model="opus — 日本")
 
 #[test]
 fn a_block_agent_prints_as_a_block() {
-    // A block agent stays a block: its reply type after `->`, one setting a line with the keys
-    // lined up as any body's, a bare list kept bare, and no braces for no body. A block written
-    // as a local's value keeps its `:=`, which the checker refuses.
+    // A block agent stays a block: one setting a line with the keys lined up as any body's, a
+    // bare list kept bare, and no braces for no body. A block written as a local's value keeps
+    // its `:=`, which the checker refuses.
     assert_format_keeps_values(
         r#"import "ai:claude"
 
-Bad_File :: struct { path: str, reason: str }
-
-critic :: agent(claude)->list[Bad_File] {
+critic :: agent(claude) {
   model "opus"
   effort High
   timeout 30m
@@ -1132,9 +1132,7 @@ go :: proc() -> str {
 "#,
         r#"import "ai:claude"
 
-Bad_File :: struct { path: str, reason: str }
-
-critic :: agent(claude) -> list[Bad_File] {
+critic :: agent(claude) {
   model   "opus"
   effort  High
   timeout 30m
@@ -1146,6 +1144,30 @@ quick :: agent(claude)
 go :: proc() -> str {
   writer := agent(claude) { model "haiku" }
   ok(ask writer("draft")) ?? ""
+}
+"#,
+    );
+}
+
+#[test]
+fn a_refused_block_reply_type_prints_after_its_arrow() {
+    // An agent takes no reply type (§9.3), and the checker refuses a block's `-> T`, but the
+    // printer formats what was written: the type stays after the arrow.
+    assert_format_keeps_values(
+        r#"import "ai:claude"
+
+Bad_File :: struct { path: str, reason: str }
+
+critic :: agent(claude)->list[Bad_File] {
+  model "opus — 日本"
+}
+"#,
+        r#"import "ai:claude"
+
+Bad_File :: struct { path: str, reason: str }
+
+critic :: agent(claude) -> list[Bad_File] {
+  model "opus — 日本"
 }
 "#,
     );
@@ -1189,9 +1211,11 @@ critic :: claude.agent(
 }
 
 #[test]
-fn a_written_agent_types_reply_type_prints_in_brackets() {
-    // The brackets hug the name and the reply type, as a list's do, and a redundant pair
-    // of parentheses is dropped; a `?` after the brackets needs none.
+fn the_brackets_after_an_agent_type_print_as_any_types_do() {
+    // An agent or session type takes no type in brackets (§9.3), and the checker refuses
+    // them, but the printer formats what was written: the brackets hug the name and the
+    // type, as a list's do, and a redundant pair of parentheses is dropped; a `?` after the
+    // brackets needs none.
     assert_format_keeps_values(
         r#"import "ai:claude"; import "ai:codex"
 

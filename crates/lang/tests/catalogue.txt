@@ -351,12 +351,12 @@ daemon.afk:2:25: error: an inline proc here returns at most one type
 daemon.afk:4:26: error: the brackets after claude.agent hold its reply type
   finder := claude.agent[1 + 2](model="sonnet")
                          ^^^^^
-  hint: write a type, as in claude.agent[list[Bad_File]](…)
+  hint: drop the brackets: claude.agent(…)
 == parser/reply_type_after_an_arrow ==
-daemon.afk:5:31: error: a reply type is written in brackets
+daemon.afk:5:31: error: a reply type is named at the call
 count :: proc(a: claude.Agent -> list[Bad_File]) -> int {
                               ^^^^^^^^^^^^^^^^^
-  hint: write claude.Agent[list[Bad_File]]
+  hint: write claude.Agent
 == parser/bang_written_as_a_type ==
 daemon.afk:2:6: error: `!` is written only after the `->` of a proc or a proc type
   x: ! = fail("日本 ✓")
@@ -2616,12 +2616,22 @@ daemon.afk:6:45: error: json.encode writes JSON data, not a duration
                                             ^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_not_json_data ==
-daemon.afk:5:28: error: a reply is JSON data, and Bad_File.when is a duration
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
-                           ^^^^^^^^^^^^^^
+daemon.afk:8:18: error: a reply is JSON data, and Bad_File.when is a duration
+  _ = ask finder[list[Bad_File]]("find — 探す")
+                 ^^^^^^^^^^^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+== check/agent_block_takes_no_reply_type ==
+daemon.afk:5:25: error: an agent takes no reply type
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+                        ^^^^^^^^^^^^^^^^^
+  hint: drop the -> and its type, and name it at each call: ask finder[list[Bad_File]](…)
+== check/agent_call_takes_no_reply_type ==
+daemon.afk:4:25: error: an agent takes no reply type
+  finder := claude.agent[int](model="sonnet")
+                        ^^^^^
+  hint: drop the brackets, and name the type at each call: ask finder[int](…)
 == check/reply_type_on_a_type_without_replies ==
-daemon.afk:3:20: error: only a claude or codex agent or session type has a reply type
+daemon.afk:3:20: error: afkd.Run takes no type in brackets
 count :: proc(run: afkd.Run[int]) -> int {
                    ^^^^^^^^^^^^^
   hint: drop the brackets and their type
@@ -2703,11 +2713,11 @@ Grow1[T] :: Grow2[Three[T, T, T]]
 daemon.afk:5:17: error: Slot takes 1 type: write Slot[…]
 open :: proc(s: Slot) -> int {
                 ^^^^
-== check/agent_takes_one_reply_type ==
-daemon.afk:3:20: error: claude.Agent takes one reply type in its brackets
+== check/agent_type_takes_no_reply_type ==
+daemon.afk:3:20: error: claude.Agent takes no reply type
 consult :: proc(a: claude.Agent[int, str]) -> int {
                    ^^^^^^^^^^^^^^^^^^^^^^
-  hint: write the type its replies have: claude.Agent[T]
+  hint: write claude.Agent
 == check/generic_decode_not_data ==
 daemon.afk:8:6: error: json.decode in parse reads JSON data, not a duration
   ok(parse[duration]("1")) ?? 0s
@@ -2774,14 +2784,14 @@ daemon.afk:5:3: error: an agent's own tools go in allow
   hint: write allow "Read", "Grep — 日本"
 == check/top_level_agent_call ==
 daemon.afk:5:11: error: an agent declared with :: is a block: agent(claude) { … }
-critic :: claude.agent[Verdict](model="opus", effort=High, allow=[ "Read", "Grep — 日本" ])
-          ^^^^^^^^^^^^^^^^^^^^^
-  hint: write critic :: agent(claude) -> Verdict { model "opus"; effort High; allow "Read", "Grep — 日本" }
+critic :: claude.agent(model="opus", effort=High, allow=[ "Read", "Grep — 日本" ])
+          ^^^^^^^^^^^^
+  hint: write critic :: agent(claude) { model "opus"; effort High; allow "Read", "Grep — 日本" }
 == check/local_agent_block ==
 daemon.afk:6:13: error: a local agent is made by a call: claude.agent(…)
-  finder := agent(claude) -> list[Bad_File] {
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write finder := claude.agent[list[Bad_File]](model="sonnet", effort=High, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
+  finder := agent(claude) {
+            ^^^^^^^^^^^^^
+  hint: write finder := claude.agent(model="sonnet", effort=High, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
 == check/agent_call_outside_a_local ==
 daemon.afk:8:16: error: claude.agent(…) makes an agent only as the value of a := local
   return count(claude.agent(model=model))
@@ -2798,10 +2808,9 @@ daemon.afk:4:13: error: unknown name "High"
             ^^^^
   hint: did you mean claude.Effort.High?
 == check/plugin_agent_declares_a_reply_type ==
-daemon.afk:3:28: error: only a claude or codex agent declares its reply type
+daemon.afk:3:25: error: an agent takes no reply type
 writer :: agent(scribe) -> list[str] { model "scribe-2" }
-                           ^^^^^^^^^
-  note: an agent of a plugin's worker kind replies with text
+                        ^^^^^^^^^^^^
   hint: drop the -> and its type
 == check/plugin_agent_call_names_a_reply_type ==
 daemon.afk:6:18: error: only a claude or codex agent declares its reply type

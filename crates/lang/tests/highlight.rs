@@ -250,7 +250,7 @@ fn a_body_header_paints_its_constant_and_its_struct_as_names() {
 fn an_agent_block_names_its_kind_as_a_service_does() {
     // `agent(kind)` paints the word as structure and its kind as a name, as `service(kind)`
     // does; after a `.`, `claude.agent(…)` is a package's member and keeps the ink.
-    let src = "critic :: agent(claude) -> Verdict {\n  model \"opus — 日本\"\n}\nfast :: agent(kanban.fast)\n\
+    let src = "critic :: agent(claude) {\n  model \"opus — 日本\"\n}\nfast :: agent(kanban.fast)\n\
                go :: proc() {\n  writer := claude.agent(model=\"haiku\")\n}\n";
     assert_eq!(role_of(src, "agent", 0), Role::Structure);
     assert_eq!(role_of(src, "claude", 0), Role::Identity);

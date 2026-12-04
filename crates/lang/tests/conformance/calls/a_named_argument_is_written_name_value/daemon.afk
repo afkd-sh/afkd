@@ -29,12 +29,12 @@ paced :: proc(pause: duration) -> str {
 
 pick :: proc(model: str) -> int {
   effort: claude.Effort = High
-  ag := claude.agent[int](
+  ag := claude.agent(
     model=model,
     effort=effort,
     timeout=30s,
   )
-  match ask ag("pick a number", timeout=2m, effort=effort) {
+  match ask ag[int]("pick a number", timeout=2m, effort=effort) {
     Ok(n) => n
     Err(e) => fail("no number: #{e.message}")
   }

@@ -255,8 +255,9 @@ consult :: proc(a: claude.Agent, prompt: str) -> str {
 }
 ```
 
-`Ok` holds the agent's final message, a `str`, unless the agent declares the type of
-its reply in brackets after the call's name, `claude.agent[T](…)`. afkd then hands the agent's CLI a JSON schema of the type, and
+`Ok` holds the agent's final message, a `str`, unless the call names the type of its
+reply in brackets after the agent's name, `ask finder[T](…)`: an agent takes no reply type, each
+call writes its own. afkd then hands the agent's CLI a JSON schema of the type, and
 `Ok` holds that type. A reply that does not fit is an `Err` that says where: `the reply
 does not fit list[Bad_File]: value[1].path is a number, not a string`:
 
@@ -264,10 +265,10 @@ does not fit list[Bad_File]: value[1].path is a number, not a string`:
 ```conf
 Bad_File :: struct { path: str, reason: str }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
 
 audit :: proc() -> int {
-  match ask finder("Find every invalid file in the dir.") {
+  match ask finder[list[Bad_File]]("Find every invalid file in the dir.") {
     Ok(files) => {
       for bad in files {
         $ echo #{bad.path}: #{bad.reason}
@@ -327,9 +328,9 @@ review :: proc(chat: claude.Session) {
 `claude.session(agent, key=key)` resumes the conversation kept under `key` for this
 service and agent, or starts it: the same key space as the setting, so a key of `shared`
 is the conversation `session=Shared` keeps, and an empty key fails the run. Its signature is
-`claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]`, the key
+`claude.session(agent: claude.Agent, ~key: str? = nil) -> claude.Session`, the key
 named-only: without a key, or with `nil`, the conversation is the run's own. An ask of a session, `ask chat(prompt)`, is an ask of its agent — same
-result type, timeout and failure rules — that continues the conversation, whatever the
+result type, timeout and failure rules, each turn naming its own reply type, `ask chat[T](prompt)` — that continues the conversation, whatever the
 agent's setting, and `chat.cost`, `chat.turns` and `chat.duration` sum its calls. A `claude.Session` (or `codex.Session`) is a handle: copies are one
 conversation, it can be passed, returned and stored, `==` is true for the same agent and
 key, and it does not interpolate. Calls on one conversation take turns, so two `parallel`

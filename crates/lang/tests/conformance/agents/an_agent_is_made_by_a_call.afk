@@ -1,7 +1,7 @@
 // case: check
 // spec: 7.1, 7.2, 7.3, 5.2, 5.4
 // A call makes an agent: `claude.agent(…)` and `codex.agent(…)`, its settings named
-// arguments and its reply type in brackets. The call is code: an enum setting takes
+// arguments, and no reply type: a call to the agent names its own. The call is code: an enum setting takes
 // `High` or a `claude.Effort` a constant or a parameter holds, and an agent block
 // takes the bare word. A list setting takes a list. `::` makes no constant by the call:
 // the call is the value of a `:=` local, which is passed, called and given to
@@ -16,7 +16,7 @@ GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
 THOROUGH :: claude.Effort.High
 
 plain :: agent(claude)
-finder :: agent(claude) -> list[Bad_File] {
+finder :: agent(claude) {
   model           "sonnet"
   timeout         20m
   effort          THOROUGH
@@ -26,29 +26,29 @@ finder :: agent(claude) -> list[Bad_File] {
   deny            GIT_WRITES
   skills          [ ]
 }
-text :: agent(claude) -> str { model "opus — 日本" }
-maybe :: agent(claude) -> Report? { effort Xhigh }
-deep :: agent(codex) -> map[str, list[Bad_File?]] { model "gpt-5.1-codex"; effort Minimal }
-counter :: agent(codex) -> int { timeout 90s }
+text :: agent(claude) { model "opus — 日本" }
+maybe :: agent(claude) { effort Xhigh }
+deep :: agent(codex) { model "gpt-5.1-codex"; effort Minimal }
+counter :: agent(codex) { timeout 90s }
 
-count :: proc(a: claude.Agent[list[Bad_File]], _effort: claude.Effort = High) -> int {
-  len(ok(ask a("find every invalid file in the dir — 日本 ✓")) ?? [])
+count :: proc(a: claude.Agent, _effort: claude.Effort = High) -> int {
+  len(ok(ask a[list[Bad_File]]("find every invalid file in the dir — 日本 ✓")) ?? [])
 }
 
-audit :: proc(card: str) -> claude.Session[list[Bad_File]] {
+audit :: proc(card: str) -> claude.Session {
   claude.session(finder, key="#{card}/files")
 }
 
 site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
-    critic := claude.agent[Level](effort=Low, model="haiku")
-    level: Level = ok(ask critic("how bad is it?")) ?? Low
+    critic := claude.agent(effort=Low, model="haiku")
+    level: Level = ok(ask critic[Level]("how bad is it?")) ?? Low
     said: str = ok(ask plain("hi ✓")) ?? ""
     same: str = ok(ask text("hi")) ?? ""
-    report := ok(ask maybe("report"))
-    nested := ok(ask deep("nest")) ?? { }
-    n: int = ok(ask counter("how many?")) ?? 0
+    report := ok(ask maybe[Report?]("report"))
+    nested := ok(ask deep[map[str, list[Bad_File?]]]("nest")) ?? { }
+    n: int = ok(ask counter[int]("how many?")) ?? 0
     total := count(finder) + n
     chat := claude.session(finder)
     kept := audit("card — カード ✓")

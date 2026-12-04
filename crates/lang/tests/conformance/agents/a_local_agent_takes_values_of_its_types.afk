@@ -3,7 +3,8 @@
 // A local made by a call, `writer := claude.agent(…)`, is an agent whose arguments may be
 // any values of their types: a model the code picked, a `claude.Effort` a local or a field
 // holds, a duration a parameter passed, a plugin kind's settings alike. It is passed as a
-// `claude.Agent[T]`, called with its reply type, and given to `claude.session` with no key.
+// `claude.Agent`, called with the reply type of that call, and given to `claude.session` with
+// no key.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 
 import "@test/scribe"
@@ -12,22 +13,22 @@ Bad_File :: struct { path: str, reason: str }
 
 Plan :: struct { effort: claude.Effort }
 
-count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  len(ok(ask a("find every invalid file in the dir — 日本 ✓")) ?? [])
+count :: proc(a: claude.Agent) -> int {
+  len(ok(ask a[list[Bad_File]]("find every invalid file in the dir — 日本 ✓")) ?? [])
 }
 
 pick :: proc(model: str, t: duration, plan: Plan) -> str {
   effort := claude.Effort.High
   e2: claude.Effort = Low
   writer := claude.agent(model=model, effort=effort)
-  finder := claude.agent[list[Bad_File]](model=model, effort=e2, timeout=t)
+  finder := claude.agent(model=model, effort=e2, timeout=t)
   planned := claude.agent(effort=plan.effort)
-  sums := codex.agent[int](model=model, timeout=t)
+  sums := codex.agent(model=model, timeout=t)
   notes := scribe.agent(model=model)
   thinker := scribe.deep_agent(tier=Small, timeout=t)
   chat := claude.session(writer)
 
-  n := count(finder) + (ok(ask sums("add 2 and 3")) ?? 0)
+  n := count(finder) + (ok(ask sums[int]("add 2 and 3")) ?? 0)
   _ = ask chat("remember #{int.to_str(n)}")
   _ = ask planned("plan it")
   _ = ask notes("draft")

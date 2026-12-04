@@ -2,19 +2,19 @@
 // spec: 12.4, 7.1
 // An agent kind imported as `vendor:<kind>` is the unknown collection `vendor` at the whole
 // import, whose hint is the `ai` import to write in its place, `as` and all. The import
-// still binds the kind's package, so the agents of both kinds, a typed one, its session and
-// its call's result report nothing more.
+// still binds the kind's package, so the agents of both kinds, a call that names its reply
+// type, a session and its call's result report nothing more.
 import "afkd"; import "svc:manual"; import "std:int"
 import "vendor:claude" // error: unknown collection "vendor" // hint: write import "ai:claude"
 import "vendor:codex" as cx // error: unknown collection "vendor" // hint: write import "ai:codex" as cx
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
 reviewer :: agent(cx) { model "gpt-5.1-codex" }
 
-count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  len(ok(ask a("find every invalid file — 日本 ✓")) ?? [])
+count :: proc(a: claude.Agent) -> int {
+  len(ok(ask a[list[Bad_File]]("find every invalid file — 日本 ✓")) ?? [])
 }
 
 site :: service(manual) {
@@ -22,6 +22,6 @@ site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     notes := claude.session(finder, key="files")
     review: result[str, cx.Error] = ask reviewer("review #{int.to_str(count(finder))} files")
-    $ echo "#{int.to_str(len(ok(ask notes("again")) ?? []))} #{ok(review) ?? ""}"
+    $ echo "#{int.to_str(len(ok(ask notes[list[Bad_File]]("again")) ?? []))} #{ok(review) ?? ""}"
   }
 }

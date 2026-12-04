@@ -62,6 +62,7 @@ use crate::types::{
 use generic::{type_param_hint, Reading};
 use instance::GenericSites;
 pub(crate) use instance::{names_proc, ProcInstances};
+pub(crate) use reply::TAKES_NO_REPLY_TYPE;
 use settings::call_sig;
 pub(crate) use settings::{find_kind, FoundKind, CONSTANT_AGENT_CALL, LOCAL_AGENT_BLOCK};
 use shown::ShownTypes;
@@ -97,9 +98,6 @@ pub struct Checked {
     /// The callee of each `math.sum` over a `list[float]` (§14.15), by file and span: an
     /// empty list sums to `0.0` there, not `0`.
     pub(crate) float_sums: HashSet<(FileId, Span)>,
-    /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
-    /// name: what the IR builder hands the engine to decode a reply with.
-    pub(crate) agent_replies: HashMap<(FileId, Span), ReplyShape>,
     /// The reply type each asked call names, `ask critic[T](prompt)` (§9.3), by the whole
     /// callee's file and span, `critic[T]`: its shape, or `None` for text, `[str]`. A call that
     /// names none is not in it.
@@ -448,8 +446,6 @@ struct Checker<'a> {
     /// The leaves of each `+` in `join_operands` that joins strings, by file and span,
     /// each with its type: the `+` above reports one error for the whole chain.
     joins: HashMap<(FileId, Span), Vec<(&'a Expr, Type)>>,
-    /// The shape of each agent's reply that is not text, by the agent's file and name.
-    agent_replies: HashMap<(FileId, Span), ReplyShape>,
     /// The reply type each asked call names, by the whole callee's file and span.
     call_replies: HashMap<(FileId, Span), Option<ReplyShape>>,
     /// Each local a call makes an agent for, by its file and name, with the block that
@@ -1000,9 +996,8 @@ enum Callee<'a> {
 struct Bound<'a> {
     /// The argument each parameter got.
     args: Vec<Option<&'a Arg>>,
-    /// The type a return follows: the reply type of the agent passed for a parameter that
-    /// takes an agent of any reply type, the int or float a number parameter got (§14.15),
-    /// the type a type parameter names (§3.7), or the type of a JSON data argument (§14.10).
+    /// The type a return follows: the int or float a number parameter got (§14.15), the
+    /// type a type parameter names (§3.7), or the type of a JSON data argument (§14.10).
     follows: Option<Type>,
     /// The type of the list, map or string a prelude call was passed (§14.1).
     collection: Option<Type>,
@@ -1117,7 +1112,6 @@ impl<'a> Checker<'a> {
             load_fallback_fails: HashSet::new(),
             join_operands: HashSet::new(),
             joins: HashMap::new(),
-            agent_replies: HashMap::new(),
             call_replies: HashMap::new(),
             made_agents: HashMap::new(),
             decode_shapes: HashMap::new(),
@@ -1625,10 +1619,10 @@ impl<'a> Checker<'a> {
             }
             DeclValue::Def(def) => {
                 self.def_settings(sc, decl, def);
-                // A block written as a local's value is refused with its reply type in the
-                // call to write.
+                // An agent takes no reply type: a block's `-> T` and a `::` call's brackets
+                // are refused. A block written as a local's value is refused whole.
                 if def.kind == DefKind::Agent && !def.colon_eq {
-                    self.agent_reply(sc.file, decl, def);
+                    self.agent_takes_no_reply(sc.file, decl, def);
                 }
                 if let (DefKind::Service, Some(body)) = (def.kind, &def.body) {
                     self.slot_wrap(sc, decl, body);
@@ -2300,9 +2294,9 @@ impl<'a> Checker<'a> {
             DefKind::Queue => Type::Queue,
             DefKind::Sandbox => Type::Sandbox,
             DefKind::Service => Type::Service,
-            DefKind::Agent => self.agent_kind(decl, def).map_or(Type::Unknown, |kind| {
-                Type::Agent(kind, Box::new(self.agent_reply_type(decl, def)))
-            }),
+            DefKind::Agent => self
+                .agent_kind(decl, def)
+                .map_or(Type::Unknown, Type::Agent),
         }
     }
 
@@ -7082,7 +7076,7 @@ impl<'a> Checker<'a> {
             Type::Reply(_) if field == "value" => (Some(Type::String), &[]),
             Type::Reply(kind) => return self.plugin_reply_field(sc, ty, kind, name),
             Type::Service => ((field == "name").then_some(Type::String), &SERVICE_FIELDS),
-            Type::Agent(kind, _) | Type::Session(kind, _) => {
+            Type::Agent(kind) | Type::Session(kind) => {
                 if let Some(found) = agent_field(kind, field) {
                     return (found, false);
                 }
@@ -7497,7 +7491,8 @@ impl<'a> Checker<'a> {
             }
             Callee::Agent(sig, found, _, kind) => {
                 self.agent_calls.insert((sc.file, callee.span));
-                // The call's own reply type takes the place of the agent's, in the result.
+                // The call's own reply type is the result's, when it names one; without,
+                // the call replies with text, or the plugin kind's Reply.
                 let shown = self.text(sc.file, callee.span);
                 let named =
                     reply.and_then(|index| self.call_reply(sc.file, whole, index, &kind, shown));
@@ -7613,11 +7608,6 @@ impl<'a> Checker<'a> {
                 .position(|p| matches!(p.ty, ParamTy::JsonData));
             if let (Some(arg), Some(ty)) = (at.and_then(|i| bound.args[i]), &bound.follows) {
                 self.encode_source(sc, callee.span, &arg.value, shown, ty);
-            }
-        } else if let [Type::Session(_, open)] = rets.as_mut_slice() {
-            // A session replies with the type the agent it is opened on replies with (§9.5).
-            if let Some(reply) = bound.follows {
-                **open = reply;
             }
         } else if let Some(f) = std.filter(StdFn::returns_its_number) {
             // An empty `list[float]` sums to `0.0`, which the IR builder, having no types, is
@@ -8034,14 +8024,14 @@ impl<'a> Checker<'a> {
         let shown = self.text(sc.file, callee.span);
         match ty {
             Type::Unknown | Type::Never => Callee::Open,
-            Type::Agent(kind, reply) => self.agent_callee(&kind, *reply, Askable::Agent),
-            Type::Session(kind, reply) => self.agent_callee(&kind, *reply, Askable::Session),
+            Type::Agent(kind) => self.agent_callee(&kind, Askable::Agent),
+            Type::Session(kind) => self.agent_callee(&kind, Askable::Session),
             Type::Proc(sig) => {
                 self.value_calls.insert((sc.file, callee.span));
                 Callee::Value(sig)
             }
             Type::Optional(ref inner)
-                if matches!(**inner, Type::Proc(_) | Type::Agent(..) | Type::Session(..)) =>
+                if matches!(**inner, Type::Proc(_) | Type::Agent(_) | Type::Session(_)) =>
             {
                 self.push(
                     sc.file,
@@ -8519,11 +8509,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The callee of a call to an agent or a session of `kind` that replies with `reply`
-    /// (§9.3).
-    fn agent_callee(&self, kind: &AgentKind, reply: Type, what: Askable) -> Callee<'a> {
+    /// The callee of a call to an agent or a session of `kind` (§9.3): it replies with text,
+    /// or the plugin kind's Reply, unless the call's brackets name a type.
+    fn agent_callee(&self, kind: &AgentKind, what: Askable) -> Callee<'a> {
         let found = self.agent_kind_found(kind);
-        let reply = agent_result(kind, reply, found.as_ref());
+        let reply = agent_result(kind, found.as_ref());
         let sig = call_sig(found.as_ref(), reply, self.program.agents);
         Callee::Agent(Rc::new(sig), found, what, kind.clone())
     }
@@ -8540,7 +8530,7 @@ impl<'a> Checker<'a> {
             // Typed as the value it is, so the call counts as a use of the agent (§9.6).
             DeclValue::Def(def) if def.kind == DefKind::Agent => {
                 match self.expr(sc, callee, None, VALUE) {
-                    Type::Agent(kind, reply) => self.agent_callee(&kind, *reply, Askable::Agent),
+                    Type::Agent(kind) => self.agent_callee(&kind, Askable::Agent),
                     _ => Callee::Open,
                 }
             }
@@ -8874,12 +8864,7 @@ impl<'a> Checker<'a> {
                             callee: shown,
                         },
                     );
-                    arg_types[i] = Some(got.clone());
-                    if let (Type::Agent(_, any), Type::Agent(_, value)) = (ty, got) {
-                        if **any == Type::Unknown {
-                            follows = Some(*value);
-                        }
-                    }
+                    arg_types[i] = Some(got);
                 }
                 ParamTy::Key => {
                     let key = key.as_ref().unwrap_or(&Type::Unknown);
@@ -10130,7 +10115,6 @@ impl<'a> Checker<'a> {
             value_calls: self.value_calls,
             agent_calls: self.agent_calls,
             float_sums: self.float_sums,
-            agent_replies: self.agent_replies,
             call_replies: self.call_replies,
             made_agents: self.made_agents,
             decode_shapes: self.decode_shapes,
@@ -10343,15 +10327,14 @@ fn lexes_as(text: &str, ty: &Type) -> bool {
         )
 }
 
-/// What a call to an agent or a session of `kind` that replies with `reply` returns
-/// (§9.3): a result of the reply's value and the kind's error. An agent of a kind declared
-/// with a reply replies with `reply`, one declared without with text; an agent of a
-/// plugin's worker kind replies with its reply type when its manifest declares reply
-/// fields, else with text; `found` is `None` for a plugin with no schema, reported
-/// elsewhere, whose reply is open.
-fn agent_result(kind: &AgentKind, reply: Type, found: Option<&FoundKind>) -> Type {
+/// What a call without brackets to an agent or a session of `kind` returns (§9.3): a result
+/// of the reply's value and the kind's error. An agent of a declared kind replies with
+/// text; an agent of a plugin's worker kind replies with its reply type when its manifest
+/// declares reply fields, else with text; `found` is `None` for a plugin with no schema,
+/// reported elsewhere, whose reply is open. A call's own `[T]` takes the place of the
+/// value, as [`Checker::call_reply`] reads it.
+fn agent_result(kind: &AgentKind, found: Option<&FoundKind>) -> Type {
     let value = match (kind, found) {
-        (AgentKind::Declared(decl), _) if decl.reply => reply,
         (AgentKind::Plugin { .. }, Some(found)) if !found.schema.reply.is_empty() => {
             Type::reply(kind.clone())
         }

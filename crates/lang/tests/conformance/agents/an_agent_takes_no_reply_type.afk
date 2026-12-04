@@ -1,0 +1,29 @@
+// case: fail
+// spec: 7.1, 7.4
+// An agent takes no reply type, a call names its own (`ask finder[T](prompt)`): a block's
+// `-> T` is an error from the arrow to the type's end, and the brackets of the call that makes
+// an agent, `claude.agent[T](…)` and `codex.agent[T](…)`, are an error at the brackets, for a
+// constant, a local and a plugin's kind alike. The hint of a claude or codex agent writes the
+// call with the agent's name and the type as written, `ask counter[int](…)`; a plugin's kind
+// takes no reply type at its calls, so its hint only drops the type. The agent is still what
+// it was, so its calls report nothing more.
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
+import "@test/scribe"
+
+Bad_File :: struct { path: str, reason: str }
+
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" } // error: an agent takes no reply type // hint: drop the -> and its type, and name it at each call: ask finder[list[Bad_File]](…)
+counter :: agent(codex) -> int // error: an agent takes no reply type // hint: drop the -> and its type, and name it at each call: ask counter[int](…)
+critic :: claude.agent[Bad_File](model="opus") // error: an agent declared with :: is a block: agent(claude) { … } // hint: write critic :: agent(claude) { model "opus" } // error: an agent takes no reply type // hint: drop the brackets, and name the type at each call: ask critic[Bad_File](…)
+
+site :: service(manual) {
+  jail unconfined
+  on_run proc(_run: afkd.Run) {
+    files := ok(ask finder[list[Bad_File]]("find every invalid file — 日本 ✓")) ?? []
+    n := ok(ask counter[int]("how many?")) ?? 0
+    local := claude.agent[int](model="haiku") // error: an agent takes no reply type // hint: drop the brackets, and name the type at each call: ask local[int](…)
+    other := codex.agent[list[str]](effort=Low) // error: an agent takes no reply type // hint: drop the brackets, and name the type at each call: ask other[list[str]](…)
+    plugin := scribe.agent[str](model="scribe-2") // error: an agent takes no reply type // hint: drop the brackets
+    $ echo "#{int.to_str(len(files))} #{int.to_str(n)} #{ok(ask local("one line")) ?? ""} #{ok(ask other("list")) ?? ""} #{ok(ask critic("c")) ?? ""} #{(ok(ask plugin("p")) ?? fail("no reply")).value}"
+  }
+}

@@ -1,0 +1,30 @@
+// case: fail
+// spec: 2.8, 7.4
+// No type has a reply type to write in brackets, a claude or codex agent or session type and a
+// plugin worker kind's agent type included: each is refused with the name as written and a
+// hint that writes the plain type, whatever the brackets hold, and read as that plain type so
+// nothing follows from them. A std type, a struct and an error type take no type in brackets
+// either.
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "@test/scribe"
+
+Repo :: struct { path: str }
+Bad :: struct { path: str, when: duration }
+
+runs :: proc(_r: afkd.Run[int]) -> int { 0 } // error: afkd.Run takes no type in brackets // hint: drop the brackets and their type
+repos :: proc(_r: Repo[int]) -> int { 0 } // error: Repo takes no type in brackets // hint: drop the brackets and their type
+failed :: proc() -> claude.Error[int] { 0 } // error: claude.Error takes no type in brackets // hint: drop the brackets and their type
+drafts :: proc(a: scribe.Agent[list[str]]) -> bool { a == a } // error: scribe.Agent takes no reply type // hint: write scribe.Agent
+asks :: proc(a: claude.Agent[int]) -> bool { a == a } // error: claude.Agent takes no reply type // hint: write claude.Agent
+waits :: proc(a: claude.Agent[duration]) -> bool { a == a } // error: claude.Agent takes no reply type // hint: write claude.Agent
+late :: proc(s: codex.Session[Bad]) -> bool { s == s } // error: codex.Session takes no reply type // hint: write codex.Session
+chats :: proc(s: claude.Session[list[Bad]]) -> bool { s == s } // error: claude.Session takes no reply type // hint: write claude.Session
+maybe :: proc(a: claude.Agent[int]?) -> bool { a == nil } // error: claude.Agent takes no reply type // hint: write claude.Agent
+pair :: proc(a: codex.Agent[int, str]) -> bool { a == a } // error: codex.Agent takes no reply type // hint: write codex.Agent
+nested :: proc(a: list[claude.Agent[int]]) -> int { len(a) } // error: claude.Agent takes no reply type // hint: write claude.Agent
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo "#{run.id}"
+  }
+}

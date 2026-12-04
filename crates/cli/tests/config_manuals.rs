@@ -1892,25 +1892,27 @@ fn no_repo_afk_file_or_fence_writes_core() {
 
 #[test]
 fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
-    // The agent kinds are the `ai` collection, a reply type is written in brackets, a
-    // conversation is made by `claude.session`, a local agent by its call and an agent declared
-    // with `::` is a block (reference §12.5, §7.1, §7.3, §7.5): no fence of a snippet page and no
-    // package file the repo ships or tests with writes the old way.
+    // The agent kinds are the `ai` collection, a reply type is written at the call and an agent
+    // or a session takes none, a conversation is made by `claude.session`, a local agent by its
+    // call and an agent declared with `::` is a block (reference §12.5, §7.1, §7.3, §7.5): no
+    // fence of a snippet page and no package file the repo ships or tests with writes the old
+    // way.
     let retired = found_in_repo(|diagnostic| {
         afkd_lang::writes_a_retired_agent_spelling(diagnostic, afkd_app::agents())
     });
     assert!(
         retired.is_empty(),
-        "{} retired agent spelling(s): write import \"ai:<kind>\", claude.Agent[T], \
-         claude.session(…), a local agent as claude.agent(…) and an agent declared with :: as a \
-         block, as each hint says:\n\n{}",
+        "{} retired agent spelling(s): write import \"ai:<kind>\", claude.Agent, \
+         ask agent[T](…) for a reply type, claude.session(…), a local agent as claude.agent(…) \
+         and an agent declared with :: as a block, as each hint says:\n\n{}",
         retired.len(),
         retired.join("\n")
     );
 }
 
 /// Whether `line` declares an agent by its call, `name :: claude.agent(` or
-/// `name :: kanban.fast_agent[T](`, at any indent: at the top level or in a block.
+/// `name :: kanban.fast_agent(`, at any indent: at the top level or in a block. A call with
+/// the retired brackets after `agent` counts too.
 fn declares_an_agent_by_call(line: &str) -> bool {
     let ident = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let Some((name, value)) = line.split_once("::") else {
@@ -2004,7 +2006,7 @@ fn no_doc_or_afk_file_declares_an_agent_by_call() {
     );
     assert!(
         calls.is_empty(),
-        "{} agent(s) declared with :: and made by a call: write name :: agent(<kind>) -> T {{ … }} \
+        "{} agent(s) declared with :: and made by a call: write name :: agent(<kind>) {{ … }} \
          (reference §5.4, §7.1, lang-v2 decision 279), or a := local for a call:\n{}",
         calls.len(),
         calls.join("\n")

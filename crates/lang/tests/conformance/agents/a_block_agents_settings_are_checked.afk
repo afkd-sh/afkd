@@ -56,7 +56,7 @@ crossed :: agent(claude) {
 computed :: agent(claude) {
   model ok(fs.read_file("model.txt")) ?? "opus" // error: a constant must be known at load: a call is not
 }
-replied :: agent(kanban.fast) -> list[str] { tier Large } // error: only a claude or codex agent declares its reply type // hint: drop the -> and its type
+replied :: agent(kanban.fast) -> list[str] { tier Large } // error: an agent takes no reply type // hint: drop the -> and its type
 deep :: agent(scribe.deep) {
   tools "Read" // error: an agent's own tools go in allow // hint: write allow "Read"
 }

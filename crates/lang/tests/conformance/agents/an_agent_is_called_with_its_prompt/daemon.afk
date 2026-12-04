@@ -3,12 +3,13 @@
 // An agent is asked with its prompt, and returns a result: a claude, a codex and a plugin
 // worker kind's agent, named by its definition, a local definition or a package's, or
 // held in a parameter, a local, a loop variable or a struct's field. A session is asked
-// the same way, and continues its conversation. A typed agent's result keeps its type.
+// the same way, and continues its conversation. A call that names a reply type gets a result
+// of it.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 import "@test/scribe"; import "review"; import "std:int"
 
 coder :: agent(claude) { model "opus" }
-reviewer :: agent(codex) -> int { model "gpt-5.1-codex" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
 writer :: agent(scribe) { model "scribe-2" }
 
 Crew :: struct {
@@ -29,9 +30,9 @@ site :: service(manual) {
       Ok(plan) => $ echo "#{plan}"
       Err(e) => fail("coder: #{e.message}")
     }
-    n: int = ok(ask reviewer("count the files")) ?? 0
+    n: int = ok(ask reviewer[int]("count the files")) ?? 0
     verdict := ok(ask writer("judge it ✓")) ?? fail("no verdict")
-    scored: int = ok(ask review.critic("score it")) ?? 0
+    scored: int = ok(ask review.critic[int]("score it")) ?? 0
     local :: agent(claude) { model "haiku" }
     l := ask local(``
       Read the plan.

@@ -701,16 +701,16 @@ $ echo #{int.to_str(fixer.turns)} turns, #{float.to_str(fixer.cost)} USD >> #{ru
 
 `ok(ask fixer("…")) ?? ""` takes the message with a fallback instead. The agent's fields sum every call to it in the run. Reading one the kind does not have, such as `cost` on a codex agent, is a load error. Each call starts a fresh conversation unless the agent sets `session`, which the reference covers.
 
-An agent can say what type its answer has, in brackets after the call's name, as a list says its item's. afkd hands the agent's CLI a JSON schema of the type, and the `Ok` holds that type:
+A call can say what type its answer has, in brackets after the agent's name, as a list says its item's. An agent takes no reply type of its own: each call names the one it wants. afkd hands the agent's CLI a JSON schema of the type, and the `Ok` holds that type:
 
 <!-- validate: decl -->
 ```afk
 Bad_File :: struct { path: str, reason: str }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
 
 audit :: proc(run: afkd.Run) {
-  match ask finder("Find every invalid file in the dir — 無効なファイル.") {
+  match ask finder[list[Bad_File]]("Find every invalid file in the dir — 無効なファイル.") {
     Ok(files) => {
       for bad in files {
         $ echo #{bad.path}: #{bad.reason} >> #{run.scratch_dir}/bad-files.txt
@@ -723,16 +723,16 @@ audit :: proc(run: afkd.Run) {
 
 A reply that is not JSON, or does not fit the type, is a failed call: an `Err` whose `message` says where it falls short, such as `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`.
 
-A proc that takes such an agent writes its type the way messages print it, the reply's type in brackets: `claude.Agent[list[Bad_File]]`, as a list writes its item's. A plain `claude.Agent` is an agent that replies with text, so it does not take `finder`. Its session is written the same way, `claude.Session[list[Bad_File]]`, and a call's result `result[list[Bad_File], claude.Error]`:
+A proc that takes an agent writes its type as a plain `claude.Agent`, with no reply type: one type stands for every agent of its kind, and each call in the proc names its own, as it does on `finder`. A session is the plain `claude.Session`, and a call's result `result[list[Bad_File], claude.Error]`:
 
 <!-- validate: decl -->
 ```afk
 Bad_File :: struct { path: str, reason: str }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
 
-count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: str) -> int {
-  files := ok(ask a("Find every invalid file in #{dir} — 無効なファイル.")) ?? []
+count_bad :: proc(a: claude.Agent, dir: str) -> int {
+  files := ok(ask a[list[Bad_File]]("Find every invalid file in #{dir} — 無効なファイル.")) ?? []
   len(files)
 }
 

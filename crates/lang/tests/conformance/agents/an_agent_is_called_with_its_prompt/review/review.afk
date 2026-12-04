@@ -1,3 +1,3 @@
 import "ai:claude"
 
-critic :: agent(claude) -> int { model "opus" }
+critic :: agent(claude) { model "opus" }

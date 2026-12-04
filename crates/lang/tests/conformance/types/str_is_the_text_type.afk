@@ -2,8 +2,8 @@
 // spec: 2.1, 2.2, 14.19
 // The text type is written `str` wherever a type is written: a parameter, a return, a
 // struct field, a proc field's parameter, an annotated local, an optional, a list's or a
-// map's item, either side of a result, a proc type, a typed agent's reply and its fields, a
-// written typed agent and json.decode's type. `string` is an ordinary name, free for a local
+// map's item, either side of a result, a proc type, a call's reply type and its fields and
+// json.decode's type. `string` is an ordinary name, free for a local
 // and a field.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:fs"; import "std:json"; import "std:list"; import "std:int"
 
@@ -23,8 +23,8 @@ STAGING :: Target {
   }
 }
 
-summarise :: agent(claude) -> str { model "sonnet" }
-reviewer :: agent(claude) -> Report { model "sonnet" }
+summarise :: agent(claude) { model "sonnet" }
+reviewer :: agent(claude) { model "sonnet" }
 
 greet :: proc(name: str, owner: str?) -> str {
   "こんにちは, #{name} (#{owner ?? "nobody"}) ✓"
@@ -49,8 +49,8 @@ named :: proc(dir: str) -> bool {
   dir != ""
 }
 
-consult :: proc(a: claude.Agent[str]) -> str {
-  ok(ask a("summarise the diff — 差分 ✓")) ?? ""
+consult :: proc(a: claude.Agent) -> str {
+  ok(ask a[str]("summarise the diff — 差分 ✓")) ?? ""
 }
 
 site :: service(manual) {
@@ -65,7 +65,7 @@ site :: service(manual) {
     names: result[list[str], json.Error] = json.decode[list[str]](ok(text) ?? "[]")
     check: proc(dir: str) -> bool = named
     kept := keep(ok(names) ?? [], check)
-    match ask reviewer("review the café diff — 差分") {
+    match ask reviewer[Report]("review the café diff — 差分") {
       Ok(r) => $ echo "#{r.summary} #{int.to_str(len(r.files))} #{r.owner ?? "–"}"
       Err(e) => fail(e.message)
     }

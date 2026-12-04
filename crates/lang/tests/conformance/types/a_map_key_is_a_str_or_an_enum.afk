@@ -2,7 +2,7 @@
 // spec: 2.3, 2.4
 // A map is keyed by str or by an enum whose members carry no values, a config's own or a
 // plugin's: any other key type is an error at the key where the type is written, a type
-// parameter's, an alias's and an agent's reply type's included, whose hint writes the map
+// parameter's, an alias's and a call's reply type's included, whose hint writes the map
 // keyed by str.
 import "ai:claude"; import "@test/tracker"
 
@@ -32,11 +32,14 @@ pick[T] :: proc(m: map[T, int]) -> int { // error: T cannot key a map // hint: a
   len(m)
 }
 
-counter :: agent(claude) -> map[int, str] { timeout 5m } // error: int cannot key a map // hint: as in map[str, str]
+crew :: agent(claude) { timeout 5m }
 
-tally :: agent(claude) -> list[map[Build, int]] { timeout 5m } // error: Build cannot key a map // hint: as in map[str, int]
-
-ranked :: agent(claude) -> map[Target, list[int]] { timeout 5m }
+counter :: proc() -> str {
+  _ = ask crew[map[int, str]]("count") // error: int cannot key a map // hint: as in map[str, str]
+  _ = ask crew[list[map[Build, int]]]("tally") // error: Build cannot key a map // hint: as in map[str, int]
+  _ = ask crew[map[Target, list[int]]]("rank")
+  ""
+}
 
 clean :: proc(names: map[str, int], places: map[Target, list[str]], ranks: map[tracker.Priority, int]) -> int {
   len(names) + len(places) + len(ranks)

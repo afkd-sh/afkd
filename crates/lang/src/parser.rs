@@ -141,7 +141,7 @@ pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
         span,
         format!("the brackets after {shown} hold its reply type"),
     )
-    .hint(format!("write a type, as in {shown}[list[Bad_File]](…)"))
+    .hint(format!("drop the brackets: {shown}(…)"))
 }
 
 /// The type expression `expr` spells, when it spells one (§3.7): a type argument's own
@@ -292,9 +292,9 @@ const SLOT_WITHOUT_PROC: &str = "needs proc before its parameters";
 /// How the error for a slot's `proc` with no parameter list ends.
 const SLOT_WITHOUT_PARENS: &str = "needs parentheses after proc";
 
-/// The error for a reply type written after `->` in a type, which
+/// The error for a reply type written after `->` in a type, `claude.Agent -> T`, which
 /// [`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling) reads.
-pub(crate) const REPLY_ARROW: &str = "a reply type is written in brackets";
+pub(crate) const REPLY_ARROW: &str = "a reply type is named at the call";
 
 /// The error for `!` written as a type anywhere but alone after the `->` of a proc or a
 /// proc type (§8.1).
@@ -1507,9 +1507,10 @@ impl<'s> Parser<'s> {
         false
     }
 
-    /// A constant's value, or the call that makes an agent, `claude.agent[T](…)` (§9.1),
-    /// which declares one: its kind and reply type are read off the call. Brackets that
-    /// hold no type are reported and the agent kept, replying with text.
+    /// A constant's value, or the call that makes an agent, `claude.agent(…)` (§9.1), which
+    /// declares one, refused as a form by the checker: its kind is read off the call. Brackets
+    /// on it, `claude.agent[T](…)`, are read as a reply type for the checker to refuse, as an
+    /// agent takes none (§9.3); brackets that hold no type are reported and the agent kept.
     fn const_or_agent(&mut self) -> PResult<DeclValue> {
         let expr = self.expr()?;
         let Some(callee) = agent_callee(&expr) else {
@@ -2294,10 +2295,10 @@ impl<'s> Parser<'s> {
         Ok(TypeKind::Map(Box::new(key), Box::new(first)))
     }
 
-    /// The type `name`, with the types in brackets after it if there are any: a reply
-    /// type, `claude.Agent[list[Bad_File]]` (§9.3), or a struct's types, `Pair[int, str]`
-    /// (§5.8). A reply type after `->` is reported and read as the brackets would be, so
-    /// nothing cascades. The checker judges what the name takes.
+    /// The type `name`, with the types in brackets after it if there are any: a struct's
+    /// types, `Pair[int, str]` (§5.8). A reply type after `->`, `claude.Agent -> T`, is
+    /// reported (§9.3) and read as the plain name, so nothing cascades. The checker judges
+    /// what the name takes in brackets.
     fn named_type(&mut self, owner: Option<&str>, name: QName) -> PResult<TypeKind> {
         if self.eat(&TokenKind::LBracket).is_some() {
             let mut args = vec![self.ty(owner)?];
@@ -2310,31 +2311,18 @@ impl<'s> Parser<'s> {
                 args,
             });
         }
-        let reply = if self.at(&TokenKind::Arrow) {
+        if self.at(&TokenKind::Arrow) {
             let start = self.peek().span.start;
-            // `-> !` is that error alone: the brackets' hint would write `!` in them.
+            // `-> !` is that error alone: the hint would be no help with it.
             let never = self.nth(1) == &TokenKind::Bang;
             let reply = self.reply_type(owner)?;
-            if let Some(reply) = reply.as_ref().filter(|_| !never) {
-                let hint = format!(
-                    "write {}[{}]",
-                    &self.src[name.span.start..name.span.end],
-                    &self.src[reply.span.start..reply.span.end]
-                );
+            if reply.is_some() && !never {
+                let hint = format!("write {}", &self.src[name.span.start..name.span.end]);
                 self.diags
                     .push(Diagnostic::error(self.since(start), REPLY_ARROW).hint(hint));
             }
-            reply
-        } else {
-            None
-        };
-        Ok(match reply {
-            Some(reply) => TypeKind::Applied {
-                name: Box::new(name),
-                args: vec![reply],
-            },
-            None => TypeKind::Named(name),
-        })
+        }
+        Ok(TypeKind::Named(name))
     }
 
     /// `ty`, which starts at `start`, with the `?` after it if there is one. A second
@@ -3028,7 +3016,7 @@ impl<'s> Parser<'s> {
             && self.nth(1) == &TokenKind::LParen
     }
 
-    /// `name := agent(kind) -> T { … }`, an agent's block written as a local's value, at the
+    /// `name := agent(kind) { … }`, an agent's block written as a local's value, at the
     /// `agent` after the `:=` (§4.4, §9.1). It is declared as a local definition, flagged
     /// with its `:=`, so the checker refuses it once with the call to write and what uses the
     /// local reads its agent.
@@ -5446,7 +5434,7 @@ fn plain_name(value: &Expr) -> (Option<String>, bool) {
 }
 
 /// Whether `expr` is the member that makes an agent, `claude.agent` or `kanban.fast_agent`
-/// (§9.1), whose brackets hold a reply type.
+/// (§9.1), whose brackets, which an agent takes none of, are read for the checker to refuse.
 fn agent_member(expr: &Expr) -> bool {
     let ExprKind::Field {
         base,

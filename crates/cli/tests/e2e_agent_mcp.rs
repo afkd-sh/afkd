@@ -120,7 +120,7 @@ impl Place {
         let mode = mode.afk;
         let source = format!(
             "import \"afkd\"; import \"ai:claude\"; import \"std:io\"\n{PROCS}\n\
-             main :: proc() {{\n  worker := claude.agent[str](\n    {settings}\n    \
+             main :: proc() {{\n  worker := claude.agent(\n    {settings}\n    \
              permission_mode={mode},\n    timeout=1m,\n    tools=[ whoami ],\n  )\n  \
              jailed unconfined {{\n  match ask worker(\"record {name}\") {{\n    Ok(v) => io.println(\"agent said #{{v}}\")\n    \
              Err(e) => fail(e.message)\n  }}\n  }}\n}}\n"

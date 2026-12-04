@@ -1,12 +1,12 @@
 //! A conversation is a value (reference §7.5): `claude.session(agent)` makes a new
 //! one and `claude.session(agent, key=key)` resumes the one stored under `key`, each a
-//! `claude.Session` that is called with a prompt as an agent is, returning a result of
-//! the agent's reply type. A session is a handle: it is passed, returned and stored,
-//! compares with `==`, and does not interpolate. No plugin worker kind has sessions. What
-//! loads and what each mistake reports are the cases in `conformance/agents/`; these tests
-//! pin the IR a call of a session and `claude.session` lower to, and what a file run by
-//! hand reports for a `session Per_Item` agent, which a script, claiming nothing, cannot
-//! use.
+//! `claude.Session` that is called with a prompt as an agent is, returning a result
+//! whose type each call names in brackets, or text without them. A session is a handle: it
+//! is passed, returned and stored, compares with `==`, and does not interpolate. No plugin
+//! worker kind has sessions. What loads and what each mistake reports are the cases in
+//! `conformance/agents/`; these tests pin the IR a call of a session and `claude.session`
+//! lower to, and what a file run by hand reports for a `session Per_Item` agent, which a
+//! script, claiming nothing, cannot use.
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, Callee, DefRef, Expr, StmtKind};

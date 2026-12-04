@@ -15,7 +15,7 @@ THOROUGH :: claude.Effort.High
 
 critic :: agent(claude) { model "sonnet"; effort Medium; timeout 20m }
 reviewer :: agent(codex) { model "gpt-5.1-codex"; effort Low }
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
 writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier Large }
 
@@ -35,7 +35,7 @@ site :: service(manual) {
     e := ask reviewer("check it", model="gpt-5.1-codex-mini", effort=Minimal, timeout=45m)
     f := ask reviewer("check it hard", effort=Xhigh)
     n := ask reviewer("one more pass", timeout=10m)
-    files := ok(ask finder("find every invalid file", effort=claude.Effort.Max)) ?? []
+    files := ok(ask finder[list[Bad_File]]("find every invalid file", effort=claude.Effort.Max)) ?? []
     local := claude.agent(model="haiku")
     g := ask local("draft", model="sonnet", effort=Low)
     chat := claude.session(critic)

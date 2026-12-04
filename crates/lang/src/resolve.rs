@@ -4243,8 +4243,8 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Whether `call` takes bare enum words: its callee is a std or plugin member, read without
-    /// the brackets that give the call a type, `json.decode[T]` (§14.10) or an agent's reply
-    /// type, `claude.agent[T]` (§9.3), so the call takes the words it takes without them.
+    /// the brackets that give the call a type, `json.decode[T]` (§14.10) or a call's reply
+    /// type, `ask agent[T](…)` (§9.3), so the call takes the words it takes without them.
     fn takes_enums(&self, w: &Walk<'p>, call: &Expr) -> bool {
         let ExprKind::Call { callee, .. } = &call.kind else {
             return false;

@@ -41,9 +41,9 @@ pub enum Type {
     /// An enum (§5.2): a user one, or afkd's or a plugin's set of words.
     Enum(Arc<EnumType>),
     /// A reference to an agent of the kind: `claude.Agent`, `codex.Agent`, a plugin
-    /// worker kind's `<leaf>.Agent` or `<leaf>.<Kind>_Agent` (§9.3), and the type of its
-    /// reply's value, `str` for one declared without `[T]`.
-    Agent(AgentKind, Box<Self>),
+    /// worker kind's `<leaf>.Agent` or `<leaf>.<Kind>_Agent` (§9.3). It takes no reply type:
+    /// each call names its own, `ask agent[T](…)`.
+    Agent(AgentKind),
     /// `afkd.Jail`
     Sandbox,
     /// `afkd.Queue`
@@ -106,9 +106,9 @@ pub enum Type {
     /// plugin's answer as its `value` and the fields the manifest declares.
     Reply(AgentKind),
     /// A conversation with an agent of the kind (§9.5): `claude.Session`,
-    /// `codex.Session`, and the type of its replies' values. A handle: copies name one
-    /// conversation.
-    Session(AgentKind, Box<Self>),
+    /// `codex.Session`. It takes no reply type: each turn names its own at the call. A
+    /// handle: copies name one conversation.
+    Session(AgentKind),
     /// `afkd.Scope`: what a withable returns, for `with` only (§15).
     Scope,
     /// `proc(name: T, …) -> R` (§8.1): what a named proc is as a value.
@@ -183,10 +183,10 @@ impl Type {
         }
     }
 
-    /// An agent of `kind` whose reply is text: what `claude.Agent` names.
+    /// An agent of `kind`: what `claude.Agent` names.
     #[must_use]
     pub fn agent(kind: AgentKind) -> Self {
-        Self::Agent(kind, Box::new(Self::String))
+        Self::Agent(kind)
     }
 
     /// The reply of an agent of plugin worker kind `kind`: what `<leaf>.Reply` names.
@@ -195,11 +195,10 @@ impl Type {
         Self::Reply(kind)
     }
 
-    /// A conversation with an agent of `kind` whose reply is text: what `claude.Session`
-    /// names.
+    /// A conversation with an agent of `kind`: what `claude.Session` names.
     #[must_use]
     pub fn session(kind: AgentKind) -> Self {
-        Self::Session(kind, Box::new(Self::String))
+        Self::Session(kind)
     }
 
     /// The enum of the `effort` words declared agent kind `decl` takes (§9.2): what
@@ -310,10 +309,7 @@ impl Type {
                     && actual.len() == wanted.len()
                     && actual.iter().zip(wanted).all(|(a, w)| same_type(a, w))
             }
-            (Self::Agent(a, actual), Self::Agent(b, expected))
-            | (Self::Session(a, actual), Self::Session(b, expected)) => {
-                a == b && actual.fits(expected)
-            }
+            // An agent or a session is its kind alone: the same kind fits, by equality.
             (actual, expected) => actual == expected,
         }
     }
@@ -360,12 +356,6 @@ impl Type {
                         .map(|(a, b)| a.join(b))
                         .collect::<Option<_>>()?,
                 }
-            }
-            (Self::Agent(k, a), Self::Agent(j, b)) if k == j => {
-                Self::Agent(k.clone(), Box::new(a.join(b)?))
-            }
-            (Self::Session(k, a), Self::Session(j, b)) if k == j => {
-                Self::Session(k.clone(), Box::new(a.join(b)?))
             }
             (Self::Optional(_), _) | (_, Self::Optional(_)) => {
                 Self::optional(self.non_nil().join(other.non_nil())?)
@@ -502,8 +492,6 @@ impl Type {
             Self::Map(key, value) => Self::Map(Box::new(sub(key)), Box::new(sub(value))),
             Self::Result(value, error) => Self::Result(Box::new(sub(value)), Box::new(sub(error))),
             Self::Optional(inner) => Self::optional(sub(inner)),
-            Self::Agent(kind, reply) => Self::Agent(kind.clone(), Box::new(sub(reply))),
-            Self::Session(kind, reply) => Self::Session(kind.clone(), Box::new(sub(reply))),
             Self::Struct {
                 pkg,
                 name,
@@ -561,8 +549,8 @@ impl Type {
     }
 
     /// Whether this type nests deeper than `levels`, each list, map, optional, result, proc
-    /// type and agent or session reply being one level more than the deepest type it holds,
-    /// and any other type one level: the bound a proc's type parameters are built for (§8.7).
+    /// type being one level more than the deepest type it holds, and any other type one
+    /// level: the bound a proc's type parameters are built for (§8.7).
     /// Looks at most `levels + 1` levels deep, however deep the type is.
     #[must_use]
     pub(crate) fn holds_deeper_than(&self, levels: usize) -> bool {
@@ -571,7 +559,6 @@ impl Type {
         };
         match self {
             Self::List(item) | Self::Optional(item) => item.holds_deeper_than(inner),
-            Self::Agent(_, reply) | Self::Session(_, reply) => reply.holds_deeper_than(inner),
             Self::Map(one, other) | Self::Result(one, other) => {
                 one.holds_deeper_than(inner) || other.holds_deeper_than(inner)
             }
@@ -587,7 +574,7 @@ impl Type {
     }
 
     /// Whether this type is made of more than `parts` types, itself and each type its lists,
-    /// maps, optionals, results, proc types and agent or session replies hold counted once:
+    /// maps, optionals, results and proc types hold counted once:
     /// the bound a proc's type parameters are built for beside their depth (§8.7). Looks at
     /// no more than `parts + 1` of them, however big the type is.
     #[must_use]
@@ -605,7 +592,6 @@ impl Type {
         *left = rest;
         match self {
             Self::List(item) | Self::Optional(item) => item.counts_past(left),
-            Self::Agent(_, reply) | Self::Session(_, reply) => reply.counts_past(left),
             Self::Map(one, other) | Self::Result(one, other) => {
                 one.counts_past(left) || other.counts_past(left)
             }
@@ -625,13 +611,12 @@ impl Type {
         self.any_part(&|ty| *ty == Self::Unknown)
     }
 
-    /// Whether this type, or one in its lists, maps, optionals, results, replies or proc
-    /// types, is one `which` holds for.
+    /// Whether this type, or one in its lists, maps, optionals, results or proc types, is one
+    /// `which` holds for.
     fn any_part(&self, which: &dyn Fn(&Self) -> bool) -> bool {
         which(self)
             || match self {
                 Self::List(item) | Self::Optional(item) => item.any_part(which),
-                Self::Agent(_, reply) | Self::Session(_, reply) => reply.any_part(which),
                 Self::Map(one, other) | Self::Result(one, other) => {
                     one.any_part(which) || other.any_part(which)
                 }
@@ -651,10 +636,10 @@ impl Type {
     }
 
     /// This type with the types `args` written in brackets after it: a struct that takes
-    /// type parameters with them as its types, when they are as many as it takes (§5.8), or a
-    /// declared kind's agent or session type with its reply's value of the one type, as
-    /// `claude.Agent[T]` writes it (§9.3). A struct given another count keeps the `Unknown`s it
-    /// is named with, and any other type is `Unknown`, whose brackets the checker reports.
+    /// type parameters with them as its types, when they are as many as it takes (§5.8). A
+    /// struct given another count keeps the `Unknown`s it is named with. An agent or session
+    /// type takes none, and gives the plain type whatever brackets follow it, which the
+    /// checker reports (§9.3); any other type is `Unknown`, whose brackets it reports too.
     #[must_use]
     pub(crate) fn applied(self, args: Vec<Self>) -> Self {
         match (self, args.as_slice()) {
@@ -676,12 +661,7 @@ impl Type {
                     params
                 },
             },
-            (Self::Agent(kind @ AgentKind::Declared(_), _), [reply]) => {
-                Self::Agent(kind, Box::new(reply.clone()))
-            }
-            (Self::Session(kind @ AgentKind::Declared(_), _), [reply]) => {
-                Self::Session(kind, Box::new(reply.clone()))
-            }
+            (plain @ (Self::Agent(_) | Self::Session(_)), _) => plain,
             _ => Self::Unknown,
         }
     }
@@ -690,7 +670,7 @@ impl Type {
 /// Reads the types of the type parameters of the proc `owner` (§8.7) off `actual`, a type
 /// that stands where `pattern`, written with them, is wanted: each parameter not yet read,
 /// at its place in `types`, takes the part of `actual` that stands where it stands. The
-/// two are walked alike through lists, maps, optionals, results, proc types and replies; a
+/// two are walked alike through lists, maps, optionals, results and proc types; a
 /// `T` that is not optional reads a `T?`'s `T`. Where they differ, nothing is read: whether
 /// `actual` fits is for the caller to judge, and an `Unknown`, `!` or `nil` reads nothing.
 pub(crate) fn unify(
@@ -718,12 +698,6 @@ pub(crate) fn unify(
         (Type::Result(value, error), Type::Result(got, failed)) => {
             unify(value, got, owner, types);
             unify(error, failed, owner, types);
-        }
-        (Type::Agent(kind, pattern), Type::Agent(other, actual))
-        | (Type::Session(kind, pattern), Type::Session(other, actual))
-            if kind == other =>
-        {
-            unify(pattern, actual, owner, types);
         }
         (Type::Struct { args: wanted, .. }, Type::Struct { args: given, .. })
             if pattern.same_struct(actual) =>
@@ -912,10 +886,6 @@ pub(crate) fn same_type(a: &Type, b: &Type) -> bool {
             same_type(value, other_value) && same_type(error, other_error)
         }
         (Type::Proc(a), Type::Proc(b)) => a.same(b),
-        (Type::Agent(kind, reply), Type::Agent(other, other_reply))
-        | (Type::Session(kind, reply), Type::Session(other, other_reply)) => {
-            kind == other && same_type(reply, other_reply)
-        }
         (Type::Struct { args, .. }, Type::Struct { args: other, .. }) => {
             a.same_struct(b)
                 && args.len() == other.len()
@@ -1145,7 +1115,7 @@ impl fmt::Display for Type {
                 Some((_, name)) => f.write_str(name),
                 None => write!(f, "enum {{ {} }}", ty.members.join(", ")),
             },
-            Self::Agent(kind, reply) => typed(f, &kind.type_name("Agent"), reply),
+            Self::Agent(kind) => f.write_str(&kind.type_name("Agent")),
             Self::Sandbox => f.write_str("afkd.Jail"),
             Self::Queue => f.write_str("afkd.Queue"),
             Self::Service => f.write_str("afkd.Service"),
@@ -1171,7 +1141,7 @@ impl fmt::Display for Type {
             Self::Error(of) => write!(f, "{of}.Error"),
             Self::ProcessResult => f.write_str("afkd.Process_Result"),
             Self::Reply(kind) => f.write_str(&kind.type_name("Reply")),
-            Self::Session(kind, reply) => typed(f, &kind.type_name("Session"), reply),
+            Self::Session(kind) => f.write_str(&kind.type_name("Session")),
             Self::Scope => f.write_str("afkd.Scope"),
             Self::Proc(sig) => write!(f, "{sig}"),
             Self::Var(var) => f.write_str(&var.name),
@@ -1182,22 +1152,6 @@ impl fmt::Display for Type {
             Self::Unknown => f.write_str("unknown"),
         }
     }
-}
-
-/// An agent, session or reply type `name` whose reply is of type `reply`: the name alone
-/// for text or any reply type, `claude.Agent[list[Bad_File]]` for another.
-fn typed(f: &mut fmt::Formatter<'_>, name: &str, reply: &Type) -> fmt::Result {
-    if shows_reply(reply) {
-        write!(f, "{name}[{reply}]")
-    } else {
-        f.write_str(name)
-    }
-}
-
-/// Whether an agent or session type whose reply is of type `reply` writes it in
-/// brackets: every reply type but text, and any.
-fn shows_reply(reply: &Type) -> bool {
-    !matches!(reply, Type::String | Type::Unknown)
 }
 
 /// `ty` with its article: `an int`, `a claude.Agent`, `a list[str]`, `an Item`,
@@ -1905,14 +1859,12 @@ mod tests {
             main: true,
         })));
         assert!(Type::Unknown.fits(&claude));
-        // A typed agent fits its own reply type, and an agent of any reply type fits
-        // where the reply type is open, as `session_open` takes one.
-        let typed = |kind, reply| Type::Agent(kind, Box::new(reply));
-        assert!(!typed(claude_kind(), list(Type::Int)).fits(&claude));
-        assert!(!claude.fits(&typed(claude_kind(), list(Type::Int))));
-        assert!(typed(claude_kind(), list(Type::Int)).fits(&typed(claude_kind(), list(Type::Int))));
-        assert!(typed(claude_kind(), list(Type::Int)).fits(&typed(claude_kind(), Type::Unknown)));
-        assert!(!typed(codex_kind(), list(Type::Int)).fits(&typed(claude_kind(), Type::Unknown)));
+        // An agent or a session takes no reply type: the plain type of a kind fits itself
+        // wherever it stands, and a list of them fits as their items do.
+        assert!(Type::optional(claude.clone()).fits(&Type::optional(claude.clone())));
+        assert!(claude.fits(&Type::optional(Type::agent(claude_kind()))));
+        assert!(!Type::optional(claude.clone()).fits(&claude));
+        assert!(!list(Type::session(codex_kind())).fits(&list(Type::session(claude_kind()))));
         assert!(Type::Error(ErrorOf::Std("fs")).fits(&Type::Unknown));
         assert!(!Type::Error(ErrorOf::Std("fs")).fits(&Type::Error(ErrorOf::Daemon)));
         assert!(!Type::Int.fits(&Type::Duration));
@@ -1932,12 +1884,18 @@ mod tests {
             Type::reply(fast()).join(&Type::reply(fast())),
             Some(Type::reply(fast()))
         );
-        let session = |reply| Type::Session(claude_kind(), Box::new(reply));
         assert_eq!(
-            session(Type::Int).join(&session(Type::optional(Type::Int))),
-            Some(session(Type::optional(Type::Int)))
+            Type::session(claude_kind()).join(&Type::session(claude_kind())),
+            Some(Type::session(claude_kind()))
         );
-        assert_eq!(session(Type::Int).join(&session(Type::String)), None);
+        assert_eq!(
+            Type::session(claude_kind()).join(&Type::session(codex_kind())),
+            None
+        );
+        assert_eq!(
+            Type::session(claude_kind()).join(&Type::agent(claude_kind())),
+            None
+        );
         assert_eq!(
             list(list(Type::Unknown)).join(&list(list(Type::Int))),
             Some(list(list(Type::Int)))
@@ -2016,28 +1974,19 @@ mod tests {
             with_article(&Type::session(codex_kind())),
             "a codex.Session"
         );
-        // A typed agent shows its reply type as it is declared; an open one, as a std
-        // function's parameter takes it, shows none.
-        let files = list(user_enum("main", "Level", &["Low", "High"]));
-        let typed = Type::Agent(claude_kind(), Box::new(files.clone()));
-        assert_eq!(typed.to_string(), "claude.Agent[list[Level]]");
-        assert_eq!(with_article(&typed), "a claude.Agent[list[Level]]");
+        // An agent or a session takes no reply type, so it prints as its plain name, alone
+        // or in a list, an optional or a map.
         assert_eq!(
-            Type::optional(typed).to_string(),
-            "claude.Agent[list[Level]]?",
-            "the brackets close the reply type, so a ? after them needs no parentheses"
+            Type::optional(Type::agent(claude_kind())).to_string(),
+            "claude.Agent?"
         );
         assert_eq!(
-            Type::optional(Type::Agent(claude_kind(), Box::new(Type::Int))).to_string(),
-            "claude.Agent[int]?"
+            list(Type::session(claude_kind())).to_string(),
+            "list[claude.Session]"
         );
         assert_eq!(
-            Type::Session(claude_kind(), Box::new(files)).to_string(),
-            "claude.Session[list[Level]]"
-        );
-        assert_eq!(
-            Type::Agent(codex_kind(), Box::new(Type::Unknown)).to_string(),
-            "codex.Agent"
+            map(Type::String, Type::agent(codex_kind())).to_string(),
+            "map[str, codex.Agent]"
         );
     }
 
@@ -2686,17 +2635,16 @@ mod tests {
     }
 
     #[test]
-    fn a_written_reply_type_reads_as_messages_print_it() {
+    fn a_written_agent_or_session_type_reads_as_the_plain_type() {
         // One spelling of each shape, which `afk fmt` keeps and the checker's messages
-        // write the same: the reply type in brackets takes a `?` of its own, and so does
-        // the type the brackets close.
+        // write the same: an agent or a session is its kind alone.
         for written in [
-            "claude.Agent[list[int]]",
-            "codex.Session[int?]",
-            "claude.Session[list[bool]]?",
-            "list[codex.Agent[map[str, int]]?]",
-            "proc() -> claude.Agent[int]",
-            "map[str, claude.Session[list[map[str, bool?]]]]",
+            "claude.Agent",
+            "codex.Session",
+            "claude.Session?",
+            "list[codex.Agent?]",
+            "proc() -> claude.Agent",
+            "map[str, claude.Session]",
         ] {
             let (src, checked) = written_param(written);
             assert_eq!(
@@ -2706,17 +2654,27 @@ mod tests {
             );
             assert_eq!(checked.to_string(), written);
         }
-        // `[str]` is the text agent, which the bare name writes.
+        // Brackets after one, which the checker refuses, still read as the plain type,
+        // whatever they hold, so nothing cascades from the refusal.
+        for written in ["claude.Agent[str]", "claude.Agent[list[int]]"] {
+            assert_eq!(
+                written_param(written).1,
+                Type::agent(claude_kind()),
+                "{written}"
+            );
+        }
+        for written in ["codex.Session[str]", "codex.Session[int?]"] {
+            assert_eq!(
+                written_param(written).1,
+                Type::session(codex_kind()),
+                "{written}"
+            );
+        }
+        // A plugin kind's agent reads as its plain type too; any other type takes none.
         assert_eq!(
-            written_param("claude.Agent[str]").1,
-            Type::agent(claude_kind())
+            written_param("kanban.Fast_Agent[int]").1,
+            Type::agent(fast())
         );
-        assert_eq!(
-            written_param("codex.Session[str]").1,
-            Type::session(codex_kind())
-        );
-        // A plugin kind's agent and any other type have no reply type to write.
-        assert_eq!(written_param("kanban.Fast_Agent[int]").1, Type::Unknown);
         assert_eq!(written_param("Repo[int]").1, Type::Unknown);
         assert_eq!(written_param("list[Repo[int]]").1, list(Type::Unknown));
     }

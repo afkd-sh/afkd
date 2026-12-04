@@ -2,7 +2,7 @@
 // spec: 5.4, 7.1
 // `::` declares an agent as a block in every block, a proc's, a slot's, a nested `if` and a
 // local proc's, as it does at the top level: one made by the call is an error whose hint
-// writes the block, with its reply type after `->` and each named argument as a setting. The
+// writes the block, with each named argument as a setting. The
 // call is still bound and checked, so the agent is what it was and nothing else is
 // reported. A local whose settings the code works out is `writer := claude.agent(…)`.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:bool"
@@ -11,7 +11,7 @@ import "@test/kanban"
 Verdict :: struct { pass: bool, notes: str }
 
 review :: proc(diff: str, deep: bool) -> str {
-  critic :: claude.agent[Verdict](model="opus", effort=High) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write critic :: agent(claude) -> Verdict { model "opus"; effort High }
+  critic :: claude.agent(model="opus", effort=High) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write critic :: agent(claude) { model "opus"; effort High }
   quick :: claude.agent() // error: an agent declared with :: is a block: agent(claude) { … } // hint: write quick :: agent(claude)
   fast :: kanban.fast_agent(tier=Large) // error: an agent declared with :: is a block: agent(kanban.fast) { … } // hint: write fast :: agent(kanban.fast) { tier Large }
   reader :: claude.agent(allow=[ "Read", "Grep" ], deny=[ ]) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write reader :: agent(claude) { allow "Read", "Grep"; deny [ ] }
@@ -29,7 +29,7 @@ review :: proc(diff: str, deep: bool) -> str {
     helper :: claude.agent(effort=Low) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write helper :: agent(claude) { effort Low }
     ok(ask helper(text)) ?? ""
   }
-  verdict: Verdict = ok(ask critic("review #{diff}")) ?? Verdict{ pass: false, notes: "" }
+  verdict: Verdict = ok(ask critic[Verdict]("review #{diff}")) ?? Verdict{ pass: false, notes: "" }
   said := "#{ok(ask quick("q")) ?? ""} #{ok(ask fast("f")) ?? ""} #{ok(ask reader("r")) ?? ""} #{ok(ask writer("w")) ?? ""}"
   "#{verdict.notes} #{said} #{inner(diff)}"
 }
@@ -37,8 +37,8 @@ review :: proc(diff: str, deep: bool) -> str {
 site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
-    slotted :: claude.agent[Verdict](model="sonnet") // error: an agent declared with :: is a block: agent(claude) { … } // hint: write slotted :: agent(claude) -> Verdict { model "sonnet" }
-    verdict: Verdict = ok(ask slotted("review")) ?? Verdict{ pass: false, notes: "" }
+    slotted :: claude.agent(model="sonnet") // error: an agent declared with :: is a block: agent(claude) { … } // hint: write slotted :: agent(claude) { model "sonnet" }
+    verdict: Verdict = ok(ask slotted[Verdict]("review")) ?? Verdict{ pass: false, notes: "" }
     $ echo "#{bool.to_str(verdict.pass)} #{review("diff", true)}"
   }
 }

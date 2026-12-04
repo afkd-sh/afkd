@@ -1,14 +1,14 @@
 // case: fail
 // spec: 2.8, 7.4
 // A call's answer is its result's value; neither the result nor a plugin kind's reply has a
-// `text`. A typed agent's call gives a result, so it does not stand where the type is
+// `text`. A call that names a type gives a result, so it does not stand where the type is
 // wanted.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 import "@test/scribe"; import "std:int"
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 writer :: agent(scribe) { model "scribe-2" }
 
@@ -19,7 +19,7 @@ keep :: proc(files: list[Bad_File]) -> int {
 site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
-    r := ask finder("find them")
+    r := ask finder[list[Bad_File]]("find them")
     s := ask reviewer("review it")
     w := ok(ask writer("draft it")) ?? fail("no draft")
     // error-next: result[list[Bad_File], claude.Error] has no field "text" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }

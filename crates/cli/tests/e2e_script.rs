@@ -1405,7 +1405,8 @@ fn an_agent_that_got_no_reply_says_why() {
     assert_eq!(stdout, "no reply\n", "stderr=\n{stderr}");
 }
 
-/// A script whose `main` asks a typed agent, its timeout `{timeout}`, to add two numbers, and
+/// A script whose `main` asks an agent, its timeout `{timeout}`, for an `int`, to add two
+/// numbers, and
 /// prints the sum it replies with or fails with the agent's error.
 fn adds(timeout: &str) -> String {
     format!(
@@ -1413,11 +1414,11 @@ fn adds(timeout: &str) -> String {
 import "std:int"
 import "std:io"
 
-adder :: agent(claude) -> int {{ timeout {timeout} }}
+adder :: agent(claude) {{ timeout {timeout} }}
 
 main :: proc() {{
   jailed unconfined {{
-    match ask adder("What is 5 + 6? — 合計") {{
+    match ask adder[int]("What is 5 + 6? — 合計") {{
       Ok(sum) => io.println("#{{int.to_str(sum)}}")
       Err(e) => fail("no sum: #{{e.message}}")
     }}
@@ -1527,10 +1528,10 @@ fn v_prints_a_procs_steps_and_its_agents_end_as_a_tree() {
 import "std:int"
 import "std:io"
 
-ag :: agent(claude) -> int
+ag :: agent(claude)
 
 add :: proc(a: int, b: int) -> int {
-  match ask ag("Respond with the sum of #{int.to_str(a)} + #{int.to_str(b)}\nReply with the number alone.") {
+  match ask ag[int]("Respond with the sum of #{int.to_str(a)} + #{int.to_str(b)}\nReply with the number alone.") {
     Ok(sum) => return sum
     Err(e) => fail(e.message)
   }

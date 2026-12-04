@@ -340,19 +340,19 @@ fn the_other_kinds_parameter_is_noted() {
 }
 
 #[test]
-fn a_kind_without_a_reply_refuses_brackets() {
+fn a_kind_without_a_reply_refuses_a_calls_brackets() {
     let decls = |kind: &str| {
         format!(
-            "Report :: struct {{ ok: bool }}\nb :: agent({kind}) -> Report {{ model \"m\" }}\n\
-             f :: proc(a: {kind}.Agent[Report]) -> bool {{ a == a }}\n"
+            "Report :: struct {{ ok: bool }}\nb :: agent({kind}) {{ model \"m\" }}\n\
+             f :: proc(a: {kind}.Agent) -> bool {{ a == a }}\n"
         )
     };
     let steps = |value: &str, kind: &str| {
         format!(
-            "    jailed unconfined {{\n      t: result[{value}, {kind}.Error] = ask b(\"go\")\n      _ = t\n    }}\n"
+            "    jailed unconfined {{\n      t: result[{value}, {kind}.Error] = ask b[Report](\"go\")\n      _ = t\n    }}\n"
         )
     };
-    // The call's value is text: nothing on the `t` line is reported.
+    // The call's value is text: the brackets are refused, and nothing on the `t` line is.
     let errors = errors(&config(&decls("stub"), &steps("str", "stub")));
     let tails: Vec<&str> = errors
         .iter()
@@ -361,26 +361,18 @@ fn a_kind_without_a_reply_refuses_brackets() {
     assert_eq!(
         tails,
         [
-            "b :: agent(stub) -> Report { model \"m\" }\n                    \
+            "      t: result[str, stub.Error] = ask b[Report](\"go\")\n                                         \
              ^^^^^^\n  \
              note: a stub agent replies with text\n  \
-             hint: drop the -> and its type\n",
-            "f :: proc(a: stub.Agent[Report]) -> bool { a == a }\n             \
-             ^^^^^^^^^^^^^^^^^^\n  \
-             note: a stub agent replies with text\n  \
-             hint: drop the brackets and their type\n",
+             hint: drop the brackets: ask b(…)\n",
         ],
         "{errors:#?}"
     );
     assert!(
-        errors[0].starts_with("daemon.afk:7:21: error: "),
+        errors[0].contains(": error: only a mock agent declares its reply type\n"),
         "{errors:#?}"
     );
-    assert!(
-        errors[1].starts_with("daemon.afk:8:14: error: "),
-        "{errors:#?}"
-    );
-    // A kind declared with a reply replies with its `[T]`.
+    // A kind declared with a reply replies with the call's `[T]`.
     let src = config(&decls("mock"), &steps("Report", "mock"));
     assert_eq!(self::errors(&src), Vec::<String>::new());
 }
@@ -405,6 +397,19 @@ fn the_tools_note_names_the_declared_kinds() {
 #[test]
 fn the_reply_message_names_the_declared_kinds() {
     let src = config(
+        "Report :: struct { ok: bool }\nb :: agent(stub) { model \"m\" }\n",
+        "    jailed unconfined {\n      _ = ask b[Report](\"go\")\n    }\n",
+    );
+    let heads: Vec<String> = errors(&src)
+        .iter()
+        .map(|error| error.lines().next().unwrap_or("").to_owned())
+        .collect();
+    assert_eq!(
+        heads,
+        ["daemon.afk:12:17: error: only a mock agent declares its reply type"]
+    );
+    // An agent and a session type take no reply type, whatever kinds are declared.
+    let src = config(
         "Report :: struct { ok: bool }\nb :: agent(stub) -> Report { model \"m\" }\n\
          f :: proc(a: stub.Agent[Report]) -> bool { a == a }\n",
         "",
@@ -416,8 +421,8 @@ fn the_reply_message_names_the_declared_kinds() {
     assert_eq!(
         heads,
         [
-            "daemon.afk:7:21: error: only a mock agent declares its reply type",
-            "daemon.afk:8:14: error: only a mock agent or session type has a reply type",
+            "daemon.afk:7:18: error: an agent takes no reply type",
+            "daemon.afk:8:14: error: stub.Agent takes no reply type",
         ]
     );
 }

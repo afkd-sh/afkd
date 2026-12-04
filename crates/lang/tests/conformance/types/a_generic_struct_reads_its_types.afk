@@ -5,7 +5,7 @@
 // the type expected where it stands, an optional one included, or from its fields' values,
 // whatever order those are written in. One holds itself with its own type parameters, as
 // they are or swapped, and reaches another with types that do not grow. A generic proc
-// takes and returns one, json.decode reads one, an agent replies with one, and a struct
+// takes and returns one, json.decode reads one, a call replies with one, and a struct
 // field holds one.
 import "ai:claude"; import "std:json"; import "std:float"; import "std:int"; import "std:bool"
 
@@ -37,7 +37,7 @@ PROD :: Config {
   sample Box{ value: 1, seen: [ 2 ] }
 }
 
-judge :: agent(claude) -> Box[Verdict] { model "haiku" }
+judge :: agent(claude) { model "haiku" }
 
 unbox[T] :: proc(b: Box[T]) -> T {
   b.value
@@ -67,7 +67,8 @@ read :: proc() -> int {
   rows := ok(json.decode[list[Box[int]]]("[]")) ?? [ ]
   again := unbox[Box[int]](wrap(nums))
   n := take(Bag{ items: [ ] })
+  verdict: Box[Verdict] = ok(ask judge[Box[Verdict]]("ok?")) ?? Box{ value: Verdict{ ok: false, why: "" }, seen: [ ] }
   $ echo "#{unbox(name)} #{float.to_str(later.value)} #{int.to_str(len(empty.items))} #{sure.value} #{int.to_str(swapped.here)}"
   $ echo "#{(tree.kids[0] ?? tree).value} #{holder.pair.second} #{bool.to_str(left.right == nil)} #{int.to_str(len(rows))}"
-  unbox(decoded) + again.value + n + PROD.sample.value + pair.first
+  unbox(decoded) + again.value + n + PROD.sample.value + pair.first + len(verdict.seen)
 }

@@ -468,18 +468,18 @@ its sessions included; a session sums its own conversation's. Each reads `0.0`, 
 `0s` before the first call, and a field the kind lacks is a load error naming the ones it
 has.
 
-**Typed replies.** A claude or codex agent may declare the type of its answer after `->`,
-`finder :: agent(claude) -> list[Bad_File] { … }`, or in brackets after a local's call,
-`claude.agent[list[Bad_File]](…)`, where the type is JSON data: a
-struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a JSON
-schema of it, and a call returns `result[list[Bad_File], claude.Error]`:
-`match ask finder(p) { Ok(files) => for bad in files { … }; Err(e) => … }`, or
-`ok(ask finder(p)) ?? [ ]`. A reply that is not JSON or does not fit the type is an `Err` whose
+**Typed replies.** A call to a claude or codex agent names the type of its answer in
+brackets after the agent, `ask finder[list[Bad_File]](p)`, where the type is JSON data: a
+struct, an enum, a list, a map, an optional or a primitive. An agent and a session take no
+reply type: `-> T` on an agent and `claude.agent[T](…)` are load errors. afkd hands the CLI a
+JSON schema of the type, and a call returns `result[list[Bad_File], claude.Error]`:
+`match ask finder[list[Bad_File]](p) { Ok(files) => for bad in files { … }; Err(e) => … }`, or
+`ok(ask finder[list[Bad_File]](p)) ?? [ ]`. A call without brackets replies with text. A reply
+that is not JSON or does not fit the type is an `Err` whose
 `message` says where: `the reply does not fit list[Bad_File]: value[1].reason
-is missing, not a string`. A proc takes or returns a typed agent as messages print it,
-`a: claude.Agent[list[Bad_File]]`, and its session as `claude.Session[T]`, codex alike;
-one fits its own `[T]` or `[T?]`, never a plain `claude.Agent`, which replies with text.
-`claude.Agent[T]?` is an optional one.
+is missing, not a string`. A proc takes or returns an agent as a plain `a: claude.Agent`, and
+its session as `claude.Session`, codex alike; one type fits every agent of its kind, and each
+call in the proc names its own reply type. `claude.Agent?` is an optional one.
 
 **Sessions.** `session=Fresh`, the default, makes every call a cold start. `Per_Item`
 gives each claimed card, issue or merge request its own conversation, resumed whenever

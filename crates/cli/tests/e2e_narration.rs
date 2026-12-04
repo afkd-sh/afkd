@@ -34,7 +34,7 @@ const WIDE: &str = wide_text!();
 /// The steps both runs take: a proc that prints wide text, a proc that calls it, writes a file
 /// and sends the agent a typed prompt that goes on past its first line.
 const BODY: &str = concat!(
-    r##"ag :: agent(claude) -> int
+    r##"ag :: agent(claude)
 
 prep :: proc() {
   $ printf '"##,
@@ -45,7 +45,7 @@ prep :: proc() {
 add :: proc(a: int, b: int) -> int {
   prep()
   _ = fs.write_file("notes — メモ.md", "#{int.to_str(a)} + #{int.to_str(b)}\n")
-  match ask ag("Respond with the sum of #{int.to_str(a)} + #{int.to_str(b)}\nReply with the number alone.") {
+  match ask ag[int]("Respond with the sum of #{int.to_str(a)} + #{int.to_str(b)}\nReply with the number alone.") {
     Ok(sum) => return sum
     Err(e) => fail(e.message)
   }

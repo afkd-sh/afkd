@@ -686,8 +686,9 @@ pub struct Agent {
     /// A plugin agent's settings as the checker typed them, in source order, with no line:
     /// what its worker sends the plugin as JSON. Empty for a declared kind.
     pub plugin_settings: Vec<(String, crate::ir::SettingValue)>,
-    /// The shape its reply is decoded into, declared in brackets, `claude.agent[T](…)`;
-    /// `None` for text.
+    /// The shape its reply is decoded into: none from the load, since an agent takes no reply
+    /// type, and the one a call names, `ask critic[T](…)`, on the copy a send runs; `None`
+    /// for text.
     pub reply: Option<crate::reply::ReplyShape>,
     /// The procs it calls as tools, its `~tools` (reference §7.6), each with the proc an
     /// `fn.partial` set values of; empty for an agent made with none.

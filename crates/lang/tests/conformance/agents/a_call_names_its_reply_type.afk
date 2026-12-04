@@ -1,9 +1,8 @@
 // case: check
 // spec: 7.3, 7.4, 7.5
 // An asked call names its reply type in brackets after the callee, `ask critic[T](prompt)`,
-// and returns a result of that `T`, on an agent with no reply type, on one that declares
-// another, through a parameter, a field or a session, for codex alike. `[str]` asks for
-// text. A session's next turn names another type, or none. The brackets of an index whose
+// and returns a result of that `T`, on an agent, through a parameter, a field or a session,
+// for codex alike. `[str]` asks for text, and so does a call without brackets. A session's next turn names another type, or none. The brackets of an index whose
 // head is a value, `crew[i]`, stay an index (the fail case beside it holds them).
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"; import "std:str"
 
@@ -14,7 +13,7 @@ Team :: struct { critic: claude.Agent }
 
 plain :: agent(claude) { model "sonnet" }
 coder :: agent(codex) { model "gpt-5.1-codex" }
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
 
 review :: proc(a: claude.Agent, c: Team, p: str) -> str {
   report: result[Report, claude.Error] = ask a[Report](p)
@@ -29,7 +28,7 @@ site :: service(manual) {
     n: result[int, claude.Error] = ask plain[int](p)
     m: result[int, codex.Error] = ask coder[int](p)
     text: result[str, claude.Error] = ask plain(p)
-    found: result[list[Bad_File], claude.Error] = ask finder(p)
+    found: result[list[Bad_File], claude.Error] = ask finder[list[Bad_File]](p)
     prose: result[str, claude.Error] = ask finder[str](p)
     graded: result[int, claude.Error] = ask finder[int](p, model="opus")
     counts: result[map[str, int], claude.Error] = ask plain[map[str, int]](p)

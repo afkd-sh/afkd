@@ -1578,7 +1578,7 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"Failed": {"0": "red", "1": 101}}` into `Failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `Ok` holds a `T`: `ok(ask auditor(prompt)) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode[T](text)` reads out of a text, its type in brackets as the agent's is or the typed local's it goes to through `ok(…) ??`, `rows: list[Row] = ok(json.decode(text)) ?? [ ]`, and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+A call may name the type of its answer in brackets after the agent's name, `ask auditor[T](...)`, where `T` is JSON data (an agent takes no reply type of its own): a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"Failed": {"0": "red", "1": 101}}` into `Failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `Ok` holds a `T`: `ok(ask auditor[list[Finding]](prompt)) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode[T](text)` reads out of a text, its type in brackets as a call's is or the typed local's it goes to through `ok(…) ??`, `rows: list[Row] = ok(json.decode(text)) ?? [ ]`, and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afk
 import "ai:claude"
@@ -1599,7 +1599,7 @@ Finding :: struct {
   why: str,
 }
 
-auditor :: agent(claude) -> list[Finding] {
+auditor :: agent(claude) {
   timeout 15m
   model   "sonnet"
 }
@@ -1612,7 +1612,7 @@ audit :: service(manual) {
 
   on_run proc(run) {
     mut findings: list[Finding] = []
-    match ask auditor("List every unchecked unwrap in src/, one finding each.") {
+    match ask auditor[list[Finding]]("List every unchecked unwrap in src/, one finding each.") {
       Ok(found) => findings = found
       Err(e) => fail("the auditor did not answer: #{e.message}")
     }
@@ -1753,7 +1753,7 @@ fix :: service(manual) {
   jail unconfined
 
   on_run proc(run) {
-    fixer := claude.agent[str](
+    fixer := claude.agent(
       allow=["Read", "Edit"],
       tools=[make, fn.partial(note, report="#{run.scratch_dir}/report.md")],
     )

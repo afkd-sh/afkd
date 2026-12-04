@@ -1,11 +1,10 @@
 // case: check
 // spec: 5.1, 5.4, 7.1, 7.2, 7.3, 7.6
 // A constant agent is declared as a block with its kind in parentheses, as a service is: its
-// settings are written as any body's, a word bare, a list bare, and its
-// reply type follows `->`. Without a body every setting is its default. It is a block in a
-// proc's block too, with or without a reply type; a local is made by a call,
-// `writer := claude.agent(…)`. A call to a block agent sets its own timeout, model and
-// effort.
+// settings are written as any body's, a word bare, a list bare. Without a body every setting
+// is its default. It is a block in a proc's block too; a local is made by a call,
+// `writer := claude.agent(…)`. A block takes no reply type, a call names its own. A call to
+// a block agent sets its own timeout, model and effort.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"; import "std:bool"
 
 import "@test/kanban"
@@ -35,7 +34,7 @@ count_words :: proc(line: str) -> int {
   len(line)
 }
 
-finder :: agent(claude) -> list[Bad_File] {
+finder :: agent(claude) {
   model           "sonnet"
   effort          High
   permission_mode Dont_Ask
@@ -63,10 +62,10 @@ site :: service(manual) {
   jail unconfined
   on_run proc(_run: afkd.Run) {
     critic :: agent(claude) { model "opus" }
-    judge :: agent(claude) -> Bad_File? { model "opus"; effort High }
+    judge :: agent(claude) { model "opus"; effort High }
     writer := claude.agent(model="haiku")
-    files: list[Bad_File] = ok(ask finder("find every invalid file — 無効なファイル")) ?? []
-    match ask finder("again", model="opus", effort=High, timeout=2h) {
+    files: list[Bad_File] = ok(ask finder[list[Bad_File]]("find every invalid file — 無効なファイル")) ?? []
+    match ask finder[list[Bad_File]]("again", model="opus", effort=High, timeout=2h) {
       Ok(found) => {
         again: list[Bad_File] = found
         $ echo "#{int.to_str(len(again))}"
@@ -76,7 +75,7 @@ site :: service(manual) {
     $ echo "#{int.to_str(len(files))} #{ok(ask notes("n")) ?? ""} #{ok(ask quick("q")) ?? ""} #{ok(ask careful("c")) ?? ""}"
     _ = ask scribe_agent("draft the notes — メモ")
     $ echo "#{ok(ask steady("s")) ?? ""} #{ok(ask reviewer("r")) ?? ""}"
-    verdict := ok(ask judge("judge it"))
+    verdict := ok(ask judge[Bad_File?]("judge it"))
     $ echo "#{ok(ask fast("f")) ?? ""} #{ok(ask critic("c")) ?? ""} #{bool.to_str(verdict == nil)} #{ok(ask writer("w")) ?? ""}"
   }
 }

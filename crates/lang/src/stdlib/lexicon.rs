@@ -356,10 +356,6 @@ pub(super) fn written(f: &StdFn) -> String {
         let _ = write!(text, " -> list[{letter}]");
         return text;
     }
-    if let Some(session @ StdTy::Session) = f.ret {
-        let _ = write!(text, " -> {}[T]", session.ty(f.agent));
-        return text;
-    }
     match f.rets().as_slice() {
         [] => {}
         _ if f.returns_its_number() => text.push_str(" -> int or float"),
@@ -404,7 +400,6 @@ fn written_param(f: &StdFn, p: &StdParam) -> String {
         }
     };
     match p.default {
-        None if matches!(p.ty, StdTy::Agent) => format!("{mark}{name}: {ty}[T]"),
         None => format!("{mark}{name}: {ty}"),
         // An enum member's default cannot tell its own enum, so its type is written.
         Some(value) if matches!(ty, Type::Optional(_) | Type::Map(..) | Type::Enum(_)) => {
@@ -629,7 +624,7 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("claude"), SESSION),
-            "claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]"
+            "claude.session(agent: claude.Agent, ~key: str? = nil) -> claude.Session"
         );
         assert_eq!(
             written_as(Some("io"), "println"),

@@ -9,7 +9,7 @@ import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex" as cx;
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+finder :: agent(claude) { model "sonnet" }
 reviewer :: agent(cx) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
@@ -23,7 +23,7 @@ site :: service(manual) {
     long := claude.session_open(finder, [ // error: std package claude has no value "session_open" // hint: write claude.session(finder, key=…)
       "a",
     ][0])
-    found := ok(ask chat("find")) ?? []
-    $ echo "#{int.to_str(len(found))} #{int.to_str(len(ok(ask notes("again")) ?? []))} #{ok(ask review("go")) ?? ""} #{ok(ask again("go")) ?? ""} #{bool.to_str(long == notes)}"
+    found := ok(ask chat[list[Bad_File]]("find")) ?? []
+    $ echo "#{int.to_str(len(found))} #{int.to_str(len(ok(ask notes[list[Bad_File]]("again")) ?? []))} #{ok(ask review("go")) ?? ""} #{ok(ask again("go")) ?? ""} #{bool.to_str(long == notes)}"
   }
 }
