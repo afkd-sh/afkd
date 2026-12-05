@@ -14,7 +14,7 @@ use serde::Serialize;
 use super::leaf::{NoLeaves, RemoteLeaves};
 use super::link::{decode, encode, JailLink};
 use super::wire::{
-    Ask, CallFrame, Done, Down, Event, Reply, ReportEvent, Start, StopKind, Up, WireTask,
+    absolute, Ask, CallFrame, Done, Down, Event, Reply, ReportEvent, Start, StopKind, Up, WireTask,
 };
 use crate::action::{PluginCalls, PluginScope};
 use crate::clock::Clock;
@@ -24,6 +24,7 @@ use crate::eval::send_deferred;
 use crate::log::LogSink;
 use crate::queue::{HeldPlace, LaneHost, Place};
 use crate::signal::Signal;
+use crate::skills::SkillStager;
 use crate::sync::{lock, StopToken, STOP_POLL};
 use crate::tools::{NoToolHost, ToolHost};
 use crate::trace::NodeStatus;
@@ -48,6 +49,9 @@ pub(crate) struct JailServer<'a> {
     tools: &'a (dyn ToolHost + Sync),
     /// Where the cgroup leaves a jail asks for come from; the default makes none.
     leaves: &'a dyn RemoteLeaves,
+    /// Resolves and stages the skills a jail's send declares, into the scope's scratch dir;
+    /// `None` stages nothing.
+    skills: Option<&'a dyn SkillStager>,
     /// Where the lines of a jail's command runner go; `None` drops them.
     output: Option<&'a dyn LogSink>,
     /// Says why the jail's process ended, asked when its link ends before it is done, and when
@@ -188,6 +192,7 @@ impl<'a> JailServer<'a> {
             clock,
             tools: &NoToolHost,
             leaves: &NoLeaves,
+            skills: None,
             output: None,
             ended: None,
         }
@@ -197,6 +202,14 @@ impl<'a> JailServer<'a> {
     #[must_use]
     pub(crate) fn with_leaves(mut self, leaves: &'a dyn RemoteLeaves) -> Self {
         self.leaves = leaves;
+        self
+    }
+
+    /// This server staging the skills a jail's send declares through `skills`, into the scratch
+    /// dir of the scope it serves. With none, a send's skills are not staged.
+    #[must_use]
+    pub(crate) fn with_skills(mut self, skills: &'a dyn SkillStager) -> Self {
+        self.skills = Some(skills);
         self
     }
 
@@ -698,6 +711,23 @@ impl Serving<'_> {
             }
             Ask::LeafLeft { leaf } => self.reply(scope, id, move || {
                 Reply::Left(self.server.leaves.left(leaf))
+            }),
+            Ask::StageSkills {
+                worker_kind,
+                skills,
+            } => self.reply(scope, id, move || {
+                // Into the serving scope's scratch dir, and the daemon's run log. The dir goes
+                // back to a jail whose working directory is not the daemon's, so it is sent
+                // absolute, as the snapshot's scratch dir is.
+                let staged = RunContext {
+                    scratch_dir: absolute(&ctx.scratch_dir),
+                    ..ctx.clone()
+                };
+                Reply::Staged(
+                    self.server
+                        .skills
+                        .and_then(|stager| stager.stage_skills(&worker_kind, &skills, &staged)),
+                )
             }),
         }
         Ok(())

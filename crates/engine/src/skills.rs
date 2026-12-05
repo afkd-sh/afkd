@@ -12,9 +12,7 @@
 //! with a loud warning, unlike the silent never-overwrite of a skill already present.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
 
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
@@ -52,11 +50,23 @@ fn skill_under(plugin: &str, name: &str) -> Option<String> {
     }
 }
 
+/// Whether `name` is a relative path made only of normal components: no `..`, no root, and no
+/// empty or `.` segment (which `Path::components` would quietly drop).
+fn is_plain_relative(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+        && Path::new(name)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}
+
 /// The skill-preparation configuration the wiring injects into the interpreter: the
 /// ordered search roots, each installed plugin's skills directory, and each worker kind's
 /// staging subdir beneath the run's scratch. A worker kind absent
 /// from that map has no skills concept, so staging is a no-op for its agents.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct SkillPrep {
     /// The ordered physical roots a skill name is resolved under; first hit wins.
     roots: Vec<PathBuf>,
@@ -92,7 +102,8 @@ impl SkillPrep {
     }
 
     /// Resolves each name in `skills` to a directory, in precedence order. A name that resolves
-    /// nowhere is silently dropped, never fatal; the result keeps the input order.
+    /// nowhere, or that is not a plain relative path, is left out, never fatal; the result keeps
+    /// the input order. [`prepare_skills`] tells the run log about each one left out.
     pub fn resolve(&self, skills: &[String], fs: &dyn FileSystem) -> Vec<ResolvedSkill> {
         skills
             .iter()
@@ -114,9 +125,14 @@ impl SkillPrep {
     /// The physical directories `name` would resolve to, in precedence order: `<root>/<name>`
     /// under each root, then the one plugin root whose name is a segment prefix of it. Pure;
     /// `resolve` is built on it, so the paths `doctor` reports as "looked in" are exactly the
-    /// paths a run searches.
+    /// paths a run searches. A name that is not a plain relative path (one with a `..`, a root,
+    /// or an empty or `.` segment) has no candidates, so it can never address a directory outside
+    /// the roots.
     #[must_use]
     pub fn candidate_dirs(&self, name: &str) -> Vec<PathBuf> {
+        if !is_plain_relative(name) {
+            return Vec::new();
+        }
         let rel = Path::new(name);
         let mut dirs: Vec<PathBuf> = self.roots.iter().map(|root| root.join(rel)).collect();
         dirs.extend(
@@ -268,7 +284,8 @@ impl std::error::Error for ManifestError {}
 
 /// Prepares an agent's skills at the `run_agent` chokepoint: resolves each name and stages
 /// it flat under `<scratch>/<staging-subdir>/skills/<flat>`, never overwriting an
-/// existing leaf. A copy that cannot be made is logged and skipped, never fatal.
+/// existing leaf. A name that resolves nowhere, and a copy that cannot be made, are logged and
+/// skipped, never fatal.
 ///
 /// Returns the staged plugin dir for the provider when at least one skill resolved, and
 /// `None` for a worker kind with no staging subdir. It is under the run's scratch even
@@ -287,7 +304,13 @@ pub(crate) fn prepare_skills(
     // Which name first claimed each flat segment, so a later name that flattens to the
     // same one is skipped loudly rather than lost to the never-overwrite rule.
     let mut claimed: HashMap<String, String> = HashMap::new();
-    let resolved = prep.resolve(skills, fs);
+    let mut resolved = Vec::new();
+    for name in skills {
+        match prep.resolve_one(name, fs) {
+            Some(skill) => resolved.push(skill),
+            None => log_unresolved(ctx, name, &prep.candidate_dirs(name)),
+        }
+    }
     for skill in &resolved {
         let flat = flatten_name(&skill.name);
         if let Some(first) = claimed.get(&flat) {
@@ -305,6 +328,25 @@ pub(crate) fn prepare_skills(
     }
     // With no skill resolved the provider has nothing to point at.
     (!resolved.is_empty()).then_some(plugin_dir)
+}
+
+/// Logs a skill `name` that resolved nowhere through the run's sink, with the manifest of each
+/// of `candidates` afkd looked for, or that the name addresses no place afkd looks.
+fn log_unresolved(ctx: &RunContext, name: &str, candidates: &[PathBuf]) {
+    if candidates.is_empty() {
+        ctx.log_diagnostic(&format!(
+            "skill '{name}' was not found: it names no place afkd looks (skipped)"
+        ));
+        return;
+    }
+    let looked = candidates
+        .iter()
+        .map(|dir| SkillPrep::manifest_in(dir).display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    ctx.log_diagnostic(&format!(
+        "skill '{name}' was not found (looked in {looked}): it is not staged (skipped)"
+    ));
 }
 
 /// Logs a non-fatal skill-copy failure through the run's sink: a raw stderr write would
@@ -328,39 +370,52 @@ fn log_flatten_collision(ctx: &RunContext, kept: &str, dropped: &str, segment: &
     ));
 }
 
+/// Where an agent's skills are staged for a send: in this process, or by asking the daemon.
+pub(crate) trait SkillStager: Sync {
+    /// Stages the skills `skills` of an agent of kind `worker_kind` under `ctx`'s scratch dir and
+    /// gives the plugin dir for the provider, or `None` when nothing was staged.
+    fn stage_skills(
+        &self,
+        worker_kind: &str,
+        skills: &[String],
+        ctx: &RunContext,
+    ) -> Option<PathBuf>;
+}
+
+/// A [`SkillStager`] that resolves with `prep` and copies through `fs`, in this process.
+#[derive(Clone, Copy)]
+pub(crate) struct LocalSkills<'a> {
+    /// Where the names resolve.
+    pub(crate) prep: &'a SkillPrep,
+    /// What it resolves and copies through.
+    pub(crate) fs: &'a (dyn FileSystem + Sync),
+}
+
+impl std::fmt::Debug for LocalSkills<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalSkills")
+            .field("prep", &self.prep)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SkillStager for LocalSkills<'_> {
+    fn stage_skills(
+        &self,
+        worker_kind: &str,
+        skills: &[String],
+        ctx: &RunContext,
+    ) -> Option<PathBuf> {
+        prepare_skills(self.prep, worker_kind, skills, ctx, self.fs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::context::RunToken;
     use crate::testutil::MockFs;
     use std::collections::HashMap;
-
-    /// A skill-prep config with unicode roots and kinds comes back from its JSON as the
-    /// same value. It has no `PartialEq`, so the two are compared as `serde_json` values.
-    #[test]
-    fn a_skill_prep_round_trips_through_serde_json() {
-        let prep = SkillPrep::new(
-            vec![
-                PathBuf::from("/home/zoë/skills"),
-                PathBuf::from("/opt/技能"),
-            ],
-            HashMap::from([
-                ("claude".to_owned(), PathBuf::from(".claude-plugin/skills")),
-                ("gemini".to_owned(), PathBuf::from("扩展/skills")),
-            ]),
-        )
-        .with_plugin_roots(vec![(
-            "@acme/inbox".to_owned(),
-            PathBuf::from("/plugins/acmé/skills"),
-        )]);
-        let text = serde_json::to_string(&prep).unwrap();
-        let back: SkillPrep = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            serde_json::to_value(&back).unwrap(),
-            serde_json::to_value(&prep).unwrap()
-        );
-        assert_eq!(back.staging_subdir("gemini"), prep.staging_subdir("gemini"));
-    }
 
     /// A run context whose scratch dir is `/scratch/run1` — the staging anchor the
     /// chokepoint stages skills under. The log sink is the default console sink (the
@@ -473,6 +528,11 @@ mod tests {
             vec![PathBuf::from("/plugins/inbox/skills/triage")]
         );
         assert_eq!(plugin_only.candidate_dirs("review"), [] as [PathBuf; 0]);
+        // A name that is not a plain relative path addresses no place at all, under any root
+        // or plugin: nothing in it may climb out of a root or restart at `/`.
+        for name in ["../x", "/etc/x", "a//b", "a/./b", "", ".", "inbox/../x"] {
+            assert_eq!(prep.candidate_dirs(name), [] as [PathBuf; 0], "{name:?}");
+        }
         // No roots configured (no home anchor, no project root) ⇒ no candidates, so the
         // name resolves nowhere. The `doctor` probe appends the marker through
         // `manifest_in`, so it never learns the layout.
@@ -918,6 +978,57 @@ mod tests {
             match declared_executables(Path::new("/skill"), &fs) {
                 Ok(programs) => assert_eq!(programs, *want, "{text}"),
                 Err(err) => panic!("{text}: {err}"),
+            }
+        }
+    }
+
+    /// A name that resolves nowhere gets one run-log line naming it and, when it addresses
+    /// places, each manifest afkd looked for; one that is not a plain relative path says it
+    /// names no place. A resolved name and a kind with no staging subdir log nothing.
+    #[test]
+    fn prepare_logs_one_line_for_each_unresolved_name() {
+        use crate::log::LogSink;
+        use crate::testutil::RecordingSink;
+        use std::sync::Arc;
+
+        let prep = prep(&["/root1", "/root2"]);
+        let fs = MockFs::new();
+        plant(&fs, "/root1", "present");
+        let rows: &[(&str, &str, &[&str])] = &[
+            (
+                "w",
+                "missing",
+                &[
+                    "skill 'missing' was not found",
+                    "/root1/missing/SKILL.md, /root2/missing/SKILL.md",
+                    "(skipped)",
+                ],
+            ),
+            (
+                "w",
+                "../escape",
+                &["skill '../escape' was not found: it names no place afkd looks (skipped)"],
+            ),
+            ("w", "present", &[]),
+            ("other-kind", "missing", &[]),
+        ];
+        for (kind, name, expected) in rows {
+            let captured = RecordingSink::shared();
+            let mut ctx = ctx();
+            ctx.log = Arc::clone(&captured) as Arc<dyn LogSink>;
+            let _ = prepare_skills(&prep, kind, &[(*name).to_owned()], &ctx, &fs);
+            let seen = captured.texts();
+            assert_eq!(
+                seen.len(),
+                usize::from(!expected.is_empty()),
+                "{name}: {seen:?}"
+            );
+            for part in *expected {
+                assert!(
+                    seen[0].contains(part),
+                    "{name}: {part:?} not in {:?}",
+                    seen[0]
+                );
             }
         }
     }

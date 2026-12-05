@@ -24,8 +24,8 @@ use crate::jail::leaf::RemoteLeaves;
 use crate::jail::link::{JailLink, MemoryLink};
 use crate::jail::proxy::{
     channel_mask, ChannelActions, ChannelControl, ChannelCounts, ChannelInbox, ChannelLanes,
-    ChannelLeaves, ChannelLog, ChannelPluginCalls, ChannelReporter, ChannelTrace, ChannelWorker,
-    RemotePlace,
+    ChannelLeaves, ChannelLog, ChannelPluginCalls, ChannelReporter, ChannelSkills, ChannelTrace,
+    ChannelWorker, RemotePlace,
 };
 use crate::jail::server::{JailServer, OWN_NODE};
 use crate::jail::wire::{Done, Ended, Program, Start, StartBody};
@@ -78,7 +78,8 @@ impl<'j, 'a> Jail<'j, 'a> {
             interp.lanes,
             interp.clock,
         )
-        .with_tools(interp.tools);
+        .with_tools(interp.tools)
+        .with_skills(interp);
         Jailed(server.serve(link, self.start, self.ctx))
     }
 
@@ -105,6 +106,7 @@ impl<'j, 'a> Jail<'j, 'a> {
         .with_tools(tools)
         .with_leaves(leaves)
         .with_output(output)
+        .with_skills(interp)
         .with_ended(ended);
         Jailed(server.serve(link, self.start, self.ctx))
     }
@@ -132,6 +134,7 @@ impl<'j, 'a> Jail<'j, 'a> {
             agents: p.agents,
             sandboxes: p.sandboxes,
             skill_prep: p.skill_prep,
+            skill_stager: p.skill_stager,
             queues: p.queues,
             lanes: p.lanes,
             plugin_calls: p.plugin_calls,
@@ -289,7 +292,6 @@ impl Program {
             jails: interp.sandboxes.to_vec(),
             queues: interp.queues.to_vec(),
             secrets: interp.secrets.clone(),
-            skill_prep: interp.skill_prep.clone(),
             daemon_kinds: interp
                 .agents
                 .iter()
@@ -475,6 +477,7 @@ impl JailChannel {
         let worker = ChannelWorker::new(parent.worker, Arc::clone(&client), daemon_kinds);
         let plugin_calls = ChannelPluginCalls::new(Arc::clone(&client));
         let lanes = ChannelLanes::new(Arc::clone(&client));
+        let skills = ChannelSkills::new(Arc::clone(&client));
         let interp = Interpreter {
             worker: &worker,
             commands: parent.commands,
@@ -489,7 +492,10 @@ impl JailChannel {
             procs: &program.procs,
             agents: &program.agents,
             sandboxes: &program.jails,
-            skill_prep: &program.skill_prep,
+            // A process jail's is the empty default, which it never uses: its sends stage
+            // through `skills`, in the daemon.
+            skill_prep: parent.skill_prep,
+            skill_stager: Some(&skills),
             queues: &program.queues,
             lanes: program.lanes.then_some(&lanes as &dyn LaneHost),
             plugin_calls: &plugin_calls,

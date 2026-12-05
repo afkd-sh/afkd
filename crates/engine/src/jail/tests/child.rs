@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::OwnedFd;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,7 +23,8 @@ use crate::jail::leaf::RemoteLeaves;
 use crate::jail::link::{decode, encode, JailLink, MemoryLink};
 use crate::jail::proxy::{
     channel_mask, ChannelActions, ChannelControl, ChannelInbox, ChannelLanes, ChannelLeaves,
-    ChannelLog, ChannelPluginCalls, ChannelReporter, ChannelTrace, ChannelWorker, RemotePlace,
+    ChannelLog, ChannelPluginCalls, ChannelReporter, ChannelSkills, ChannelTrace, ChannelWorker,
+    RemotePlace,
 };
 use crate::jail::wire::{Ask, Down, Program, Reply, StopKind, Up};
 use crate::log::{CapturedOutput, LogSink, LogStream};
@@ -30,8 +32,9 @@ use crate::logclock::EpochLogClock;
 use crate::queue::{HeldPlace, LaneHost, Place};
 use crate::report::{ReportHandle, Reporter};
 use crate::signal::Signal;
+use crate::skills::{LocalSkills, SkillPrep, SkillStager};
 use crate::sync::{lock, StopToken};
-use crate::testutil::{FakeClock, Recorded, RecordingSink};
+use crate::testutil::{FakeClock, MockFs, Recorded, RecordingSink};
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceNode};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 
@@ -1220,6 +1223,96 @@ fn leaves_of_a_daemon_that_goes_away_fail_with_the_lost_link() {
     assert_eq!(leaves.left(1).unwrap_err(), LOST);
 }
 
+// ---- skills ---------------------------------------------------------------------------
+
+/// Runs `ask` over a [`ChannelSkills`] on a thread while the scripted daemon end reads its one
+/// request and answers it with `reply`, and a [`RecordingSink`] is the context's log. Gives what
+/// `ask` returned, the request and the lines the log took.
+fn skills_answered<R: Send>(
+    reply: Reply,
+    ask: impl FnOnce(&ChannelSkills, &RunContext) -> R + Send,
+) -> (R, Up, Vec<String>) {
+    let rig = Rig::new(Some(40));
+    let (daemon_end, client) = connected(&rig);
+    let skills = ChannelSkills::new(client);
+    let log = RecordingSink::shared();
+    let ctx = RunContext {
+        log: Arc::clone(&log) as Arc<dyn LogSink>,
+        ..jail_ctx(&rig)
+    };
+    std::thread::scope(|scope| {
+        let asking = scope.spawn(|| ask(&skills, &ctx));
+        let frame = daemon_end.recv().expect("the ask reaches the daemon");
+        let up: Up = decode(&frame.bytes).expect("a frame of the set");
+        daemon_end
+            .send(&encode(&Down::Reply { id: 1, reply }))
+            .expect("the jail end is open");
+        let staged = asking.join().expect("the asking thread did not panic");
+        (staged, up, log.texts())
+    })
+}
+
+/// The names `stage_skills` is asked about in the tests.
+fn kanban() -> Vec<String> {
+    vec!["@afkd/kanban/kanban".to_owned(), "other".to_owned()]
+}
+
+#[test]
+fn staged_skills_are_the_dir_the_daemon_gives_and_the_request_names_the_kind_and_skills() {
+    let dir = PathBuf::from("/scratch/run1/claude-plugin");
+    let (staged, up, lines) = skills_answered(Reply::Staged(Some(dir.clone())), |skills, ctx| {
+        skills.stage_skills("claude", &kanban(), ctx)
+    });
+    assert_eq!(staged, Some(dir));
+    assert!(
+        matches!(
+            &up,
+            Up::Ask { id: 1, ask: Ask::StageSkills { worker_kind, skills } }
+                if worker_kind == "claude" && *skills == kanban()
+        ),
+        "{up:?}"
+    );
+    assert!(lines.is_empty(), "{lines:?}");
+    let (none, _, lines) = skills_answered(Reply::Staged(None), |skills, ctx| {
+        skills.stage_skills("claude", &kanban(), ctx)
+    });
+    assert_eq!(none, None);
+    assert!(lines.is_empty(), "the daemon logged its own: {lines:?}");
+}
+
+#[test]
+fn a_wrong_reply_to_the_staging_ask_gives_nothing_and_one_line_naming_the_skills() {
+    let (staged, _, lines) = skills_answered(Reply::Ack, |skills, ctx| {
+        skills.stage_skills("claude", &kanban(), ctx)
+    });
+    assert_eq!(staged, None);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("@afkd/kanban/kanban")
+            && lines[0].contains("claude")
+            && lines[0].contains("the daemon answered with a reply of the wrong kind"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_staging_ask_of_a_daemon_that_goes_away_gives_nothing_and_one_line_naming_the_skills() {
+    let rig = Rig::new(Some(40));
+    let skills = ChannelSkills::new(lost(&rig));
+    let log = RecordingSink::shared();
+    let ctx = RunContext {
+        log: Arc::clone(&log) as Arc<dyn LogSink>,
+        ..jail_ctx(&rig)
+    };
+    assert_eq!(skills.stage_skills("claude", &kanban(), &ctx), None);
+    let lines = log.texts();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("@afkd/kanban/kanban") && lines[0].contains(LOST),
+        "{lines:?}"
+    );
+}
+
 // ---- daemon kinds ---------------------------------------------------------------------
 
 /// A worker that knows no plugin kind: it records what it is asked to run, and runs nothing in
@@ -1227,11 +1320,14 @@ fn leaves_of_a_daemon_that_goes_away_fail_with_the_lost_link() {
 #[derive(Default)]
 struct BareWorker {
     seen: Mutex<Vec<String>>,
+    /// The staged skill dir of each task, in the order the tasks ran.
+    staged: Mutex<Vec<Option<PathBuf>>>,
 }
 
 impl Worker for BareWorker {
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
         lock(&self.seen).push(task.agent_name.clone());
+        lock(&self.staged).push(task.skill_staging_dir.clone());
         Ok(RunOutcome::Unfinished)
     }
 }
@@ -1281,7 +1377,7 @@ fn a_child_whose_worker_lacks_a_plugin_kind_sends_its_task_up_and_gets_the_decla
 struct FreshSeams {
     worker: BareWorker,
     commands: StreamingCommands,
-    fs: crate::testutil::MockFs,
+    fs: MockFs,
     worktrees: crate::testutil::MockWorktrees,
     process: crate::testutil::MockProcessGroups,
     clock: FakeClock,
@@ -1289,7 +1385,7 @@ struct FreshSeams {
     host: crate::testutil::FakeHost,
     random: crate::testutil::FakeRandom,
     http: crate::testutil::FakeHttp,
-    skill_prep: crate::skills::SkillPrep,
+    skill_prep: SkillPrep,
 }
 
 impl FreshSeams {
@@ -1301,7 +1397,7 @@ impl FreshSeams {
                 ran: Mutex::default(),
                 waiting: Arc::default(),
             },
-            fs: crate::testutil::MockFs::new(),
+            fs: MockFs::new(),
             worktrees: crate::testutil::MockWorktrees::new(),
             process: crate::testutil::MockProcessGroups::new(),
             clock: FakeClock::new([]),
@@ -1309,7 +1405,7 @@ impl FreshSeams {
             host: crate::testutil::FakeHost::default(),
             random: crate::testutil::FakeRandom::default(),
             http: crate::testutil::FakeHttp::default(),
-            skill_prep: crate::skills::SkillPrep::default(),
+            skill_prep: SkillPrep::default(),
         }
     }
 
@@ -1381,12 +1477,7 @@ fn block_start(rig: &Rig, stmts: Vec<afkd_lang::ir::Stmt>, value_used: bool) -> 
     super::Start {
         body: super::StartBody::Block {
             block: afkd_lang::ir::Block { stmts },
-            frame: crate::eval::Frame::slot(
-                std::path::PathBuf::from("daemon.afk"),
-                1,
-                &[],
-                Vec::new(),
-            ),
+            frame: crate::eval::Frame::slot(PathBuf::from("daemon.afk"), 1, &[], Vec::new()),
             value_used,
         },
         ..slot_start(&rig.ctx)
@@ -1395,16 +1486,18 @@ fn block_start(rig: &Rig, stmts: Vec<afkd_lang::ir::Stmt>, value_used: bool) -> 
 
 /// Serves `start` to a [`JailChannel`] running over fresh seams, as the `jail-eval` process of
 /// the daemon does, over a memory link. The server writes the output of the jail's commands to
-/// `output`. With `abandon`, the scope's stop is cancelled once the jail's `wait` line waits.
-/// Gives how the serve ended and the lines the jail's commands ran.
+/// `output` and stages the skills the jail asks for through `skills`. With `abandon`, the scope's
+/// stop is cancelled once the jail's `wait` line waits. Gives how the serve ended and the seams
+/// the jail ran over, which hold what it did.
 fn serve_a_channel(
     rig: &Rig,
     start: &super::Start,
     output: &RecordingSink,
+    skills: &dyn SkillStager,
     abandon: bool,
-) -> (Result<super::Done, String>, Vec<String>) {
+) -> (Result<super::Done, String>, FreshSeams) {
     let (daemon_end, jail_end) = MemoryLink::pair();
-    let server = rig.server(false).with_output(output);
+    let server = rig.server(false).with_output(output).with_skills(skills);
     std::thread::scope(|scope| {
         let serving = scope.spawn(|| server.serve(&daemon_end, start, &rig.ctx));
         let jail_end: Arc<dyn JailLink> = Arc::new(jail_end);
@@ -1429,9 +1522,14 @@ fn serve_a_channel(
             canceller.join().expect("the canceller did not panic");
         }
         let ended = serving.join().expect("the serve did not panic");
-        let ran = lock(&seams.commands.ran).clone();
-        (ended, ran)
+        (ended, seams)
     })
+}
+
+/// A skill config that resolves nothing, and a file system that holds nothing, for a serve that
+/// stages no skill.
+fn no_skills() -> (SkillPrep, MockFs) {
+    (SkillPrep::default(), MockFs::new())
 }
 
 #[test]
@@ -1451,7 +1549,13 @@ fn a_channel_in_a_fresh_process_gives_its_blocks_value_and_streams_its_lines_to_
         ],
         true,
     );
-    let (served, ran) = serve_a_channel(&rig, &start, &output, false);
+    let (prep, fs) = no_skills();
+    let skills = LocalSkills {
+        prep: &prep,
+        fs: &fs,
+    };
+    let (served, seams) = serve_a_channel(&rig, &start, &output, &skills, false);
+    let ran = lock(&seams.commands.ran).clone();
     let done = served.expect("the serve took the done");
     assert!(
         matches!(done.ended, Ok(super::Ended::Value(Val::Int(42)))),
@@ -1491,9 +1595,74 @@ fn an_abandon_from_the_daemon_stops_the_body_of_a_channel_in_a_fresh_process() {
         ],
         false,
     );
-    let (served, ran) = serve_a_channel(&rig, &start, &output, true);
+    let (prep, fs) = no_skills();
+    let skills = LocalSkills {
+        prep: &prep,
+        fs: &fs,
+    };
+    let (served, seams) = serve_a_channel(&rig, &start, &output, &skills, true);
     served.expect("the serve took the done");
+    let ran = lock(&seams.commands.ran).clone();
     assert_eq!(ran, ["wait"], "the statement after the abandon never ran");
+}
+
+#[test]
+fn a_send_in_a_fresh_process_has_its_skills_staged_by_the_daemon_and_passes_the_staged_dir() {
+    use crate::sandbox::{SandboxPolicy, SandboxStack};
+    use afkd_lang::SettingsTree;
+
+    // The daemon sees the plugin's skill; the jail's own file system holds nothing, as a
+    // `jail-eval` process sees nothing of the config dir.
+    let prep = super::kanban_prep();
+    let daemon_fs = MockFs::new();
+    daemon_fs.touch("/plugins/@afkd/kanban/skills/kanban/SKILL.md");
+    let skills = LocalSkills {
+        prep: &prep,
+        fs: &daemon_fs,
+    };
+
+    let mut rig = Rig::new(Some(40));
+    // `Rig::new` leaves the confinement empty, which `run_agent` refuses a send under.
+    rig.ctx.sandbox = SandboxStack(vec![
+        SandboxPolicy::new(SettingsTree::default()).named("box")
+    ]);
+    let output = RecordingSink::new();
+    let start = block_start(
+        &rig,
+        vec![crate::testutil::worktree_stmt(
+            "main",
+            vec![crate::testutil::send_stmt("discusser", "talk")],
+        )],
+        false,
+    );
+    let start = super::Start {
+        program: Program {
+            agents: vec![afkd_lang::Agent {
+                worker_kind: "claude".to_owned(),
+                skills: vec!["@afkd/kanban/kanban".to_owned()],
+                ..crate::testutil::agent("discusser")
+            }],
+            ..start.program
+        },
+        ..start
+    };
+    let (served, seams) = serve_a_channel(&rig, &start, &output, &skills, false);
+    served.expect("the serve took the done");
+    assert_eq!(
+        *lock(&seams.worker.staged),
+        [Some(PathBuf::from("/scratch/run1/claude-plugin"))]
+    );
+    assert_eq!(
+        daemon_fs.linked(),
+        [(
+            PathBuf::from("/plugins/@afkd/kanban/skills/kanban"),
+            PathBuf::from("/scratch/run1/claude-plugin/skills/afkd-kanban-kanban"),
+        )]
+    );
+    assert!(
+        seams.fs.linked().is_empty(),
+        "the jail's own file system staged nothing"
+    );
 }
 
 #[test]

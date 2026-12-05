@@ -21,7 +21,7 @@ use super::value::{dollars, outcome, CallError, MadeVal, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, Usage};
 use crate::context::RunContext;
 use crate::signal::Signal;
-use crate::skills::prepare_skills;
+use crate::skills::SkillStager;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 use crate::worker::{RunOutcome, WorkerError, WorkerTask};
@@ -618,13 +618,7 @@ impl Interpreter<'_> {
             },
         };
         let mount = server.as_ref().map(|(listener, _)| listener.mount());
-        let skill_staging_dir = prepare_skills(
-            self.skill_prep,
-            &agent.worker_kind,
-            &agent.skills,
-            ctx,
-            self.fs,
-        );
+        let skill_staging_dir = self.stage_skills(&agent.worker_kind, &agent.skills, ctx);
         // Inside a worktree body the structural grant is the copy's backing store, so the
         // agent can commit past teardown; its read-only carve-outs keep a confined agent
         // from planting a hook to escape. The scratch dir is not granted: a sandbox reaches

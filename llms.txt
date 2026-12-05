@@ -600,8 +600,12 @@ plugins never collide. Nothing auto-attaches: only a `skills` list hands a skill
 agent. afkd never creates or writes `~/.config/afkd/skills`: it is yours.
 
 **A namespaced name is a path, not a sub-skill**: `kanban/commenting` resolves only if a
-tier holds `kanban/commenting/SKILL.md`. **A name that resolves nowhere is dropped
-silently at run time**, and the agent runs without it. Two commands see it first
+tier holds `kanban/commenting/SKILL.md`. **A name that resolves nowhere is skipped at
+run time**, and the agent runs without it; the run log gets a line naming the skill and
+each place afkd looked. A name that is not a plain relative path (one with `..`, a leading
+`/`, or an empty or `.` segment) looks in no place and is skipped the same way. A send
+inside a `jailed` block or a jailed service has its skills resolved and staged by the
+daemon, under the run's scratch. Two commands see a missing name first
 and disagree deliberately: `afk lint` **reports** it, since it never touches the
 filesystem and so cannot prove a name absent, while `afk doctor` **fails** it (exit 3),
 naming each place it looked. A skill you keep in your own config directory is therefore

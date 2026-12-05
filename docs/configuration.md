@@ -1784,8 +1784,13 @@ another skill; it resolves only if some tier holds `kanban/commenting/SKILL.md`.
 it is staged under the flattened segment `kanban-commenting`, which is internal — the config
 spelling never changes.)
 
-**A name that resolves nowhere is dropped silently at run time**, and the agent runs without
-it. Two commands catch it first, and disagree deliberately: `afk lint` **reports** it — it
+**A name that resolves nowhere is skipped at run time**, and the agent runs without it; the
+run log gets a line naming the skill and each place afkd looked. A name that is not a plain
+relative path (one with `..`, a leading `/`, or an empty or `.` segment) looks in no place at
+all and is skipped the same way. A send inside a `jailed` block or a jailed service has its
+skills resolved and staged by the daemon, under the run's scratch, so a jail sees a skill that
+lives in your config directory though it cannot read that directory itself. Two commands catch
+a missing name first, and disagree deliberately: `afk lint` **reports** it — it
 never touches the filesystem, so it can prove a name is provided by an installed plugin but
 never that it is absent — while `afk doctor` **fails** it (exit 3), since checking
 the config against *this* host is its job, naming each place it looked. So a skill you keep in

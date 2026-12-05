@@ -36,9 +36,9 @@ use crate::queue::{HeldPlace, Place, QueueRegistry};
 use crate::report::{ReportHandle, Reporter};
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
-use crate::skills::SkillPrep;
+use crate::skills::{LocalSkills, SkillPrep};
 use crate::sync::{lock, StopToken};
-use crate::testutil::{agent, send_stmt, shell_stmt, FakeClock, Recorded, RecordingSink};
+use crate::testutil::{agent, send_stmt, shell_stmt, FakeClock, MockFs, Recorded, RecordingSink};
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::{BackingStore, Worktree};
@@ -654,7 +654,6 @@ fn start() -> Start {
                 order: 0,
             }],
             secrets,
-            skill_prep: SkillPrep::default(),
             daemon_kinds: BTreeMap::from([(
                 "@acme/echoer.echoer".to_owned(),
                 BTreeMap::from([("ünï".to_owned(), Value::Str("leer — 空".to_owned()))]),
@@ -680,7 +679,6 @@ fn slot_start(ctx: &RunContext) -> Start {
             jails: Vec::new(),
             queues: Vec::new(),
             secrets: Secrets::new(),
-            skill_prep: SkillPrep::default(),
             daemon_kinds: BTreeMap::new(),
             lanes: false,
         },
@@ -909,6 +907,10 @@ fn every_ask(ctx: &RunContext) -> Vec<Ask> {
             swap: None,
         },
         Ask::LeafLeft { leaf: 3 },
+        Ask::StageSkills {
+            worker_kind: "claude".to_owned(),
+            skills: vec!["@afkd/kanban/kanban".to_owned(), "技能/ü".to_owned()],
+        },
     ]
 }
 
@@ -949,6 +951,8 @@ fn every_reply() -> Vec<Reply> {
         Reply::Left(Ok(Some(64 << 20))),
         Reply::Left(Ok(None)),
         Reply::Left(Err("unknown leaf 9".to_owned())),
+        Reply::Staged(Some(PathBuf::from("/scratch/run1/zoë/claude-plugin"))),
+        Reply::Staged(None),
     ];
     replies.extend(
         [
@@ -2561,4 +2565,85 @@ fn a_server_without_leaves_refuses_an_enter_and_an_unknown_left() {
         jail.done(done_with(Val::Unit));
     });
     ended_ok.unwrap();
+}
+
+// ---- skills ---------------------------------------------------------------------------
+
+/// The skill config of the daemon: a `claude` kind staging into `claude-plugin`, and the plugin
+/// `@afkd/kanban` installed under `/plugins`, with no root of its own.
+fn kanban_prep() -> SkillPrep {
+    SkillPrep::new(
+        Vec::new(),
+        std::collections::HashMap::from([("claude".to_owned(), PathBuf::from("claude-plugin"))]),
+    )
+    .with_plugin_roots(vec![(
+        "@afkd/kanban".to_owned(),
+        PathBuf::from("/plugins/@afkd/kanban/skills"),
+    )])
+}
+
+#[test]
+fn a_server_stages_the_skills_a_jail_asks_for_in_the_scratch_and_logs_those_it_cannot_find() {
+    let rig = Rig::new(Some(40));
+    let prep = kanban_prep();
+    let fs = MockFs::new();
+    fs.touch("/plugins/@afkd/kanban/skills/kanban/SKILL.md");
+    let stager = LocalSkills {
+        prep: &prep,
+        fs: &fs,
+    };
+    let server = rig.server(false).with_skills(&stager);
+    let (ended, reply) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        let ask = Ask::StageSkills {
+            worker_kind: "claude".to_owned(),
+            skills: ["@afkd/kanban/kanban", "@afkd/kanban/nope", "../../etc"]
+                .map(str::to_owned)
+                .to_vec(),
+        };
+        let reply = jail.call(1, ask);
+        jail.done(done_with(Val::Unit));
+        reply
+    });
+    ended.unwrap();
+    assert!(
+        matches!(&reply, Reply::Staged(Some(dir)) if dir == std::path::Path::new("/scratch/run1/claude-plugin")),
+        "{reply:?}"
+    );
+    assert_eq!(
+        fs.linked(),
+        [(
+            PathBuf::from("/plugins/@afkd/kanban/skills/kanban"),
+            PathBuf::from("/scratch/run1/claude-plugin/skills/afkd-kanban-kanban"),
+        )]
+    );
+    let lines = rig.log.texts();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].contains("skill '@afkd/kanban/nope' was not found")
+            && lines[0].contains("/plugins/@afkd/kanban/skills/nope/SKILL.md"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].contains("skill '../../etc' was not found: it names no place"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_server_without_a_stager_answers_a_skills_ask_with_nothing_staged() {
+    let rig = Rig::new(Some(40));
+    let server = rig.server(false);
+    let (ended, reply) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        let ask = Ask::StageSkills {
+            worker_kind: "claude".to_owned(),
+            skills: vec!["@afkd/kanban/kanban".to_owned()],
+        };
+        let reply = jail.call(1, ask);
+        jail.done(done_with(Val::Unit));
+        reply
+    });
+    ended.unwrap();
+    assert!(matches!(reply, Reply::Staged(None)), "{reply:?}");
 }

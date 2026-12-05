@@ -33,8 +33,9 @@ pub enum HostRequirement {
         stack: SandboxStack,
     },
     /// A declared `skills` name that must resolve on this host: an unresolved name is
-    /// silently dropped at run time, so `doctor` fails it up front. The declarer supplies the
-    /// candidate paths, so the system side never learns the skill layout.
+    /// skipped at run time with only a run-log line, which is why `doctor` fails it up front.
+    /// The declarer supplies the candidate paths, so the system side never learns the skill
+    /// layout.
     Skill {
         /// The skill name as written, which names its `doctor` row.
         name: String,

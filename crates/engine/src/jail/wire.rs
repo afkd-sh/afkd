@@ -24,7 +24,6 @@ use crate::payload::Payload;
 use crate::queue::Place;
 use crate::sandbox::{SandboxPolicy, SandboxStack};
 use crate::signal::Signal;
-use crate::skills::SkillPrep;
 use crate::tools::ToolMount;
 use crate::trace::{NodeKind, NodeStatus, OutSize};
 use crate::worker::{RunOutcome, WorkerError, WorkerTask};
@@ -380,6 +379,14 @@ pub(crate) enum Ask {
         /// The leaf, as [`Reply::Leaf`] numbered it.
         leaf: u64,
     },
+    /// The skills an agent of `worker_kind` declares, to resolve and stage in the daemon, which
+    /// alone sees the directories they live in: answered by [`Reply::Staged`].
+    StageSkills {
+        /// The agent's worker kind.
+        worker_kind: String,
+        /// The skill names as the agent declares them.
+        skills: Vec<String>,
+    },
 }
 
 /// A [`WorkerTask`] as it crosses the channel: every field but the three that are handles of the
@@ -543,6 +550,9 @@ pub(crate) enum Reply {
     /// How a leaf's removal ended: the memory ceiling, in bytes, of the leaf the OOM killer
     /// killed in, or `None` when it killed nothing.
     Left(Result<Option<u64>, String>),
+    /// The plugin dir the skills of an [`Ask::StageSkills`] were staged into, in the scope's
+    /// scratch dir, or `None` when nothing was staged.
+    Staged(Option<PathBuf>),
 }
 
 /// How a run ended, with what it spent: the last frame the jail sends.
@@ -619,8 +629,6 @@ pub(crate) struct Program {
     pub(crate) queues: Vec<Queue>,
     /// The texts every run masks from its start.
     pub(crate) secrets: Secrets,
-    /// The skill-preparation config a send stages an agent's skills through.
-    pub(crate) skill_prep: SkillPrep,
     /// Each agent kind whose worker runs in the daemon, a plugin's, with the reply fields it
     /// declares at their zero: a jail whose own workers lack the kind still sends its tasks up,
     /// and starts a reply from these.
@@ -731,7 +739,7 @@ impl std::fmt::Debug for ContextSnapshot {
 /// `path` made absolute against the daemon's working directory, or as written when that cannot
 /// be told. The jail's child runs with the scope's working dir as its cwd, not the daemon's, so
 /// a relative path sent as it is would be resolved a second time from inside it.
-fn absolute(path: &Path) -> PathBuf {
+pub(super) fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 

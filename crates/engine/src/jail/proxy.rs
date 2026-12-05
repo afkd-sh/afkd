@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +25,7 @@ use crate::queue::{HeldPlace, LaneHost, Place, PlaceSteps};
 use crate::report::Reporter;
 use crate::secret::Mask;
 use crate::signal::Signal;
+use crate::skills::SkillStager;
 use crate::sync::StopToken;
 use crate::trace::{TraceEvent, TraceSink};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
@@ -837,6 +839,47 @@ where
 
     fn runs_in_daemon(&self, worker_kind: &str) -> bool {
         self.daemon_kinds.contains_key(worker_kind) || self.local.runs_in_daemon(worker_kind)
+    }
+}
+
+// ---- skills ---------------------------------------------------------------------------
+
+/// A [`SkillStager`] that asks the daemon to resolve and stage the skills: it alone sees the
+/// directories they live in, and the scratch dir the staged copy goes into is bound into every
+/// sandbox of the run.
+#[derive(Debug)]
+pub(crate) struct ChannelSkills {
+    client: Arc<JailClient>,
+}
+
+impl ChannelSkills {
+    /// A stager that asks over `client`.
+    #[must_use]
+    pub(crate) fn new(client: Arc<JailClient>) -> Self {
+        Self { client }
+    }
+}
+
+impl SkillStager for ChannelSkills {
+    fn stage_skills(
+        &self,
+        worker_kind: &str,
+        skills: &[String],
+        ctx: &RunContext,
+    ) -> Option<PathBuf> {
+        let ask = Ask::StageSkills {
+            worker_kind: worker_kind.to_owned(),
+            skills: skills.to_vec(),
+        };
+        let why = match self.client.ask(ask) {
+            Ok(Reply::Staged(dir)) => return dir,
+            Ok(_) => WRONG_REPLY.to_owned(),
+            Err(why) => why,
+        };
+        ctx.log_diagnostic(&format!(
+            "skills {skills:?} of an agent of kind '{worker_kind}' could not be staged: {why} (skipped)"
+        ));
+        None
     }
 }
 

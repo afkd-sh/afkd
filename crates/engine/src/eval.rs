@@ -5,6 +5,7 @@
 //! faults do. The decisions the spec leaves to the evaluator are pinned in `tests.rs`.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,7 +32,7 @@ use crate::random::Random;
 use crate::sandbox::SandboxPolicy;
 use crate::secret::Mask;
 use crate::signal::Signal;
-use crate::skills::SkillPrep;
+use crate::skills::{LocalSkills, SkillPrep, SkillStager};
 use crate::step::{Body, RunFacts};
 use crate::sync::lock;
 use crate::tools::{NoToolHost, ToolHost};
@@ -111,6 +112,9 @@ pub struct Interpreter<'a> {
     sandboxes: &'a [(String, SandboxPolicy)],
     /// The skill-preparation config a send stages an agent's skills through.
     skill_prep: &'a SkillPrep,
+    /// Where a send's skills are staged when not by `skill_prep` and `fs` here: a jail's child
+    /// asks the daemon, which alone sees the directories the skills live in.
+    pub(crate) skill_stager: Option<&'a dyn SkillStager>,
     /// The declared queue lanes, the ones `afkd.get_capacity` finds and whose capacity
     /// `afkd.reset_capacity` restores.
     queues: &'a [Queue],
@@ -145,6 +149,26 @@ impl std::fmt::Debug for Interpreter<'_> {
             .field("lanes", &self.lanes)
             .field("secrets", &self.secrets)
             .finish_non_exhaustive()
+    }
+}
+
+impl SkillStager for Interpreter<'_> {
+    /// Stages through the stager this interpreter asks, when it has one, and else resolves with
+    /// its own skill config over its own file system.
+    fn stage_skills(
+        &self,
+        worker_kind: &str,
+        skills: &[String],
+        ctx: &RunContext,
+    ) -> Option<PathBuf> {
+        match self.skill_stager {
+            Some(stager) => stager.stage_skills(worker_kind, skills, ctx),
+            None => LocalSkills {
+                prep: self.skill_prep,
+                fs: self.fs,
+            }
+            .stage_skills(worker_kind, skills, ctx),
+        }
     }
 }
 
@@ -185,6 +209,7 @@ impl<'a> Interpreter<'a> {
             agents,
             sandboxes,
             skill_prep,
+            skill_stager: None,
             queues: &[],
             lanes: None,
             plugin_calls: &NoPluginCalls,
