@@ -6621,7 +6621,7 @@ sync :: service(interval) {
 
 | Signature | Completes when | At load |
 | --- | --- | --- |
-| `afkd.start(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | the service is started | no |
+| `afkd.start(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | the service is started: its `on_start` done, whether it ended well or not | no |
 | `afkd.stop(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | the service is stopped: drained, and its `on_stop` done | no |
 | `afkd.restart(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | the service is started again | no |
 | `afkd.run(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | the run is delivered, not finished | no |

@@ -366,7 +366,11 @@ struct RetainedSpec {
 impl RetainedSpec {
     /// Arms (or re-arms) the service on a fresh thread with a fresh [`StopToken`]: runs `init`,
     /// drives the trigger, runs `cleanup`. First boot and a control `Start` both come here.
-    fn arm(self: &Arc<Self>) -> (thread::JoinHandle<()>, StopToken) {
+    ///
+    /// `started` is a waiter the new thread resolves [`Completed`](LifecycleOutcome::Completed)
+    /// once `init` has returned, whether it ended well or not; `None` for an arm nobody waits
+    /// on. If the thread dies first, the handle's drop resolves it `Undelivered`.
+    fn arm(self: &Arc<Self>, started: Option<AckSender>) -> (thread::JoinHandle<()>, StopToken) {
         self.in_flight.arm();
         let stop = StopToken::new();
         let thread_stop = stop.clone();
@@ -387,6 +391,7 @@ impl RetainedSpec {
                     &spec.report,
                     spec.sink.as_ref(),
                     &spec.control,
+                    started,
                 );
             })
             // A supervision thread that cannot spawn is unrecoverable; `expect` is denied
@@ -648,7 +653,7 @@ fn arm_all(
         let autostart = service.autostart;
         let spec = build_retained(service, reporter, control, roster);
         let state = if autostart {
-            let (handle, stop) = spec.arm();
+            let (handle, stop) = spec.arm(None);
             ServiceState::Running { stop, handle }
         } else {
             // Announce the parked state so a front-end settles the card `Starting → Stopped`.
@@ -1134,7 +1139,7 @@ fn finish_stop(
             true
         }
         ServiceState::Restarting { acks, .. } => {
-            rearm(service);
+            rearm(service, None);
             resolve_acks(acks, LifecycleOutcome::Completed);
             true
         }
@@ -1181,14 +1186,18 @@ fn resolve_acks(acks: Vec<AckSender>, outcome: LifecycleOutcome) {
 /// all three arm identically; a `Restart` never emits `paused(true)`, so a front-end sees
 /// no stop flicker. This is the one place a [`Restage`](ServiceControl::Restage)d recipe
 /// is adopted, so its `init` waits for the operator's `Restart`.
-fn rearm(service: &mut Service) {
+///
+/// `started` rides the new thread and resolves once its `init` has returned (see
+/// [`RetainedSpec::arm`]); the `Restart` and settle callers pass `None` and resolve their
+/// own acks at the arm.
+fn rearm(service: &mut Service, started: Option<AckSender>) {
     // An arm means no stop is in flight, so the park intent is void.
     service.forget_due_on_settle = false;
     if let Some(next) = service.staged.take() {
         service.spec = next;
     }
     service.spec.report.service_paused(false);
-    let (handle, stop) = service.spec.arm();
+    let (handle, stop) = service.spec.arm(started);
     service.state = ServiceState::Running { stop, handle };
 }
 
@@ -1503,7 +1512,7 @@ fn dispatch_control(
                 }
                 // Nothing to drain, so restart is start.
                 ServiceState::Stopped => {
-                    rearm(service);
+                    rearm(service, None);
                     resolve_ack(ack, LifecycleOutcome::Completed);
                 }
                 // Never race an unfinished `cleanup`: this restart is dropped, not deferred.
@@ -1611,9 +1620,10 @@ fn dispatch_control(
                 service.staged = None;
                 service.orphan = false;
             }
-            // `Completed` means armed, not that `init` finished.
-            rearm(service);
-            resolve_ack(ack, LifecycleOutcome::Completed);
+            // The ack rides the new thread and resolves once `on_start` has run, whether it
+            // ended well or not: a crash shows on the target as its own state, and the
+            // caller's step is not faulted by it.
+            rearm(service, ack);
         }
         ServiceControl::Insert(svc) => {
             // Park a reload-added service `Stopped`; a later `Start` arms it. A name still
@@ -1744,6 +1754,11 @@ fn dispatch_control(
 /// cancelled: every statement of `on_stop` runs while its interruptible waits return at
 /// once. Only a `Force` cancels it, and a long `cleanup` is hard-cut by the second
 /// interrupt's [`ProcessGroups::kill_all`].
+///
+/// `started` is resolved [`Completed`](LifecycleOutcome::Completed) exactly once, as soon as
+/// `init` has returned: after `service_armed` when it ended well, after `service_crashed`
+/// when it faulted, and in both cases before the drive. A thread that dies first drops it,
+/// which resolves `Undelivered`.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per seam of the service's loop, each borrowed from its retained spec"
@@ -1760,6 +1775,7 @@ fn run_service_lifecycle(
     report: &ReportHandle,
     sink: &dyn LogSink,
     control: &ControlSender,
+    mut started: Option<AckSender>,
 ) {
     // The same token the trigger waits on and the supervisor flips, so `cleanup`'s
     // waits wake at once on a drain.
@@ -1784,6 +1800,8 @@ fn run_service_lifecycle(
             // A terminal crash the front-end shows as an alarm a restart recovers, distinct
             // from a transient run fault.
             report.service_crashed(&reason);
+            // `on_start` has run, if badly: the crash is the target's own state.
+            resolve_ack(started.take(), LifecycleOutcome::Completed);
             Some(reason)
         }
         // A `Break` can reach here only via a `run_workflow` body, and is not a failure.
@@ -1793,6 +1811,7 @@ fn run_service_lifecycle(
     if fault.is_none() {
         // Only on this arm, so a service whose `init` faults never reads as armed.
         report.service_armed();
+        resolve_ack(started.take(), LifecycleOutcome::Completed);
         // A drive that gives up fails its own service by the same terminal path as an
         // `init` fault; otherwise the trigger looks healthy while doing nothing.
         if let DriveOutcome::Faulted(reason) =
@@ -6522,7 +6541,7 @@ mod tests {
                 sender,
                 &Roster::default(),
             );
-            let (handle, stop) = spec.arm();
+            let (handle, stop) = spec.arm(None);
             services.insert(
                 (*name).to_owned(),
                 Service {
@@ -6767,7 +6786,7 @@ mod tests {
 
             let mut services = armed_table(&[DUE_SIBLING], reporter, sender);
             let spec = build_retained(build(runner), reporter, sender, &Roster::default());
-            let (handle, stop) = spec.arm();
+            let (handle, stop) = spec.arm(None);
             services.insert(
                 DUE_OWNER.to_owned(),
                 Service {
@@ -7202,7 +7221,9 @@ mod tests {
 
         // `start` from `Stopped`: `rearm` reports the un-pause **synchronously, before** it
         // spawns the thread. **Prompt** — and `paused(false)` is the *admission*, not the
-        // outcome: `armed` only follows once `init` succeeds, on the new thread.
+        // outcome: `armed` only follows once `init` succeeds, on the new thread. The ack
+        // rides that thread too, so the dispatch itself never resolves it: it is `Completed`
+        // whenever the fixture's `init` returns, which can land at any moment.
         let (said, settled) = dispatch_and_hear(
             ServiceControl::Start {
                 name: name.into(),
@@ -7215,7 +7236,10 @@ mod tests {
             &sender,
         );
         assert_eq!(said, vec![format!("paused:{name}:false")]);
-        assert_eq!(settled, Some(LifecycleOutcome::Completed));
+        assert!(
+            matches!(settled, None | Some(LifecycleOutcome::Completed)),
+            "a start's ack is the new thread's to resolve, `Completed` once `init` ran: {settled:?}",
+        );
 
         // `restart` of a live service: the drain arm announces at the token flip exactly as
         // `Stop`'s does. **Prompt** — the client hears `ServiceStopping` at once, and the
@@ -7655,7 +7679,7 @@ mod tests {
             &sender,
             &Roster::default(),
         );
-        let (handle, stop) = spec.arm();
+        let (handle, stop) = spec.arm(None);
         let armed = handle.thread().id();
         let mut services = HashMap::new();
         services.insert(
@@ -7751,7 +7775,7 @@ mod tests {
             &sender,
             &Roster::default(),
         );
-        let (handle, stop) = spec.arm();
+        let (handle, stop) = spec.arm(None);
         let armed = handle.thread().id();
         let mut services = HashMap::new();
         services.insert(
@@ -9117,6 +9141,99 @@ mod tests {
         drop(sender);
         signals.release();
         assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    /// Runs `afkd.start(db, wait=true)` from a `driver`'s `init` against a parked `db` whose
+    /// `on_start` is `marker, sleep, marker` followed by `db_tail`. The sleep parks on a
+    /// test-owned switch, so while it is closed `on_start` provably has not returned, and a
+    /// driver that has moved on could only have done so without waiting.
+    ///
+    /// Returns the final marker log and the reporter's events as of the moment the driver's
+    /// step after the start ran.
+    fn run_waiting_start(db_tail: Vec<ir::Stmt>) -> (Vec<String>, Vec<String>) {
+        let switch = crate::testutil::ParkSwitch::new();
+        let fs = StdArc::new(MockFs::new());
+        let driver = interp_service(
+            "driver",
+            InterpRunner::with_fs(FakeClock::new([]), StdArc::clone(&fs)),
+            vec![Tick::UntilStop],
+            code_body(vec![
+                lifecycle(afkd_lang::LifecycleAction::Start, "db", Some(true)),
+                marker("driver-after"),
+            ]),
+            Body::default(),
+        );
+        let mut db_init = vec![
+            marker("db-init-entered"),
+            sleep(Duration::from_secs(3600)),
+            marker("db-init"),
+        ];
+        db_init.extend(db_tail);
+        let mut db = interp_service(
+            "db",
+            InterpRunner::with_fs(
+                FakeClock::parkable(vec![Tick::Park], StdArc::clone(&switch)),
+                StdArc::clone(&fs),
+            ),
+            vec![Tick::UntilStop],
+            code_body(db_init),
+            Body::default(),
+        );
+        // Parked at boot, so only the driver's `afkd_start` can run its `init`.
+        db.autostart = false;
+
+        let (sender, events, signals, run) = spawn_run(vec![driver, db]);
+        wait_for_marker(&fs, "db-init-entered");
+        assert!(
+            !markers(&fs).contains(&"driver-after".to_owned()),
+            "the driver is still parked on the start: it cannot have moved on",
+        );
+
+        switch.cancel();
+        wait_for_marker(&fs, "driver-after");
+        let seen = events.lock().unwrap().clone();
+
+        drop(sender);
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        (markers(&fs), seen)
+    }
+
+    #[test]
+    fn a_waiting_start_returns_once_the_targets_on_start_has_run() {
+        // The ordering, on `afkd_start db; <next step>` in one body: the start's `wait true`
+        // is what makes `db`'s `on_start` happen-before the next step.
+        let (order, seen) = run_waiting_start(Vec::new());
+        let at = |needle: &str| order.iter().position(|m| m == needle);
+        assert!(
+            at("db-init").is_some() && at("db-init") < at("driver-after"),
+            "the waiting start returned once on_start had run: {order:?}",
+        );
+        // `StoppingRecorder::service_crashed` records nothing, so the order above is checked
+        // through the shared marker log; the arm is the one reporter event that is visible.
+        assert!(
+            seen.iter().any(|e| e == "armed:db"),
+            "an on_start that ended well arms the service before the start returns: {seen:?}",
+        );
+    }
+
+    #[test]
+    fn a_waiting_start_returns_once_a_failing_on_start_has_run() {
+        // A failed `on_start` still completes the start: the crash shows on the target as
+        // its own state, so the caller's step is not faulted.
+        let (order, seen) = run_waiting_start(vec![ir::Stmt {
+            kind: ir::StmtKind::Fail(Some(ir::Expr::Value(Value::Str("boom".into())))),
+            line: 1,
+        }]);
+        let at = |needle: &str| order.iter().position(|m| m == needle);
+        assert!(
+            at("db-init").is_some() && at("db-init") < at("driver-after"),
+            "the waiting start returned once the failing on_start had run: {order:?}",
+        );
+        assert!(
+            !seen.iter().any(|e| e == "armed:db"),
+            "an on_start that faulted never arms: {seen:?}",
+        );
     }
 
     #[test]

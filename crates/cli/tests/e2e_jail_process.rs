@@ -309,7 +309,7 @@ db :: service(manual) {
   work_dir "{home}"
 
   on_start proc() {
-    $ echo db-started >> order.log
+    $ sleep 0.5; echo db-started >> order.log
   }
 
   on_run proc(run: afkd.Run) {
@@ -364,17 +364,24 @@ driver :: service(interval) {
 /// waiting stop has `on_stop` done before the next statement, and a waiting start has `on_start`
 /// done, so the log reads the same in both.
 #[test]
-#[ignore = "a waiting afkd.start returns before on_start has run, so the order races"]
 fn a_jailed_driver_orders_the_lifecycle_as_a_driver_outside_a_jail_does() {
     if !confines() {
         return;
     }
     let outside = lifecycle_order(false);
     let inside = lifecycle_order(true);
-    let at = |lines: &[String], line: &str| lines.iter().position(|seen| seen == line);
-    assert!(
-        at(&outside, "db-stopped") < at(&outside, "after-stop"),
-        "outside a jail the waiting stop ordered the target's on_stop first: {outside:?}"
+    // The boot start, the waited stop, the waited start, then the quit's drain of `db`.
+    assert_eq!(
+        outside,
+        [
+            "db-started",
+            "db-stopped",
+            "after-stop",
+            "db-started",
+            "after-start",
+            "db-stopped"
+        ],
+        "outside a jail each waiting step had its target's hook done first"
     );
     assert_eq!(inside, outside, "the same sequence inside a jail");
 }
