@@ -145,6 +145,30 @@ impl Sandbox {
         }
     }
 
+    /// Starts exactly one run of each service by hand, once the daemon has loaded its
+    /// config. A run is never retried: a second one would cut a second branch.
+    fn run_each(&self, services: &[&str]) {
+        let home = self.home();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let log = || std::fs::read_to_string(daemon_log(home)).unwrap_or_default();
+        while !(socket_path(home).exists() && log().contains("loaded:")) {
+            assert!(
+                Instant::now() < deadline,
+                "the daemon never loaded its config:\n{}",
+                log()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        for service in services {
+            let (out, err, code) = self.run(&["run", service]);
+            assert_eq!(
+                code,
+                Some(0),
+                "afk run {service}:\nstdout:\n{out}\nstderr:\n{err}"
+            );
+        }
+    }
+
     fn listing(&self) -> Vec<String> {
         listing(self.home())
     }
@@ -235,7 +259,9 @@ fn write(path: &Path, body: &str) {
 /// one, so a killed run's repo is found only through the `Worktree` node in its
 /// `trace.jsonl`. The sleeper's pid is the marker's content (`sh` execs into `sleep`), so
 /// the test can reap it. `beta` keeps its runs only on a fault, so its live scratch — and
-/// its `trace.jsonl` — is in temp.
+/// its `trace.jsonl` — is in temp. `every` is long (`1h`): an interval's first run comes
+/// after one full period, so the interval never runs inside the test and each run is
+/// started by hand. The `test ! -f` guard only keeps any extra run from cutting a worktree.
 fn services(repo: &Path, work: &Path, markers: &Path, every: &str) -> String {
     let service = |name: &str, extra: &str| {
         let pid = markers.join(format!("{name}.pid"));
@@ -341,7 +367,7 @@ fn seeded() -> Option<(Sandbox, Daemon)> {
     assert_eq!(code, Some(0), "{out}{err}");
     let config = daemon_afk(home);
     let work = sandbox.work.path();
-    write(&config, &services(repo, work, sandbox.markers.path(), "1s"));
+    write(&config, &services(repo, work, sandbox.markers.path(), "1h"));
     write(
         &plugins_root(home).join("@local/notes.afk"),
         "# 会議ノート settings\n",
@@ -358,8 +384,10 @@ fn seeded() -> Option<(Sandbox, Daemon)> {
     )
     .expect("link the unit");
 
-    // Daemon 1: both runs park in their worktrees, and the daemon is killed under them.
+    // Daemon 1: its interval (`1h`) never runs inside the test, so each service's one run
+    // is started by hand. Both park in their worktrees, and the daemon is killed under them.
     let mut first = sandbox.daemon();
+    sandbox.run_each(&["alpha", "beta"]);
     let markers: Vec<PathBuf> = ["alpha", "beta"]
         .iter()
         .map(|name| sandbox.markers.path().join(format!("{name}.pid")))
