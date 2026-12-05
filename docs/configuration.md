@@ -214,7 +214,7 @@ match ask coder("Implement task/README.md in $AFKD_SCRATCH_DIR; try #{run.id}.")
   Ok(_) => {}
   Err(e) => fail("coder: #{e.message}")
 }
-prompt := ok(fs.read_file("docs/agents/40-commit.md")) ?? fail("cannot read 40-commit.md")
+prompt := fs.read_file("docs/agents/40-commit.md") |> ok ?? fail("cannot read 40-commit.md")
 _ = ask builder(prompt) // a failed call ignored on purpose
 reply := ok(ask critic(`
   Is this diff safe to ship? Answer yes or no, then one line why.
@@ -988,7 +988,7 @@ up, and `$AFKD_INSTANCE` holds the same string:
 ACCOUNTS :: { a: "/srv/claude/a", b: "/srv/claude/b" }
 
 bosse :: service(manual) {
-  instances each(map.keys(ACCOUNTS))
+  instances each(ACCOUNTS |> map.keys)
 
   // Run every slot on the host, with no jail.
   jail unconfined

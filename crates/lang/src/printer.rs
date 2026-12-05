@@ -6,6 +6,16 @@
 //! same tree, print to itself again and keep every comment, or it is
 //! [`FormatError::Unsound`] and nothing is written.
 //!
+//! A call on its own type's value is written as a `|>` step (§3.8), `str.trim(s)` as
+//! `s |> str.trim`, `ok(r)` as `r |> ok`: a call into a std package named after a type, `str`,
+//! `int`, `float`, `bool`, `duration`, `list`, `map`, `result` or `time`, whose declared first
+//! parameter is the package's type, or a `str` when it returns the package's type, a `result`
+//! of it or an optional of it, as the parsers `int.from_str`, `float.from_str`,
+//! `bool.from_str`, `bool.parse_str` and `time.parse` do. The tree keeps its meaning, since
+//! `x |> f(a)` is the call `f(x, a)`, and the printer lays the chain out and breaks a long one
+//! before each `|>`. A call with a `mut` or named first argument, one under `ask`, and any
+//! call of another package, stays as written.
+//!
 //! A top-level constant whose whole value is a struct literal, `NAME :: Team{ … }`, is
 //! written as a settings body, `NAME :: Team { … }`, laid out as a service's settings are
 //! (§5.3), where the declarations `afk fmt` can see say a body may name the struct: a

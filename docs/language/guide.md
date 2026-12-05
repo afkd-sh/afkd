@@ -901,7 +901,7 @@ A loop can also stop on the clock. This one calls the researcher with one row of
 ```afk
 start := time.now()
 for _ in 0..<50 {
-  if afkd.is_stopping() || time.since(start) > 30m {
+  if afkd.is_stopping() || start |> time.since > 30m {
     break
   }
   match ask researcher(
@@ -926,7 +926,7 @@ $ echo stopped after #{duration.to_str(time.since(start))}, started #{time.to_st
 <!-- validate: steps -->
 ```afk
 for row in ["pricing", "done: support", "日本 — market"] {
-  if str.starts_with(row, "done:") {
+  if row |> str.starts_with("done:") {
     continue
   }
   $ echo researching #{row}
@@ -999,7 +999,7 @@ route :: service(manual) {
       Ok(lane) => $ echo routing to lane #{int.to_str(lane)}
       Err(e) => fail("routing: #{e}")
     }
-    fallback := ok(lane_of("ドキュメント")) ?? 0
+    fallback := lane_of("ドキュメント") |> ok ?? 0
     $ echo docs go to lane #{int.to_str(fallback)}
   }
 }
@@ -1066,7 +1066,7 @@ Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](r
 REPO :: "/home/you/src/app"
 
 check :: proc(run: afkd.Run, name: str, args: list[str]) -> bool {
-  match exec(list.concat(["cargo"], args), timeout=30m) {
+  match exec(["cargo"] |> list.concat(args), timeout=30m) {
     Ok(_) => true
     Err(r) => match fs.write_file("#{run.scratch_dir}/#{name}.log", "#{r.stdout}#{r.stderr}") {
       Ok() => false
@@ -1105,7 +1105,7 @@ import "std:list"
 import "std:str"
 
 branches_for :: proc(names: list[str], prefix: str) -> list[str] {
-  list.filter(names, proc(n) { str.starts_with(n, prefix) })
+  names |> list.filter(proc(n) { n |> str.starts_with(prefix) })
 }
 ```
 
@@ -2115,10 +2115,10 @@ A branch can hand back what it found, so a result comes out of it without a file
 <!-- validate: steps -->
 ```afk
 web, api := parallel {
-  ok(fs.read_file("web/VERSION")) ?? "0.0.0"
+  fs.read_file("web/VERSION") |> ok ?? "0.0.0"
   {
     $ cargo build --workspace
-    ok(fs.read_file("target/report.txt")) ?? "レポートなし"
+    fs.read_file("target/report.txt") |> ok ?? "レポートなし"
   }
 }
 $ echo #{web} #{int.to_str(len(api))}
@@ -2486,7 +2486,7 @@ out := match df_ran {
   Ok(p) => p.stdout
   Err(e) => fail("df: #{e.message}")
 }
-lines := str.lines(out)
+lines := out |> str.lines
 match (lines[1] ?? "") |> str.trim |> int.from_str {
   Ok(kib) => $ echo #{int.to_str(kib)} KiB free
   Err(_) => fail("df printed no figure: #{out}")
@@ -2494,7 +2494,7 @@ match (lines[1] ?? "") |> str.trim |> int.from_str {
 ```
 
 - `(lines[1] ?? "") |> str.trim |> int.from_str` is the call `int.from_str(str.trim(lines[1] ?? ""))`: it trims the line, then parses it, and the `match` reads the parse's result. `x |> f(a)` is `f(x, a)`, so a call after `|>` writes only the arguments after the first.
-- A chain too long for its line is broken before each `|>`, one step a line, and `afk fmt` writes a long one so.
+- A chain too long for its line is broken before each `|>`, one step a line, and `afk fmt` writes a long one so. It also writes a call on its own type's value as such a chain: `int.from_str(str.trim(line))` becomes `line |> str.trim |> int.from_str`. That is a call into `str`, `int`, `float`, `bool`, `duration`, `list`, `map`, `result` or `time` whose first parameter is the package's own type, one of the `str` parsers (`int.from_str`, `float.from_str`, `bool.from_str`, `bool.parse_str`, `time.parse`), or `ok`; `str.join`, `time.sleep`, `fs.read_file` and a call with a `mut` first argument stay as written (reference §3.8).
 
 **Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and `json.decode` reads it whole as a type the config declares for it, so a loop over the rows of an answer is written in afk:
 
@@ -2539,7 +2539,7 @@ A missing value is not a failure. Reading a key a map does not have, an index a 
 ```afk
 owners := { api: "backend", web: "frontend — フロント" }
 team := owners["docs"] ?? "everyone"
-first := str.split(team, " ")[0] ?? "nobody"
+first := (team |> str.split(" "))[0] ?? "nobody"
 token := env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")
 with env.vars({ GH_TOKEN: token }) {
   $ gh issue create --title "nightly failed" --label #{team} --assignee #{first} --body-file $AFKD_SCRATCH_DIR/report.md
@@ -2621,7 +2621,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 
 fix :: proc(check: Check, run: afkd.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
-  mut output := ok(fs.read_file(log_path)) ?? "(no output kept)"
+  mut output := fs.read_file(log_path) |> ok ?? "(no output kept)"
   if len(output) > 20_000 {
     output = "(too long to quote: read #{log_path})"
   }
@@ -2890,7 +2890,7 @@ fixer :: agent(claude) {
 
 fix :: proc(check: Check, run: afkd.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
-  mut output := ok(fs.read_file(log_path)) ?? "(no output kept)"
+  mut output := fs.read_file(log_path) |> ok ?? "(no output kept)"
   if len(output) > 20_000 {
     output = "(too long to quote: read #{log_path})"
   }
@@ -3167,7 +3167,7 @@ REPO :: "/home/you/src/app"
 GIT_WRITES :: ["Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)"]
 
 // What the critic is denied: edits, and those git commands.
-CRITIC_DENY :: list.concat(["Edit", "Write"], GIT_WRITES)
+CRITIC_DENY :: ["Edit", "Write"] |> list.concat(GIT_WRITES)
 
 agent_jail :: jail {
   network    "api.anthropic.com:443"
@@ -3268,7 +3268,7 @@ develop :: service(trello) {
 
   on_done proc(_run, card, outcome) {
     _ = trello.move_to(card, "Review", at=Top)
-    took := duration.to_str(outcome.duration)
+    took := outcome.duration |> duration.to_str
     _ = trello.comment(card, "Built and reviewed in #{took} — レビュー待ち")
   }
 
@@ -3379,7 +3379,7 @@ run_check :: proc(check: Check) -> bool {
 }
 
 report_add_line :: proc(report: Report, line: str) -> Report {
-  Report{ title: report.title, lines: list.concat(report.lines, [line]) }
+  Report{ title: report.title, lines: report.lines |> list.concat([line]) }
 }
 
 report_write :: proc(report: Report, path: str) -> result[nil, fs.Error] {
@@ -3522,17 +3522,17 @@ upgrade :: proc() -> list[str] {
   mut upgraded: list[str] = []
   mut latest := ""
   if Ok(r) := net.http_get("https://releases.example.com/latest") {
-    latest = str.trim(r.body)
+    latest = r.body |> str.trim
   }
   if Ok(apps) := fs.glob("/apps/*") {
     for app in apps {
       file := path.join([app, "VERSION"])
-      current := str.trim(ok(fs.read_file(file)) ?? "")
+      current := (fs.read_file(file) |> ok ?? "") |> str.trim
       if current != latest {
         name := path.base(app)
         $ systemctl restart app-#{name}
         _ = fs.write_file(file, "#{latest}\n")
-        upgraded = list.concat(upgraded, [name])
+        upgraded = upgraded |> list.concat([name])
       }
     }
   }
@@ -3543,7 +3543,7 @@ test "an app that is behind is restarted and its version rewritten" {
   test.fake_fs({ "/apps/api/VERSION": "1.2.0\n", "/apps/web/VERSION": "1.3.0\n" })
   test.fake_http("https://releases.example.com/*", Ok({ status: 200, body: "1.3.0" }))
   test.fake_sh("systemctl restart *", Ok(""))
-  inspect(ok(fs.glob("/apps/*")), want="[ \"/apps/api\", \"/apps/web\" ]")
+  inspect(fs.glob("/apps/*") |> ok, want="[ \"/apps/api\", \"/apps/web\" ]")
   inspect(upgrade(), want="[ \"api\" ]")
 }
 ```
@@ -3584,7 +3584,7 @@ PRODUCTION :: Target {
 }
 
 deploy_target :: proc(t: Target) {
-  match exec(["./deploy.sh", t.host, int.to_str(t.retries)], timeout=30m) {
+  match exec(["./deploy.sh", t.host, t.retries |> int.to_str], timeout=30m) {
     Ok(_) => {}
     Err(r) => fail("#{t.host}: #{r.message}")
   }
@@ -3744,7 +3744,7 @@ check_site :: proc(site: Site) -> bool {
 find_down_sites :: proc() -> map[str, str] {
   mut down: map[str, str] = {}
   for site in SITES {
-    if list.contains(MUTED, site.name) {
+    if MUTED |> list.contains(site.name) {
       $ echo #{site.name} is muted
     } else if !check_site(site) {
       if site.tier == Critical {
@@ -3760,7 +3760,7 @@ find_down_sites :: proc() -> map[str, str] {
 recheck_down_sites :: proc(down: map[str, str]) -> map[str, str] {
   mut still := down
   for site in SITES {
-    if map.has_key(still, site.name) && check_site(site) {
+    if still |> map.has_key(site.name) && check_site(site) {
       map.delete(mut still, site.name)
     }
   }
@@ -3982,7 +3982,7 @@ import "std:list"
 
 Card :: struct { title: str, labels: list[str], age: int }
 
-is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
+is_bug :: proc(c: Card) -> bool { c.labels |> list.contains("bug") }
 age :: proc(c: Card) -> int { c.age }
 
 main :: proc() {
@@ -3991,7 +3991,7 @@ main :: proc() {
     Card{ title: "dark mode", labels: ["feature"], age: 3 },
     Card{ title: "typo in the guide", labels: ["bug", "docs"], age: 2 },
   ]
-  for card in list.sort_by(list.filter(cards, is_bug), age) {
+  for card in cards |> list.filter(is_bug) |> list.sort_by(age) {
     io.println("#{card.title}, #{int.to_str(card.age)} days old")
   }
 }

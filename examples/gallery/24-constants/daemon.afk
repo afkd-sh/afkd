@@ -26,8 +26,8 @@ TRUST :: ["/usr", "/etc/ssl"]
 
 repo_only :: jail {
   network    []
-  read_write ROOT                                     // a constant as the whole list item
-  read_only  list.concat(TRUST, ["/etc/resolv.conf"]) // TRUST plus one more path
+  read_write ROOT                                       // a constant as the whole list item
+  read_only  TRUST |> list.concat(["/etc/resolv.conf"]) // TRUST plus one more path
   env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 

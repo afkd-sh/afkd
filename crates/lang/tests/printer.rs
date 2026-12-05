@@ -273,20 +273,20 @@ list.filter(words,   proc(n:str)->bool {
 }
 ";
     let after = "go :: proc(words: list[str], min: int) -> list[str] {
-  list.filter(
-    words,
-    proc(n: str) -> bool {
-      // 長さを見る — the length check
-      len(n) > min // 日本語 ✓
-    },
-  )
+  words
+    |> list.filter(
+      proc(n: str) -> bool {
+        // 長さを見る — the length check
+        len(n) > min // 日本語 ✓
+      },
+    )
 }
 ";
     assert_format_keeps_values(before, after);
     // One that is written on a line stays on it, whatever the spacing of its header.
     assert_format_keeps_values(
         "go :: proc(xs: list[str]) -> list[int] {\n  list.map(xs,proc( n )  {len(n)})\n}\n",
-        "go :: proc(xs: list[str]) -> list[int] {\n  list.map(xs, proc(n) { len(n) })\n}\n",
+        "go :: proc(xs: list[str]) -> list[int] {\n  xs |> list.map(proc(n) { len(n) })\n}\n",
     );
     // A `return` that ends one of one written return type is dropped as a declared proc's is;
     // one with none written keeps it.
@@ -1492,7 +1492,7 @@ review :: proc(diff: str) -> bool {
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
     r := ask critic("is this safe? #{diff}") // asked each time
-    if (ok(r) ?? "") == "yes" { return true }
+    if (r |> ok ?? "") == "yes" { return true }
   }
   false
 }
@@ -3265,7 +3265,7 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
 
 #[test]
 fn sh_inside_an_expression_stays_a_call() {
-    let canonical = r#"probe :: proc() -> int {
+    let before = r#"probe :: proc() -> int {
   match sh("test -f v2.flag") {
     Ok(_) => {
       report(sh("git status --porcelain"))
@@ -3280,7 +3280,23 @@ fn sh_inside_an_expression_stays_a_call() {
   len((ok(sh("make")) ?? fail("no make")).stdout)
 }
 "#;
-    assert_format(canonical, canonical);
+    // The `sh` calls stay calls; the `ok` around them is a step.
+    let canonical = r#"probe :: proc() -> int {
+  match sh("test -f v2.flag") {
+    Ok(_) => {
+      report(sh("git status --porcelain"))
+    }
+    Err(_) => {}
+  }
+  built := sh("cargo check") |> ok ?? fail("no check")
+  out := (sh("make") |> ok ?? fail("no make")).stdout
+  rs := [sh("make a"), sh("make b")]
+  head, tail := split((sh("ls") |> ok ?? fail("no ls")).stdout)
+  total = total + len((sh("wc -l") |> ok ?? fail("no wc")).stdout)
+  len((sh("make") |> ok ?? fail("no make")).stdout)
+}
+"#;
+    assert_format(before, canonical);
 }
 
 #[test]
@@ -3894,7 +3910,7 @@ pick_lane :: proc() -> Lane {
 
 version :: proc() -> str {
   with fs.temp_dir() {
-    ok(fs.read_file("VERSION")) ?? "0.0.0"
+    fs.read_file("VERSION") |> ok ?? "0.0.0"
   }
 }
 
@@ -4373,7 +4389,7 @@ review :: proc(diff: str) -> str {
         `#{diff}` is the diff.
       ``
   )
-  ok(reply) ?? fail("critic: no reply")
+  reply |> ok ?? fail("critic: no reply")
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -5839,4 +5855,242 @@ PLAIN :: Team{ key: "a", hook: id }
     }
     assert!(formatted.contains("PLAIN :: Team {"), "{formatted}");
     assert_format(&formatted, &formatted);
+}
+
+// --- A call on its own type's value is a `|>` step ----------------------------------------
+
+#[test]
+fn a_call_on_its_own_types_value_prints_as_a_pipe_step() {
+    assert_format_keeps_values(
+        "import \"std:str\"\n\ntrimmed :: proc(s: str) -> str {\n  str.trim(s)\n}\n",
+        "import \"std:str\"\n\ntrimmed :: proc(s: str) -> str {\n  s |> str.trim\n}\n",
+    );
+    // A nested call is one chain, and `ok(…)` is a step whose `??` reads on after it.
+    let before = r#"import "std:fs"
+import "std:int"
+import "std:str"
+
+read :: proc(build: Build, lines: list[str], file: str) {
+  member := str.lower(str.from_enum(build))
+  n := int.from_str(str.trim(lines[1]))
+  text := ok(fs.read_file(file)) ?? ""
+}
+"#;
+    let after = r#"import "std:fs"
+import "std:int"
+import "std:str"
+
+read :: proc(build: Build, lines: list[str], file: str) {
+  member := str.from_enum(build) |> str.lower
+  n := lines[1] |> str.trim |> int.from_str
+  text := fs.read_file(file) |> ok ?? ""
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_call_in_each_type_package_prints_as_a_pipe_step() {
+    let before = r#"import "std:bool"
+import "std:duration"
+import "std:float"
+import "std:int"
+import "std:list"
+import "std:map"
+import "std:result"
+import "std:str"
+import "std:time"
+
+each :: proc(s: str, n: int, x: float, flag: bool, d: duration, xs: list[int], m: map[str, int], r: result[int, str], t: time.Time) {
+  a := str.upper(s)
+  b := int.to_str(n)
+  c := float.to_str(x)
+  d2 := float.from_str(s)
+  e := bool.to_str(flag)
+  f := bool.parse_str(s)
+  g := bool.from_str(s)
+  h := duration.to_str(d)
+  i := list.sort(xs)
+  j := map.keys(m)
+  k := result.is_ok(r)
+  l := time.weekday(t)
+  o := time.parse(s, "%Y-%m-%d")
+}
+"#;
+    let after = r#"import "std:bool"
+import "std:duration"
+import "std:float"
+import "std:int"
+import "std:list"
+import "std:map"
+import "std:result"
+import "std:str"
+import "std:time"
+
+each :: proc(
+  s: str,
+  n: int,
+  x: float,
+  flag: bool,
+  d: duration,
+  xs: list[int],
+  m: map[str, int],
+  r: result[int, str],
+  t: time.Time,
+) {
+  a := s |> str.upper
+  b := n |> int.to_str
+  c := x |> float.to_str
+  d2 := s |> float.from_str
+  e := flag |> bool.to_str
+  f := s |> bool.parse_str
+  g := s |> bool.from_str
+  h := d |> duration.to_str
+  i := xs |> list.sort
+  j := m |> map.keys
+  k := r |> result.is_ok
+  l := t |> time.weekday
+  o := s |> time.parse("%Y-%m-%d")
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_call_on_another_type_or_one_fmt_cannot_rewrite_stays_a_call() {
+    let src = r#"import "std:fs"
+import "std:list"
+import "std:map"
+import "std:re"
+import "std:str"
+import "std:time"
+
+stays :: proc(parts: list[str], build: Build, file: str, line: str, n: int, s: str) {
+  joined := str.join(parts, ",")
+  member := str.from_enum(build)
+  text := fs.read_file(file)
+  found := re.match(line, pattern="^a")
+  list.push(mut errors, "e")
+  map.delete(mut m, "k")
+  written := s |> str.trim
+  named := str.trim(s=line)
+  time.sleep(5s)
+  at := time.from_unix(n)
+  now := time.now()
+  reply := ask str.trim(s)
+  quoted := "got #{str.trim(s)}"
+  keys := map.keys({ a: 1 })
+  picked := str.trim(if n > 0 { "a" } else { "b" })
+  // fmt: off
+  kept := str.trim(  s  )
+  // fmt: on
+}
+
+binds :: proc(ok: proc(r: int) -> int, r: int) -> int {
+  ok(r)
+}
+"#;
+    assert_format_keeps_values(src, src);
+}
+
+#[test]
+fn a_call_through_an_alias_prints_as_a_pipe_step_and_one_through_a_package_does_not() {
+    // `import "std:str" as text` binds `text` to the package, so its calls are steps; a
+    // `str` the file does not bind is the package's own name only where nothing else
+    // imports the package, so `str.trim` is no step beside it.
+    assert_format_keeps_values(
+        "import \"std:str\" as text\n\nf :: proc(s: str) -> str {\n  text.trim(s)\n}\n",
+        "import \"std:str\" as text\n\nf :: proc(s: str) -> str {\n  s |> text.trim\n}\n",
+    );
+    let aliased = "import \"std:str\" as text\n\nf :: proc(s: str) -> str {\n  str.trim(s)\n}\n";
+    assert_format_keeps_values(aliased, aliased);
+    // A config package named `str` is no std package.
+    let package = "import \"str\"\n\nf :: proc(s: str) -> str {\n  str.trim(s)\n}\n";
+    assert_format_keeps_values(package, package);
+    // A file with no imports, as a doc fence is, reads the package by its own name.
+    assert_format_keeps_values(
+        "f :: proc(s: str) -> str {\n  str.trim(s)\n}\n",
+        "f :: proc(s: str) -> str {\n  s |> str.trim\n}\n",
+    );
+    assert_settings_format("name str.upper(\"x\")\n", "name \"x\" |> str.upper\n");
+}
+
+#[test]
+fn a_chain_in_an_operand_or_a_looser_first_argument_is_parenthesized() {
+    let before = r#"import "std:str"
+import "std:time"
+
+parens :: proc(m: str, t: time.Time, s: str, a: str?, b: str) {
+  ends := !str.ends_with(m, ".")
+  late := time.since(t) + 5m
+  first := str.split(s, "-")[0]
+  size := str.lower(s).len
+  tidy := str.trim(a ?? "")
+  both := str.trim(a + b)
+  same := str.trim(a == b || a != b)
+}
+"#;
+    let after = r#"import "std:str"
+import "std:time"
+
+parens :: proc(m: str, t: time.Time, s: str, a: str?, b: str) {
+  ends := !(m |> str.ends_with("."))
+  late := (t |> time.since) + 5m
+  first := (s |> str.split("-"))[0]
+  size := (s |> str.lower).len
+  tidy := (a ?? "") |> str.trim
+  both := a + b |> str.trim
+  same := (a == b || a != b) |> str.trim
+}
+"#;
+    // The parentheses are new nodes, so the two trees differ by them alone.
+    assert_format(before, after);
+}
+
+#[test]
+fn an_if_and_a_for_head_hold_a_pipe_step() {
+    let before = r##"import "std:str"
+
+each :: proc(line: str) {
+  if str.starts_with(line, "#") {
+    return
+  }
+  for part in str.split(line, ",") {
+    use(part)
+  }
+}
+"##;
+    let after = r##"import "std:str"
+
+each :: proc(line: str) {
+  if line |> str.starts_with("#") {
+    return
+  }
+  for part in line |> str.split(",") {
+    use(part)
+  }
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_chain_past_100_columns_breaks_before_each_pipe() {
+    let before = r#"import "std:list"
+
+report :: proc(items: list[str]) -> list[str] {
+  list.sort(list.unique(list.map(list.filter(items, keep_the_items_we_care_about_in_this_report), describe_each_item_the_way_the_report_wants_it)))
+}
+"#;
+    let after = r#"import "std:list"
+
+report :: proc(items: list[str]) -> list[str] {
+  items
+    |> list.filter(keep_the_items_we_care_about_in_this_report)
+    |> list.map(describe_each_item_the_way_the_report_wants_it)
+    |> list.unique
+    |> list.sort
+}
+"#;
+    assert_format_keeps_values(before, after);
 }

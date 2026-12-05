@@ -260,11 +260,11 @@ Commit_Message :: struct {
 ///
 /// Returns whether it is conventional.
 check_conventional_commit :: proc(message: str) -> bool {
-  lines := str.lines(message)
+  lines := message |> str.lines
   if len(lines) == 0 {
     return false
   }
-  str.contains(lines[0] ?? "", ": ")
+  (lines[0] ?? "") |> str.contains(": ")
 }
 "#;
 

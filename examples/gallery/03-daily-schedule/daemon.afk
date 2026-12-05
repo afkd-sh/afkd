@@ -36,7 +36,7 @@ standup_digest :: service(daily) {
   on_run proc(_run) {
     mut since := "yesterday"
     // Reach back over the weekend on a Monday.
-    if time.weekday(time.now()) == Mon {
+    if time.now() |> time.weekday == Mon {
       since = "Friday"
     }
     // A call returns a result; `match` reads it here, so a failed one fails the run.

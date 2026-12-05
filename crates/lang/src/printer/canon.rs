@@ -9,6 +9,22 @@
 //! `return` is the one of a proc that writes its one `-> T`, a value, or the bare one of a
 //! declared proc, `name :: proc`, that returns nothing, which goes with its comments kept;
 //! it ends the body, or a block, `match` arm or branch that ends it.
+//! A call on its own type's value becomes a `|>` step (§3.8): `str.trim(s)` is `s |> str.trim`
+//! and `ok(r)` is `r |> ok`. That is a call into a std package named after a type, `str`,
+//! `int`, `float`, `bool`, `duration`, `list`, `map`, `result` or `time`, whose declared first
+//! parameter is the package's type, or is a `str` and whose return is the package's type, a
+//! `result` of it or an optional of it, which makes the `str` parsers, `int.from_str`,
+//! `float.from_str`, `bool.from_str`, `bool.parse_str` and `time.parse`, steps as well
+//! (`stdlib::pipes_first` reads that off the signature, with no type check). The package is
+//! the one a `std:<pkg>` import binds under the name the call writes, or its own name where
+//! no import binds that name. A call stays as written whose first argument is `mut`, named,
+//! or has a comment, whose own `|>` the author wrote, that sits directly under `ask`, which
+//! reads only up to its first call, or whose first argument would not read back at the head
+//! of a chain: a map literal, a `$` value, an `if`, `match`, `with`, `jailed`, `parallel`,
+//! inline proc or `ask` value, or the name `match`. A first argument joined by `||`, `&&`, a
+//! comparison, `in` or `??` goes in parentheses, and so does a chain that is the operand of
+//! `!` or `-`, a side of `+ - * /`, a field or index base or a callee, since `|>` binds
+//! between `??` and `+ -`.
 //! A top-level constant whose whole value is a struct literal, `NAME :: Team{ … }`, becomes a
 //! settings body, `NAME :: Team { … }` with a `field value` setting for each `field: value`
 //! (§5.3), where the declarations the caller can see say a body may name the struct: the
@@ -22,21 +38,22 @@
 //! Nothing between a `// fmt: off` and its `// fmt: on` is touched: it prints as written.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use super::shape;
 use super::verbatim::{self, own_line, Markers};
 use crate::ast::{
-    AssignOp, BinaryOp, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter,
-    ForStmt, Ident, IfStmt, Import, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, Proc,
-    QName, Setting, SettingValue, ShellLine, Slot, Stmt, StmtKind, StrKind, StrLit, StrPart,
-    StructBody, Trivia, Type, TypeKind, UnaryOp,
+    Arg, AssignOp, BinaryOp, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File,
+    ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, Item, MapKey, MatchStmt, Member,
+    ParallelBody, Param, Proc, QName, Setting, SettingValue, ShellLine, Slot, Stmt, StmtKind,
+    StrKind, StrLit, StrPart, StructBody, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
 use crate::diag::Span;
 use crate::lexer::{is_identifier, reads_back_as_a_dollar_line, Keyword};
 use crate::parser::{type_like, MATCH};
+use crate::stdlib;
 
 /// The section an import of `kind` is laid out in: the std packages, then the plugins, then
 /// the config's own packages.
@@ -80,6 +97,13 @@ pub(super) fn apply(
             Item::Daemon(_) | Item::Test(_) => None,
         })
         .collect();
+    let imports = Imports::new(&file.imports);
+    // A top-level declaration or an import named `ok` is the one a call of `ok` means.
+    let ok_bound = imports.binds(OK)
+        || file
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Decl(decl) if decl.name.name == OK));
     let canon = Canon {
         consts,
         body_may_name,
@@ -87,7 +111,11 @@ pub(super) fn apply(
         markers,
         test,
         dropped: RefCell::default(),
-        sh_bound: Cell::new(false),
+        imports,
+        bound: Cell::new(Bound {
+            sh: false,
+            ok: ok_bound,
+        }),
     };
     let kept = canon.kept(&file.items, &file.end, item_trivia);
     for (item, _) in file.items.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
@@ -106,7 +134,9 @@ pub(super) fn apply_settings(body: &mut Body, markers: &Markers) {
         markers,
         test: false,
         dropped: RefCell::default(),
-        sh_bound: Cell::new(false),
+        // A settings file has no imports, so a type package's name is its own.
+        imports: Imports::default(),
+        bound: Cell::new(Bound::default()),
     };
     canon.body(body);
 }
@@ -173,9 +203,79 @@ struct Canon<'m> {
     test: bool,
     /// Where each `return` dropped so far was written.
     dropped: RefCell<Vec<Span>>,
-    /// Whether the proc or slot being settled binds `sh`, as a local or a parameter
-    /// anywhere in it, which may shadow the prelude's: its `sh("…")` calls then stay calls.
-    sh_bound: Cell<bool>,
+    /// The type packages the file's imports bind, and under what names.
+    imports: Imports,
+    /// Whether the proc or slot being settled binds `sh` or `ok`, as a local or a parameter
+    /// anywhere in it, which may shadow the prelude's: its `sh("…")` and `ok(…)` calls then
+    /// stay calls.
+    bound: Cell<Bound>,
+}
+
+/// Which of the prelude functions fmt rewrites a call of a proc or slot binds the name of.
+#[derive(Debug, Clone, Copy, Default)]
+struct Bound {
+    /// `sh`, which [`dollar`] rewrites.
+    sh: bool,
+    /// `ok`, which [`Canon::pipe_call`] rewrites.
+    ok: bool,
+}
+
+/// What a file's imports bind, as far as the type packages are concerned (§12.4).
+#[derive(Debug, Default)]
+struct Imports {
+    /// The type package a `std:<pkg>` import binds each name to, the `as` name or its own.
+    packages: HashMap<String, &'static str>,
+    /// Every name an import binds, of any kind, as its `as` name or the last part of its path.
+    names: HashSet<String>,
+    /// The type packages some `std:<pkg>` import brings in, under whatever name.
+    imported: HashSet<&'static str>,
+}
+
+impl Imports {
+    fn new(imports: &[Import]) -> Self {
+        let mut this = Self::default();
+        for import in imports {
+            let leaf = import
+                .path
+                .rsplit([':', '/'])
+                .next()
+                .unwrap_or(&import.path);
+            let name = import
+                .alias
+                .as_ref()
+                .map_or(leaf, |alias| alias.name.as_str());
+            this.names.insert(name.to_owned());
+            let package = (import.kind == ImportKind::Std)
+                .then(|| import.path.strip_prefix("std:"))
+                .flatten()
+                .and_then(|pkg| {
+                    stdlib::TYPE_PACKAGES
+                        .iter()
+                        .find(|&&type_pkg| type_pkg == pkg)
+                });
+            if let Some(&package) = package {
+                this.packages.insert(name.to_owned(), package);
+                this.imported.insert(package);
+            }
+        }
+        this
+    }
+
+    /// Whether some import binds `name`.
+    fn binds(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    /// The type package a call's `name.` means: the one a `std:<pkg>` import binds `name` to,
+    /// or `name` itself when it is a type package and no import binds it or brings the
+    /// package in under another name, as in a doc fence or a settings file.
+    fn package(&self, name: &str) -> Option<&'static str> {
+        if let Some(&package) = self.packages.get(name) {
+            return Some(package);
+        }
+        let &package = stdlib::TYPE_PACKAGES.iter().find(|&&pkg| pkg == name)?;
+        (!self.binds(name) && !self.imported.contains(package)).then_some(package)
+    }
 }
 
 impl Canon<'_> {
@@ -212,9 +312,9 @@ impl Canon<'_> {
             }
             Item::Daemon(daemon) => self.body(&mut daemon.body),
             Item::Test(test) => {
-                let outer = self.bind_sh(block_binds(&test.body, SH));
+                let outer = self.bind(|name| block_binds(&test.body, name));
                 self.block(&mut test.body);
-                self.sh_bound.set(outer);
+                self.bound.set(outer);
             }
         }
     }
@@ -328,7 +428,7 @@ impl Canon<'_> {
 
     /// A proc, `declared` as `name :: proc` or written inline (§6.4).
     fn proc(&self, proc: &mut Proc, declared: bool) {
-        let outer = self.bind_sh(proc_binds(proc, SH));
+        let outer = self.bind(|name| proc_binds(proc, name));
         for param in &mut proc.params {
             self.param(param);
         }
@@ -345,7 +445,7 @@ impl Canon<'_> {
         if let Some(tail) = tail {
             self.drop_return(&mut proc.body, tail);
         }
-        self.sh_bound.set(outer);
+        self.bound.set(outer);
     }
 
     /// Drops the `return` that ends `block`, the body of a proc of one return type or a
@@ -467,26 +567,29 @@ impl Canon<'_> {
                     self.expr(hi);
                 }
                 SettingValue::Block(block) => {
-                    let outer = self.bind_sh(block_binds(block, SH));
+                    let outer = self.bind(|name| block_binds(block, name));
                     self.block(block);
-                    self.sh_bound.set(outer);
+                    self.bound.set(outer);
                 }
                 SettingValue::Slot(slot) => {
-                    let outer = self.bind_sh(slot_binds(slot, SH));
+                    let outer = self.bind(|name| slot_binds(slot, name));
                     self.block(&mut slot.body);
-                    self.sh_bound.set(outer);
+                    self.bound.set(outer);
                 }
                 SettingValue::Body(body) => self.body(body),
             }
         }
     }
 
-    /// Marks `sh` bound for the proc or slot about to be settled when `binds` is set, or when
-    /// the one around it is marked already. Returns the mark before, for the caller to
-    /// restore once it is settled.
-    fn bind_sh(&self, binds: bool) -> bool {
-        let outer = self.sh_bound.get();
-        self.sh_bound.set(outer || binds);
+    /// Marks `sh` and `ok` bound for the proc or slot about to be settled when `binds` says
+    /// it binds the name, or when the one around it is marked already. Returns the marks
+    /// before, for the caller to restore once it is settled.
+    fn bind(&self, binds: impl Fn(&str) -> bool) -> Bound {
+        let outer = self.bound.get();
+        self.bound.set(Bound {
+            sh: outer.sh || binds(SH),
+            ok: outer.ok || binds(OK),
+        });
         outer
     }
 
@@ -533,7 +636,7 @@ impl Canon<'_> {
             StmtKind::Decl(decl) => self.decl(decl),
             StmtKind::Break | StmtKind::Continue | StmtKind::Shell(_) => {}
         }
-        if !self.sh_bound.get() {
+        if !self.bound.get().sh {
             dollar(stmt);
         }
     }
@@ -614,22 +717,41 @@ impl Canon<'_> {
                         && matches!(&field.value.kind, ExprKind::Name(value) if *value == field.name.name);
                 }
             }
-            ExprKind::Paren(inner) | ExprKind::Ask(inner) => self.expr(inner),
-            ExprKind::Unary { operand, .. } => self.expr(operand),
-            ExprKind::Binary { lhs, rhs, .. } => {
+            ExprKind::Paren(inner) => self.expr(inner),
+            // `ask` reads only up to its first call, so that call stays as written.
+            ExprKind::Ask(inner) => match &mut inner.kind {
+                ExprKind::Call { callee, args } => self.call_parts(callee, args),
+                _ => self.expr(inner),
+            },
+            ExprKind::Unary { operand, .. } => {
+                self.expr(operand);
+                parenthesize_piped(operand);
+            }
+            ExprKind::Binary { op, lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);
+                // A `|>` ends before `+ - * /`, so a chain on either side is its own.
+                if matches!(
+                    op,
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+                ) {
+                    parenthesize_piped(lhs);
+                    parenthesize_piped(rhs);
+                }
             }
-            ExprKind::Field { base, .. } => self.expr(base),
+            ExprKind::Field { base, .. } => {
+                self.expr(base);
+                parenthesize_piped(base);
+            }
             ExprKind::Index { base, index } => {
                 self.expr(base);
+                parenthesize_piped(base);
                 self.expr(index);
             }
             ExprKind::Call { callee, args } => {
-                self.expr(callee);
-                for arg in args {
-                    self.expr(&mut arg.value);
-                }
+                self.call_parts(callee, args);
+                parenthesize_piped(callee);
+                self.pipe_call(callee, args);
             }
             ExprKind::If(stmt) => self.if_stmt(stmt),
             ExprKind::Match(stmt) => self.match_stmt(stmt),
@@ -658,6 +780,63 @@ impl Canon<'_> {
             | ExprKind::Types(_)
             | ExprKind::Error => {}
         }
+    }
+
+    /// Settles a call's `callee` and the values of its `args`, whatever the call is.
+    fn call_parts(&self, callee: &mut Expr, args: &mut [Arg]) {
+        self.expr(callee);
+        for arg in args {
+            self.expr(&mut arg.value);
+        }
+    }
+
+    /// Writes the call of `callee` with `args`, whose parts are settled, as a `|>` step when
+    /// it is a call on its own type's value (§3.8): `pipes_first` says so of the std function
+    /// it calls, a `<pkg>.<f>` of a type package the imports bind or an `ok` no proc
+    /// binds, and nothing makes it read differently as a step. The first argument is then
+    /// the one the `|>` hands in, and the printer lays the chain out. A first argument that
+    /// binds looser than `|>`, one joined by `||`, `&&`, a comparison, `in` or `??`, goes in
+    /// parentheses; one that would not read back at the head of a chain stays a call.
+    fn pipe_call(&self, callee: &Expr, args: &mut [Arg]) {
+        let calls_own_type = match &callee.kind {
+            ExprKind::Name(name) => {
+                name == OK && !self.bound.get().ok && stdlib::pipes_first(None, OK)
+            }
+            ExprKind::Field {
+                base,
+                member: Member::Name(member),
+            } => match &base.kind {
+                ExprKind::Name(name) if base.trivia.is_empty() => self
+                    .imports
+                    .package(name)
+                    .is_some_and(|package| stdlib::pipes_first(Some(package), &member.name)),
+                _ => false,
+            },
+            _ => false,
+        };
+        let Some(first) = args.first_mut() else {
+            return;
+        };
+        if !calls_own_type
+            || first.pipe.is_some()
+            || first.name.is_some()
+            || first.mutable.is_some()
+            || !callee.trivia.is_empty()
+            || !first.trivia.is_empty()
+            || !first.value.trivia.is_empty()
+        {
+            return;
+        }
+        let value = &mut first.value;
+        if joins_looser_than_a_pipe(value) {
+            let span = value.span;
+            let inner = mem::replace(value, Expr::new(ExprKind::Error, span));
+            *value = Expr::new(ExprKind::Paren(Box::new(inner)), span);
+        } else if !heads_a_chain(value) {
+            return;
+        }
+        // A `|>` the source did not write, so it has no span.
+        first.pipe = Some(Span::default());
     }
 
     /// The type `expr` has by its syntax alone, or through a constant of this file;
@@ -749,6 +928,9 @@ fn item_trivia(item: &Item) -> &Trivia {
 /// The prelude function [`dollar`] rewrites a call of.
 const SH: &str = "sh";
 
+/// The prelude function [`Canon::pipe_call`] rewrites a call of.
+const OK: &str = "ok";
+
 /// Whether `proc` binds `name`: a parameter, or a local, loop variable or match binding in
 /// a default or anywhere in its body, the blocks of an `if`, `match` or `with` value and
 /// its local definitions included.
@@ -791,6 +973,60 @@ fn stmt_binds(stmt: &Stmt, name: &str) -> bool {
         | StmtKind::Expr(_) => false,
     };
     own || stmt.exprs().into_iter().any(|expr| expr_binds(expr, name))
+}
+
+/// Whether `value` joins its operands by an operator that binds looser than `|>` (§6.1):
+/// `||`, `&&`, a comparison, `in` or `??`, so `a ?? b |> f` is `a ?? (b |> f)`.
+fn joins_looser_than_a_pipe(value: &Expr) -> bool {
+    matches!(
+        &value.kind,
+        ExprKind::Binary { op, .. }
+            if matches!(op, BinaryOp::Or | BinaryOp::And | BinaryOp::Coalesce)
+                || op.is_comparison()
+    )
+}
+
+/// Whether `value` reads back at the head of a `|>` chain, where the statement it starts
+/// would read some words as another statement. It is not a map literal, a `$` value, an
+/// `if`, `match`, `with`, `jailed`, `parallel`, inline proc or `ask` value, nor the name
+/// `match`; and none of those starts it, as the left side of an operator, the base of a
+/// field or an index, a callee, or the head of a chain of its own.
+fn heads_a_chain(value: &Expr) -> bool {
+    let mut first = value;
+    loop {
+        first = match &first.kind {
+            ExprKind::Call { args, .. } if first.is_piped_call() => &args[0].value,
+            ExprKind::Binary { lhs: inner, .. }
+            | ExprKind::Field { base: inner, .. }
+            | ExprKind::Index { base: inner, .. }
+            | ExprKind::Call { callee: inner, .. } => inner,
+            ExprKind::Map(_)
+            | ExprKind::Shell(_)
+            | ExprKind::If(_)
+            | ExprKind::Match(_)
+            | ExprKind::With(_)
+            | ExprKind::Jailed(_)
+            | ExprKind::Parallel(_)
+            | ExprKind::Proc(_)
+            | ExprKind::Ask(_) => return false,
+            ExprKind::Name(name) => return name != MATCH,
+            _ => return true,
+        };
+    }
+}
+
+/// Puts `child`, an operand [`Canon::expr`] settled, in parentheses when it came back a
+/// piped call: a chain reads on past a `+ - * /`, a `.`, a `[` or a `(` after it, and a
+/// `!` or `-` before it takes only the head. Its comments move to the parentheses.
+fn parenthesize_piped(child: &mut Expr) {
+    if !child.is_piped_call() {
+        return;
+    }
+    let trivia = mem::take(&mut child.trivia);
+    let span = child.span;
+    let inner = mem::replace(child, Expr::new(ExprKind::Error, span));
+    *child = Expr::new(ExprKind::Paren(Box::new(inner)), span);
+    child.trivia = trivia;
 }
 
 /// Whether `expr` binds `name` in the blocks of an `if`, `match` or `with` value in it.

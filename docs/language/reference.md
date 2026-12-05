@@ -256,7 +256,7 @@ owners := { blog: "ada", "web-ui": "グレース" }
 for name, _ in owners {
   $ echo #{name}
 }
-notes := ok(fs.read_file("notes/今日.md")) ?? ""
+notes := fs.read_file("notes/今日.md") |> ok ?? ""
 _ = $ ./notify.sh #{notes}
 ```
 
@@ -597,7 +597,7 @@ mut repos := ["blog", "web-ui", "日本語サイト"]
 ports := { blog: 8789, "web-ui": 8788 }
 mut served: map[str, bool] = {}
 for repo in repos {
-  served[repo] = map.has_key(ports, repo)
+  served[repo] = ports |> map.has_key(repo)
 }
 list.push(mut repos, "docs")
 $ echo #{int.to_str(len(repos))} #{int.to_str(len(served))} #{int.to_str(ports["blog"] ?? 0)}
@@ -701,10 +701,10 @@ release :: service(kanban) {
   pick_from "Ready — 出荷待ち"
 
   on_run proc(_run, card) {
-    target := pick(list.contains(card.labels, "urgent"))
+    target := pick(card.labels |> list.contains("urgent"))
     ship(target)
     shipped := [Target.Staging, Production]
-    if list.contains(shipped, target) {
+    if shipped |> list.contains(target) {
       _ = kanban.move_to(card, "Shipped — 出荷済み", at=Bottom)
     }
     $ echo #{card.title} went to #{str.from_enum(target)}
@@ -1104,8 +1104,8 @@ match fs.make_dir("cache/日本", parents=true) {
   Ok() => {}
   Err(err) => fail("cannot make #{err.path}: #{err.message}")
 }
-text := ok(fs.read_file("notes/今日.md")) ?? "0"
-match int.from_str(text) {
+text := fs.read_file("notes/今日.md") |> ok ?? "0"
+match text |> int.from_str {
   Ok(n) => $ echo #{int.to_str(n)}
   Err(parse_err) => $ echo "not a number: #{parse_err.message}"
 }
@@ -1146,7 +1146,7 @@ triage :: service(kanban) {
   pick_from "Inbox — 受信箱"
 
   on_run proc(_run, card) {
-    if list.contains(card.labels, "bug") {
+    if card.labels |> list.contains("bug") {
       note(card, "Triaged as a bug: #{card.title}")
     }
     $ ./triage --card #{card.key} --url #{card.url}
@@ -1269,7 +1269,7 @@ route :: proc(name: str) {
     Ok(lane) => io.println("#{name} runs on lane #{int.to_str(lane)}")
     Err(e) => io.println("✗ #{e} — 日本")
   }
-  fallback := ok(lane_of(name)) ?? 0
+  fallback := lane_of(name) |> ok ?? 0
   pending := Lookup{ name, lane: Err("not looked up yet") }
   io.println("#{int.to_str(fallback)} #{pending.name}")
 }
@@ -1467,7 +1467,7 @@ percent := done * 100 / total
 ratio := float(done) / float(total)
 eta := 4m30s - 30s + 1h
 label := "build #{int.to_str(done)} of #{int.to_str(total)} — ビルド"
-checks := list.concat(["cargo fmt --check"], ["cargo test --workspace"])
+checks := ["cargo fmt --check"] |> list.concat(["cargo test --workspace"])
 $ echo #{int.to_str(percent)} #{float.to_str(ratio)} #{duration.to_str(eta)} #{label} #{int.to_str(len(checks))}
 ```
 
@@ -1498,7 +1498,7 @@ $ echo #{int.to_str(percent)} #{float.to_str(ratio)} #{duration.to_str(eta)} #{l
 branches := ["master", "release/2.0", "feat/日本語"]
 owners := { blog: "ada", "web-ui": "グレース" }
 branch := env.get("BRANCH") ?? "master"
-if list.contains(branches, branch) && !map.has_key(owners, "docs") {
+if branches |> list.contains(branch) && !(owners |> map.has_key("docs")) {
   $ echo #{branch} is tracked
 }
 if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
@@ -1557,8 +1557,8 @@ alias: str? = nil
 label := alias ?? env.get("USER") ?? "unnamed — 名無し"
 state := { branch: "feat/café" }
 branch := state["branch"] ?? fail("no branch in the state")
-retries := ok(int.from_str(env.get("RETRIES") ?? "")) ?? 3
-match int.from_str("四二") {
+retries := (env.get("RETRIES") ?? "") |> int.from_str |> ok ?? 3
+match "四二" |> int.from_str {
   Ok(n) => $ echo #{int.to_str(n)}
   Err(e) => $ echo "not a number: #{e.message}"
 }
@@ -1716,12 +1716,13 @@ pipe = sum { '|>' sum }
 - The right side is a name of anything callable, as a call's callee is (§3.7): a proc, a package's or a std package's function (`str.trim`), a prelude conversion (`int`), or a local or parameter of a proc type. An agent or a session is no right side: it is asked with `ask`, so `p |> critic` is the load error `critic is an agent, call it with ask`, whose hint writes `ask critic(p)`, and `p |> ask critic` is no syntax. Or it is a call of one, whose arguments follow the piped one. Empty parentheses add nothing, `x |> f()` is `x |> f`, and a call with a type in brackets keeps them: `text |> json.decode[Row]()`.
 - Everything after that is the call written out: how its arguments bind, defaults, named-only parameters, types, the value it gives, and every error, which names the callee as §3.7's do. An error about one argument is at that argument; one about the call as a whole spans the pipe from its left side.
 - `afk fmt` writes one space on each side of `|>`. A chain too long for its line is broken before each `|>`, one step a line, each one indent in from the line the chain starts on; a line that starts with `|>` continues the line before (§1.3).
+- `afk fmt` also writes a call on its own type's value as a step, so the value flows left to right: `str.trim(s)` is written `s |> str.trim`, and `ok(fs.read_file(p)) ?? ""` is written `fs.read_file(p) |> ok ?? ""`. It reads that off the callee's declared signature (§14), with no type check, one file at a time. A call into a std package named after a type, `str`, `int`, `float`, `bool`, `duration`, `list`, `map`, `result` or `time`, is a step when its first parameter is declared as the package's own type, or when it is a `str` and the call gives the package's type, a `result` of it or an optional of it: the parsers `int.from_str`, `float.from_str`, `bool.from_str`, `bool.parse_str` and `time.parse` are steps, so `int.from_str(str.trim(s))` is written `s |> str.trim |> int.from_str`. The prelude's `ok` is one too. These stay calls: `str.join`, whose first parameter is a `list[str]`, `str.from_enum`, `time.sleep`, `time.from_unix`, `time.now`, every call of a package not named after a type (`fs`, `re`, `math`), a call whose first argument is `mut` or named, a `|>` the author wrote, a call directly under `ask`, which reads only up to its first call, and a call inside a string's `#{…}`. So does a call whose first argument would not read back at the head of a chain: a map literal, a `$` value, an `if`, `match`, `with`, `jailed`, `parallel`, inline proc or `ask` value, or the name `match`. A first argument joined by `||`, `&&`, a comparison, `in` or `??` is put in parentheses, and so is a chain that is the operand of `!` or `-`, a side of `+ - * /`, the base of a field or an index, or a callee, as `|>` binds looser than those: `!(m |> str.ends_with("."))`, `(t |> time.since) + 5m`.
 
 <!-- validate: decl -->
 ```afk
 free_kib :: proc() -> int {
-  out := (ok(sh("df --output=avail -k .")) ?? fail("df failed")).stdout
-  lines := str.lines(out)
+  out := (sh("df --output=avail -k .") |> ok ?? fail("df failed")).stdout
+  lines := out |> str.lines
   match (lines[1] ?? "") |> str.trim |> int.from_str {
     Ok(kib) => kib
     Err(_) => fail("df printed no figure: #{out}")
@@ -1847,8 +1848,8 @@ value  = expr | shell_value                                (§4.10)
 verdict := "pending — 保留"
 attempts: int = 0
 reply: result[str, claude.Error] = ask critic("Is the plan sound? Answer yes or no.")
-plan := ok(fs.read_file("#{run.scratch_dir}/plan.md")) ?? fail("no plan to review")
-readme := ok(fs.read_file("README.md")) ?? ""
+plan := fs.read_file("#{run.scratch_dir}/plan.md") |> ok ?? fail("no plan to review")
+readme := fs.read_file("README.md") |> ok ?? ""
 $ echo #{verdict} #{int.to_str(attempts)} #{ok(reply) ?? "no answer"} #{int.to_str(len(plan))} #{int.to_str(len(readme))}
 ```
 
@@ -1901,7 +1902,7 @@ ports["api"] = 8789
 ports["web"] = (ports["web"] ?? 0) + 1
 map.delete(mut ports, "api")
 mut merged := false
-merged = ok(git.is_merged("HEAD", into="origin/master")) ?? false
+merged = git.is_merged("HEAD", into="origin/master") |> ok ?? false
 mut hint: str? = "retry later — 後で"
 hint = nil
 $ echo #{int.to_str(attempts)} #{label} #{duration.to_str(pause)} #{int.to_str(len(sites))} #{bool.to_str(merged)} #{hint ?? "none"}
@@ -2109,9 +2110,9 @@ A `continue` skips the rest of one iteration. Here a blank line or a comment in 
 
 <!-- validate: steps -->
 ```afk
-for line in str.lines(ok(fs.read_file("hosts.txt")) ?? "") {
-  host := str.trim(line)
-  if host == "" || str.starts_with(host, "#") {
+for line in (fs.read_file("hosts.txt") |> ok ?? "") |> str.lines {
+  host := line |> str.trim
+  if host == "" || host |> str.starts_with("#") {
     continue
   }
   $ ssh #{host} uptime
@@ -2331,15 +2332,15 @@ A `parallel` gives its values where one stands. The first branch below is a stat
 <!-- validate: steps -->
 ```afk
 version, notes := parallel {
-  ok(fs.read_file("VERSION")) ?? "0.0.0"
+  fs.read_file("VERSION") |> ok ?? "0.0.0"
   {
     $ make notes
-    ok(fs.read_file("NOTES.md")) ?? "リリースノートなし"
+    fs.read_file("NOTES.md") |> ok ?? "リリースノートなし"
   }
 }
 sites := ["blog", "web-ui", "日本語サイト"]
 pages := parallel(max=2) for site in sites {
-  ok(fs.read_file("#{site}/index.md")) ?? ""
+  fs.read_file("#{site}/index.md") |> ok ?? ""
 }
 $ echo #{version} #{int.to_str(len(notes))} #{int.to_str(len(pages))}
 ```
@@ -2800,7 +2801,7 @@ SITES :: {
 }
 BLOG     :: SITES["blog"] ?? { dir: "/srv", host: "localhost" }
 BLOG_DIR :: BLOG["dir"] ?? "/srv"
-HAS_BLOG :: map.has_key(SITES, "blog") && len(SITES) > 1
+HAS_BLOG :: SITES |> map.has_key("blog") && len(SITES) > 1
 ```
 
 The dirs a jail binds on this machine, worked out at load:
@@ -3187,7 +3188,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
 }
 
 ship :: proc(name: str, target: Target = Staging, ~into: str, ~notes: list[str] = []) {
-  match exec(list.concat(["./ship.sh", name, str.from_enum(target), into], notes), timeout=30m) {
+  match exec(["./ship.sh", name, str.from_enum(target), into] |> list.concat(notes), timeout=30m) {
     Ok(_) => {}
     Err(r) => fail("ship #{name}: #{r.message}")
   }
@@ -3399,13 +3400,13 @@ longer :: proc(min: int) -> proc(text: str) -> bool {
 
 titled :: proc(cards: list[str], min: int) -> list[str] {
   mut prefix := "ü"
-  keep := proc(n: str) -> bool { str.starts_with(n, prefix) && len(n) > min }
+  keep := proc(n: str) -> bool { n |> str.starts_with(prefix) && len(n) > min }
   prefix = "ä"
-  short := list.filter(cards, proc(n) { len(n) <= min })
+  short := cards |> list.filter(proc(n) { len(n) <= min })
   long := longer(min)
   _ = long(prefix)
   _ = short
-  list.filter(cards, keep)
+  cards |> list.filter(keep)
 }
 ```
 
@@ -3572,7 +3573,7 @@ show :: proc(names: list[str], nums: list[int]) {
   b, a := pair[int, str](n, name)
   fallback: str = none() ?? "nobody"
   blank: list[str] = empty()
-  wrapped := list.map(names, wrap)
+  wrapped := names |> list.map(wrap)
   $ echo "#{name} #{int.to_str(n)} #{b} #{int.to_str(a)} #{fallback} #{int.to_str(len(blank))} #{int.to_str(len(wrapped))}"
 }
 ```
@@ -4394,7 +4395,7 @@ A block that gives a value, and reads a local around it:
 dir := "/srv/app"
 report := jailed build_jail {
   $ cargo test --manifest-path #{dir}/Cargo.toml
-  ok(fs.read_file("#{dir}/target/report.txt")) ?? ""
+  fs.read_file("#{dir}/target/report.txt") |> ok ?? ""
 }
 $ echo #{report}
 ```
@@ -4942,7 +4943,7 @@ A service whose copies each run on their own account: `ACCOUNTS` maps an account
 ACCOUNTS :: { a: "/srv/claude/a", b: "/srv/claude/b" }
 
 bosse :: service(manual) {
-  instances each(map.keys(ACCOUNTS))
+  instances each(ACCOUNTS |> map.keys)
 
   // Run every slot on the host, with no jail.
   jail unconfined
@@ -5164,7 +5165,7 @@ timesheets :: service(hourly) {
 
   on_run proc(_run) {
     $ ./sync-timesheets.sh
-    if time.weekday(time.now()) == PAYDAY {
+    if time.now() |> time.weekday == PAYDAY {
       $ ./remind-timesheets.sh --due-today
     }
   }
@@ -5704,7 +5705,7 @@ triage :: service(hook) {
 
   on_run proc(run, request) {
     if !ready(run) { return }
-    count := ok(int.from_str(request.headers["x-retry-count"] ?? "0")) ?? 99
+    count := (request.headers["x-retry-count"] ?? "0") |> int.from_str |> ok ?? 99
     if count > 3 { return }
     reply: result[str, claude_agent.Error] = ask reviewer(request.body)
     match reply {
@@ -5874,7 +5875,7 @@ watch :: service(interval) {
     eu.base_url = "https://eu.desk.example.com"
     match helpdesk.open(eu, "disk full on build-03 — ディスク") {
       Ok(ticket) => {
-        if list.contains(LOUD, ticket.priority) && ticket.priority != Low {
+        if LOUD |> list.contains(ticket.priority) && ticket.priority != Low {
           $ echo #{ticket.title} is #{str.from_enum(ticket.priority)} at #{eu.base_url}
         }
       }
@@ -6044,10 +6045,10 @@ order :: service(interval) {
   every 1h
 
   on_run proc(_run) {
-    issues := ok(tracker.issues("ENG", "Todo — 未着手")) ?? fail("tracker.issues failed")
+    issues := tracker.issues("ENG", "Todo — 未着手") |> ok ?? fail("tracker.issues failed")
     if len(issues) < 2 { return }
     lead := issues[0] ?? fail("no lead issue")
-    for issue in list.slice(issues, 1) {
+    for issue in issues |> list.slice(1) {
       _ = tracker.relate("ENG", issue, Blocked_By, lead)
       _ = tracker.move_to("ENG", issue, "Next", after=lead)
     }
@@ -6366,7 +6367,7 @@ main :: proc() {
       Err(err) => fail(err.message)
     }
     _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
-    names := ok(fs.list_dir("#{site}/releases")) ?? []
+    names := fs.list_dir("#{site}/releases") |> ok ?? []
     _ = fs.append_file("#{site}/deploy.log", "#{int.to_str(len(names))} releases ✓\n")
   }
 }
@@ -6445,7 +6446,7 @@ release_notes :: service(manual) {
       Ok(_) => {}
       Err(fetched) => fail("git fetch: #{fetched.message}")
     }
-    merged := ok(git.is_merged("feat/日本語", into="origin/release/2.0")) ?? fail("cannot tell")
+    merged := git.is_merged("feat/日本語", into="origin/release/2.0") |> ok ?? fail("cannot tell")
     if !merged { return }
     with git.worktree("origin/release/2.0") {
       match fs.read_file("CHANGELOG.md") {
@@ -6502,7 +6503,7 @@ changelog :: service(manual) {
       Ok() => {}
       Err(wrote) => fail(wrote.message)
     }
-    if ok(git.is_clean()) ?? false { return }
+    if git.is_clean() |> ok ?? false { return }
     match git.add(["ノート/changes — 日本.md"]) {
       Ok() => {}
       Err(staged) => fail(staged.message)
@@ -6518,7 +6519,7 @@ changelog :: service(manual) {
         fail("the push was refused: #{pushed.message}")
       }
     }
-    sha := ok(git.rev_parse("HEAD")) ?? "HEAD"
+    sha := git.rev_parse("HEAD") |> ok ?? "HEAD"
     $ echo pushed #{sha}
   }
 }
@@ -6536,7 +6537,7 @@ bump_plugins :: service(manual) {
   on_run proc(_run) {
     plugins := "/srv/afkd-plugins — 日本"
     with git.worktree("origin/master") {
-      version := ok(git.rev_parse("HEAD")) ?? fail("no HEAD")
+      version := git.rev_parse("HEAD") |> ok ?? fail("no HEAD")
       $ cargo build --release
       with git.worktree("origin/main", repo=plugins) {
         $ ./bump-afkd.sh #{version}
@@ -6554,7 +6555,7 @@ bump_plugins :: service(manual) {
         }
       }
     }
-    on := ok(git.current_branch(repo=plugins))
+    on := git.current_branch(repo=plugins) |> ok
     $ echo the checkout stays on #{on ?? "a detached head"}
   }
 }
@@ -6715,7 +6716,7 @@ match afkd.reload() {
   Err(reloaded) => $ echo "no reload: #{reloaded.message}"
 }
 lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
-on_lab := ok(afkd.get_capacity("heavy", daemon=lab)) ?? -1
+on_lab := afkd.get_capacity("heavy", daemon=lab) |> ok ?? -1
 $ echo "heavy on lab: #{int.to_str(on_lab)}"
 ```
 
@@ -6788,7 +6789,7 @@ $ echo "heavy on lab: #{int.to_str(on_lab)}"
 start := time.now()
 $ echo started #{time.to_str(start)}, unix #{int.to_str(time.to_unix(start))}
 for round in 0..<12 {
-  if time.since(start) > 10m {
+  if start |> time.since > 10m {
     break
   }
   match ask writer("Draft section #{int.to_str(round + 1)} of the café guide — カフェ ✓") {
@@ -6801,7 +6802,7 @@ $ echo took #{duration.to_str(time.since(start))}, #{duration.to_str(10m - time.
 
 <!-- validate: steps -->
 ```afk
-stamp := time.to_str(time.from_unix(1_791_551_765))
+stamp := time.from_unix(1_791_551_765) |> time.to_str
 label := "built at #{stamp} — ビルド ✓"
 $ echo #{label}
 ```
@@ -6828,29 +6829,29 @@ import "std:time"
 
 main :: proc() {
   now := time.now()
-  day := time.weekday(now)
+  day := now |> time.weekday
   if day == Sat || day == Sun {
     $ echo no releases at the weekend — 週末 ✓
     return
   }
-  stamp := time.format(now, "%y%m%d_%H%M")
+  stamp := now |> time.format("%y%m%d_%H%M")
   $ mkdir -p builds/#{stamp}
   last := $ git log -1 --format=%cd --date=format:%Y-%m-%dT%H:%M:%S%z
   date := match last {
     Ok(out) => out.stdout
     Err(e) => fail("git log: #{e.message}")
   }
-  match time.parse(date, "%Y-%m-%dT%H:%M:%S%z") {
+  match date |> time.parse("%Y-%m-%dT%H:%M:%S%z") {
     Ok(committed) => {
-      if time.since(committed) > 168h {
+      if committed |> time.since > 168h {
         $ echo the last commit is from #{time.format(committed, "%A %-d %B")}
       }
     }
     Err(err) => fail(err.message)
   }
-  epoch := ok(int.from_str(env.get("SOURCE_DATE_EPOCH") ?? "0")) ?? 0
+  epoch := (env.get("SOURCE_DATE_EPOCH") ?? "0") |> int.from_str |> ok ?? 0
   $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}
-  next := time.add(time.today(), 24h)
+  next := time.today() |> time.add(24h)
   $ echo next build on #{time.format(next, "%A %F")}
 }
 ```
@@ -6916,8 +6917,8 @@ count := match counted {
   Ok(p) => p.stdout
   Err(e) => fail("count-open-issues: #{e.message}")
 }
-ratio := ok(float.from_str(env.get("PARK_AT") ?? "0.92")) ?? 0.92
-match int.from_str(count) {
+ratio := (env.get("PARK_AT") ?? "0.92") |> float.from_str |> ok ?? 0.92
+match count |> int.from_str {
   Ok(n) => $ echo #{int.to_str(n)} #{float.to_str(ratio)}
   Err(err) => fail("not a count: #{count} (#{err.message})")
 }
@@ -6951,8 +6952,8 @@ match int.from_str(count) {
 
 <!-- validate: steps -->
 ```afk
-verbose := bool.parse_str(env.get("VERBOSE") ?? "") ?? false
-match bool.from_str(env.get("DRY_RUN") ?? "false") {
+verbose := (env.get("VERBOSE") ?? "") |> bool.parse_str ?? false
+match (env.get("DRY_RUN") ?? "false") |> bool.from_str {
   Ok(dry) => {
     $ ./deploy.sh --dry-run=#{bool.to_str(dry)} --verbose=#{bool.to_str(verbose)} --region 日本
   }
@@ -7089,7 +7090,7 @@ catalog :: service(manual) {
     }
     for row in rows {
       if row.level == High {
-        seats := int.to_str(row.seats ?? 0)
+        seats := (row.seats ?? 0) |> int.to_str
         match ask researcher("Fill row #{row.id}, #{row.title}: #{seats} seats.") {
           Ok(_) => {}
           Err(e) => fail("researcher: #{e.message}")
@@ -7270,8 +7271,8 @@ main :: proc() {
     Ok(out) => out.stdout
     Err(e) => fail("git diff: #{e.message}")
   }
-  key := str.sha256(text)
-  seen := ok(fs.read_file(".reviewed")) ?? ""
+  key := text |> str.sha256
+  seen := fs.read_file(".reviewed") |> ok ?? ""
   if key == seen { return }
   match fs.sha256("dist/site — 日本.tar") {
     Ok(archive) => $ echo reviewing #{key} for #{archive}
@@ -7328,10 +7329,10 @@ main :: proc() {
     }
     Err(err) => fail(err.message)
   }
-  if ok(re.match(subjects, pattern="(?m)^\\w+(\\([^)]*\\))?!:")) ?? false {
+  if re.match(subjects, pattern="(?m)^\\w+(\\([^)]*\\))?!:") |> ok ?? false {
     $ echo a breaking change — 日本 ✓
   }
-  title := ok(re.replace(subjects, pattern="^(\\w+)\\(([^)]*)\\): ", replacement="$2: ")) ?? ""
+  title := re.replace(subjects, pattern="^(\\w+)\\(([^)]*)\\): ", replacement="$2: ") |> ok ?? ""
   $ echo #{title}
 }
 ```
@@ -7431,29 +7432,29 @@ import "std:io"
 import "std:list"
 
 main :: proc() {
-  text := ok(fs.read_file("priser — 日本.csv")) ?? fail("cannot read priser — 日本.csv")
+  text := fs.read_file("priser — 日本.csv") |> ok ?? fail("cannot read priser — 日本.csv")
   mut prices: list[map[str, str]] = []
   match csv.decode(text, sep=";") {
     Ok(rows) => prices = rows
     Err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
-  gone := ok(csv.decode_rows(ok(fs.read_file("utgått.csv")) ?? "")) ?? []
-  skip := list.map(gone, proc(row) { row[0] ?? "" })
+  gone := csv.decode_rows(fs.read_file("utgått.csv") |> ok ?? "") |> ok ?? []
+  skip := gone |> list.map(proc(row) { row[0] ?? "" })
   mut report := [["vara", "öre"]]
   mut total := 0
   for row in prices {
     name := row["vara"] ?? ""
-    match int.from_str(row["öre"] ?? "") {
+    match (row["öre"] ?? "") |> int.from_str {
       Ok(oere) => {
-        if !list.contains(skip, name) {
+        if !(skip |> list.contains(name)) {
           total = total + oere
-          list.push(mut report, [name, int.to_str(oere)])
+          list.push(mut report, [name, oere |> int.to_str])
         }
       }
       Err(nan) => fail("#{name}: #{nan.message}")
     }
   }
-  list.push(mut report, ["totalt", int.to_str(total)])
+  list.push(mut report, ["totalt", total |> int.to_str])
   io.print(csv.encode(report))
 }
 ```
@@ -7521,7 +7522,7 @@ main :: proc() {
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     Ok(found) => {
       if found.status != 200 { fail("acme answered #{int.to_str(found.status)}: #{found.body}") }
-      page := ok(json.decode[Ticket_Page](found.body)) ?? fail("acme sent no tickets")
+      page := json.decode[Ticket_Page](found.body) |> ok ?? fail("acme sent no tickets")
       tickets = page.items
     }
     Err(err) => fail("acme: #{err.message}")
@@ -7640,11 +7641,11 @@ main :: proc() {
 import "std:str"
 
 main :: proc() {
-  branches := ok(sh("git branch --list --no-color")) ?? fail("cannot list the branches")
-  for line in str.lines(branches.stdout) {
-    branch := str.trim(str.replace(line, "*", ""))
-    stale := str.contains(str.lower(branch), "wip") || str.ends_with(branch, "-old")
-    if str.starts_with(branch, "afk-") && !stale {
+  branches := sh("git branch --list --no-color") |> ok ?? fail("cannot list the branches")
+  for line in branches.stdout |> str.lines {
+    branch := line |> str.replace("*", "") |> str.trim
+    stale := branch |> str.lower |> str.contains("wip") || branch |> str.ends_with("-old")
+    if branch |> str.starts_with("afk-") && !stale {
       $ echo #{str.upper(branch)}: #{str.join(str.split(branch, "-"), " ")} — 日本 ✓ #{str.slice(branch, 0, to=8)}
     }
   }
@@ -7851,10 +7852,10 @@ main :: proc() {
   list.push(mut problems, "subject ends in a full stop")
   list.push(mut problems, "本文 ✓")
   base := ["docs", "bug"]
-  everything := list.concat(base, problems)
+  everything := base |> list.concat(problems)
   mut card := Card{ title: "crash on start — 起動", labels: base }
   label(mut card, "urgent")
-  for p in list.slice(list.sort(list.unique(everything)), 0, to=3) {
+  for p in everything |> list.unique |> list.sort |> list.slice(0, to=3) {
     io.println(p)
   }
   io.println(
@@ -7868,8 +7869,8 @@ It prints the first three of `everything` sorted and without repeats, `bug`, `do
 <!-- validate: steps -->
 ```afk
 steps := ["lint", "build", "test", "build", "ship"]
-ordered := list.sort(list.unique(steps))
-for step in list.slice(list.reverse(ordered), 0, to=2) {
+ordered := steps |> list.unique |> list.sort
+for step in ordered |> list.reverse |> list.slice(0, to=2) {
   $ echo #{step}
 }
 $ echo #{int.to_str(len(ordered))} #{bool.to_str(list.contains(ordered, "ship"))}
@@ -7883,12 +7884,12 @@ import "std:list"
 
 Card :: struct { title: str, labels: list[str], age: int }
 
-is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
+is_bug :: proc(c: Card) -> bool { c.labels |> list.contains("bug") }
 age :: proc(c: Card) -> int { c.age }
 title :: proc(c: Card) -> str { c.title }
 
 bug_titles_by_age :: proc(cards: list[Card]) -> list[str] {
-  list.map(list.sort_by(list.filter(cards, is_bug), age), title)
+  cards |> list.filter(is_bug) |> list.sort_by(age) |> list.map(title)
 }
 
 main :: proc() {
@@ -7914,8 +7915,10 @@ import "std:list"
 Card :: struct { title: str, age: int }
 
 older_titles :: proc(cards: list[Card], min: int) -> list[str] {
-  older := list.filter(cards, proc(c) { c.age > min })
-  list.map(list.sort_by(older, proc(c) { c.age }), proc(c) { "#{c.title} (#{int.to_str(c.age)})" })
+  older := cards |> list.filter(proc(c) { c.age > min })
+  older
+    |> list.sort_by(proc(c) { c.age })
+    |> list.map(proc(c) { "#{c.title} (#{int.to_str(c.age)})" })
 }
 ```
 
@@ -7978,7 +7981,7 @@ main :: proc() {
   mut dirs := { shop: "/srv/shop", blog: "/srv/blog — ブログ", docs: "/srv/docs" }
   drop(mut dirs, "shop")
   map.delete(mut dirs, "nobody")
-  for name in map.keys(dirs) {
+  for name in dirs |> map.keys {
     io.println("#{name}: #{dirs[name] ?? ""}")
   }
   mut counts: map[Target, int] = { Staging: 1, Production: 2 }
@@ -8024,12 +8027,12 @@ import "std:result"
 
 main :: proc(args: list[str]) {
   for a in args {
-    if result.is_err(int.from_str(a)) {
+    if a |> int.from_str |> result.is_err {
       io.eprintln("not a number: #{a}")
     }
   }
   written := fs.write_file("notes — 日本.md", "本文 ✓\n")
-  if result.is_ok(written) {
+  if written |> result.is_ok {
     io.println("wrote the notes")
   }
 }
@@ -8071,7 +8074,7 @@ It reports each argument that is not a number on stderr, then writes `notes — 
 <!-- validate: steps -->
 ```afk
 took := 1h + 59m + 31s
-label := duration.to_str(took)
+label := took |> duration.to_str
 $ echo took #{label}, or #{duration.to_str(-90s)} short — 日本 ✓
 ```
 
@@ -8627,7 +8630,7 @@ A configuration's procs, such as a commit-message check or a pacer's arithmetic,
 import "std:str"
 
 check_conventional_commit :: proc(message: str) -> bool {
-  str.contains(message, ": ") && !str.ends_with(message, ".")
+  message |> str.contains(": ") && !(message |> str.ends_with("."))
 }
 
 test "rejects a full stop" {
@@ -8744,17 +8747,17 @@ upgrade :: proc() -> list[str] {
   mut upgraded: list[str] = []
   mut latest := ""
   if Ok(r) := net.http_get("https://releases.example.com/latest") {
-    latest = str.trim(r.body)
+    latest = r.body |> str.trim
   }
   if Ok(apps) := fs.glob("/apps/*") {
     for app in apps {
       file := path.join([app, "VERSION"])
-      current := str.trim(ok(fs.read_file(file)) ?? "")
+      current := (fs.read_file(file) |> ok ?? "") |> str.trim
       if current != latest {
         name := path.base(app)
         $ systemctl restart app-#{name}
         _ = fs.write_file(file, "#{latest}\n")
-        upgraded = list.concat(upgraded, [name])
+        upgraded = upgraded |> list.concat([name])
       }
     }
   }
@@ -8765,7 +8768,7 @@ test "an app that is behind is restarted and its version rewritten" {
   test.fake_fs({ "/apps/api/VERSION": "1.2.0\n", "/apps/web/VERSION": "1.3.0\n" })
   test.fake_http("https://releases.example.com/*", Ok({ status: 200, body: "1.3.0" }))
   test.fake_sh("systemctl restart *", Ok(""))
-  inspect(ok(fs.glob("/apps/*")), want="[ \"/apps/api\", \"/apps/web\" ]")
+  inspect(fs.glob("/apps/*") |> ok, want="[ \"/apps/api\", \"/apps/web\" ]")
   inspect(upgrade(), want="[ \"api\" ]")
 }
 ```

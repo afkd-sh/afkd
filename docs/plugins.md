@@ -1725,7 +1725,7 @@ order :: service(interval) {
           Ok() => {}
           Err(moved) => fail("tracker.move_to: #{moved.message}")
         }
-        for issue in list.slice(issues, 1) {
+        for issue in issues |> list.slice(1) {
           match tracker.relate(TEAM, issue, Blocked_By, lead) {
             Ok() => {}
             Err(related) => fail("tracker.relate: #{related.message}")

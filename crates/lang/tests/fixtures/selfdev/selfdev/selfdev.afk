@@ -207,7 +207,7 @@ develop :: service(kanban) {
   }
 
   on_park proc(_run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    took := duration.to_str(outcome.duration)
+    took := outcome.duration |> duration.to_str
     match kanban.comment(card, "parked after #{took}: waiting for a reply.") {
       Ok() => {}
       Err(commented) => fail("kanban.comment: #{commented.message}")

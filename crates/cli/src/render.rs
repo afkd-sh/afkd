@@ -65,17 +65,17 @@ upgrade :: proc() -> list[str] {
   mut upgraded: list[str] = []
   mut latest := ""
   if Ok(r) := net.http_get("https://releases.example.com/latest") {
-    latest = str.trim(r.body)
+    latest = r.body |> str.trim
   }
   if Ok(apps) := fs.glob("/apps/*") {
     for app in apps {
       file := path.join([app, "VERSION"])
-      current := str.trim(ok(fs.read_file(file)) ?? "")
+      current := (fs.read_file(file) |> ok ?? "") |> str.trim
       if current != latest {
         name := path.base(app)
         $ systemctl restart app-#{name}
         _ = fs.write_file(file, "#{latest}\n")
-        upgraded = list.concat(upgraded, [name])
+        upgraded = upgraded |> list.concat([name])
       }
     }
   }
@@ -86,7 +86,7 @@ test "an app that is behind is restarted and its version rewritten" {
   test.fake_fs({ "/apps/api/VERSION": "1.2.0\n", "/apps/web/VERSION": "1.3.0\n" })
   test.fake_http("https://releases.example.com/*", Ok({ status: 200, body: "1.3.0" }))
   test.fake_sh("systemctl restart *", Ok(""))
-  inspect(ok(fs.glob("/apps/*")), want="[ \"/apps/api\", \"/apps/web\" ]")
+  inspect(fs.glob("/apps/*") |> ok, want="[ \"/apps/api\", \"/apps/web\" ]")
   inspect(upgrade(), want="[ \"api\" ]")
 }"##;
 

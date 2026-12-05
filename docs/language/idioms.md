@@ -28,14 +28,14 @@ A list that is one item for each item of another is `list.map`, and one that kee
 ```text
 mut shouted: list[str] = []
 for n in names {
-  list.push(mut shouted, str.upper(n))
+  list.push(mut shouted, n |> str.upper)
 }
 ```
 
 <!-- validate: decl -->
 ```afk
 shout :: proc(names: list[str]) -> list[str] {
-  list.map(names, proc(n) { str.upper(n) })
+  names |> list.map(proc(n) { n |> str.upper })
 }
 ```
 
@@ -85,7 +85,7 @@ day == time.Weekday.Sat || day == time.Weekday.Sun
 <!-- validate: decl -->
 ```afk
 is_weekend :: proc(t: time.Time) -> bool {
-  day := time.weekday(t)
+  day := t |> time.weekday
   day == Sat || day == Sun
 }
 ```
@@ -96,14 +96,14 @@ The last expression of a body is its value. `return` is for leaving early.
 
 ```text
 shout :: proc(name: str) -> str {
-  return str.upper(name)
+  return name |> str.upper
 }
 ```
 
 <!-- validate: decl -->
 ```afk
 shout_one :: proc(name: str) -> str {
-  str.upper(name)
+  name |> str.upper
 }
 ```
 
@@ -117,14 +117,14 @@ is_long :: proc(n: str, limit: int) -> bool {
 }
 
 long_names :: proc(names: list[str], limit: int) -> list[str] {
-  list.filter(names, fn.partial(is_long, limit=limit))
+  names |> list.filter(fn.partial(is_long, limit=limit))
 }
 ```
 
 <!-- validate: decl -->
 ```afk
 long_names :: proc(names: list[str], limit: int) -> list[str] {
-  list.filter(names, proc(n) { len(n) > limit })
+  names |> list.filter(proc(n) { len(n) > limit })
 }
 ```
 
@@ -134,19 +134,18 @@ Each pair below loads and lints clean in both forms. Only a reader can tell them
 
 ### A nested call moves to a local on its own line
 
-A call inside another's argument is read inside out. Give the inner one a name, on its own line, and the outer call reads as one step.
+A chain reads left to right, but a value inside another call's argument still reads inside out. Give that value a name, on its own line, and the outer call reads as one step.
 
 ```text
 show :: proc(names: list[str]) {
-  io.println(str.join(list.sort(list.unique(names)), ", "))
+  io.println(str.join(names |> list.unique |> list.sort, ", "))
 }
 ```
 
 <!-- validate: decl -->
 ```afk
 show :: proc(names: list[str]) {
-  unique := list.unique(names)
-  sorted := list.sort(unique)
+  sorted := names |> list.unique |> list.sort
   io.println(str.join(sorted, ", "))
 }
 ```
@@ -159,7 +158,7 @@ A fetch is the step that can fail or wait. A blank line after it sets the step t
 latest_tag :: proc(url: str) -> str {
   reply := net.http_get(url)
   match reply {
-    Ok(r) => str.trim(r.body)
+    Ok(r) => r.body |> str.trim
     Err(e) => fail("cannot reach #{url}: #{e.message}")
   }
 }
@@ -171,7 +170,7 @@ latest_tag :: proc(url: str) -> str {
   reply := net.http_get(url)
 
   match reply {
-    Ok(r) => str.trim(r.body)
+    Ok(r) => r.body |> str.trim
     Err(e) => fail("cannot reach #{url}: #{e.message}")
   }
 }

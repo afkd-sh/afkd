@@ -837,7 +837,7 @@ REPOS :: ["api", "", "# web — retired", "日本語-docs"]
 pull :: service(manual) {
   on_run proc(_run) {
     for repo in REPOS {
-      if repo == "" || str.starts_with(repo, "#") {
+      if repo == "" || repo |> str.starts_with("#") {
         continue
       }
       $ git -C /srv/#{repo} pull --ff-only
@@ -1039,7 +1039,7 @@ owner_of :: proc(owners: map[str, str], site: str) -> str {
 page :: service(manual) {
   on_run proc(_run) {
     for site in ["blog", "docs"] {
-      if !map.has_key(OWNERS, site) {
+      if !(OWNERS |> map.has_key(site)) {
         $ echo #{site} has no owner, paging ops
       }
       $ ./page #{owner_of(OWNERS, site)} #{site}
@@ -1074,7 +1074,7 @@ serve :: service(manual) {
       Ok(port) => $ ./serve --port #{int.to_str(port)}
       Err(e) => fail(e)
     }
-    fallback := ok(port_of("ドキュメント")) ?? 9100
+    fallback := port_of("ドキュメント") |> ok ?? 9100
     $ echo docs on #{int.to_str(fallback)}
   }
 }
@@ -2516,7 +2516,7 @@ develop :: service(kanban) {
   on_fail proc(_run, card, outcome) {
     _ = kanban.move_to(card, "Backlog", at=Bottom)
     if outcome.error != nil {
-      took := duration.to_str(outcome.duration)
+      took := outcome.duration |> duration.to_str
       _ = kanban.comment(card, "Failed after #{took}:\n#{outcome.error.message}")
     }
   }
@@ -2796,7 +2796,7 @@ config_watch :: service(fswatch) {
     match check {
       Ok(_) => {}
       Err(e) => {
-        count := int.to_str(len(changes))
+        count := len(changes) |> int.to_str
         fail("#{count} changed file(s), and the config does not load:\n#{e.stdout}")
       }
     }

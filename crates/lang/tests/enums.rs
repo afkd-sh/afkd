@@ -25,10 +25,17 @@ const CARD: &str = include_str!("conformance/types/enums_card/apps/ship.afk");
 const SHARED: &str = include_str!("conformance/types/enums_card/shared/stage.afk");
 
 #[test]
-fn the_enum_program_formats_as_written_and_folds_to_names() {
+fn the_enum_program_formats_to_a_fixed_point_and_folds_to_names() {
     let dir = config_dir(&CASE);
     let installed = [provider(dir.path(), "@test/kanban")];
-    assert_eq!(format(CARD, support::agents()).as_deref(), Ok(CARD));
+    // The program is a case, which stays as written: `fmt` writes its calls on a type's own
+    // value as `|>` steps, and writes that text as it is.
+    let card = format(CARD, support::agents()).expect("the program formats");
+    assert_eq!(
+        format(&card, support::agents()).as_deref(),
+        Ok(card.as_str())
+    );
+    assert!(card.contains("if counts |> map.has_key(t) {"), "{card}");
     assert_eq!(
         format(SHARED.trim_start(), support::agents()).as_deref(),
         Ok(SHARED.trim_start())

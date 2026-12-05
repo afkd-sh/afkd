@@ -680,7 +680,7 @@ TRUST :: ["/usr/", "/etc/ssl/"]
 repo_only :: jail {
   network    "api.anthropic.com:443", "static.crates.io:443", "index.crates.io:443"
   read_write REPO
-  read_only  list.concat(TRUST, ["/etc/resolv.conf"])
+  read_only  TRUST |> list.concat(["/etc/resolv.conf"])
   env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
@@ -1691,7 +1691,7 @@ REPO :: "/srv/widgets"
 GIT_WRITES :: ["Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)"]
 
 // What the reviewing agent is denied: edits, and those git commands.
-CRITIC_DENY :: list.concat(["Edit", "Write"], GIT_WRITES)
+CRITIC_DENY :: ["Edit", "Write"] |> list.concat(GIT_WRITES)
 
 // The run's scratch dir is bound automatically.
 repo_only :: jail {

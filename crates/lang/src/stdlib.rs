@@ -18,7 +18,7 @@ pub(crate) mod docs;
 mod lexicon;
 
 /// A type a std signature names, in a form a `static` can hold.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StdTy {
     Int,
     Float,
@@ -3179,6 +3179,73 @@ pub(crate) fn withables() -> Vec<String> {
         .collect()
 }
 
+/// The std packages named after a type, whose calls `afk fmt` writes as `|>` steps (§3.8):
+/// `str`, `int`, `float`, `bool`, `duration`, `list`, `map`, `result` and `time`.
+pub(crate) const TYPE_PACKAGES: [&str; 9] = [
+    "str", "int", "float", "bool", "duration", LIST, MAP, RESULT, "time",
+];
+
+/// The signature types that declare the own type of type package `ns`, and those that
+/// declare its optional; `None` for any other package.
+fn own_types(ns: &str) -> Option<(&'static [StdTy], &'static [StdTy])> {
+    Some(match ns {
+        "str" => (&[StdTy::Str], &[StdTy::OptStr]),
+        "int" => (&[StdTy::Int], &[StdTy::OptInt]),
+        "float" => (&[StdTy::Float], &[]),
+        "bool" => (&[StdTy::Bool], &[StdTy::OptBool]),
+        "duration" => (&[StdTy::Duration], &[]),
+        "time" => (&[StdTy::Time], &[]),
+        LIST => (
+            &[
+                StdTy::Items,
+                StdTy::AnyList,
+                StdTy::Ordered,
+                StdTy::ComparableList,
+            ],
+            &[],
+        ),
+        MAP => (&[StdTy::AnyMap, StdTy::Entries], &[]),
+        RESULT => (&[StdTy::Fallible], &[]),
+        _ => return None,
+    })
+}
+
+/// Whether `afk fmt` writes a call of `ns.name`, a prelude function's when `ns` is `None`,
+/// as a `|>` step, its first argument written before it (§3.8): a call on its own type's
+/// value, `str.trim(s)` as `s |> str.trim`. It is read off the declared signature alone, so
+/// fmt needs no type check:
+///
+/// - the call is into a type package (`str`, `int`, `float`, `bool`, `duration`, `list`,
+///   `map`, `result` or `time`) and its first parameter is declared as the package's own
+///   type, `str.trim`'s `str` or `list.map`'s `list[T]`; or
+/// - its first parameter is a `str` and it returns the package's type, a `result` of it (its
+///   `ret` with an `error`) or an optional of it. These are the `str` parsers: `int.from_str`,
+///   `float.from_str`, `bool.from_str`, `bool.parse_str` and `time.parse`, which read a text
+///   into the package's type and are written `text |> int.from_str`; or
+/// - it is a prelude function whose first parameter is a result, which is `ok`.
+///
+/// A call whose first parameter is another type stays a call: `str.join`'s `list[str]`,
+/// `str.from_enum`'s enum, `time.sleep`'s duration, `time.from_unix`'s int, a call with no
+/// parameter such as `time.now`, and every call of a package that is not named after a type.
+pub(crate) fn pipes_first(ns: Option<&str>, name: &str) -> bool {
+    let Some(f) = lookup(ns, name) else {
+        return false;
+    };
+    let Some(first) = f.params.first().map(|param| param.ty) else {
+        return false;
+    };
+    let Some(ns) = ns else {
+        return first == StdTy::Fallible;
+    };
+    let Some((own, optional)) = own_types(ns) else {
+        return false;
+    };
+    own.contains(&first)
+        || (first == StdTy::Str
+            && f.ret
+                .is_some_and(|ret| own.contains(&ret) || optional.contains(&ret)))
+}
+
 /// The std namespaces holding a function `name`, for a did-you-mean, `agents` declaring the
 /// agent packages, which come last.
 pub(crate) fn namespaces_of(name: &str, agents: &'static [AgentDecl]) -> Vec<&'static str> {
@@ -4976,5 +5043,73 @@ mod tests {
             ],
             "the std functions marked to run at load"
         );
+    }
+
+    #[test]
+    fn the_str_parsers_are_the_calls_a_str_first_parameter_pipes() {
+        // Outside `str`, whose own type is the `str` a first parameter is, a call pipes on a
+        // `str` first parameter only by what it returns: the type, a result of it or an
+        // optional of it.
+        let mut parsers: Vec<String> = FUNCTIONS
+            .iter()
+            .filter(|f| {
+                f.ns.is_some_and(|ns| ns != "str" && TYPE_PACKAGES.contains(&ns))
+            })
+            .filter(|f| f.params.first().is_some_and(|p| p.ty == StdTy::Str))
+            .filter(|f| pipes_first(f.ns, f.name))
+            .map(StdFn::qualified)
+            .collect();
+        parsers.sort();
+        assert_eq!(
+            parsers,
+            [
+                "bool.from_str",
+                "bool.parse_str",
+                "float.from_str",
+                "int.from_str",
+                "time.parse"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_on_its_own_types_value_pipes() {
+        for (ns, name) in [
+            (Some("str"), "trim"),
+            (Some("int"), "to_str"),
+            (Some("float"), "to_str"),
+            (Some("bool"), "to_str"),
+            (Some("duration"), "to_str"),
+            (Some("list"), "map"),
+            (Some("list"), "sort"),
+            (Some("list"), "contains"),
+            (Some("map"), "keys"),
+            (Some("map"), "has_key"),
+            (Some("result"), "is_ok"),
+            (Some("time"), "weekday"),
+            (Some("time"), "format"),
+            (None, "ok"),
+        ] {
+            assert!(lookup(ns, name).is_some(), "{ns:?}.{name} is declared");
+            assert!(pipes_first(ns, name), "{ns:?}.{name}");
+        }
+    }
+
+    #[test]
+    fn a_call_on_another_type_stays_a_call() {
+        for (ns, name) in [
+            (Some("str"), "join"),
+            (Some("str"), "from_enum"),
+            (Some("time"), "sleep"),
+            (Some("time"), "from_unix"),
+            (Some("time"), "now"),
+            (Some("fs"), "read_file"),
+            (Some("re"), "match"),
+            (Some("math"), "abs"),
+        ] {
+            assert!(lookup(ns, name).is_some(), "{ns:?}.{name} is declared");
+            assert!(!pipes_first(ns, name), "{ns:?}.{name}");
+        }
+        assert!(!pipes_first(Some("str"), "no_such_function"));
     }
 }
