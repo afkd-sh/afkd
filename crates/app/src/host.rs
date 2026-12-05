@@ -1058,6 +1058,7 @@ impl BroadcastReporter {
 
 impl Reporter for BroadcastReporter {
     fn service_armed(&self, service: &str) {
+        self.orphans.unmark(service);
         self.inner.service_armed(service);
         // A re-arm adopts the staged recipe, so clear `stale`. Here, not on the `"armed"`
         // fold, which a finished run also takes.
@@ -1078,6 +1079,13 @@ impl Reporter for BroadcastReporter {
     }
 
     fn service_paused(&self, service: &str, paused: bool) {
+        // A stop edge is held whole, from the status fold to the card drop, so the reload's
+        // read of the running set sees it complete or not begun, never between leaving the
+        // running set and `release`. A re-arm holds nothing: it only clears its name's mark.
+        let _edge = paused.then(|| self.orphans.stop_edge());
+        if !paused {
+            self.orphans.unmark(service);
+        }
         self.inner.service_paused(service, paused);
         // `rearm` emits this before `init` runs, so the resume mirror is `starting`; the
         // engine's post-`init` `service_armed` lands `armed`.
@@ -1094,7 +1102,9 @@ impl Reporter for BroadcastReporter {
         // now. `release` is both test and act: only a removed-but-running name is stashed, so
         // every other `paused(true)` emitter takes the false branch. After `inner`, whose fold
         // has just written the status entry `stopped`, and after `emit`, whose husk-append
-        // would re-create the card the drop prunes.
+        // would re-create the card the drop prunes. A miss leaves a mark for a reload that has
+        // read the running set but not installed its stash; the edge guard above is released
+        // only after the drop.
         if paused && self.orphans.release(service) {
             drop_card(&self.shared, service, "orphan stopped");
         }
@@ -4390,6 +4400,26 @@ mod tests {
         assert!(
             fx.orphans.snapshot().contains_key(STOPPED_ORPHAN),
             "…and its stash entry, for the next reload to prune"
+        );
+        drop(fx);
+    }
+
+    #[test]
+    fn a_rearm_after_a_stop_leaves_no_mark_for_the_reload_to_settle() {
+        // A configured service stops (its `release` misses and marks it) and is re-armed: the
+        // mark means "stopped and not restarted", so the re-arm clears it, and a reload whose
+        // stash names the name stashes it rather than treating it as already stopped.
+        const KEEPER: &str = "older.chore_backup";
+        let fx = stop_edge(&[]);
+        fx.observer.service_armed(KEEPER);
+        fx.observer.service_paused(KEEPER, true);
+        fx.observer.service_armed(KEEPER);
+
+        let settled = fx.orphans.install(stashed_defs(&[KEEPER]));
+        assert!(settled.is_empty(), "no mark survives a re-arm: {settled:?}");
+        assert!(
+            fx.orphans.snapshot().contains_key(KEEPER),
+            "the install stashes the re-armed name"
         );
         drop(fx);
     }

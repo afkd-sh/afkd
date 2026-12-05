@@ -40,34 +40,116 @@ pub(crate) struct ConfigOfRecord {
 /// The [`EffectiveDef`] of every orphaned service still running, the baseline a re-adopt
 /// compares against, so one pasted back verbatim reports the drift it really has. A name is
 /// here iff it is absent from the config and still running; it also leaves the moment its
-/// instance stops ([`release`](Self::release)). Shared across threads, its lock
+/// instance stops ([`release`](Self::release)). Shared across threads, its locks
 /// poison-tolerant so one panicking holder cannot wedge the reload path.
+///
+/// A removed service is dropped exactly once, by whichever of its stop edge and the reload
+/// comes second. The stash is where they meet, in three orders:
+/// - the stop edge completes before the reload reads the running set: the name is not
+///   running, so `reconcile` puts it in `dropped`;
+/// - the reload orphans it first: the entry is stashed and the later stop edge's
+///   [`release`](Self::release) finds it and drops the service;
+/// - the stop edge lands inside the reload, between its running read and its
+///   [`install`](Self::install): `release` finds no entry and leaves a *mark*, and `install`
+///   hands the marked name back instead of stashing it, so the reload drops it.
+///
+/// A stop edge caught between leaving the running set and its `release` while the reload
+/// reads the running set is the one window a mark cannot cover (an unmarked name that is not
+/// running may equally be a parked service that never ran). A stop edge therefore holds the
+/// [`stop_edge`](Self::stop_edge) guard whole, and the reload reads the running set through
+/// [`read_running`](Self::read_running), which takes the same lock: it sees each edge either
+/// complete or not yet begun.
 #[derive(Default)]
-pub(crate) struct OrphanStash(std::sync::Mutex<HashMap<String, EffectiveDef>>);
+pub(crate) struct OrphanStash {
+    state: std::sync::Mutex<StashState>,
+    /// Held by a stop edge whole and by the reload around its running read.
+    edge: std::sync::Mutex<()>,
+}
+
+/// What an [`OrphanStash`] guards: the entries, and the marks left since the running read.
+#[derive(Default)]
+struct StashState {
+    defs: HashMap<String, EffectiveDef>,
+    /// Names whose stop edge found no entry since the last running read and has not been
+    /// re-armed: stopped, and not for `install` to stash.
+    marks: HashSet<String>,
+}
 
 impl OrphanStash {
     /// A stash pre-filled with `defs`, for the tests.
     #[cfg(test)]
     pub(crate) fn new(defs: HashMap<String, EffectiveDef>) -> Self {
-        Self(std::sync::Mutex::new(defs))
+        Self {
+            state: std::sync::Mutex::new(StashState {
+                defs,
+                marks: HashSet::new(),
+            }),
+            edge: std::sync::Mutex::new(()),
+        }
     }
 
     /// A clone of the stash, so a reader does not hold the lock across its work.
     pub(crate) fn snapshot(&self) -> HashMap<String, EffectiveDef> {
-        lock(&self.0).clone()
+        lock(&self.state).defs.clone()
     }
 
-    /// Installs a freshly reconciled stash. A [`release`](Self::release) during that reconcile
-    /// is overwritten, so one entry can outlive its stop edge; harmless, since the card is
-    /// gone and the next reload prunes it.
-    pub(crate) fn install(&self, next: HashMap<String, EffectiveDef>) {
-        *lock(&self.0) = next;
+    /// The guard a stop edge holds whole, so the reload's [`read_running`](Self::read_running)
+    /// sees the edge complete or not yet begun. The edge takes it first and never re-enters a
+    /// reporter or the reload while holding it.
+    pub(crate) fn stop_edge(&self) -> std::sync::MutexGuard<'_, ()> {
+        lock(&self.edge)
+    }
+
+    /// Runs `read`, the reload's read of the running set, with no stop edge half done, and
+    /// clears the marks first: a mark means *stopped since the running read*, so each read
+    /// starts afresh. `read` must take no lock a stop edge holds across its own work.
+    pub(crate) fn read_running<T>(&self, read: impl FnOnce() -> T) -> T {
+        let _edge = lock(&self.edge);
+        lock(&self.state).marks.clear();
+        read()
+    }
+
+    /// Installs a freshly reconciled stash, and returns the names it kept out: each name of
+    /// `next` that was marked, because its stop edge found no entry after the running read
+    /// and so has already come and gone. The reload drops those itself; a stop edge whose
+    /// [`release`](Self::release) runs after this finds the entry and drops the service, so
+    /// exactly one side drops each name. Clears the marks. A survivor that was released
+    /// during the reconcile is overwritten back in, so one entry can outlive its stop edge;
+    /// harmless, since its card is already gone and the next reload prunes it.
+    pub(crate) fn install(&self, mut next: HashMap<String, EffectiveDef>) -> Vec<String> {
+        let mut state = lock(&self.state);
+        let mut settled: Vec<String> = next
+            .keys()
+            .filter(|name| state.marks.contains(*name))
+            .cloned()
+            .collect();
+        settled.sort();
+        for name in &settled {
+            next.remove(name);
+        }
+        state.marks.clear();
+        state.defs = next;
+        settled
     }
 
     /// Releases `name`'s entry, reporting whether it was a live orphan: the host drops the
-    /// card iff this is `true`.
+    /// card iff this is `true`. On a miss it leaves a mark, so a reload that read the running
+    /// set before this edge, and has not yet installed, does not stash the name as an orphan
+    /// nobody will ever drop. The stop edge calls this last, after its status entry is
+    /// written and its card appended, so a marked name is already fully stopped.
     pub(crate) fn release(&self, name: &str) -> bool {
-        lock(&self.0).remove(name).is_some()
+        let mut state = lock(&self.state);
+        let held = state.defs.remove(name).is_some();
+        if !held {
+            state.marks.insert(name.to_owned());
+        }
+        held
+    }
+
+    /// Clears `name`'s mark: it was re-armed, so it is no longer stopped since the running
+    /// read.
+    pub(crate) fn unmark(&self, name: &str) {
+        lock(&self.state).marks.remove(name);
     }
 }
 
@@ -145,7 +227,7 @@ fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -
 /// - `added`: a new id, inserted as Stopped;
 /// - `replaced`: an id in both, its recipe replaced;
 /// - `orphaned`: a removed id still running, kept and flagged;
-/// - `dropped`: a removed id not running, its card dropped;
+/// - `dropped`: a removed id not running (or stopped by the stash install), its card dropped;
 /// - `adopted`: a returning id whose orphan still runs, re-bound, compared against the stash;
 /// - `stale`: the running ids of `replaced ∪ adopted` whose instance would behave
 ///   differently, by the autostart-blind def: the 🕸️ marker;
@@ -165,7 +247,8 @@ pub(crate) struct Reconcile {
     )]
     pub replaced: Vec<String>,
     pub orphaned: Vec<String>,
-    /// A removed id that is not running, its card dropped on apply.
+    /// A removed id that is not running at the reload's read of the running set, or whose stop
+    /// edge settled before the stash install; its card dropped on apply.
     pub dropped: Vec<String>,
     /// A returning orphan re-adopted this reload, broadcast so its card comes back.
     pub adopted: Vec<String>,
@@ -873,6 +956,89 @@ mod tests {
         assert!(
             back.adopted.is_empty(),
             "there is no live orphan left to adopt"
+        );
+    }
+
+    /// The stash holding `b`'s def, as a reload's reconcile hands it to `install`.
+    fn stash_of_b() -> HashMap<String, EffectiveDef> {
+        orphan_b().orphan_defs.snapshot()
+    }
+
+    #[test]
+    fn a_release_that_misses_after_the_running_read_keeps_the_name_out_of_the_stash() {
+        let stash = OrphanStash::default();
+        stash.read_running(|| ());
+        assert!(!stash.release("b"), "no entry yet, so nothing to drop");
+        let settled = stash.install(stash_of_b());
+        assert_eq!(settled, vec!["b"], "the marked name is handed back");
+        assert!(
+            stash.snapshot().is_empty(),
+            "a marked name is not stashed: {:?}",
+            stash.snapshot().keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_release_after_the_install_finds_the_entry_so_one_side_drops() {
+        let stash = OrphanStash::default();
+        stash.read_running(|| ());
+        let settled = stash.install(stash_of_b());
+        assert!(settled.is_empty(), "no stop edge came first: {settled:?}");
+        assert!(
+            stash.release("b"),
+            "the entry is there, the stop edge drops"
+        );
+        assert!(!stash.release("b"), "and only once");
+    }
+
+    #[test]
+    fn an_unmark_after_a_miss_lets_the_install_stash_the_name() {
+        let stash = OrphanStash::default();
+        stash.read_running(|| ());
+        assert!(!stash.release("b"));
+        stash.unmark("b");
+        assert_eq!(stash.install(stash_of_b()), Vec::<String>::new());
+        assert!(stash.snapshot().contains_key("b"), "re-armed, so stashed");
+    }
+
+    #[test]
+    fn a_later_running_read_clears_a_stale_mark() {
+        let stash = OrphanStash::default();
+        assert!(!stash.release("b"));
+        stash.read_running(|| ());
+        assert_eq!(stash.install(stash_of_b()), Vec::<String>::new());
+        assert!(stash.snapshot().contains_key("b"));
+    }
+
+    #[test]
+    fn an_install_clears_the_marks() {
+        let stash = OrphanStash::default();
+        stash.read_running(|| ());
+        assert!(!stash.release("b"));
+        assert_eq!(stash.install(stash_of_b()), vec!["b"]);
+        assert!(
+            stash.install(stash_of_b()).is_empty(),
+            "the mark is spent by the first install"
+        );
+    }
+
+    #[test]
+    fn the_running_read_waits_for_a_stop_edge_held_whole() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let stash = Arc::new(OrphanStash::default());
+        let edge_done = Arc::new(AtomicBool::new(false));
+        let guard = stash.stop_edge();
+        let reader = {
+            let (stash, edge_done) = (Arc::clone(&stash), Arc::clone(&edge_done));
+            std::thread::spawn(move || stash.read_running(|| edge_done.load(Ordering::SeqCst)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        edge_done.store(true, Ordering::SeqCst);
+        drop(guard);
+        assert!(
+            reader.join().expect("the reader thread ran"),
+            "the running read returned before the stop edge finished"
         );
     }
 }

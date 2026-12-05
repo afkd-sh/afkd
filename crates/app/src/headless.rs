@@ -1065,8 +1065,11 @@ fn headless_reload(
                 .iter()
                 .map(|svc| (svc.name.clone(), svc.clone()))
                 .collect();
-            let running = reporter.running_snapshot();
-            let result = reconcile(cor, &new, &running, &schema);
+            // Read through the stash, which holds off a stop edge half done and starts the
+            // marks afresh, so each removed service's stop is seen whole or settles at the
+            // install below.
+            let running = cor.orphan_defs.read_running(|| reporter.running_snapshot());
+            let mut result = reconcile(cor, &new, &running, &schema);
 
             // The one setting a reload cannot apply: the bound endpoint and its live
             // sessions. Said rather than silently ignored, compared span-blind over the
@@ -1214,9 +1217,20 @@ fn headless_reload(
                 ));
             }
 
+            // The stash install, last before the verdict is read: a removed service whose stop
+            // edge ran after the running read above is handed back by the stash, which has
+            // already seen it stop, so it is dropped here rather than orphaned and stranded.
+            // One whose stop edge runs after this finds its stash entry and drops itself.
+            let settled = cor
+                .orphan_defs
+                .install(std::mem::take(&mut result.orphan_defs));
+            result.orphaned.retain(|name| !settled.contains(name));
+            result.dropped.extend(settled);
+
             // An orphan keeps running until it stops on its own, marked so that a restart stops
-            // it and nothing re-arms it; a dropped one's parked entry stays inert until a
-            // re-add's `Insert` replaces its recipe.
+            // it and nothing re-arms it; a dropped one, whichever of its stop and this reload
+            // came first, has its status entry removed and its drop logged, and its parked
+            // entry stays inert until a re-add's `Insert` replaces its recipe.
             for name in &result.orphaned {
                 control.send(ServiceControl::Orphan(name.clone()));
                 log_detail(&format!(
@@ -1227,6 +1241,7 @@ fn headless_reload(
             for name in &result.dropped {
                 reporter.drop_status(name);
                 log_detail(&format!("service `{name}` removed from config"));
+                daemon.service(name, "dropped", Some("removed from config"));
             }
 
             // Those that start with the daemon, by the seed each was given above.
@@ -1268,9 +1283,8 @@ fn headless_reload(
             applied.added.clone_from(&result.added);
             applied.orphaned.clone_from(&result.orphaned);
             applied.stale.clone_from(&result.stale);
-            // Field-wise: the stash is the `Arc` the reporter also holds.
+            // Field-wise: the stash is the `Arc` the reporter also holds, installed above.
             cor.config = *new;
-            cor.orphan_defs.install(result.orphan_defs);
             // The rich reload result rather than `narrate`, so the client renders the reconcile
             // outcome, not just a footer flash.
             eprintln!("afkd: {msg}");
@@ -4775,6 +4789,175 @@ mod tests {
         );
         assert_eq!(state_of("infra.mongo"), "armed");
         drop(host);
+    }
+
+    #[test]
+    fn a_removed_service_is_dropped_and_logged_whichever_lands_first_its_stop_or_the_reload() {
+        // A service the new config removes is dropped once, and says so in the daemon log,
+        // whether its stop edge lands before the reload reads the running set, after the
+        // reload orphaned it, or between the reload's running read and its stash install. The
+        // last order is forced: the supervisor's answer to the `Adopt` the reload waits on
+        // runs the whole stop edge, so the reload sits after its running read and before its
+        // stash install. Over a real `SocketHost`, `StatusHandle` and `DaemonLog`, and the
+        // chain a daemon builds, `BroadcastReporter { HeadlessReporter }`.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Order {
+            StopFirst,
+            RemovalFirst,
+            StopInsideTheReload,
+        }
+        const GONE: &str = "infra.gone";
+        let gone_file = "import \"afkd\"; import \"svc:interval\"\n\n\
+                         gone :: service(interval) {\n\
+                         \x20 every 1h\n\
+                         \x20 on_run proc(run: afkd.Run) {\n\
+                         \x20   $ true\n\
+                         \x20 }\n\
+                         }\n";
+
+        for (order, reason) in [
+            (Order::StopFirst, "removed from config"),
+            (Order::RemovalFirst, "orphan stopped"),
+            (Order::StopInsideTheReload, "removed from config"),
+        ] {
+            let mut old_tree = drift_fixture(false, OLD_INIT);
+            old_tree.push(("infra/gone.afk", gone_file.to_owned()));
+            let (dir, path) = write_tree(&drift_fixture(false, NEW_INIT));
+            let home = dir.path();
+            let daemon = Arc::new(DaemonLog::start(
+                home,
+                LogFormat::Console,
+                Arc::new(SystemLogClock::new()),
+            ));
+            let reporter = Arc::new(HeadlessReporter::new(
+                Arc::new(InterruptInbox::new()),
+                Arc::new(SignalListener::install().expect("install")),
+                Arc::clone(&daemon),
+                Arc::new(NoDialer),
+            ));
+            let old = load_discovered(&old_tree);
+            let names: Vec<String> = old.services.iter().map(|s| s.name.clone()).collect();
+            assert!(
+                names.iter().any(|n| n == GONE),
+                "the old config has it: {names:?}"
+            );
+            let status = Arc::new(StatusHandle::new(
+                home.join(afkd_wire::paths::STATUS_FILENAME),
+                &home.join("afkd.conf"),
+                &names,
+            ));
+            reporter.set_status(Arc::clone(&status));
+            let registry = sandbox_registry(&old.sandboxes);
+            let seed: Vec<ServiceState> = old
+                .services
+                .iter()
+                .map(|svc| service_state(&old, svc, &registry, &ProviderRegistry::builtin()))
+                .collect();
+            let (control, control_rx) = control_channel();
+            let host = SocketHost::start(
+                &home.join("sock"),
+                &control,
+                &crate::host::Triggers::inert(),
+                &seed,
+                None,
+                RunCorpus::default(),
+                Some(Arc::clone(&daemon)),
+            )
+            .expect("the host binds");
+            host.set_status(Arc::clone(&status));
+            let orphans = Arc::new(crate::reconcile::OrphanStash::default());
+            let observer = host.reporter(
+                Arc::clone(&reporter) as Arc<dyn Reporter>,
+                Arc::clone(&orphans),
+            );
+            for name in &names {
+                observer.service_paused(name, false);
+                observer.service_armed(name);
+            }
+            let stopping = Arc::clone(&observer);
+            let answered = answering(control_rx, move |command| {
+                if let ServiceControl::Adopt { name, .. } = command {
+                    if order == Order::StopInsideTheReload && name == "infra.mongo" {
+                        stopping.service_paused(GONE, true);
+                    }
+                }
+            });
+            let mut cor = ConfigOfRecord {
+                config: old,
+                orphan_defs: Arc::clone(&orphans),
+                ..ConfigOfRecord::default()
+            };
+            if order == Order::StopFirst {
+                observer.service_paused(GONE, true);
+            }
+            let applied = headless_reload(
+                ConfigSource::Files(&path),
+                &PluginsRoot::default(),
+                None,
+                &ChildProcessGroups::new(),
+                &ActiveRuns::new(),
+                &QueueRegistry::new(),
+                &ProviderSettings::new(BTreeMap::new()),
+                &control,
+                &reporter,
+                &observer,
+                &mut cor,
+                LogFormat::Console,
+                Some(&host),
+                &daemon,
+                &test_autoscale(&reporter, &control, &daemon),
+                None,
+            )
+            .expect("the reload applies");
+            assert_eq!(applied.stale, ["infra.mongo"], "{reason}");
+            let commands: Vec<ServiceControl> = through_barrier(&control, &answered).collect();
+            if order == Order::RemovalFirst {
+                assert!(
+                    commands
+                        .iter()
+                        .any(|c| matches!(c, ServiceControl::Orphan(name) if name == GONE)),
+                    "the running service is orphaned: {commands:?}"
+                );
+                observer.service_paused(GONE, true);
+            } else {
+                assert!(
+                    !commands
+                        .iter()
+                        .any(|c| matches!(c, ServiceControl::Orphan(name) if name == GONE)),
+                    "a stopped service is dropped, not orphaned: {commands:?}"
+                );
+                assert!(
+                    !applied.orphaned.iter().any(|name| name == GONE),
+                    "{:?}",
+                    applied.orphaned
+                );
+            }
+
+            assert!(
+                !host.registry_order().iter().any(|name| name == GONE),
+                "the card is gone, {reason}: {:?}",
+                host.registry_order()
+            );
+            assert!(
+                !status.compact_json().contains(GONE),
+                "the status model has no entry for it, {reason}"
+            );
+            assert!(
+                orphans.snapshot().is_empty(),
+                "the stash holds nothing, {reason}: {:?}",
+                orphans.snapshot().keys().collect::<Vec<_>>()
+            );
+            let drops: Vec<String> = daemon_log_lines(home)
+                .into_iter()
+                .filter(|line| line.contains("service infra.gone: dropped ("))
+                .collect();
+            assert_eq!(drops.len(), 1, "exactly one drop line: {drops:?}");
+            assert!(
+                drops[0].ends_with(&format!("service infra.gone: dropped ({reason})")),
+                "the drop says {reason}: {drops:?}"
+            );
+            drop(host);
+        }
     }
 
     #[test]
