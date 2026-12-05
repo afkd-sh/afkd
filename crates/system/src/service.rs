@@ -830,6 +830,7 @@ fn panic_on_request(_ctx: &RunContext, _on_lane: bool) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jail::NESTING_REFUSED;
     use afkd_engine::log::{RUN_LOG_FILE, TRACE_FILE};
     use afkd_engine::queue::Place;
     use afkd_engine::testutil::{
@@ -3253,6 +3254,61 @@ $ touch never"#;
         );
         assert!(!dir.path().join("ran").exists());
         assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    /// The line a `bwrap` refused a namespace inside another writes, and that a child writes.
+    const BWRAP_REFUSAL: &str = "bwrap: No permissions to create a new namespace";
+
+    /// The reason the scope fails with when its jail's child is `/bin/sh -c script`, as the
+    /// host of a jail inside a jail when `nested`, which has ended with no group left behind.
+    fn fault_of_a_child_that_says(script: &str, nested: bool) -> String {
+        let dir = TempDir::new().unwrap();
+        let groups = ChildProcessGroups::with_confiner(Box::new(Identity));
+        let mut runner = jailed_runner(
+            &dir,
+            &groups,
+            shell_body("touch ran"),
+            script,
+            Duration::from_secs(5),
+        );
+        runner
+            .process_jails
+            .as_mut()
+            .expect("process jails are on")
+            .nested = nested;
+        let Signal::Fault(reason) = runner.run_once(&base_in(&dir)) else {
+            panic!("a child that never says done must fail its block");
+        };
+        assert!(!dir.path().join("ran").exists());
+        assert_eq!(groups.tracked_groups(), 0);
+        reason
+    }
+
+    /// A child of a jail inside a jail that ends with bwrap's refusal of a namespace fails the
+    /// scope saying the host refuses it, then bwrap's line: when it ends at once, so the Start
+    /// frame may not be sent, and when it lives to be sent it.
+    #[test]
+    fn a_nested_child_that_bwrap_refused_a_namespace_fails_the_scope_saying_the_host_refuses_it() {
+        let says = format!("echo '{BWRAP_REFUSAL}' >&2; exit 1");
+        for script in [says.clone(), format!("sleep 0.3; {says}")] {
+            let reason = fault_of_a_child_that_says(&script, true);
+            assert!(
+                reason.contains(&format!("{NESTING_REFUSED}: {BWRAP_REFUSAL}")),
+                "{script}: {reason}"
+            );
+        }
+    }
+
+    /// The same child as the host of an ordinary jail has it: its status, with no explanation.
+    #[test]
+    fn a_child_that_bwrap_refused_a_namespace_gives_its_status_when_the_jail_is_not_nested() {
+        let reason =
+            fault_of_a_child_that_says(&format!("echo '{BWRAP_REFUSAL}' >&2; exit 1"), false);
+        assert!(
+            reason.contains("the jail's process ended: exit status: 1"),
+            "{reason}"
+        );
+        assert!(!reason.contains(NESTING_REFUSED), "{reason}");
     }
 
     /// Runs the jail whose child is `/bin/sh -c script`, and `after` the child's group is

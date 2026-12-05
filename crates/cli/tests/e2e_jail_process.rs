@@ -288,6 +288,115 @@ worker :: service(interval) {
     );
 }
 
+/// Whether a `bwrap` runs its program in a user namespace other than this test's own, which is
+/// what makes the planted wrapper refuse inside the outer jail. Skips loudly when it does not.
+fn bwrap_makes_its_own_user_namespace() -> bool {
+    let own = std::fs::read_link("/proc/self/ns/user").ok();
+    let inside = std::process::Command::new("bwrap")
+        .args(["--ro-bind", "/", "/", "readlink", "/proc/self/ns/user"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    let distinct = match (&own, &inside) {
+        (Some(own), Some(inside)) => !inside.is_empty() && own.display().to_string() != *inside,
+        _ => false,
+    };
+    if !distinct {
+        eprintln!(
+            "SKIP e2e_jail_process nested refusal: `bwrap` gives its program no user namespace of \
+             its own here, so the planted `bwrap` would not refuse inside the outer jail."
+        );
+    }
+    distinct
+}
+
+/// A narrower jail inside a jail, on a host whose `bwrap` cannot make a namespace inside another,
+/// fails its block saying the host refuses it, then `bwrap`'s own line, in the run's trace.
+#[test]
+fn a_narrower_nested_jail_where_bwrap_cannot_nest_says_the_host_refuses_it() {
+    if !confines() || !bwrap_makes_its_own_user_namespace() {
+        return;
+    }
+    let dir = dir_with_config("");
+    let bin = plant_bwrap_that_cannot_nest(dir.path());
+    let config = r#"import "afkd"; import "svc:interval"
+
+box :: jail {
+  network    []
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{home}" ]
+  env        [ "PATH" ]
+}
+
+inner :: jail {
+  network   []
+  read_only [ "/usr", "/etc" ]
+  env       []
+}
+
+worker :: service(interval) {
+  every    100ms
+  work_dir "{home}"
+
+  on_run proc(run: afkd.Run) {
+    match sh("test ! -f started.marker") {
+      Ok(_) => {
+        $ touch started.marker
+        _ = jailed box {
+          jailed inner {
+            match sh("true") {
+              Ok(_) => "ran"
+              Err(e) => "Err #{e.message}"
+            }
+          }
+        }
+      }
+      Err(_) => {
+        $ touch done.marker
+      }
+    }
+  }
+}
+"#;
+    write_config(&dir, config);
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let out = run_observing_with_env(dir.path(), &[("PATH", &path)], DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let traces: Vec<String> = run_traces(dir.path(), "worker")
+        .iter()
+        .filter_map(|trace| std::fs::read_to_string(trace).ok())
+        .collect();
+    let wanted = "a jail inside a jail cannot start here";
+    let line = "bwrap: No permissions to create a new namespace";
+    let holding: Vec<&String> = traces
+        .iter()
+        .filter(|trace| trace.contains(wanted))
+        .collect();
+    assert_eq!(
+        holding.len(),
+        1,
+        "one trace holds the explanation; traces={traces:#?}\nstderr=\n{stderr}"
+    );
+    let trace = holding[0];
+    let at = trace.find(wanted).expect("the explanation is in the trace");
+    assert!(
+        trace[at..].contains(line),
+        "bwrap's line follows the explanation: {trace}"
+    );
+    assert!(
+        trace.contains("apparmor_restrict_unprivileged_userns")
+            && trace.contains("bwrap-userns-restrict"),
+        "the explanation names what refuses it: {trace}"
+    );
+}
+
 /// What the order log holds once a driver has stopped the service `db` and started it again,
 /// each waited for, with a line after each; the driver does it inside a jail when `jailed`.
 fn lifecycle_order(jailed: bool) -> Vec<String> {

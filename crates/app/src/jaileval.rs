@@ -206,9 +206,11 @@ fn serve(args: &[OsString], dialer: Arc<dyn DaemonDialer>) -> Result<(), String>
     }
     let worktrees = GitWorktrees::new(setup.repo.clone(), Arc::clone(&groups))
         .with_namespace(setup.namespace.clone());
-    // A jail inside this one makes its `TMPDIR` in this one's, the one place bound here.
-    let jails =
-        ProcessJail::new(Arc::clone(&groups), setup, output).with_tmp_root(std::env::temp_dir());
+    // A jail inside this one makes its `TMPDIR` in this one's, the one place bound here, and
+    // reads its child's stderr, where a `bwrap` that the host refuses a namespace says so.
+    let jails = ProcessJail::new(Arc::clone(&groups), setup, output)
+        .with_tmp_root(std::env::temp_dir())
+        .nested();
     let (fs, clock, unix, host, random, http, tools) = (
         RealFileSystem,
         SystemClock,

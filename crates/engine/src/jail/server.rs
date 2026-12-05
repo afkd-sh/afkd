@@ -50,8 +50,8 @@ pub(crate) struct JailServer<'a> {
     leaves: &'a dyn RemoteLeaves,
     /// Where the lines of a jail's command runner go; `None` drops them.
     output: Option<&'a dyn LogSink>,
-    /// Says why the jail's process ended, asked when its link ends before it is done; `None` for
-    /// a jail with no process of its own.
+    /// Says why the jail's process ended, asked when its link ends before it is done, and when
+    /// the Start frame cannot be sent; `None` for a jail with no process of its own.
     ended: Option<&'a (dyn Fn() -> String + Sync)>,
 }
 
@@ -235,7 +235,8 @@ impl<'a> JailServer<'a> {
     ///
     /// `Err` is why the scope failed: a frame that is no message of the set, a trace node, place
     /// or scope the jail never made or made twice, a place asked for with no lanes to take it
-    /// on, a jail that cannot be reached, or a link that ended before the jail was done. The
+    /// on, a jail that cannot be reached (the reason `ended` gives when the server has one), or
+    /// a link that ended before the jail was done. The
     /// failure is recorded on `ctx`'s trace node and the link is closed.
     pub(crate) fn serve(
         &self,
@@ -244,11 +245,13 @@ impl<'a> JailServer<'a> {
         ctx: &RunContext,
     ) -> Result<Done, String> {
         if let Err(why) = link.send(&encode(&StartFrame::Start(start))) {
-            return Err(failed(
-                link,
-                ctx,
-                format!("the jail cannot be started: {why}"),
-            ));
+            // A jail whose process ended at once has the host's own reason for it; the send's
+            // is only that the link is closed.
+            let reason = self.ended.map_or_else(
+                || format!("the jail cannot be started: {why}"),
+                |ended| ended(),
+            );
+            return Err(failed(link, ctx, reason));
         }
         let held = (1..)
             .zip(&ctx.lanes_held)

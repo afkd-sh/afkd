@@ -1916,6 +1916,44 @@ fn a_link_that_ends_asks_the_server_why_the_process_ended_and_records_that() {
     );
 }
 
+/// Serves `server` over a link whose jail end is gone before the serve starts, so the Start
+/// frame cannot be sent.
+fn serve_to_a_closed_jail(rig: &Rig, server: &JailServer<'_>) -> Result<Done, String> {
+    let (daemon_end, jail_end) = MemoryLink::pair();
+    drop(jail_end);
+    let start = slot_start(&rig.ctx);
+    server.serve(&daemon_end, &start, &rig.ctx)
+}
+
+#[test]
+fn a_start_that_cannot_be_sent_asks_the_server_why_the_process_ended_and_records_that() {
+    let rig = Rig::new(Some(40));
+    let why = || "the jail's process ended: exit status: 1 日本".to_owned();
+    let jail_server = rig.server(false).with_ended(&why);
+    assert_eq!(
+        serve_to_a_closed_jail(&rig, &jail_server).expect_err("the scope fails"),
+        "the jail's process ended: exit status: 1 日本"
+    );
+    assert_eq!(
+        rig.trace.lines().last(),
+        Some(&"failed Some(40) the jail's process ended: exit status: 1 日本".to_owned()),
+        "the reason is on the scope's node"
+    );
+}
+
+#[test]
+fn a_start_that_cannot_be_sent_to_a_server_without_ended_says_the_jail_cannot_be_started() {
+    let rig = Rig::new(Some(40));
+    let jail_server = rig.server(false);
+    let err = serve_to_a_closed_jail(&rig, &jail_server).expect_err("the scope fails");
+    assert!(err.starts_with("the jail cannot be started: "), "{err}");
+    assert_eq!(
+        rig.trace.lines().last(),
+        Some(&format!("failed Some(40) {err}")),
+        "the reason is on the scope's node"
+    );
+}
+
 #[test]
 fn the_nodes_a_jail_leaves_open_are_closed_killed_newest_first_before_the_failure() {
     let rig = Rig::new(Some(40));

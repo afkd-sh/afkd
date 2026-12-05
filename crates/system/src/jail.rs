@@ -13,12 +13,13 @@
 //! tool servers its agents are given are sockets in it, and a socket path holds 107 bytes.
 
 use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus};
+use std::process::{Child, ChildStderr, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use nix::sys::wait::{waitid, Id, WaitPidFlag, WaitStatus};
@@ -267,6 +268,9 @@ pub struct ProcessJails {
     /// The abandon grace a test shortens.
     #[cfg(test)]
     pub(crate) grace: Option<Duration>,
+    /// Whether a test's hosts are those of a jail inside a jail.
+    #[cfg(test)]
+    pub(crate) nested: bool,
 }
 
 impl ProcessJails {
@@ -279,6 +283,8 @@ impl ProcessJails {
             program: None,
             #[cfg(test)]
             grace: None,
+            #[cfg(test)]
+            nested: false,
         }
     }
 
@@ -304,6 +310,7 @@ impl ProcessJails {
     #[cfg(test)]
     fn overridden(&self, mut host: ProcessJail) -> ProcessJail {
         host.program.clone_from(&self.program);
+        host.nested = self.nested;
         if let Some(grace) = self.grace {
             host.grace = grace;
         }
@@ -331,6 +338,8 @@ pub struct ProcessJail {
     grace: Duration,
     /// Where each child's `TMPDIR` is made: the daemon's own temp dir unless this is set.
     tmp_root: Option<PathBuf>,
+    /// Whether this is the host of a jail inside a jail, which reads its child's stderr.
+    nested: bool,
     /// The program and arguments a test starts in place of `afkd jail-eval`.
     #[cfg(test)]
     program: Option<(PathBuf, Vec<OsString>)>,
@@ -361,9 +370,19 @@ impl ProcessJail {
             output,
             grace: ABANDON_GRACE,
             tmp_root: None,
+            nested: false,
             #[cfg(test)]
             program: None,
         }
+    }
+
+    /// This host being the host of a jail inside a jail, whose child is started under a new
+    /// `bwrap` that the host may refuse a namespace inside another: it keeps the end of the
+    /// child's stderr, still written to the daemon's own, and says why the child ended from it.
+    #[must_use]
+    pub fn nested(mut self) -> Self {
+        self.nested = true;
+        self
     }
 
     /// This host making each child's `TMPDIR` in `root` and not in the daemon's temp dir: the
@@ -505,7 +524,7 @@ impl FileSystem for Refusing {
     fn read(&self, _: &Path) -> std::io::Result<String> {
         Err(self.error())
     }
-    fn open(&self, _: &Path) -> std::io::Result<Box<dyn std::io::Read>> {
+    fn open(&self, _: &Path) -> std::io::Result<Box<dyn Read>> {
         Err(self.error())
     }
     fn write(&self, _: &Path, _: &str) -> std::io::Result<()> {
@@ -583,12 +602,128 @@ impl DaemonDialer for Refusing {
     }
 }
 
+/// What a jail inside a jail's failure to start says when `bwrap` was refused a namespace inside
+/// another: what is wrong and what refuses it, with no double quote, so the JSON trace keeps it
+/// verbatim. `bwrap`'s own line follows it.
+pub(crate) const NESTING_REFUSED: &str =
+    "the host refuses a namespace inside another, so a jail inside a \
+     jail cannot start here unless it grants all its outer jail does; on Ubuntu, \
+     kernel.apparmor_restrict_unprivileged_userns and the bwrap-userns-restrict profile refuse it";
+
+/// The parts of `bwrap`'s lines that say the kernel or the host refused it a namespace: its old
+/// and new wordings of the permission refusal, the failed `clone` and the uid map it could not
+/// write.
+const NESTING_REFUSALS: [&str; 3] = [
+    "No permissions to creat",
+    "Creating new namespace failed",
+    "setting up uid map",
+];
+
+/// The last line of `stderr` that is `bwrap` saying it was refused a namespace, trimmed.
+fn nesting_refusal(stderr: &str) -> Option<&str> {
+    stderr.lines().map(str::trim).rev().find(|line| {
+        line.starts_with("bwrap: ")
+            && NESTING_REFUSALS
+                .iter()
+                .any(|refusal| line.contains(refusal))
+    })
+}
+
+/// Why a jail's child ended, as the serve fails with it: when the end of `stderr`, if it was
+/// kept, holds `bwrap`'s refusal of a namespace, [`NESTING_REFUSED`] and that line; otherwise the
+/// child's `status`.
+fn ended_why(status: &str, stderr: Option<&str>) -> String {
+    match stderr.and_then(nesting_refusal) {
+        Some(line) => format!("{NESTING_REFUSED}: {line}"),
+        None => format!("the jail's process ended: {status}"),
+    }
+}
+
+/// How many bytes of the end of a child's stderr are kept.
+const TAIL_BYTES: usize = 8 * 1024;
+
+/// The end of a jail child's stderr, which a detached thread forwards to the daemon's own stderr
+/// as it arrives and keeps the last [`TAIL_BYTES`] of, so a jail that fails to start has `bwrap`'s
+/// line to say why.
+struct StderrTail {
+    state: Mutex<TailState>,
+    /// Told when the stream has ended.
+    ended: Condvar,
+}
+
+/// What the thread has read: the last bytes, and whether the stream has ended.
+struct TailState {
+    tail: Vec<u8>,
+    done: bool,
+}
+
+impl StderrTail {
+    /// Forwards `stderr` to this process's own stderr and keeps its tail, from a thread that
+    /// ends at the end of the stream or a read error. The thread is never joined: a descendant
+    /// that holds the pipe open holds the thread and never the serve.
+    fn drain(stderr: ChildStderr) -> Arc<Self> {
+        let kept = Arc::new(Self {
+            state: Mutex::new(TailState {
+                tail: Vec::new(),
+                done: false,
+            }),
+            ended: Condvar::new(),
+        });
+        let reading = Arc::clone(&kept);
+        let started = std::thread::Builder::new()
+            .name("jail-stderr".to_owned())
+            .spawn(move || reading.read_all(stderr));
+        if started.is_err() {
+            kept.finish();
+        }
+        kept
+    }
+
+    /// Reads `stderr` to its end, forwarding and keeping each chunk, then marks the tail done.
+    fn read_all(&self, mut stderr: ChildStderr) {
+        let mut chunk = [0_u8; 4096];
+        loop {
+            match stderr.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => {
+                    // The daemon's log may be closed or full: the tail is kept all the same.
+                    let _ = std::io::stderr().write_all(&chunk[..read]);
+                    let mut state = lock(&self.state);
+                    state.tail.extend_from_slice(&chunk[..read]);
+                    let over = state.tail.len().saturating_sub(TAIL_BYTES);
+                    state.tail.drain(..over);
+                }
+                Err(why) if why.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        self.finish();
+    }
+
+    /// Marks the stream ended.
+    fn finish(&self) {
+        lock(&self.state).done = true;
+        self.ended.notify_all();
+    }
+
+    /// The tail as text, once the stream has ended or `wait` has passed.
+    fn text(&self, wait: Duration) -> String {
+        let (state, _) = self
+            .ended
+            .wait_timeout_while(lock(&self.state), wait, |state| !state.done)
+            .unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&state.tail).into_owned()
+    }
+}
+
 /// The child of a jail, and the one place it is reaped: the serve asks why it ended, the watcher
 /// kills it, and the guard that owns it ends it, each from a thread of its own.
 struct JailChild {
     /// The child's group, which it leads: its pid.
     pgid: Pid,
     state: Mutex<ChildState>,
+    /// The end of the child's stderr, when the host of a jail inside a jail keeps it.
+    stderr: Option<Arc<StderrTail>>,
 }
 
 /// The child, and how it ended once it has been reaped.
@@ -598,13 +733,14 @@ struct ChildState {
 }
 
 impl JailChild {
-    fn new(child: Child, pgid: Pid) -> Self {
+    fn new(child: Child, pgid: Pid, stderr: Option<Arc<StderrTail>>) -> Self {
         Self {
             pgid,
             state: Mutex::new(ChildState {
                 child,
                 status: None,
             }),
+            stderr,
         }
     }
 
@@ -643,13 +779,15 @@ impl JailChild {
         }
     }
 
-    /// Why the child ended, once it has: its status as Rust shows it, waiting up to `grace`
-    /// for a child that has not exited.
+    /// Why the child ended, once it has: its status as Rust shows it, or `bwrap`'s refusal of a
+    /// namespace when the child's stderr was kept and holds it. Waits up to `grace` for a child
+    /// that has not exited, and up to `grace` for its stderr to end.
     fn why_ended(&self, grace: Duration) -> String {
         let status = self
             .end(grace)
             .map_or_else(|| "its status is not known".to_owned(), |s| s.to_string());
-        format!("the jail's process ended: {status}")
+        let stderr = self.stderr.as_ref().map(|tail| tail.text(grace));
+        ended_why(&status, stderr.as_deref())
     }
 }
 
@@ -741,26 +879,31 @@ impl JailHost for ProcessJail {
                 ("TMPDIR".to_owned(), tmp_dir.to_string_lossy().into_owned()),
                 (CHANNEL_VAR.to_owned(), theirs.as_raw_fd().to_string()),
             ])
-            .stdio(SpawnStdio::Quiet)
+            .stdio(if self.nested {
+                SpawnStdio::QuietPipedStderr
+            } else {
+                SpawnStdio::Quiet
+            })
             .inherit_fd(theirs)
             .jail_child();
         let leaves = JailLeaves::new(Arc::clone(self.process_groups.ceilings()), ceilings);
         let link = SocketLink::new(ours);
         let tools = JailTools { tmp: tmp_dir };
         let token = ctx.run_token.as_str();
-        let (child, pgid) = match self
+        let (mut child, pgid) = match self
             .process_groups
             .spawn_in_group(token, &spec, &ctx.sandbox)
         {
             Ok(spawned) => spawned,
             Err(why) => return cannot(&why),
         };
+        let stderr = child.stderr.take().map(StderrTail::drain);
         // The child has its own copy of the descriptor now.
         drop(spec);
 
         std::thread::scope(|scope| {
             let (ended, ending) = mpsc::channel();
-            let child = Arc::new(JailChild::new(child, pgid));
+            let child = Arc::new(JailChild::new(child, pgid, stderr));
             // Before anything that can panic: the guard ends the child on every way out.
             let _child = ChildGuard {
                 process_groups: &self.process_groups,
@@ -802,6 +945,94 @@ mod tests {
             memory: None,
             swap: None,
         }
+    }
+
+    const REFUSAL: &str = "bwrap: No permissions to create a new namespace";
+
+    #[test]
+    fn a_namespace_refusal_in_the_tail_is_explained_with_bwraps_own_line() {
+        let long = "bwrap: No permissions to create new namespace, likely because the kernel \
+                    does not allow non-privileged user namespaces. On e.g. debian this can be \
+                    enabled with 'sysctl kernel.unprivileged_userns_clone=1'.";
+        let old = "bwrap: No permissions to creating new namespace, likely because the kernel \
+                   does not allow non-privileged user namespaces.";
+        let failed = "bwrap: Creating new namespace failed: Operation not permitted";
+        let uid = "bwrap: setting up uid map: Permission denied";
+        for line in [REFUSAL, long, old, failed, uid] {
+            assert_eq!(
+                ended_why("exit status: 1", Some(&format!("{line}\n"))),
+                format!("{NESTING_REFUSED}: {line}"),
+                "{line}"
+            );
+        }
+        assert!(!NESTING_REFUSED.contains('"'));
+        // Among other output, and bytes that are no text, which read lossy.
+        let mixed = String::from_utf8_lossy(
+            b"afkd jail-eval: starting\n  bwrap: No permissions to create a new namespace  \n\xff\xfe\n",
+        )
+        .into_owned();
+        assert_eq!(
+            ended_why("exit status: 1", Some(&mixed)),
+            format!("{NESTING_REFUSED}: {REFUSAL}")
+        );
+        // The last of two refusals is the one said.
+        let twice = format!("{REFUSAL}\n{failed}\n");
+        assert_eq!(nesting_refusal(&twice), Some(failed));
+    }
+
+    #[test]
+    fn anything_else_in_the_tail_leaves_the_status_as_the_why() {
+        let plain = "the jail's process ended: exit status: 1";
+        for stderr in [
+            Some("afkd jail-eval: the channel is closed\n"),
+            Some("bwrap: execvp afkd: No such file or directory\n"),
+            // Not bwrap's own line.
+            Some("note: No permissions to create a new namespace\n"),
+            Some(""),
+            None,
+        ] {
+            assert_eq!(ended_why("exit status: 1", stderr), plain, "{stderr:?}");
+        }
+        assert_eq!(nesting_refusal(""), None);
+    }
+
+    /// A [`StderrTail`] over a pipe, with the pipe's write end.
+    fn tail_on_a_pipe() -> (Arc<StderrTail>, std::io::PipeWriter) {
+        let (reader, writer) = std::io::pipe().unwrap();
+        (
+            StderrTail::drain(ChildStderr::from(OwnedFd::from(reader))),
+            writer,
+        )
+    }
+
+    #[test]
+    fn a_tail_keeps_the_last_bytes_and_is_done_when_the_writer_closes() {
+        let (tail, mut writer) = tail_on_a_pipe();
+        let mut written = vec![b'a'; TAIL_BYTES + 100];
+        written.extend_from_slice("日本 end".as_bytes());
+        writer.write_all(&written).unwrap();
+        drop(writer);
+        let started = Instant::now();
+        let text = tail.text(Duration::from_secs(30));
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(text.len(), TAIL_BYTES);
+        assert!(text.ends_with("日本 end"), "{}", &text[text.len() - 20..]);
+        assert!(text.starts_with('a'));
+    }
+
+    #[test]
+    fn a_tail_does_not_wait_past_its_bound_for_a_writer_that_holds_the_pipe() {
+        let (tail, mut writer) = tail_on_a_pipe();
+        writer.write_all(b"held open\n").unwrap();
+        // Let the thread read it, then ask while the writer is still open.
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        let text = tail.text(Duration::from_millis(200));
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(150), "{waited:?}");
+        assert!(waited < Duration::from_secs(10), "{waited:?}");
+        assert_eq!(text, "held open\n");
+        drop(writer);
     }
 
     #[test]

@@ -55,6 +55,9 @@ pub enum SpawnStdio {
     /// Null stdin and stdout, stderr inherited: a jail's child, which talks over its channel
     /// and whose own diagnostics reach the daemon's log.
     Quiet,
+    /// Null stdin and stdout, stderr piped for the caller to drain: the child of a jail inside
+    /// a jail, whose start failure its host reads from what the child wrote there.
+    QuietPipedStderr,
 }
 
 /// A spawn request handed to the chokepoint: everything needed to build the `Command`
@@ -355,6 +358,12 @@ impl SpawnSpec {
             }
             SpawnStdio::Quiet => {
                 command.stdin(Stdio::null()).stdout(Stdio::null());
+            }
+            SpawnStdio::QuietPipedStderr => {
+                command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped());
             }
         }
         if !self.inherited_fds.is_empty() {
@@ -1235,6 +1244,33 @@ mod tests {
                 .is_empty(),
             "the confiner is not consulted for an unsandboxed spawn"
         );
+    }
+
+    /// `QuietPipedStderr` gives the child no stdin and no stdout and a stderr pipe the caller
+    /// reads: the line the child wrote there comes back whole, wide glyphs and all.
+    #[test]
+    fn a_quiet_child_with_piped_stderr_hands_its_stderr_to_the_caller() {
+        use std::io::Read;
+        let groups = ChildProcessGroups::new();
+        let spec = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg("echo out; echo 日本 err >&2")
+            .stdio(SpawnStdio::QuietPipedStderr);
+        let (mut child, pgid) = groups
+            .spawn_in_group("quiet/run", &spec, &SandboxStack::default())
+            .expect("spawn the child");
+        assert!(child.stdout.is_none(), "stdout is null, not piped");
+        assert!(child.stdin.is_none(), "stdin is null, not piped");
+        let mut text = String::new();
+        child
+            .stderr
+            .take()
+            .expect("stderr is piped")
+            .read_to_string(&mut text)
+            .expect("read the stderr");
+        assert_eq!(text, "日本 err\n");
+        child.wait().expect("reap the child");
+        groups.deregister(pgid);
     }
 
     /// A non-empty stack with **no backend installed**, or a backend that rejects the
