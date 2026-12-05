@@ -2,14 +2,19 @@
 //! off a base revision on a per-run branch, in the adapter's repository or another one the
 //! run names, a leftover copy from a crashed run is removed and a leftover branch reset
 //! rather than colliding, a copy the run already holds of the same repository on the same
-//! branch is refused rather than removed, and teardown never throws. All git path knowledge
+//! branch is refused rather than removed, and teardowns of one repository take turns, a git
+//! call that loses a lock to another process is tried again a few times, and a teardown git
+//! still refuses is returned in git's words rather than dropped. All git path knowledge
 //! lives here.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
 
 use afkd_engine::context::RunToken;
 use afkd_engine::worktree::{BackingStore, Worktree, WorktreeError, Worktrees};
@@ -140,6 +145,23 @@ impl GitWorktrees {
                 String::from_utf8_lossy(&out.stderr).trim().to_owned(),
             ),
             Err(err) => (false, None, err.to_string()),
+        }
+    }
+
+    /// [`Self::git`] run again while it fails on a lock another process holds, up to
+    /// [`LOCK_TRIES`] runs in all, waiting [`LOCK_FIRST_WAIT`] before the second and doubling
+    /// the wait each time. Any other failure, and the last one, is returned as it is.
+    fn git_retrying(&self, repo: &Path, args: &[&str]) -> (bool, Option<i32>, String) {
+        let mut wait = LOCK_FIRST_WAIT;
+        let mut tries = 1;
+        loop {
+            let result = self.git("", repo, args);
+            if result.0 || tries == LOCK_TRIES || !lost_a_lock(&result.2) {
+                return result;
+            }
+            thread::sleep(wait);
+            wait *= 2;
+            tries += 1;
         }
     }
 
@@ -284,14 +306,60 @@ impl Worktrees for GitWorktrees {
         }
     }
 
-    fn teardown(&self, worktree: Worktree) {
-        // Best-effort, never throws. Untracked: the token is not on the handle, and these
-        // short cleanups need no forced-shutdown chase.
+    fn teardown(&self, worktree: Worktree) -> Result<(), String> {
+        // Never throws: a git call that fails is returned in git's own words, with the copy
+        // and branch git kept left as they are. Untracked: the token is not on the handle,
+        // and these short cleanups need no forced-shutdown chase.
         let repo = worktree.repo();
         let dir = path_str(worktree.path());
-        let _ = self.git("", repo, &["worktree", "remove", "--force", &dir]);
-        let _ = self.git("", repo, &["branch", "-D", worktree.branch()]);
+        // Teardowns of one repository take turns: two at once lose each other's admin dir
+        // or lock file and leave a copy behind. Held across both git calls.
+        let turn = repo_lock(repo);
+        let _held = turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let (ok, _, stderr) = self.git_retrying(repo, &["worktree", "remove", "--force", &dir]);
+        if !ok {
+            // Git keeps the branch checked out in the copy it kept, so it is not deleted.
+            return Err(format!(
+                "git.worktree teardown: could not remove {dir}: {stderr}"
+            ));
+        }
+        let branch = worktree.branch();
+        let (ok, _, stderr) = self.git_retrying(repo, &["branch", "-D", branch]);
+        if ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "git.worktree teardown: could not delete branch {branch}: {stderr}"
+            ))
+        }
     }
+}
+
+/// The repositories teardowns are serialised on, by the repository's canonical path.
+static TEARDOWN_TURNS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+/// The lock teardowns of the repository at `repo` take turns on, shared by every adapter in
+/// the process. The key is the canonical path, or the path as given when that cannot be
+/// resolved. A map poisoned by a panic elsewhere is still usable: it only holds locks.
+fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
+    let key = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let mut turns = TEARDOWN_TURNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(turns.entry(key).or_default())
+}
+
+/// How many times a git call that lost a lock is run in all.
+const LOCK_TRIES: u32 = 6;
+
+/// The wait before the second try; each later wait doubles it, about 3.1 s over the five.
+const LOCK_FIRST_WAIT: Duration = Duration::from_millis(100);
+
+/// Whether git's `stderr` says it lost a lock to another process: a lock file it could not
+/// create, or a ref it could not lock. A locked working tree (`git worktree lock`) is no
+/// lock to wait out.
+fn lost_a_lock(stderr: &str) -> bool {
+    stderr.contains(".lock': File exists") || stderr.contains("cannot lock ref")
 }
 
 /// A path as an owned string, lossily: a non-UTF-8 byte becomes a replacement character
@@ -305,6 +373,7 @@ mod tests {
     use super::*;
     use std::process::Command;
     use std::slice;
+    use std::sync::Barrier;
     use tempfile::TempDir;
 
     /// Asserts real `git check-ref-format --branch` accepts `branch` — the oracle every
@@ -421,7 +490,7 @@ mod tests {
             );
         }
 
-        wts.teardown(wt);
+        wts.teardown(wt).expect("teardown");
         assert!(!repo.path().join(WORKTREE_DIR).join("abc123").exists());
         assert!(!branch_exists(repo.path(), "afkd/run/abc123"));
     }
@@ -507,7 +576,7 @@ mod tests {
         }
 
         let (path, branch) = (outer.path().to_path_buf(), outer.branch().to_owned());
-        wts.teardown(outer);
+        wts.teardown(outer).expect("teardown");
         assert!(!path.exists(), "the outer is removed at its teardown");
         assert!(!branch_exists(repo.path(), &branch), "{branch} is deleted");
     }
@@ -544,7 +613,7 @@ mod tests {
         assert_eq!(head_branch(outer.path()), outer.branch());
 
         for wt in branches.into_iter().chain([outer]) {
-            wts.teardown(wt);
+            wts.teardown(wt).expect("teardown");
         }
         assert_eq!(worktree_list(repo.path()), listed, "every worktree removed");
         assert_eq!(afkd_branches(repo.path()), "", "every branch deleted");
@@ -585,8 +654,8 @@ mod tests {
         assert_eq!(head_branch(outer.path()), outer.branch());
         assert_eq!(worktree_list(own.path()), own_with_outer);
 
-        wts.teardown(inner);
-        wts.teardown(outer);
+        wts.teardown(inner).expect("teardown");
+        wts.teardown(outer).expect("teardown");
         for (repo, listed) in [(&own, own_listed), (&other, other_listed)] {
             assert_eq!(worktree_list(repo.path()), listed, "worktree removed");
             assert_eq!(afkd_branches(repo.path()), "", "branch deleted");
@@ -627,7 +696,7 @@ mod tests {
             "the branch is reset to the base"
         );
 
-        wts.teardown(wt);
+        wts.teardown(wt).expect("teardown");
         assert_eq!(worktree_list(repo.path()), listed, "worktree removed");
         assert_eq!(afkd_branches(repo.path()), "", "branch deleted");
     }
@@ -687,8 +756,8 @@ mod tests {
             &format!("afkd/run/{name_a}/{raw}")
         ));
         let (path_a, branch_a) = (wt_a.path().to_path_buf(), wt_a.branch().to_owned());
-        a.teardown(wt_a);
-        b.teardown(wt_b);
+        a.teardown(wt_a).expect("teardown a");
+        b.teardown(wt_b).expect("teardown b");
         assert!(!path_a.exists(), "worktree dir removed: {path_a:?}");
         assert!(
             !branch_exists(repo.path(), &branch_a),
@@ -822,7 +891,7 @@ bosse :: service(interval) {
         assert_eq!(head_branch(wt.path()), expected);
         assert!(branch_exists(repo.path(), &expected));
 
-        wts.teardown(wt);
+        wts.teardown(wt).expect("teardown");
         assert!(!branch_exists(repo.path(), &expected), "branch not leaked");
     }
 
@@ -847,7 +916,7 @@ bosse :: service(interval) {
         assert_check_ref_format(wt.branch());
         // Git's own read-back, not just the string afkd built.
         assert_eq!(head_branch(wt.path()), expected);
-        pascal.teardown(wt);
+        pascal.teardown(wt).expect("teardown");
         assert!(!branch_exists(repo.path(), &expected), "branch not leaked");
 
         // The lowercase spelling lands on the very same branch — one corpus, not two.
@@ -857,7 +926,7 @@ bosse :: service(interval) {
             .create("main", None, &token, &[])
             .expect("the lowercase twin too");
         assert_eq!(wt.branch(), expected);
-        lower.teardown(wt);
+        lower.teardown(wt).expect("teardown");
 
         // A non-ASCII uppercase name folds too — an ASCII-only fold would leave `Ü`
         // standing and cut a second prefix.
@@ -872,7 +941,7 @@ bosse :: service(interval) {
         );
         assert_check_ref_format(wt.branch());
         assert_eq!(head_branch(wt.path()), wt.branch());
-        wide.teardown(wt);
+        wide.teardown(wt).expect("teardown");
     }
 
     #[test]
@@ -958,7 +1027,7 @@ bosse :: service(interval) {
         );
 
         let path = wt.path().to_path_buf();
-        wts.teardown(wt);
+        wts.teardown(wt).expect("teardown");
         assert!(!path.exists(), "worktree dir removed: {path:?}");
         assert!(
             !branch_exists(other.path(), &branch),
@@ -994,6 +1063,170 @@ bosse :: service(interval) {
     }
 
     #[test]
+    fn a_copy_git_refuses_to_remove_is_returned_in_gits_words_and_left_in_place() {
+        // A copy locked with `git worktree lock` is one `remove --force` refuses: the
+        // failure is returned in full, git's words and the lock's reason uncut, the branch
+        // is not deleted, and nothing is waited out, since this is no lock file.
+        let repo = init_repo();
+        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        let wt = wts
+            .create("main", None, &RunToken::new("held"), &[])
+            .expect("create worktree");
+        let (path, branch) = (wt.path().to_path_buf(), wt.branch().to_owned());
+        git_stdout(
+            repo.path(),
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "held — 日本",
+                &path_str(&path),
+            ],
+        );
+        let listed = worktree_list(repo.path());
+
+        let err = wts.teardown(wt).expect_err("a locked copy is not removed");
+        let lead = format!(
+            "git.worktree teardown: could not remove {}: ",
+            path.display()
+        );
+        assert!(err.starts_with(&lead), "{err}");
+        assert!(err.contains("locked working tree"), "{err}");
+        assert!(err.contains("held — 日本"), "{err}");
+        assert!(!lost_a_lock(&err), "a locked copy is no lock to wait out");
+        assert!(path.join("seed.txt").exists(), "the copy is still there");
+        assert_eq!(worktree_list(repo.path()), listed, "its listing too");
+        assert!(branch_exists(repo.path(), &branch), "and its branch");
+    }
+
+    /// Makes `repo` give up at once on a lock it cannot take, makes a scratch branch, then
+    /// holds `.git/packed-refs.lock` and checks that deleting the scratch branch fails on it.
+    /// The lock file's path.
+    fn hold_packed_refs(repo: &Path) -> PathBuf {
+        git_stdout(repo, &["config", "core.packedRefsTimeout", "0"]);
+        git_stdout(repo, &["branch", "scratch"]);
+        let lock = repo.join(".git").join("packed-refs.lock");
+        std::fs::write(&lock, "").unwrap();
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["branch", "-D", "scratch"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("packed-refs.lock"),
+            "the premise: a branch cannot be deleted while the lock is held: {stderr}"
+        );
+        lock
+    }
+
+    #[test]
+    fn a_lock_another_process_lets_go_of_is_waited_out() {
+        // The branch delete loses `packed-refs.lock` to a holder that lets go after 300 ms:
+        // it is tried again, and the copy and the branch are gone with teardown `Ok`.
+        let repo = init_repo();
+        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        let wt = wts
+            .create("main", None, &RunToken::new("waits"), &[])
+            .expect("create worktree");
+        let (path, branch) = (wt.path().to_path_buf(), wt.branch().to_owned());
+        let lock = hold_packed_refs(repo.path());
+
+        let result = thread::scope(|s| {
+            s.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                std::fs::remove_file(&lock).unwrap();
+            });
+            wts.teardown(wt)
+        });
+        assert_eq!(result, Ok(()));
+        assert!(!path.exists(), "the copy is removed");
+        assert!(
+            !branch_exists(repo.path(), &branch),
+            "the branch is deleted"
+        );
+    }
+
+    #[test]
+    fn a_lock_held_for_the_whole_teardown_is_returned_naming_the_lock() {
+        let repo = init_repo();
+        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        let wt = wts
+            .create("main", None, &RunToken::new("stuck"), &[])
+            .expect("create worktree");
+        let (path, branch) = (wt.path().to_path_buf(), wt.branch().to_owned());
+        let _lock = hold_packed_refs(repo.path());
+
+        let err = wts.teardown(wt).expect_err("the lock is never let go of");
+        assert!(
+            err.starts_with("git.worktree teardown: could not delete branch afkd/run/"),
+            "{err}"
+        );
+        assert!(err.contains("packed-refs.lock"), "{err}");
+        assert!(
+            !path.exists(),
+            "the copy was removed before the branch failed"
+        );
+        assert!(branch_exists(repo.path(), &branch), "the branch is left");
+    }
+
+    #[test]
+    fn two_teardowns_of_one_repository_at_once_leave_nothing_behind() {
+        // The failure that left a copy behind: two `parallel` branches tearing down at the
+        // same moment, through one adapter and, in alternate rounds, through two with
+        // namespaces of their own.
+        let repo = init_repo();
+        let adapter = |namespace: &str| {
+            let mut wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+            wts.set_namespace(Some(namespace.into()));
+            wts
+        };
+        let (one, other) = (adapter("fan"), adapter("fan-other"));
+        let token = RunToken::new("261116-163000");
+        let listed = worktree_list(repo.path());
+
+        for round in 0..50 {
+            let second = if round % 2 == 0 { &one } else { &other };
+            let first = one.create("main", None, &token.branch(1), &[]);
+            let first = first.unwrap_or_else(|e| panic!("round {round}: {e}"));
+            let next = second.create("main", None, &token.branch(2), &[]);
+            let next = next.unwrap_or_else(|e| panic!("round {round}: {e}"));
+            let barrier = &Barrier::new(2);
+            let (one, second) = (&one, second);
+            let (a, b) = thread::scope(|s| {
+                let a = s.spawn(move || {
+                    barrier.wait();
+                    one.teardown(first)
+                });
+                let b = s.spawn(move || {
+                    barrier.wait();
+                    second.teardown(next)
+                });
+                (a.join().unwrap(), b.join().unwrap())
+            });
+            assert_eq!(a, Ok(()), "round {round}");
+            assert_eq!(b, Ok(()), "round {round}");
+            assert_eq!(worktree_list(repo.path()), listed, "round {round}");
+            assert_eq!(afkd_branches(repo.path()), "", "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_lock_is_lost_on_a_lock_file_or_a_ref_and_not_on_a_locked_copy() {
+        assert!(lost_a_lock(
+            "fatal: Unable to create '/r/.git/index.lock': File exists."
+        ));
+        assert!(lost_a_lock(
+            "error: cannot lock ref 'refs/heads/x': Unable to create 'x.lock'"
+        ));
+        assert!(!lost_a_lock(
+            "fatal: cannot remove a locked working tree, lock reason: held"
+        ));
+        assert!(!lost_a_lock("fatal: Invalid path '/r/.git/worktrees/x'"));
+    }
+
+    #[test]
     fn the_copy_is_added_and_removed_and_no_narration_is_written() {
         // The real worktree git commands (add on create, remove + branch -D on teardown) run
         // silently: the adapter holds no channel to write to, and the step is the trace's to
@@ -1018,7 +1251,7 @@ bosse :: service(interval) {
         assert!(path.join("seed.txt").exists(), "the copy is cut: {path:?}");
         assert!(branches().ends_with("afkd/run/narr"), "{}", branches());
 
-        wts.teardown(wt);
+        wts.teardown(wt).expect("teardown");
         assert!(!path.exists(), "the copy is removed: {path:?}");
         assert_eq!(branches(), "", "its branch is deleted");
     }

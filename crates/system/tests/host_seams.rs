@@ -266,5 +266,5 @@ fn git_worktree_write_does_not_leak_into_the_main_checkout() {
         "the copy write did not leak into the main checkout"
     );
 
-    wts.teardown(wt);
+    wts.teardown(wt).expect("teardown");
 }

@@ -554,7 +554,8 @@ impl Interpreter<'_> {
     /// call as written, `git.worktree(args)`, the checkout's absolute path its detail; a cut
     /// that is refused still opens it, with no detail, and closes it failed, holding why.
     /// Otherwise the node closes by `body`'s signal; the signal returned is `body`'s, or the
-    /// fault that kept it from running. A worktree inside another of the same repository,
+    /// fault that kept it from running. A copy teardown cannot remove is a `Failed` on the
+    /// node, and `body`'s signal stands. A worktree inside another of the same repository,
     /// with no `parallel` branch or tool call between the two, fails at the `with`, `body`
     /// not run.
     pub(super) fn in_worktree(
@@ -855,8 +856,12 @@ impl Interpreter<'_> {
                 .with_worktree_held(&worktree)
         };
         let flow = body(&inner);
-        // Teardown always runs and never masks the body's outcome.
-        self.worktrees.teardown(worktree);
+        // Teardown always runs and never masks the body's outcome: a copy git refuses to
+        // remove is a `Failed` on the worktree's own node, as a temp dir's is, and the body's
+        // flow stands.
+        if let Err(reason) = self.worktrees.teardown(worktree) {
+            ctx.trace.failed(ctx.trace_node, reason);
+        }
         // A failure the body's own node holds is not the scope's.
         Flow {
             failure: None,
@@ -1357,6 +1362,37 @@ mod tests {
         assert!(why.contains("mock failure"), "{why}");
         assert_eq!(failures(&events), [(Some(1), why)]);
         assert!(p.commands.seen().is_empty(), "the body did not run");
+    }
+
+    /// A copy that teardown cannot remove is a `Failed` on the worktree's own node, holding
+    /// the reason in full, and the body's signal stands, whether it proceeded or faulted.
+    #[test]
+    fn a_worktree_teardown_that_is_refused_is_a_failure_on_its_node_and_the_outcome_stands() {
+        let reason = "git.worktree teardown: could not remove /repo — 日本/.afkd/worktrees/x: \
+                      fatal: cannot remove a locked working tree"
+            .to_owned();
+        let call = |body_signal: Signal| {
+            let mut p = Parts::new();
+            p.worktrees = MockWorktrees::refusing_teardown(reason.clone());
+            let mut signal = None;
+            let events = p.traced(|interp, c| {
+                signal = Some(interp.in_worktree("HEAD", None, "\"HEAD\"", c, |_| body_signal));
+            });
+            assert_eq!(p.worktrees.teardown_count(), 1, "the copy was torn down");
+            (signal, events)
+        };
+
+        let (signal, events) = call(Signal::Proceed);
+        assert_eq!(signal, Some(Signal::Proceed));
+        assert_eq!(failures(&events), [(Some(1), reason.clone())]);
+
+        let (signal, events) = call(Signal::Fault("make failed".into()));
+        assert_eq!(signal, Some(Signal::Fault("make failed".into())));
+        assert!(
+            failures(&events).contains(&(Some(1), reason.clone())),
+            "the teardown's reason is among the failures: {:?}",
+            failures(&events)
+        );
     }
 
     /// A directory that cannot be made fails at the `with`, its body not run.

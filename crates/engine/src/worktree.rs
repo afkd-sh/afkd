@@ -135,9 +135,15 @@ pub trait Worktrees {
         token: &RunToken,
         enclosing: &[Worktree],
     ) -> Result<Worktree, WorktreeError>;
-    /// Removes a copy and deletes its branch, in the repository it was cut in. Best-effort:
-    /// never throws and never masks the body's outcome.
-    fn teardown(&self, worktree: Worktree);
+    /// Removes a copy and deletes its branch, in the repository it was cut in. It never masks
+    /// the body's outcome: a refusal is the caller's to report, not to raise.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure worded in full, `git.worktree teardown: <why>`, when the copy
+    /// cannot be removed or its branch cannot be deleted. The copy and branch git kept are
+    /// left as they are.
+    fn teardown(&self, worktree: Worktree) -> Result<(), String>;
 }
 
 #[cfg(test)]

@@ -915,6 +915,8 @@ impl CommandRunner for MockCommands {
 #[derive(Debug, Default)]
 pub struct MockWorktrees {
     fail: bool,
+    /// The reason `teardown` returns, when it refuses.
+    teardown_refused: Option<String>,
     /// The backing store the created copy carries (ADR-0015 §5/§6) — empty by
     /// default (the pre-Slice-2 shape); set via [`MockWorktrees::with_backing_store`]
     /// to prove the store reaches a worktree body's spawns.
@@ -937,6 +939,16 @@ impl MockWorktrees {
     pub fn failing() -> Self {
         Self {
             fail: true,
+            ..Self::default()
+        }
+    }
+
+    /// A double whose `create` succeeds and whose `teardown` records the copy and returns
+    /// `reason`.
+    #[must_use]
+    pub fn refusing_teardown(reason: impl Into<String>) -> Self {
+        Self {
+            teardown_refused: Some(reason.into()),
             ..Self::default()
         }
     }
@@ -995,8 +1007,9 @@ impl Worktrees for MockWorktrees {
         .with_backing_store(self.backing_store.clone()))
     }
 
-    fn teardown(&self, worktree: Worktree) {
+    fn teardown(&self, worktree: Worktree) -> Result<(), String> {
         lock(&self.torn_down).push(worktree);
+        self.teardown_refused.clone().map_or(Ok(()), Err)
     }
 }
 

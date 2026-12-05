@@ -621,7 +621,7 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
         "no hook may have been planted on the host — the escape was blocked"
     );
 
-    wts.teardown(wt);
+    wts.teardown(wt).expect("teardown");
 }
 
 /// ADR-0015 — the **`config.worktree` `core.hooksPath` escape guard**, live.
@@ -766,7 +766,7 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
          via config.worktree core.hooksPath"
     );
 
-    wts.teardown(wt);
+    wts.teardown(wt).expect("teardown");
 }
 
 /// `network []` reaches nothing, the machine's own loopback included, though the sandbox has

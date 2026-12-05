@@ -1863,7 +1863,7 @@ with git.worktree("HEAD") {
 
 - `git.worktree(rev)` checks `rev` out into a new worktree of the current directory's repository, under its `.afkd/worktrees/`, on a branch of its own. It moves the current directory there for the block, so the block's commands and agents start in the worktree. It comes from `import "std:git"`.
 - The fixer edits a copy, and the checkout stays as it was. Its work leaves as a branch pushed to `origin`.
-- At teardown the worktree is removed and its branch deleted, however the block ended. The pushed branch stays on `origin`.
+- At teardown the worktree is removed and its branch deleted, however the block ended. The pushed branch stays on `origin`. Teardowns of one repository take turns, and a git lock held elsewhere is waited out a few times. If git still refuses, the worktree's line in the run's log reads `✗ git.worktree failed: git.worktree teardown: could not remove <dir>: <git's words>` (or `could not delete branch <branch>: …`), the run's outcome is unchanged, and the copy stays where it is.
 - A `with` is a value too, its block's last line, given once the teardown has run: `version := with git.worktree("origin/main") { ok(fs.read_file("VERSION")) ?? "" }` reads the file in the worktree and keeps the text after it is gone.
 
 `repo=` names another checkout. Here the run cuts a worktree of the plugins' repository inside its own, so the build and the bump each work on a copy:

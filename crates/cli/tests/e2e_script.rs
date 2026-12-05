@@ -3993,6 +3993,74 @@ main :: proc(args: list[str]) {
 }
 
 #[test]
+fn a_worktree_git_refuses_to_remove_is_a_failure_on_its_line_and_the_run_stands() {
+    // The body locks its own copy, so teardown's `git worktree remove` is refused: the run
+    // still exits 0, the copy and its branch are left as git kept them, and the worktree's
+    // line says why. The line is cut to 120 columns, so only its lead and as much of the
+    // copy's path as the cut keeps are matched here; git's own words are pinned uncut by the
+    // adapter's unit test.
+    let place = Place::new();
+    let root = place.files.path();
+    let here = root.join("here — 日本 it's");
+    committed_repo(&here);
+    let pwd = root.join("out");
+    let script = place.write(
+        "held.afk",
+        r#"import "std:git"
+
+main :: proc(args: list[str]) {
+  with git.worktree("HEAD") {
+    $ pwd > #{args[0] ?? ""}
+    $ git worktree lock --reason "held — 日本" .
+  }
+}
+"#,
+    );
+    let out = place
+        .command(
+            &here,
+            &[script.to_str().unwrap(), pwd.to_str().unwrap()],
+            &[],
+        )
+        .output()
+        .expect("run the script");
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+
+    let copy = PathBuf::from(std::fs::read_to_string(&pwd).unwrap().trim_end());
+    let token = copy.file_name().unwrap().to_str().unwrap().to_owned();
+    assert_eq!(copy, here.join(".afkd/worktrees/held").join(&token));
+    assert!(copy.exists(), "the copy git kept is still there");
+    let branch = format!("afkd/run/held/{token}");
+    let listed = Command::new("git")
+        .arg("-C")
+        .arg(&here)
+        .args(["branch", "--list", &branch])
+        .output()
+        .expect("list the branch");
+    assert!(
+        text(&listed.stdout).contains(&branch),
+        "the branch is left: {}",
+        text(&listed.stdout)
+    );
+
+    let lead = "✗ git.worktree failed: git.worktree teardown: could not remove ";
+    let rest = stderr
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix(lead))
+        .unwrap_or_else(|| panic!("no line led by `{lead}`: stderr=\n{stderr}"));
+    // The copy's path as far as the cut keeps it, then git's words.
+    let full = format!("{}: ", copy.display());
+    assert!(
+        rest.starts_with(&full)
+            || rest
+                .strip_suffix('…')
+                .is_some_and(|kept| full.starts_with(kept)),
+        "{rest}\nstderr=\n{stderr}"
+    );
+}
+
+#[test]
 fn os_reads_the_platform_the_host_and_the_path() {
     // `os.which` searches the `PATH` a `$` line would: afkd's own, then an `env.vars`
     // overlay's, in a dir with a space and wide glyphs; a file without an execute bit is no

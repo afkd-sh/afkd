@@ -573,7 +573,9 @@ impl Worktrees for Refusing {
         Err(WorktreeError::new(from, self.why.clone()))
     }
 
-    fn teardown(&self, _: Worktree) {}
+    fn teardown(&self, _: Worktree) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl HttpClient for Refusing {
