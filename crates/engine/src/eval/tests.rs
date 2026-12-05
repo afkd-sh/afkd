@@ -10043,14 +10043,14 @@ apply_float :: proc(x: float, f: proc(x: float) -> str) -> str { f(x) }
 /// `message`.
 const SHOW_RE: &str = r##"
 show_match :: proc(pattern: str, text: str) -> str {
-  match re.match(pattern, text) {
+  match re.match(text, pattern=pattern) {
     Ok(matched) => return "#{bool.to_str(matched)}"
     Err(err) => return "Err: #{err.message}"
   }
 }
 
 show_found :: proc(pattern: str, text: str) -> str {
-  match re.find_all(pattern, text) {
+  match re.find_all(text, pattern=pattern) {
     Ok(found) => {
       mut out := "#{int.to_str(len(found))}:"
       for f in found { out = "#{out} <#{f}>" }
@@ -10061,7 +10061,7 @@ show_found :: proc(pattern: str, text: str) -> str {
 }
 
 show_replaced :: proc(pattern: str, text: str, with_text: str) -> str {
-  match re.replace(pattern, text, with_text) {
+  match re.replace(text, pattern=pattern, replacement=with_text) {
     Ok(replaced) => return replaced
     Err(err) => return "Err: #{err.message}"
   }

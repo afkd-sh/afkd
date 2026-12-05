@@ -479,7 +479,7 @@ main :: proc() {
   first := rnd.uuid_v4()
   second := rnd.uuid_v4()
   v4 := "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-  formed := (ok(re.match(v4, first)) ?? false) && (ok(re.match(v4, second)) ?? false)
+  formed := (ok(re.match(first, pattern=v4)) ?? false) && (ok(re.match(second, pattern=v4)) ?? false)
   io.println("#{bool.to_str(inside)} #{int.to_str(len(seen))} #{bool.to_str(below)} #{bool.to_str(formed)} #{bool.to_str(first != second)} 日本 ✓")
   io.println(first)
 }
@@ -995,7 +995,7 @@ fn a_broken_script_prints_what_validate_prints() {
         ),
         (
             "re.afk",
-            "import \"std:bool\"\nimport \"std:re\"\n\nmain :: proc(args: list[str]) {\n  hit := ok(re.match(\"(日本\", args[0] ?? \"\")) ?? false\n  $ echo #{bool.to_str(hit)}\n}\n",
+            "import \"std:bool\"\nimport \"std:re\"\n\nmain :: proc(args: list[str]) {\n  hit := ok(re.match(args[0] ?? \"\", pattern=\"(日本\")) ?? false\n  $ echo #{bool.to_str(hit)}\n}\n",
             "invalid pattern \"(日本\" at character 1: unclosed group",
         ),
     ];
@@ -2463,12 +2463,12 @@ import "std:re"
 
 main :: proc(args: list[str]) {
   log := ok(fs.read_file("log — 日本.txt")) ?? ""
-  fix := ok(re.match("(?m)^fix\\(", log)) ?? false
-  ids := ok(re.find_all("(?i)proj-(\\d+)", log)) ?? [ ]
-  tidy := ok(re.replace("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] ${1}:")) ?? ""
+  fix := ok(re.match(log, pattern="(?m)^fix\\(")) ?? false
+  ids := ok(re.find_all(log, pattern="(?i)proj-(\\d+)")) ?? [ ]
+  tidy := ok(re.replace(log, pattern="(?m)^(\\w+)\\(([^)]*)\\):", replacement="[$2] ${1}:")) ?? ""
   io.println("#{bool.to_str(fix)} #{int.to_str(len(ids))} #{ids[0] ?? ""} #{ids[2] ?? ""}")
   io.print(tidy)
-  match re.match(args[0] ?? "", log) {
+  match re.match(log, pattern=args[0] ?? "") {
     Ok(hit) => io.println("#{bool.to_str(hit)}")
     Err(err) => io.println("Err: #{err.message}")
   }
@@ -3199,7 +3199,7 @@ main :: proc(args: list[str]) {
   io.println("» sha #{sha}")
   files := ok(git.changed_files("HEAD~1")) ?? [ ]
   for f in files {
-    shown := ok(re.replace("\n", f, "⏎")) ?? f
+    shown := ok(re.replace(f, pattern="\n", replacement="⏎")) ?? f
     io.println("» file <#{shown}>")
   }
   pushed := git.push("origin", "HEAD:refs/heads/main")

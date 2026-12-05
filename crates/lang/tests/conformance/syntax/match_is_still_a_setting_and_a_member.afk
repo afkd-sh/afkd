@@ -12,7 +12,7 @@ docs :: service(fswatch) {
 
   on_run proc(_run: afkd.Run, changes: list[str]) {
     mut level := Level.Low
-    match re.match("^ドキュメント", changes[0] ?? "") {
+    match re.match(changes[0] ?? "", pattern="^ドキュメント") {
       Ok(found) => {
         if found {
           level = High

@@ -7,11 +7,11 @@
 import "std:re"; import "std:bool"
 
 scan :: proc(text: str) -> str {
-  a := ok(re.match("(ab", text)) ?? false // error: invalid pattern "(ab" at character 1: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
-  b := ok(re.match("(?z)x", text)) ?? false // error: invalid pattern "(?z)x" at character 3: unrecognized flag // hint: the flags are i, m, s, x, R, U and u: "(?i)" ignores case
-  c := ok(re.match("(?P<1x>a)", text)) ?? false // error: invalid pattern "(?P<1x>a)" at character 5: invalid capture group character // hint: a group name is a letter or _, then any letters, digits, _, ., [ and ]: "(?P<x1>a)"
-  d := ok(re.match("(?P<n>a)(?P<n>b)", text)) ?? false // error: invalid pattern "(?P<n>a)(?P<n>b)" at character 13: duplicate capture group name // hint: give each group a name of its own: "(?P<n>a)(?P<m>b)"
-  e := ok(re.match("x{2,1}", text)) ?? false // error: invalid pattern "x{2,1}" at character 2: invalid repetition count range, the start must be <= the end // hint: write the smaller count first: "x{1,2}"
-  f := ok(re.match("\\q", text)) ?? false // error: invalid pattern "\q" at character 1: unrecognized escape sequence // hint: write a backslash as "\\\\" to match it, or use an escape the syntax knows, such as "\\d" for a digit
+  a := ok(re.match(text, pattern="(ab")) ?? false // error: invalid pattern "(ab" at character 1: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
+  b := ok(re.match(text, pattern="(?z)x")) ?? false // error: invalid pattern "(?z)x" at character 3: unrecognized flag // hint: the flags are i, m, s, x, R, U and u: "(?i)" ignores case
+  c := ok(re.match(text, pattern="(?P<1x>a)")) ?? false // error: invalid pattern "(?P<1x>a)" at character 5: invalid capture group character // hint: a group name is a letter or _, then any letters, digits, _, ., [ and ]: "(?P<x1>a)"
+  d := ok(re.match(text, pattern="(?P<n>a)(?P<n>b)")) ?? false // error: invalid pattern "(?P<n>a)(?P<n>b)" at character 13: duplicate capture group name // hint: give each group a name of its own: "(?P<n>a)(?P<m>b)"
+  e := ok(re.match(text, pattern="x{2,1}")) ?? false // error: invalid pattern "x{2,1}" at character 2: invalid repetition count range, the start must be <= the end // hint: write the smaller count first: "x{1,2}"
+  f := ok(re.match(text, pattern="\\q")) ?? false // error: invalid pattern "\q" at character 1: unrecognized escape sequence // hint: write a backslash as "\\\\" to match it, or use an escape the syntax knows, such as "\\d" for a digit
   "#{bool.to_str(a)} #{bool.to_str(b)} #{bool.to_str(c)} #{bool.to_str(d)} #{bool.to_str(e)} #{bool.to_str(f)}"
 }

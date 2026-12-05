@@ -19,7 +19,7 @@ NAMES  :: map.keys({ blog: 1, "web-ui": 2 })
 CENTS  :: int(math.round(2.675, places=2) * 100.0)
 RATIO  :: float(3) / 4.0
 DIGEST :: str.slice(str.sha256("日本 ✓"), 0, to=12)
-TAGGED :: ok(re.replace("v(\\d+)", "v1 and v22", "version $1")) ?? ""
+TAGGED :: ok(re.replace("v1 and v22", pattern="v(\\d+)", replacement="version $1")) ?? ""
 PORT   :: ok(int.from_str("8_080")) ?? 0
 PARSED :: int.from_str("8_080")
 WRONG  :: float.from_str("x — 日本")
@@ -32,7 +32,7 @@ SHOWN  :: int.to_str(8080)
 ///
 /// Returns whether it matches.
 matches :: proc(pattern: str) -> bool {
-  ok(re.match(pattern, "x")) ?? false
+  ok(re.match("x", pattern=pattern)) ?? false
 }
 
 /// What a call of each package's functions gives, its errors read too.
@@ -49,7 +49,7 @@ worked_out :: proc() -> str {
   file := "#{path.base("/srv/app/notes.md/")} #{path.ext("notes.tar.gz")}"
   nums := "#{int.to_str(math.max([ 3, 9, 4 ]))} #{float.to_str(math.min([ 2.5, -1.5 ]))} #{float.to_str(math.sum([ 1.5, 2.25 ]))} #{int.to_str(math.abs(-7))} #{float.to_str(math.floor(2.7))} #{float.to_str(math.ceil(-2.7))} #{float.to_str(math.pow(2.0, 10.0))}"
   valid := "#{bool.to_str(matches("("))} #{bool.to_str(matches("^x"))}"
-  found := str.join(ok(re.find_all("v(\\d+)", "v1 v22")) ?? [ ], "+")
+  found := str.join(ok(re.find_all("v1 v22", pattern="v(\\d+)")) ?? [ ], "+")
   why := match int.from_str("x — 日本") {
     Ok(n) => "#{int.to_str(n)}"
     Err(e) => e.message

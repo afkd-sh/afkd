@@ -8,7 +8,7 @@ main :: proc() {
     Ok(out) => out.stdout
     Err(e) => fail("git log: #{e.message}")
   }
-  match re.find_all("(?i)\\bproj-(\\d+)\\b", subjects) {
+  match re.find_all(subjects, pattern="(?i)\\bproj-(\\d+)\\b") {
     Ok(ids) => {
       for id in ids {
         $ echo closes PROJ-#{id}
@@ -16,9 +16,9 @@ main :: proc() {
     }
     Err(err) => fail(err.message)
   }
-  if ok(re.match("(?m)^\\w+(\\([^)]*\\))?!:", subjects)) ?? false {
+  if ok(re.match(subjects, pattern="(?m)^\\w+(\\([^)]*\\))?!:")) ?? false {
     $ echo a breaking change — 日本 ✓
   }
-  title := ok(re.replace("^(\\w+)\\(([^)]*)\\): ", subjects, "$2: ")) ?? ""
+  title := ok(re.replace(subjects, pattern="^(\\w+)\\(([^)]*)\\): ", replacement="$2: ")) ?? ""
   $ echo #{title}
 }

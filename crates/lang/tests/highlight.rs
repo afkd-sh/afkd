@@ -601,7 +601,7 @@ fn string_is_a_plain_name() {
 #[test]
 fn re_is_a_namespace_only_before_a_dot() {
     // Like `os`, `re` paints as the std package only when a `.` follows it.
-    let src = "scan :: proc(re: str) -> bool {\n  hit := ok(re.match(re, \"日本 ✓\")) ?? false\n  return hit // re\n}\n";
+    let src = "scan :: proc(re: str) -> bool {\n  hit := ok(re.match(re, pattern=\"日本 ✓\")) ?? false\n  return hit // re\n}\n";
     assert_eq!(role_of(src, "re", 0), Role::Plain);
     assert_eq!(role_of(src, "re", 1), Role::Identity);
     assert_eq!(role_of(src, "match", 0), Role::Plain);
@@ -613,7 +613,7 @@ fn re_is_a_namespace_only_before_a_dot() {
 fn match_is_a_keyword_only_where_a_statement_starts() {
     // `match` before the value it matches starts a statement; before a string, `:=` or
     // after a dot it is a name, as fswatch's setting, a local and `re.match` are.
-    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      Ok(lane) => $ echo #{lane}\n      Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := ok(re.match(\"^x\", changes[0])) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return Err(name)\n}\n";
+    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      Ok(lane) => $ echo #{lane}\n      Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := ok(re.match(changes[0], pattern=\"^x\")) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return Err(name)\n}\n";
     assert_eq!(role_of(src, "match", 0), Role::Plain);
     assert_eq!(role_of(src, "match", 1), Role::Structure);
     assert_eq!(role_of(src, "=>", 0), Role::Structure);

@@ -235,26 +235,42 @@ fn cases() -> Vec<(&'static str, Row)> {
         // `re` (§14.14).
         (
             "re.match",
-            args([text(r"(?m)^status: \w+$"), text("deploy: 日本\nstatus: ok")]),
+            vec![
+                (None, text("deploy: 日本\nstatus: ok")),
+                (Some("pattern"), text(r"(?m)^status: \w+$")),
+            ],
         ),
-        ("re.match", args([text("(日本"), text("x")])),
+        (
+            "re.match",
+            vec![(None, text("x")), (Some("pattern"), text("(日本"))],
+        ),
         (
             "re.find_all",
-            args([
-                text(r"(?i)proj-(\d+)"),
-                text("PROJ-12 fixed, see proj-9 — 日本"),
-            ]),
+            vec![
+                (None, text("PROJ-12 fixed, see proj-9 — 日本")),
+                (Some("pattern"), text(r"(?i)proj-(\d+)")),
+            ],
         ),
-        ("re.find_all", args([text("a*"), text("baaac")])),
+        (
+            "re.find_all",
+            vec![(None, text("baaac")), (Some("pattern"), text("a*"))],
+        ),
         (
             "re.replace",
-            args([
-                text(r"(\d+)\.(\d+)\.(\d+)"),
-                text("café 1.2.3, メニュー 10.0.1"),
-                text("v$1.${2}x"),
-            ]),
+            vec![
+                (None, text("café 1.2.3, メニュー 10.0.1")),
+                (Some("pattern"), text(r"(\d+)\.(\d+)\.(\d+)")),
+                (Some("replacement"), text("v$1.${2}x")),
+            ],
         ),
-        ("re.replace", args([text("("), text("x"), text("y")])),
+        (
+            "re.replace",
+            vec![
+                (None, text("x")),
+                (Some("pattern"), text("(")),
+                (Some("replacement"), text("y")),
+            ],
+        ),
         // `math` (§14.15).
         (
             "math.round",

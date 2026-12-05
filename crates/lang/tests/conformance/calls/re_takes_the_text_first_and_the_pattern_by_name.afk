@@ -1,0 +1,26 @@
+// case: fail
+// spec: 14.14
+// `re.match`, `re.find_all` and `re.replace` take the text first and the pattern, and
+// `re.replace`'s replacement, by name, so a pipe reads in the order it runs. A call that writes
+// the pattern before the text passes the text where only the named pattern is left, and is
+// the ordinary error of an extra positional argument.
+import "std:re"; import "std:bool"; import "std:str"
+
+release :: proc() -> str {
+  line := "v2 — 日本語リリース ✓"
+  body := "{\"tag_name\": \"v2.1\", \"name\": \"日本 ✓\"}"
+  webm := "clip-日本.webm"
+  matched := line |> re.match(pattern="^v\\d+") |> ok ?? false
+  tags := body |> re.find_all(pattern="\"tag_name\":\\s*\"([^\"]+)\"") |> ok ?? [ ]
+  mp4 := webm |> re.replace(pattern="\\.webm$", replacement=".mp4") |> ok ?? fail("no mp4")
+  _ = re.replace( // error: missing arguments pattern and replacement of re.replace // note: re.replace(s: str, ~pattern: str, ~replacement: str) -> result[str, re.Error]
+    "\\.webm$",
+    webm, // error: pattern is named-only // hint: pass it by name: pattern=webm // note: re.replace(s: str, ~pattern: str, ~replacement: str) -> result[str, re.Error]
+    ".mp4", // error: pattern is named-only // hint: pass it by name: pattern=".mp4" // note: re.replace(s: str, ~pattern: str, ~replacement: str) -> result[str, re.Error]
+  )
+  _ = re.match( // error: missing argument pattern of re.match // note: re.match(s: str, ~pattern: str) -> result[bool, re.Error]
+    "^v\\d+",
+    line, // error: pattern is named-only // hint: pass it by name: pattern=line // note: re.match(s: str, ~pattern: str) -> result[bool, re.Error]
+  )
+  "#{bool.to_str(matched)} #{str.join(tags, ",")} #{mp4}"
+}

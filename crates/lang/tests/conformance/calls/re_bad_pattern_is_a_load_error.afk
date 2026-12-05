@@ -7,11 +7,11 @@
 import "std:re"; import "std:bool"; import "std:int"
 
 scan :: proc(text: str) -> str {
-  a := ok(re.match("日本(語", text)) ?? false // error: invalid pattern "日本(語" at character 3: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
-  b := ok(re.find_all("(\\w+) \\1", text)) ?? [ ] // error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported // hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
-  c := ok(re.replace(("foo(?=bar)"), text, "")) ?? "" // error: invalid pattern "foo(?=bar)" at character 4: look-around, including look-ahead and look-behind, is not supported // hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
-  d := ok(re.match("\\p{Klingon}+", text)) ?? false // error: invalid pattern "\p{Klingon}+" at character 1: Unicode property not found
-  e := ok(re.find_all("\\w{1000}{1000}", text)) ?? [ ] // error: the pattern compiles past the 10 MiB size limit // hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
-  f := ok(re.match("(#{text}", text)) ?? false
+  a := ok(re.match(text, pattern="日本(語")) ?? false // error: invalid pattern "日本(語" at character 3: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
+  b := ok(re.find_all(text, pattern="(\\w+) \\1")) ?? [ ] // error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported // hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
+  c := ok(re.replace(text, pattern=("foo(?=bar)"), replacement="")) ?? "" // error: invalid pattern "foo(?=bar)" at character 4: look-around, including look-ahead and look-behind, is not supported // hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
+  d := ok(re.match(text, pattern="\\p{Klingon}+")) ?? false // error: invalid pattern "\p{Klingon}+" at character 1: Unicode property not found
+  e := ok(re.find_all(text, pattern="\\w{1000}{1000}")) ?? [ ] // error: the pattern compiles past the 10 MiB size limit // hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
+  f := ok(re.match(text, pattern="(#{text}")) ?? false
   "#{bool.to_str(a)} #{int.to_str(len(b))} #{c} #{bool.to_str(d)} #{int.to_str(len(e))} #{bool.to_str(f)}"
 }

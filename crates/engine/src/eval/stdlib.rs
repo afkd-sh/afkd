@@ -751,13 +751,13 @@ impl Evaluator<'_, '_> {
                 }
             }
             (Some("re"), "match") => {
-                let [pattern, text] = self.bind(frame, args, ["pattern", "s"], ctx)?;
+                let [text, pattern] = self.bind(frame, args, ["s", "pattern"], ctx)?;
                 let pattern = string(frame, pattern, "re.match's pattern")?;
                 let text = string(frame, text, "re.match's text")?;
                 Ok(matched(re::is_match(&pattern, &text).map(Val::Bool)))
             }
             (Some("re"), "find_all") => {
-                let [pattern, text] = self.bind(frame, args, ["pattern", "s"], ctx)?;
+                let [text, pattern] = self.bind(frame, args, ["s", "pattern"], ctx)?;
                 let pattern = string(frame, pattern, "re.find_all's pattern")?;
                 let text = string(frame, text, "re.find_all's text")?;
                 let found = re::find_all(&pattern, &text)
@@ -765,8 +765,8 @@ impl Evaluator<'_, '_> {
                 Ok(matched(found))
             }
             (Some("re"), "replace") => {
-                let [pattern, text, replacement] =
-                    self.bind(frame, args, ["pattern", "s", "replacement"], ctx)?;
+                let [text, pattern, replacement] =
+                    self.bind(frame, args, ["s", "pattern", "replacement"], ctx)?;
                 let pattern = string(frame, pattern, "re.replace's pattern")?;
                 let text = string(frame, text, "re.replace's text")?;
                 let replacement = string(frame, replacement, "re.replace's replacement")?;

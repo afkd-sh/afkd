@@ -1,20 +1,20 @@
 // case: fail
 // spec: 14.14
-// Each call takes its pattern and its text as strings, and `re.replace` its replacement too;
-// a misspelt member is the std namespace's no-member error, near a member or not, and a
-// function is called, not read.
+// Each call takes its text positionally and its pattern by name as strings, and `re.replace` its
+// replacement by name too; a misspelt member is the std namespace's no-member error, near a
+// member or not, and a function is called, not read.
 import "afkd"; import "svc:manual"; import "std:re"; import "std:int"; import "std:bool"
 
 scanner :: service(manual) {
   on_run proc(_run: afkd.Run) {
-    a := ok(re.match("^fix")) ?? false // error: missing argument s of re.match
-    b := ok(re.replace("\\s+", "a  b")) ?? "" // error: missing argument replacement of re.replace
-    c := ok(re.find_all(42, "日本 ✓")) ?? [ ] // error: expected str, found int // note: parameter pattern of re.find_all takes a str // hint: write "42"
-    d := ok(re.match("x", "y", "z")) ?? false // error: re.match takes 2 positional arguments // hint: remove the extra argument
-    e := re.matches("x", "y") ?? false // error: std namespace re has no member "matches" // hint: did you mean "match"?
-    f := re.split(",", "a,b") ?? fail() // error: std namespace re has no member "split" // hint: its members are match, find_all and replace
+    a := ok(re.match(pattern="^fix")) ?? false // error: missing argument s of re.match
+    b := ok(re.replace("a  b", pattern="\\s+")) ?? "" // error: missing argument replacement of re.replace
+    c := ok(re.find_all("日本 ✓", pattern=42)) ?? [ ] // error: expected str, found int // note: parameter pattern of re.find_all takes a str // hint: write "42"
+    d := ok(re.match("y", 7, pattern="x")) ?? false // error: re.match takes 1 positional argument // hint: its named-only parameter is pattern, which does not take an int // note: re.match(s: str, ~pattern: str) -> result[bool, re.Error]
+    e := re.matches("y", pattern="x") ?? false // error: std namespace re has no member "matches" // hint: did you mean "match"?
+    f := re.split("a,b", pattern=",") ?? fail() // error: std namespace re has no member "split" // hint: its members are match, find_all and replace
     _g := re.match // error: re.match is a function // hint: call it: re.match(…)
-    match re.find_all("\\d+", "1 2") {
+    match re.find_all("1 2", pattern="\\d+") {
       Ok(found) => $ echo #{int.to_str(len(found))}
       Err(err) => $ echo #{err.pattern} // error: re.Error has no field "pattern" // hint: its fields are message
     }

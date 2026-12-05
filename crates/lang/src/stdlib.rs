@@ -749,13 +749,13 @@ pub(crate) fn queue_place() -> Signature {
     fun(None, "queue", &[PRIORITY, WEIGHT], None, "").bare_signature()
 }
 
-/// A pattern call's first parameters: the pattern, then the text it reads (§14.14).
+/// A pattern call's first parameters: the text it reads, then the named pattern (§14.14).
 const RE_READ: &[StdParam] = &[
-    pos("pattern", StdTy::Str).described(
+    pos("s", StdTy::Str).described("The text to search."),
+    named("pattern", StdTy::Str).described(
         "The regular expression, in the syntax of Rust's `regex` crate; it matches in time \
          linear in the length of `s`, and has no backreferences or look-around.",
     ),
-    pos("s", StdTy::Str).described("The text to search."),
 ];
 
 /// A csv decode's parameters: the text, then the named separator, a comma by default
@@ -2231,12 +2231,12 @@ static FUNCTIONS: &[StdFn] = &[
                 Some("re"),
                 "replace",
                 &[
-                    pos("pattern", StdTy::Str).described(
+                    pos("s", StdTy::Str).described("The text to search."),
+                    named("pattern", StdTy::Str).described(
                         "The regular expression, in the syntax of Rust's `regex` crate, with no \
                          backreferences or look-around.",
                     ),
-                    pos("s", StdTy::Str).described("The text to search."),
-                    pos("replacement", StdTy::Str).described(
+                    named("replacement", StdTy::Str).described(
                         "What each match is replaced by: `$1` and `${1}` write group 1's text, \
                          `$name` that of the group `(?P<name>…)` names, and `$$` a `$`.",
                     ),
@@ -4772,11 +4772,11 @@ mod tests {
 
     #[test]
     fn re_calls_return_a_result() {
-        // Each takes its pattern and its text first, and returns a result holding an
+        // Each takes its text first and its pattern by name, and returns a result holding an
         // `re.Error`, as `fs.read_file` does (§14.14).
         let read = [
-            ("pattern", Some(&Type::String), false, Presence::Required),
             ("s", Some(&Type::String), false, Presence::Required),
+            ("pattern", Some(&Type::String), true, Presence::Required),
         ];
         for (name, ret, params) in [
             ("match", Type::Bool, &read[..]),
@@ -4787,12 +4787,7 @@ mod tests {
                 &[
                     read[0],
                     read[1],
-                    (
-                        "replacement",
-                        Some(&Type::String),
-                        false,
-                        Presence::Required,
-                    ),
+                    ("replacement", Some(&Type::String), true, Presence::Required),
                 ][..],
             ),
         ] {

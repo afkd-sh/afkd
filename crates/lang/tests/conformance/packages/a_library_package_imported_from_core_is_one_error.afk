@@ -55,7 +55,7 @@ main :: proc() {
   dir := path.join([env.get("HOME") ?? "/srv", "キャッシュ ✓"])
   io.println(str.upper("hej — 日本 #{dir}"))
   io.println(host.platform())
-  io.println(ok(regex.replace("[0-9]+", "build 42 — ビルド", "N")) ?? "")
+  io.println(ok(regex.replace("build 42 — ビルド", pattern="[0-9]+", replacement="N")) ?? "")
   io.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
   io.println(js.encode(["日本", "✓"]))
   n := ok(whole.from_str("42")) ?? 0

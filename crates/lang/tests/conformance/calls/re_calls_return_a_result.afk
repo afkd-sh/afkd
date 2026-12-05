@@ -11,19 +11,19 @@ Tidied :: struct { matched: bool, found: list[str], replaced: str }
 
 tidy :: proc(text: str, tag: str) -> Tidied {
   mut matched := false
-  match re.match("^(?:feat|fix)\\(", text) {
+  match re.match(text, pattern="^(?:feat|fix)\\(") {
     Ok(m) => matched = m
     Err(err) => fail(err.message)
   }
-  found: result[list[str], re.Error] = re.find_all(("(?i)proj-(\\d+)"), text)
-  replaced := ok(re.replace("(?m)^\\s+|\\s+$", text, "")) ?? ""
-  match re.match("#{OPEN}#{tag}", text) {
+  found: result[list[str], re.Error] = re.find_all(text, pattern=("(?i)proj-(\\d+)"))
+  replaced := ok(re.replace(text, pattern="(?m)^\\s+|\\s+$", replacement="")) ?? ""
+  match re.match(text, pattern="#{OPEN}#{tag}") {
     Ok(_) => $ echo matched
     Err(late) => return Tidied{ matched: false, found: [ ], replaced: late.message }
   }
   pattern := "(日本"
-  _ = re.find_all(pattern, "日本 ✓")
-  _ = re.replace(OPEN, text, "$1")
-  _ = re.match("#{OPEN}x", text)
+  _ = re.find_all("日本 ✓", pattern=pattern)
+  _ = re.replace(text, pattern=OPEN, replacement="$1")
+  _ = re.match(text, pattern="#{OPEN}x")
   Tidied{ matched: matched, found: ok(found) ?? [ ], replaced: replaced }
 }

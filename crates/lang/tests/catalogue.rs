@@ -2832,29 +2832,29 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/invalid_pattern",
             "invalid pattern \"日本(語\" at character 3: unclosed group",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return ok(re.match(\"日本(語\", text)) ?? false\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return ok(re.match(text, pattern=\"日本(語\")) ?? false\n}\n",
         ),
         main_case(
             "check/unsupported_pattern",
             "backreferences are not supported",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> list[str] {\n  return ok(re.find_all(\"(\\\\w+) \\\\1\", text)) ?? [ ]\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> list[str] {\n  return ok(re.find_all(text, pattern=\"(\\\\w+) \\\\1\")) ?? [ ]\n}\n",
         ),
         main_case(
             "check/pattern_class_not_found",
             "Unicode property not found",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return ok(re.match(\"\\\\p{Klingon}\", text)) ?? false\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return ok(re.match(text, pattern=\"\\\\p{Klingon}\")) ?? false\n}\n",
         )
         .bare("the message names the class and where it stands"),
         main_case(
             "check/pattern_flag_repeated",
             "duplicate flag",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return ok(re.match(\"(?ii)x\", text)) ?? false\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return ok(re.match(text, pattern=\"(?ii)x\")) ?? false\n}\n",
         )
         .bare("the message names the repeated flag"),
         main_case(
             "check/pattern_too_big",
             "the pattern compiles past the 10 MiB size limit",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> str {\n  return ok(re.replace(\"\\\\w{1000}{1000}\", text, \"—\")) ?? text\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> str {\n  return ok(re.replace(text, pattern=\"\\\\w{1000}{1000}\", replacement=\"—\")) ?? text\n}\n",
         ),
         main_case(
             "check/invalid_separator",

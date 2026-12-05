@@ -57,7 +57,7 @@ main :: proc() {
   term.println(text.upper("hej — 日本 #{dir}"))
   term.println(host.platform())
   term.println(text.sha256("日本 ✓"))
-  term.println(ok(regex.replace("[0-9]+", "build 42 — ビルド", "N")) ?? "")
+  term.println(ok(regex.replace("build 42 — ビルド", pattern="[0-9]+", replacement="N")) ?? "")
   term.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
   term.println(js.encode(["日本", "✓"]))
   n := ok(whole.from_str("42")) ?? 0

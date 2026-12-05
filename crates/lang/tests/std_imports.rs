@@ -1011,9 +1011,9 @@ subjects :: service(manual) {{
   on_run proc(_run: afkd.Run) {{
     ran := $ git log --format=%s
     log := ok(ran) ?? fail("git log failed")
-    breaking := {ns}.match("(?m)^\\w+!:", log.stdout)
-    ids := {ns}.find_all("(?i)proj-(\\d+)", log.stdout)
-    tidy := {ns}.replace("(?m)^(\\w+)\\(([^)]*)\\):", log.stdout, "[$2] $1:")
+    breaking := {ns}.match(log.stdout, pattern="(?m)^\\w+!:")
+    ids := {ns}.find_all(log.stdout, pattern="(?i)proj-(\\d+)")
+    tidy := {ns}.replace(log.stdout, pattern="(?m)^(\\w+)\\(([^)]*)\\):", replacement="[$2] $1:")
     $ echo #{{bool.to_str(ok(breaking) ?? false)}} #{{int.to_str(len(ok(ids) ?? [ ]))}} #{{ok(tidy) ?? ""}} — 日本 ✓
   }}
 }}

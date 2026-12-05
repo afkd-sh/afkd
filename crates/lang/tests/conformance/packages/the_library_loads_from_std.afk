@@ -57,7 +57,7 @@ main :: proc() {
   io.println(str.upper("hej — 日本 #{dir}"))
   io.println(os.platform())
   io.println(str.sha256("日本 ✓"))
-  io.println(ok(re.replace("[0-9]+", "build 42 — ビルド", "N")) ?? "")
+  io.println(ok(re.replace("build 42 — ビルド", pattern="[0-9]+", replacement="N")) ?? "")
   io.println(csv.encode([["名前", "price"], ["茶", "1.5"]]))
   io.println(json.encode(["日本", "✓"]))
   n := ok(int.from_str("42")) ?? 0

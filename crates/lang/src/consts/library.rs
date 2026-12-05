@@ -494,15 +494,15 @@ fn re(name: &str, args: Args<'_>) -> Given {
     use crate::re;
     let found = match name {
         "match" => {
-            let [pattern, text] = bind(args, ["pattern", "s"])?;
+            let [text, pattern] = bind(args, ["s", "pattern"])?;
             re::is_match(&string(pattern)?, &string(text)?).map(Value::Bool)
         }
         "find_all" => {
-            let [pattern, text] = bind(args, ["pattern", "s"])?;
+            let [text, pattern] = bind(args, ["s", "pattern"])?;
             re::find_all(&string(pattern)?, &string(text)?).map(strings_value)
         }
         "replace" => {
-            let [pattern, text, replacement] = bind(args, ["pattern", "s", "replacement"])?;
+            let [text, pattern, replacement] = bind(args, ["s", "pattern", "replacement"])?;
             let (pattern, text) = (string(pattern)?, string(text)?);
             re::replace(&pattern, &text, &string(replacement)?).map(Value::Str)
         }

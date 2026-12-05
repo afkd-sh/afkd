@@ -10,34 +10,34 @@ import "afkd"; import "svc:manual"; import "std:re"; import "std:int"; import "s
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     log := "feat(lang): PROJ-41 std:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n"
-    a := ok(re.match("(?m)^fix\\(", log)) ?? false
-    b := ok(re.match("^fix\\(", log)) ?? true
-    c := ok(re.match("\\d+ \\d+$", "٤٢ ٧")) ?? false
+    a := ok(re.match(log, pattern="(?m)^fix\\(")) ?? false
+    b := ok(re.match(log, pattern="^fix\\(")) ?? true
+    c := ok(re.match("٤٢ ٧", pattern="\\d+ \\d+$")) ?? false
     $ echo #{bool.to_str(a)} #{bool.to_str(b)} #{bool.to_str(c)}
-    ids := ok(re.find_all("PROJ-\\d+", log)) ?? [ ]
-    nums := ok(re.find_all("(?i)proj-(\\d+)", log)) ?? [ ]
-    opt := ok(re.find_all("(x)?(\\d)", "x1 2")) ?? [ ]
+    ids := ok(re.find_all(log, pattern="PROJ-\\d+")) ?? [ ]
+    nums := ok(re.find_all(log, pattern="(?i)proj-(\\d+)")) ?? [ ]
+    opt := ok(re.find_all("x1 2", pattern="(x)?(\\d)")) ?? [ ]
     $ echo #{int.to_str(len(ids))} #{ids[0] ?? ""} #{ids[1] ?? ""} #{int.to_str(len(nums))} #{nums[0] ?? ""} #{nums[1] ?? ""} #{nums[2] ?? ""} #{int.to_str(len(opt))} [#{opt[0] ?? ""}] [#{opt[1] ?? ""}]
-    subjects := ok(re.replace("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] ${1}x:")) ?? ""
+    subjects := ok(re.replace(log, pattern="(?m)^(\\w+)\\(([^)]*)\\):", replacement="[$2] ${1}x:")) ?? ""
     $ printf '%s' #{subjects}
-    dollars := ok(re.replace("\\d+", "3 of 4 — 日本", "$$")) ?? ""
+    dollars := ok(re.replace("3 of 4 — 日本", pattern="\\d+", replacement="$$")) ?? ""
     $ echo #{dollars}
     open := "("
-    match re.match("#{open}日本", log) {
+    match re.match(log, pattern="#{open}日本") {
       Ok(m) => $ echo #{bool.to_str(m)}
       Err(merr) => $ echo #{merr.message}
     }
-    match re.find_all(open, log) {
+    match re.find_all(log, pattern=open) {
       Ok(f) => $ echo #{int.to_str(len(f))}
       Err(ferr) => $ echo #{ferr.message}
     }
-    match re.replace(open, log, "x") {
+    match re.replace(log, pattern=open, replacement="x") {
       Ok(r) => $ echo [#{r}]
       Err(rerr) => $ echo #{rerr.message}
     }
     mut long := "a"
     for _ in 0..<15 { long = "#{long}#{long}" }
-    hang := ok(re.match("(a+)+$", "#{long}!")) ?? true
+    hang := ok(re.match("#{long}!", pattern="(a+)+$")) ?? true
     $ echo #{int.to_str(len(long))} #{bool.to_str(hang)}
   }
 }

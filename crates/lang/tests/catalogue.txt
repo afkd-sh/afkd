@@ -2551,27 +2551,27 @@ daemon.afk:5:34: error: capacity must be 0 to 32, not 33
   _ = afkd.set_capacity("heavy", 33)
                                  ^^
 == check/invalid_pattern ==
-daemon.afk:4:22: error: invalid pattern "日本(語" at character 3: unclosed group
-  return ok(re.match("日本(語", text)) ?? false
-                     ^^^^^^^^^
+daemon.afk:4:36: error: invalid pattern "日本(語" at character 3: unclosed group
+  return ok(re.match(text, pattern="日本(語")) ?? false
+                                   ^^^^^^^^^
   hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
 == check/unsupported_pattern ==
-daemon.afk:4:25: error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported
-  return ok(re.find_all("(\\w+) \\1", text)) ?? [ ]
-                        ^^^^^^^^^^^^
+daemon.afk:4:39: error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported
+  return ok(re.find_all(text, pattern="(\\w+) \\1")) ?? [ ]
+                                      ^^^^^^^^^^^^
   hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
 == check/pattern_class_not_found ==
-daemon.afk:4:22: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
-  return ok(re.match("\\p{Klingon}", text)) ?? false
-                     ^^^^^^^^^^^^^^
+daemon.afk:4:36: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
+  return ok(re.match(text, pattern="\\p{Klingon}")) ?? false
+                                   ^^^^^^^^^^^^^^
 == check/pattern_flag_repeated ==
-daemon.afk:4:22: error: invalid pattern "(?ii)x" at character 4: duplicate flag
-  return ok(re.match("(?ii)x", text)) ?? false
-                     ^^^^^^^^
+daemon.afk:4:36: error: invalid pattern "(?ii)x" at character 4: duplicate flag
+  return ok(re.match(text, pattern="(?ii)x")) ?? false
+                                   ^^^^^^^^
 == check/pattern_too_big ==
-daemon.afk:4:24: error: the pattern compiles past the 10 MiB size limit
-  return ok(re.replace("\\w{1000}{1000}", text, "—")) ?? text
-                       ^^^^^^^^^^^^^^^^^
+daemon.afk:4:38: error: the pattern compiles past the 10 MiB size limit
+  return ok(re.replace(text, pattern="\\w{1000}{1000}", replacement="—")) ?? text
+                                     ^^^^^^^^^^^^^^^^^
   hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
 == check/invalid_separator ==
 daemon.afk:4:43: error: invalid separator ";;": the separator is one character other than a quote or a line break

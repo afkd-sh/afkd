@@ -7297,14 +7297,14 @@ main :: proc() {
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `re.match(pattern: str, s: str) -> result[bool, re.Error]` | whether `pattern` matches anywhere in `s`; or the error of why the pattern is invalid | yes |
-| `re.find_all(pattern: str, s: str) -> result[list[str], re.Error]` | every match in `s`, or its first group's text when the pattern has a group; or the error of why the pattern is invalid | yes |
-| `re.replace(pattern: str, s: str, replacement: str) -> result[str, re.Error]` | `s` with every match replaced, `$1` naming a group; or the error of why the pattern is invalid | yes |
+| `re.match(s: str, ~pattern: str) -> result[bool, re.Error]` | whether `pattern` matches anywhere in `s`; or the error of why the pattern is invalid | yes |
+| `re.find_all(s: str, ~pattern: str) -> result[list[str], re.Error]` | every match in `s`, or its first group's text when the pattern has a group; or the error of why the pattern is invalid | yes |
+| `re.replace(s: str, ~pattern: str, ~replacement: str) -> result[str, re.Error]` | `s` with every match replaced, `$1` naming a group; or the error of why the pattern is invalid | yes |
 
 - **The syntax** is that of Rust's `regex` crate, and it is Unicode-aware: `.`, `\w` and `\d` take any Unicode character, letter or digit, `[0-9]` takes the ASCII digits only, and `(?i)`, `(?m)`, `(?s)` and `(?x)` set flags. A `"…"` string writes a backslash as `\\` (§1.8), so the pattern `\d+` is written `"\\d+"`.
 - **Linear time.** A match takes time linear in the length of `s`, whatever the pattern, so no pattern can hang a run. There are no backreferences and no look-around, which only a backtracking engine runs, so a pattern with one is invalid.
 - **A search.** `re.match` is `true` when the pattern matches anywhere in `s`. `^` and `$` anchor it to the start and the end of `s`, or of each line under `(?m)`.
-- **Matches** are found from left to right and never overlap. `re.find_all` gives each whole match, or, when the pattern has a capturing group, each match's group 1, `""` in a match the group took no part in. `(?:…)` groups without capturing. An empty match counts only where no other match covers it: `re.find_all("a*", "baaac")` is `["", "aaa", ""]`.
+- **Matches** are found from left to right and never overlap. `re.find_all` gives each whole match, or, when the pattern has a capturing group, each match's group 1, `""` in a match the group took no part in. `(?:…)` groups without capturing. An empty match counts only where no other match covers it: `re.find_all("baaac", pattern="a*")` is `["", "aaa", ""]`.
 - **Replacement.** `re.replace` replaces every match. In `replacement`, `$1` and `${1}` write group 1's text, `$name` and `${name}` that of the group `(?P<name>…)` names, and `$$` writes a `$`. A group that does not exist, or took no part, writes nothing. The name after `$` is read as far as it goes, so `$1a` names a group `1a`: write `${1}a`. Nothing else in `replacement` is special.
 - **A pattern written as a literal is checked at load**: a string literal with no interpolation, in parentheses or not. An invalid one is a load error at the literal, with the message the call would give. A pattern made at run time, from a constant, a local or an interpolation, is checked when the call runs, and an invalid one is the call's error.
 - **The error's `message`** is `invalid pattern "<pattern>" at character <n>: <what>`, `<n>` counting characters from 1 in the pattern as shown, where a line break or a tab is written `\n` or `\t`, or `the pattern compiles past the 10 MiB size limit` for a pattern such as `\w{1000}{1000}`, whose compiled form outgrows 10 MiB. The call gives it as its `Err`.
@@ -7320,7 +7320,7 @@ main :: proc() {
     Ok(out) => out.stdout
     Err(e) => fail("git log: #{e.message}")
   }
-  match re.find_all("(?i)\\bproj-(\\d+)\\b", subjects) {
+  match re.find_all(subjects, pattern="(?i)\\bproj-(\\d+)\\b") {
     Ok(ids) => {
       for id in ids {
         $ echo closes PROJ-#{id}
@@ -7328,10 +7328,10 @@ main :: proc() {
     }
     Err(err) => fail(err.message)
   }
-  if ok(re.match("(?m)^\\w+(\\([^)]*\\))?!:", subjects)) ?? false {
+  if ok(re.match(subjects, pattern="(?m)^\\w+(\\([^)]*\\))?!:")) ?? false {
     $ echo a breaking change — 日本 ✓
   }
-  title := ok(re.replace("^(\\w+)\\(([^)]*)\\): ", subjects, "$2: ")) ?? ""
+  title := ok(re.replace(subjects, pattern="^(\\w+)\\(([^)]*)\\): ", replacement="$2: ")) ?? ""
   $ echo #{title}
 }
 ```
@@ -7340,9 +7340,9 @@ main :: proc() {
 
 - `invalid pattern "<pattern>" at character <n>: <what>`, at a literal pattern, such as `invalid pattern "日本(語" at character 3: unclosed group`. The hint fits the syntax error. For a character the pattern reads as syntax, an unclosed or unopened group or class, a `{` left open or a repetition with nothing to repeat, it is `escape a character the pattern reads as syntax to match it as itself: "\\(" matches (`. An unknown flag, `invalid pattern "(?z)x" at character 3: unrecognized flag`, has the hint `the flags are i, m, s, x, R, U and u: "(?i)" ignores case`. A group name with a character a name cannot hold, `invalid pattern "(?P<1x>a)" at character 5: invalid capture group character`, or an empty one, has `a group name is a letter or _, then any letters, digits, _, ., [ and ]: "(?P<x1>a)"`. A name two groups share, `invalid pattern "(?P<n>a)(?P<n>b)" at character 13: duplicate capture group name`, has `give each group a name of its own: "(?P<n>a)(?P<m>b)"`. A count range written high to low, `invalid pattern "x{2,1}" at character 2: invalid repetition count range, the start must be <= the end`, has `write the smaller count first: "x{1,2}"`. An unknown escape, `invalid pattern "\q" at character 1: unrecognized escape sequence`, has `write a backslash as "\\\\" to match it, or use an escape the syntax knows, such as "\\d" for a digit`. Any other syntax error, such as `invalid pattern "(?ii)x" at character 4: duplicate flag`, has no hint: its message names the fault. For a backreference or look-around, such as `invalid pattern "(\w+) \1" at character 7: backreferences are not supported`, the hint is `re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code`. An unknown class, `invalid pattern "\p{Klingon}" at character 1: Unicode property not found`, has no hint.
 - `the pattern compiles past the 10 MiB size limit`, at a literal pattern. Hint: `a counted repetition compiles to a copy per count: repeat less, or match in steps`.
-- `missing argument s of re.match`, for `re.match("^fix")`, and `missing argument replacement of re.replace` for a replacement left out.
-- `expected str, found int`, with the note `parameter pattern of re.find_all takes a str`, for a pattern of another type, such as `re.find_all(42, s)`. Hint: `write "42"` for that literal.
-- `re.match takes 2 positional arguments`, for a third argument. Hint: `remove the extra argument`.
+- `missing argument s of re.match`, for `re.match(pattern="^fix")`, and `missing argument replacement of re.replace` for a replacement left out.
+- `expected str, found int`, with the note `parameter pattern of re.find_all takes a str`, for a pattern of another type, such as `re.find_all(s, pattern=42)`. Hint: `write "42"` for that literal.
+- `re.match takes 1 positional argument`, for a second one, such as `re.match(s, 7, pattern="x")`. Hint: `its named-only parameter is pattern, which does not take an int`, and the note is the signature. A `str` second argument, as in `re.match("^v\\d+", line)`, is `pattern is named-only` at `line`, with the hint `pass it by name: pattern=line` and the signature as the note, and the call also reports `missing argument pattern of re.match`.
 - `expected bool, found result[bool, re.Error]`, for `re.match(…)` where its answer is expected, and `re.find_all(…) gives one result[list[str], re.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match re.find_all(…) { Ok(found) => …; Err(err) => … }`, with the call and the names as written.
 - `result[bool, re.Error] values cannot be compared`, for `re.match(…) == nil`, and `cannot interpolate a result[str, re.Error]` for `#{re.replace(…)}` (§2.13).
 - `re.Error has no field "<field>"`. Hint: `its fields are message`.
