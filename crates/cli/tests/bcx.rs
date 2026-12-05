@@ -303,6 +303,24 @@ fn steps(calls: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
+/// The test step's arguments: the whole workspace, less the adversarial cases, which
+/// `tools/timing-tests` runs.
+const TEST_ARGS: &str = "test --workspace --locked -- --skip adversarial::";
+
+/// The arguments of the one `test` call, panicking unless there is exactly one.
+fn test_args(calls: &[(String, String)]) -> &str {
+    let tests: Vec<&str> = calls
+        .iter()
+        .map(|(_, args)| args.as_str())
+        .filter(|args| args.split(' ').next() == Some("test"))
+        .collect();
+    assert!(
+        matches!(tests.as_slice(), [_]),
+        "bcx did not run one test step: {calls:#?}"
+    );
+    tests[0]
+}
+
 #[test]
 fn a_cold_bcx_builds_in_a_fresh_target_under_tmpdir_and_removes_it() {
     let rig = Rig::new();
@@ -321,6 +339,11 @@ fn a_cold_bcx_builds_in_a_fresh_target_under_tmpdir_and_removes_it() {
         ["fmt", "clippy", "doc", "build", "test", "build --release"],
         "a cold bcx ran other steps than the gate's:\n{}",
         describe(&out)
+    );
+    assert_eq!(
+        test_args(&calls),
+        TEST_ARGS,
+        "a cold bcx's test step does not leave the adversarial cases out"
     );
     let cold = rig.cold_target();
     assert_eq!(
@@ -542,6 +565,11 @@ fn a_warm_bcx_keeps_the_ambient_target() {
         steps(&calls),
         ["fmt", "clippy", "doc", "build", "test", "build --release"],
         "a warm bcx ran other steps than the gate's"
+    );
+    assert_eq!(
+        test_args(&calls),
+        TEST_ARGS,
+        "a warm bcx's test step does not leave the adversarial cases out"
     );
     assert!(
         calls.iter().all(|(target, _)| target == "-"),

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -eu
+# Runs only the adversarial cases (the `adversarial` module of crates/cli's `cli_tests`
+# program), the ones tools/gate leaves out. They fail any case that spends more than half its
+# CPU bound, and CPU time grows with the host's load, which the gate's jail cannot see. Run it
+# after a green gate, in the same worktree, while nothing else builds or runs on the machine;
+# it sets no CARGO_TARGET_DIR, so it reuses the target the warm gate built and compiles
+# nothing.
+# It selects with `--workspace --test cli_tests`, not `-p afkd`: resolver 2 resolves features by
+# the selected packages, and `-p afkd` alone leaves off the `testutil` features the other
+# members' dev-dependencies turn on, so it would rebuild the workspace.
+case "$#" in
+  0) ;;
+  *) echo "usage: tools/timing-tests" >&2; exit 2 ;;
+esac
+cd "$(dirname "$0")/.."
+exec cargo test --workspace --locked --test cli_tests -- adversarial::

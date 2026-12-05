@@ -90,4 +90,5 @@ mod release_tool;
 mod security_ledger_surfaces;
 mod source_conventions;
 mod sweep;
+mod timing_tests;
 mod toolchain_pin;
