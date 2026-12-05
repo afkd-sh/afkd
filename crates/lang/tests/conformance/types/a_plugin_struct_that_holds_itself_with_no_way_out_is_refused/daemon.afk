@@ -1,0 +1,11 @@
+// case: fail
+// spec: 13.3
+// refused: declares struct `Node` that reaches itself through `next` with no `?` or `list` on the way; no finite value of it exists
+// A struct may hold itself only behind a `?` or a list, since a value is finite: a `Node` whose
+// `next` is a `Node` has no value, and is refused at install and at load.
+import "afkd"; import "svc:manual"
+import "@test/chain"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) { }
+}

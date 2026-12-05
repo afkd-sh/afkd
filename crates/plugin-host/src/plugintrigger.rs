@@ -70,21 +70,22 @@ use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{DriveOutcome, Trigger};
 use afkd_lang::schema::typed_secrets;
-use afkd_lang::schema::wire::{from_json, typed_fields, FieldFault};
+use afkd_lang::schema::wire::{read_json, typed_fields, FieldFault};
 use afkd_lang::types::Type;
 use afkd_lang::{
     instance_base, DurationSpec, PluginSchema, Secrets, SettingsEntry, SettingsError, SettingsTree,
-    SettingsValue, Value, ValueType,
+    SettingsValue, StructType, Value, ValueType,
 };
 use afkd_system::cgroup::OomKill;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 use afkd_wire::proto::MAX_LINE;
 
 use crate::pluginaction::{
-    check_key, mistyped, spelled, unmade, with_article, CallReply, Returns, ScopeRequest, ENTER,
-    EXIT,
+    check_key, fault_clause, fields_secrets, spelled, unmade, with_article, CallReply, Returns,
+    ScopeRequest, ENTER, EXIT,
 };
 use crate::plugins::{ensure_state_dir, PluginKind};
+use crate::pluginworker::clipped;
 
 /// The three calls every plugin answers.
 const HELLO: &str = "hello";
@@ -101,9 +102,10 @@ const CLASSIFY: &str = "classify";
 /// A plugin action, answered by every proto 2 plugin, so sent without being listed.
 pub(crate) const CALL: &str = "call";
 
-/// The longest reply a `call` request takes, with its newline, so that a page of handles
-/// with their fields fits; every other line keeps [`MAX_LINE`].
-pub const MAX_CALL_REPLY: usize = 8 * 1024 * 1024;
+/// The longest line a `call` request, a `call` reply and a `poll` reply may be, with its
+/// newline, so that a page of handles with their fields, a unit holding a nested message, and
+/// a keyboard of lists of lists fit; every other line keeps [`MAX_LINE`].
+pub const MAX_CALL_LINE: usize = 8 * 1024 * 1024;
 
 /// How long one call may take; a [`PluginSpine`] field, so the hang test injects a short one.
 const CALL_DEADLINE: Duration = Duration::from_secs(60);
@@ -255,17 +257,8 @@ fn settings_secrets(schema: &PluginSchema, kind: &str, tree: &SettingsTree) -> S
         return secrets;
     };
     for key in &kind.settings.keys {
-        let ty = match &key.ty {
-            ValueType::Optional(item, _) => item,
-            ty => ty,
-        };
-        let of = match ty {
-            ValueType::PluginStruct(of) => of,
-            ValueType::List(item) => match &**item {
-                ValueType::PluginStruct(of) => of,
-                _ => continue,
-            },
-            _ => continue,
+        let Some(of) = key.ty.held_struct() else {
+            continue;
         };
         let blocks = tree
             .entries()
@@ -273,20 +266,29 @@ fn settings_secrets(schema: &PluginSchema, kind: &str, tree: &SettingsTree) -> S
             .filter(|entry| entry.key == key.name)
             .filter_map(|entry| entry.block.as_ref());
         for block in blocks {
-            for field in of.fields.iter().filter(|field| field.secret) {
-                for entry in block
-                    .entries()
-                    .iter()
-                    .filter(|entry| entry.key == field.name)
-                {
-                    if let Some(SettingsValue::Scalar(text)) = &entry.value {
-                        secrets.add(text);
-                    }
-                }
-            }
+            block_secrets(of, block, &mut secrets);
         }
     }
     secrets
+}
+
+/// Adds to `out` the text of each `secret` field of struct `of` that `block` sets, and, in a
+/// field that holds a struct in turn, its own block's, at any depth.
+fn block_secrets(of: &StructType, block: &SettingsTree, out: &mut Secrets) {
+    for (field, ty) in of.fields() {
+        let entries = block
+            .entries()
+            .iter()
+            .filter(|entry| entry.key == field.name);
+        for entry in entries {
+            if let (true, Some(SettingsValue::Scalar(text))) = (field.secret, &entry.value) {
+                out.add(text);
+            }
+            if let (Some(inner), Some(nested)) = (ty.held_struct(), &entry.block) {
+                block_secrets(inner, nested, out);
+            }
+        }
+    }
 }
 
 /// A service's trigger hooks, each empty when unfilled.
@@ -640,12 +642,26 @@ impl PluginUnit {
                          not declare",
                         item.name
                     ),
-                    FieldFault::Mistyped { name, json, ty } => format!(
-                        "it handed over a unit whose field `{name}` is {}, and its manifest \
-                         declares it {}",
-                        mistyped(json, ty),
-                        spelled(ty)
-                    ),
+                    FieldFault::Mistyped {
+                        name,
+                        json,
+                        ty,
+                        fault,
+                    } => {
+                        if ty.names_struct() {
+                            format!(
+                                "it handed over a unit whose field {}",
+                                fault_clause(name, &fault)
+                            )
+                        } else {
+                            format!(
+                                "it handed over a unit whose field `{name}` is {}, and its \
+                                 manifest declares it {}",
+                                clipped(json),
+                                spelled(ty)
+                            )
+                        }
+                    }
                 })?
             }
             None => match wire.fields.iter().find(|(_, json)| !json.is_null()) {
@@ -658,7 +674,11 @@ impl PluginUnit {
                 None => BTreeMap::new(),
             },
         };
-        let (values, secrets) = slot_values(&wire.args, values, kind)?;
+        let (values, mut secrets) = slot_values(&wire.args, values, kind)?;
+        // What a handle field holds is a secret too, where it is a struct that has one.
+        if let Some(item) = item {
+            fields_secrets(&fields, &item.fields, &mut secrets);
+        }
         Ok(Self {
             id,
             key,
@@ -698,12 +718,20 @@ fn slot_values(
         let json = args.get(name).ok_or_else(|| {
             format!("{UNIT} with no `args.{name}`, which kind `{kind}`'s slots are passed")
         })?;
-        let value = from_json(json, ty).ok_or_else(|| {
-            format!(
-                "{UNIT} whose `args.{name}` is {}, and kind `{kind}`'s slots are passed {}",
-                mistyped(json, ty),
-                with_article(&spelled(ty))
-            )
+        let value = read_json(json, ty).map_err(|fault| {
+            let root = format!("args.{name}");
+            let passed = with_article(&spelled(ty));
+            if ty.names_struct() {
+                format!(
+                    "{UNIT} whose {}, and kind `{kind}`'s slots are passed {passed}",
+                    fault_clause(&root, &fault)
+                )
+            } else {
+                format!(
+                    "{UNIT} whose `{root}` is {}, and kind `{kind}`'s slots are passed {passed}",
+                    clipped(json)
+                )
+            }
         })?;
         typed_secrets(&value, ty, &mut secrets);
         typed.push(value);
@@ -875,8 +903,8 @@ impl Pipe {
     /// Writes one call line and reads its reply, strictly one in, one out. The child is
     /// long-lived, so a stray line would leave every later call reading the previous reply,
     /// and a stale `fire` would re-run a finished unit; a waiting line ends the wire instead.
-    /// A `call` reply may run to [`MAX_CALL_REPLY`] and every other to [`MAX_LINE`], though
-    /// the framer reads each as far as the longer.
+    /// A `call` reply and a `poll` reply, the unit, may run to [`MAX_CALL_LINE`] and every
+    /// other to [`MAX_LINE`], though the framer reads each as far as the longer.
     pub(crate) fn call(
         &mut self,
         call: &str,
@@ -893,8 +921,8 @@ impl Pipe {
         let _ = self.stdin.write_all(line.as_bytes());
         let _ = self.stdin.write_all(b"\n");
         let _ = self.stdin.flush();
-        let cap = if call == CALL {
-            MAX_CALL_REPLY
+        let cap = if call == CALL || call == POLL {
+            MAX_CALL_LINE
         } else {
             MAX_LINE
         };
@@ -1083,7 +1111,7 @@ impl Wire {
             self.process_groups.deregister(pgid);
             return Err("its stdin could not be opened".to_owned());
         };
-        let (replies, framer) = spawn_framer(child.stdout.take(), MAX_CALL_REPLY);
+        let (replies, framer) = spawn_framer(child.stdout.take(), MAX_CALL_LINE);
         let stderr = child.stderr.take();
         // Streamed, not accumulated: this child lives for the arming, days.
         let prefix = source_prefix(&[], &self.plugin, LogStream::Stderr);
@@ -2265,7 +2293,8 @@ struct WireUnit {
     args: serde_json::Map<String, serde_json::Value>,
 }
 
-// Prints `env`'s and `args`' names without their values, which may carry a credential.
+// Prints `env`'s, `fields`' and `args`' names without their values, which may carry a
+// credential, a struct field's nested one included.
 impl std::fmt::Debug for WireUnit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WireUnit")
@@ -2276,7 +2305,7 @@ impl std::fmt::Debug for WireUnit {
             .field("me", &self.me)
             .field("env", &self.env.keys())
             .field("files", &self.files)
-            .field("fields", &self.fields)
+            .field("fields", &self.fields.keys())
             .field("args", &self.args.keys())
             .finish()
     }
@@ -4436,17 +4465,18 @@ main = true
 
     #[test]
     fn an_over_cap_reply_faults_the_call_that_receives_it() {
-        // The same cap at the wire: a `poll` answered with an unbounded line is a named
-        // fault rather than an unbounded read, and the workflow never runs.
-        let plugin = Plugin::raw(
+        // The same cap at the wire: a `poll` answered with a line over `MAX_CALL_LINE` is a
+        // named fault rather than an unbounded read, and the workflow never runs.
+        let chunk = "x".repeat(1024);
+        let chunks = MAX_CALL_LINE / chunk.len() + 8;
+        let plugin = Plugin::raw(&format!(
             "#!/bin/sh\nread -r request\nprintf '%s\\n' \"$request\" >> <CALLS>\n\
-             printf '%s\\n' '{\"ok\":true,\"proto\":2}'\n\
+             printf '%s\\n' '{{\"ok\":true,\"proto\":2}}'\n\
              read -r request\nprintf '%s\\n' \"$request\" >> <CALLS>\n\
-             printf '{\"fire\":true,\"unit\":{\"id\":\"ENG-421\"},\"pad\":\"'\n\
-             i=0\nwhile [ $i -lt 4096 ]; do \
-             printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; i=$((i+1)); done\n\
-             printf '\"}}\\n'\nsleep 30\n",
-        );
+             printf '{{\"fire\":true,\"unit\":{{\"id\":\"ENG-421\"}},\"pad\":\"'\n\
+             i=0\nwhile [ $i -lt {chunks} ]; do printf '{chunk}'; i=$((i+1)); done\n\
+             printf '\"}}}}\\n'\nsleep 30\n"
+        ));
         let armed = Armed::new(&plugin, credentials());
         let runner = Arc::new(ScriptRunner::proceeding());
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
@@ -4457,7 +4487,7 @@ main = true
             &StopToken::new(),
         ));
         assert!(
-            reason.contains(&format!("a line over {MAX_LINE} bytes")),
+            reason.contains(&format!("a line over {MAX_CALL_LINE} bytes")),
             "an over-cap reply is named for what it is: {reason}"
         );
         assert_eq!(runner.runs(), 0, "nothing ran off an unreadable reply");
@@ -6074,7 +6104,7 @@ main = true
     #[test]
     fn a_call_reply_past_the_line_cap_is_read_whole() {
         // A page of 250 cards with their titles runs past 2 MiB: a `call` reply is read to
-        // `MAX_CALL_REPLY`, where every other line stops at `MAX_LINE`.
+        // `MAX_CALL_LINE`, where every other line stops at `MAX_LINE`.
         let title = |i: usize| format!("カード {i} — {}", "看板 ✓ \"q\"\n".repeat(600));
         let page = serde_json::json!({
             "ok": true,
@@ -6601,11 +6631,14 @@ main = true
     fn a_wire_unit_debug_names_its_env_without_the_values() {
         let wire: WireUnit = serde_json::from_str(
             r#"{"id": "ENG-42", "env": {"LINEAR_TOKEN": "lin_api_9fQ2vX7tR4kLmN8pZ3wY",
-                "ISSUE_TITLE": "Fix the 🐛\nin «main»"}}"#,
+                "ISSUE_TITLE": "Fix the 🐛\nin «main»"},
+                "fields": {"owner": {"token": "lin_api_nested_7Hs2"}}}"#,
         )
         .expect("a wire unit");
         let printed = format!("{wire:?}");
         assert!(printed.contains("\"LINEAR_TOKEN\""), "{printed}");
+        assert!(printed.contains("\"owner\""), "{printed}");
+        assert!(!printed.contains("lin_api_nested_7Hs2"), "{printed}");
         assert!(
             !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
             "{printed}"
@@ -6752,6 +6785,32 @@ main = true
     }
 
     #[test]
+    fn a_unit_past_the_line_cap_of_the_rest_of_the_wire_is_read_whole() {
+        // A unit holding a large value, a nested message's worth, is a `poll` reply over 64 KiB:
+        // it is read to `MAX_CALL_LINE`, as a `call` reply is, and the wire stays in step.
+        let mut workspace = workspace_json(KEY);
+        workspace["watch"] = serde_json::Value::Array(vec!["Urgent".into(); 20_000]);
+        let reply = issue_reply("Urgent", &serde_json::json!({"workspace": workspace}));
+        assert!(reply.len() > 128 * 1024, "{} bytes", reply.len());
+        let plugin = Plugin::tracker(&[("poll", &[&reply, IDLE])]);
+        let armed = Armed::new(&plugin, tracker_settings("lin_api_from_settings"));
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        let ctx = &runner.seen()[0];
+        let Some(Value::Map(workspace)) = ctx.slot_values.first() else {
+            panic!("the workspace reached the run: {:?}", ctx.slot_values);
+        };
+        let Some(Value::List(watch)) = workspace.get("watch") else {
+            panic!("its watch list is typed: {workspace:?}");
+        };
+        assert_eq!(watch.len(), 20_000);
+        assert_eq!(ctx.mask.mask(&format!("using {KEY}")), "using ***");
+    }
+
+    #[test]
     fn a_unit_short_of_its_args_or_a_bare_run_is_malformed() {
         // A kind whose slots are passed values needs them in every unit: one missing, short of
         // a field, of another type or not passed, or a run asked for with no unit, faults the
@@ -6767,8 +6826,8 @@ main = true
             ),
             (
                 issue_reply("Urgent", &serde_json::json!({"workspace": short})),
-                "it handed over a unit whose `args.workspace` is a tracker.Workspace missing \
-                 field `api_key`, and kind `issue`'s slots are passed a tracker.Workspace"
+                "it handed over a unit whose `args.workspace.api_key` is missing, and kind \
+                 `issue`'s slots are passed a tracker.Workspace"
                     .to_owned(),
             ),
             (
@@ -6884,6 +6943,81 @@ main = true
             ODD,
             "the plugin itself gets the key"
         );
+    }
+
+    /// `@test/bot`'s item type and the unit `u1` it hands over with `message` as its field.
+    fn bot_unit(
+        message: &serde_json::Value,
+    ) -> (Option<ItemType>, WireUnit, Vec<(String, ValueType)>) {
+        let schema = afkd_lang::manifest::read(
+            crate::testutil::manifest_v2::NESTED,
+            "@test/bot",
+            afkd_lang::PluginShape::Provider,
+        )
+        .expect("the @test/bot fixture reads")
+        .schema;
+        let wire = serde_json::from_value(serde_json::json!({
+            "id": "u1",
+            "fields": {"message": message},
+        }))
+        .expect("a wire unit");
+        (ItemType::of(&schema, "update"), wire, Vec::new())
+    }
+
+    /// A `@test/bot` message as JSON on the wire: chat `chat`, a `reply` it answers, an
+    /// `owner` with `token`.
+    fn bot_message(
+        chat: &serde_json::Value,
+        reply: &serde_json::Value,
+        token: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({"text": null, "chat": chat, "reply_to_message": reply,
+            "owner": {"token": token}})
+    }
+
+    #[test]
+    fn a_units_nested_handle_field_is_typed_by_path_and_its_secrets_are_registered() {
+        // A handle field that is a struct crosses as a nested object, typed at every depth: a
+        // wrong type deep in it is a malformed unit naming the path, never quoting a value, and
+        // the secrets it holds, at any depth, join the unit's.
+        let chat = serde_json::json!({"id": 7});
+        let none = serde_json::Value::Null;
+        let reply = bot_message(&chat, &none, "reply_tok_2");
+        let good = bot_message(&chat, &reply, "outer_tok_1");
+        let (item, wire, values) = bot_unit(&good);
+        let unit = PluginUnit::decode(wire, item.as_ref(), &values, "update").expect("a unit");
+        let mut found: Vec<&str> = unit.secrets.iter().collect();
+        found.sort_unstable();
+        assert_eq!(found, ["outer_tok_1", "reply_tok_2"]);
+        assert!(matches!(unit.fields["message"], Value::Map(_)));
+        for (message, problem) in [
+            (
+                bot_message(&serde_json::json!({"id": "7"}), &none, KEY),
+                "`message.chat.id` is not an int",
+            ),
+            (
+                bot_message(
+                    &chat,
+                    &bot_message(&serde_json::json!({"id": null}), &none, KEY),
+                    KEY,
+                ),
+                "`message.reply_to_message.chat.id` is not an int",
+            ),
+            (
+                serde_json::json!({"text": null, "reply_to_message": null, "owner": null}),
+                "`message.chat` is missing",
+            ),
+        ] {
+            let (item, wire, values) = bot_unit(&message);
+            let fault = PluginUnit::decode(wire, item.as_ref(), &values, "update")
+                .expect_err("a malformed unit");
+            assert_eq!(
+                fault,
+                format!("it handed over a unit whose field {problem}"),
+                "{message}"
+            );
+            assert!(!fault.contains(KEY), "{fault}");
+        }
     }
 
     #[test]

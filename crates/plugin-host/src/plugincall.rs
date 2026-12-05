@@ -48,7 +48,7 @@ use crate::pluginaction::{
 use crate::plugins::{ensure_state_dir, ActionProvider, Plugins};
 // The one call this wire makes is the trigger child's `call`, by the same name, so the
 // pipe gives it the same longer reply.
-use crate::plugintrigger::{spawn_framer, Pipe, CALL, MAX_CALL_REPLY};
+use crate::plugintrigger::{spawn_framer, Pipe, CALL, MAX_CALL_LINE};
 
 /// How long one call may take before afkd gives up on its child. A field rather than read at
 /// the call site, so the hang tests inject a short one.
@@ -531,7 +531,7 @@ impl Live {
             process_groups.deregister(pgid);
             return Err("its stdin could not be opened".to_owned());
         };
-        let (replies, framer) = spawn_framer(child.stdout.take(), MAX_CALL_REPLY);
+        let (replies, framer) = spawn_framer(child.stdout.take(), MAX_CALL_LINE);
         let stderr = child.stderr.take();
         // `None` headless still drains, so the child never wedges on a full stderr pipe.
         let capture = ctx.captured_output.as_ref().map(|capture| {
@@ -999,7 +999,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let over_cap = format!(
             "head -c {} /dev/zero | tr '\\0' x; echo\n",
-            MAX_CALL_REPLY + 16
+            MAX_CALL_LINE + 16
         );
         let read_then = |rest: &str| Some(format!("#!/bin/sh\nIFS= read -r request\n{rest}"));
         let refusing = |reply: &str| Some(answering(&tmp.path().join("calls.jsonl"), reply));
@@ -1814,7 +1814,7 @@ mod tests {
     #[test]
     fn a_call_reply_is_read_to_its_cap_and_no_further() {
         // A page of 250 issues with their titles runs past 2 MiB and is read whole. The cap
-        // counts the newline, so a valid reply one byte short of `MAX_CALL_REPLY` is read
+        // counts the newline, so a valid reply one byte short of `MAX_CALL_LINE` is read
         // and one at it is a false result naming the cap.
         let tmp = tempfile::tempdir().expect("tempdir");
         let title = |i: usize| format!("課題 {i} — {}", "デプロイ ✓ \"q\"\n".repeat(500));
@@ -1872,11 +1872,11 @@ mod tests {
         assert_eq!(read.len(), 250);
         assert_eq!(read[249], title(249));
 
-        let under = issues("one byte short", &padded(MAX_CALL_REPLY - 1));
+        let under = issues("one byte short", &padded(MAX_CALL_LINE - 1));
         assert_eq!((under.ok, under.error.as_str()), (true, ""));
-        assert_eq!(titles(under)[0].len(), MAX_CALL_REPLY - 1 - frame.len());
+        assert_eq!(titles(under)[0].len(), MAX_CALL_LINE - 1 - frame.len());
 
-        let at = issues("at the cap", &padded(MAX_CALL_REPLY));
+        let at = issues("at the cap", &padded(MAX_CALL_LINE));
         assert_eq!(
             (at.ok, at.error.as_str(), at.made),
             (
@@ -1906,6 +1906,58 @@ mod tests {
             Precall::Gone
         );
         assert_eq!(Precall::of(&Err(mpsc::TryRecvError::Empty)), Precall::Clear);
+    }
+
+    #[test]
+    fn a_request_past_the_line_cap_of_the_rest_of_the_wire_reaches_its_child_whole() {
+        // A nested value, a keyboard of lists of lists, makes a `call` request over 64 KiB:
+        // it is written whole, and the child reads the line it was sent.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("calls.jsonl");
+        let big = "デプロイ ✓ ".repeat(20);
+        let button = |at: usize| {
+            Value::Map(Entries::from([(
+                "text".to_owned(),
+                text(&format!("{at}: {big}")),
+            )]))
+        };
+        let keyboard = Value::List(
+            (0..60)
+                .map(|row| Value::List((0..60).map(|at| button(row * 60 + at)).collect()))
+                .collect(),
+        );
+        let manifest = crate::testutil::manifest_v2::NESTED.replace(
+            "exec = \"afkd-test-bot\"",
+            "source = \"https://example.com/afkd-bot\"\nexec = \"bot\"",
+        );
+        let providers = installed_of(
+            tmp.path(),
+            "@test/bot",
+            &manifest,
+            &answering(&seen, r#"{"ok":true,"value":[]}"#),
+        );
+        let groups = ChildProcessGroups::new();
+        let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
+            .with_call_deadline(Duration::from_secs(5));
+        let end = adapter
+            .call(
+                "@test/bot",
+                "keys",
+                vec![(None, keyboard)],
+                &ctx(tmp.path()),
+            )
+            .expect("a clean answer");
+        assert!(end.ok, "{end:?}");
+        assert_eq!(groups.tracked_groups(), 0);
+        let logged = std::fs::read_to_string(&seen).expect("the child logged its request");
+        let line = logged.lines().next().expect("one request");
+        assert!(line.len() > 256 * 1024, "{} bytes", line.len());
+        let request: serde_json::Value = serde_json::from_str(line).expect("JSON");
+        let rows = request["args"]["value"]
+            .as_array()
+            .expect("a list of lists");
+        assert_eq!(rows.len(), 60);
+        assert_eq!(rows[59][59]["text"], format!("3599: {big}"));
     }
 
     #[test]

@@ -1,0 +1,29 @@
+# `@test/ledger` with a struct field of another struct that carries a `default`.
+name = "@test/ledger"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-ledger"
+
+[[struct]]
+name = "Account"
+
+  [[struct.field]]
+  name = "login"
+  type = "str"
+
+[[struct]]
+name = "Workspace"
+
+  [[struct.field]]
+  name = "owner"
+  type = "Account"
+  default = "root"
+
+[[action]]
+name = "open"
+
+  [[action.param]]
+  name = "workspace"
+  type = "Workspace"
+  required = true

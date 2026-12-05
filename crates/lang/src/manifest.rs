@@ -24,8 +24,8 @@ use crate::parser::{RETIRED_ITEM_TYPES, RETIRED_STR};
 use crate::resolve::is_reserved_word;
 use crate::schema::{
     self, plugin_enum, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType,
-    PluginSchema, Schema, SlotParam, SlotSig, StructField, StructSchema, Timing, ValueType,
-    HANDLE_CORE,
+    PluginSchema, Schema, SlotParam, SlotSig, StructField, StructSchema, StructTable, Timing,
+    ValueType, HANDLE_CORE,
 };
 use crate::types::{article, worker_type, EnumType, Type, AGENT_TYPES};
 
@@ -245,7 +245,9 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
 
     // The types first, enums before the structs and handles whose fields name them: every
     // other table names them. A type's name is known before its table is read, so a field
-    // naming a struct or a handle is refused for what it names.
+    // naming a struct or a handle is refused for what it names, and a struct's field may name
+    // any struct, its own included, which is read in two steps: every struct's fields, a field
+    // naming a struct as a reference, then the table those references are rooted in.
     let mut types = Types {
         install,
         handle_names: manifest
@@ -260,7 +262,7 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
             .collect(),
         handles: BTreeMap::new(),
         enums: BTreeMap::new(),
-        structs: BTreeMap::new(),
+        table: StructTable::default(),
     };
     for decl in &manifest.enums {
         type_name("enum", &decl.name)?;
@@ -270,12 +272,16 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
             .enums
             .insert(decl.name.clone(), plugin_enum(install, &decl.name, members));
     }
+    let mut structs = Vec::with_capacity(manifest.structs.len());
     for decl in &manifest.structs {
         type_name("struct", &decl.name)?;
         claim(&mut names, &decl.name, "struct")?;
-        let read = read_struct(decl, &types)?;
-        types.structs.insert(decl.name.clone(), Arc::new(read));
+        structs.push(read_struct(decl, &types)?);
     }
+    if let Some(problem) = bare_cycle(&structs) {
+        return Err(problem);
+    }
+    types.table = StructTable::new(install, structs);
     for decl in &manifest.handle {
         type_name("handle type", &decl.name)?;
         claim(&mut names, &decl.name, "handle type")?;
@@ -367,7 +373,7 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
 
     schema.handles = types.handles;
     schema.enums = types.enums;
-    schema.structs = types.structs;
+    schema.structs = types.table;
     Ok(Manifest { schema, listing })
 }
 
@@ -553,12 +559,12 @@ impl Site {
     /// Why a struct the plugin declares is no type here, if it is not.
     fn refuses_structs(self) -> Option<&'static str> {
         match self {
-            Self::HandleField => Some("a handle's field is never a struct"),
-            Self::StructField => Some("a struct's field is never a struct"),
             Self::ConfigSetting => {
                 Some("a plugin's settings file imports nothing, so no struct can be written there")
             }
-            Self::ReplyField
+            Self::HandleField
+            | Self::StructField
+            | Self::ReplyField
             | Self::Param
             | Self::Returns
             | Self::KindSetting
@@ -580,8 +586,9 @@ struct Types<'a> {
     handles: BTreeMap<String, HandleSchema>,
     /// The enums read so far, by name.
     enums: BTreeMap<String, Arc<EnumType>>,
-    /// The structs read so far, by name.
-    structs: BTreeMap<String, Arc<StructSchema>>,
+    /// The plugin's structs, once all are read: empty while their own fields are, which name
+    /// one another by reference.
+    table: StructTable,
 }
 
 impl Types<'_> {
@@ -607,18 +614,19 @@ impl Types<'_> {
     }
 
     /// Whether type `ty` names one of the plugin's enums or structs, bare or as the item of a
-    /// `list[…]` or the value of a `map[str, …]`, optional or not.
+    /// `list[…]`, however deep, or the value of a `map[str, …]`, optional or not.
     fn names_value(&self, ty: &str) -> bool {
-        let ty = ty.trim_end_matches('?');
-        let word = match ty.strip_suffix(']').and_then(|t| t.split_once('[')) {
-            Some((_, inner)) => inner.rsplit(',').next().unwrap_or(inner).trim(),
-            None => ty,
-        };
+        let mut word = ty.trim_end_matches('?');
+        while let Some((_, inner)) = word.strip_suffix(']').and_then(|t| t.split_once('[')) {
+            word = inner.rsplit(',').next().unwrap_or(inner).trim();
+        }
         self.enums.contains_key(word) || self.struct_names.contains(word)
     }
 
     /// The declared type `word` names at `site`, written there as `written`: `word` itself,
-    /// or `list[word]` when `in_list`.
+    /// or `list[word]` when `in_list`. One of the plugin's enums, or one of its structs where
+    /// the site takes one, a reference to it where it is a struct's field; `None` when `word`
+    /// names neither, nor a handle type written where a struct's field is.
     fn value(
         &self,
         word: &str,
@@ -638,17 +646,22 @@ impl Types<'_> {
             if let Some(why) = site.refuses_structs() {
                 return Some(Err(format!("type `{written}`, {noun}; {why}")));
             }
-            let of = self.structs.get(word)?;
+            if site == Site::StructField {
+                return Some(Ok(ValueType::StructRef {
+                    install: self.install.to_owned(),
+                    name: word.to_owned(),
+                }));
+            }
+            let of = self.table.struct_type(word)?;
             if site == Site::ReplyField {
-                if let Some(secret) = of.fields.iter().find(|field| field.secret) {
+                if let Some(path) = of.find_field(&|field, _| field.secret) {
                     return Some(Err(format!(
-                        "type `{written}`, whose field `{}` is secret; a reply is the agent's \
-                         answer, never a credential",
-                        secret.name
+                        "type `{written}`, whose field `{path}` is secret; a reply is the \
+                         agent's answer, never a credential"
                     )));
                 }
             }
-            return Some(Ok(ValueType::PluginStruct(Arc::clone(of))));
+            return Some(Ok(ValueType::PluginStruct(of)));
         }
         if site == Site::StructField && self.handle_names.contains(word) {
             let noun = if in_list {
@@ -712,8 +725,61 @@ fn read_enum(decl: &EnumDecl) -> Result<Vec<String>, String> {
     Ok(decl.values.clone())
 }
 
+/// The refusal of the first of `structs` that reaches itself through fields that are bare
+/// structs, with no `?` or `list` on the way, if one does: no finite value of it exists, so a
+/// literal of it could never be written, nor a value of it read. The path is its fields' names,
+/// `parent.parent`.
+fn bare_cycle(structs: &[StructSchema]) -> Option<String> {
+    fn reaches<'s>(
+        target: &str,
+        at: &'s StructSchema,
+        by_name: &BTreeMap<&str, &'s StructSchema>,
+        seen: &mut BTreeSet<&'s str>,
+        path: &mut Vec<&'s str>,
+    ) -> bool {
+        for field in &at.fields {
+            let ValueType::StructRef { name, .. } = &field.ty else {
+                continue;
+            };
+            path.push(&field.name);
+            if name == target {
+                return true;
+            }
+            if let Some(next) = by_name.get(name.as_str()) {
+                if seen.insert(&next.name) && reaches(target, next, by_name, seen, path) {
+                    return true;
+                }
+            }
+            path.pop();
+        }
+        false
+    }
+
+    let by_name: BTreeMap<&str, &StructSchema> =
+        structs.iter().map(|of| (of.name.as_str(), of)).collect();
+    structs.iter().find_map(|start| {
+        let mut path = Vec::new();
+        reaches(
+            &start.name,
+            start,
+            &by_name,
+            &mut BTreeSet::new(),
+            &mut path,
+        )
+        .then(|| {
+            format!(
+                "declares struct `{}` that reaches itself through `{}` with no `?` or `list` on \
+                 the way; no finite value of it exists: make a field of the cycle `T?` or \
+                 `list[T]`",
+                start.name,
+                path.join(".")
+            )
+        })
+    })
+}
+
 /// One `[[struct]]`'s fields, in the order it declares them, each typed against the enums
-/// `types` holds.
+/// `types` holds, a field that names a struct holding a reference to it.
 fn read_struct(decl: &StructDecl, types: &Types<'_>) -> Result<StructSchema, String> {
     let name = &decl.name;
     if decl.field.is_empty() {
@@ -739,6 +805,14 @@ fn read_struct(decl: &StructDecl, types: &Types<'_>) -> Result<StructSchema, Str
                 "declares field `{}`{owner} with `secret`, but its type is not `str`; only a \
                  str field is secret",
                 field.name
+            ));
+        }
+        if field.default.is_some() && ty.names_struct() {
+            return Err(format!(
+                "declares field `{}`{owner} with a `default`, but its type `{}` holds a struct; \
+                 a field that holds a struct has no default, and an optional one is `nil` when \
+                 a literal leaves it out",
+                field.name, field.ty
             ));
         }
         let default = match &field.default {
@@ -1368,7 +1442,7 @@ fn setting_type(ty: &str, values: Option<&[String]>) -> Result<ValueType, String
         struct_names: BTreeSet::new(),
         handles: BTreeMap::new(),
         enums: BTreeMap::new(),
-        structs: BTreeMap::new(),
+        table: StructTable::default(),
     };
     value_type(ty, values, Site::KindSetting, &none)
 }
@@ -1413,23 +1487,25 @@ fn value_type(
 
 /// How the type written `written`, read as `ty`, holds a time, as the fault refusing it says:
 /// ``type `time?` `` for a time itself, optional or an item, and ``type `Workspace`, whose
-/// field `due` holds a time`` for a struct's field. `None` when it holds none.
+/// field `owner.due` holds a time`` for a struct's field, at any depth. `None` when it holds
+/// none.
 fn time_in(ty: &ValueType, written: &str) -> Option<String> {
-    match ty {
-        ValueType::Time => Some(format!("type `{written}`")),
-        ValueType::List(item) | ValueType::Map(item, _) | ValueType::Optional(item, _) => {
-            time_in(item, written)
+    fn is_time(ty: &ValueType) -> bool {
+        match ty {
+            ValueType::Time => true,
+            ValueType::List(item) | ValueType::Map(item, _) | ValueType::Optional(item, _) => {
+                is_time(item)
+            }
+            _ => false,
         }
-        ValueType::PluginStruct(of) => of.fields.iter().find_map(|field| {
-            time_in(&field.ty, written).map(|_| {
-                format!(
-                    "type `{written}`, whose field `{}` holds a time",
-                    field.name
-                )
-            })
-        }),
-        _ => None,
     }
+    if is_time(ty) {
+        return Some(format!("type `{written}`"));
+    }
+    let path = ty.held_struct()?.find_field(&|_, ty| is_time(ty))?;
+    Some(format!(
+        "type `{written}`, whose field `{path}` holds a time"
+    ))
 }
 
 /// The [`ValueType`] `ty`, a type with no trailing `?`, spells at `site` as [`value_type`]
@@ -1542,6 +1618,10 @@ fn bare_type(
     match (outer, inner) {
         ("enum", None) if words => enum_of(values),
         ("list", Some("enum")) if words => Ok(ValueType::list(enum_of(values)?)),
+        // A list holds a list wherever a type is written; its item is read as a type there.
+        ("list", Some(item)) if item.starts_with("list[") => Ok(ValueType::list(bare_type(
+            item, written, None, site, types,
+        )?)),
         ("list", Some(item)) => match scalar(item) {
             Some(item) => Ok(ValueType::list(item)),
             None => match types.value(item, site, written, true) {
@@ -1609,7 +1689,10 @@ fn default_value(default: &toml::Value, ty: &ValueType) -> Option<Value> {
             let fields = entries
                 .iter()
                 .map(|(name, value)| {
-                    Some((name.clone(), default_value(value, &of.field(name)?.ty)?))
+                    Some((
+                        name.clone(),
+                        default_value(value, &of.named_field_type(name)?)?,
+                    ))
                 })
                 .collect::<Option<Entries>>()?;
             of.filled(fields)?

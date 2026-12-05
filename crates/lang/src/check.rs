@@ -46,7 +46,7 @@ use crate::resolve::{
     PRELUDE,
 };
 use crate::schema::{
-    or_list, CallSchema, ParamType, PluginSchema, Schemas, StructSchema, ValueType, HANDLE_CORE,
+    or_list, CallSchema, ParamType, PluginSchema, Schemas, StructType, ValueType, HANDLE_CORE,
     TOOLS_GO_IN_ALLOW,
 };
 use crate::stdlib::{self, StdFn};
@@ -5138,7 +5138,7 @@ impl<'a> Checker<'a> {
             return Type::Unknown;
         };
         let listed: Vec<(&str, Type, bool)> = of
-            .fields
+            .stored_fields()
             .iter()
             .map(|field| {
                 let want = field.ty.ty().unwrap_or(Type::Unknown);
@@ -5263,16 +5263,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The schema of `ty` when it is a plugin's struct (§16.3).
-    fn plugin_struct(&self, ty: &Type) -> Option<Arc<StructSchema>> {
+    fn plugin_struct(&self, ty: &Type) -> Option<StructType> {
         let Type::PluginStruct { install, name } = ty else {
             return None;
         };
-        self.opts
-            .schemas
-            .plugin(install)?
-            .structs
-            .get(name)
-            .map(Arc::clone)
+        self.opts.schemas.plugin(install)?.structs.struct_type(name)
     }
 
     /// The enum `member` names that the provider plugin `file` imports as `name` declares
@@ -7048,7 +7043,7 @@ impl<'a> Checker<'a> {
                 if let Some(found) = of.field(field) {
                     return (found.ty.ty().unwrap_or(Type::Unknown), false);
                 }
-                let names: Vec<&str> = of.fields.iter().map(|f| f.name.as_str()).collect();
+                let names: Vec<&str> = of.stored_fields().iter().map(|f| f.name.as_str()).collect();
                 self.push(sc.file, no_field(name.span, ty, field, &names));
                 return (Type::Unknown, false);
             }

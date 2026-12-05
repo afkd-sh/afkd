@@ -21,8 +21,10 @@
 //! action that returns none is ignored.
 //!
 //! A plugin's enum member crosses as its name, and its struct as an object holding every
-//! field, defaults filled (reference §13.6). A fault about a value whose type holds a struct
-//! names the field that is wrong and never quotes the value, so it cannot print a secret.
+//! field, defaults filled (reference §13.6), a field that holds a struct as a nested object,
+//! typed at every depth. A fault about a value whose type holds a struct names the path to
+//! what is wrong, `message.chat.id`, from the field or the `value` it was found in, and never
+//! quotes the value, so it cannot print a secret.
 //!
 //! `nil` crosses as `null`, and only where the manifest writes the type `T?`: an argument
 //! `nil` is sent as `null`, while a named-only parameter the call leaves out, with no
@@ -38,7 +40,9 @@ use serde::{Deserialize, Serialize};
 
 use afkd_engine::action::Made;
 use afkd_engine::payload::Item;
-use afkd_lang::schema::wire::{from_json, to_json, typed_fields, FieldFault};
+use afkd_lang::schema::wire::{
+    read_json, to_json, typed_fields, FieldFault, JsonFault, JsonFaultKind,
+};
 use afkd_lang::schema::{holds_secrets, typed_secrets, CallSchema, ParamSchema, ParamType};
 use afkd_lang::types::Type;
 use afkd_lang::{PluginSchema, Secrets, Value, ValueType};
@@ -198,10 +202,20 @@ impl<'a> Returns<'a> {
     }
 
     /// Adds to `out` the text of each `secret` field `made`, what a call of an action
-    /// returning this made, holds.
+    /// returning this made, holds: a returned value's, at any depth, and a returned handle's
+    /// own fields', where one is a struct.
     pub(crate) fn secrets(&self, made: &Made, out: &mut Secrets) {
-        if let (Self::Value { ty }, Made::Value(Some(value))) = (self, made) {
-            typed_secrets(value, ty, out);
+        match (self, made) {
+            (Self::Value { ty }, Made::Value(Some(value))) => typed_secrets(value, ty, out),
+            (Self::Handle { fields, .. }, Made::Handle(Some(item))) => {
+                fields_secrets(sent(&item.fields), fields, out);
+            }
+            (Self::Handle { fields, .. }, Made::Handles(Some(items))) => {
+                for item in items {
+                    fields_secrets(sent(&item.fields), fields, out);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -223,11 +237,22 @@ impl<'a> Returns<'a> {
             FieldFault::Undeclared(field) => format!(
                 "{subject} with field `{field}`, which handle type `{name}` does not declare"
             ),
-            FieldFault::Mistyped { name, json, ty } => format!(
-                "{subject} whose field `{name}` is {}, and its manifest declares it {}",
-                clipped(json),
-                spelled(ty)
-            ),
+            FieldFault::Mistyped {
+                name,
+                json,
+                ty,
+                fault,
+            } => {
+                if ty.names_struct() {
+                    format!("{subject} whose field {}", fault_clause(name, &fault))
+                } else {
+                    format!(
+                        "{subject} whose field `{name}` is {}, and its manifest declares it {}",
+                        clipped(json),
+                        spelled(ty)
+                    )
+                }
+            }
         })?;
         Ok(Item {
             id: wire.id,
@@ -326,14 +351,20 @@ impl CallReply {
                         with_article(&spelled(ty))
                     )
                 })?;
-                let value = from_json(&json, ty).ok_or_else(|| match struct_fault(&json, ty) {
-                    Some(fault) => format!("it answered `{action}` with {fault}"),
-                    None => format!(
-                        "it answered `{action}` with a `value` of {}, and its manifest says it \
-                         returns {}",
-                        clipped(&json),
-                        with_article(&spelled(ty))
-                    ),
+                let value = read_json(&json, ty).map_err(|fault| {
+                    if ty.names_struct() {
+                        format!(
+                            "it answered `{action}` with a `value` whose {}",
+                            fault_clause("value", &fault)
+                        )
+                    } else {
+                        format!(
+                            "it answered `{action}` with a `value` of {}, and its manifest says \
+                             it returns {}",
+                            clipped(&json),
+                            with_article(&spelled(ty))
+                        )
+                    }
                 })?;
                 Made::Value(Some(value))
             }
@@ -503,75 +534,44 @@ fn run_json(value: &Value) -> Option<serde_json::Value> {
     }))
 }
 
-/// What is wrong with `json` as a value of `ty`, a type that holds one of the plugin's
-/// structs, named without quoting any of it, so a fault cannot print a secret: ``a
-/// tracker.Workspace missing field `api_key` ``, or for a list or map of them answered with
-/// another JSON value, `a list[tracker.Workspace] that is not a JSON array`. `None` when `ty`
-/// holds no struct or the wrong part is not a struct.
-pub(crate) fn struct_fault(json: &serde_json::Value, ty: &ValueType) -> Option<String> {
-    use serde_json::Value as Json;
-    match (ty, json) {
-        (ValueType::Optional(..), Json::Null) => None,
-        (ValueType::Optional(item, _), json) => struct_fault(json, item),
-        (ValueType::PluginStruct(of), Json::Object(entries)) => {
-            let shown = with_article(&of.shown());
-            for field in &of.fields {
-                match entries.get(&field.name) {
-                    None => return Some(format!("{shown} missing field `{}`", field.name)),
-                    Some(json) if from_json(json, &field.ty).is_none() => {
-                        return Some(format!(
-                            "{shown} whose field `{}` is not {}",
-                            field.name,
-                            with_article(&spelled(&field.ty))
-                        ))
-                    }
-                    Some(_) => {}
-                }
-            }
-            entries
-                .keys()
-                .find(|name| of.field(name).is_none())
-                .map(|name| format!("{shown} with field `{name}`, which it does not declare"))
+/// What is wrong, as `fault` says, in a value `root` names: a field's name, `args.workspace` or
+/// `value`, whose type holds one of the plugin's structs. It leads with the full path, so a fault
+/// is led by `whose` or `whose field` and names the value without quoting any of it, so it
+/// cannot print a secret: ``` `message.chat.id` is not an int ```, ``` `value.api_key` is
+/// missing ```, ``` `value.team` is a field its type does not declare ```. A value that is not
+/// the container it should be is named by that container, ``` `value` is not a
+/// list[tracker.Workspace] ```.
+pub(crate) fn fault_clause(root: &str, fault: &JsonFault) -> String {
+    let at = fault.rooted(root);
+    match (&fault.kind, &fault.expected) {
+        (JsonFaultKind::Missing, _) => format!("`{at}` is missing"),
+        (JsonFaultKind::Undeclared, _) => format!("`{at}` is a field its type does not declare"),
+        (JsonFaultKind::Mistyped, Some(ty)) => {
+            format!("`{at}` is not {}", with_article(&spelled(ty)))
         }
-        (ValueType::PluginStruct(of), _) => Some(format!(
-            "{} that is not a JSON object",
-            with_article(&of.shown())
-        )),
-        (ValueType::List(item), Json::Array(items)) => {
-            items.iter().find_map(|json| struct_fault(json, item))
-        }
-        (ValueType::Map(item, _), Json::Object(entries)) => {
-            entries.values().find_map(|json| struct_fault(json, item))
-        }
-        // Another container, whose structs may hold a secret afkd has not met yet: named by
-        // the container it should have been, never quoted.
-        (ValueType::List(item), _) if holds_struct(item) => Some(format!(
-            "{} that is not a JSON array",
-            with_article(&spelled(ty))
-        )),
-        (ValueType::Map(item, _), _) if holds_struct(item) => Some(format!(
-            "{} that is not a JSON object",
-            with_article(&spelled(ty))
-        )),
-        _ => None,
+        (JsonFaultKind::Mistyped, None) => format!("`{at}` is not of its type"),
     }
 }
 
-/// Whether a value of `ty` holds a plugin's struct: it is one, or a list or map of one.
-fn holds_struct(ty: &ValueType) -> bool {
-    match ty {
-        ValueType::PluginStruct(_) => true,
-        ValueType::List(item) | ValueType::Map(item, _) | ValueType::Optional(item, _) => {
-            holds_struct(item)
+/// Adds to `out` the text of each `secret` field the handle fields `sent` hold, a value of the
+/// type `declared` gives its name, at any depth.
+pub(crate) fn fields_secrets<'a>(
+    sent: impl IntoIterator<Item = (&'a String, &'a Value)>,
+    declared: &BTreeMap<String, ValueType>,
+    out: &mut Secrets,
+) {
+    for (name, value) in sent {
+        if let Some(ty) = declared.get(name) {
+            typed_secrets(value, ty, out);
         }
-        _ => false,
     }
 }
 
-/// `json`, which is not a value of `ty`, as a fault shows it: what is wrong with it when its
-/// type holds a struct, and the value itself, cut short, otherwise.
-pub(crate) fn mistyped(json: &serde_json::Value, ty: &ValueType) -> String {
-    struct_fault(json, ty).unwrap_or_else(|| clipped(json))
+/// The fields a handle was sent with: those not left out.
+fn sent(fields: &BTreeMap<String, Option<Value>>) -> impl Iterator<Item = (&String, &Value)> {
+    fields
+        .iter()
+        .filter_map(|(name, value)| Some((name, value.as_ref()?)))
 }
 
 /// `text`, a type as [`spelled`] writes it, with its article: `a str`, `an int`.
@@ -650,10 +650,10 @@ fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<Value> {
 mod tests {
     use super::*;
     use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
+    use afkd_lang::schema::wire::from_json;
     use afkd_lang::schema::{HandleSchema, MapKeys};
     use afkd_lang::{Entries, PluginShape};
     use serde_json::json;
-    use std::sync::Arc;
 
     /// The settings the provider `@local/opt`, installed from `manifest`, is sent when its
     /// settings file holds `file` beside the entry file `daemon`: the file as the IR builder
@@ -1411,6 +1411,16 @@ mod tests {
     /// A key no fault may print: what a secret field holds.
     const KEY: &str = "lin_api_秘密0123456789";
 
+    /// The type `tracker.Workspace` of `schema`.
+    fn workspace_type(schema: &PluginSchema) -> ValueType {
+        ValueType::PluginStruct(
+            schema
+                .structs
+                .struct_type("Workspace")
+                .expect("the tracker declares Workspace"),
+        )
+    }
+
     /// A `tracker.Workspace` as code holds it at run time: a map of every field, `team` `nil`.
     fn workspace(key: &str) -> Value {
         Value::Map(Entries::from([
@@ -1511,41 +1521,42 @@ mod tests {
         // by the container it should have been, never by quoting the JSON: the struct inside it
         // may hold a secret afkd has not met yet (reference §13.3).
         let schema = tracker();
-        let workspace = ValueType::PluginStruct(Arc::clone(&schema.structs["Workspace"]));
+        let workspace = ValueType::PluginStruct(
+            schema
+                .structs
+                .struct_type("Workspace")
+                .expect("the tracker declares Workspace"),
+        );
         let one = json!({"api_key": KEY, "base_url": "https://eu.tracker.example.com",
             "watch": ["Urgent"]});
         let list = ValueType::list(workspace.clone());
         let map = ValueType::Map(Box::new(workspace), MapKeys::Any);
         let cases = [
-            (
-                &one,
-                &list,
-                "a list[tracker.Workspace] that is not a JSON array",
-            ),
+            (&one, &list, "`value` is not a list[tracker.Workspace]"),
             (
                 &json!([one.clone()]),
                 &map,
-                "a map[str, tracker.Workspace] that is not a JSON object",
+                "`value` is not a map[str, tracker.Workspace]",
             ),
             (
                 &json!(KEY),
                 &list,
-                "a list[tracker.Workspace] that is not a JSON array",
+                "`value` is not a list[tracker.Workspace]",
             ),
         ];
         for (json, ty, fault) in cases {
-            let shown = mistyped(json, ty);
+            let shown = clause("value", json, ty).expect("a fault");
             assert_eq!(shown, fault, "{json}");
             assert!(!shown.contains("lin_api"), "{shown}");
         }
-        // A container of scalars is still shown as it was written, cut short.
-        assert_eq!(
-            mistyped(
-                &json!({"a": 1}),
-                &ValueType::list(ValueType::Int { min: 0, max: 10 })
-            ),
-            r#"{"a":1}"#
-        );
+        // A container of scalars holds no struct, so a fault shows it as it was written.
+        assert!(!ValueType::list(ValueType::Int { min: 0, max: 10 }).names_struct());
+    }
+
+    /// The clause of the fault `json` is, as a value `root` of type `ty`.
+    fn clause(root: &str, json: &serde_json::Value, ty: &ValueType) -> Option<String> {
+        let fault = read_json(json, ty).err()?;
+        Some(fault_clause(root, &fault))
     }
 
     #[test]
@@ -1555,11 +1566,10 @@ mod tests {
         // declare or one of another type, and an ok reply with no `value`. A fault about a
         // struct names the field, never the value, so the key never shows.
         let schema = tracker();
-        let me = "it answered `me` with a tracker.Workspace";
+        let me = "it answered `me` with a `value` whose";
         let good = json!({"api_key": KEY, "base_url": "https://eu.tracker.example.com",
             "team": "ENG — エンジ", "watch": ["Urgent", "High"]});
-        let cases: Vec<(&str, serde_json::Value, Result<Ended, String>)> =
-            vec![
+        let cases: Vec<(&str, serde_json::Value, Result<Ended, String>)> = vec![
             (
                 "me",
                 json!({"ok": true, "value": good}),
@@ -1583,44 +1593,44 @@ mod tests {
             (
                 "me",
                 json!({"ok": true, "value": {"base_url": "https://x", "watch": [], "nope": KEY}}),
-                Err(format!("{me} missing field `api_key`")),
+                Err(format!("{me} `value.api_key` is missing")),
             ),
             (
                 "me",
                 json!({"ok": true, "value": {"api_key": KEY, "base_url": "https://x",
                     "watch": [], "team": null, "token": KEY}}),
-                Err(format!("{me} with field `token`, which it does not declare")),
+                Err(format!(
+                    "{me} `value.token` is a field its type does not declare"
+                )),
             ),
             (
                 "me",
                 json!({"ok": true, "value": {"api_key": KEY, "base_url": 3, "watch": []}}),
-                Err(format!("{me} whose field `base_url` is not a str")),
+                Err(format!("{me} `value.base_url` is not a str")),
             ),
             (
                 "me",
                 json!({"ok": true, "value": {"api_key": KEY, "base_url": "https://x",
                     "watch": ["soon"]}}),
-                Err(format!(
-                    "{me} whose field `watch` is not a list[tracker.Priority]"
-                )),
+                Err(format!("{me} `value.watch[0]` is not a tracker.Priority")),
             ),
             // `null` is no `str`, and an optional field is no `int`.
             (
                 "me",
                 json!({"ok": true, "value": {"api_key": null, "base_url": "https://x",
                     "watch": [], "team": null}}),
-                Err(format!("{me} whose field `api_key` is not a str")),
+                Err(format!("{me} `value.api_key` is not a str")),
             ),
             (
                 "me",
                 json!({"ok": true, "value": {"api_key": KEY, "base_url": "https://x",
                     "watch": [], "team": 3}}),
-                Err(format!("{me} whose field `team` is not a str?")),
+                Err(format!("{me} `value.team` is not a str?")),
             ),
             (
                 "me",
                 json!({"ok": true, "value": KEY}),
-                Err(format!("{me} that is not a JSON object")),
+                Err(format!("{me} `value` is not a tracker.Workspace")),
             ),
             (
                 "me",
@@ -1871,7 +1881,7 @@ mod tests {
     #[test]
     fn an_optional_struct_arguments_secret_is_masked() {
         let schema = tracker();
-        let ws = ValueType::PluginStruct(Arc::clone(&schema.structs["Workspace"]));
+        let ws = workspace_type(&schema);
         let checked = Type::optional(ws.checked());
         let call = CallSchema {
             params: vec![ParamSchema {
@@ -1901,6 +1911,209 @@ mod tests {
         .expect("binds");
         assert_eq!(bound["workspace"], json!(null));
         assert_eq!(secrets.iter().count(), 0);
+    }
+
+    /// `@test/bot`, whose structs nest: a `Message` holds its `Chat`, the `Message` it replies
+    /// to and an `Account?` whose `token` is secret.
+    fn bot() -> PluginSchema {
+        afkd_lang::manifest::read(
+            crate::testutil::manifest_v2::NESTED,
+            "@test/bot",
+            PluginShape::Provider,
+        )
+        .expect("the @test/bot fixture reads")
+        .schema
+    }
+
+    /// A `bot.Message` as JSON on the wire: its `chat`, its `reply_to_message` and its `owner`'s
+    /// token, `null` for none.
+    fn message_json(
+        chat: &serde_json::Value,
+        reply: &serde_json::Value,
+        token: Option<&str>,
+    ) -> serde_json::Value {
+        json!({"text": null, "chat": chat, "reply_to_message": reply,
+            "owner": token.map(|token| json!({"token": token}))})
+    }
+
+    /// A `bot.Message` as code holds it: chat `7`, `reply` the message it answers, and `token` its
+    /// owner's.
+    fn bot_message(token: Option<&str>, reply: Option<Value>) -> Value {
+        Value::Map(Entries::from([
+            ("text".to_owned(), Value::Nil),
+            (
+                "chat".to_owned(),
+                Value::Map(Entries::from([("id".to_owned(), Value::Int(7))])),
+            ),
+            ("reply_to_message".to_owned(), reply.unwrap_or(Value::Nil)),
+            (
+                "owner".to_owned(),
+                token.map_or(Value::Nil, |token| {
+                    Value::Map(Entries::from([("token".to_owned(), text(token))]))
+                }),
+            ),
+        ]))
+    }
+
+    /// What `reply` of `action` of `schema` makes, as its `ended` reads it.
+    fn made(schema: &PluginSchema, action: &str, reply: &serde_json::Value) -> Made {
+        let returns = Returns::of("@test/bot", schema, action);
+        let decoded: CallReply = serde_json::from_value(reply.clone()).expect("a reply");
+        decoded
+            .ended(action, returns)
+            .unwrap_or_else(|fault| panic!("{reply} is a fault: {fault}"))
+            .2
+    }
+
+    /// The secrets `action` of `schema` registers for `made`, sorted.
+    fn registered(schema: &PluginSchema, action: &str, made: &Made) -> Vec<String> {
+        let mut secrets = Secrets::default();
+        Returns::of("@test/bot", schema, action)
+            .expect("the action returns")
+            .secrets(made, &mut secrets);
+        let mut found: Vec<String> = secrets.iter().map(str::to_owned).collect();
+        found.sort_unstable();
+        found
+    }
+
+    const TOKEN: &str = "bot_token_秘密_0123";
+
+    #[test]
+    fn a_nested_value_or_handle_of_the_wrong_type_ends_naming_its_path_and_quoting_no_secret() {
+        // A value or a handle's field that holds structs is typed at every depth, and a fault
+        // names the path to what is wrong, from `value` or the field (reference §13.5),
+        // never the value, which may hold a secret three structs down.
+        let schema = bot();
+        let chat = |id: serde_json::Value| json!({ "id": id });
+        let bad = chat(json!("7"));
+        let ok = chat(json!(7));
+        let none = serde_json::Value::Null;
+        let case = |action: &str, reply: serde_json::Value, fault: &str| {
+            let returns = Returns::of("@test/bot", &schema, action);
+            let decoded: CallReply = serde_json::from_value(reply.clone()).expect("a reply");
+            let got = decoded
+                .ended(action, returns)
+                .expect_err(&format!("{reply}"));
+            assert_eq!(got, fault, "{reply}");
+            assert!(!got.contains(TOKEN), "a fault printed the token: {got}");
+        };
+        case(
+            "echo",
+            json!({"ok": true, "value": message_json(&bad, &none, Some(TOKEN))}),
+            "it answered `echo` with a `value` whose `value.chat.id` is not an int",
+        );
+        let reply = message_json(&bad, &none, Some(TOKEN));
+        case(
+            "echo",
+            json!({"ok": true, "value": message_json(&ok, &reply, Some(TOKEN))}),
+            "it answered `echo` with a `value` whose `value.reply_to_message.chat.id` is not an int",
+        );
+        let update =
+            |message: serde_json::Value| json!({"id": "u1", "fields": {"message": message}});
+        case(
+            "make",
+            json!({"ok": true, "handle": update(message_json(&bad, &none, Some(TOKEN)))}),
+            "it answered `make` with a handle whose field `message.chat.id` is not an int",
+        );
+        case(
+            "makes",
+            json!({"ok": true, "handles": [
+                update(message_json(&ok, &none, Some(TOKEN))),
+                update(message_json(&bad, &none, Some(TOKEN))),
+            ]}),
+            "it answered `makes` with `handles[1]` whose field `message.chat.id` is not an int",
+        );
+        case(
+            "keys",
+            json!({"ok": true, "value": [[{"text": "a"}], [{"text": "b"}, {"text": 3}]]}),
+            "it answered `keys` with a `value` whose `value[1][1].text` is not a str",
+        );
+        // A handle's field short of one the struct declares, or holding one it does not,
+        // names it the same way.
+        case(
+            "make",
+            json!({"ok": true, "handle": update(json!({"text": null, "reply_to_message": null,
+                "owner": null}))}),
+            "it answered `make` with a handle whose field `message.chat` is missing",
+        );
+        case(
+            "echo",
+            json!({"ok": true, "value": {"text": null, "chat": {"id": 7, "nope": TOKEN},
+                "reply_to_message": null, "owner": null}}),
+            "it answered `echo` with a `value` whose `value.chat.nope` is a field its type does \
+             not declare",
+        );
+    }
+
+    #[test]
+    fn a_secret_nested_in_an_argument_a_returned_value_or_a_returned_handle_is_registered() {
+        let schema = bot();
+        let nested = |token: &str, inner: &str| {
+            bot_message(Some(token), Some(bot_message(Some(inner), None)))
+        };
+        // An argument's, at every depth.
+        let (bound, secrets) = bind(
+            "@test/bot",
+            "echo",
+            &schema.actions["echo"],
+            vec![(None, nested("outer_tok_1", "inner_tok_2"))],
+        )
+        .expect("binds");
+        assert_eq!(bound["value"]["owner"]["token"], json!("outer_tok_1"));
+        let mut found: Vec<&str> = secrets.iter().collect();
+        found.sort_unstable();
+        assert_eq!(found, ["inner_tok_2", "outer_tok_1"]);
+        // A list of lists of structs without a secret registers none.
+        let keys = Value::List(vec![Value::List(vec![Value::Map(Entries::from([(
+            "text".to_owned(),
+            text("a"),
+        )]))])]);
+        let (_, secrets) = bind(
+            "@test/bot",
+            "keys",
+            &schema.actions["keys"],
+            vec![(None, keys)],
+        )
+        .expect("binds");
+        assert_eq!(secrets.iter().count(), 0);
+        // A returned value's, as the reply typed it.
+        let chat = json!({"id": 7});
+        let none = serde_json::Value::Null;
+        let value = made(
+            &schema,
+            "echo",
+            &json!({"ok": true, "value": message_json(
+                &chat,
+                &message_json(&chat, &none, Some("inner_tok_2")),
+                Some("outer_tok_1"),
+            )}),
+        );
+        assert_eq!(
+            registered(&schema, "echo", &value),
+            ["inner_tok_2", "outer_tok_1"]
+        );
+        // A returned handle's, in the struct its field holds, and each of a list of them.
+        let update = |token: &str| json!({"id": "u1", "fields": {"message": message_json(&chat, &none, Some(token))}});
+        let one = made(
+            &schema,
+            "make",
+            &json!({"ok": true, "handle": update("handle_tok_3")}),
+        );
+        assert_eq!(registered(&schema, "make", &one), ["handle_tok_3"]);
+        let many = made(
+            &schema,
+            "makes",
+            &json!({"ok": true, "handles": [update("handle_tok_4"), update("handle_tok_5")]}),
+        );
+        assert_eq!(
+            registered(&schema, "makes", &many),
+            ["handle_tok_4", "handle_tok_5"]
+        );
+        // What a refusal made holds nothing.
+        assert_eq!(
+            registered(&schema, "make", &Made::Handle(None)),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -1939,7 +2152,7 @@ mod tests {
             Ok((false, "no such issue".to_owned(), Made::Handle(None)))
         );
         // A struct result the same way; one that is not optional answered `null` has none.
-        let ws = ValueType::PluginStruct(Arc::clone(&schema.structs["Workspace"]));
+        let ws = workspace_type(&schema);
         let maybe = ValueType::Optional(Box::new(ws.clone()), Type::optional(ws.checked()));
         let optional = Some(Returns::Value { ty: &maybe });
         assert_eq!(ended(optional, json!({"ok": true})), nil);

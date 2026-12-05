@@ -5769,23 +5769,23 @@ pub(crate) fn provider_type<'o, T>(
     schemas: &'o dyn Schemas,
     file: FileId,
     name: &QName,
-    of: fn(&PluginSchema) -> &BTreeMap<String, Arc<T>>,
+    of: for<'s> fn(&'s PluginSchema, &str) -> Option<&'s T>,
 ) -> Option<&'o T> {
     let [leaf, ty] = name.segments.as_slice() else {
         return None;
     };
     let schema = provider_schema(files, schemas, file, &leaf.name)?;
-    of(schema).get(&ty.name).map(Arc::as_ref)
+    of(schema, &ty.name)
 }
 
-/// A manifest's structs, for [`provider_type`].
-pub(crate) fn structs(schema: &PluginSchema) -> &BTreeMap<String, Arc<StructSchema>> {
-    &schema.structs
+/// A manifest's struct `name`, for [`provider_type`].
+pub(crate) fn structs<'s>(schema: &'s PluginSchema, name: &str) -> Option<&'s StructSchema> {
+    schema.structs.get(name)
 }
 
-/// A manifest's enums, for [`provider_type`].
-pub(crate) fn enums(schema: &PluginSchema) -> &BTreeMap<String, Arc<EnumType>> {
-    &schema.enums
+/// A manifest's enum `name`, for [`provider_type`].
+pub(crate) fn enums<'s>(schema: &'s PluginSchema, name: &str) -> Option<&'s EnumType> {
+    schema.enums.get(name).map(Arc::as_ref)
 }
 
 #[cfg(test)]

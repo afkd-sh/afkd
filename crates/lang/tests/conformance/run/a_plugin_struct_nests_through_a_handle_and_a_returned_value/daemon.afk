@@ -1,0 +1,39 @@
+// case: run
+// spec: 13.3
+// A plugin's struct nests: a handle's field is a struct that holds another and itself, and an
+// action answers such a struct and a list of lists. Each crosses as the JSON a plugin sends and
+// is typed back at every depth, so a reply left out is `nil`, and a field read down the chain
+// is what was written. The reply is read as a local checked first, since a field is never read
+// through a `T?`.
+import "afkd"; import "svc:manual"; import "std:int"
+import "@test/bot"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    first := bot.Message{ text: "こんにちは — hello", chat: bot.Chat{ id: 7, title: "運用" } }
+    second := bot.Message{ chat: bot.Chat{ id: 9 }, reply_to_message: first }
+    for message in [ first, second ] {
+      update := ok(bot.update("u-1", "bot:u-1", message=message)) ?? fail("no update")
+      chat := update.message.chat
+      $ echo "chat #{int.to_str(chat.id)} #{chat.title ?? "untitled"} says #{update.message.text ?? "nothing"}"
+      reply := update.message.reply_to_message
+      if reply != nil {
+        $ echo "  replying to #{reply.text ?? "nothing"} in #{int.to_str(reply.chat.id)}"
+      } else {
+        $ echo "  no reply"
+      }
+    }
+    echoed := ok(bot.echo(second)) ?? fail("no echo")
+    if echoed == second {
+      $ echo "echoed equal"
+    } else {
+      $ echo "echoed different"
+    }
+    rows := ok(bot.rows([ [ bot.Button{ text: "はい — Yes" }, bot.Button{ text: "いいえ — No" } ], [ bot.Button{ text: "後で ⏰" } ] ])) ?? fail("no rows")
+    for row in rows {
+      for button in row {
+        $ echo "button #{button.text}"
+      }
+    }
+  }
+}

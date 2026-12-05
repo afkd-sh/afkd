@@ -31,11 +31,13 @@
 //! A run case runs the `on_run` of its one `service(manual)` once, with the real
 //! evaluator, the real `/bin/sh` and the real disk in an empty temporary directory, and no
 //! daemon; it declares no agent, since none can answer. No plugin runs either: the runner
-//! answers an action that names `returns` with the handle its `id`, `key` and field
-//! arguments spell, as `@test/items`'s do, and faults any other call. Each field crosses as
+//! answers an action that returns a handle with the handle its `id`, `key` and field
+//! arguments spell, as `@test/items`'s do, and an action that returns a value and takes a
+//! `value` with that argument, and faults any other call. Each field and value crosses as
 //! the JSON a plugin sends, typed back by the plugin host's rule (`afkd_lang::schema::wire`),
-//! so `nil` is `null` and a field sent `null` for a type that is not optional ends the call
-//! with an error, as a malformed reply does. Its golden `<name>.out` sits
+//! at every depth of a struct and a list, so `nil` is `null` and a field sent `null` for a
+//! type that is not optional ends the call with an error, as a malformed reply does. Its
+//! golden `<name>.out` sits
 //! beside the case file or directory `<name>`: the stdout of its commands in the order
 //! they wrote it (`$` lines, `$` values and `sh` calls, captured or not; stderr is
 //! dropped), then `fail: <reason>` on a line of its own when the run failed, the reason as

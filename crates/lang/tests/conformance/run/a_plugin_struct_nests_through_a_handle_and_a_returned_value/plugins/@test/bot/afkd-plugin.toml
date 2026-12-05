@@ -1,0 +1,86 @@
+# `@test/bot` for a run: the run harness stands in for its child, so `update` makes the handle
+# its `id`, `key` and `message` spell, and `echo` and `rows` answer the `value` they are
+# passed, as a plugin that sends back what it was given would.
+name = "@test/bot"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-bot"
+
+[[struct]]
+name = "Message"
+
+  [[struct.field]]
+  name = "text"
+  type = "str?"
+
+  [[struct.field]]
+  name = "chat"
+  type = "Chat"
+
+  [[struct.field]]
+  name = "reply_to_message"
+  type = "Message?"
+
+[[struct]]
+name = "Chat"
+
+  [[struct.field]]
+  name = "id"
+  type = "int"
+
+  [[struct.field]]
+  name = "title"
+  type = "str?"
+
+[[struct]]
+name = "Button"
+
+  [[struct.field]]
+  name = "text"
+  type = "str"
+
+[[handle]]
+name = "Update"
+
+  [[handle.field]]
+  name = "message"
+  type = "Message"
+
+[[action]]
+name = "update"
+returns = "Update"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "key"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "message"
+  type = "Message"
+  named_only = true
+  required = true
+
+[[action]]
+name = "echo"
+returns = "Message"
+
+  [[action.param]]
+  name = "value"
+  type = "Message"
+  required = true
+
+[[action]]
+name = "rows"
+returns = "list[list[Button]]"
+
+  [[action.param]]
+  name = "value"
+  type = "list[list[Button]]"
+  required = true

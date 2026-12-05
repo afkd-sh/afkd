@@ -1,0 +1,106 @@
+# `@test/bot`: a struct that holds itself and another struct, declared after it; lists of
+# lists; and a handle whose field is a struct.
+name = "@test/bot"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-bot"
+
+[[struct]]
+name = "Message"
+
+  [[struct.field]]
+  name = "text"
+  type = "str?"
+
+  [[struct.field]]
+  name = "chat"
+  type = "Chat"
+
+  [[struct.field]]
+  name = "reply_to_message"
+  type = "Message?"
+
+  [[struct.field]]
+  name = "photo"
+  type = "list[PhotoSize]?"
+
+[[struct]]
+name = "Chat"
+
+  [[struct.field]]
+  name = "id"
+  type = "int"
+
+  [[struct.field]]
+  name = "title"
+  type = "str?"
+
+[[struct]]
+name = "PhotoSize"
+
+  [[struct.field]]
+  name = "file_id"
+  type = "str"
+
+  [[struct.field]]
+  name = "width"
+  type = "int"
+
+[[struct]]
+name = "Button"
+
+  [[struct.field]]
+  name = "text"
+  type = "str"
+
+[[handle]]
+name = "Update"
+
+  [[handle.field]]
+  name = "message"
+  type = "Message"
+
+[[kind]]
+name = "update"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "keyboard"
+  type = "list[list[Button]]"
+
+  [[kind.slot]]
+  name = "on_run"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "update"
+    type = "Update"
+
+[[action]]
+name = "send"
+returns = "Message"
+
+  [[action.param]]
+  name = "chat"
+  type = "Chat"
+  required = true
+
+  [[action.param]]
+  name = "keyboard"
+  type = "list[list[Button]]"
+  required = true
+
+[[action]]
+name = "photos"
+returns = "list[list[PhotoSize]]"
+
+  [[action.param]]
+  name = "chat"
+  type = "Chat"
+  required = true

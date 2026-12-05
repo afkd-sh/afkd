@@ -1410,7 +1410,9 @@ An action returns a `result[nil, <leaf>.Error]`, `Ok()` when it was done, or, wh
 manifest says what it gives back, a `result[<leaf>.<Handle>, <leaf>.Error]` of the handle
 it made or a `result[list[<leaf>.<Handle>], <leaf>.Error]` of the handles it read, or a
 `result[T, <leaf>.Error]` of any other type its manifest says it returns, a `str` or a
-`list[str]` as much as one of its enums or structs. It takes the
+`list[str]` as much as one of its enums or structs. A plugin's struct may hold other
+structs and itself behind a `?` or a list, a handle's field may be a struct, and a list
+may hold a list. It takes the
 handles it acts on as arguments, in any parameter: `trello.move_to(card, "Review",
 at=Top)`. It may take the run its slot was passed, `run=run`, typed `afkd.Run?` in its
 manifest, which reaches the plugin as the run's machine, service, instance and id. afkd

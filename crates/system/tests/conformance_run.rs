@@ -37,8 +37,8 @@ use afkd_engine::wallclock::{ClockZone, UnixClock};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
 use afkd_lang::ir;
 use afkd_lang::manifest;
-use afkd_lang::schema::wire::{to_json, typed_fields, FieldFault};
-use afkd_lang::schema::{ParamType, PluginSchema, Secrets};
+use afkd_lang::schema::wire::{read_json, to_json, typed_fields, FieldFault};
+use afkd_lang::schema::{ParamSchema, ParamType, PluginSchema, Secrets, ValueType};
 use afkd_lang::types::Type;
 use afkd_lang::{Config, Value};
 
@@ -109,13 +109,15 @@ impl LogSink for Discard {
     fn write_line(&self, _: LogStream, _: &[u8]) {}
 }
 
-/// The plugins a run case calls, standing in for each one's child: an action that names
-/// `returns` and is passed an `id` and a `key` ends ok, making the handle its arguments
+/// The plugins a run case calls, standing in for each one's child: an action that returns a
+/// handle and is passed an `id` and a `key` ends ok, making the handle its arguments
 /// spell, those two and each field its handle type declares from the argument of that
-/// name, a field none spells left unsent. A field that does not type as its handle declares
-/// it, such as `null` for a `str`, ends the call not ok, as a malformed reply does. Every
-/// other call faults as [`NoPluginCalls`] does, so no case passes over a call that nothing
-/// answered.
+/// name, a field none spells left unsent, a struct's fields and a list's items written at
+/// every depth. An action that returns a value and is passed a `value` ends ok with that
+/// argument written as JSON by its parameter's type and read back as the type it returns.
+/// A field or value that does not type as declared, such as `null` for a `str`, ends the
+/// call not ok, as a malformed reply does. Every other call faults as [`NoPluginCalls`]
+/// does, so no case passes over a call that nothing answered.
 struct StandInCalls {
     /// Each plugin a case sees, by install name.
     schemas: BTreeMap<String, PluginSchema>,
@@ -134,20 +136,17 @@ impl StandInCalls {
         Ok(Self { schemas })
     }
 
-    /// The handle `args` spell for a call of `action` of plugin `install`, or why the
-    /// fields they spell do not type as the handle's: `None` when the action names no
-    /// `returns`, or its arguments spell no `id` or `key`.
+    /// What a call of `action` of plugin `install` made of `args`, with why it did not when
+    /// it did not (an empty reason when it did): `None` when the action names no `returns`
+    /// the stand-in answers, or its arguments spell what it answers from.
     fn made(
         &self,
         install: &str,
         action: &str,
         args: Vec<(Option<String>, Value)>,
-    ) -> Option<Result<Item, String>> {
+    ) -> Option<(Made, String)> {
         let schema = self.schemas.get(install)?;
         let call = schema.actions.get(action)?;
-        let Some(ParamType::Handle(Type::Handle { name, .. })) = &call.returns else {
-            return None;
-        };
         // A positional argument is the parameter declared at its place, as a call passes
         // them before any named one.
         let mut params = call.params.iter();
@@ -159,13 +158,64 @@ impl StandInCalls {
             };
             spelled.insert(param, value);
         }
+        match &call.returns {
+            Some(ParamType::Handle(Type::Handle { name, .. })) => {
+                Self::handle(schema, install, name, action, &spelled)
+            }
+            Some(ParamType::Value(returns)) => {
+                Self::value(call.params.as_slice(), returns, action, &spelled)
+            }
+            _ => None,
+        }
+    }
+
+    /// The value a call of `action` answers: its `value` argument written as JSON by the
+    /// parameter's type and read back as the type `returns` declares, as a plugin that
+    /// echoes it would answer and the plugin host would type it; or why it does not type.
+    /// `None` when no `value` is passed.
+    fn value(
+        params: &[ParamSchema],
+        returns: &ValueType,
+        action: &str,
+        spelled: &BTreeMap<String, Value>,
+    ) -> Option<(Made, String)> {
+        let value = spelled.get("value")?;
+        let param = params.iter().find(|param| param.name == "value")?;
+        let ParamType::Value(ty) = &param.ty else {
+            return None;
+        };
+        let json = to_json(value, ty)?;
+        Some(match read_json(&json, returns) {
+            Ok(typed) => (Made::Value(Some(typed)), String::new()),
+            Err(fault) => (
+                Made::Value(None),
+                format!(
+                    "it answered `{action}` with a `value` whose `{}` is not {}",
+                    fault.rooted("value"),
+                    returns.checked()
+                ),
+            ),
+        })
+    }
+
+    /// The handle `spelled` make for a call of `action`, or why the fields they spell do
+    /// not type as the handle's: `None` when its arguments spell no `id` or `key`.
+    fn handle(
+        schema: &PluginSchema,
+        install: &str,
+        name: &str,
+        action: &str,
+        spelled: &BTreeMap<String, Value>,
+    ) -> Option<(Made, String)> {
+        let call = schema.actions.get(action)?;
         let text = |param: &str| match spelled.get(param) {
             Some(Value::Str(text)) => Some(text.clone()),
             _ => None,
         };
         let (id, key) = (text("id")?, text("key")?);
         let declared = &schema.handles.get(name)?.fields;
-        // Write each field an argument spells as the plugin would, by its parameter's type.
+        // Write each field an argument spells as the plugin would, by its parameter's type,
+        // a struct's fields and a list's items at every depth.
         let mut sent = serde_json::Map::new();
         for param in &call.params {
             let (Some(value), ParamType::Value(ty)) = (spelled.get(&param.name), &param.ty) else {
@@ -181,27 +231,47 @@ impl StandInCalls {
                 name: field,
                 json,
                 ty,
+                fault,
             }) => {
-                return Some(Err(format!(
-                    "it answered `{action}` with a handle whose field `{field}` is {json}, and \
-                     its manifest declares it {}",
-                    ty.checked()
-                )))
+                // A value that holds no struct is quoted, as the plugin host words it; one
+                // that does is named by its path, since it may hold a secret.
+                let clause = if ty.names_struct() {
+                    format!(
+                        "`{}` is not {}",
+                        fault.rooted(field),
+                        fault
+                            .expected
+                            .as_ref()
+                            .map_or_else(|| ty.checked(), |expected| expected.checked())
+                    )
+                } else {
+                    format!(
+                        "field `{field}` is {json}, and its manifest declares it {}",
+                        ty.checked()
+                    )
+                };
+                return Some((
+                    Made::Handle(None),
+                    format!("it answered `{action}` with a handle whose {clause}"),
+                ));
             }
             Err(FieldFault::Undeclared(field)) => {
                 unreachable!("only a declared field `{field}` is sent")
             }
         };
-        Some(Ok(Item {
-            id,
-            key,
-            fields: declared
-                .keys()
-                .map(|field| (field.clone(), typed.remove(field)))
-                .collect(),
-            plugin: install.to_owned(),
-            handle: name.clone(),
-        }))
+        Some((
+            Made::Handle(Some(Item {
+                id,
+                key,
+                fields: declared
+                    .keys()
+                    .map(|field| (field.clone(), typed.remove(field)))
+                    .collect(),
+                plugin: install.to_owned(),
+                handle: name.to_owned(),
+            })),
+            String::new(),
+        ))
     }
 }
 
@@ -213,13 +283,11 @@ impl PluginCalls for StandInCalls {
         args: Vec<(Option<String>, Value)>,
         ctx: &RunContext,
     ) -> Result<ActionEnd, String> {
-        let (ok, error, made) = match self.made(install, action, args) {
-            Some(Ok(item)) => (true, String::new(), Made::Handle(Some(item))),
-            Some(Err(malformed)) => (false, malformed, Made::Handle(None)),
-            None => return NoPluginCalls.call(install, action, Vec::new(), ctx),
+        let Some((made, error)) = self.made(install, action, args) else {
+            return NoPluginCalls.call(install, action, Vec::new(), ctx);
         };
         Ok(ActionEnd {
-            ok,
+            ok: error.is_empty(),
             error,
             made,
             duration: Duration::ZERO,

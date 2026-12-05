@@ -435,20 +435,23 @@ A `type` is one of:
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
 | `time` | a `time.Time`, `time.now()`: a parameter's, a field's or a reply field's, never a setting's; it crosses the wire as an integer of unix milliseconds, read to the whole second, and has no `default` |
 | `enum` | one of `values`, written bare in a setting, `discuss_with Anyone`, and `Anyone` as an action's argument |
-| `list[T]` | `[ a, b ]` of `T`, a scalar, `enum`, or one of your enums or structs |
+| `list[T]` | `[ a, b ]` of `T`, a scalar, `enum`, one of your enums or structs, or another list, `list[list[Button]]`, `[ [ a, b ], [ c ] ]` |
 | `map[str, T]` | `{ key: v }` of `T`, a scalar or one of your enums, keyed by `str` |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 | `afkd.Run`, `afkd.Run?` | the run its slot was passed, `run`: an action's or a withable's parameter's only, never a setting's, a field's or a `returns`, and with no `default` ([The run a call is made in](#the-run-a-call-is-made-in)) |
 | an enum's name, `Priority` | one of its members: a bare word in a setting, `priority Urgent`, and `Urgent` in code; a `default` is the member's name, `"Normal"` |
-| a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields |
+| a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields. A field of it may be a struct too, itself included behind a `?` or a list |
 | `T?`, `int?`, `Card?` | a value of `T` or `nil`, which crosses the wire as `null`; a `default` is a value of `T`, and a settings file that writes `nil` for a `[config]` setting sends `null` in its place |
 
-Your enums and structs are types wherever a `type` is written, with four limits: a handle's
-field and a struct's field are never a struct, a struct's field is never a handle either, a
-`[config]` setting is never a struct, since a settings file imports nothing to build one
-with, and a worker's reply field is never a struct with a `secret` field, since a reply is
-the agent's answer. A reply field's and a handle field's `type` takes the grammar without
-`enum` or a handle type. A slot param's `type` is `afkd.Run`, `afkd.Outcome`, a handle
+Your enums and structs are types wherever a `type` is written, with three limits: a
+struct's field is never a handle, a `[config]` setting is never a struct, since a settings
+file imports nothing to build one with, and a worker's reply field is never a struct that
+holds a `secret` field at any depth, since a reply is the agent's answer. A handle's field
+and a struct's field may be a struct, as a message holds its chat and the message it
+replies to, and a struct may be declared after the struct that holds it. A struct may hold
+itself only behind a `?` or a list, since a value is finite, and a struct field that holds a
+struct has no `default`: an optional one is `nil` when a literal leaves it out. A reply
+field's and a handle field's `type` takes the grammar without `enum` or a handle type. A slot param's `type` is `afkd.Run`, `afkd.Outcome`, a handle
 type's name, or one of your enums or structs: the manifest's own spelling of what a config
 writes `afkd.Run` and `afkd.Outcome`, and of a [slot value](#slot-values). A `default` must
 be a value of its type, and a key with one is never `required`.
@@ -549,10 +552,16 @@ anything is placed, and names the rule.
 - **A type the manifest does not declare**, named wherever a `type` is written. The refusal
   lists what it does declare:
   ``declares parameter `priority` on action `open` with type `Prio`; a type is int, float, bool, str, duration, time, enum, list[T], map[str, T], T? or a type it declares (Priority, Ticket)``.
-- **A struct where none may be**: a handle's or a struct's field typed as a struct, a
-  struct's field typed as a handle, a `[config]` setting typed as a struct, a worker's reply
-  field of a struct with a `secret` field, and a `map` of a struct anywhere:
-  ``declares field `owner` on struct `Workspace` with type `Account`, a struct; a struct's field is never a struct``.
+- **A struct where none may be**: a struct's field typed as a handle, a `[config]` setting
+  typed as a struct, a worker's reply field of a struct that holds a `secret` field at any
+  depth, and a `map` of a struct anywhere:
+  ``declares field `issue` on struct `Workspace` with type `Issue`, a handle type; a struct's field is never a handle``.
+- **A struct that holds itself with no way out**: a cycle of fields none of which is a `T?`
+  or a `list[T]`, since no finite value of it exists:
+  ``declares struct `Node` that reaches itself through `next` with no `?` or `list` on the way; no finite value of it exists: make a field of the cycle `T?` or `list[T]` ``.
+- **A `default` on a struct field that holds a struct**, whether it is the struct, a list of
+  it or an optional one:
+  ``declares field `owner` on struct `Workspace` with a `default`, but its type `Account` holds a struct; a field that holds a struct has no default, and an optional one is `nil` when a literal leaves it out``.
 - **`secret = true` on a field that is not a `str`**, and `values` on a parameter or setting
   typed as one of your enums, whose members its `[[enum]]` lists.
 - **A `returns` that names no type**, a misspelt handle type included, gets the fault every
@@ -1964,6 +1973,15 @@ kind.
   reply short of one is malformed, since a default fills only what a config's literal left
   out. A `T?` field is sent, and read, as `null` when it is `nil`. The fault names the field
   and never quotes the value, so it cannot print a secret.
+- **A struct nests as an object, a list of lists as an array of arrays.** A field that is a
+  struct is an object holding every field of that struct, and so down to any depth, a
+  struct that holds itself ending at a `T?` sent as `null` or a `list` sent as `[]`. The same
+  holds for a handle's field, a unit's `args` and a `value` your action answers with. A fault
+  names the path to what is wrong inside the value, `chat.id`, `reply_to_message.chat` or
+  `[1][0].text`, and never quotes a value that holds a struct:
+  ``it answered `send` with a `value` whose `value.chat.title` is not a str?``. A `secret` field
+  is masked wherever it sits, in a struct inside a struct, in a list of them, and in a field
+  of a handle.
 
 #### Slot values
 
@@ -2238,9 +2256,10 @@ reply, and a `proto` that differs is the distinct skew sentence — two faults, 
 
 Within one `proto`, the wire is **additive**: unknown fields on a known message are
 ignored, and a message type or outcome tag afkd does not know decodes rather than failing
-the parse. Your reply to a `call` may be up to 8 MiB, so a page of handles with their fields
-fits; every other line is capped at 64 KiB in both directions. A longer line is read no
-further and will not decode.
+the parse. A `call` request, your reply to a `call` and your reply to a `poll`, the unit,
+may each be up to 8 MiB, so a page of handles with their fields, a deeply nested value and a
+unit holding a large message fit; every other line is capped at 64 KiB in both directions. A
+longer line is read no further and will not decode.
 
 ## Companion plugins: the control wire
 

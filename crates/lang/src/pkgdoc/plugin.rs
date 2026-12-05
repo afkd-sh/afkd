@@ -273,10 +273,8 @@ fn struct_entry(leaf: &str, name: &str, structure: &StructSchema) -> EntryDoc {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::schema::{plugin_enum, Key, Schema, SlotParam, StructField};
+    use crate::schema::{plugin_enum, Key, Schema, SlotParam, StructField, StructTable};
 
     fn param(name: &str, ty: ParamType) -> ParamSchema {
         ParamSchema {
@@ -354,9 +352,9 @@ mod tests {
                     vec!["Low".to_owned(), "High".to_owned()],
                 ),
             )]),
-            structs: BTreeMap::from([(
-                "Workspace".to_owned(),
-                Arc::new(StructSchema {
+            structs: StructTable::new(
+                "@local/inbox",
+                [StructSchema {
                     install: "@local/inbox".to_owned(),
                     name: "Workspace".to_owned(),
                     fields: vec![
@@ -376,8 +374,8 @@ mod tests {
                             secret: false,
                         },
                     ],
-                }),
-            )]),
+                }],
+            ),
             ..PluginSchema::default()
         }
     }

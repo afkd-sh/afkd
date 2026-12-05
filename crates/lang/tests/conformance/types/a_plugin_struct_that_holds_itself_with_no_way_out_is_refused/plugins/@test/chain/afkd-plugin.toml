@@ -1,0 +1,25 @@
+# `@test/chain` with a struct whose field is itself, with no `?` or list between.
+name = "@test/chain"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-chain"
+
+[[struct]]
+name = "Node"
+
+  [[struct.field]]
+  name = "label"
+  type = "str"
+
+  [[struct.field]]
+  name = "next"
+  type = "Node"
+
+[[action]]
+name = "walk"
+
+  [[action.param]]
+  name = "start"
+  type = "Node"
+  required = true

@@ -1,0 +1,32 @@
+// case: check
+// spec: 13.3
+// A plugin's struct may hold another of its structs, itself among them behind a `?` or a
+// list, and a struct declared further down the manifest; a list may hold a list, as a
+// setting, an argument and a result; and a handle's field may be a struct. A struct reads
+// down its fields to any depth, except through a `T?`, so the reply is read as a local
+// that is checked first.
+import "afkd"
+import "@test/bot"
+
+relay :: service(bot) {
+  keyboard [ [ bot.Button{ text: "Yes" }, bot.Button{ text: "No" } ], [ bot.Button{ text: "Later" } ] ]
+
+  on_run proc(_run: afkd.Run, update: bot.Update) {
+    chat := update.message.chat
+    $ echo "#{update.message.text ?? ""} in #{chat.title ?? ""}"
+    reply := update.message.reply_to_message
+    if reply != nil {
+      $ echo "replying to #{reply.text ?? ""} in #{reply.chat.title ?? ""}"
+    } else {
+      $ echo "no reply"
+    }
+    sent := ok(bot.send(chat, [ [ bot.Button{ text: "Ok" } ] ])) ?? fail("not sent")
+    $ echo "sent #{sent.chat.title ?? ""}"
+    photos := ok(bot.photos(chat)) ?? fail("no photos")
+    for row in photos {
+      for photo in row {
+        $ echo "#{photo.file_id}"
+      }
+    }
+  }
+}

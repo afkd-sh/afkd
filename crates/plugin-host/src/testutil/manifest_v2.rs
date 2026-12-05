@@ -191,6 +191,80 @@ pub fn kanban_fixture(name: &str) -> String {
     )
 }
 
+/// A provider whose structs nest, for the tests of what crosses the wire: a `Message` that
+/// holds its `Chat`, the message it replies to and its `owner`, an `Account` whose `token` is
+/// secret; a handle `Update` holding a `Message`; the main kind `update`, passing its slots
+/// that handle; and actions that take, return or make them.
+#[cfg(test)]
+pub(crate) const NESTED: &str = r#"
+name = "@test/bot"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-bot"
+
+[[struct]]
+name = "Message"
+field = [
+  { name = "text", type = "str?" },
+  { name = "chat", type = "Chat" },
+  { name = "reply_to_message", type = "Message?" },
+  { name = "owner", type = "Account?" },
+]
+
+[[struct]]
+name = "Chat"
+field = [ { name = "id", type = "int" } ]
+
+[[struct]]
+name = "Account"
+field = [ { name = "token", type = "str", secret = true } ]
+
+[[struct]]
+name = "Button"
+field = [ { name = "text", type = "str" } ]
+
+[[handle]]
+name = "Update"
+field = [ { name = "message", type = "Message" } ]
+
+[[kind]]
+name = "update"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "update", type = "Update" } ]
+
+[[action]]
+name = "echo"
+returns = "Message"
+
+  [[action.param]]
+  name = "value"
+  type = "Message"
+  required = true
+
+[[action]]
+name = "keys"
+returns = "list[list[Button]]"
+
+  [[action.param]]
+  name = "value"
+  type = "list[list[Button]]"
+  required = true
+
+[[action]]
+name = "make"
+returns = "Update"
+
+[[action]]
+name = "makes"
+returns = "list[Update]"
+"#;
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -199,7 +273,7 @@ mod tests {
 
     use afkd_lang::schema::{
         plugin_enum, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType,
-        SlotParam, SlotSig, StrRule, StructField, StructSchema, Timing,
+        SlotParam, SlotSig, StrRule, StructField, StructSchema, StructTable, Timing,
     };
     use afkd_lang::types::Type;
     use afkd_lang::{Entries, Float, Schema, Value, ValueType};
@@ -486,7 +560,7 @@ mod tests {
                 ),
             ]),
             enums: BTreeMap::new(),
-            structs: BTreeMap::new(),
+            structs: StructTable::new("@acme/kanban", []),
         };
         let read = kanban();
         assert_eq!(read.schema, expected);
@@ -1282,7 +1356,8 @@ mod tests {
                 kanban,
                 Provider,
                 no("declares field `run` on struct `Stamp` with type `afkd.Run`; a type is int, \
-                    float, bool, str, duration, time, list[T], map[str, T] or T?"),
+                    float, bool, str, duration, time, list[T], map[str, T], T? or a type it \
+                    declares (Stamp)"),
             ),
             (
                 action("note", "returns = \"afkd.Run\"\n"),
@@ -1958,9 +2033,10 @@ mod tests {
                 "declares setting `pick_from` on kind `card` with `values`, but its type \
                  `map[enum]` is not an enum",
             ),
+            // A list holds a list, but `?` ends the whole type, never an item.
             (
-                "type = \"list[list[int]]\"",
-                "declares setting `pick_from` on kind `card` with type `list[list[int]]`; a \
+                "type = \"list[list[int]?]\"",
+                "declares setting `pick_from` on kind `card` with type `list[list[int]?]`; a \
                  type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?",
             ),
             (
@@ -2065,9 +2141,9 @@ mod tests {
                  plugin's map is keyed by str: write `map[str, str]`",
             ),
             (
-                "type = \"list[list[int]]\"",
-                "declares setting `pick_from` on kind `card` with type `list[list[int]]`; a \
-                 type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?",
+                "type = \"list[list[enum]]\"\nvalues = [\"Top\"]",
+                "declares setting `pick_from` on kind `card` with `values`, but its type \
+                 `list[list[enum]]` is not an enum",
             ),
             (
                 "type = \"Result[int, str]\"",
@@ -2193,7 +2269,7 @@ mod tests {
             min: i64::MIN,
             max: i64::MAX,
         };
-        let workspace = Arc::new(StructSchema {
+        let workspace = StructSchema {
             install: "@test/tracker".into(),
             name: "Workspace".into(),
             fields: vec![
@@ -2222,8 +2298,9 @@ mod tests {
                     secret: false,
                 },
             ],
-        });
-        let ws = || ValueType::PluginStruct(Arc::clone(&workspace));
+        };
+        let table = StructTable::new("@test/tracker", [workspace]);
+        let ws = || ValueType::PluginStruct(table.struct_type("Workspace").unwrap());
         let schema = &read.schema;
         assert_eq!(
             schema.enums,
@@ -2232,10 +2309,7 @@ mod tests {
                 ("State_Type".to_owned(), Arc::clone(&state)),
             ])
         );
-        assert_eq!(
-            schema.structs,
-            BTreeMap::from([("Workspace".to_owned(), Arc::clone(&workspace))])
-        );
+        assert_eq!(schema.structs, table);
         assert_eq!(
             schema.handles["Issue"].fields,
             BTreeMap::from([
@@ -2442,7 +2516,7 @@ mod tests {
             max: i64::MAX,
         };
         let priority = || ValueType::DeclaredEnum(Arc::clone(&schema.enums["Priority"]));
-        let window = || ValueType::PluginStruct(Arc::clone(&schema.structs["Window"]));
+        let window = || ValueType::PluginStruct(schema.structs.struct_type("Window").unwrap());
         let issue = handle_type("Issue");
 
         // An optional's checked type is the optional of its own, so `nil`, a check and `??`
@@ -2604,7 +2678,7 @@ mod tests {
                 handle("Card", &[("estimates", "list[int?]")]),
                 "declares field `estimates` on handle `Card` with type `list[int?]`; a type is \
                  int, float, bool, str, duration, time, list[T], map[str, T], T? or a type it \
-                 declares (Priority)",
+                 declares (Priority, Window)",
             ),
             (
                 trigger("card", &setting("since", "type = \"time\"")),
@@ -2746,6 +2820,61 @@ mod tests {
                 "declares reply field `account` on kind `scribe` with type `Workspace`, whose \
                  field `api_key` is secret; a reply is the agent's answer, never a credential",
             ),
+            // A secret nested in a struct, in a list of them or below the reply field, is held
+            // against the reply field by its path.
+            (
+                format!(
+                    "[[struct]]\nname = \"Account\"\nfield = [ {} ]\n{}",
+                    "{ name = \"owners\", type = \"list[list[Workspace]]\" }",
+                    worker("{ name = \"account\", type = \"Account?\" }")
+                ),
+                "declares reply field `account` on kind `scribe` with type `Account?`, whose \
+                 field `owners.api_key` is secret; a reply is the agent's answer, never a \
+                 credential",
+            ),
+            // A struct that reaches itself with no `?` or `list` on the way has no value.
+            (
+                "[[struct]]\nname = \"Node\"\nfield = [ { name = \"next\", type = \"Node\" } ]\n"
+                    .to_owned(),
+                "declares struct `Node` that reaches itself through `next` with no `?` or \
+                 `list` on the way; no finite value of it exists: make a field of the cycle \
+                 `T?` or `list[T]`",
+            ),
+            (
+                "[[struct]]\nname = \"Ring\"\nfield = [ { name = \"next\", type = \"Link\" } ]\n\n\
+                 [[struct]]\nname = \"Link\"\nfield = [ { name = \"back\", type = \"Ring\" } ]\n"
+                    .to_owned(),
+                "declares struct `Ring` that reaches itself through `next.back` with no `?` or \
+                 `list` on the way; no finite value of it exists: make a field of the cycle \
+                 `T?` or `list[T]`",
+            ),
+            // A default on a field that holds a struct could cycle, so there is none.
+            (
+                "[[struct]]\nname = \"Account\"\nfield = [ \
+                 { name = \"owner\", type = \"Workspace\", default = { api_key = \"k\" } } ]\n"
+                    .to_owned(),
+                "declares field `owner` on struct `Account` with a `default`, but its type \
+                 `Workspace` holds a struct; a field that holds a struct has no default, and an \
+                 optional one is `nil` when a literal leaves it out",
+            ),
+            (
+                "[[struct]]\nname = \"Account\"\nfield = [ \
+                 { name = \"peers\", type = \"list[Account]\", default = [] } ]\n"
+                    .to_owned(),
+                "declares field `peers` on struct `Account` with a `default`, but its type \
+                 `list[Account]` holds a struct; a field that holds a struct has no default, \
+                 and an optional one is `nil` when a literal leaves it out",
+            ),
+            // A struct's field is never a handle, nor a setting of a plugin a struct.
+            (
+                format!(
+                    "{}[[struct]]\nname = \"Account\"\nfield = [ {} ]\n",
+                    handle("Issue", &[("title", "str")]),
+                    "{ name = \"issue\", type = \"list[Issue]\" }"
+                ),
+                "declares field `issue` on struct `Account` with type `list[Issue]`, a list of \
+                 handles; a struct's field is never a handle",
+            ),
             (
                 claiming(&format!(
                     "{}{}",
@@ -2846,6 +2975,112 @@ mod tests {
             problem_as(&types, "@acme/kanban", PluginShape::Companion),
             "declares kinds, actions, withables, handle types, enums or structs, but its shape \
              is `companion`; only a `provider` provides them"
+        );
+    }
+
+    #[test]
+    fn a_plugins_structs_nest_and_its_lists_hold_lists() {
+        // A struct's or a handle's field may be one of the plugin's structs, its own included,
+        // bare, optional or in a list; a struct is known before it is declared; and a list holds
+        // a list wherever a type is written: a parameter, a `returns`, a setting.
+        let tables = format!(
+            "[[struct]]\nname = \"Message\"\nfield = [\n\
+               {{ name = \"text\", type = \"str\" }},\n\
+               {{ name = \"chat\", type = \"Chat\" }},\n\
+               {{ name = \"reply_to_message\", type = \"Message?\" }},\n\
+               {{ name = \"photo\", type = \"list[PhotoSize]?\" }},\n\
+             ]\n\n\
+             [[struct]]\nname = \"Chat\"\nfield = [\n\
+               {{ name = \"id\", type = \"int\" }},\n\
+               {{ name = \"pinned\", type = \"Message?\" }},\n\
+             ]\n\n\
+             [[struct]]\nname = \"PhotoSize\"\nfield = [ {{ name = \"file_id\", type = \"str\" }} ]\n\n\
+             [[struct]]\nname = \"Button\"\nfield = [ {{ name = \"text\", type = \"str\" }} ]\n\n\
+             {}{}{}{}",
+            handle("Update", &[("message", "Message")]),
+            kind(
+                "update",
+                "trigger",
+                &format!(
+                    "main = true\nclaims = true\n{}{}",
+                    setting("keyboard", "type = \"list[list[Button]]?\""),
+                    slot("on_run", "", &[("run", "afkd.Run"), ("update", "Update")])
+                )
+            ),
+            action(
+                "send",
+                &param("keyboard", "type = \"list[list[Button]]\"\nrequired = true")
+            ),
+            action(
+                "photos",
+                &format!(
+                    "returns = \"list[list[PhotoSize]]\"\n{}",
+                    param("id", "type = \"str\"\nrequired = true")
+                )
+            ),
+        );
+        let read = read(
+            &format!("{HEADER}{tables}"),
+            "@acme/kanban",
+            PluginShape::Provider,
+        )
+        .unwrap_or_else(|problem| panic!("{tables} was refused: {problem}"));
+        let schema = &read.schema;
+        let message = schema.structs.struct_type("Message").unwrap();
+        let reply = message.named_field_type("reply_to_message").unwrap();
+        assert_eq!(
+            reply,
+            optional(ValueType::PluginStruct(message.clone())),
+            "a struct's own type is the type of its reply, however far it is walked"
+        );
+        assert_eq!(
+            message.named_field_type("chat"),
+            Some(ValueType::PluginStruct(
+                schema.structs.struct_type("Chat").unwrap()
+            ))
+        );
+        assert_eq!(
+            message.named_field_type("photo"),
+            Some(optional(ValueType::list(ValueType::PluginStruct(
+                schema.structs.struct_type("PhotoSize").unwrap()
+            ))))
+        );
+        // The stored field names the struct by reference, which holds no struct.
+        assert_eq!(
+            message.field("chat").map(|field| &field.ty),
+            Some(&ValueType::StructRef {
+                install: "@acme/kanban".into(),
+                name: "Chat".into()
+            })
+        );
+        assert_eq!(
+            schema.handles["Update"].fields["message"],
+            ValueType::PluginStruct(message)
+        );
+        let button = || ValueType::PluginStruct(schema.structs.struct_type("Button").unwrap());
+        let keyboard = ValueType::list(ValueType::list(button()));
+        assert_eq!(
+            schema.actions["send"].params[0].ty,
+            ParamType::Value(keyboard.clone())
+        );
+        assert_eq!(
+            schema.triggers["update"].settings.key("keyboard"),
+            Some(&Key::new("keyboard", optional(keyboard)))
+        );
+        assert_eq!(
+            schema.actions["photos"].returns,
+            Some(ParamType::Value(ValueType::list(ValueType::list(
+                ValueType::PluginStruct(schema.structs.struct_type("PhotoSize").unwrap())
+            ))))
+        );
+        assert_eq!(
+            schema.actions["photos"].returns.as_ref().map(ParamType::ty),
+            Some(Type::List(Box::new(Type::List(Box::new(
+                Type::PluginStruct {
+                    install: "@acme/kanban".into(),
+                    name: "PhotoSize".into(),
+                }
+            )))))
         );
     }
 }

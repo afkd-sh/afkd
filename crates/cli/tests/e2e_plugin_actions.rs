@@ -40,6 +40,12 @@
 //! `list[str]` of urls, an `int?` it answers `null`, a `time` in unix milliseconds, and an
 //! `int` it answers with a string, which the config reads as the list, `nil`, a time and the
 //! call's `Err`.
+//!
+//! A seventh, `@test/bot`, nests its structs: a handle's `message` holds a `Chat` and the
+//! `Message?` it replies to, a keyboard is a `list[list[Button]]`, and a `Workspace` holds an
+//! `Account` whose `token` is secret. Its two units, with and without a reply, are read down
+//! their fields, a message whose `chat.id` is a string is the call's `Err` naming the path,
+//! and the nested token is `***` wherever afkd prints it.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
@@ -1379,5 +1385,354 @@ fn an_action_returns_a_list_a_nil_a_time_and_a_malformed_value() {
         asked,
         ["links", "estimate", "opened", "size"],
         "run.log=\n{log}\nstderr=\n{said}"
+    );
+}
+
+/// `@test/bot`'s proto 2 manifest: a `Message` that holds its `Chat`, declared after it, and
+/// the `Message?` it replies to; an `Account` whose `token` is secret, held by a `Workspace`;
+/// a handle `Update` whose field is a `Message`; a claiming trigger kind passed one; and four
+/// actions: `send` takes a `list[list[Button]]` and answers a `Message`, `photos` answers a
+/// `list[list[PhotoSize]]`, `bad` answers a `Message` its plugin gets wrong, and `whoami`
+/// takes the `Workspace`.
+const BOT_MANIFEST: &str = r#"name = "@test/bot"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-bot"
+exec = "afkd-bot"
+
+[[struct]]
+name = "Message"
+field = [
+  { name = "text", type = "str?" },
+  { name = "chat", type = "Chat" },
+  { name = "reply_to_message", type = "Message?" },
+]
+
+[[struct]]
+name = "Chat"
+field = [ { name = "id", type = "int" }, { name = "title", type = "str?" } ]
+
+[[struct]]
+name = "PhotoSize"
+field = [ { name = "file_id", type = "str" } ]
+
+[[struct]]
+name = "Button"
+field = [ { name = "text", type = "str" } ]
+
+[[struct]]
+name = "Account"
+field = [ { name = "login", type = "str" }, { name = "token", type = "str", secret = true } ]
+
+[[struct]]
+name = "Workspace"
+field = [ { name = "name", type = "str" }, { name = "owner", type = "Account" } ]
+
+[[handle]]
+name = "Update"
+field = [ { name = "message", type = "Message" } ]
+
+[[kind]]
+name = "update"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "update", type = "Update" } ]
+
+[[action]]
+name = "send"
+returns = "Message"
+param = [
+  { name = "chat", type = "Chat", required = true },
+  { name = "keyboard", type = "list[list[Button]]", required = true },
+]
+
+[[action]]
+name = "photos"
+returns = "list[list[PhotoSize]]"
+param = [ { name = "chat", type = "Chat", required = true } ]
+
+[[action]]
+name = "bad"
+returns = "Message"
+param = [ { name = "chat", type = "Chat", required = true } ]
+
+[[action]]
+name = "whoami"
+param = [ { name = "workspace", type = "Workspace", required = true } ]
+"#;
+
+/// The token `@test/bot`'s config builds its account with, two structs inside the argument.
+const BOT_TOKEN: &str = "btok-nested-0123456789 — 秘密";
+
+/// `@test/bot`'s executable, as careless as a plugin can be with a secret: it writes every
+/// request it reads to its stderr and logs it to `calls.jsonl`. Its first `poll` hands over a
+/// message that replies to another, its second one that replies to none, and later ones are
+/// idle; `send`, `photos` and `bad` answer as the manifest says, `bad` with a chat whose `id`
+/// is a string, and `whoami` refuses quoting the account's token it was sent.
+fn bot_exec(home: &Path) -> String {
+    let unit = |message: &serde_json::Value, id: &str| {
+        serde_json::json!({
+            "fire": true,
+            "unit": {"id": id, "key": format!("bot:{id}"), "fields": {"message": message}},
+        })
+    };
+    let replying = unit(
+        &serde_json::json!({
+            "text": "re: ship it — 了解",
+            "chat": {"id": 77, "title": "ops — 運用"},
+            "reply_to_message": {
+                "text": "ship it?",
+                "chat": {"id": 77, "title": null},
+                "reply_to_message": null,
+            },
+        }),
+        "1",
+    );
+    let alone = unit(
+        &serde_json::json!({
+            "text": null,
+            "chat": {"id": 78, "title": "dm"},
+            "reply_to_message": null,
+        }),
+        "2",
+    );
+    let sent = serde_json::json!({"ok": true, "value": {
+        "text": "Pick one — 選んで",
+        "chat": {"id": 78, "title": "dm"},
+        "reply_to_message": null,
+    }});
+    let photos = serde_json::json!({"ok": true, "value": [
+        [{"file_id": "p-1 — 写真"}, {"file_id": "p-2"}],
+        [{"file_id": "p-3"}],
+    ]});
+    let bad = serde_json::json!({"ok": true, "value": {
+        "text": "garbled",
+        "chat": {"id": "seven", "title": null},
+        "reply_to_message": null,
+    }});
+    format!(
+        r#"#!/bin/sh
+dir='{dir}'
+reply() {{ printf '%s\n' "$1"; }}
+while IFS= read -r request; do
+  printf '%s\n' "$request" >> "$dir/calls.jsonl"
+  printf 'bot read %s\n' "$request" >&2
+  call=$(printf '%s\n' "$request" | sed -n 's/^{{"call":"\([a-z_]*\)".*/\1/p')
+  case "$call" in
+    poll)
+      if [ ! -e "$dir/polled1" ]; then : > "$dir/polled1"; reply '{replying}'
+      elif [ ! -e "$dir/polled2" ]; then : > "$dir/polled2"; reply '{alone}'
+      else reply '{{"fire":false}}'; fi ;;
+    call)
+      case "$request" in
+        *'"action":"send"'*) reply '{sent}' ;;
+        *'"action":"photos"'*) reply '{photos}' ;;
+        *'"action":"bad"'*) reply '{bad}' ;;
+        *'"action":"whoami"'*)
+          token=$(printf '%s\n' "$request" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+          printf '{{"ok":false,"error":"refused %s"}}\n' "$token" ;;
+        *) reply '{{"ok":true}}' ;;
+      esac ;;
+    hello) reply '{{"ok":true,"proto":2}}' ;;
+    *) reply '{{"ok":true}}' ;;
+  esac
+done
+"#,
+        dir = home.display(),
+    )
+}
+
+/// The config over `@test/bot`: `relay`, a service of its kind that keeps its runs and prints
+/// each update, then the message it replies to, read as a local checked first, or that there is
+/// none; for the one with none it sends a keyboard, prints each photo, reads the answer to `bad`
+/// as the call's `Err`, builds a workspace around [`BOT_TOKEN`], prints its nested token and
+/// `whoami`'s refusal of it, which quotes it, and last the `Err` of `bad`, whose malformed
+/// reply latches its trigger child's wire.
+fn bot_config() -> String {
+    r#"import "afkd"; import "std:env"; import "std:int"
+
+import "@test/bot"
+
+relay :: service(bot) {
+  every        100ms
+  keep_runs    Always
+  max_attempts 1
+
+  on_run proc(run: afkd.Run, update: bot.Update) {
+    chat := update.message.chat
+    $ echo update #{int.to_str(chat.id)} #{update.message.text ?? "none"}
+    reply := update.message.reply_to_message
+    if reply != nil {
+      $ echo reply #{reply.text ?? "none"} #{int.to_str(reply.chat.id)}
+    } else {
+      $ echo no reply
+      sent := ok(bot.send(chat, [ [ bot.Button{ text: "はい — Yes" }, bot.Button{ text: "No" } ], [ bot.Button{ text: "Later" } ] ])) ?? fail("not sent")
+      $ echo sent #{sent.chat.title ?? "untitled"} #{sent.text ?? "none"}
+      photos := ok(bot.photos(chat)) ?? fail("no photos")
+      for row in photos {
+        for photo in row {
+          $ echo photo #{photo.file_id}
+        }
+      }
+      account := bot.Account{ login: "ops — 運用", token: env.get("BOT_TOKEN") ?? fail("BOT_TOKEN is unset") }
+      space := bot.Workspace{ name: "ws", owner: account }
+      $ echo owner #{space.owner.token}
+      match bot.whoami(space) {
+        Ok() => fail("whoami was not refused")
+        Err(e) => {
+          $ echo whoami #{e.message}
+        }
+      }
+      match bot.bad(chat) {
+        Ok(_m) => fail("a malformed message was accepted")
+        Err(e) => {
+          $ echo bad #{e.message}
+        }
+      }
+    }
+  }
+}
+"#
+    .to_owned()
+}
+
+#[test]
+fn a_struct_nests_in_a_handle_and_a_value_and_a_nested_secret_is_never_printed() {
+    // A handle's field is a struct that holds a struct and the one it replies to (reference
+    // §13.3): two units, with and without a reply, are read down their fields, the reply as a
+    // local checked first. A keyboard of lists of lists is sent as an array of arrays, a list
+    // of lists is answered, a message whose `chat.id` is a string is the call's `Err` naming
+    // the path and not the value, and a token two structs deep in an argument is `***` on
+    // every surface afkd writes, though the plugin echoes it to its stderr and refuses
+    // quoting it.
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let dir = home.path();
+    std::fs::create_dir_all(config_dir(dir)).expect("mk the config dir");
+    std::fs::write(daemon_afk(dir), bot_config()).expect("write config");
+    let plugin = plugins_root(dir).join("@test").join("bot");
+    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), BOT_MANIFEST).expect("write the manifest");
+    write_executable(&plugin.join("afkd-bot"), bot_exec(dir));
+    let env = [("BOT_TOKEN", BOT_TOKEN)];
+    let out = run_subcommand_args_with_env(dir, &["validate"], &env);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the config loads:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let daemon = spawn_headless_with_env(dir, &[], &env);
+    let read_all = |paths: Vec<std::path::PathBuf>| -> String {
+        paths
+            .iter()
+            .map(|path| std::fs::read_to_string(path).unwrap_or_default())
+            .collect()
+    };
+    let done = || read_all(run_logs(dir, "relay")).contains("[echo] bad ");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !done() {
+        signal_child(&daemon, libc::SIGINT);
+        let out = wait_or_kill(daemon, Duration::from_secs(10));
+        panic!(
+            "the run never reached the malformed message; log=\n{}\nstderr=\n{}",
+            std::fs::read_to_string(daemon_log(dir)).unwrap_or_default(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let runs = run_subcommand_args_with_env(dir, &["runs", "relay"], &[]);
+    let runs = String::from_utf8_lossy(&runs.stdout).into_owned();
+    let afk_trace: String = runs
+        .lines()
+        .filter(|line| line.split_whitespace().next() == Some("relay"))
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .map(|id| {
+            let out = run_subcommand_args_with_env(dir, &["trace", &format!("relay/{id}")], &[]);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        })
+        .collect();
+    signal_child(&daemon, libc::SIGINT);
+    let console = wait_or_kill(daemon, Duration::from_secs(10));
+    let console = format!(
+        "{}{}",
+        String::from_utf8_lossy(&console.stdout),
+        String::from_utf8_lossy(&console.stderr)
+    );
+    let transcript = std::fs::read_to_string(daemon_log(dir)).unwrap_or_default();
+    let log = read_all(run_logs(dir, "relay"));
+    let traces = read_all(run_traces(dir, "relay"));
+
+    // Both units were read, the reply down its own fields and the other as having none.
+    for line in [
+        "[echo] update 77 re: ship it — 了解",
+        "[echo] reply ship it? 77",
+        "[echo] update 78 none",
+        "[echo] no reply",
+        "[echo] sent dm Pick one — 選んで",
+        "[echo] photo p-1 — 写真",
+        "[echo] photo p-2",
+        "[echo] photo p-3",
+    ] {
+        assert!(log.contains(line), "{line} is missing from run.log=\n{log}");
+    }
+    // The malformed message is the call's `Err`, naming where it is wrong and not its value.
+    let bad = log
+        .lines()
+        .find(|line| line.contains("[echo] bad "))
+        .unwrap_or_else(|| panic!("the call's Err is printed:\n{log}"));
+    assert!(bad.contains("`value.chat.id`"), "{bad}");
+    assert!(!bad.contains("seven"), "{bad}");
+
+    // The keyboard crossed as an array of arrays, the chat as the object it was handed.
+    let sent: Vec<serde_json::Value> = std::fs::read_to_string(dir.join("calls.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("each logged request is one JSON line"))
+        .filter(|request: &serde_json::Value| request["action"] == "send")
+        .collect();
+    assert_eq!(sent.len(), 1, "one send was asked: {sent:?}");
+    assert_eq!(
+        sent[0]["args"],
+        serde_json::json!({
+            "chat": {"id": 78, "title": "dm"},
+            "keyboard": [[{"text": "はい — Yes"}, {"text": "No"}], [{"text": "Later"}]],
+        })
+    );
+
+    // The token, two structs deep, shows nowhere, in any part of it, and the mask stands in
+    // its place: the refusal, the echo's node and the plugin's own stderr.
+    let surfaces = [
+        ("the daemon log", &transcript),
+        ("the console", &console),
+        ("run.log", &log),
+        ("trace.jsonl", &traces),
+        ("afk runs", &runs),
+        ("afk trace", &afk_trace),
+    ];
+    for (surface, text) in surfaces {
+        for part in ["btok-nested", "0123456789"] {
+            assert!(!text.contains(part), "{surface} shows {part}:\n{text}");
+        }
+    }
+    assert!(
+        log.contains("[echo] whoami refused ***"),
+        "the refusal in run.log:\n{log}"
+    );
+    assert!(
+        log.contains("\"token\":\"***\""),
+        "the plugin's stderr:\n{log}"
+    );
+    assert!(
+        traces.contains("echo owner '***'") && afk_trace.contains("***"),
+        "the echo's node:\n{traces}\n{afk_trace}"
     );
 }

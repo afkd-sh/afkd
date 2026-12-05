@@ -1,0 +1,12 @@
+// case: fail
+// spec: 13.3
+// refused: declares field `owner` on struct `Workspace` with a `default`, but its type `Account` holds a struct; a field that holds a struct has no default, and an optional one is `nil` when a literal leaves it out
+// A struct field that holds another struct, by itself or in a list or behind a `?`, takes no
+// `default`: a `default` is a scalar, a word or a list of them. It is refused at install and at
+// load.
+import "afkd"; import "svc:manual"
+import "@test/ledger"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) { }
+}

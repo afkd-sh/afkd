@@ -4,7 +4,9 @@
 //!
 //! `nil` is `null`, and only a `T?` takes it: a field typed `T` sent as `null` is not of its
 //! type. A `time.Time` is an integer of unix milliseconds, read to the whole second. A
-//! plugin's enum member is its name, and its struct an object holding every field.
+//! plugin's enum member is its name, and its struct an object holding every field, a field that
+//! holds a struct a nested object, typed at every depth. What is wrong in a value read back is
+//! named by its path inside the value, `chat.id`, `[1][0].text` ([`JsonFault`]).
 
 use std::collections::BTreeMap;
 
@@ -27,7 +29,97 @@ pub enum FieldFault<'a> {
         json: &'a Json,
         /// Its declared type.
         ty: &'a ValueType,
+        /// What is wrong in it, and where inside it.
+        fault: JsonFault,
     },
+}
+
+/// What is wrong with a JSON value read as a type, and where inside the value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonFault {
+    /// The path from the value to what is wrong, `chat.id` or `[1][0].text`; empty when the
+    /// value itself is wrong.
+    pub path: String,
+    /// What is wrong there.
+    pub kind: JsonFaultKind,
+    /// The type the value there was to be, for a [`JsonFaultKind::Mistyped`] one.
+    pub expected: Option<Box<ValueType>>,
+}
+
+/// What is wrong at the end of a [`JsonFault`]'s path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonFaultKind {
+    /// The value is not of the type: another kind of JSON, `null` for a type that is not
+    /// optional, a number out of range, a word the enum lacks.
+    Mistyped,
+    /// A struct's field the object leaves out.
+    Missing,
+    /// A field the struct does not declare.
+    Undeclared,
+}
+
+impl JsonFault {
+    /// The value itself is not of type `ty`.
+    fn mistyped(ty: &ValueType) -> Self {
+        Self {
+            path: String::new(),
+            kind: JsonFaultKind::Mistyped,
+            expected: Some(Box::new(ty.clone())),
+        }
+    }
+
+    /// `name`, a field of the struct being read, is `kind`.
+    fn field(name: &str, kind: JsonFaultKind) -> Self {
+        Self {
+            path: name.to_owned(),
+            kind,
+            expected: None,
+        }
+    }
+
+    /// The fault as it is when the value it was found in is of type `ty`: a value that is
+    /// itself wrong is wrong as `ty`, not as what `ty` wraps.
+    fn of_type(mut self, ty: &ValueType) -> Self {
+        if self.path.is_empty() && self.kind == JsonFaultKind::Mistyped {
+            self.expected = Some(Box::new(ty.clone()));
+        }
+        self
+    }
+
+    /// The fault, found in the value that is struct field `name` of the one being read.
+    fn under_field(mut self, name: &str) -> Self {
+        self.path = joined(name, &self.path);
+        self
+    }
+
+    /// The fault, found in item `index` of the list being read.
+    fn under_index(mut self, index: usize) -> Self {
+        self.path = joined(&format!("[{index}]"), &self.path);
+        self
+    }
+
+    /// The fault, found in the value at `key` of the map being read.
+    fn under_key(mut self, key: &str) -> Self {
+        self.path = joined(&format!("[{key:?}]"), &self.path);
+        self
+    }
+
+    /// The path from `root`, the name of the value the fault was found in: `message.chat.id`,
+    /// or `root` alone when the value itself is wrong.
+    #[must_use]
+    pub fn rooted(&self, root: &str) -> String {
+        joined(root, &self.path)
+    }
+}
+
+/// The path `rest` inside the value at `head`: a field's name follows a dot, an index or a key
+/// follows the value directly.
+fn joined(head: &str, rest: &str) -> String {
+    if rest.is_empty() || rest.starts_with('[') {
+        format!("{head}{rest}")
+    } else {
+        format!("{head}.{rest}")
+    }
 }
 
 /// `sent`, a handle's `fields` as a plugin wrote them, typed against `declared`: each field
@@ -44,7 +136,12 @@ pub fn typed_fields<'a>(
     let mut fields = BTreeMap::new();
     for (name, json) in sent {
         let ty = declared.get(name).ok_or(FieldFault::Undeclared(name))?;
-        let value = from_json(json, ty).ok_or(FieldFault::Mistyped { name, json, ty })?;
+        let value = read_json(json, ty).map_err(|fault| FieldFault::Mistyped {
+            name,
+            json,
+            ty,
+            fault,
+        })?;
         fields.insert(name.clone(), value);
     }
     Ok(fields)
@@ -73,11 +170,10 @@ pub fn to_json(value: &Value, ty: &ValueType) -> Option<Json> {
                 return None;
             }
             Json::Object(
-                of.fields
-                    .iter()
-                    .map(|field| {
+                of.fields()
+                    .map(|(field, ty)| {
                         let value = fields.get(&field.name).or(field.default.as_ref())?;
-                        Some((field.name.clone(), to_json(value, &field.ty)?))
+                        Some((field.name.clone(), to_json(value, &ty)?))
                     })
                     .collect::<Option<_>>()?,
             )
@@ -109,9 +205,21 @@ pub fn to_json(value: &Value, ty: &ValueType) -> Option<Json> {
 /// `json` read back as a value of type `ty`, [`to_json`]'s inverse.
 #[must_use]
 pub fn from_json(json: &Json, ty: &ValueType) -> Option<Value> {
-    Some(match (ty, json) {
+    read_json(json, ty).ok()
+}
+
+/// `json` read back as a value of type `ty`, [`to_json`]'s inverse, typed at every depth.
+///
+/// # Errors
+///
+/// Returns where inside `json` it is not a value of `ty`, and how: the wrong type, a struct's
+/// field it leaves out, or one the struct does not declare.
+pub fn read_json(json: &Json, ty: &ValueType) -> Result<Value, JsonFault> {
+    Ok(match (ty, json) {
         (ValueType::Optional(..), Json::Null) => Value::Nil,
-        (ValueType::Optional(item, _), json) => from_json(json, item)?,
+        (ValueType::Optional(item, _), json) => {
+            read_json(json, item).map_err(|fault| fault.of_type(ty))?
+        }
         (ValueType::Str(_), Json::String(text)) => Value::Str(text.clone()),
         (ValueType::Enum(words), Json::String(word)) if words.contains(word) => {
             Value::Str(word.clone())
@@ -126,51 +234,66 @@ pub fn from_json(json: &Json, ty: &ValueType) -> Option<Value> {
         // when it holds none: a default fills only a literal in code, never what a plugin
         // left out.
         (ValueType::PluginStruct(of), Json::Object(entries)) => {
-            if entries.keys().any(|name| of.field(name).is_none()) {
-                return None;
+            let mut fields = Entries::new();
+            for (field, ty) in of.fields() {
+                let Some(json) = entries.get(&field.name) else {
+                    return Err(JsonFault::field(&field.name, JsonFaultKind::Missing));
+                };
+                let value = read_json(json, &ty).map_err(|fault| fault.under_field(&field.name))?;
+                fields.insert(field.name.clone(), value);
             }
-            Value::Map(
-                of.fields
-                    .iter()
-                    .map(|field| {
-                        let json = entries.get(&field.name)?;
-                        Some((field.name.clone(), from_json(json, &field.ty)?))
-                    })
-                    .collect::<Option<Entries>>()?,
-            )
+            if let Some(name) = entries.keys().find(|name| of.field(name).is_none()) {
+                return Err(JsonFault::field(name, JsonFaultKind::Undeclared));
+            }
+            Value::Map(fields)
         }
-        (ValueType::Or(base, _), json) => from_json(json, base)?,
-        (ValueType::Int { min, max }, Json::Number(n)) => {
-            Value::Int(n.as_i64().filter(|n| (min..=max).contains(&n))?)
+        (ValueType::Or(base, _), json) => {
+            read_json(json, base).map_err(|fault| fault.of_type(ty))?
         }
+        (ValueType::Int { min, max }, Json::Number(n)) => Value::Int(
+            n.as_i64()
+                .filter(|n| (min..=max).contains(&n))
+                .ok_or_else(|| JsonFault::mistyped(ty))?,
+        ),
         // JSON has one number type, so a whole number reads as a float too: `4` is `4.0`.
-        (ValueType::Float, Json::Number(n)) => Value::Float(Float::new(n.as_f64()?)?),
+        (ValueType::Float, Json::Number(n)) => Value::Float(
+            n.as_f64()
+                .and_then(Float::new)
+                .ok_or_else(|| JsonFault::mistyped(ty))?,
+        ),
         (ValueType::Bool, Json::Bool(b)) => Value::Bool(*b),
-        (ValueType::Duration, Json::Number(n)) => {
-            Value::Duration(n.as_i64().filter(|ms| *ms >= 0)?)
-        }
+        (ValueType::Duration, Json::Number(n)) => Value::Duration(
+            n.as_i64()
+                .filter(|ms| *ms >= 0)
+                .ok_or_else(|| JsonFault::mistyped(ty))?,
+        ),
         // A time holds whole seconds, so the milliseconds past the second are dropped, before
         // the epoch as after it.
         (ValueType::Time, Json::Number(n)) => Value::Time {
             unix: n
                 .as_i64()
                 .map(|ms| ms.div_euclid(1000))
-                .filter(|seconds| UNIX_SECONDS.contains(seconds))?,
+                .filter(|seconds| UNIX_SECONDS.contains(seconds))
+                .ok_or_else(|| JsonFault::mistyped(ty))?,
             text: None,
         },
         (ValueType::List(item), Json::Array(items)) => Value::List(
             items
                 .iter()
-                .map(|json| from_json(json, item))
-                .collect::<Option<_>>()?,
+                .enumerate()
+                .map(|(at, json)| read_json(json, item).map_err(|fault| fault.under_index(at)))
+                .collect::<Result<_, _>>()?,
         ),
         (ValueType::Map(item, _), Json::Object(entries)) => Value::Map(
             entries
                 .iter()
-                .map(|(key, json)| Some((key.clone(), from_json(json, item)?)))
-                .collect::<Option<Entries>>()?,
+                .map(|(key, json)| {
+                    let value = read_json(json, item).map_err(|fault| fault.under_key(key))?;
+                    Ok((key.clone(), value))
+                })
+                .collect::<Result<Entries, JsonFault>>()?,
         ),
-        _ => return None,
+        _ => return Err(JsonFault::mistyped(ty)),
     })
 }
 
@@ -180,7 +303,6 @@ mod tests {
     use crate::schema::MapKeys;
     use crate::types::Type;
     use serde_json::json;
-    use std::sync::Arc;
 
     fn text(t: &str) -> Value {
         Value::Str(t.into())
@@ -206,7 +328,12 @@ mod tests {
             crate::PluginShape::Provider,
         )
         .expect("the @test/tracker stand-in reads");
-        ValueType::PluginStruct(Arc::clone(&read.schema.structs["Workspace"]))
+        ValueType::PluginStruct(
+            read.schema
+                .structs
+                .struct_type("Workspace")
+                .expect("the stand-in declares Workspace"),
+        )
     }
 
     #[test]
@@ -348,6 +475,150 @@ mod tests {
                 "team": null, "watch": ["Urgent"]})
             )
         );
+    }
+
+    /// `@test/bot`'s `Message`, which holds a `Chat` and its own reply, and the keyboard of
+    /// `list[list[Button]]` its `send` takes.
+    fn bot() -> crate::schema::PluginSchema {
+        let manifest = "name = \"@test/bot\"\nversion = \"0.1.0\"\nproto = 2\n\
+            shape = \"provider\"\nexec = \"afkd-test-bot\"\n\n\
+            [[struct]]\nname = \"Message\"\n\
+            [[struct.field]]\nname = \"text\"\ntype = \"str\"\n\
+            [[struct.field]]\nname = \"chat\"\ntype = \"Chat\"\n\
+            [[struct.field]]\nname = \"reply_to_message\"\ntype = \"Message?\"\n\n\
+            [[struct]]\nname = \"Chat\"\n\
+            [[struct.field]]\nname = \"id\"\ntype = \"int\"\n\n\
+            [[struct]]\nname = \"Button\"\n\
+            [[struct.field]]\nname = \"text\"\ntype = \"str\"\n\n\
+            [[action]]\nname = \"send\"\n\
+            [[action.param]]\nname = \"keyboard\"\ntype = \"list[list[Button]]\"\n\
+            required = true\n";
+        crate::manifest::read(manifest, "@test/bot", crate::PluginShape::Provider)
+            .expect("the bot manifest reads")
+            .schema
+    }
+
+    fn struct_of(schema: &crate::schema::PluginSchema, name: &str) -> ValueType {
+        ValueType::PluginStruct(schema.structs.struct_type(name).expect("declared"))
+    }
+
+    #[test]
+    fn a_recursive_message_and_a_list_of_lists_round_trip_as_nested_json() {
+        let schema = bot();
+        let message = struct_of(&schema, "Message");
+        let chat = |id: i64| Value::Map(Entries::from([("id".to_owned(), Value::Int(id))]));
+        let value = Value::Map(Entries::from([
+            ("text".to_owned(), text("こんにちは")),
+            ("chat".to_owned(), chat(-1001)),
+            (
+                "reply_to_message".to_owned(),
+                Value::Map(Entries::from([
+                    ("text".to_owned(), text("元")),
+                    ("chat".to_owned(), chat(-1001)),
+                    ("reply_to_message".to_owned(), Value::Nil),
+                ])),
+            ),
+        ]));
+        let want = json!({"text": "こんにちは", "chat": {"id": -1001},
+            "reply_to_message": {"text": "元", "chat": {"id": -1001}, "reply_to_message": null}});
+        assert_eq!(to_json(&value, &message), Some(want.clone()));
+        assert_eq!(from_json(&want, &message), Some(value));
+
+        let keyboard = param_type(&schema, "send");
+        let rows = Value::List(vec![
+            Value::List(vec![button("はい"), button("いいえ")]),
+            Value::List(vec![]),
+            Value::List(vec![button("⏎")]),
+        ]);
+        let json = json!([[{"text": "はい"}, {"text": "いいえ"}], [], [{"text": "⏎"}]]);
+        assert_eq!(to_json(&rows, &keyboard), Some(json.clone()));
+        assert_eq!(from_json(&json, &keyboard), Some(rows));
+    }
+
+    /// A `Button` as a nested struct reads back.
+    fn button(label: &str) -> Value {
+        Value::Map(Entries::from([("text".to_owned(), text(label))]))
+    }
+
+    /// The type of the first parameter of an action.
+    fn param_type(schema: &crate::schema::PluginSchema, action: &str) -> ValueType {
+        match &schema.actions[action].params[0].ty {
+            crate::schema::ParamType::Value(ty) => ty.clone(),
+            other => panic!("a value parameter, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_fault_names_its_path_inside_the_value() {
+        let schema = bot();
+        let message = struct_of(&schema, "Message");
+        let keyboard = param_type(&schema, "send");
+        let fault = |json: Json, ty: &ValueType| {
+            let fault = read_json(&json, ty).expect_err("a fault");
+            (fault.path, fault.kind)
+        };
+        let at = |path: &str, kind| (path.to_owned(), kind);
+
+        // A nested id of another type, however deep the message sits in its replies.
+        let sent = json!({"text": "t", "chat": {"id": "7"}, "reply_to_message": null});
+        assert_eq!(
+            fault(sent, &message),
+            at("chat.id", JsonFaultKind::Mistyped)
+        );
+        let sent = json!({"text": "t", "chat": {"id": 7},
+            "reply_to_message": {"text": "u", "chat": {"id": 1.5}, "reply_to_message": null}});
+        assert_eq!(
+            fault(sent, &message),
+            at("reply_to_message.chat.id", JsonFaultKind::Mistyped)
+        );
+        // A field a nested object leaves out, and one it adds.
+        let sent = json!({"text": "t", "chat": {}, "reply_to_message": null});
+        assert_eq!(fault(sent, &message), at("chat.id", JsonFaultKind::Missing));
+        let sent = json!({"text": "t", "chat": {"id": 7, "title": "x"}, "reply_to_message": null});
+        assert_eq!(
+            fault(sent, &message),
+            at("chat.title", JsonFaultKind::Undeclared)
+        );
+        // Where in a list of lists, and the value itself.
+        let sent = json!([[{"text": "a"}], [{"text": "b"}, {"text": 9}]]);
+        assert_eq!(
+            fault(sent, &keyboard),
+            at("[1][1].text", JsonFaultKind::Mistyped)
+        );
+        assert_eq!(
+            fault(json!([{"text": "a"}]), &keyboard),
+            at("[0]", JsonFaultKind::Mistyped)
+        );
+        assert_eq!(
+            fault(json!("a"), &keyboard),
+            at("", JsonFaultKind::Mistyped)
+        );
+
+        // What the value there was to be, an optional one as it is written.
+        let sent = json!({"text": "t", "chat": {"id": 7}, "reply_to_message": 3});
+        let wrong = read_json(&sent, &message).expect_err("a fault");
+        assert_eq!(
+            wrong.expected.map(|ty| ty.checked().to_string()).as_deref(),
+            Some("bot.Message?")
+        );
+        // The fault read from the field a plugin sent it as.
+        let wrong = |path: &str| JsonFault {
+            path: path.to_owned(),
+            kind: JsonFaultKind::Mistyped,
+            expected: None,
+        };
+        assert_eq!(wrong("chat.id").rooted("message"), "message.chat.id");
+        assert_eq!(wrong("[1][0].text").rooted("value"), "value[1][0].text");
+        assert_eq!(wrong("").rooted("value"), "value");
+        let declared = BTreeMap::from([("message".to_owned(), message)]);
+        let sent = json!({"message": {"text": "t", "chat": {"id": "7"}, "reply_to_message": null}});
+        let Json::Object(sent) = sent else {
+            unreachable!("an object")
+        };
+        let Err(FieldFault::Mistyped { name, fault, .. }) = typed_fields(&sent, &declared) else {
+            panic!("a mistyped field");
+        };
+        assert_eq!(fault.rooted(name), "message.chat.id");
     }
 
     #[test]

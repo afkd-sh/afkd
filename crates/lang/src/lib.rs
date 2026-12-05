@@ -110,7 +110,7 @@ pub use resolve::{
 };
 pub use schema::{
     CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,
-    Schemas, Secrets, StructField, StructSchema, ValueType,
+    Schemas, Secrets, StructField, StructSchema, StructTable, StructType, ValueType,
 };
 pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};

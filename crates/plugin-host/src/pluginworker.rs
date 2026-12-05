@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use afkd_engine::context::RunContext;
 use afkd_engine::log::LogStream;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
-use afkd_lang::schema::wire::from_json;
+use afkd_lang::schema::wire::read_json;
 use afkd_lang::schema::ValueType;
 use afkd_lang::{Entries, Float, Value};
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
@@ -186,13 +186,21 @@ impl PluginWorker {
         for (name, ty) in &self.reply {
             let value = match reported.get(name) {
                 None => blank(ty),
-                Some(json) => from_json(json, ty).ok_or_else(|| {
-                    self.fault(format!(
-                        "it wrote a malformed outcome envelope: it reported reply field \
-                         `{name}` as {}, and its manifest declares it {}",
-                        pluginaction::mistyped(json, ty),
-                        pluginaction::spelled(ty)
-                    ))
+                Some(json) => read_json(json, ty).map_err(|fault| {
+                    let problem = if ty.names_struct() {
+                        format!(
+                            "it reported reply field `{name}` whose {}",
+                            pluginaction::fault_clause(name, &fault)
+                        )
+                    } else {
+                        format!(
+                            "it reported reply field `{name}` as {}, and its manifest declares \
+                             it {}",
+                            clipped(json),
+                            pluginaction::spelled(ty)
+                        )
+                    };
+                    self.fault(format!("it wrote a malformed outcome envelope: {problem}"))
                 })?,
             };
             fields.insert(name.clone(), value);
@@ -222,10 +230,9 @@ fn blank(ty: &ValueType) -> Value {
             Value::Str(members.members.first().cloned().unwrap_or_default())
         }
         ValueType::PluginStruct(of) => Value::Map(
-            of.fields
-                .iter()
-                .map(|field| {
-                    let value = field.default.clone().unwrap_or_else(|| blank(&field.ty));
+            of.fields()
+                .map(|(field, ty)| {
+                    let value = field.default.clone().unwrap_or_else(|| blank(&ty));
                     (field.name.clone(), value)
                 })
                 .collect(),
@@ -1573,8 +1580,7 @@ main = true
             ),
             (
                 r#"{"meta":{"by":"x"}}"#,
-                "it reported reply field `meta` as an echoer.Meta missing field `level`, and its \
-                 manifest declares it echoer.Meta",
+                "it reported reply field `meta` whose `meta.level` is missing",
             ),
         ] {
             match run(&format!(
@@ -1584,6 +1590,96 @@ main = true
                     assert!(sentence.ends_with(problem), "{sentence}");
                 }
                 other => panic!("{fields} must be a malformed envelope, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_nested_or_recursive_reply_field_is_typed_by_path_and_left_out_it_ends() {
+        // A reply field's struct may hold a struct, and itself through a `?` (reference §13.3):
+        // left out it reads as each field's zero, a recursive link `nil`, which ends; a value of
+        // the wrong type deep inside it names its path, and never quotes the value.
+        let manifest = MANIFEST_V2.replace(
+            "[[kind]]\nname = \"echoer\"",
+            "[[struct]]\nname = \"Thread\"\nfield = [ { name = \"title\", type = \"str\" }, \
+             { name = \"parent\", type = \"Thread?\" }, { name = \"author\", type = \"Person\" }, \
+             { name = \"replies\", type = \"list[list[Thread]]\" } ]\n\n\
+             [[struct]]\nname = \"Person\"\nfield = [ { name = \"name\", type = \"str\" }, \
+             { name = \"age\", type = \"int\" } ]\n\n\
+             [[kind]]\nname = \"echoer\"",
+        ) + "\n  [[kind.reply]]\n  name = \"thread\"\n  type = \"Thread\"\n";
+        let run = |envelope: &str| {
+            let root = tempfile::tempdir().expect("tempdir");
+            let decl = v2_plugin_dir_of(root.path(), &answering(envelope), &manifest);
+            worker(&decl).run(&v2_task(root.path()))
+        };
+        let Ok(RunOutcome::Finished { fields, .. }) =
+            run(r#"{"outcome":"finished","proto":2,"text":"ok"}"#)
+        else {
+            panic!("a bare reply reads");
+        };
+        assert_eq!(
+            fields["thread"],
+            Value::Map(Entries::from([
+                ("title".to_owned(), Value::Str(String::new())),
+                ("parent".to_owned(), Value::Nil),
+                (
+                    "author".to_owned(),
+                    Value::Map(Entries::from([
+                        ("name".to_owned(), Value::Str(String::new())),
+                        ("age".to_owned(), Value::Int(0)),
+                    ]))
+                ),
+                ("replies".to_owned(), Value::List(Vec::new())),
+            ]))
+        );
+        let person = |age: &str| format!(r#"{{"name":"秘密","age":{age}}}"#);
+        let thread = |parent: &str, replies: &str, age: &str| {
+            format!(
+                r#"{{"title":"t","parent":{parent},"author":{},"replies":{replies}}}"#,
+                person(age)
+            )
+        };
+        let envelope = |thread: String| {
+            format!(
+                r#"{{"outcome":"finished","proto":2,"text":"ok","fields":{{"thread":{thread}}}}}"#
+            )
+        };
+        let deep = thread("null", "[]", "2");
+        let Ok(RunOutcome::Finished { fields, .. }) =
+            run(&envelope(thread(&deep, &format!("[[{deep}]]"), "1")))
+        else {
+            panic!("a nested reply reads");
+        };
+        let Value::Map(read) = &fields["thread"] else {
+            panic!("a thread is a map: {:?}", fields["thread"]);
+        };
+        assert!(matches!(&read["parent"], Value::Map(parent) if parent["parent"] == Value::Nil));
+        assert!(matches!(&read["replies"], Value::List(rows) if rows.len() == 1));
+        for (reply, path) in [
+            (
+                thread(&thread("null", "[]", "\"old\""), "[]", "1"),
+                "`thread.parent.author.age` is not an int",
+            ),
+            (
+                thread(
+                    "null",
+                    &format!("[[{deep}, {}]]", thread("null", "[]", "true")),
+                    "1",
+                ),
+                "`thread.replies[0][1].author.age` is not an int",
+            ),
+        ] {
+            match run(&envelope(reply)) {
+                Err(WorkerError::Unavailable(sentence)) => {
+                    assert!(
+                        sentence
+                            .ends_with(&format!("it reported reply field `thread` whose {path}")),
+                        "{sentence}"
+                    );
+                    assert!(!sentence.contains("秘密"), "no value is quoted: {sentence}");
+                }
+                other => panic!("{path} must be a malformed envelope, got {other:?}"),
             }
         }
     }

@@ -192,10 +192,42 @@ pub enum ValueType {
     DeclaredEnum(Arc<EnumType>),
     /// A value of a struct a plugin declares (§16.3): a literal or a constant of it in code
     /// and in a setting, an object holding every field on the wire.
-    PluginStruct(Arc<StructSchema>),
+    PluginStruct(StructType),
+    /// A struct a plugin declares, as a stored [`StructField::ty`] names it: by its install and
+    /// name, rooted nowhere. A struct may hold itself, so a stored field never owns the struct
+    /// it names; [`StructType::field_type`] roots the name against the table it was read from,
+    /// as a [`Self::PluginStruct`]. A site's type is never this.
+    StructRef {
+        /// The plugin's install name, `@scope/name`.
+        install: String,
+        /// The struct's name.
+        name: String,
+    },
 }
 
 impl ValueType {
+    /// The struct a value of this type is, or holds as its optional value, its list's item or
+    /// its map's value, at any depth of those; `None` for a type that holds none.
+    #[must_use]
+    pub fn held_struct(&self) -> Option<&StructType> {
+        match self {
+            Self::PluginStruct(of) => Some(of),
+            Self::List(item) | Self::Map(item, _) | Self::Optional(item, _) => item.held_struct(),
+            _ => None,
+        }
+    }
+
+    /// Whether this type, as a stored field writes it, names a struct, bare, optional, or as a
+    /// list's item or a map's value, at any depth of those.
+    #[must_use]
+    pub fn names_struct(&self) -> bool {
+        match self {
+            Self::PluginStruct(_) | Self::StructRef { .. } => true,
+            Self::List(item) | Self::Map(item, _) | Self::Optional(item, _) => item.names_struct(),
+            _ => false,
+        }
+    }
+
     /// A string that may be any text.
     #[must_use]
     pub fn string() -> Self {
@@ -249,8 +281,12 @@ impl ValueType {
             Self::Unread => Type::Unknown,
             Self::DeclaredEnum(e) => Type::Enum(Arc::clone(e)),
             Self::PluginStruct(of) => Type::PluginStruct {
-                install: of.install.clone(),
-                name: of.name.clone(),
+                install: of.install().to_owned(),
+                name: of.name().to_owned(),
+            },
+            Self::StructRef { install, name } => Type::PluginStruct {
+                install: install.clone(),
+                name: name.clone(),
             },
             Self::Enum(_) | Self::Instances | Self::Slot(_) => return None,
         })
@@ -486,7 +522,7 @@ pub struct PluginSchema {
     /// The enums it declares, by name (§16.3): `tracker.Priority`.
     pub enums: BTreeMap<String, Arc<EnumType>>,
     /// The structs it declares, by name (§16.3): `tracker.Workspace`.
-    pub structs: BTreeMap<String, Arc<StructSchema>>,
+    pub structs: StructTable,
 }
 
 /// The fields every handle has, whatever its plugin declares: the plugin's own `id` for the
@@ -500,9 +536,242 @@ pub struct HandleSchema {
     pub fields: BTreeMap<String, ValueType>,
 }
 
+/// The structs one plugin declares, by name, shared by every [`StructType`] rooted in it: cheap
+/// to clone. A stored field names another struct by [`ValueType::StructRef`], so the table
+/// holds no cycle however the structs refer to each other.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StructTable {
+    /// The plugin's install name, `@scope/name`.
+    install: String,
+    structs: Arc<BTreeMap<String, StructSchema>>,
+}
+
+impl StructTable {
+    /// The table of plugin `install`'s `structs`, each by its name.
+    #[must_use]
+    pub fn new(install: &str, structs: impl IntoIterator<Item = StructSchema>) -> Self {
+        let structs = structs
+            .into_iter()
+            .map(|of| (of.name.clone(), of))
+            .collect();
+        Self {
+            install: install.to_owned(),
+            structs: Arc::new(structs),
+        }
+    }
+
+    /// The plugin's install name, `@scope/name`.
+    #[must_use]
+    pub fn install(&self) -> &str {
+        &self.install
+    }
+
+    /// Struct `name`, if the plugin declares it.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&StructSchema> {
+        self.structs.get(name)
+    }
+
+    /// Whether the plugin declares a struct `name`.
+    #[must_use]
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.structs.contains_key(name)
+    }
+
+    /// The structs' names, in name order.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.structs.keys()
+    }
+
+    /// The structs, each with its name, in name order.
+    pub fn iter(&self) -> std::collections::btree_map::Iter<'_, String, StructSchema> {
+        self.structs.iter()
+    }
+
+    /// Whether the plugin declares none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.structs.is_empty()
+    }
+
+    /// The type of struct `name`, rooted in this table; `None` where the plugin declares no
+    /// such struct.
+    #[must_use]
+    pub fn struct_type(&self, name: &str) -> Option<StructType> {
+        StructType::new(self.clone(), name)
+    }
+}
+
+impl std::ops::Index<&str> for StructTable {
+    type Output = StructSchema;
+
+    fn index(&self, index: &str) -> &StructSchema {
+        &self.structs[index]
+    }
+}
+
+impl<'a> IntoIterator for &'a StructTable {
+    type Item = (&'a String, &'a StructSchema);
+    type IntoIter = std::collections::btree_map::Iter<'a, String, StructSchema>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// A struct of a plugin, rooted in the plugin's [`StructTable`]: the type of a site that holds
+/// one (§16.3). It owns the table, not the struct, so a struct that holds itself is no cycle of
+/// owners. A stored field names another struct only by [`ValueType::StructRef`]; walk into a
+/// field through [`Self::field_type`], which roots that name in the same table. Two are the same
+/// type when they name the same struct of the same plugin, and the `Debug` prints that name.
+#[derive(Clone)]
+pub struct StructType {
+    table: StructTable,
+    name: String,
+}
+
+impl StructType {
+    /// Struct `name` of `table`; `None` where `table` declares no such struct.
+    #[must_use]
+    pub fn new(table: StructTable, name: &str) -> Option<Self> {
+        table.contains_key(name).then(|| Self {
+            table,
+            name: name.to_owned(),
+        })
+    }
+
+    /// The struct's declaration, whose stored fields name other structs by
+    /// [`ValueType::StructRef`]: read a field's type through [`Self::field_type`].
+    #[must_use]
+    pub fn schema(&self) -> &StructSchema {
+        &self.table.structs[&self.name]
+    }
+
+    /// The type's name: `Workspace`.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The plugin's install name, `@scope/name`.
+    #[must_use]
+    pub fn install(&self) -> &str {
+        &self.table.install
+    }
+
+    /// The identity a value of it carries (§3.6): see [`StructSchema::identity`].
+    #[must_use]
+    pub fn identity(&self) -> String {
+        self.schema().identity()
+    }
+
+    /// The type as a config writes it: `tracker.Workspace`.
+    #[must_use]
+    pub fn shown(&self) -> String {
+        self.schema().shown()
+    }
+
+    /// Field `name`, as stored, if the struct declares it.
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<&StructField> {
+        self.schema().field(name)
+    }
+
+    /// The struct's fields as stored, in declaration order.
+    #[must_use]
+    pub fn stored_fields(&self) -> &[StructField] {
+        &self.schema().fields
+    }
+
+    /// What `field`, one of this struct's, holds, its struct names rooted in this struct's table
+    /// at any depth of its lists, maps and optionals.
+    #[must_use]
+    pub fn field_type(&self, field: &StructField) -> ValueType {
+        self.rooted(&field.ty)
+    }
+
+    /// Each field of the struct in declaration order, with what it holds, as
+    /// [`Self::field_type`] gives it.
+    pub fn fields(&self) -> impl Iterator<Item = (&StructField, ValueType)> {
+        self.stored_fields()
+            .iter()
+            .map(|field| (field, self.field_type(field)))
+    }
+
+    /// The type of field `name`, rooted, if the struct declares it.
+    #[must_use]
+    pub fn named_field_type(&self, name: &str) -> Option<ValueType> {
+        self.field(name).map(|field| self.field_type(field))
+    }
+
+    /// A value of this struct built of the fields `written`: see [`StructSchema::filled`].
+    #[must_use]
+    pub fn filled(&self, written: Entries) -> Option<Value> {
+        self.schema().filled(written)
+    }
+
+    /// The path of the first field `hit` takes, in declaration order, among this struct's
+    /// fields and, below a field that holds a struct, that struct's: `owner.token`. Each
+    /// struct is walked once, so a struct that reaches itself ends the walk. `hit` is passed a
+    /// field and what it holds.
+    #[must_use]
+    pub fn find_field(&self, hit: &dyn Fn(&StructField, &ValueType) -> bool) -> Option<String> {
+        self.find_field_in(&mut BTreeSet::new(), hit)
+    }
+
+    fn find_field_in(
+        &self,
+        seen: &mut BTreeSet<String>,
+        hit: &dyn Fn(&StructField, &ValueType) -> bool,
+    ) -> Option<String> {
+        if !seen.insert(self.name.clone()) {
+            return None;
+        }
+        for (field, ty) in self.fields() {
+            if hit(field, &ty) {
+                return Some(field.name.clone());
+            }
+            let inner = ty
+                .held_struct()
+                .and_then(|inner| inner.find_field_in(seen, hit));
+            if let Some(rest) = inner {
+                return Some(format!("{}.{rest}", field.name));
+            }
+        }
+        None
+    }
+
+    fn rooted(&self, ty: &ValueType) -> ValueType {
+        match ty {
+            ValueType::StructRef { name, .. } => Self::new(self.table.clone(), name)
+                .map_or_else(|| ty.clone(), ValueType::PluginStruct),
+            ValueType::List(item) => ValueType::List(Box::new(self.rooted(item))),
+            ValueType::Map(item, keys) => ValueType::Map(Box::new(self.rooted(item)), keys.clone()),
+            ValueType::Optional(item, checked) => {
+                ValueType::Optional(Box::new(self.rooted(item)), checked.clone())
+            }
+            other => other.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for StructType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("StructType").field(&self.shown()).finish()
+    }
+}
+
+impl PartialEq for StructType {
+    fn eq(&self, other: &Self) -> bool {
+        self.table.install == other.table.install && self.name == other.name
+    }
+}
+
+impl Eq for StructType {}
+
 /// A struct a plugin declares (§5.8, §16.3): a value code builds with a literal and passes
-/// whole, `tracker.Workspace{ api_key: KEY }`, each field a scalar, one of the plugin's enums,
-/// or a list or map of one.
+/// whole, `tracker.Workspace{ api_key: KEY }`, each field a scalar, one of the plugin's enums
+/// or structs, its own included, or a list, map or optional of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructSchema {
     /// The plugin's install name, `@scope/name`.
@@ -713,17 +982,21 @@ fn plugin_struct<'s>(schemas: &'s dyn Schemas, identity: &str) -> Option<&'s Str
     Some(of)
 }
 
-/// Adds to `out` the text of each `secret` field `value` holds, a value of `ty`: a plugin
-/// struct, as a struct or as the map of its fields, or a list or map of them, each of them
-/// optional or not.
+/// Adds to `out` the text of each `secret` field `value` holds, a value of `ty`, at any depth:
+/// a plugin struct, as a struct or as the map of its fields, its fields that hold structs in
+/// turn, or a list or map of them, each of them optional or not.
 pub fn typed_secrets(value: &Value, ty: &ValueType, out: &mut Secrets) {
     match (ty, value) {
         (ValueType::Optional(item, _), value) => typed_secrets(value, item, out),
         (ValueType::PluginStruct(of), Value::Struct { fields, .. } | Value::Map(fields)) => {
-            for field in of.fields.iter().filter(|field| field.secret) {
-                if let Some(Value::Str(text)) = fields.get(&field.name) {
+            for (field, ty) in of.fields() {
+                let Some(held) = fields.get(&field.name) else {
+                    continue;
+                };
+                if let (true, Value::Str(text)) = (field.secret, held) {
                     out.add(text);
                 }
+                typed_secrets(held, &ty, out);
             }
         }
         (ValueType::List(item), Value::List(items)) => {
@@ -740,11 +1013,12 @@ pub fn typed_secrets(value: &Value, ty: &ValueType, out: &mut Secrets) {
     }
 }
 
-/// Whether a value of `ty` may hold a plugin struct's `secret` field.
+/// Whether a value of `ty` may hold a plugin struct's `secret` field, at any depth: a struct
+/// that holds itself is walked once.
 #[must_use]
 pub fn holds_secrets(ty: &ValueType) -> bool {
     match ty {
-        ValueType::PluginStruct(of) => of.fields.iter().any(|field| field.secret),
+        ValueType::PluginStruct(of) => of.find_field(&|field, _| field.secret).is_some(),
         ValueType::List(item) | ValueType::Map(item, _) | ValueType::Optional(item, _) => {
             holds_secrets(item)
         }
@@ -2410,6 +2684,7 @@ fn example(ty: &ValueType) -> String {
         }
         ValueType::DeclaredEnum(e) => e.members.first().cloned().unwrap_or_else(|| "…".into()),
         ValueType::PluginStruct(of) => format!("{}{{ … }}", of.shown()),
+        ValueType::StructRef { install, name } => format!("{}.{name}{{ … }}", leaf(install)),
         ValueType::List(item) | ValueType::Optional(item, _) => example(item),
         ValueType::Map(..) => "{ … }".into(),
         ValueType::Sandbox => "<jail>".into(),
@@ -3037,6 +3312,214 @@ mod tests {
             }
             _ => false,
         }
+    }
+
+    /// A field `name` of type `ty`, a secret one where `secret`.
+    fn field(name: &str, ty: ValueType, secret: bool) -> StructField {
+        StructField {
+            name: name.to_owned(),
+            ty,
+            default: None,
+            secret,
+        }
+    }
+
+    /// A reference to `@test/bot`'s struct `name`, as a stored field names it.
+    fn named(name: &str) -> ValueType {
+        ValueType::StructRef {
+            install: "@test/bot".to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    /// `ty?`.
+    fn optional(ty: ValueType) -> ValueType {
+        let checked = Type::optional(ty.checked());
+        ValueType::Optional(Box::new(ty), checked)
+    }
+
+    /// `@test/bot`'s structs: a `Message` that holds a `Chat`, its own reply and a list of
+    /// lists of `User`s, a `Chat` that holds its owner `User`, whose `token` is secret.
+    fn bot() -> StructTable {
+        let of = |name: &str, fields: Vec<StructField>| StructSchema {
+            install: "@test/bot".to_owned(),
+            name: name.to_owned(),
+            fields,
+        };
+        StructTable::new(
+            "@test/bot",
+            [
+                of(
+                    "User",
+                    vec![
+                        field("name", ValueType::string(), false),
+                        field("token", ValueType::string(), true),
+                    ],
+                ),
+                of(
+                    "Chat",
+                    vec![
+                        field("id", ValueType::Int { min: 0, max: 99 }, false),
+                        field("owner", named("User"), false),
+                    ],
+                ),
+                of(
+                    "Message",
+                    vec![
+                        field("text", ValueType::string(), false),
+                        field("chat", named("Chat"), false),
+                        field("reply_to_message", optional(named("Message")), false),
+                        field(
+                            "reviewers",
+                            ValueType::list(ValueType::list(named("User"))),
+                            false,
+                        ),
+                    ],
+                ),
+            ],
+        )
+    }
+
+    /// A struct value of the fields `entries`.
+    fn record(entries: &[(&str, Value)]) -> Value {
+        Value::Map(
+            entries
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        )
+    }
+
+    fn text(text: &str) -> Value {
+        Value::Str(text.to_owned())
+    }
+
+    #[test]
+    fn a_self_recursive_struct_has_a_finite_debug_and_compares_by_identity() {
+        let table = bot();
+        let message = table.struct_type("Message").unwrap();
+        assert_eq!(format!("{message:?}"), "StructType(\"bot.Message\")");
+
+        // The reply's type is the struct itself, however far it is walked.
+        let reply = message.named_field_type("reply_to_message").unwrap();
+        let shown = format!("{reply:?}");
+        assert!(
+            shown.contains("PluginStruct(StructType(\"bot.Message\"))") && shown.len() < 300,
+            "{shown}"
+        );
+        let ValueType::Optional(inner, _) = &reply else {
+            panic!("an optional reply, not {reply:?}");
+        };
+        assert_eq!(**inner, ValueType::PluginStruct(message.clone()));
+        let ValueType::PluginStruct(again) = &**inner else {
+            panic!("a struct, not {inner:?}");
+        };
+        assert_eq!(
+            again.named_field_type("reply_to_message").unwrap(),
+            reply,
+            "the type one step in is the type one step out"
+        );
+
+        // Two types are the same by the plugin and the name, not by the table they hold.
+        let other = StructTable::new("@test/bot", (&table).into_iter().map(|(_, of)| of.clone()));
+        assert_eq!(message, other.struct_type("Message").unwrap());
+        assert_ne!(message, table.struct_type("Chat").unwrap());
+        let stranger = StructTable::new(
+            "@test/other",
+            [StructSchema {
+                install: "@test/other".to_owned(),
+                name: "Message".to_owned(),
+                fields: vec![field("text", ValueType::string(), false)],
+            }],
+        );
+        assert_ne!(message, stranger.struct_type("Message").unwrap());
+        assert_eq!(table.struct_type("Nope"), None);
+    }
+
+    #[test]
+    fn a_stored_reference_is_the_type_it_names_to_the_checker() {
+        let reference = optional(named("Message"));
+        assert_eq!(
+            reference.checked(),
+            Type::optional(Type::PluginStruct {
+                install: "@test/bot".to_owned(),
+                name: "Message".to_owned(),
+            })
+        );
+        assert_eq!(
+            ValueType::list(ValueType::list(named("User"))).ty(),
+            Some(Type::List(Box::new(Type::List(Box::new(
+                Type::PluginStruct {
+                    install: "@test/bot".to_owned(),
+                    name: "User".to_owned(),
+                }
+            )))))
+        );
+    }
+
+    #[test]
+    fn holds_secrets_ends_on_a_cycle_and_finds_a_secret_two_structs_deep() {
+        let table = bot();
+        let message = table.struct_type("Message").unwrap();
+        // `Message` reaches itself through its reply, and a `User`'s token through its chat.
+        assert!(holds_secrets(&ValueType::PluginStruct(message.clone())));
+        assert!(holds_secrets(&ValueType::list(optional(
+            ValueType::PluginStruct(message.clone())
+        ))));
+        assert_eq!(
+            message.find_field(&|field, _| field.secret).as_deref(),
+            Some("chat.owner.token")
+        );
+
+        // A struct that holds itself and nothing secret has none, and the walk ends.
+        let ring = StructTable::new(
+            "@test/bot",
+            [StructSchema {
+                install: "@test/bot".to_owned(),
+                name: "Node".to_owned(),
+                fields: vec![
+                    field("label", ValueType::string(), false),
+                    field("next", optional(named("Node")), false),
+                    field("kids", ValueType::list(named("Node")), false),
+                ],
+            }],
+        );
+        let node = ring.struct_type("Node").unwrap();
+        assert!(!holds_secrets(&ValueType::PluginStruct(node)));
+        assert!(!holds_secrets(&ValueType::string()));
+    }
+
+    #[test]
+    fn typed_secrets_collects_a_nested_token_and_the_tokens_of_a_list_of_lists() {
+        let table = bot();
+        let message = ValueType::PluginStruct(table.struct_type("Message").unwrap());
+        let user =
+            |name: &str, token: &str| record(&[("name", text(name)), ("token", text(token))]);
+        let chat = record(&[("id", Value::Int(7)), ("owner", user("ada", "owner-token"))]);
+        let reply = record(&[
+            ("text", text("hi")),
+            ("chat", chat.clone()),
+            ("reply_to_message", Value::Nil),
+            ("reviewers", Value::List(vec![])),
+        ]);
+        let value = record(&[
+            ("text", text("hello")),
+            ("chat", chat),
+            ("reply_to_message", reply),
+            (
+                "reviewers",
+                Value::List(vec![
+                    Value::List(vec![user("bo", "tok-a"), user("cy", "tok-b")]),
+                    Value::List(vec![user("di", "tok-c")]),
+                ]),
+            ),
+        ]);
+        let mut found = Secrets::new();
+        typed_secrets(&value, &message, &mut found);
+        assert_eq!(
+            found.iter().collect::<Vec<_>>(),
+            ["owner-token", "tok-a", "tok-b", "tok-c"]
+        );
     }
 
     #[test]
