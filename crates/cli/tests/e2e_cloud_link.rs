@@ -5883,7 +5883,10 @@ fn a_sandboxed_on_start_in_a_configuration_runs_where_the_service_has_never_run(
     let daemon = start_daemon(home);
 
     let idle = || status_row(home, "develop/hold").contains("idle");
+    let armed = || log(home).matches("service develop/hold: armed").count();
     eventually_logged(home, "develop's hold reads idle", idle);
+    eventually_logged(home, "develop's hold's on_start finished", || armed() == 1);
+    assert_eq!(armed(), 1, "{}", log(home));
     let said = log(home);
     assert!(!said.contains("on_start failed"), "{said}");
     assert!(!said.contains("bwrap"), "{said}");
@@ -5896,11 +5899,13 @@ fn a_sandboxed_on_start_in_a_configuration_runs_where_the_service_has_never_run(
         answer_to(home, &server, 1),
         answered(1, "done", "restarted")
     );
-    // The restart is answered once the service is armed again, before its `on_start` has run,
-    // so the row is held to idle through a settle, not read once.
+    // The restart is answered before its `on_start` runs: wait for the re-arm's `armed` line,
+    // which the daemon writes only after `on_start` ends, and then for the row, which folds
+    // idle just after it.
+    eventually_logged(home, "develop's hold's restarted on_start finished", || {
+        armed() == 2
+    });
     eventually_logged(home, "develop's hold reads idle again", idle);
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(idle(), "{}", status_row(home, "develop/hold"));
     let said = log(home);
     assert!(!said.contains("on_start failed"), "{said}");
     assert!(!said.contains("bwrap"), "{said}");
