@@ -7,7 +7,7 @@
 //! scope the jail runs for, which the daemon knows by another id or by none.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use afkd_lang::ir;
@@ -728,13 +728,20 @@ impl std::fmt::Debug for ContextSnapshot {
     }
 }
 
+/// `path` made absolute against the daemon's working directory, or as written when that cannot
+/// be told. The jail's child runs with the scope's working dir as its cwd, not the daemon's, so
+/// a relative path sent as it is would be resolved a second time from inside it.
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 impl ContextSnapshot {
-    /// The snapshot of `ctx`.
+    /// The snapshot of `ctx`, with its paths absolute.
     #[must_use]
     pub(crate) fn of(ctx: &RunContext) -> Self {
         Self {
-            working_dir: ctx.working_dir.clone(),
-            scratch_dir: ctx.scratch_dir.clone(),
+            working_dir: absolute(&ctx.working_dir),
+            scratch_dir: absolute(&ctx.scratch_dir),
             run_token: ctx.run_token.as_str().to_owned(),
             extra_env: ctx.extra_env.clone(),
             sandbox: ctx.sandbox.clone(),
@@ -750,7 +757,12 @@ impl ContextSnapshot {
                 .zip(&ctx.lanes_held)
                 .map(|(number, held)| (number, held.place.name().to_owned(), held.shared))
                 .collect(),
-            locks: ctx.locks_held.clone(),
+            locks: ctx
+                .locks_held
+                .iter()
+                .map(PathBuf::as_path)
+                .map(absolute)
+                .collect(),
             worktrees: ctx.worktrees_held.clone(),
             calls: ctx.calls,
             branch_seq: ctx.counts.branches(),

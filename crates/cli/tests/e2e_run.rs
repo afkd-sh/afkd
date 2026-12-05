@@ -251,7 +251,6 @@ timesheets :: service(hourly) {
 // Proves that a `jailed` block nested under a worktree and an
 // overlay confines a parallel fan-out that still sees the overlay.
 #[test]
-#[ignore = "it fails wherever the confinement probe lets it run"]
 fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     if !git_available() {
         eprintln!("skipping: `git` not on PATH (git.worktree needs HEAD)");

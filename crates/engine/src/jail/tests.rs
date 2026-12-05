@@ -1072,6 +1072,34 @@ fn a_snapshot_round_trips_a_multibyte_capture_prefix() {
 }
 
 #[test]
+fn a_snapshot_names_every_path_absolutely() {
+    let cwd = std::env::current_dir().unwrap();
+    let mut ctx = Rig::new(None).ctx;
+    ctx.working_dir = PathBuf::from("./.afkd/worktrees/wörker/261018-073511");
+    ctx.scratch_dir = PathBuf::from("./scratch/日本");
+    ctx.locks_held = vec![
+        PathBuf::from("./日本.lock"),
+        PathBuf::from("/work/held.lock"),
+    ];
+    let snapshot = ContextSnapshot::of(&ctx);
+    assert_eq!(
+        snapshot.working_dir,
+        cwd.join("./.afkd/worktrees/wörker/261018-073511")
+    );
+    assert_eq!(snapshot.scratch_dir, cwd.join("./scratch/日本"));
+    assert_eq!(
+        snapshot.locks,
+        vec![cwd.join("./日本.lock"), PathBuf::from("/work/held.lock")]
+    );
+    // A path that is absolute already passes through unchanged.
+    ctx.working_dir = PathBuf::from("/work");
+    ctx.scratch_dir = PathBuf::from("/work/scratch");
+    let snapshot = ContextSnapshot::of(&ctx);
+    assert_eq!(snapshot.working_dir, PathBuf::from("/work"));
+    assert_eq!(snapshot.scratch_dir, PathBuf::from("/work/scratch"));
+}
+
+#[test]
 fn a_message_prints_neither_an_environments_values_nor_a_secrets_text() {
     const VALUE: &str = "env-value-7f3a";
     const SECRET: &str = "mask-text-9c1e";

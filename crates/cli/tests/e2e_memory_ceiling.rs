@@ -350,6 +350,27 @@ impl Unit {
                 let body = std::fs::read_to_string(&log).unwrap_or_default();
                 let _ = writeln!(out, "--- {}:\n{body}", log.display());
             }
+            let mut traces: Vec<PathBuf> = std::fs::read_dir(&dir).map_or_default(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path().join("trace.jsonl"))
+                    .filter(|trace| trace.is_file())
+                    .collect()
+            });
+            traces.sort();
+            for trace in traces {
+                let body = std::fs::read_to_string(&trace).unwrap_or_default();
+                let failed: Vec<&str> = body
+                    .lines()
+                    .filter(|line| line.starts_with(r#"{"ev":"failed""#))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "--- {} failed events:\n{}",
+                    trace.display(),
+                    failed.join("\n")
+                );
+            }
             let listing = match self.try_afkd(&["runs", service], SEEN_BUDGET) {
                 Ok(o) => format!(
                     "{}{}",
@@ -379,6 +400,31 @@ impl Unit {
                     .flatten()
                     .filter_map(|e| std::fs::read_to_string(e.path().join("run.log")).ok())
                     .find(|body| body.contains(needle))
+            });
+            if found.is_some() || Instant::now() >= deadline {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The first `trace.jsonl` of `service` with a `failed` event whose `error` is `reason`
+    /// whole, waited for up to [`BUDGET`]. The run.log cuts each line at the narration's
+    /// width, and the trace keeps the event's text uncut.
+    fn failed_with(&self, service: &str, reason: &str) -> Option<String> {
+        let deadline = Instant::now() + BUDGET;
+        let runs = self.afkd_home().join("runs").join(service);
+        loop {
+            let found = std::fs::read_dir(&runs).ok().and_then(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|e| std::fs::read_to_string(e.path().join("trace.jsonl")).ok())
+                    .find(|trace| {
+                        trace
+                            .lines()
+                            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                            .any(|event| event["ev"] == "failed" && event["error"] == reason)
+                    })
             });
             if found.is_some() || Instant::now() >= deadline {
                 return found;
@@ -443,9 +489,9 @@ impl Drop for Unit {
 }
 
 /// Two runs under the tight jail at once; the one that allocates past its 64M is
-/// OOM-killed alone and its log says so, the other finishes, and the daemon stays up.
+/// OOM-killed alone, its run.log names the OOM and its trace keeps the whole reason, the
+/// other finishes, and the daemon stays up.
 #[test]
-#[ignore = "it fails wherever the confinement probe lets it run"]
 fn one_run_over_its_ceiling_dies_alone() {
     if !live("one_run_over_its_ceiling_dies_alone") {
         return;
@@ -464,9 +510,14 @@ fn one_run_over_its_ceiling_dies_alone() {
 
     let hog = unit.run_log_with("hog", "out of memory");
     assert!(
-        hog.as_deref()
-            .is_some_and(|body| body.contains("out of memory: killed at its 64M memory ceiling")),
-        "hog's run.log names the OOM; got {hog:?}\n{}",
+        hog.is_some(),
+        "hog's run.log names the OOM\n{}",
+        unit.seen(&services)
+    );
+    let trace = unit.failed_with("hog", "out of memory: killed at its 64M memory ceiling");
+    assert!(
+        trace.is_some(),
+        "hog's trace keeps the whole OOM reason\n{}",
         unit.seen(&services)
     );
     let runs = unit.wait_for_outcome("hog", "failed");
@@ -505,9 +556,9 @@ fn one_run_over_its_ceiling_dies_alone() {
 }
 
 /// Live: a leaf carries both ceilings, so a run cannot swap past its memory one;
-/// and a run under no jail gets the default, 80 % of the unit's own caps or less.
+/// and a run under no jail gets the default, 80 % of the unit's own caps or less. The hog's
+/// trace keeps the whole OOM reason.
 #[test]
-#[ignore = "it fails wherever the confinement probe lets it run"]
 fn a_run_cannot_swap_past_its_ceiling() {
     if !live("a_run_cannot_swap_past_its_ceiling") {
         return;
@@ -571,7 +622,7 @@ fn a_run_cannot_swap_past_its_ceiling() {
     let out = unit.afkd(&["run", "hog"], BUDGET);
     assert!(out.status.success(), "afk run hog: {out:?}");
     assert!(
-        unit.run_log_with("hog", "out of memory: killed at its 64M memory ceiling")
+        unit.failed_with("hog", "out of memory: killed at its 64M memory ceiling")
             .is_some(),
         "the hog is killed at its ceiling, swap or no swap\n{}",
         unit.seen(&services)

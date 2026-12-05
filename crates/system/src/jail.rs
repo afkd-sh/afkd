@@ -88,7 +88,10 @@ pub struct JailSetup {
 
 impl JailSetup {
     /// The setup of the runner whose seams are `commands` and `worktrees`, with the `bwrap` the
-    /// daemon confines with.
+    /// daemon confines with. The repo is made absolute against the daemon's working directory,
+    /// or kept as written when that cannot be told: the jail's child runs with the scope's
+    /// working dir as its cwd, not the daemon's, so a relative repo would be resolved a second
+    /// time from inside it.
     #[must_use]
     pub fn of(
         commands: &ShellCommandRunner,
@@ -98,7 +101,8 @@ impl JailSetup {
         Self {
             prefix: commands.prefix().as_str().to_owned(),
             untagged: commands.untagged(),
-            repo: worktrees.repo().to_path_buf(),
+            repo: std::path::absolute(worktrees.repo())
+                .unwrap_or_else(|_| worktrees.repo().to_path_buf()),
             namespace: worktrees.namespace().map(str::to_owned),
             bwrap,
             own: None,
@@ -830,6 +834,19 @@ mod tests {
             let args = original.to_args();
             assert_eq!(JailSetup::from_args(&args).unwrap(), original, "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_setup_names_a_relative_repo_by_its_absolute_path() {
+        let groups = ChildProcessGroups::new();
+        let commands = ShellCommandRunner::new(Arc::clone(&groups), LinePrefix::plain("svc"));
+        let worktrees = GitWorktrees::new(".", groups);
+        let repo = std::env::current_dir().unwrap();
+        let setup = JailSetup::of(&commands, &worktrees, None);
+        assert_eq!(setup.repo, repo);
+        let args = setup.to_args();
+        let at = args.iter().position(|arg| arg == REPO_FLAG).unwrap();
+        assert_eq!(args[at + 1], repo.as_os_str());
     }
 
     #[test]
