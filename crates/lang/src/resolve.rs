@@ -2608,16 +2608,19 @@ impl<'p> Resolver<'p, '_> {
 
     /// [`check_type_name`](Self::check_type_name) of a struct literal's name, with the
     /// struct it names, when it names one, itself or through aliases (§5.12): looked up
-    /// once, as every literal asks.
+    /// once, as every literal asks. `types` are the types in its brackets, which the aliases
+    /// it goes through read their type parameters as.
     pub(crate) fn literal_struct(
         &mut self,
         file: FileId,
         name: &QName,
+        types: &'p [ast::Type],
     ) -> Option<(&'p str, &'p ast::Decl)> {
-        // A name of one word, written where no local definition is in scope, ends at the same
-        // struct each time, and has been recorded as named the first.
+        // A name of one word, written where no local definition is in scope and with no types
+        // in brackets, ends at the same struct each time, and has been recorded as named the
+        // first: `Id[Job]` and `Id[Other]` end at different structs.
         let word = match name.segments.as_slice() {
-            [ty] if self.written_memo_holds() => Some(ty.name.as_str()),
+            [ty] if types.is_empty() && self.written_memo_holds() => Some(ty.name.as_str()),
             _ => None,
         };
         if let Some(known) = word.and_then(|word| self.written.structs.get(&file)?.get(word)) {
@@ -2625,7 +2628,7 @@ impl<'p> Resolver<'p, '_> {
         }
         let found = self
             .decl_named(file, name)
-            .and_then(|(pkg, decl)| self.literal_end(file, pkg, decl));
+            .and_then(|(pkg, decl)| self.literal_end(file, pkg, decl, types));
         match (found, name.segments.as_slice()) {
             (Some(_), [ty, ..]) => {
                 self.record_use(file, &ty.name, ty.span);
@@ -2871,7 +2874,9 @@ impl<'p> Resolver<'p, '_> {
     /// when it names none.
     fn header_of(&self, file: FileId, name: &QName) -> BodyHeader {
         match self.decl_named(file, name) {
-            Some((pkg, decl)) => body_header(decl, self.literal_end(file, pkg, decl).is_some()),
+            Some((pkg, decl)) => {
+                body_header(decl, self.literal_end(file, pkg, decl, &[]).is_some())
+            }
             None => BodyHeader::NotStruct,
         }
     }
@@ -2919,7 +2924,7 @@ impl<'p> Resolver<'p, '_> {
         conf_pack(pkg)
             || conf_pack(end.0)
             || self
-                .literal_end(file, end.0, end.1)
+                .literal_end(file, end.0, end.1, &[])
                 .is_some_and(|(pkg, _)| conf_pack(pkg))
     }
 

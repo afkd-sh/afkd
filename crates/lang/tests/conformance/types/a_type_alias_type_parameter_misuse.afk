@@ -6,7 +6,8 @@
 // parameters in a block or not in Ada_Case, brackets after an alias of a struct that takes
 // none, brackets of another count on a literal through an alias, a literal whose fields give one type parameter two types, a value that misses an
 // alias written with its types or a literal through one that leaves a field out, named as written,
-// and brackets after an agent type, which takes no reply type, an alias of one included.
+// a bare alias of an enum that takes them, Moody, and brackets after an agent type, which
+// takes no reply type, an alias of one included.
 import "ai:claude"
 
 Box[T] :: struct { value: T, seen: list[T] }
@@ -56,14 +57,22 @@ make :: proc() -> int {
     Inner[T] :: list[T] // error: a type alias with type parameters is declared at the top level // hint: move Inner to the top level of the file
   }
   _many := Int_Pair[int, str]{ first: 1, second: "x" } // error: Int_Pair takes 1 type in its brackets, found 2 // hint: write one type for each of B, in order
-  _dup := Dup{ first: 1, second: "x" } // error: expected int, found str // note: field second of Pair[T, T] is declared here (daemon.afk:14)
-  _slot: Slot[int] = "s" // error: expected Slot[int], found str // note: local _slot is declared here (daemon.afk:60) // note: Slot[T] is Box[T] (daemon.afk:18)
-  _part := Slot[int]{ value: 1 } // error: Slot is missing field "seen" // note: Slot[T] is Box[T] (daemon.afk:18) // hint: add seen: … to the literal
+  _dup := Dup{ first: 1, second: "x" } // error: expected int, found str // note: field second of Pair[T, T] is declared here (daemon.afk:15)
+  _slot: Slot[int] = "s" // error: expected Slot[int], found str // note: local _slot is declared here (daemon.afk:61) // note: Slot[T] is Box[T] (daemon.afk:19)
+  _part := Slot[int]{ value: 1 } // error: Slot is missing field "seen" // note: Slot[T] is Box[T] (daemon.afk:19) // hint: add seen: … to the literal
   0
 }
 
 Bot :: claude.Agent
 
 reply :: proc(_b: Bot[int]) -> int { // error: Bot takes no reply type // hint: write Bot
+  0
+}
+
+Mood :: enum { Yes, No }
+
+Moody[T] :: Mood
+
+mooded :: proc(_m: Moody) -> int { // error: Moody takes 1 type: write Moody[…]
   0
 }

@@ -374,12 +374,12 @@ enum State {
 /// given where it is written, so `Outer[U] :: Many[U]` written `Outer[float]` reads `Many`'s
 /// `T` as `float`. None outside an alias.
 #[derive(Debug, Clone, Default)]
-struct Given<'p>(Rc<Vec<(&'p str, FileId, &'p ast::Type, Self)>>);
+pub(crate) struct Given<'p>(Rc<Vec<(&'p str, FileId, &'p ast::Type, Self)>>);
 
 impl<'p> Given<'p> {
     /// What is given for `ty` when it names one of the type parameters held here: the type
     /// written for it, its file and what was given there.
-    fn get(&self, ty: &ast::Type) -> Option<(FileId, &'p ast::Type, Self)> {
+    pub(crate) fn get(&self, ty: &ast::Type) -> Option<(FileId, &'p ast::Type, Self)> {
         let TypeKind::Named(name) = &ty.kind else {
             return None;
         };
@@ -392,7 +392,12 @@ impl<'p> Given<'p> {
 
     /// What an alias that takes `params` is given when it is written in `file` with the
     /// types `args`, here, in place of them in order; nothing where it takes none.
-    fn taken(&self, params: &'p [ast::Ident], args: &'p [ast::Type], file: FileId) -> Self {
+    pub(crate) fn taken(
+        &self,
+        params: &'p [ast::Ident],
+        args: &'p [ast::Type],
+        file: FileId,
+    ) -> Self {
         let given = params
             .iter()
             .zip(args)
@@ -463,7 +468,7 @@ const MAX_READ_TEXT: usize = 4 * MAX_TEXT;
 
 /// The most type aliases a setting's shape is read through (§5.12): past it, the aliases
 /// are in a cycle, which the resolver reports.
-const ALIAS_DEPTH: usize = 64;
+pub(crate) const ALIAS_DEPTH: usize = 64;
 
 /// How large a value is (§4.1): each value counts one, a list, map or struct besides what
 /// it holds, and its text is every string it owns, in UTF-8 bytes: a string's, a map's
@@ -1531,7 +1536,11 @@ impl<'p> Resolver<'p, '_> {
                 }
                 ok.then(|| Value::Map(Entries::first_wins(map)))
             }
-            ExprKind::StructLit { name, fields, .. } => self.eval_struct(cx, name, fields),
+            ExprKind::StructLit {
+                name,
+                types,
+                fields,
+            } => self.eval_struct(cx, name, types, fields),
             ExprKind::Unary { op, operand } => {
                 let value = self.eval(cx, operand)?;
                 self.op_result(cx, span, apply_unary(*op, value))
@@ -1581,9 +1590,16 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// A struct literal `name{ fields }` (§5.8). A constant's value is walked only here,
-    /// so its name is checked here too, deduplicated with the code walk's.
-    fn eval_struct(&mut self, cx: Cx, name: &QName, fields: &'p [FieldInit]) -> Option<Value> {
-        let found = self.literal_struct(cx.file, name);
+    /// so its name is checked here too, deduplicated with the code walk's. `types` are the
+    /// types in its brackets, which an alias it goes through reads its type parameters as.
+    fn eval_struct(
+        &mut self,
+        cx: Cx,
+        name: &QName,
+        types: &'p [ast::Type],
+        fields: &'p [FieldInit],
+    ) -> Option<Value> {
+        let found = self.literal_struct(cx.file, name, types);
         // Every field is evaluated, so every name in them resolves.
         let mut written = Vec::with_capacity(fields.len());
         let mut whole = true;

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{body_header, BodyHeader, Resolved, Resolver, Target};
 use crate::ast::{self, DeclValue, QName, TypeKind};
+use crate::consts::{Given, ALIAS_DEPTH};
 use crate::diag::Diagnostic;
 use crate::package::{FileId, Program};
 
@@ -93,16 +94,19 @@ impl<'p> Resolver<'p, '_> {
             .collect();
     }
 
-    /// [`literal_end`] of `decl` of `pkg`, found from `file`.
+    /// [`literal_end`] of `decl` of `pkg`, found from `file`, written with the types `types`
+    /// in its brackets, in `file`.
     pub(crate) fn literal_end(
         &self,
         file: FileId,
         pkg: &'p str,
         decl: &'p ast::Decl,
+        types: &'p [ast::Type],
     ) -> Option<(&'p str, &'p ast::Decl)> {
         literal_end(
             (pkg, decl),
             file,
+            types,
             |file, name| self.decl_written(file, name),
             |pkg, decl| self.top_file(pkg, decl),
         )
@@ -134,19 +138,29 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// `decl` of `pkg`, found from `file`, or the enum it names when it is an alias of one:
-    /// what a member read off it reads, `Mood.Yes` as `Verdict.Yes`.
+    /// what a member read off it reads, `Mood.Yes` as `Verdict.Yes`. An alias with type
+    /// parameters whose type is a bare name that is not one of them is followed too,
+    /// `Moody.Yes` as `Mood.Yes` for `Moody[T] :: Mood`.
     pub(crate) fn enum_of(
         &self,
         file: FileId,
         pkg: &'p str,
         decl: &'p ast::Decl,
     ) -> (&'p str, &'p ast::Decl) {
-        let end = self.alias_end(file, pkg, decl);
-        if matches!(end.1.value, DeclValue::Enum(_)) {
-            end
+        let none = AliasEnds::new();
+        let known = if self.scope.is_none() {
+            &self.alias_ends
         } else {
-            (pkg, decl)
-        }
+            &none
+        };
+        enum_end(
+            (pkg, decl),
+            file,
+            known,
+            |file, name| self.decl_written(file, name),
+            |pkg, decl| self.top_file(pkg, decl),
+        )
+        .unwrap_or((pkg, decl))
     }
 
     /// The plugin type `<leaf>.<Name>` that `decl` of `pkg`, found from `file`, is an alias
@@ -318,7 +332,8 @@ impl Resolved<'_> {
         plugin_type_written(end, file, |pkg, decl| self.top_file(pkg, decl))
     }
 
-    /// [`Resolver::enum_of`] read off the finished tables.
+    /// [`Resolver::enum_of`] read off the finished tables: an alias with type parameters is
+    /// followed too.
     pub(crate) fn enum_of<'r>(
         &'r self,
         program: &'r Program,
@@ -326,12 +341,14 @@ impl Resolved<'_> {
         pkg: &'r str,
         decl: &'r ast::Decl,
     ) -> (&'r str, &'r ast::Decl) {
-        let end = self.alias_end(program, file, pkg, decl);
-        if matches!(end.1.value, DeclValue::Enum(_)) {
-            end
-        } else {
-            (pkg, decl)
-        }
+        enum_end(
+            (pkg, decl),
+            file,
+            &self.alias_ends,
+            |file, name| self.decl_written(program, file, name),
+            |pkg, decl| self.top_file(pkg, decl),
+        )
+        .unwrap_or((pkg, decl))
     }
 }
 
@@ -383,6 +400,44 @@ fn alias_path<'r>(
     }
 }
 
+/// The enum `at`, of a package and found from `file`, names the members of: the end of the
+/// aliases it leads through by [`alias_path`] when that is an enum, and when it is an alias
+/// that takes type parameters whose type is a bare name that is not one of them, `Moody[T] ::
+/// Mood`, the enum that name leads to the same way, each name read in its alias's own file.
+/// `None` for anything else, and for an alias in a cycle, which is reported apart. `known`,
+/// `named` and `top_file` are [`alias_path`]'s.
+fn enum_end<'r>(
+    mut at: (&'r str, &'r ast::Decl),
+    mut file: FileId,
+    known: &AliasEnds<'r>,
+    named: impl Fn(FileId, &QName) -> Option<(&'r str, &'r ast::Decl)>,
+    top_file: impl Fn(&str, &ast::Decl) -> Option<FileId>,
+) -> Option<(&'r str, &'r ast::Decl)> {
+    let mut seen: HashSet<*const ast::Decl> = HashSet::new();
+    loop {
+        let end = alias_path(at, file, known, &named, &top_file).end;
+        let (pkg, decl) = end;
+        let DeclValue::Alias(alias) = &decl.value else {
+            return matches!(decl.value, DeclValue::Enum(_)).then_some(end);
+        };
+        let TypeKind::Named(name) = &alias.ty.kind else {
+            return None;
+        };
+        let own = match name.segments.as_slice() {
+            [word] => alias
+                .type_params
+                .iter()
+                .any(|param| param.name == word.name),
+            _ => false,
+        };
+        if alias.type_params.is_empty() || own || !seen.insert(decl) {
+            return None;
+        }
+        file = top_file(pkg, decl).unwrap_or(file);
+        at = named(file, name)?;
+    }
+}
+
 /// What the header `name` of a settings body written in `file` names (§5.3), read as
 /// `Resolver::header_of` reads it: the declaration `named` finds for it, the end
 /// of the aliases it leads through by [`alias_path`], the struct a literal of that builds by
@@ -401,7 +456,7 @@ pub(crate) fn header_read<'r>(
         return BodyHeader::NotStruct;
     };
     let end = alias_path(written, file, known, &named, &top_file).end;
-    let builds = literal_end(end, file, &named, &top_file).is_some();
+    let builds = literal_end(end, file, &[], &named, &top_file).is_some();
     body_header(end.1, builds)
 }
 
@@ -428,15 +483,25 @@ fn plugin_type_written<'r>(
 /// §5.12): `at` when it is one, else the struct at the end of the aliases it leads through,
 /// each one whose type is a name, with types in brackets or none, `Job :: Check`, `Ints ::
 /// Box[int]`, `Slot[T] :: Box[T]` or `Odd[T] :: Job`, each name read in its alias's own file.
-/// `None` for anything else, and for an alias in a cycle, which is reported apart. `named`
-/// and `top_file` are [`alias_path`]'s.
+/// An alias's type parameters are read as the types written for them, as [`Given`] holds
+/// them: `written`, the types in the literal's brackets, written in `file`, then each
+/// alias's own, so `Id[T] :: T` written `Id[Job]{ … }` ends at `Job`, and so does the chain
+/// `Id2[T] :: Id[T]`. `None` for anything else, and for an alias in a cycle, which is
+/// reported apart: one that gives no types is seen twice, one that gives types is cut after
+/// [`ALIAS_DEPTH`] steps, as `Id[Id[Job]]` is no cycle. `named` and `top_file` are
+/// [`alias_path`]'s.
 fn literal_end<'r>(
     mut at: (&'r str, &'r ast::Decl),
     mut file: FileId,
+    written: &'r [ast::Type],
     named: impl Fn(FileId, &QName) -> Option<(&'r str, &'r ast::Decl)>,
     top_file: impl Fn(&str, &ast::Decl) -> Option<FileId>,
 ) -> Option<(&'r str, &'r ast::Decl)> {
     let mut seen: HashSet<*const ast::Decl> = HashSet::new();
+    let mut steps = 0;
+    // The types given to the alias `at`, written in `file`, and what is given where they are.
+    let mut args = written;
+    let mut given = Given::default();
     loop {
         let (pkg, decl) = at;
         let alias = match &decl.value {
@@ -444,16 +509,29 @@ fn literal_end<'r>(
             DeclValue::Alias(alias) => alias,
             _ => return None,
         };
-        let name = match &alias.ty.kind {
-            TypeKind::Named(name) => name,
-            TypeKind::Applied { name, .. } => &**name,
+        if args.is_empty() {
+            if !seen.insert(decl) {
+                return None;
+            }
+        } else {
+            steps += 1;
+            if steps > ALIAS_DEPTH {
+                return None;
+            }
+        }
+        let mut inner = given.taken(&alias.type_params, args, file);
+        let mut ty = &alias.ty;
+        let mut ty_file = top_file(pkg, decl).unwrap_or(file);
+        while let Some((given_file, given_ty, outer)) = inner.get(ty) {
+            (ty, ty_file, inner) = (given_ty, given_file, outer);
+        }
+        (args, at) = match &ty.kind {
+            TypeKind::Named(name) => (&[][..], named(ty_file, name)?),
+            TypeKind::Applied { name, args } => (args.as_slice(), named(ty_file, name)?),
             _ => return None,
         };
-        if !seen.insert(decl) {
-            return None;
-        }
-        file = top_file(pkg, decl).unwrap_or(file);
-        at = named(file, name)?;
+        file = ty_file;
+        given = inner;
     }
 }
 

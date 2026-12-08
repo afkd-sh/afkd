@@ -3024,6 +3024,47 @@ main :: proc() {
 }
 
 #[test]
+fn a_literal_through_an_alias_of_its_type_parameter_is_built_at_load() {
+    // reference §2.14 at load: a literal whose alias is its own type parameter, `Id[T] :: T`,
+    // or a chain of such aliases, builds the struct written in its brackets, as a constant,
+    // with a field left to its default, and as the result of a proc run at load.
+    let place = Place::new();
+    let script = place.write(
+        "s.afk",
+        r##"import "std:int"; import "std:io"
+
+Job :: struct { name: str, seats: int = 1 }
+
+Id[T]  :: T
+Id2[T] :: Id[T]
+
+FROM_ID  :: Id[Job]{ name: "konst" }
+FROM_ID2 :: Id2[Job]{ name: "夜間 ✓", seats: 3 }
+
+make_id :: proc() -> Job {
+  Id2[Job]{ name: "Zoë", seats: 4 }
+}
+
+MADE_ID :: make_id()
+
+main :: proc() {
+  io.println("#{FROM_ID.name} #{int.to_str(FROM_ID.seats)} #{FROM_ID2.name} #{int.to_str(FROM_ID2.seats)} #{MADE_ID.name} #{int.to_str(MADE_ID.seats)}")
+}
+"##,
+    );
+    let script = script.to_str().unwrap();
+
+    let out = place.run(&["validate", script]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(report.contains("s.afk: valid"), "{report}");
+
+    let out = place.run(&[script]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "konst 1 夜間 ✓ 3 Zoë 4\n");
+}
+
+#[test]
 fn json_encode_writes_rows_through_a_script() {
     // Rows decoded from an API answer saved to a file are changed and written back as JSON
     // text, compact and indented: fields in declaration order, map keys byte-wise, a nil

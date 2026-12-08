@@ -2148,7 +2148,11 @@ impl<'p> Resolver<'p, '_> {
                 }
                 Ok(Value::Map(Entries::first_wins(pairs)))
             }
-            ExprKind::StructLit { name, fields, .. } => self.run_struct(frame, name, fields),
+            ExprKind::StructLit {
+                name,
+                types,
+                fields,
+            } => self.run_struct(frame, name, types, fields),
             ExprKind::Paren(inner) => self.run_expr(frame, inner),
             ExprKind::Unary { op, operand } => {
                 let value = self.run_expr(frame, operand)?;
@@ -2360,6 +2364,7 @@ impl<'p> Resolver<'p, '_> {
         &mut self,
         frame: &mut Frame<'p>,
         name: &QName,
+        types: &'p [ast::Type],
         fields: &'p [FieldInit],
     ) -> Flow<Value> {
         if let Some(of) = self.plugin_struct(frame.file, name) {
@@ -2376,7 +2381,7 @@ impl<'p> Resolver<'p, '_> {
         }
         let (pkg, decl) = self
             .decl_named(frame.file, name)
-            .and_then(|(pkg, decl)| self.literal_end(frame.file, pkg, decl))
+            .and_then(|(pkg, decl)| self.literal_end(frame.file, pkg, decl, types))
             .ok_or(Stop::Stuck)?;
         let DeclValue::Struct(declared) = &decl.value else {
             return Err(Stop::Stuck);

@@ -1,0 +1,27 @@
+// case: check
+// spec: 2.14
+// An alias that takes type parameters and names an enum names its members as the enum does,
+// in a constant and in code: `Moody.Yes` is `Mood.Yes` for `Moody[T] :: Mood`, and so is
+// `Via.No` for `Via[T] :: Mood2`, where `Mood2` is an alias of `Mood`. A value of the one is
+// a value of the other, so the constant `FIRST` fits a `Moody[int]` parameter.
+
+Mood :: enum { Yes, No }
+
+Mood2 :: Mood
+
+Moody[T] :: Mood
+
+Via[T] :: Mood2
+
+FIRST :: Moody.Yes
+
+MOODS :: { lint: Via.No }
+
+judge :: proc(m: Moody[int]) -> bool {
+  m == Moody.Yes
+}
+
+read :: proc() -> bool {
+  m := Moody.No
+  judge(FIRST) && m == Mood.No && (MOODS["lint"] ?? Mood.Yes) == Via.No
+}
