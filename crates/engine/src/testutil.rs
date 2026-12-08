@@ -2856,6 +2856,47 @@ pub fn worktree_stmt(rev: &str, body: Vec<ir::Stmt>) -> ir::Stmt {
     })
 }
 
+/// `with queue(lane) { body }`.
+#[must_use]
+pub fn queue_stmt(lane: &str, body: Vec<ir::Stmt>) -> ir::Stmt {
+    stmt(ir::StmtKind::With {
+        scope: ir::Expr::Call {
+            callee: ir::Callee::Std {
+                ns: None,
+                name: "queue",
+            },
+            args: vec![ir::Arg {
+                name: None,
+                mutable: false,
+                value: ir::Expr::Def(ir::DefRef {
+                    kind: DefKind::Queue,
+                    identity: lane.to_owned(),
+                }),
+            }],
+        },
+        body: ir::Block { stmts: body },
+    })
+}
+
+/// `with fs.lock(path) { body }`.
+#[must_use]
+pub fn lock_stmt(path: &str, body: Vec<ir::Stmt>) -> ir::Stmt {
+    stmt(ir::StmtKind::With {
+        scope: ir::Expr::Call {
+            callee: ir::Callee::Std {
+                ns: Some("fs"),
+                name: "lock",
+            },
+            args: vec![ir::Arg {
+                name: None,
+                mutable: false,
+                value: ir::Expr::Value(Value::Str(path.to_owned())),
+            }],
+        },
+        body: ir::Block { stmts: body },
+    })
+}
+
 /// A statement of `kind` at line 1.
 fn stmt(kind: ir::StmtKind) -> ir::Stmt {
     ir::Stmt { kind, line: 1 }

@@ -1267,7 +1267,7 @@ fn every_is_the_gap_between_two_checks_for_work() {
     assert_eq!(out.status.code(), Some(0), "a graceful quit:\n{said}");
 }
 
-// ---- a stop that cuts a wait for a lane or a lock ----------------------------------------
+// ---- an abandon that cuts a wait for a lane or a lock ------------------------------------
 
 /// `develop` as [`drain_config`] writes it, its `on_run` being `on_run` (the statements of a
 /// body, indented four spaces), with the post-run `hooks`, then `extra` beside it.
@@ -1380,7 +1380,7 @@ fn develop_status(home: &Path) -> String {
         .to_owned()
 }
 
-/// Asserts what a run a stop cut while it waited leaves: the claim given back plainly, with
+/// Asserts what a run an abandon cut while it waited leaves: the claim given back plainly, with
 /// no attempt marked failed and nothing finished, no `on_fail`, and one attempt recorded.
 fn assert_given_back_not_given_up(home: &Path, said: &str) {
     assert_eq!(
@@ -1424,12 +1424,65 @@ fn assert_reads_stopped(home: &Path) {
     );
 }
 
-/// **A stop that cuts a wait on a queue.** `develop`'s run waits for the full lane `heavy`;
-/// `afk stop develop` cuts the wait. The run ends stopped, not failed: no `on_fail`, no
-/// attempt marked failed, nothing finished — the claim goes back to the plugin, plainly, for
-/// the next poll of a running copy to claim again.
+/// Whether `afk runs` lists a run of `develop` waiting on the lane `heavy`.
+fn waits_on_heavy(home: &Path) -> bool {
+    develop_runs(home)
+        .iter()
+        .any(|row| row.contains("waiting on") && row.contains("heavy"))
+}
+
+/// Runs `afk stop develop`, which only drains: the run is left to finish, so the stop reports
+/// it draining, and for about a second after it the run is still waiting, its block not run
+/// and the service not parked. `waiting` says whether the run still reads as waiting.
+fn assert_a_stop_waits(home: &Path, waiting: impl Fn() -> bool) {
+    let stop = run_subcommand_args_with_env(
+        home,
+        &["stop", "develop"],
+        &[("AFKD_CONTROL_SETTLE_MS", "1500")],
+    );
+    let (out, err) = (
+        String::from_utf8_lossy(&stop.stdout),
+        String::from_utf8_lossy(&stop.stderr),
+    );
+    assert_eq!(
+        stop.status.code(),
+        Some(0),
+        "the stop was accepted:\n{out}{err}"
+    );
+    assert_eq!(out.trim_end(), "develop: draining a run in flight", "{err}");
+    assert!(
+        !settles(Duration::from_secs(1), || !waiting()),
+        "the drain cut the run's wait"
+    );
+    assert!(
+        !home.join("never.txt").exists(),
+        "the block ran with no place"
+    );
+    assert!(
+        !logged(home, "service develop: stopped", Duration::ZERO),
+        "the drain parked the service while the run still waited"
+    );
+}
+
+/// Runs `afk stop --abandon develop` after the drain of [`assert_a_stop_waits`], which cuts
+/// the run's wait: it reports the abandon and the service parks stopped once the run ends.
+fn abandon_the_wait(home: &Path) {
+    let (out, err, code) = run(home, &["stop", "--abandon", "develop"]);
+    assert_eq!(code, Some(0), "the abandon was accepted:\n{out}{err}");
+    assert_eq!(out.trim_end(), "develop: abandoned", "{err}");
+    assert!(
+        logged(home, "service develop: stopped", BUDGET),
+        "the abandon never parked the service"
+    );
+}
+
+/// **An abandon that cuts a wait on a queue.** `develop`'s run waits for the full lane
+/// `heavy`. `afk stop develop` leaves the run to finish, so it goes on waiting for its place;
+/// `afk stop --abandon develop` cuts the wait. The run ends stopped, not failed: no
+/// `on_fail`, no attempt marked failed, nothing finished — the claim goes back to the plugin,
+/// plainly, for the next poll of a running copy to claim again.
 #[test]
-fn a_stop_that_cuts_a_wait_on_a_queue_gives_the_claim_back_not_up() {
+fn an_abandon_that_cuts_a_wait_on_a_queue_gives_the_claim_back_not_up() {
     let home = home_configured_with_hello(&["kanban:1"], "kanban:1", HELLO_MARKS, |home| {
         lane_config(&waits_on_the_lane(home), &on_fail_hook(home), &holder(home))
     });
@@ -1443,20 +1496,12 @@ fn a_stop_that_cuts_a_wait_on_a_queue_gives_the_claim_back_not_up() {
         "the run never started"
     );
     assert!(
-        settles(BUDGET, || {
-            develop_runs(dir)
-                .iter()
-                .any(|row| row.contains("waiting on") && row.contains("heavy"))
-        }),
+        settles(BUDGET, || waits_on_heavy(dir)),
         "the run never waited on the lane: {:?}",
         develop_runs(dir)
     );
-    let (out, err, code) = run(dir, &["stop", "develop"]);
-    assert_eq!(code, Some(0), "the stop was accepted:\n{out}{err}");
-    assert!(
-        logged(dir, "service develop: stopped", BUDGET),
-        "the stop never parked the service"
-    );
+    assert_a_stop_waits(dir, || waits_on_heavy(dir));
+    abandon_the_wait(dir);
     assert_reads_stopped(dir);
 
     release_the_run(dir);
@@ -1467,10 +1512,11 @@ fn a_stop_that_cuts_a_wait_on_a_queue_gives_the_claim_back_not_up() {
     assert_given_back_not_given_up(dir, &said);
 }
 
-/// **A stop that cuts a wait on a lock.** The test holds the `flock` on `build.lock`, so
-/// `develop`'s run waits for it; the stop ends the run stopped, as for a queue.
+/// **An abandon that cuts a wait on a lock.** The test holds the `flock` on `build.lock`, so
+/// `develop`'s run waits for it; a plain stop leaves the run waiting and the abandon ends it
+/// stopped, as for a queue.
 #[test]
-fn a_stop_that_cuts_a_wait_on_a_lock_gives_the_claim_back_not_up() {
+fn an_abandon_that_cuts_a_wait_on_a_lock_gives_the_claim_back_not_up() {
     let home = home_configured_with_hello(&["kanban:1"], "kanban:1", HELLO_MARKS, |home| {
         lane_config(&waits_on_the_lock(home), &on_fail_hook(home), "")
     });
@@ -1497,12 +1543,10 @@ fn a_stop_that_cuts_a_wait_on_a_lock_gives_the_claim_back_not_up() {
         wait_for(&dir.join("started"), BUDGET),
         "the run never started"
     );
-    let (out, err, code) = run(dir, &["stop", "develop"]);
-    assert_eq!(code, Some(0), "the stop was accepted:\n{out}{err}");
-    assert!(
-        logged(dir, "service develop: stopped", BUDGET),
-        "the stop never parked the service"
-    );
+    // The run only polls the lock, so while it waits the block has not run and the log has
+    // not said the service parked; both are asserted inside.
+    assert_a_stop_waits(dir, || !dir.join("never.txt").exists());
+    abandon_the_wait(dir);
     assert_reads_stopped(dir);
 
     daemon.signal(libc::SIGINT);

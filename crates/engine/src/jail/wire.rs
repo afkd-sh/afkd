@@ -508,7 +508,7 @@ pub(crate) enum Reply {
     Text(Option<String>),
     /// Whether a line was written, or why not.
     Written(Result<(), String>),
-    /// The place taken, or `None` when a stop cut the wait.
+    /// The place taken, or `None` when a cancel cut the wait.
     Taken(Option<u64>),
     /// The request was carried out.
     Ack,

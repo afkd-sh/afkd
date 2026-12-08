@@ -760,13 +760,13 @@ fn a_hold_a_stop_cuts_gives_none_and_never_runs_the_body() {
                 )
             });
             rig.reporter.wait_for("queued:svc:ops/重い");
-            rig.ctx.stop.wind_down();
+            rig.ctx.stop.stop();
             let signal = holding.join().expect("the hold did not panic");
-            // The server winds the mirror down before it answers, not when its watcher next
-            // polls, so a run reading its stop at the `None` finds it tripped (§17.6).
+            // The server cancels the mirror before it answers, not when its watcher next
+            // polls, so a run reading its stop at the `None` finds it cancelled (§17.6).
             assert!(
-                client.stop().is_stopped(),
-                "the mirror was not wound down when the hold gave None"
+                client.stop().is_cancelled(),
+                "the mirror was not cancelled when the hold gave None"
             );
             signal
         })
@@ -801,10 +801,10 @@ fn a_retake_a_stop_cuts_gives_false_and_cancels_the_places_retake_stop() {
                     let back =
                         scope.spawn(|| held.step_back(|| waited.store(true, Ordering::SeqCst)));
                     eventually("the retake waits in the line", || slot.waiting() == 1);
-                    rig.ctx.stop.wind_down();
+                    rig.ctx.stop.stop();
                     back.join().expect("the retake did not panic")
                 });
-                assert!(!back, "the stop won the wait");
+                assert!(!back, "the cancel won the wait");
                 assert!(waited.load(Ordering::SeqCst), "the daemon said it waited");
                 drop(other);
                 Signal::Proceed

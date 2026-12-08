@@ -1772,9 +1772,16 @@ fn a_take_a_stop_cuts_answers_that_no_place_was_taken() {
             },
         );
         rig.reporter.wait_for("queued:svc:ops/重い");
+        // A drain leaves the take waiting for its place: the jail is told, and the take stays
+        // unanswered with the place still queued.
         rig.ctx.stop.wind_down();
-        assert_eq!(format!("{:?}", jail.reply(1)), "Taken(None)");
         assert_eq!(jail.stop(), StopKind::WindDown);
+        std::thread::sleep(crate::sync::STOP_POLL * 4);
+        assert_eq!(slot.waiting(), 1, "a drain cut the take");
+        // A cancel cuts it, and the jail is told to abandon before it reads the answer.
+        rig.ctx.stop.stop();
+        assert_eq!(format!("{:?}", jail.reply(1)), "Taken(None)");
+        assert_eq!(jail.stop(), StopKind::Abandon);
         jail.done(done_with(Val::Unit));
     });
     served.unwrap();

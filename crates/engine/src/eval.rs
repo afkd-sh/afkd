@@ -392,7 +392,7 @@ pub(crate) struct Fault {
     /// `with` whose value is used, leaving through the expression to the statement around
     /// it, which ends as it (§7.1).
     unwinds: Option<Box<Ctl>>,
-    /// A stop cut the wait for a lane or a lock before that block ran, so the run ends
+    /// A cancel cut the wait for a lane or a lock before that block ran, so the run ends
     /// stopped, not failed (§17.6). Serialized, so it crosses a jail's channel.
     pub(crate) stopped_waiting: bool,
 }

@@ -1875,16 +1875,16 @@ mod tests {
     use crate::duejournal::DueTracker;
     use crate::log::stdio_sink;
     use crate::payload::Item;
-    use crate::queue::QueueSlot;
+    use crate::queue::{QueueRegistry, QueueSlot};
     use crate::sandbox::{SandboxPolicy, SandboxStack};
     use crate::sync::lock;
     use crate::testutil::RecordingReporter;
     use crate::testutil::RecordingWorker;
     use crate::testutil::ScriptRunner;
     use crate::testutil::{
-        call_stmt, code_body, shell_line, shell_lines, shell_stmt, CountingRunner, FakeClock,
-        MockProcessGroups, RecordingDueJournal, RecordingRunner, RecordingSink, ScriptedSignals,
-        Tick,
+        call_stmt, code_body, lock_stmt, queue_stmt, shell_line, shell_lines, shell_stmt,
+        CountingRunner, FakeClock, MockProcessGroups, RecordingDueJournal, RecordingRunner,
+        RecordingSink, ScriptedSignals, Tick,
     };
     use crate::testutil::{
         FakeHost, FakeHttp, FakeRandom, FakeUnixClock, MockCommands, MockFs, MockWorktrees,
@@ -2423,9 +2423,41 @@ mod tests {
         hold: Duration,
         /// The context of every hook run through [`StepsRunner::run_hook`], in call order.
         hooks: Mutex<Vec<RunContext>>,
+        /// The lanes a `with queue(…)` takes its place on, when the run has any.
+        lanes: Option<StdArc<QueueRegistry>>,
+        /// Whether a wait on the clock takes its time, as the daemon's does, instead of
+        /// following the script of `clock`.
+        real_waits: bool,
+        /// The stop of every run, in call order.
+        stops: Mutex<Vec<StopToken>>,
+        /// The facts of every run, in call order.
+        ended: Mutex<Vec<RunFacts>>,
     }
 
     impl InterpRunner {
+        /// This runner taking the places of a `with queue(…)` on `lanes`.
+        fn on_lanes(mut self, lanes: &StdArc<QueueRegistry>) -> Self {
+            self.lanes = Some(StdArc::clone(lanes));
+            self
+        }
+
+        /// This runner whose waits take their time, so a poll of a lock goes round as it does
+        /// in the daemon.
+        fn waiting_for_real(mut self) -> Self {
+            self.real_waits = true;
+            self
+        }
+
+        /// The stop of the run `n`, which has begun.
+        fn stop_of(&self, n: usize) -> Option<StopToken> {
+            lock(&self.stops).get(n).cloned()
+        }
+
+        /// The facts of the runs that have ended, in order.
+        fn ended(&self) -> Vec<RunFacts> {
+            lock(&self.ended).clone()
+        }
+
         /// This runner with `on_trigger` as its run's body, held `hold` before it runs.
         fn running(mut self, on_trigger: Body, hold: Duration) -> Self {
             self.on_trigger = on_trigger;
@@ -2461,11 +2493,20 @@ mod tests {
                 on_trigger: Body::default(),
                 hold: Duration::ZERO,
                 hooks: Mutex::new(Vec::new()),
+                lanes: None,
+                real_waits: false,
+                stops: Mutex::new(Vec::new()),
+                ended: Mutex::new(Vec::new()),
             }
         }
 
         fn interp(&self) -> crate::eval::Interpreter<'_> {
-            crate::eval::Interpreter::new(
+            let clock: &(dyn Clock + Sync) = if self.real_waits {
+                &BoundedClock
+            } else {
+                &self.clock
+            };
+            let interp = crate::eval::Interpreter::new(
                 &self.worker,
                 &self.commands,
                 &*self.fs,
@@ -2473,22 +2514,33 @@ mod tests {
                 &self.workflows,
                 &self.agents,
                 &self.process,
-                &self.clock,
+                clock,
                 &self.unix,
                 &self.host,
                 &self.random,
                 &self.http,
                 &self.sandboxes,
                 &self.skill_prep,
-            )
+            );
+            match &self.lanes {
+                Some(lanes) => interp.with_lanes(lanes),
+                None => interp,
+            }
         }
     }
 
     impl StepsRunner for InterpRunner {
         fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+
+        fn run_once_facts(&self, base: &RunContext) -> RunFacts {
             // No on_trigger runs in the drain tests; an empty body proceeds.
             thread::sleep(self.hold);
-            self.interp().run(&self.on_trigger, base).outcome
+            lock(&self.stops).push(base.stop.clone());
+            let facts = self.interp().run(&self.on_trigger, base);
+            lock(&self.ended).push(facts.clone());
+            facts
         }
 
         fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
@@ -2513,6 +2565,17 @@ mod tests {
         init: Body,
         cleanup: Body,
     ) -> SupervisedService {
+        interp_service_over(name, StdArc::new(runner), ticks, init, cleanup)
+    }
+
+    /// [`interp_service`] over a runner the test keeps a handle on.
+    fn interp_service_over(
+        name: &str,
+        runner: StdArc<InterpRunner>,
+        ticks: Vec<Tick>,
+        init: Body,
+        cleanup: Body,
+    ) -> SupervisedService {
         SupervisedService {
             name: name.to_owned(),
             configuration: None,
@@ -2520,7 +2583,7 @@ mod tests {
             stop_on_error: false,
             keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
-            runner: Arc::new(runner),
+            runner,
             clock: Arc::new(FakeClock::new(ticks)),
             init,
             cleanup,
@@ -2531,6 +2594,171 @@ mod tests {
             trace: TraceHandle::noop(),
             queue: None,
         }
+    }
+
+    // ---- a run that waits on a lane or a lock, under a drain or an abandon ---
+    //
+    // These drive the real supervisor and a real interpreter: a service's one run waits on a
+    // lane or a lock the test holds, and the controls a reload's retire (`Stop`) and an
+    // `afk stop --abandon` (`Stop`, then `Force`) send are dispatched for real. The run
+    // waits on the clock as the daemon's does, so a lock is polled every 25ms.
+
+    /// Spins until `cond` holds, up to a generous deadline: a regression that never gets
+    /// there fails the deadline rather than hanging the suite.
+    fn await_that(what: &str, cond: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !cond() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Runs the service `svc` whose one run is `with queue(heavy) { $ echo inside }`
+    /// (`on_a_lane`) or `with fs.lock("/work/build.lock") { $ echo inside }`, the lane or the
+    /// lock held by the test, through a reload's retire: `Stop`, which winds the run's token
+    /// down. With `abandon` it goes on to `Force`, which `afk stop --abandon` sends and which
+    /// cancels it. The run's token and facts are read back, and the wait is cut or let go as
+    /// the control says.
+    fn run_a_wait_under_a_retire(on_a_lane: bool, abandon: bool) {
+        let lanes = StdArc::new(QueueRegistry::new());
+        let lane = lanes.slot("heavy");
+        let fs = StdArc::new(MockFs::new());
+        fs.mkdir("/work");
+        // What the run waits on is held by the test from before the run starts.
+        let held_lane = on_a_lane.then(|| lane.hold());
+        let held_lock = (!on_a_lane).then(|| fs.hold_lock("/work/build.lock"));
+        let inside = vec![shell_stmt("echo inside")];
+        let (block, cut) = if on_a_lane {
+            (
+                queue_stmt("heavy", inside),
+                "stopped while waiting on queue heavy",
+            )
+        } else {
+            (
+                lock_stmt("/work/build.lock", inside),
+                "stopped while waiting on lock /work/build.lock",
+            )
+        };
+        let runner = StdArc::new(
+            InterpRunner::with_fs(FakeClock::new([]), StdArc::clone(&fs))
+                .on_lanes(&lanes)
+                .waiting_for_real()
+                .running(code_body(vec![block]), Duration::ZERO),
+        );
+        // The first beat is a run; the next parks the drive loop on its stop.
+        let mut svc = interp_service_over(
+            "svc",
+            StdArc::clone(&runner),
+            vec![Tick::Elapsed, Tick::UntilStop],
+            Body::default(),
+            Body::default(),
+        );
+        svc.on_fail = crate::testutil::shell_body("echo on_fail");
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let run = thread::spawn(move || {
+            supervisor.run(&sig_for_run, &MockProcessGroups::new(), &|_| {});
+        });
+
+        let waits = || {
+            if on_a_lane {
+                lane.waiting() == 1
+            } else {
+                !fs.lock_calls().is_empty()
+            }
+        };
+        await_that("the run to wait", waits);
+        let stop = runner.stop_of(0).expect("the run began");
+        let stop_token = StopToken::new();
+        // As autoscale's retire sends it, `Stop` and then `Remove` once it has settled.
+        sender.send(ServiceControl::Stop("svc".into()));
+        assert!(
+            await_stop_flip(&stop),
+            "the Stop wound the run's token down"
+        );
+        assert!(
+            stop.is_stopped() && !stop.is_cancelled(),
+            "a retire winds the token down and never cancels it: {stop:?}"
+        );
+
+        if abandon {
+            // Cut at once, whatever the retire left of the wait.
+            sender.send(ServiceControl::Force("svc".into()));
+            await_that("the cut run to end", || !runner.ended().is_empty());
+            assert!(stop.is_cancelled(), "a Force cancels the token: {stop:?}");
+            let ended = runner.ended();
+            let Signal::Fault(reason) = &ended[0].outcome else {
+                panic!("a cut wait is a fault: {:?}", ended[0].outcome);
+            };
+            assert!(reason.ends_with(cut), "{reason}");
+            assert_eq!(ended[0].verdict(), RunVerdict::Stopped);
+            wait_for(&events, "run_stopped:svc");
+            wait_for(&events, "paused:svc:true");
+            assert_eq!(
+                runner.commands.seen(),
+                Vec::<String>::new(),
+                "neither the block nor on_fail ran"
+            );
+            drop((held_lane, held_lock));
+        } else {
+            // Several polls of the lane (50ms) and of the lock (25ms) under the wound-down
+            // token: the run is still waiting for its place, its block not run.
+            thread::sleep(crate::sync::STOP_POLL * 4);
+            assert!(waits(), "a retire cut the wait");
+            assert!(runner.ended().is_empty(), "{:?}", runner.ended());
+            assert_eq!(runner.commands.seen(), Vec::<String>::new());
+            assert!(!stop.is_cancelled());
+            // The lane or the lock frees: the run takes it and finishes.
+            drop((held_lane, held_lock));
+            wait_for(&events, "run_ok:svc");
+            wait_for(&events, "paused:svc:true");
+            assert_eq!(runner.commands.seen(), ["echo inside"]);
+            let ended = runner.ended();
+            assert_eq!(ended.len(), 1);
+            assert_eq!(ended[0].verdict(), RunVerdict::Ok);
+            assert!(
+                stop.is_stopped() && !stop.is_cancelled(),
+                "the run finished under a token wound down and never cancelled: {stop:?}"
+            );
+        }
+        // The service has settled stopped, so the retire's `Remove` drops it.
+        assert_eq!(
+            awaited(&sender, ServiceControl::Remove("svc".into()), &stop_token),
+            LifecycleOutcome::Completed
+        );
+        signals.release();
+        run.join().unwrap();
+        assert_eq!((lane.held(), lane.waiting()), (0, 0));
+    }
+
+    #[test]
+    fn a_reload_retire_leaves_a_run_waiting_on_a_lane_to_take_its_place_and_finish_ok() {
+        run_a_wait_under_a_retire(true, false);
+    }
+
+    #[test]
+    fn an_abandon_cuts_a_retired_runs_wait_on_a_lane_at_once_and_it_ends_stopped() {
+        run_a_wait_under_a_retire(true, true);
+    }
+
+    #[test]
+    fn a_reload_retire_leaves_a_run_waiting_on_a_lock_to_take_it_and_finish_ok() {
+        run_a_wait_under_a_retire(false, false);
+    }
+
+    #[test]
+    fn an_abandon_cuts_a_retired_runs_wait_on_a_lock_at_once_and_it_ends_stopped() {
+        run_a_wait_under_a_retire(false, true);
     }
 
     // ---- ADR-0024 observer seam --------------------------------------------

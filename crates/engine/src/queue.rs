@@ -189,19 +189,63 @@ impl QueueSlot {
         if state.holders.contains(&me) {
             return Some(QueueGuard::reentrant());
         }
-        let spent = self.wait_for_grant(state, member, place, stop, on_wait, me)?;
+        let spent = self.wait_for_grant(
+            state,
+            member,
+            place,
+            stop,
+            StopToken::is_stopped,
+            on_wait,
+            me,
+        )?;
+        Some(QueueGuard::held(self, me, member, spent))
+    }
+
+    /// [`acquire_notifying`](Self::acquire_notifying) for a wait inside a run that has begun:
+    /// a drain does not cut it, only a cancel of `stop` does.
+    ///
+    /// A run a drain leaves to finish keeps its place in the line, so it takes the lane when
+    /// its turn comes, as any run does. `None` only when `stop` was cancelled, an abandon, a
+    /// second interrupt, a `parallel` fail-fast. A re-entrant acquire is granted at once, as in
+    /// `acquire_notifying`.
+    pub fn acquire_until_cancelled(
+        &self,
+        member: &str,
+        place: Place,
+        stop: &StopToken,
+        on_wait: impl FnOnce(),
+    ) -> Option<QueueGuard<'_>> {
+        let state = lock(&self.state);
+        let me = std::thread::current().id();
+        if state.holders.contains(&me) {
+            return Some(QueueGuard::reentrant());
+        }
+        let spent = self.wait_for_grant(
+            state,
+            member,
+            place,
+            stop,
+            StopToken::is_cancelled,
+            on_wait,
+            me,
+        )?;
         Some(QueueGuard::held(self, me, member, spent))
     }
 
     /// Waits in the line at `place` for `member` until the lane grants a slot to `owner`, and
-    /// returns what the grant spent, or `None` when `stop` won first. `state` is the slot's
-    /// lock, taken by the caller, which has checked that `owner` holds nothing.
+    /// returns what the grant spent, or `None` when `cut` read true of `stop` first. `state`
+    /// is the slot's lock, taken by the caller, which has checked that `owner` holds nothing.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per fact a wait in the line is made with"
+    )]
     fn wait_for_grant<'a>(
         &'a self,
         mut state: MutexGuard<'a, SlotState>,
         member: &str,
         place: Place,
         stop: &StopToken,
+        cut: fn(&StopToken) -> bool,
         on_wait: impl FnOnce(),
         owner: ThreadId,
     ) -> Option<u64> {
@@ -219,7 +263,7 @@ impl QueueSlot {
                 }
                 return Some(spent);
             }
-            if stop.is_stopped() {
+            if cut(stop) {
                 // Nothing else will ever remove this waiter, and someone else is now best.
                 state.waiting.retain(|w| w.ticket != ticket);
                 self.woken.notify_all();
@@ -492,9 +536,10 @@ impl Drop for QueueGuard<'_> {
 /// a retake from another thread, a tool call's, grants the slot to that owner again, and the
 /// guard's drop releases it as it would have.
 ///
-/// A retake is cut only by the stop of the scope that took the place, the run's own, never
-/// by the stop of the thread that asks: a tool call that is cancelled, or whose agent ended,
-/// still waits until the owner holds the place again, so the run never goes on without it.
+/// A retake is cut only by a cancel of the stop of the scope that took the place, the run's
+/// own, never by a drain of it nor by the stop of the thread that asks: a tool call that is
+/// cancelled, or whose agent ended, still waits until the owner holds the place again, so the
+/// run never goes on without it.
 #[derive(Clone, Debug)]
 pub struct HeldPlace {
     /// The lane's name.
@@ -512,8 +557,8 @@ pub trait PlaceSteps: Send + Sync + Debug {
     fn step_aside(&self);
 
     /// Closes an `unqueue` block: when it is the last one open, waits until the place is held
-    /// again, calling `on_wait` once if it has to wait. `false` only when the place's own stop
-    /// won the wait, in which case the place is not held.
+    /// again, calling `on_wait` once if it has to wait. `false` only when a cancel of the
+    /// place's own stop cut the wait, in which case the place is not held.
     fn step_back(&self, on_wait: &mut dyn FnMut()) -> bool;
 }
 
@@ -525,7 +570,7 @@ struct LocalPlace {
     place: Place,
     /// The thread the guard was granted to.
     owner: ThreadId,
-    /// The stop of the scope the place was taken in, the only one that cuts a retake.
+    /// The stop of the scope the place was taken in, the only one whose cancel cuts a retake.
     stop: StopToken,
     /// How many `unqueue` blocks are open on this place. Held across a retake, so a block
     /// that opens meanwhile waits for it rather than giving back a place not yet held.
@@ -558,6 +603,7 @@ impl PlaceSteps for LocalPlace {
                 &self.member,
                 self.place,
                 &self.stop,
+                StopToken::is_cancelled,
                 on_wait,
                 self.owner,
             )
@@ -616,10 +662,10 @@ impl HeldPlace {
 
     /// Closes an `unqueue` block: when it is the last one open, waits in the line at the
     /// place's own level, member and weight until the owner holds the place again, calling
-    /// `on_wait` once if it has to wait. Returns `false` only when the place's own stop won
-    /// the wait, in which case the place is not held; that stop is then cancelled, so a run
-    /// whose tool call lost the place ends at its next statement and does not go on without
-    /// it.
+    /// `on_wait` once if it has to wait. Returns `false` only when a cancel of the place's own
+    /// stop cut the wait, in which case the place is not held; a drain of it waits on. The
+    /// stop is already cancelled then, so a run whose tool call lost the place ends at its
+    /// next statement and does not go on without it.
     pub fn step_back(&self, on_wait: impl FnOnce()) -> bool {
         let mut on_wait = Some(on_wait);
         self.steps.step_back(&mut || {
@@ -748,7 +794,8 @@ pub trait LaneHost: Sync + Debug {
     /// [`wait_for_lane`] on `ctx`'s node and stop, and runs `body` with the place held, which
     /// is given back when `body` returns, however it ends. The guard that holds it never
     /// leaves the host. `retake_stop` is what cuts a retake of the place `body` is given, as
-    /// [`HeldPlace::new`] takes it. `None` when a stop cut the wait, `body` not run.
+    /// [`HeldPlace::new`] takes it. `None` when a cancel cut the wait, `body` not run; a drain
+    /// leaves the run to finish and does not cut it.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per fact a place on a lane is taken with"
@@ -872,7 +919,7 @@ impl LaneHost for QueueRegistry {
     ) -> Option<Signal> {
         let slot = self.slot(lane);
         let guard = wait_for_lane(lane, ctx, clock, |announce| {
-            slot.acquire_notifying(member, place, &ctx.stop, announce)
+            slot.acquire_until_cancelled(member, place, &ctx.stop, announce)
         })?;
         // Taken by this thread, which the guard is held on.
         let held = HeldPlace::new(Arc::clone(&slot), member, place, retake_stop);
@@ -1334,6 +1381,54 @@ mod tests {
             drop(held);
         });
         assert_eq!(next.load(Ordering::SeqCst), 1, "the line wedged behind it");
+    }
+
+    #[test]
+    fn an_in_run_acquire_waits_through_a_drain_and_is_cut_by_a_cancel_alone() {
+        let slot = QueueSlot::new("heavy");
+        let held = slot.hold();
+        let run = StopToken::new();
+        run.wind_down();
+        thread::scope(|scope| {
+            let draining = {
+                let slot = Arc::clone(&slot);
+                let run = run.clone();
+                scope.spawn(move || {
+                    slot.acquire_until_cancelled("", Place::default(), &run, || {})
+                        .is_some()
+                })
+            };
+            wait_until(|| queued(&slot) == 1);
+            // Several polls under a wound-down token: the wait is still in the line.
+            thread::sleep(STOP_POLL * 4);
+            assert_eq!(queued(&slot), 1, "a drain cut the in-run wait");
+            drop(held);
+            assert!(
+                draining.join().unwrap(),
+                "the drained run never took its place"
+            );
+        });
+        assert_eq!(slot.held(), 0);
+
+        // A cancel cuts a waiter at once and leaves nothing in the line.
+        let held = slot.hold();
+        let cancelled = StopToken::new();
+        thread::scope(|scope| {
+            let cut = {
+                let slot = Arc::clone(&slot);
+                let cancelled = cancelled.clone();
+                scope.spawn(move || {
+                    slot.acquire_until_cancelled("", Place::default(), &cancelled, || {})
+                        .is_none()
+                })
+            };
+            wait_until(|| queued(&slot) == 1);
+            cancelled.stop();
+            assert!(cut.join().unwrap(), "a cancel did not cut the wait");
+        });
+        assert_eq!(slot.waiting(), 0, "the cut waiter stayed in the line");
+        drop(held);
+        assert_eq!(slot.held(), 0);
     }
 
     #[test]
@@ -2413,14 +2508,40 @@ mod tests {
         drop(guard);
         assert_eq!(slot.held(), 0);
 
-        // Cut by the place's stop, the retake cancels it.
+        // A drain of the place's stop leaves the retake waiting for the place: the run is left
+        // to finish, so it gets its place back once the lane frees.
         let run = StopToken::new();
         let (place, guard) = held_here(&slot, &run);
         place.step_aside();
         let other = held_elsewhere(&slot);
-        run.wind_down();
-        assert!(!place.step_back(|| {}));
+        thread::scope(|scope| {
+            let back = scope.spawn(|| place.step_back(|| {}));
+            wait_until(|| queued(&slot) == 1);
+            run.wind_down();
+            thread::sleep(STOP_POLL * 3);
+            assert_eq!(queued(&slot), 1, "a drain cut the retake");
+            assert!(!run.is_cancelled());
+            drop(other);
+            assert!(back.join().unwrap(), "the freed lane was not retaken");
+        });
+        assert!(!run.is_cancelled(), "a drain was taken for a cancel");
+        assert_eq!(slot.held(), 1);
+        drop(guard);
+        assert_eq!(slot.held(), 0);
+
+        // Cut by a cancel of the place's stop, the retake gives up and the stop stays cancelled.
+        let run = StopToken::new();
+        let (place, guard) = held_here(&slot, &run);
+        place.step_aside();
+        let other = held_elsewhere(&slot);
+        thread::scope(|scope| {
+            let back = scope.spawn(|| place.step_back(|| {}));
+            wait_until(|| queued(&slot) == 1);
+            run.stop();
+            assert!(!back.join().unwrap(), "a cancelled retake took the place");
+        });
         assert!(run.is_cancelled(), "a lost place left the run going on");
+        assert_eq!(queued(&slot), 0);
         drop(other);
         drop(guard);
         assert_eq!(slot.held(), 0);

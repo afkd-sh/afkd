@@ -787,12 +787,12 @@ impl Serving<'_> {
         );
         match (held, left) {
             (None, _) => {
-                // A stop cut the wait: wind the jail's mirror down first. Frames are read in
-                // order, so it is wound down before the jail's `hold` gives `None`, and a
-                // run that reads its stop then (§17.6) never races the watcher, which only
-                // polls.
-                if ctx.stop.is_stopped() {
-                    self.send(&Down::Stop(StopKind::WindDown));
+                // A cancel cut the wait (a drain only waits on): cancel the jail's mirror
+                // first. Frames are read in order, so it is cancelled before the jail's `hold`
+                // gives `None`, and a run that reads its stop then (§17.6) never races the
+                // watcher, which only polls.
+                if ctx.stop.is_cancelled() {
+                    self.send(&Down::Stop(StopKind::Abandon));
                 }
                 self.answer(id, Reply::Taken(None));
             }

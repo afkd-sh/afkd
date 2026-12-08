@@ -3440,8 +3440,8 @@ fn every_scope_tears_down_however_its_block_ends() {
                 "with kanban.lock",
                 "@test/kanban.lock: card c-7 is held — 保持中",
             ),
-            // A lane's setup is its wait, refused only by a stop, which
-            // `a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with` covers.
+            // A lane's setup is its wait, refused only by a cancel, which
+            // `a_cancel_cuts_a_blocks_lane_wait_and_fails_at_the_with` covers.
             ScopeKind::Queue => continue,
         };
         assert_eq!(
@@ -12533,10 +12533,10 @@ fn a_lane_the_run_holds_takes_no_second_place() {
 }
 
 #[test]
-fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
-    // A drain or a service stop winds the run down while its block waits: the wait ends, the
-    // run fails at the `with` with its block not run, the wait closes killed and is reported
-    // over, and the line is left empty for the runs behind it.
+fn a_drain_leaves_a_blocks_lane_wait_to_take_its_place_and_finish_ok() {
+    // A drain or a service stop winds the run down while its block waits: the run is left to
+    // finish, so the wait goes on through any number of polls, takes its place once the lane
+    // frees, and the block and the rest of the run go through.
     let h = lane_run(
         "$ echo before\nwith queue(heavy) {\n  $ echo never\n}\n$ echo after",
         1,
@@ -12549,6 +12549,42 @@ fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
         let run = scope.spawn(|| h.run_facts_over(&probe, &ctx));
         settle_or_cut(&ctx.stop, || lane.waiting() == 1);
         ctx.stop.wind_down();
+        std::thread::sleep(crate::sync::STOP_POLL * 4);
+        assert_eq!(lane.waiting(), 1, "a drain cut the wait");
+        drop(held);
+        run.join().unwrap()
+    });
+    assert_eq!(facts.verdict(), RunVerdict::Ok);
+    assert_eq!(
+        probe.seen(),
+        [
+            ("echo before".to_owned(), 1),
+            ("echo never".to_owned(), 1),
+            ("echo after".to_owned(), 0),
+        ]
+    );
+    assert_eq!(h.closed("heavy").0, NodeStatus::Ok);
+    assert!(!ctx.stop.is_cancelled(), "a drain was taken for a cancel");
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn a_cancel_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
+    // A cancel, as an abandon sends, ends the wait at once: the run fails at the `with` with
+    // its block not run, the wait closes killed and is reported over, and the line is left
+    // empty for the runs behind it.
+    let h = lane_run(
+        "$ echo before\nwith queue(heavy) {\n  $ echo never\n}\n$ echo after",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    let ctx = h.ctx();
+    let held = lane.hold();
+    let facts = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_facts_over(&probe, &ctx));
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        ctx.stop.stop();
         run.join().unwrap()
     });
     drop(held);
@@ -12574,7 +12610,7 @@ fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
     );
     assert_eq!((lane.held(), lane.waiting()), (0, 0));
 
-    // A stop cuts the wait, not the block: on a free lane a wound-down run still takes its
+    // A cancel cuts the wait, not the block: on a free lane a wound-down run still takes its
     // place and runs its block to the end, as it runs every other statement.
     let h = lane_run(
         "$ echo before\nwith queue(heavy) {\n  $ echo inside\n}\n$ echo after",
@@ -12588,7 +12624,7 @@ fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
 }
 
 #[test]
-fn a_stop_cutting_a_lane_wait_in_a_proc_the_run_calls_ends_the_run_stopped() {
+fn a_cancel_cutting_a_lane_wait_in_a_proc_the_run_calls_ends_the_run_stopped() {
     // The wait is in a proc, so the fault passes up through a call to reach the slot.
     let h = Harness::new(
         "$ echo before\nwaits()\n$ echo after",
@@ -12601,7 +12637,7 @@ fn a_stop_cutting_a_lane_wait_in_a_proc_the_run_calls_ends_the_run_stopped() {
     let facts = std::thread::scope(|scope| {
         let run = scope.spawn(|| h.run_facts_over(&probe, &ctx));
         settle_or_cut(&ctx.stop, || lane.waiting() == 1);
-        ctx.stop.wind_down();
+        ctx.stop.stop();
         run.join().unwrap()
     });
     drop(held);
@@ -12618,7 +12654,25 @@ fn a_stop_cutting_a_lane_wait_in_a_proc_the_run_calls_ends_the_run_stopped() {
 }
 
 #[test]
-fn a_stop_cutting_a_lock_wait_ends_the_run_stopped() {
+fn a_drain_leaves_a_lock_wait_to_take_the_lock_and_finish_ok() {
+    // A wound-down run keeps polling a lock someone else holds, and takes it when it frees.
+    let mut h = Harness::new(
+        "$ echo before\nwith fs.lock(\"build.lock\") {\n  $ echo inside\n}",
+        "",
+    );
+    h.fs.mkdir("/work");
+    h.fs.contend("/work/build.lock", 2);
+    h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
+    let ctx = h.ctx();
+    ctx.stop.wind_down();
+    let facts = h.run_facts_over(&h.commands, &ctx);
+    assert_eq!(facts.verdict(), RunVerdict::Ok);
+    assert_eq!(h.commands.seen(), ["echo before", "echo inside"]);
+    assert!(!ctx.stop.is_cancelled());
+}
+
+#[test]
+fn a_cancel_cutting_a_lock_wait_ends_the_run_stopped() {
     let h = Harness::new(
         "$ echo before\nwith fs.lock(\"build.lock\") {\n  $ echo never\n}",
         "",
@@ -12626,10 +12680,15 @@ fn a_stop_cutting_a_lock_wait_ends_the_run_stopped() {
     let mut h = h;
     h.fs.mkdir("/work");
     let _theirs = h.fs.hold_lock("/work/build.lock");
-    h.clock = SteppingClock::new([Tick::Interrupted], Duration::ZERO);
+    // The poll of the lock waits until the stop flips, as a real one does.
+    h.clock = SteppingClock::holding([], Duration::from_millis(25), || false);
     let ctx = h.ctx();
-    ctx.stop.wind_down();
-    let facts = h.run_facts_over(&h.commands, &ctx);
+    let facts = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_facts_over(&h.commands, &ctx));
+        settle_or_cut(&ctx.stop, || !h.fs.lock_calls().is_empty());
+        ctx.stop.stop();
+        run.join().unwrap()
+    });
     assert_eq!(
         facts.outcome,
         h.fault(
@@ -12942,8 +13001,8 @@ fn a_contended_retake_waits_in_the_unqueue_node_and_reports_the_wait() {
 }
 
 #[test]
-fn a_stop_during_the_retake_fails_the_run_and_leaves_the_lane_whole() {
-    // A stop that cuts the wait for the place again fails the run at the `with`, the wait
+fn a_cancel_during_the_retake_fails_the_run_and_leaves_the_lane_whole() {
+    // A cancel that cuts the wait for the place again fails the run at the `with`, the wait
     // closed killed. The service's guard drops after, and gives back a place it no longer
     // holds: the lane is left with the test's place alone, and then none.
     let h = lane_run(
@@ -12959,7 +13018,7 @@ fn a_stop_during_the_retake_fails_the_run_and_leaves_the_lane_whole() {
         let other = lane.hold();
         probe.release();
         settle_or_cut(&ctx.stop, || lane.waiting() == 1);
-        ctx.stop.wind_down();
+        ctx.stop.stop();
         (run.join().unwrap(), other)
     });
     assert_eq!(
@@ -12976,13 +13035,7 @@ fn a_stop_during_the_retake_fails_the_run_and_leaves_the_lane_whole() {
         [("echo before".to_owned(), 1), ("echo inside".to_owned(), 0)]
     );
     assert_eq!((lane.held(), lane.waiting()), (1, 0));
-    // The drain winds the run's token down and never cancels it: what runs after the run
-    // under that token, an `on_stop`, is not cut at its first statement.
-    assert!(ctx.stop.is_stopped());
-    assert!(
-        !ctx.stop.is_cancelled(),
-        "a cut retake cancelled the run's token"
-    );
+    assert!(ctx.stop.is_cancelled(), "the abandon cancelled the run");
     drop(other);
     assert_eq!(lane.held(), 0);
     let wait = kinds_id(&h, NodeKind::QueueWait);
@@ -12995,7 +13048,7 @@ fn a_stop_during_the_retake_fails_the_run_and_leaves_the_lane_whole() {
 }
 
 #[test]
-fn a_blocks_own_fault_stands_over_a_stop_that_cuts_the_retake() {
+fn a_blocks_own_fault_stands_over_a_cancel_that_cuts_the_retake() {
     let h = lane_run(
         "with unqueue(heavy) {\n  $ echo inside\n  fail(\"boom\")\n}\n$ echo after",
         1,
@@ -13009,7 +13062,7 @@ fn a_blocks_own_fault_stands_over_a_stop_that_cuts_the_retake() {
         let other = lane.hold();
         probe.release();
         settle_or_cut(&ctx.stop, || lane.waiting() == 1);
-        ctx.stop.wind_down();
+        ctx.stop.stop();
         (run.join().unwrap(), other)
     });
     assert_eq!(signal, h.fault("fail(", "boom"));
@@ -13018,10 +13071,10 @@ fn a_blocks_own_fault_stands_over_a_stop_that_cuts_the_retake() {
 }
 
 #[test]
-fn a_drain_that_cuts_a_blocks_retake_winds_the_runs_token_down_and_never_cancels_it() {
-    // The block's place is the run's own `with queue`, so the retake's cancel stays under
-    // the block: the token the run was given, which `on_stop` runs under after a drain,
-    // is wound down and not cancelled.
+fn a_drain_during_a_blocks_retake_waits_for_the_place_and_never_cancels_the_run() {
+    // A drain leaves the run to finish: the retake waits until the lane frees, the block goes
+    // on, and the token the run was given, which `on_stop` runs under after a drain, is
+    // wound down and never cancelled.
     let h = lane_run(
         "$ echo before\nwith queue(heavy) {\n  with unqueue(heavy) {\n    $ echo inside\n  }\n  $ echo never\n}\n$ echo after",
         1,
@@ -13029,32 +13082,33 @@ fn a_drain_that_cuts_a_blocks_retake_winds_the_runs_token_down_and_never_cancels
     let lane = h.lane("heavy");
     let probe = GatedProbe::new(&lane, "echo inside");
     let ctx = h.ctx();
-    let (signal, other) = std::thread::scope(|scope| {
+    let signal = std::thread::scope(|scope| {
         let run = scope.spawn(|| h.run_over(&probe, &ctx));
         probe.reached(&ctx.stop);
         let other = lane.hold();
         probe.release();
         settle_or_cut(&ctx.stop, || lane.waiting() == 1);
         ctx.stop.wind_down();
-        (run.join().unwrap(), other)
+        std::thread::sleep(crate::sync::STOP_POLL * 4);
+        assert_eq!(lane.waiting(), 1, "a drain cut the retake");
+        drop(other);
+        run.join().unwrap()
     });
-    assert_eq!(
-        signal,
-        h.fault(
-            "with unqueue(heavy)",
-            "stopped while waiting on queue heavy"
-        )
-    );
+    assert_eq!(signal, Signal::Proceed);
     assert!(ctx.stop.is_stopped());
     assert!(
         !ctx.stop.is_cancelled(),
-        "a cut retake cancelled the run's token"
+        "a drain cancelled the run's token"
     );
     assert_eq!(
         probe.probe.seen(),
-        [("echo before".to_owned(), 0), ("echo inside".to_owned(), 0)]
+        [
+            ("echo before".to_owned(), 0),
+            ("echo inside".to_owned(), 0),
+            ("echo never".to_owned(), 1),
+            ("echo after".to_owned(), 0),
+        ]
     );
-    drop(other);
     assert_eq!((lane.held(), lane.waiting()), (0, 0));
 }
 

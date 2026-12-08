@@ -207,13 +207,13 @@ pub trait Reporter: Send + Sync {
     /// A run in flight has a `with queue(…)` block waiting in the line for `queue`; emitted
     /// only when the block's acquire actually waits. Always closed by
     /// [`run_queue_entered`](Reporter::run_queue_entered), whether the block took its place or
-    /// a stop cut the wait.
+    /// a cancel cut the wait.
     fn run_queue_waiting(&self, service: &str, queue: &str) {
         let _ = (service, queue);
     }
 
     /// The wait [`run_queue_waiting`](Reporter::run_queue_waiting) announced has ended: the
-    /// block took its place, or a stop cut the wait. The run is still in flight.
+    /// block took its place, or a cancel cut the wait. The run is still in flight.
     fn run_queue_entered(&self, service: &str) {
         let _ = service;
     }

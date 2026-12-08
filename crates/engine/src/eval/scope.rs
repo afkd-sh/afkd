@@ -17,7 +17,6 @@ use super::node::{Flow, Node};
 use super::stdlib::{def, optional_string, string, write_reason};
 use super::value::Val;
 use super::{expected, millis, vars, Ctl, Evaluator, Fault, Interpreter, Jail};
-use crate::clock::WaitOutcome;
 use crate::context::RunContext;
 use crate::jail::wire::{ContextSnapshot, Ended, Program, Start, StartBody};
 use crate::queue::{wait_for_lane, Place};
@@ -621,9 +620,10 @@ impl Interpreter<'_> {
     /// taking no second place.
     ///
     /// A block that has to wait opens a `QueueWait` node and announces the wait to the
-    /// reporter until its place is taken. A stop that cuts the wait fails at the `with`,
-    /// `body` not run, and marks the wait [`Waited::stopped`] when the run's own stop has
-    /// tripped, so the run ends stopped rather than failed (§17.6).
+    /// reporter until its place is taken. Only a cancel cuts the wait: a drain leaves the run
+    /// to finish, so it waits for its place. A cut wait fails at the `with`, `body` not run,
+    /// and marks the wait [`Waited::stopped`] when the run's own stop is cancelled, so the run
+    /// ends stopped rather than failed (§17.6).
     pub(super) fn in_queue(
         &self,
         lane: &str,
@@ -667,10 +667,10 @@ impl Interpreter<'_> {
         );
         match held {
             Some(signal) => Waited::of(signal),
-            // A failed ask of a jail's lane is no stop: only a tripped stop marks the wait.
+            // A failed ask of a jail's lane is no stop: only a cancelled stop marks the wait.
             None => Waited {
                 signal: Signal::Fault(format!("stopped while waiting on queue {lane}")),
-                stopped: ctx.stop.is_stopped(),
+                stopped: ctx.stop.is_cancelled(),
             },
         }
     }
@@ -682,10 +682,10 @@ impl Interpreter<'_> {
     ///
     /// A script has no lanes, so there `body` only runs. A run that holds no place on the lane
     /// fails at the `with`, and so does one in a `parallel` branch of a place held outside it,
-    /// since the other branches still run on it; `body` is not run in either. A stop that
+    /// since the other branches still run on it; `body` is not run in either. A cancel that
     /// cuts the wait for the place again fails the run with `stopped while waiting on queue
-    /// <lane>`, unless `body` failed, whose fault stands. The run still fails, not stops,
-    /// because `body` has run (§17.6).
+    /// <lane>`, unless `body` failed, whose fault stands; a drain waits for the place. The run
+    /// still fails, not stops, because `body` has run (§17.6).
     pub(super) fn in_unqueue(
         &self,
         lane: &str,
@@ -792,9 +792,10 @@ impl Interpreter<'_> {
     /// holds the lock on, through an enclosing block, is gone straight through, taking no
     /// second lock.
     ///
-    /// A lock someone else holds is tried again every [`LOCK_POLL`]. A stop that cuts the wait,
-    /// or a file that cannot be opened, fails at the `with`, `body` not run; a cut wait marks
-    /// the result [`Waited::stopped`] when the run's own stop has tripped (§17.6).
+    /// A lock someone else holds is tried again every [`LOCK_POLL`]. Only a cancel of the
+    /// run's stop cuts the wait: a drain leaves the run to finish, so it waits for the lock.
+    /// A cut wait, or a file that cannot be opened, fails at the `with`, `body` not run; a cut
+    /// wait marks the result [`Waited::stopped`] (§17.6).
     pub(super) fn in_lock(
         &self,
         path: &str,
@@ -809,6 +810,9 @@ impl Interpreter<'_> {
         let node = (NodeKind::Fs, format!("fs.lock({written})"), String::new());
         let flow = self
             .traced(Some(node), ctx, |ctx| {
+                // A token nothing flips: what a wait under a wound-down `ctx.stop` parks on, so a
+                // drain neither cuts the wait nor makes its poll return at once and spin.
+                let calm = StopToken::new();
                 // Held to the end of this closure, so the lock is released however `body` ends.
                 let _lock = loop {
                     match self.fs.try_lock(&resolved) {
@@ -820,14 +824,23 @@ impl Interpreter<'_> {
                             return Flow::of(Signal::Fault(fault.clone())).failing(fault);
                         }
                     }
-                    if self.clock.wait(LOCK_POLL, &ctx.stop) == WaitOutcome::Interrupted {
+                    // Only a cancel cuts the wait: a drain leaves the run to finish.
+                    if ctx.stop.is_cancelled() {
                         let fault = format!("stopped while waiting on lock {path}");
                         return Flow {
-                            stopped_waiting: ctx.stop.is_stopped(),
+                            stopped_waiting: true,
                             ..Flow::of(Signal::Fault(fault.clone()))
                         }
                         .failing(fault);
                     }
+                    // Live, `ctx.stop` wakes the wait at once on a cancel; wound down, it would
+                    // return at once, so the wait is made on `calm` and the poll still paces.
+                    let pace = if ctx.stop.is_stopped() {
+                        &calm
+                    } else {
+                        &ctx.stop
+                    };
+                    let _ = self.clock.wait(LOCK_POLL, pace);
                 };
                 Flow::of(body(&ctx.with_lock_held(&resolved)))
             })
@@ -1073,10 +1086,52 @@ mod tests {
         ctx().with_stop(stop)
     }
 
-    /// A stop that cuts the wait for a place ends the wait marked stopped, the block not run,
-    /// and a block that ran to its end is never marked.
+    /// A context whose stop is cancelled, as an abandon leaves it.
+    fn cancelled() -> RunContext {
+        let stop = StopToken::new();
+        stop.stop();
+        ctx().with_stop(stop)
+    }
+
+    /// A drain leaves the run to finish: under a wound-down stop a block on a paused lane
+    /// keeps waiting until the lane lets it in, then runs, and is not marked stopped.
     #[test]
-    fn a_wound_down_stop_cutting_a_queue_wait_marks_it_stopped() {
+    fn a_wound_down_stop_leaves_a_queue_wait_to_take_its_place() {
+        let mut p = Parts::new();
+        let lanes = QueueRegistry::new();
+        let lane = lanes.slot("heavy");
+        // Paused, so the block waits until the capacity lets it in.
+        lane.set_capacity(0);
+        p.lanes = Some(lanes);
+        let waited = std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while lane.waiting() == 0 && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                // Several polls under the wound-down token: still waiting.
+                std::thread::sleep(crate::sync::STOP_POLL * 3);
+                let still = lane.waiting();
+                lane.set_capacity(1);
+                still
+            });
+            let waited = p
+                .interp()
+                .in_queue("heavy", Place::default(), &wound_down(), |inner| {
+                    run(&p, "x", inner)
+                });
+            assert_eq!(watcher.join().unwrap(), 1, "a drain cut the wait");
+            waited
+        });
+        assert_eq!((waited.signal, waited.stopped), (Signal::Proceed, false));
+        assert_eq!(p.commands.seen(), vec!["x"]);
+        assert_eq!(lane.held(), 0);
+    }
+
+    /// A cancel that cuts the wait for a place ends the wait marked stopped, the block not
+    /// run, and a block that ran to its end is never marked.
+    #[test]
+    fn a_cancel_cutting_a_queue_wait_marks_it_stopped() {
         let mut p = Parts::new();
         let lanes = QueueRegistry::new();
         // Paused, so the block can only wait.
@@ -1084,7 +1139,7 @@ mod tests {
         p.lanes = Some(lanes);
         let waited = p
             .interp()
-            .in_queue("heavy", Place::default(), &wound_down(), |inner| {
+            .in_queue("heavy", Place::default(), &cancelled(), |inner| {
                 run(&p, "x", inner)
             });
         assert_eq!(
@@ -1105,7 +1160,7 @@ mod tests {
         assert_eq!((waited.signal, waited.stopped), (Signal::Proceed, false));
     }
 
-    /// A lane host that gives nothing while the stop has not tripped, as a jail's channel
+    /// A lane host that gives nothing while the stop is not cancelled, as a jail's channel
     /// does when its ask fails, leaves the fault's text and no mark: the run still fails.
     #[test]
     fn a_failed_lane_ask_under_a_live_stop_is_no_stopped_wait() {
@@ -1143,9 +1198,13 @@ mod tests {
         let down = interp.in_queue("heavy", Place::default(), &wound_down(), |inner| {
             run(&p, "x", inner)
         });
+        assert!(!down.stopped, "a drain is no cut of a wait");
+        let cut = interp.in_queue("heavy", Place::default(), &cancelled(), |inner| {
+            run(&p, "x", inner)
+        });
         assert!(
-            down.stopped,
-            "the same answer under a tripped stop is a stop"
+            cut.stopped,
+            "the same answer under a cancelled stop is a stop"
         );
         assert!(p.commands.seen().is_empty(), "no block ran");
     }
@@ -1489,23 +1548,22 @@ mod tests {
         );
     }
 
-    /// A stop during the wait, or a file that cannot be opened, fails at the `with`, the body
-    /// not run. An interrupted wait is marked stopped only when the run's own stop has
-    /// tripped; a file that cannot be opened never is.
+    /// A cancel during the wait, or a file that cannot be opened, fails at the `with`, the
+    /// body not run. A cut wait is marked stopped; a file that cannot be opened never is.
     #[test]
-    fn a_lock_scope_faults_on_a_stop_or_a_file_it_cannot_open() {
-        let p = Parts::with_ticks([Tick::Interrupted]);
+    fn a_lock_scope_faults_on_a_cancel_or_a_file_it_cannot_open() {
+        let p = Parts::new();
         p.fs.mkdir("/work");
         let _theirs = p.fs.hold_lock("/work/build.lock");
         let interp = p.interp();
-        let stopped = interp.in_lock("build.lock", "\"build.lock\"", &ctx(), |inner| {
+        let stopped = interp.in_lock("build.lock", "\"build.lock\"", &cancelled(), |inner| {
             run(&p, "x", inner)
         });
         assert_eq!(
             stopped.signal,
             Signal::Fault("stopped while waiting on lock build.lock".into())
         );
-        assert!(!stopped.stopped, "the run's stop had not tripped");
+        assert!(stopped.stopped, "the run's stop was cancelled");
         let unopened = interp.in_lock(
             "gone ✓/build.lock",
             "\"gone ✓/build.lock\"",
@@ -1520,15 +1578,15 @@ mod tests {
         assert!(p.commands.seen().is_empty(), "no body ran");
     }
 
-    /// The same interrupted wait under a wound-down stop is a stop that cut the wait.
+    /// A cancel that cuts the wait for a lock marks it stopped, the body not run.
     #[test]
-    fn a_wound_down_stop_cutting_a_lock_wait_marks_it_stopped() {
-        let p = Parts::with_ticks([Tick::Interrupted]);
+    fn a_cancel_cutting_a_lock_wait_marks_it_stopped() {
+        let p = Parts::new();
         p.fs.mkdir("/work");
         let _theirs = p.fs.hold_lock("/work/build.lock");
         let waited = p
             .interp()
-            .in_lock("build.lock", "\"build.lock\"", &wound_down(), |inner| {
+            .in_lock("build.lock", "\"build.lock\"", &cancelled(), |inner| {
                 run(&p, "x", inner)
             });
         assert_eq!(
@@ -1537,6 +1595,23 @@ mod tests {
         );
         assert!(waited.stopped);
         assert!(p.commands.seen().is_empty(), "the body did not run");
+    }
+
+    /// A drain leaves the run to finish: under a wound-down stop the wait keeps polling the
+    /// lock on the clock, and the body runs once the lock is free, not marked stopped.
+    #[test]
+    fn a_wound_down_stop_leaves_a_lock_wait_to_take_the_lock() {
+        let p = Parts::with_ticks([Tick::Elapsed, Tick::Elapsed]);
+        p.fs.mkdir("/work");
+        p.fs.contend("/work/build.lock", 2);
+        let waited = p
+            .interp()
+            .in_lock("build.lock", "\"build.lock\"", &wound_down(), |inner| {
+                run(&p, "inside", inner)
+            });
+        assert_eq!((waited.signal, waited.stopped), (Signal::Proceed, false));
+        assert_eq!(p.commands.seen(), vec!["inside"]);
+        assert_eq!(p.clock.waits(), [LOCK_POLL, LOCK_POLL]);
     }
 
     // ---- jailed (ADR-0015 §2) -----------------------------------------------
