@@ -50,9 +50,10 @@ use crate::plugins::{ensure_state_dir, ActionProvider, Plugins};
 // pipe gives it the same longer reply.
 use crate::plugintrigger::{spawn_framer, Pipe, CALL, MAX_CALL_LINE};
 
-/// How long one call may take before afkd gives up on its child. A field rather than read at
+/// How long one call may take before afkd gives up on its child: ten minutes, so a plugin can
+/// wait out the rate limit of the service it calls inside the call. A field rather than read at
 /// the call site, so the hang tests inject a short one.
-pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(600);
 
 /// How long a call waits to reap a child whose stdout just closed, so a crash reports its exit
 /// status. The path is already failing, so it costs nothing anyone waits on.

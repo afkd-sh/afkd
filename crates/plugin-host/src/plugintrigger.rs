@@ -107,8 +107,10 @@ pub(crate) const CALL: &str = "call";
 /// a keyboard of lists of lists fit; every other line keeps [`MAX_LINE`].
 pub const MAX_CALL_LINE: usize = 8 * 1024 * 1024;
 
-/// How long one call may take; a [`PluginSpine`] field, so the hang test injects a short one.
-const CALL_DEADLINE: Duration = Duration::from_secs(60);
+/// How long one call may take: ten minutes, so a plugin can wait out the rate limit of the
+/// service it calls inside the call. A [`PluginSpine`] field, so the hang test injects a short
+/// one.
+const CALL_DEADLINE: Duration = Duration::from_secs(600);
 
 /// The cadence a plugin trigger polls on when its block names none.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(30);

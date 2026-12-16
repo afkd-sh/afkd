@@ -764,7 +764,7 @@ everything below is done for you, and doing it yourself is either impossible or 
 | the queue lane | a run's `queue` lane is entered **before** you are asked, so a lane at capacity means you are not polled |
 | the claim journal and the run name | afkd mints the run directory and records the claim. `finish` tells you the name it minted |
 | the attempt bound | `max_attempts` (default 1) bounds how many attempts one unit gets |
-| the per-call deadline | 60 seconds per call. A call that does not answer in time counts as a failed call; afkd restarts your child on the next beat, backing off to 10 minutes while you keep missing |
+| the per-call deadline | 600 seconds (10 minutes) per call. A call that does not answer in time counts as a failed call; afkd restarts your child on the next beat, backing off to 10 minutes while you keep missing |
 | the scratch write | you return a unit's text as **data**, and the files beside it as data or a path; afkd writes them |
 
 That last row is load-bearing. A work item's text is written by someone who is not the
@@ -1133,7 +1133,7 @@ as a `result[list[str], inbox.Error]` for `returns = "list[str]"`
 ([A value an action returns](#a-value-an-action-returns)). Your plugin does the work, with its
 own API and its own credentials, and afkd never retries it: your implementation owns its retries.
 
-Owning them means retrying **after** you answer, not inside the call: afkd waits 60 seconds
+Owning them means retrying **after** you answer, not inside the call: afkd waits 600 seconds
 for each reply and restarts your child when one is missed. Plan for the service you call
 being out of reach. When it is, take the action for delivery: queue it, answer
 `{"ok":true}`, and retry it in the background, keeping one item's actions in the order
@@ -2223,7 +2223,7 @@ malformed reply.
 | the executable will not spawn | the service is **faulted**, naming the kind and the plugin | the step fails, naming the kind and the plugin |
 | the child dies mid-exchange | faulted, with the exit status or signal | the step fails: "exited with status N without writing an outcome envelope" |
 | a reply is not valid JSON, or breaks a bound | faulted, quoting the problem | the step fails: "it wrote a malformed outcome envelope" |
-| a call does not answer in 60s | counted as a failed call; the child is restarted on the next beat, backing off to 10 minutes | not applicable — the agent's own `timeout` bounds the run |
+| a call does not answer in 600s | counted as a failed call; the child is restarted on the next beat, backing off to 10 minutes | not applicable — the agent's own `timeout` bounds the run |
 | an outcome tag afkd does not know | not applicable | the step fails, quoting the tag |
 
 A hook's action rides the trigger child, so its `call` is a trigger call like any other: a
@@ -2314,7 +2314,7 @@ plugin's own directory, the same way
 ([a directory that outlives the call](#a-directory-that-outlives-the-call)).
 
 Then afkd says nothing more on that pipe, ever: **your work is on the socket**. Answer
-`{"ok":true,"proto":2}` within 60 s. A `proto` you do not speak, a malformed line, a
+`{"ok":true,"proto":2}` within 600 s. A `proto` you do not speak, a malformed line, a
 closed stdout, `ok:false` or silence past the deadline is a start failure, your process
 group is ended, and the ladder below runs.
 
