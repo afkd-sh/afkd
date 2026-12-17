@@ -10,16 +10,18 @@
 //!    second run of the same service+agent+key (through a *freshly built* store, as
 //!    a config reload or a daemon restart would) spawns `exec resume <that id>`.
 //! 2. **pruned conversation** — a resume whose rollout is gone starts no conversation
-//!    at all; the worker detects the miss structurally (no reply, no `thread.started`),
-//!    respawns once cold, finishes, and re-records the *new* id.
+//!    at all and prints codex's `no rollout found for thread id` to stderr; the worker
+//!    detects the miss by that marker, respawns once cold, finishes, and re-records the
+//!    *new* id. A resume merely stopped before it replies is no miss.
 //! 3. **no session key** — never resumes, and never writes the map at all.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use afkd_codex::{CodexAgentConfig, CodexWorker, SessionStore, WORKER_KIND};
+use afkd_engine::process::ProcessGroups;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerTask};
 use afkd_system::ChildProcessGroups;
 
@@ -86,6 +88,16 @@ fn worker_with(
     session: Option<&str>,
     store_path: &std::path::Path,
 ) -> CodexWorker {
+    worker_in(ChildProcessGroups::new(), stub, session, store_path)
+}
+
+/// [`worker_with`] spawning into `process_groups`, which the caller keeps to stop a run.
+fn worker_in(
+    process_groups: Arc<ChildProcessGroups>,
+    stub: &std::path::Path,
+    session: Option<&str>,
+    store_path: &std::path::Path,
+) -> CodexWorker {
     let mut configs = BTreeMap::new();
     configs.insert(
         "bot".to_owned(),
@@ -96,7 +108,7 @@ fn worker_with(
     );
     CodexWorker::with_program(
         stub.to_string_lossy().into_owned(),
-        ChildProcessGroups::new(),
+        process_groups,
         configs,
         SessionStore::at(Some(store_path.to_path_buf())),
     )
@@ -187,9 +199,10 @@ fn a_second_run_resumes_the_first_runs_conversation() {
 #[test]
 fn a_pruned_conversation_cold_starts_and_re_records() {
     // The rollout behind a remembered id is gone, so codex starts no conversation on
-    // the resume leg: it prints nothing and exits. The worker sees no reply AND no
-    // `thread.started`, respawns once cold — where the stub mints a DIFFERENT id and
-    // completes its turn — and records the new id over the stale one.
+    // the resume leg: it prints its `no rollout found for thread id` error to stderr and
+    // exits 1. The worker detects the miss by that marker, respawns once cold — where
+    // the stub mints a DIFFERENT id and completes its turn — and records the new id over
+    // the stale one.
     let dir = tempfile::TempDir::new().expect("tempdir");
     let log = dir.path().join("argv.log");
     let store = dir.path().join("codex-sessions.json");
@@ -199,7 +212,9 @@ fn a_pruned_conversation_cold_starts_and_re_records() {
         r#"echo "$@" >> '{log}'
 for a in "$@"; do
   case "$a" in
-    resume) exit 0 ;;
+    resume)
+      echo 'Error: thread/resume: no rollout found for thread id stale-pruned-id' >&2
+      exit 1 ;;
   esac
 done
 printf '%s\n' '{{"type":"thread.started","thread_id":"{FRESH_ID}"}}' '{TURN_COMPLETED}'"#,
@@ -262,5 +277,92 @@ fn an_agent_with_no_session_key_never_resumes_and_writes_nothing() {
     assert!(
         !store.exists(),
         "a keyless agent writes no session map at all"
+    );
+}
+
+/// Runs `worker` on `task` on its own thread and plays the engine's deadline: the stop
+/// is re-issued until the run returns, since the child needs a moment to be registered.
+fn run_until_stopped(
+    process_groups: &ChildProcessGroups,
+    worker: CodexWorker,
+    task: WorkerTask,
+) -> RunOutcome {
+    let token = task.run_token.clone();
+    let (tx, rx) = mpsc::channel();
+    let lane = std::thread::spawn(move || {
+        let _ = tx.send(worker.run(&task));
+    });
+    let started = Instant::now();
+    let outcome = loop {
+        process_groups.kill_group(&token);
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(outcome) => break outcome.expect("run does not error"),
+            Err(mpsc::RecvTimeoutError::Timeout) => assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the group stop never reached the child: the worker is still running"
+            ),
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("the worker lane died"),
+        }
+    };
+    lane.join().expect("worker lane panicked");
+    outcome
+}
+
+#[test]
+fn a_stopped_resume_is_not_respawned() {
+    // A stop that lands while the resume leg runs is no pruned conversation: the run ends
+    // `NoReply`, spawns nothing cold (which no stop would bound), and leaves the live id.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let store = dir.path().join("codex-sessions.json");
+    std::fs::write(&store, "{\n  \"svc/bot/card-42\": \"live-id\"\n}\n").expect("seed");
+
+    let body = format!(
+        r#"echo "$@" >> '{log}'
+for a in "$@"; do
+  case "$a" in
+    resume) sleep 600 ;;
+  esac
+done
+printf '%s\n' '{{"type":"thread.started","thread_id":"{FRESH_ID}"}}' '{TURN_COMPLETED}'"#,
+        log = log.display(),
+    );
+    let (_stub_dir, stub) = shell_stub(&body);
+    let process_groups = ChildProcessGroups::new();
+
+    // A launch that hit `ETXTBSY` wrote no argv, so retry the whole run.
+    let mut outcome = RunOutcome::finished();
+    for _ in 0..50 {
+        let worker = worker_in(
+            Arc::clone(&process_groups),
+            &stub,
+            Some("@{run:thread}"),
+            &store,
+        );
+        outcome = run_until_stopped(&process_groups, worker, session_task(dir.path()));
+        if !argv_lines(&log).is_empty() {
+            break;
+        }
+    }
+
+    let lines = argv_lines(&log);
+    assert_eq!(
+        outcome,
+        RunOutcome::no_reply(),
+        "a stopped resume has no reply"
+    );
+    assert_eq!(lines.len(), 1, "one spawn, no respawn: {lines:?}");
+    assert!(
+        lines[0].starts_with("exec resume live-id --json"),
+        "the one spawn resumes the live conversation: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("exec --json")),
+        "no cold respawn: {lines:?}"
+    );
+    assert_eq!(
+        recorded(&store, "svc/bot/card-42").as_deref(),
+        Some("live-id"),
+        "the live id is left alone"
     );
 }

@@ -334,20 +334,26 @@ fn typed_reply(shape: &ReplyShape, outcome: RunOutcome) -> RunOutcome {
     }
 }
 
+/// The error `codex exec resume` prints to stderr when no rollout exists at the id
+/// (codex-cli 0.154.0). If codex rewords it, a pruned conversation ends its run instead
+/// of starting cold.
+const RESUME_MISS: &str = "no rollout found for thread id";
+
 /// The outcome of one spawn, plus the conversation id codex reported and the raw stderr,
-/// both of which the caller needs beyond a single spawn.
+/// both of which the caller needs beyond a single spawn. The stderr is what tells a
+/// resume miss apart from any other run that ended without a reply.
 struct Collected {
     outcome: RunOutcome,
     thread_id: Option<String>,
     stderr: String,
 }
 
-/// Whether a resume attempt missed because its conversation was pruned. Structural:
-/// with `--json` every run that started a conversation emits `thread.started`, so a
-/// resume with no reply and no id never got going, while an empty reply still has its
-/// id. A guessed error string would be unpinnable without the binary.
+/// Whether a resume attempt missed because its conversation was pruned: no reply, and
+/// codex's own [`RESUME_MISS`] on stderr. A bare `NoReply` (a stop, a deadline, a launch
+/// failure) must not respawn, since a second spawn would run unbounded and overwrite
+/// the live id.
 fn is_resume_miss(c: &Collected) -> bool {
-    matches!(c.outcome, RunOutcome::NoReply { .. }) && c.thread_id.is_none()
+    matches!(c.outcome, RunOutcome::NoReply { .. }) && c.stderr.contains(RESUME_MISS)
 }
 
 /// Builds this run's session plan: the session value's key, else the agent's `session`
@@ -679,31 +685,46 @@ mod tests {
     }
 
     #[test]
-    fn is_resume_miss_only_for_no_reply_with_no_conversation() {
-        // The structural miss detector: no reply AND no `thread.started` id. A genuine
-        // empty reply still reported its conversation, so it is not a miss and must not
-        // trigger a respawn; a finished run never is, id or not.
-        let miss = Collected {
-            outcome: RunOutcome::no_reply(),
+    fn is_resume_miss_only_for_no_reply_with_the_marker() {
+        // A miss is codex's own marker on stderr of a run with no reply. A bare
+        // `NoReply` (a stop, a deadline, a launch failure) is not one, and a finished
+        // run never is.
+        let collected = |outcome: RunOutcome, stderr: &str| Collected {
+            outcome,
             thread_id: None,
-            stderr: String::new(),
+            stderr: stderr.to_owned(),
         };
-        assert!(is_resume_miss(&miss), "NoReply with no conversation");
-        let empty_reply = Collected {
-            outcome: RunOutcome::no_reply(),
-            thread_id: Some("0199a213-81c0-7800-8aa1-bbab2a035a53".into()),
-            stderr: String::new(),
-        };
-        assert!(
-            !is_resume_miss(&empty_reply),
-            "a genuine empty reply carries its conversation id"
+        let miss = collected(
+            RunOutcome::no_reply(),
+            "Error: thread/resume: no rollout found for thread id 0199a213-81c0-7800-8aa1-bbab2a035a53\n",
         );
-        let finished = Collected {
-            outcome: RunOutcome::finished(),
-            thread_id: None,
-            stderr: String::new(),
-        };
-        assert!(!is_resume_miss(&finished), "a finished run is never a miss");
+        assert!(
+            is_resume_miss(&miss),
+            "NoReply with the marker on stderr is a miss"
+        );
+        let stopped = collected(RunOutcome::no_reply(), "");
+        assert!(
+            !is_resume_miss(&stopped),
+            "NoReply with empty stderr (a stop, a deadline, a launch failure) is not a miss"
+        );
+        let unrelated = collected(
+            RunOutcome::NoReply {
+                reason: Some("stream closed".into()),
+            },
+            "WARN failed to refresh token\nError: connection reset by peer\n",
+        );
+        assert!(
+            !is_resume_miss(&unrelated),
+            "NoReply with unrelated stderr is not a miss"
+        );
+        let finished = collected(
+            RunOutcome::finished(),
+            "no rollout found for thread id 0199a213-81c0-7800-8aa1-bbab2a035a53\n",
+        );
+        assert!(
+            !is_resume_miss(&finished),
+            "a finished run is never a miss, marker or not"
+        );
     }
 
     /// A confiner recording the **composed** policy it saw **and** returning a

@@ -16,12 +16,12 @@ use crate::settings::CodexAgentConfig;
 /// where `tools` is the server of the procs the agent may call (reference §7.6) and
 /// `schema_file` holds a typed agent's reply schema.
 ///
-/// `--json` on every run guarantees the `thread.started` line the worker records and
-/// tells a resume miss by. The posture flags hand codex's own sandbox and approvals to
-/// afkd: `exec` defaults to a read-only sandbox that would stop every edit, nobody can
-/// answer an approval prompt, and codex refuses to run outside a git repository. The OS
-/// sandbox stays the boundary, and with no `--add-dir` analogue it is the agent's only
-/// reach limit. With no approvals, the agent calls its procs without a prompt.
+/// `--json` on every run guarantees the `thread.started` line the worker records. The
+/// posture flags hand codex's own sandbox and approvals to afkd: `exec` defaults to a
+/// read-only sandbox that would stop every edit, nobody can answer an approval prompt,
+/// and codex refuses to run outside a git repository. The OS sandbox stays the boundary,
+/// and with no `--add-dir` analogue it is the agent's only reach limit. With no
+/// approvals, the agent calls its procs without a prompt.
 pub(crate) fn build_args(
     cfg: &CodexAgentConfig,
     prompt: &str,

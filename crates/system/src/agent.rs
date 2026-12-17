@@ -21,7 +21,7 @@ use crate::subprocess::{ChildProcessGroups, SpawnSpec};
 pub struct Drained {
     /// The child's untouched stdout bytes, as the provider's drain accumulated them.
     pub stdout: Vec<u8>,
-    /// The child's whole stderr — purely diagnostic, never classified.
+    /// The child's whole stderr: diagnostics, and any error marker a worker reads it for.
     pub stderr: String,
 }
 

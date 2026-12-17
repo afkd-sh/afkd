@@ -256,7 +256,7 @@ pub(crate) fn terminal_event(stdout: &str) -> Option<&str> {
 }
 
 /// The conversation id in a `--json` stdout, from the first `thread.started` line. `None`
-/// when no conversation started, which tells a resume miss from an empty reply.
+/// when no conversation started.
 pub(crate) fn thread_id(stdout: &str) -> Option<String> {
     stdout
         .lines()
@@ -417,8 +417,7 @@ mod tests {
             // A run killed by the deadline mid-turn: items but no terminal frame.
             (vec![THREAD_STARTED, ITEM_STARTED], None, None, thread),
             (vec!["not json at all"], None, None, None),
-            // No conversation id (the pruned-rollout resume shape) is what the worker's
-            // miss detector keys off, and an empty id is no id at all.
+            // A `thread.started` with an empty id gives no conversation id at all.
             (
                 vec![no_thread, TURN_COMPLETED],
                 None,
