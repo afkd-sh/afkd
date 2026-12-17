@@ -2964,7 +2964,7 @@ mod tests {
             "go::helper",
             "std::helper",
             "std::a.b",
-            "main#2",
+            "main~x~2E7",
             "std:int",
             "std:.to_str",
             "std:int.",

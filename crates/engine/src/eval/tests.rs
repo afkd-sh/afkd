@@ -6686,7 +6686,13 @@ fn a_session_opens_for_any_declared_kind_that_has_one() {
     let names: Vec<&str> = tasks.iter().map(|task| task.agent_name.as_str()).collect();
     assert_eq!(
         names,
-        ["scribe", "scribe", "scribe", "site::local", "scribe"]
+        [
+            "scribe",
+            "scribe",
+            "scribe",
+            "site::on_run::local",
+            "scribe"
+        ]
     );
 
     let h = Harness::new(
@@ -6769,7 +6775,7 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
             opus,
             opus,
             opus,
-            ("site::plain", None, None)
+            ("site::on_run::plain", None, None)
         ]
     );
     // The deadline known at load is the made agent's too.
@@ -6782,8 +6788,8 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
         session_keys(&h),
         [None, chat(1), None, None, chat(2), None, None]
     );
-    // Each send is an `Agent` node named as the local was written: the worker is handed its
-    // identity, `pick::writer`, and the node shows `writer`.
+    // Each send is an `Agent` node labelled with the local's identity, `pick::writer`, which
+    // the worker is handed too, and `site::on_run::plain` for the one in the slot.
     let agents: Vec<String> = h
         .opened()
         .into_iter()
@@ -6792,10 +6798,10 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
         .collect();
     assert_eq!(agents.len(), 7);
     assert!(
-        agents[..6].iter().all(|label| label == "writer"),
+        agents[..6].iter().all(|label| label == "pick::writer"),
         "{agents:?}"
     );
-    assert_eq!(agents[6], "plain");
+    assert_eq!(agents[6], "site::on_run::plain");
 }
 
 #[test]
@@ -6880,8 +6886,8 @@ fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
             ("coder", "again", None, None),
             ("coder", "five", Some("sonnet"), Some("low")),
             ("coder", "six", None, None),
-            ("site::local", "seven", Some("haiku"), Some("high")),
-            ("site::local", "eight", Some("haiku"), Some("low")),
+            ("site::on_run::local", "seven", Some("haiku"), Some("high")),
+            ("site::on_run::local", "eight", Some("haiku"), Some("low")),
         ]
     );
     // The rest of the agent rides along: its deadline, and its kind.

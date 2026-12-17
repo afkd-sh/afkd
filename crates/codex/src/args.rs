@@ -296,7 +296,7 @@ mod tests {
         let agent = config
             .agents
             .iter()
-            .find(|agent| agent.name == "go::writer")
+            .find(|agent| agent.name == "go::on_run::writer")
             .unwrap_or_else(|| panic!("the local agent is lowered at load: {:?}", config.agents));
 
         let cfg = crate::settings::validate(agent).expect("the lowered agent validates");

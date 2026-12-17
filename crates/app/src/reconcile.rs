@@ -491,7 +491,7 @@ mod tests {
             names.sort();
             names
         };
-        let both = ["nightly::plain", "nightly::writer"];
+        let both = ["nightly::on_run::plain", "nightly::on_run::writer"];
         assert_eq!(sorted(refs.agents), both);
         assert_eq!(sorted(refs.used_agents), both);
         let def = effective_def(&config, service);

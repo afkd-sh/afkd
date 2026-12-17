@@ -140,8 +140,8 @@ impl Evaluator<'_, '_> {
 /// holds, is no `fn.partial`: it is written by its written name, `review::proc@12`.
 fn shown_proc(val: &Val) -> String {
     match val {
-        Val::Proc(identity) if is_inline_proc(identity) => written_name(identity).to_owned(),
-        Val::Bound(bound) if is_inline_proc(&bound.proc) => written_name(&bound.proc).to_owned(),
+        Val::Proc(identity) if is_inline_proc(identity) => written_name(identity).into_owned(),
+        Val::Bound(bound) if is_inline_proc(&bound.proc) => written_name(&bound.proc).into_owned(),
         Val::Proc(identity) => identity.clone(),
         Val::Bound(bound) => {
             let set: Vec<String> = bound

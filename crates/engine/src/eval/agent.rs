@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg, SendReply, ToolItems, ToolList};
-use afkd_lang::{two_tools_fault, written_name, Agent, ReplyShape, Value};
+use afkd_lang::{two_tools_fault, written_owner, Agent, ReplyShape, Value};
 use serde::{Deserialize, Serialize};
 
 use super::frame::Frame;
@@ -538,9 +538,11 @@ impl Interpreter<'_> {
         tools: Option<Tools<'_>>,
         ctx: &RunContext,
     ) -> Sent {
+        // Label the node with the identity as the source writes its owner, so a local shows
+        // its owner and slot, and a file's `main` shows as `main`, never its hidden name.
         let node = (
             NodeKind::Agent,
-            written_name(agent).to_owned(),
+            written_owner(agent).into_owned(),
             prompt_summary(&prompt),
         );
         let mut end = AgentEnd::NotRun(String::new());
@@ -1192,15 +1194,15 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_node_is_the_name_it_was_written_under_and_its_prompts_first_line() {
+    fn an_agent_node_is_its_identity_and_its_prompts_first_line() {
         let mut p = Parts::new();
-        p.agents.push(agent("add::ag#2"));
+        p.agents.push(agent("add::on_run::ag"));
         p.agents.push(agent("shared.reviewer"));
         let worker = CapturingWorker::new();
         let (c, rec) = traced_ctx();
         let interp = p.interp_with(&worker);
         interp.send(
-            "add::ag#2",
+            "add::on_run::ag",
             "\n  レビュー the diff — 日本 ✓\nthen file a card\n".into(),
             None,
             None,
@@ -1216,13 +1218,37 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("ag", "レビュー the diff — 日本 ✓…"),
+                ("add::on_run::ag", "レビュー the diff — 日本 ✓…"),
                 ("shared.reviewer", "go"),
             ]
         );
         assert_eq!(failed, []);
-        // The worker is handed the agent by its identity, not the name it was written under.
+        // The worker is handed the agent by its identity too.
         assert_eq!(worker.task().agent_name, "shared.reviewer");
+    }
+
+    #[test]
+    fn a_file_mains_local_agent_node_is_labelled_with_main_not_its_hidden_name() {
+        let mut p = Parts::new();
+        p.agents.push(agent("main~a::critic"));
+        p.agents.push(agent("main~deploy~2Ev2::critic"));
+        let worker = CapturingWorker::new();
+        let (c, rec) = traced_ctx();
+        let interp = p.interp_with(&worker);
+        interp.send("main~a::critic", "go".into(), None, None, None, &c);
+        interp.send(
+            "main~deploy~2Ev2::critic",
+            "go".into(),
+            None,
+            None,
+            None,
+            &c,
+        );
+        let (nodes, _) = agent_nodes(&rec);
+        let labels: Vec<_> = nodes.iter().map(|(_, label, _)| label.as_str()).collect();
+        assert_eq!(labels, ["main::critic", "main::critic"]);
+        // The worker is still handed the agent by its identity.
+        assert_eq!(worker.task().agent_name, "main~deploy~2Ev2::critic");
     }
 
     /// A worker that ends every run as `outcome` or the error `error`.

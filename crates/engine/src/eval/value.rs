@@ -558,7 +558,7 @@ impl Val {
             }
             Self::Ok(value) => format!("{OK_MEMBER}({})", value.written(mask)),
             Self::Err(value) => format!("{ERR_MEMBER}({})", value.written(mask)),
-            Self::Def(def) => written_name(&def.identity).to_owned(),
+            Self::Def(def) => written_name(&def.identity).into_owned(),
             Self::Proc(identity) => proc_written(identity),
             Self::Bound(bound) => proc_written(&bound.proc),
             Self::Composed(composed) => format!(
@@ -612,7 +612,7 @@ impl Val {
 fn proc_written(identity: &str) -> String {
     match consts::std_proc(identity) {
         Some((ns, name)) => format!("{ns}.{name}"),
-        None => written_name(identity).to_owned(),
+        None => written_name(identity).into_owned(),
     }
 }
 
@@ -1241,8 +1241,9 @@ mod tests {
             written(&Val::Err(Box::new(Val::Str("no".to_owned())))),
             "Err(\"no\")"
         );
-        assert_eq!(written(&Val::Proc("add::ag#2".to_owned())), "ag");
+        assert_eq!(written(&Val::Proc("add::on_run::ag".to_owned())), "ag");
         assert_eq!(written(&Val::Proc("shared.tidy".to_owned())), "shared.tidy");
+        assert_eq!(written(&Val::Proc("main~a".to_owned())), "main");
         let bound = Val::Bound(Box::new(BoundVal {
             proc: "notify".to_owned(),
             values: BTreeMap::from([("via".to_owned(), Val::Str("pager".to_owned()))]),

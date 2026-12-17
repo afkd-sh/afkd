@@ -646,7 +646,7 @@ fn named_procs(outcome: &LoadOutcome, workflow: &str) -> Vec<String> {
     let mut named = (*workflow.code).clone();
     named.name.clear();
     let code = format!("{named:?}");
-    ["main", "main#2"]
+    ["main~a", "main~b"]
         .into_iter()
         .filter(|name| code.contains(&format!("\"{name}\"")))
         .map(str::to_owned)
@@ -677,12 +677,94 @@ fn two_files_of_main_each_declare_their_own_main() {
     assert_eq!(
         names,
         [
-            ("main", main_line(A_FILE)),
-            ("main#2", main_line(B_FILE)),
-            ("main#2::poke", main_line(B_FILE) + 1),
+            ("main~a", main_line(A_FILE)),
+            ("main~b", main_line(B_FILE)),
+            ("main~b::poke", main_line(B_FILE) + 1),
         ]
     );
-    assert_eq!(named_procs(&outcome, "main#2"), Vec::<String>::new());
+    assert_eq!(named_procs(&outcome, "main~b"), Vec::<String>::new());
+}
+
+/// The names of the agents `outcome` holds, sorted.
+fn agent_names(outcome: &LoadOutcome) -> Vec<String> {
+    let config = outcome.config.as_ref().expect("a clean tree lowers");
+    let mut names: Vec<String> = config.agents.iter().map(|a| a.name.clone()).collect();
+    names.sort();
+    names
+}
+
+/// A file's `main` holding a local `critic` whose model is `model`.
+fn main_with_critic(model: &str) -> String {
+    format!(
+        "import \"ai:claude\"\n\nmain :: proc(_args: list[str]) {{\n  critic :: agent(claude) {{ model \"{model}\" }}\n  _ = ask critic(\"確認 — {model}\")\n}}\n"
+    )
+}
+
+/// Each file's `main` is named by its file, so the local agents of two files' `main` procs
+/// are named by them, and a file that sorts first, or the files passed in another order,
+/// rename none (§4.4).
+#[test]
+fn a_local_agent_of_a_files_main_is_named_by_the_file() {
+    let (a, b, first) = (
+        main_with_critic("a"),
+        main_with_critic("b"),
+        main_with_critic("zero"),
+    );
+    let want = ["main~a::critic", "main~b::critic"];
+
+    let (_, outcome) = load(&[("daemon.afk", DAEMON), ("a.afk", &a), ("b.afk", &b)]);
+    let (errors, _) = headlines(&outcome);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(agent_names(&outcome), want);
+
+    // Another file whose `main` sorts first, the files passed in reverse.
+    let files = [
+        ("b.afk", &*b),
+        ("a.afk", &*a),
+        ("0.afk", &*first),
+        ("daemon.afk", DAEMON),
+    ];
+    let (_, outcome) = load(&files);
+    let (errors, _) = headlines(&outcome);
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut want = want.to_vec();
+    want.insert(0, "main~0::critic");
+    assert_eq!(agent_names(&outcome), want);
+}
+
+/// A dot in a file's name is escaped in its `main`'s identity, so no identity of a file's
+/// `main` or its locals holds a `.`, `x.7.afk` is never read as `main~x` copy 7, and
+/// `a.b.afk` and `a~b.afk` stay two names (§3.6, §4.4).
+#[test]
+fn a_dotted_file_name_names_its_main_with_no_dot() {
+    let files =
+        ["a.afk", "x.7.afk", "a.b.afk", "a~b.afk"].map(|name| (name, main_with_critic(name)));
+    let mains = ["main~a", "main~a~2Eb", "main~a~7Eb", "main~x~2E7"];
+    let agents = mains.map(|name| format!("{name}::critic"));
+
+    let mut forward = vec![("daemon.afk", DAEMON)];
+    forward.extend(files.iter().map(|(name, text)| (*name, text.as_str())));
+    let mut reverse = forward.clone();
+    reverse.reverse();
+    for files in [forward, reverse] {
+        let (_, outcome) = load(&files);
+        let (errors, _) = headlines(&outcome);
+        assert!(errors.is_empty(), "{errors:?}");
+        let config = outcome.config.as_ref().expect("lowered");
+        let mut workflows: Vec<&str> = config.workflows.iter().map(|w| w.name.as_str()).collect();
+        workflows.sort_unstable();
+        assert_eq!(workflows, mains);
+        let agent_names = agent_names(&outcome);
+        assert_eq!(agent_names, agents);
+        for name in workflows
+            .iter()
+            .copied()
+            .chain(agent_names.iter().map(String::as_str))
+        {
+            assert!(!name.contains('.'), "{name}");
+            assert_eq!(afkd_lang::instance_split(name), None, "{name}");
+        }
+    }
 }
 
 /// A file's `main` is named only in its own file (§3.7): there it binds, as a call and as
@@ -703,9 +785,9 @@ fn a_files_main_is_named_only_in_its_own_file() {
     let (errors, warnings) = headlines(&outcome);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(named_procs(&outcome, "rerun"), ["main"]);
-    assert_eq!(named_procs(&outcome, "again"), ["main"]);
-    assert_eq!(named_procs(&outcome, "poke2"), ["main#2"]);
+    assert_eq!(named_procs(&outcome, "rerun"), ["main~a"]);
+    assert_eq!(named_procs(&outcome, "again"), ["main~a"]);
+    assert_eq!(named_procs(&outcome, "poke2"), ["main~b"]);
 
     // A file of package main that declares none cannot name another's.
     let go = "go :: proc() {\n  main([\"行く\"])\n}\n";

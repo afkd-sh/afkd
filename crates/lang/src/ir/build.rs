@@ -38,7 +38,7 @@ use crate::parser::{self, result_member};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     enums, flatten, identity, member_key, provider_schema, provider_type, slot_identity, structs,
-    Declared, LocalDef, Resolved, Target, UNCONFINED,
+    written_owner, Declared, LocalDef, Resolved, Target, UNCONFINED,
 };
 use crate::schema::{
     self, listed_scratch, InstancesForm, PluginSchema, Schema, StructSchema, Timing, ValueType,
@@ -118,6 +118,7 @@ pub fn build<'p>(
             ..Program::default()
         },
         taken,
+        local_sites: HashMap::new(),
         hoisted: Hoisted::default(),
         named: Vec::new(),
         declared: Vec::new(),
@@ -189,8 +190,12 @@ struct Builder<'a> {
     built_locals: HashMap<(FileId, usize), String>,
     diags: Vec<FileDiagnostic>,
     out: Program,
-    /// Every identity given out: the top level's, and each hoisted one's (§4.4).
+    /// Every identity given out: the top level's, each hoisted one's (§4.4) and each inline
+    /// proc's.
     taken: HashSet<String>,
+    /// Where each local definition's or made agent's name was first given, by its identity, to
+    /// cite when a second of the name is given under the same parent.
+    local_sites: HashMap<String, (FileId, Span)>,
     /// The local definitions hoisted where the builder is.
     hoisted: Hoisted,
     /// Each service slot written as a proc's name, whose code is copied from the proc once
@@ -313,8 +318,9 @@ struct Cx<'b> {
     path: &'b Path,
     pkg: &'b str,
     locals: Locals,
-    /// What a local definition's hidden identity starts with: the owner's, or a hoisted
-    /// local proc's.
+    /// What a local definition's hidden identity starts with (§4.4): the owner's, a
+    /// service's `<service>::<slot>` in one of its slots, or a hoisted local proc's. A proc
+    /// written inline keeps its enclosing one's.
     parent: String,
     /// The instance of a proc that takes type parameters whose body this is (§8.7).
     instance: Option<usize>,
@@ -360,16 +366,17 @@ impl Cx<'_> {
 
     /// A context for the hidden proc a proc written inline here is lifted to, named
     /// `identity` (§6.4): no locals but the ones the caller adds, its own identity for the
-    /// local definitions it holds and the procs written inline in it, and this one's instance
-    /// of a proc that takes type parameters.
+    /// procs written inline in it, this one's `parent` for the local definitions it holds, so
+    /// they are named by the owner and slot and not by the proc's line (§4.4), and this one's
+    /// instance of a proc that takes type parameters.
     fn inline(&self, identity: String) -> Cx<'_> {
         Cx {
             file: self.file,
             path: self.path,
             pkg: self.pkg,
             locals: Locals::default(),
-            holder: identity.clone(),
-            parent: identity,
+            holder: identity,
+            parent: self.parent.clone(),
             instance: self.instance,
         }
     }
@@ -474,6 +481,12 @@ impl<'a> Builder<'a> {
 
     fn line(&self, file: FileId, span: Span) -> usize {
         self.program.source(file).position(span.start).line
+    }
+
+    /// `(<path>:<line>)` of `span` in `file`, as a note cites where a name was first given.
+    fn at(&self, file: FileId, span: Span) -> String {
+        let source = self.program.source(file);
+        format!("({}:{})", source.path(), source.position(span.start).line)
     }
 
     fn text(&self, file: FileId, span: Span) -> &'a str {
@@ -1171,9 +1184,13 @@ impl<'a> Builder<'a> {
                     .collect();
                 let mark = cx.locals.len();
                 cx.locals.extend(slot_params.iter().flatten().cloned());
-                // A proc written inline in it is named for the slot (§6.4).
-                let holder = std::mem::replace(&mut cx.holder, slot_identity(&cx.parent, key));
+                // A proc written inline in it is named for the slot (§6.4), and so is each local
+                // definition it holds (§4.4).
+                let identity = slot_identity(&cx.parent, key);
+                let holder = std::mem::replace(&mut cx.holder, identity.clone());
+                let parent = std::mem::replace(&mut cx.parent, identity);
                 let body = self.block(cx, &slot.body);
+                cx.parent = parent;
                 cx.holder = holder;
                 cx.leave(mark);
                 SettingValue::Code(Code {
@@ -1773,7 +1790,7 @@ impl<'a> Builder<'a> {
                 self.hoisted.push(cx.file, at.1, identity.clone());
                 continue;
             }
-            let identity = self.local_identity(cx, &decl.name.name);
+            let identity = self.local_identity(cx, &decl.name);
             if cx.instance.is_some() {
                 self.built_locals.insert(at, identity.clone());
             }
@@ -1812,10 +1829,10 @@ impl<'a> Builder<'a> {
     }
 
     /// The call `value` that makes local agent `name` (§9.1): its agent, under a hidden
-    /// identity numbered as a local definition's is (§4.4), with the arguments known at
-    /// load as its settings, kept for the router to build its kind's worker by. A
-    /// definition when every argument is known at load; else the call, which sets the
-    /// others over that agent each time it runs.
+    /// identity named as a local definition's is, by its owner and slot (§4.4), with the
+    /// arguments known at load as its settings, kept for the router to build its kind's
+    /// worker by. A definition when every argument is known at load; else the call, which
+    /// sets the others over that agent each time it runs.
     fn made_agent(&mut self, cx: &mut Cx<'_>, name: &ast::Ident, value: &ast::Expr) -> Expr {
         let file = cx.file;
         let made = ast::agent_callee(value.unparen());
@@ -1840,7 +1857,7 @@ impl<'a> Builder<'a> {
         let identity = if let Some(identity) = &built {
             identity.clone()
         } else {
-            let identity = self.local_identity(cx, &name.name);
+            let identity = self.local_identity(cx, name);
             if cx.instance.is_some() {
                 self.built_locals.insert(at, identity.clone());
             }
@@ -1907,14 +1924,37 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A new hidden identity for local definition `name` where `cx` is (§4.4):
-    /// `<parent>::<name>`, then `#2`, `#3`… after one already given out.
-    fn local_identity(&mut self, cx: &Cx<'_>, name: &str) -> String {
-        self.numbered(&format!("{}::{name}", cx.parent))
+    /// The hidden identity of local definition `name` where `cx` is (§4.4):
+    /// `<parent>::<name>`, named by the owner and slot whose code holds it and by no number.
+    /// A second of the same name under one parent is an error at its name, which cites where
+    /// the first was given.
+    fn local_identity(&mut self, cx: &Cx<'_>, name: &ast::Ident) -> String {
+        let identity = format!("{}::{}", cx.parent, name.name);
+        if let Some(&(first_file, first_span)) = self.local_sites.get(&identity) {
+            let note = format!("first declared here {}", self.at(first_file, first_span));
+            self.diags.push(FileDiagnostic {
+                file: cx.file,
+                diagnostic: Diagnostic::error(
+                    name.span,
+                    format!(
+                        "\"{}\" is declared twice in {}",
+                        name.name,
+                        written_owner(&cx.parent)
+                    ),
+                )
+                .note(note)
+                .hint("rename one of them, or delete one"),
+            });
+        } else {
+            self.local_sites
+                .insert(identity.clone(), (cx.file, name.span));
+        }
+        self.taken.insert(identity.clone());
+        identity
     }
 
     /// A proc written inline (§6.4), lifted to a hidden proc of the program named
-    /// `<holder>::proc@<line>`, numbered as a local definition's identity is, which takes each
+    /// `<holder>::proc@<line>`, then `#2`, `#3`… for a second on one line, which takes each
     /// local it copies as a named-only parameter after its own. The value is the proc, bound
     /// to the copies' values when it is evaluated, if it has any.
     fn inline_proc(&mut self, cx: &Cx<'_>, proc: &ast::Proc) -> Expr {
@@ -1942,7 +1982,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `base`, then `base#2`, `base#3`… after one already given out, as a new identity.
+    /// `base`, then `base#2`, `base#3`… after one already given out, as a new identity: a
+    /// proc written inline is named by its line, which a second on one line shares.
     fn numbered(&mut self, base: &str) -> String {
         let mut identity = base.to_owned();
         let mut n = 1;
@@ -3612,8 +3653,9 @@ nest :: proc(min: int, tag: str) -> proc(n: str) -> proc(m: str) -> str {
 
     #[test]
     fn a_local_proc_inside_a_proc_written_inline_reads_its_own_parameter_and_copies_nothing() {
-        // reference §5.4, §6.4: the local `::` proc is hoisted under the inline proc, which reads
-        // nothing of the code around it for it: no copy, and the helper's `x` is its own local.
+        // reference §5.4, §6.4: the local `::` proc is hoisted under the owner around the inline
+        // proc, as `go::helper`, not under the inline proc's line. The inline proc reads nothing
+        // of the code around it for it: no copy, and the helper's `x` is its own local.
         let src = r"go :: proc(words: list[str]) -> list[str] {
   list.map(words, proc(w: str) -> str {
     helper :: proc(x: str) -> str { x }
@@ -3625,7 +3667,7 @@ nest :: proc(min: int, tag: str) -> proc(n: str) -> proc(m: str) -> str {
         let (_, built) = checked_and_built(&[("daemon.afk", &src)]);
         let inline = format!("go::proc@{}", line_of(&src, "proc(w: str)"));
         assert_eq!(param_names(proc_named(&built, &inline)), ["w"]);
-        let helper = proc_named(&built, &format!("{inline}::helper"));
+        let helper = proc_named(&built, "go::helper");
         assert_eq!(param_names(helper), ["x"]);
         assert_eq!(
             helper.code.body.stmts[0].kind,

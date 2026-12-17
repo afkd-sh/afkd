@@ -21,7 +21,7 @@ use crate::model::{
     PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service,
     Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_QUEUE_WEIGHT,
 };
-use crate::package::MAIN;
+use crate::resolve::is_main_identity;
 use crate::schema;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 use crate::Value;
@@ -110,7 +110,7 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
         main: program
             .procs
             .iter()
-            .find(|proc| program.script && proc.origin.identity == MAIN)
+            .find(|proc| program.script && is_main_identity(&proc.origin.identity))
             .map(lower_main),
         services: expand_instances(services, &instances),
         agents: program

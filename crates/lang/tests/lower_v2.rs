@@ -1585,7 +1585,7 @@ fn a_scripts_main_lowers_as_a_run_slot() {
     assert_eq!(main.name, "main");
     assert!(main.params.is_empty(), "a slot takes no proc parameters");
     assert_eq!(main.body.stmts.len(), 1);
-    assert_eq!(no_args.workflows[0].name, "main");
+    assert_eq!(no_args.workflows[0].name, "main~daemon");
 
     let with_args = v2("main :: proc(words: list[str]) {\n}\n", &[]);
     let main = code(with_args.main.as_ref());

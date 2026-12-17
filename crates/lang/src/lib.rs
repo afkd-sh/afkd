@@ -105,8 +105,8 @@ pub use report::{
 };
 pub use resolve::{
     is_inline_proc, is_reserved_word, is_unread_local, reserved_words, resolve, written_name,
-    Declared, Evaluation, FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved,
-    Snapshot, TestRan, TestStop, UNCONFINED,
+    written_owner, Declared, Evaluation, FileScope, ImportedPlugin, PackageNames, ResolveOptions,
+    Resolved, Snapshot, TestRan, TestStop, UNCONFINED,
 };
 pub use schema::{
     CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,

@@ -6,8 +6,10 @@
 //! nothing cascades; the decisions the spec leaves to the resolver are pinned by its
 //! tests.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::agent::AgentDecl;
@@ -1767,15 +1769,21 @@ impl<'p, 'o> Resolver<'p, 'o> {
             && (self.test_files.contains(&file) || self.in_test == pkg)
     }
 
-    /// The identity of `decl` when it is one of package main's `main` procs: `main` for
-    /// the first file's, then `main#2`, `main#3`, in load order, as hoisting tells two
-    /// apart (§4.4).
+    /// The identity of `decl` when it is one of package main's `main` procs: `main~<escaped
+    /// stem>`, from the file that declares it, so no other file's loading renames it (§4.4).
     pub(crate) fn main_identity(&self, decl: &ast::Decl) -> Option<String> {
-        let n = self
+        let (&file, _) = self
             .mains
-            .values()
-            .position(|top| std::ptr::eq(top.decl, decl))?;
-        Some(main_identity(n))
+            .iter()
+            .find(|(_, top)| std::ptr::eq(top.decl, decl))?;
+        Some(self.main_identity_of(file))
+    }
+
+    /// The identity of the `main` proc of package main's `file`, by its file's stem.
+    fn main_identity_of(&self, file: FileId) -> String {
+        let path = self.program.source(file).path();
+        let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str());
+        main_identity(stem.unwrap_or(path))
     }
 
     /// The file top-level declaration `decl` of `pkg` is declared in, package main's
@@ -5218,10 +5226,9 @@ impl<'p> Resolver<'p, '_> {
         let mains = self
             .mains
             .iter()
-            .enumerate()
-            .map(|(n, (&file, top))| {
+            .map(|(&file, top)| {
                 let declared = Declared {
-                    identity: main_identity(n),
+                    identity: self.main_identity_of(file),
                     file,
                     decl: top.decl,
                     value: None,
@@ -5359,12 +5366,38 @@ pub(crate) fn identity(pkg: &str, name: &str) -> String {
     }
 }
 
-/// The identity of the `n`th of package main's `main` procs, from 0 in load order.
-fn main_identity(n: usize) -> String {
-    match n {
-        0 => MAIN.to_owned(),
-        n => format!("{MAIN}#{}", n + 1),
+/// The identity of the `main` proc of the package main file whose name, less its `.afk`,
+/// is `stem`: `main~<escaped stem>`. Every char of the stem that is alphanumeric, `_` or `-`
+/// stays; every other char, `~` included, is written as `~` and two uppercase hex digits for
+/// each of its UTF-8 bytes, `deploy.v2` as `main~deploy~2Ev2`. Since `~` escapes itself the
+/// mapping is one-to-one, as percent-encoding is, so `a.b` and `a~b` stay apart. The result
+/// holds no `.`, `::`, `#` or `/`, so §3.6's split at the last `.` and `instance_split` never
+/// cut it. No identifier holds a `~`, so the name cannot be written by hand or collide with a
+/// local's or a package's identity, and `is_inline_tail` matches only `proc@<digits>`.
+fn main_identity(stem: &str) -> String {
+    let mut identity = format!("{MAIN}~");
+    for c in stem.chars() {
+        if c.is_alphanumeric() || c == '_' || c == '-' {
+            identity.push(c);
+        } else {
+            let mut utf8 = [0; 4];
+            for byte in c.encode_utf8(&mut utf8).bytes() {
+                // Writing to a `String` cannot fail.
+                let _ = write!(identity, "~{byte:02X}");
+            }
+        }
     }
+    identity
+}
+
+/// Whether `identity` is that of a file's `main` proc of package main (§4.4): `main~<escaped
+/// stem>`, with no `::` in it, which a local of that `main` has after the stem.
+#[must_use]
+pub(crate) fn is_main_identity(identity: &str) -> bool {
+    identity
+        .strip_prefix(MAIN)
+        .and_then(|rest| rest.strip_prefix('~'))
+        .is_some_and(|file| !file.is_empty() && !file.contains("::"))
 }
 
 /// The identity of proc field `field` of the struct constant whose identity is `constant`
@@ -5375,22 +5408,48 @@ pub(crate) fn slot_identity(constant: &str, field: &str) -> String {
 }
 
 /// The name an identity was written under: the text after its last `::` (a local's
-/// `<parent>::` and a struct constant's proc field) without a trailing `#<n>`. A package
-/// prefix and a `[…]` type suffix stay: `add::ag#2` is `ag`, `shared.reviewer` is itself. A proc
-/// written inline (§6.4) has no name of its own, so it keeps what holds it, before its
-/// `proc@<line>`: `review::proc@12#2` is `review::proc@12`, `develop::on_start::proc@4` is
-/// `on_start::proc@4`.
+/// `<parent>::` and a struct constant's proc field). A package prefix and a `[…]` type suffix
+/// stay: `add::ag` is `ag`, `main~b::critic` is `critic`, `shared.reviewer` is itself. A
+/// file's `main` (§4.4) is written `main`, whatever its file. A proc written inline (§6.4)
+/// has no name of its own, so it keeps what holds it, before its `proc@<line>`, and loses the
+/// `#<n>` that tells a second on one line, or an instance whose types print alike, apart:
+/// `review::proc@12#2` is `review::proc@12`, `develop::on_start::proc@4` is
+/// `on_start::proc@4`. A proc held by a file's `main` is held by `main`, never by its hidden
+/// name: `main~deploy~2Ev2::proc@3#2` is `main::proc@3`.
 #[must_use]
-pub fn written_name(identity: &str) -> &str {
+pub fn written_name(identity: &str) -> Cow<'_, str> {
+    if is_main_identity(identity) {
+        return Cow::Borrowed(MAIN);
+    }
     let named = without_count(identity);
     if let Some((before, tail)) = named.rsplit_once("::") {
         if is_inline_tail(tail) {
             let holder = before.rfind("::").map_or(0, |at| at + "::".len());
-            return &named[holder..];
+            if is_main_identity(&before[holder..]) {
+                return Cow::Owned(format!("{MAIN}::{tail}"));
+            }
+            return Cow::Borrowed(&named[holder..]);
         }
     }
     let tail = identity.rsplit("::").next().unwrap_or(identity);
-    without_count(tail)
+    Cow::Borrowed(without_count(tail))
+}
+
+/// The owner `identity` names, as the source writes it: a leading file's `main` segment
+/// (§4.4) is `main`, whatever its file, and the rest stays. `main~deploy~2Ev2` is `main` and
+/// `main~deploy~2Ev2::helper` is `main::helper`, so an error names what the user can find,
+/// never the hidden `main~` name nobody can write.
+#[must_use]
+pub fn written_owner(identity: &str) -> Cow<'_, str> {
+    let (head, rest) = match identity.split_once("::") {
+        Some((head, rest)) => (head, Some(rest)),
+        None => (identity, None),
+    };
+    match (is_main_identity(head), rest) {
+        (false, _) => Cow::Borrowed(identity),
+        (true, None) => Cow::Borrowed(MAIN),
+        (true, Some(rest)) => Cow::Owned(format!("{MAIN}::{rest}")),
+    }
 }
 
 /// Whether `identity` is that of a proc written inline (§6.4), `<holder>::proc@<line>` with
@@ -5857,14 +5916,68 @@ mod test_file_tests {
 
 #[cfg(test)]
 mod written_name_tests {
-    use super::{is_inline_proc, written_name};
+    use super::{is_inline_proc, is_main_identity, main_identity, written_name, written_owner};
 
     #[test]
     fn a_local_keeps_only_its_own_name() {
-        assert_eq!(written_name("add::ag#2"), "ag");
-        assert_eq!(written_name("a::b::c#3"), "c");
+        assert_eq!(written_name("add::ag"), "ag");
+        assert_eq!(written_name("a::b::c"), "c");
+        assert_eq!(written_name("ship::on_run::critic"), "critic");
         assert_eq!(written_name("staging::on_done"), "on_done");
-        assert_eq!(written_name("main#2"), "main");
+        assert_eq!(written_name("main~b::critic"), "critic");
+    }
+
+    #[test]
+    fn a_files_main_is_named_by_its_file() {
+        let named = [
+            ("a", "main~a"),
+            ("deploy.v2", "main~deploy~2Ev2"),
+            ("x.7", "main~x~2E7"),
+            ("a.b", "main~a~2Eb"),
+            ("a~b", "main~a~7Eb"),
+            ("a::b", "main~a~3A~3Ab"),
+            ("看板-1_x", "main~看板-1_x"),
+        ];
+        for (stem, identity) in named {
+            assert_eq!(main_identity(stem), identity);
+            assert!(!identity.contains(['.', ':', '#', '/']), "{identity}");
+            assert!(is_main_identity(identity), "{identity}");
+        }
+        assert_eq!(crate::model::instance_split("main~x~2E7"), None);
+        assert!(!is_main_identity("main~a::critic"));
+        assert!(!is_main_identity("main::critic"));
+        assert!(!is_main_identity("main~"));
+        assert!(!is_main_identity("main"));
+        assert!(!is_main_identity("maine~a"));
+    }
+
+    #[test]
+    fn a_files_main_is_written_main() {
+        assert_eq!(written_name("main~a"), "main");
+        assert_eq!(written_name("main~sub~20dir"), "main");
+    }
+
+    #[test]
+    fn a_proc_written_in_a_files_main_is_held_by_main() {
+        assert_eq!(written_name("main~daemon::proc@3"), "main::proc@3");
+        assert_eq!(written_name("main~deploy~2Ev2::proc@3#2"), "main::proc@3");
+        // A nested holder is the nearest one, as everywhere.
+        assert_eq!(written_name("main~a::helper::proc@4"), "helper::proc@4");
+        assert_eq!(written_name("main~a::proc@3::proc@5"), "proc@3::proc@5");
+    }
+
+    #[test]
+    fn a_files_main_is_written_main_as_an_owner_and_the_rest_stays() {
+        assert_eq!(written_owner("main~deploy~2Ev2"), "main");
+        assert_eq!(written_owner("main~deploy~2Ev2::helper"), "main::helper");
+        assert_eq!(written_owner("main~a::critic"), "main::critic");
+        assert_eq!(
+            written_owner("ship::on_run::critic"),
+            "ship::on_run::critic"
+        );
+        assert_eq!(written_owner("ship::on_run"), "ship::on_run");
+        assert_eq!(written_owner("shared.review"), "shared.review");
+        assert_eq!(written_owner("main"), "main");
     }
 
     #[test]

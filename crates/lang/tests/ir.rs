@@ -2005,7 +2005,8 @@ tidy :: proc() {
         .iter()
         .map(|p| (p.origin.identity.as_str(), p.code.name.as_str()))
         .collect();
-    assert!(names.contains(&("main", "main")), "{names:?}");
+    let main = ("main~daemon", "main~daemon");
+    assert!(names.contains(&main), "{names:?}");
     assert!(names.contains(&("tidy", "tidy")), "{names:?}");
     let local = names
         .iter()
@@ -2013,6 +2014,24 @@ tidy :: proc() {
     let (identity, name) = local.unwrap_or_else(|| panic!("a local proc: {names:?}"));
     assert_eq!(identity, name, "{names:?}");
     assert_eq!(afkd_lang::written_name(name), "inner");
+}
+
+#[test]
+fn a_proc_written_inline_in_a_files_main_is_labelled_by_main() {
+    // The run tree labels a call by `written_name` of the code's name, so the hidden `main~`
+    // name of the file's `main` never shows, though the proc is held by it.
+    let program = ir_of(
+        "main :: proc() {\n  base := 2\n  twice := proc(n: int) -> int { n * base }\n  _ = twice(3)\n}\n",
+        &[],
+    );
+    let names: Vec<_> = program
+        .procs
+        .iter()
+        .map(|p| p.code.name.as_str())
+        .filter(|name| afkd_lang::is_inline_proc(name))
+        .collect();
+    assert_eq!(names, ["main~daemon::proc@3"]);
+    assert_eq!(afkd_lang::written_name(names[0]), "main::proc@3");
 }
 
 #[test]
@@ -3416,7 +3435,7 @@ fn a_plugin_kinds_own_tools_key_lowers_as_a_setting() {
 
 #[test]
 fn a_block_agent_in_a_procs_block_lowers_under_its_owner_with_its_settings_and_tools() {
-    // A block agent in a proc's block lowers under `site::critic`, owned by the proc it is
+    // A block agent in a slot's block lowers under `site::on_run::critic`, owned by the slot it is
     // declared in, with its settings, its reply shape and its tools.
     let config = |inner: &str| {
         format!(
@@ -3484,7 +3503,7 @@ site :: service(manual) {{
         .collect();
     assert_eq!(agents.len(), 2, "both agents lower: {agents:?}");
     let identities: Vec<&str> = agents.iter().map(|a| a.0.as_str()).collect();
-    assert_eq!(identities, ["site::critic", "site::helper"]);
+    assert_eq!(identities, ["site::on_run::critic", "site::on_run::helper"]);
     assert!(
         agents.iter().all(|agent| agent.4.is_none()),
         "an agent carries no reply type, its calls name theirs"
