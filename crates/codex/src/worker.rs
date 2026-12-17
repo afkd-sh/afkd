@@ -745,7 +745,7 @@ mod tests {
     fn worker_spawn_composes_then_applies_the_launcher_prefix() {
         // The codex launch flows its task's confinement stack through the same
         // chokepoint the shell path uses; the chokepoint composes it (folding the
-        // structural working dir + granted dirs into the grant as read-write, §4.3)
+        // granted dirs into the grant as read-write, §4.3)
         // and applies the launch plan's launcher prefix to the worker spawn (ADR-0011
         // §7): the launcher's marker appears and the port saw the composed policy. This
         // is also what registers the child's process group, so the engine's deadline
@@ -790,18 +790,16 @@ mod tests {
             marker.exists(),
             "the launcher ran ahead of the worker program"
         );
-        // ...and the port saw the COMPOSED policy: `network []`, with the structural
-        // working dir + granted dir folded into `fs` as read-write (§4.3) — proof
-        // `compose` ran before `confine`. A retried launch composes once per attempt,
-        // so inspect the LAST recorded policy rather than requiring exactly one.
+        // ...and the port saw the COMPOSED policy: `network []`, with the granted dir folded
+        // into `fs` as read-write and the working dir no grant reaches noted as hidden
+        // (§4.3) — proof `compose` ran before `confine`. A retried launch composes once per
+        // attempt, so inspect the LAST recorded policy rather than requiring exactly one.
         let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let rp = recorded
             .last()
             .expect("the confiner composed at least one policy");
         assert!(rp.network.reaches_nothing(), "{rp:?}");
-        assert!(rp
-            .fs
-            .contains(&(dir.path().to_path_buf(), FsMode::ReadWrite)));
+        assert_eq!(rp.hidden_working_dir.as_deref(), Some(dir.path()));
         assert!(rp.fs.contains(&(granted, FsMode::ReadWrite)));
     }
 

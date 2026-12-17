@@ -14,6 +14,9 @@
 //! - **filesystem**: it can write inside a declared `read_write` dir, and CANNOT
 //!   write a path that was not granted; it can read a declared `read_only` path;
 //! - **`network []`**: a connectivity attempt fails (no TCP socket at all);
+//! - **the working dir**: it is bound only as the policy grants it, so a step started in a
+//!   directory the jail does not grant still starts there but sees it empty and cannot write
+//!   in it;
 //! - **process teardown**: a job the step backgrounded is gone once the step
 //!   returns — the always-on `--unshare-pid` means the whole tree dies with the
 //!   sandbox, not just the one process `--die-with-parent` reaches.
@@ -36,8 +39,8 @@
 //! sandbox pins that belief with one env var, and the default stays a loud skip.
 //!
 //! It exercises the **new ADR-0011 path**: a [`SandboxStack`] is composed at the
-//! chokepoint (`afkd_sandbox::compose`, folding the working dir into the grant
-//! as read-write, §4.3) and handed to a real [`BwrapConfiner`].
+//! chokepoint (`afkd_sandbox::compose`, which binds the working dir only as the grant
+//! reaches it, §4.3) and handed to a real [`BwrapConfiner`].
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -89,9 +92,14 @@ fn confiner() -> BwrapConfiner {
     )
 }
 
-/// Runs `sh -c script` confined under `stack` (with `working_dir` folded into the
-/// composed grant as read-write, §4.3), via the production chokepoint
-/// (`compose` → [`BwrapConfiner`]). Returns the child's exit success + stdout.
+/// A `read_write` grant of `dir`, the entry a jail needs to write in the working dir.
+fn read_write_of(dir: &Path) -> (&'static str, SettingsValue) {
+    ("read_write", scalar(&dir.to_string_lossy()))
+}
+
+/// Runs `sh -c script` in `working_dir` confined under `stack` (which binds the working dir
+/// only as it grants it, §4.3), via the production chokepoint (`compose` →
+/// [`BwrapConfiner`]). Returns the child's exit success + stdout.
 fn run_confined(stack: &SandboxStack, working_dir: &Path, script: &str) -> (bool, String) {
     let groups = ChildProcessGroups::with_confiner(Box::new(confiner()));
     let spec = SpawnSpec::new("/bin/sh")
@@ -217,14 +225,16 @@ fn confined_process_execs_and_filesystem_is_enforced() {
             "read_only",
             list(&["/usr", "/etc/ssl", &ro.path().to_string_lossy()]),
         ),
+        // The working dir is bound only as the policy grants it.
+        read_write_of(work.path()),
     ]);
 
-    // The working dir is bound RW structurally (not named in the policy).
+    // The working dir is granted read-write by the policy.
     let script = format!(
         r"
         # exec proof: we are running at all.
         echo EXEC-OK
-        # RW: write inside the structural working dir.
+        # RW: write inside the working dir, which the policy grants read-write.
         echo data > ./inside.txt && echo RW-OK || echo RW-FAIL
         # RO read: the declared read_only path is readable.
         cat '{ro_file}' >/dev/null 2>&1 && echo RO-READ-OK || echo RO-READ-FAIL
@@ -304,6 +314,8 @@ fn a_granted_device_node_is_openable_in_the_sandbox() {
         ("read_only", list(&["/usr", "/etc/ssl"])),
         // The device grant under test.
         ("read_write", scalar("/dev/null")),
+        // The working dir holds the stderr sink.
+        read_write_of(work.path()),
     ]);
 
     let script = r"
@@ -336,7 +348,7 @@ fn scratch_probe_script(scratch: &Path, ungranted: &Path) -> String {
     format!(
         r"
         echo EXEC-OK
-        # `working_dir` is bound read-write structurally, always.
+        # `working_dir` is bound read-write because the policy grants it.
         ( echo work > ./inside.txt ) 2>/dev/null && echo WORK-OK || echo WORK-FAIL
         # The scratch dir is reachable ONLY if the policy named it.
         ( echo trace > '{scratch}/run.log' ) 2>/dev/null && echo SCRATCH-OK || echo SCRATCH-DENIED
@@ -383,10 +395,10 @@ fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
     // into every declared sandbox, so only a hand-built stack like this one can leave it
     // out. A policy that names only the read-only system paths leaves the scratch dir
     // unreachable, and one that names `@{run:scratch_dir}` makes it writable, the
-    // late-bound grant effective rather than merely accepted. Either way the working dir
-    // stays bound read-write and an un-named sibling of the scratch dir stays unwritable,
-    // each checked on the host as well as from inside, so a denied write is a real
-    // namespace denial and not a silently-succeeding bind.
+    // late-bound grant effective rather than merely accepted. Either way the working dir,
+    // which the policy grants read-write, stays writable and an un-named sibling of the
+    // scratch dir stays unwritable, each checked on the host as well as from inside, so
+    // a denied write is a real namespace denial and not a silently-succeeding bind.
     if !can_run_live() {
         return;
     }
@@ -400,6 +412,7 @@ fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
         let mut policy = vec![
             ("network", list(&[])),
             ("read_only", list(&["/usr", "/etc/ssl"])),
+            read_write_of(work.path()),
         ];
         if named {
             policy.push(("read_write", scalar("@{run:scratch_dir}")));
@@ -457,11 +470,24 @@ fn a_nested_run_path_under_its_parents_grant_is_writable() {
         std::fs::create_dir_all(dir).expect("run dir");
     }
     let system = || ("read_only", list(&["/usr", "/etc/ssl"]));
+    // Each level grants the working dir, since the meet keeps only what both reach.
     let outer = stack_of(vec![
         system(),
-        ("read_write", scalar(&runs.path().to_string_lossy())),
+        (
+            "read_write",
+            list(&[
+                &runs.path().to_string_lossy(),
+                &work.path().to_string_lossy(),
+            ]),
+        ),
     ]);
-    let inner = stack_of(vec![system(), ("read_write", scalar("@{run:scratch_dir}"))]);
+    let inner = stack_of(vec![
+        system(),
+        (
+            "read_write",
+            list(&["@{run:scratch_dir}", &work.path().to_string_lossy()]),
+        ),
+    ]);
     let stack = SandboxStack(outer.0.into_iter().chain(inner.0).collect());
 
     let stdout = run_scratch_probe(work.path(), &scratch, &sibling, &stack, "live-nested");
@@ -547,8 +573,8 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
     );
 
     // The confined spawn under network [], with the host RO tree to exec git/sh,
-    // plus the worktree working tree (cwd, structural RW) and the backing store
-    // (granted RW, with hooks/config carved RO).
+    // plus the worktree working tree (cwd, granted RW as the body's context grants it)
+    // and the backing store (granted RW, with hooks/config carved RO).
     let stack = stack_of(vec![
         ("network", list(&[])),
         ("read_only", list(&["/usr", "/etc"])),
@@ -573,12 +599,15 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
     );
 
     // Build the confined spawn exactly as the command path does: cwd = working tree,
-    // granted = backing store read-write, read-only carve-outs = the escape vectors.
+    // granted = the copy first, then the backing store, read-write, read-only carve-outs =
+    // the escape vectors.
+    let mut granted = vec![wt.path().to_path_buf()];
+    granted.extend(store.read_write.iter().cloned());
     let spec = SpawnSpec::new("/bin/sh")
         .arg("-c")
         .arg(&script)
         .current_dir(wt.path())
-        .granted_dirs(store.read_write.clone())
+        .granted_dirs(granted)
         .read_only_carveouts(store.read_only.clone())
         .stdio(SpawnStdio::PipedCapture);
     let output = groups
@@ -708,7 +737,8 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
         .arg(&script)
         .current_dir(wt.path())
         .granted_dirs({
-            let mut g = store.read_write.clone();
+            let mut g = vec![wt.path().to_path_buf()];
+            g.extend(store.read_write.iter().cloned());
             g.push(evil.path().to_path_buf());
             g
         })
@@ -807,6 +837,108 @@ fn network_empty_reaches_nothing_the_machines_loopback_included() {
     drop(host);
 }
 
+/// The probe `a_working_dir_the_jail_does_not_grant_is_empty_and_unwritable` runs in the
+/// working dir: where it is, what it lists, whether a seeded file reads and whether a new
+/// one is written.
+const WORKING_DIR_PROBE: &str = r#"
+    echo EXEC-OK
+    echo "PWD=$(pwd)"
+    echo "LS=[$(ls -A | tr '\n' ',')]"
+    ( cat seed.txt >/dev/null ) 2>/dev/null && echo READ-OK || echo READ-FAIL
+    ( touch new.txt ) 2>/dev/null && echo WRITE-OK || echo WRITE-FAIL
+"#;
+
+/// A confined step starts in its working dir whatever its jail grants, and is bound there
+/// only as the jail grants it: a dir no grant reaches is empty and cannot be written, one a
+/// grant reaches read-only can be read and not written, and one granted read-write can be
+/// written, on the host as well as from inside. The step's `pwd` is the unconfined one's in
+/// every row.
+#[test]
+fn a_working_dir_the_jail_does_not_grant_is_empty_and_unwritable() {
+    // (label, the grants as (key, path under the working dir, empty for the dir itself),
+    // the listing, whether `cat seed.txt` and `touch new.txt` succeed).
+    type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, bool, bool);
+    if !can_run_live() {
+        return;
+    }
+    let rows: [Row<'_>; 4] = [
+        ("no grant", &[], "[]", false, false),
+        (
+            "read-only",
+            &[("read_only", "")],
+            "[seed.txt,sub,]",
+            true,
+            false,
+        ),
+        (
+            "read-write",
+            &[("read_write", "")],
+            "[seed.txt,sub,]",
+            true,
+            true,
+        ),
+        (
+            "read-only below it",
+            &[("read_only", "sub")],
+            "[sub,]",
+            false,
+            false,
+        ),
+    ];
+    for (label, grants, listing, reads, writes) in rows {
+        let work = tempfile::TempDir::new().expect("workdir");
+        std::fs::write(work.path().join("seed.txt"), "seed").expect("seed");
+        std::fs::create_dir(work.path().join("sub")).expect("sub dir");
+
+        // Where the step is without a jail; its own `new.txt` is not what the row is about.
+        let (_, unconfined) =
+            run_confined(&SandboxStack(Vec::new()), work.path(), WORKING_DIR_PROBE);
+        std::fs::remove_file(work.path().join("new.txt")).expect("the unconfined write");
+        let line = |stdout: &str, name: &str| -> String {
+            stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(name))
+                .unwrap_or_else(|| panic!("{label}: no {name} in {stdout}"))
+                .to_owned()
+        };
+
+        let mut entries = vec![
+            ("network", list(&[])),
+            ("read_only", list(&["/usr", "/etc/ssl"])),
+        ];
+        entries.extend(grants.iter().map(|(key, below)| {
+            let dir = if below.is_empty() {
+                work.path().to_path_buf()
+            } else {
+                work.path().join(below)
+            };
+            (*key, scalar(&dir.to_string_lossy()))
+        }));
+        let (success, stdout) = run_confined(&stack_of(entries), work.path(), WORKING_DIR_PROBE);
+        assert!(
+            success,
+            "{label}: the step exits success; stdout=\n{stdout}"
+        );
+        assert!(
+            stdout.contains("EXEC-OK"),
+            "{label}: did not exec: {stdout}"
+        );
+        assert_eq!(
+            line(&stdout, "PWD="),
+            line(&unconfined, "PWD="),
+            "{label}: the step starts in the same dir with and without the jail"
+        );
+        assert_eq!(line(&stdout, "LS="), listing, "{label}: {stdout}");
+        assert_eq!(stdout.contains("READ-OK"), reads, "{label}: {stdout}");
+        assert_eq!(stdout.contains("WRITE-OK"), writes, "{label}: {stdout}");
+        assert_eq!(
+            work.path().join("new.txt").exists(),
+            writes,
+            "{label}: the host holds the write only where the jail grants it"
+        );
+    }
+}
+
 /// A job the confined step **backgrounded** must be gone once the step returns.
 ///
 /// `--die-with-parent` cannot deliver that on its own: it is a single
@@ -834,7 +966,10 @@ fn a_backgrounded_grandchild_does_not_outlive_the_confined_step() {
     }
     let work = tempfile::TempDir::new().expect("workdir");
     // No network on purpose: the teardown is independent of the network axis.
-    let stack = stack_of(vec![("read_only", list(&["/usr", "/etc/ssl"]))]);
+    let stack = stack_of(vec![
+        ("read_only", list(&["/usr", "/etc/ssl"])),
+        read_write_of(work.path()),
+    ]);
 
     let script = r"
         ( i=0

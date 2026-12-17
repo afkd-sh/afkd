@@ -310,6 +310,7 @@ mod tests {
                 .iter()
                 .map(|(path, mode)| (PathBuf::from(path), *mode))
                 .collect(),
+            hidden_working_dir: None,
             env: env.iter().map(ToString::to_string).collect(),
             memory: None,
             swap: None,

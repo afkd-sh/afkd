@@ -65,8 +65,10 @@ pub(crate) struct Checked {
 ///
 /// - each sent path is made canonical, which resolves a symlink and a `..`. A working dir or a
 ///   read-write dir whose longest canonical bind of the composed policy is not read-write is
-///   refused, and so is a carve-out under no bind. An unconfined scope has no bind to hold a
-///   path to, so its paths only become canonical;
+///   refused, and so is a carve-out under no bind. The one exception is a working dir that is
+///   the record's own: the composed policy binds it only as its grant reaches it, so it passes
+///   whatever the binds. An unconfined scope has no bind to hold a path to, so its paths only
+///   become canonical;
 /// - each environment name is one the composed policy passes or one the record sets itself.
 ///   The value of a name only the policy passes comes from the daemon's own environment at the
 ///   spawn, which the chokepoint reads by that list alone;
@@ -93,12 +95,14 @@ pub(crate) fn checked(record: &RunContext, sent: Sent<'_>) -> Result<Checked, St
     let policy = compose(&stack, &dirs).map_err(|err| err.to_string())?;
     let binds = policy.as_ref().map(|policy| canonical_binds(&policy.fs));
 
-    let work_dir = held(
-        sent.work_dir,
-        "working dir",
-        Held::ReadWrite,
-        binds.as_deref(),
-    )?;
+    // The record's own working dir is bound only as the composed policy grants it, so it
+    // passes whatever the binds; any other working dir has to be under a read-write bind.
+    let own_dir = matches!(
+        (canonical(sent.work_dir), canonical(&record.working_dir)),
+        (Ok(sent), Ok(own)) if sent == own
+    );
+    let work_binds = if own_dir { None } else { binds.as_deref() };
+    let work_dir = held(sent.work_dir, "working dir", Held::ReadWrite, work_binds)?;
     let read_write = sent
         .read_write
         .iter()
@@ -452,6 +456,23 @@ mod tests {
             },
         )
         .expect("read-write beside the island");
+    }
+
+    #[test]
+    fn the_records_own_work_dir_passes_though_its_jail_does_not_grant_it() {
+        let tree = Tree::new();
+        let outside = tree.root.join("outside").to_string_lossy().into_owned();
+        let record = tree.record(vec![level(&[("read_only", &[outside.as_str()])])]);
+        // The body's own dir is bound only as the jail grants it, which is not at all.
+        let passed = checked(&record, plain(&record, &tree.work)).expect("the record's own dir");
+        assert_eq!(passed.work_dir, tree.work);
+        // Any other working dir is still held to a read-write bind.
+        let sub = tree.work.join("sub");
+        let err = checked(&record, plain(&record, &sub)).expect_err("a dir under it");
+        assert!(
+            err.contains("working dir") && err.contains("under no path"),
+            "{err}"
+        );
     }
 
     #[test]

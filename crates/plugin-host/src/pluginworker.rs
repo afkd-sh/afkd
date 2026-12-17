@@ -1180,12 +1180,15 @@ role = "worker"
             composed.network.reaches_nothing(),
             "the task's own policy reached the chokepoint"
         );
-        // ...composed with the spec's structural dirs (ADR-0011 §4.3): the working dir
-        // and the task's granted dirs are read-write in the effective policy, which is
-        // proof the whole stack — not just the program — crossed.
-        assert!(composed
-            .fs
-            .contains(&(task.working_dir.clone(), FsMode::ReadWrite)));
+        // ...composed with the spec's dirs (ADR-0011 §4.3): the task's granted dirs are
+        // read-write in the effective policy and the working dir, which no grant reaches,
+        // is the backend's to show empty, which is proof the whole stack — not just the
+        // program — crossed.
+        assert_eq!(
+            composed.hidden_working_dir.as_ref(),
+            Some(&task.working_dir),
+            "{composed:?}"
+        );
         assert!(composed
             .fs
             .contains(&(tmp.path().join("store"), FsMode::ReadWrite)));

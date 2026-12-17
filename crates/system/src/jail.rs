@@ -242,6 +242,7 @@ fn own(
     Ok(Some(ResolvedPolicy {
         network,
         fs,
+        hidden_working_dir: None,
         env,
         memory: None,
         swap: None,
@@ -943,6 +944,7 @@ mod tests {
                 (PathBuf::from(rw), FsMode::ReadWrite),
                 (PathBuf::from("/usr/"), FsMode::ReadOnly),
             ],
+            hidden_working_dir: None,
             env: vec!["HOME".to_owned(), "LANG".to_owned()],
             memory: None,
             swap: None,

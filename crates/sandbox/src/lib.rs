@@ -1,6 +1,7 @@
 //! afkd's sandbox policy algebra (ADR-0011): the canonical [`ResolvedPolicy`], [`compose`]
 //! (validate the intent keys, bind the run paths, take the per-axis meet, force the
-//! structural dirs read-write), and the [`Confiner`] port backends implement. The only
+//! granted dirs read-write with their read-only carve-outs and paths, and note the
+//! working dir no grant reaches), and the [`Confiner`] port backends implement. The only
 //! key-aware code below `system`, it names no isolation backend and does no I/O, so the
 //! spawn chokepoint and the offline `validate` share one definition of the law.
 //!
@@ -212,9 +213,10 @@ pub enum FsMode {
 /// A composed, validated, canonical policy, the output of [`compose`]. Deny by default:
 /// any path absent from [`fs`](Self::fs) is invisible, and any of the daemon's environment
 /// variables absent from [`env`](Self::env) is not passed on. `fs` already includes the
-/// structural dirs forced read-write, sorted by path with one entry per path, `network` is
-/// the meet of every list, and `env` the names every level that sets it lists, sorted
-/// without repeats.
+/// granted dirs forced read-write with their carve-outs and the read-only paths, sorted by
+/// path with one entry per path, `network` is the meet of every list, and `env` the names
+/// every level that sets it lists, sorted without repeats. The working dir is in `fs` only
+/// as a grant reaches it; otherwise it is [`hidden_working_dir`](Self::hidden_working_dir).
 ///
 /// The two ceilings are not the confiner's: the spawn chokepoint enforces them with a
 /// cgroup of the child's own, so a backend ignores them. Nor is `env`, which names what the
@@ -226,6 +228,10 @@ pub struct ResolvedPolicy {
     /// The composed filesystem grant, `(path, mode)` sorted by path; any path absent is
     /// invisible.
     pub fs: Vec<(PathBuf, FsMode)>,
+    /// The spawn's working dir when no `fs` entry is it or an ancestor of it: the spawn still
+    /// starts there, and a backend puts an empty unwritable dir at that path, which shows
+    /// only the paths `fs` grants under it.
+    pub hidden_working_dir: Option<PathBuf>,
     /// The names of the daemon's environment variables passed on: those every level that
     /// sets `env` lists, none when no level sets it.
     pub env: Vec<String>,
@@ -314,7 +320,8 @@ impl std::error::Error for PolicyError {}
 /// under-confining. Fail-closed is the contract, not a setting.
 pub trait Confiner: Send + Sync {
     /// Produces the [`LaunchPlan`] for a spawn under `policy`, or a [`ConfinementError`] when
-    /// this backend cannot honour it. The structural dirs are already in `policy.fs`.
+    /// this backend cannot honour it. The granted dirs are already in `policy.fs`, and a
+    /// working dir no grant reaches is `policy.hidden_working_dir`.
     ///
     /// # Errors
     ///
@@ -350,9 +357,12 @@ pub trait Confiner: Send + Sync {
 
 /// Composes a containment [`SandboxStack`] into one [`ResolvedPolicy`]: validates every
 /// attachment's intent keys and binds its `@{run:KEY}` paths against the run context, takes
-/// the per-axis meet, then forces the structural [`SpawnDirs`] read-write. An empty stack
-/// is `Ok(None)`, unsandboxed, with nothing forced, since with nothing denied there is
-/// nothing to re-grant.
+/// the per-axis meet, then forces the [`SpawnDirs`] granted dirs read-write, with their
+/// read-only carve-outs and paths. The working dir is forced nowhere: it is bound only as
+/// the grant reaches it, and when no `fs` entry is it or an ancestor of it, it is the
+/// result's [`hidden_working_dir`](ResolvedPolicy::hidden_working_dir). An empty stack is
+/// `Ok(None)`, unsandboxed, with nothing forced, since with nothing denied there is nothing
+/// to re-grant.
 ///
 /// # Errors
 ///
@@ -383,12 +393,20 @@ pub fn compose(
     let memory = meet_ceiling(&levels, |l| l.memory);
     let swap = meet_ceiling(&levels, |l| l.swap);
 
-    // After the meet, the structural dirs are forced read-write, never narrowable.
+    // After the meet, the granted dirs are forced read-write, never narrowable.
     force_structural_dirs(&mut fs, dirs);
+    // The working dir is bound only as the grant reaches it; with no grant at or above it,
+    // the backend shows it as an empty dir.
+    let hidden_working_dir = dirs
+        .working_dir
+        .iter()
+        .find(|working_dir| !fs.keys().any(|granted| working_dir.starts_with(granted)))
+        .cloned();
 
     Ok(Some(ResolvedPolicy {
         network,
         fs: fs.into_iter().collect(),
+        hidden_working_dir,
         env,
         memory,
         swap,
@@ -839,7 +857,7 @@ fn bind_run_paths(
         .collect()
 }
 
-/// Forces the structural dirs read-write in the composed grant, overriding the meet even
+/// Forces the granted dirs read-write in the composed grant, overriding the meet even
 /// where it made them invisible, then forces the read-only carve-outs inside them, then
 /// adds each read-only path as a read-only island, unless a read-only grant already reaches
 /// it (its closest grant is read-only) or the grant names it exactly. The
@@ -848,9 +866,6 @@ fn bind_run_paths(
 /// read-write parent: a confined agent cannot write what the daemon runs unconfined. Which
 /// paths are carved is the worktree adapter's call.
 fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
-    if let Some(working_dir) = &dirs.working_dir {
-        fs.insert(working_dir.clone(), FsMode::ReadWrite);
-    }
     for granted in &dirs.granted_dirs {
         fs.insert(granted.clone(), FsMode::ReadWrite);
     }
@@ -981,7 +996,7 @@ mod tests {
             Vec<(&'static str, FsMode)>,
         );
         let none = || dirs(None, &[], &[], &[]);
-        let work = || dirs(Some("/work"), &[], &[], &[]);
+        let work = || dirs(None, &["/work"], &[], &[]);
         let net = |entries: &[&str]| attach(vec![("network", list(entries), 1)]);
         let rw = |path: &str| attach(vec![("read_write", scalar(path), 1)]);
         let ro = |path: &str| attach(vec![("read_only", scalar(path), 1)]);
@@ -992,10 +1007,12 @@ mod tests {
         let literal = "/srv/déploiement/acme repo";
         // (label, levels outer to inner, the spawn's dirs, composed network, composed
         // fs in canonical order). The meet is commutative and the structural forcing
-        // runs after it, so every row also composes the same with its levels reversed.
+        // runs after it, so every row also composes the same with its levels reversed. No
+        // row has a working dir, which `the_working_dir_is_bound_only_as_the_grant_reaches_it`
+        // covers: `work` is a granted dir here, as a worktree's copy is.
         let cases: Vec<Case> = vec![
             (
-                "one level is a no-op reduction that still forces the working dir",
+                "one level is a no-op reduction that still forces a granted dir",
                 vec![attach(vec![
                     ("network", list(&["*:443"]), 1),
                     ("read_write", scalar("/repo"), 2),
@@ -1132,31 +1149,31 @@ mod tests {
                 &[],
                 vec![("/srv/déploiement", Rw)],
             ),
-            // §4.3: the structural dirs are forced read-write after the meet, never
+            // §4.3: the granted dirs are forced read-write after the meet, never
             // narrowable, whatever the meet made of them.
             (
-                "only network set leaves just the structural dirs",
+                "only network set leaves just the granted dirs",
                 vec![net(&["*:443"]), net(&["*:443"])],
                 work(),
                 &[&["*:443"]],
                 vec![("/work", Rw)],
             ),
             (
-                "the working dir and the backing store union are forced read-write",
+                "the granted dirs union is forced read-write",
                 vec![net(&[])],
-                dirs(Some("/work"), &["/scratch", "/store"], &[], &[]),
+                dirs(None, &["/work", "/scratch", "/store"], &[], &[]),
                 &[&[]],
                 vec![("/scratch", Rw), ("/store", Rw), ("/work", Rw)],
             ),
             (
-                "a structural dir the meet made none",
+                "a granted dir the meet made none",
                 vec![rw("/a"), rw("/b")],
                 work(),
                 &[],
                 vec![("/work", Rw)],
             ),
             (
-                "a structural dir the meet made read-only",
+                "a granted dir the meet made read-only",
                 vec![ro("/work"), ro("/work")],
                 work(),
                 &[],
@@ -1185,7 +1202,7 @@ mod tests {
             (
                 "a read-only path is an island under a read-write dir",
                 vec![net(&[])],
-                dirs(Some("/work"), &["/tmp/afkd-tools-x"], &[], &[])
+                dirs(None, &["/work", "/tmp/afkd-tools-x"], &[], &[])
                     .with_read_only_paths(vec![PathBuf::from("/work/bin/afkd")]),
                 &[&[]],
                 vec![
@@ -1228,7 +1245,7 @@ mod tests {
             (
                 "a read-only path a grant names exactly keeps the grant's mode",
                 vec![rw("/opt/afkd")],
-                dirs(Some("/work"), &[], &[], &[])
+                dirs(None, &["/work"], &[], &[])
                     .with_read_only_paths(vec![PathBuf::from("/opt/afkd"), PathBuf::from("/work")]),
                 &[],
                 vec![("/opt/afkd", Rw), ("/work", Rw)],
@@ -1386,6 +1403,7 @@ mod tests {
             let expected = ResolvedPolicy {
                 network: network_of(network),
                 fs: fs.into_iter().map(|(p, m)| (PathBuf::from(p), m)).collect(),
+                hidden_working_dir: None,
                 env: Vec::new(),
                 memory: None,
                 swap: None,
@@ -1394,6 +1412,103 @@ mod tests {
             for stack in [levels, reversed] {
                 let composed = compose(&SandboxStack(stack), &dirs).expect(label);
                 assert_eq!(composed.as_ref(), Some(&expected), "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_working_dir_is_bound_only_as_the_grant_reaches_it() {
+        use FsMode::{ReadOnly as Ro, ReadWrite as Rw};
+        type Case = (
+            &'static str,
+            Vec<SandboxPolicy>,
+            SpawnDirs,
+            Vec<(&'static str, FsMode)>,
+            Option<&'static str>,
+        );
+        let net = |entries: &[&str]| attach(vec![("network", list(entries), 1)]);
+        let rw = |path: &str| attach(vec![("read_write", scalar(path), 1)]);
+        let ro = |path: &str| attach(vec![("read_only", scalar(path), 1)]);
+        let work = || dirs(Some("/work"), &[], &[], &[]);
+        // (label, levels outer to inner, the spawn's dirs, composed fs in canonical order,
+        // the hidden working dir). Every row also composes the same with its levels reversed.
+        let cases: Vec<Case> = vec![
+            ("no grant", vec![net(&[])], work(), vec![], Some("/work")),
+            (
+                "a grant below it",
+                vec![ro("/work/cache")],
+                work(),
+                vec![("/work/cache", Ro)],
+                Some("/work"),
+            ),
+            (
+                "a read-only grant of it",
+                vec![ro("/work")],
+                work(),
+                vec![("/work", Ro)],
+                None,
+            ),
+            (
+                "a read-write grant of an ancestor",
+                vec![rw("/srv")],
+                dirs(Some("/srv/app"), &[], &[], &[]),
+                vec![("/srv", Rw)],
+                None,
+            ),
+            (
+                "a read-write grant of it",
+                vec![rw("/work")],
+                work(),
+                vec![("/work", Rw)],
+                None,
+            ),
+            (
+                "disjoint grants",
+                vec![rw("/a"), rw("/b")],
+                work(),
+                vec![],
+                Some("/work"),
+            ),
+            // A worktree's copy: a granted dir with read-only carve-outs, whatever the policy.
+            (
+                "a granted dir with carve-outs",
+                vec![net(&[])],
+                dirs(Some("/work"), &["/work"], &["/work/.git/hooks"], &[]),
+                vec![("/work", Rw), ("/work/.git/hooks", Ro)],
+                None,
+            ),
+            (
+                "a read-only path under it",
+                vec![net(&[])],
+                work().with_read_only_paths(vec![PathBuf::from("/work/bin/afkd")]),
+                vec![("/work/bin/afkd", Ro)],
+                Some("/work"),
+            ),
+            (
+                "no working dir",
+                vec![net(&[])],
+                SpawnDirs::default(),
+                vec![],
+                None,
+            ),
+        ];
+        for (label, levels, dirs, fs, hidden) in cases {
+            let reversed: Vec<_> = levels.iter().rev().cloned().collect();
+            for stack in [levels, reversed] {
+                let composed = compose(&SandboxStack(stack), &dirs)
+                    .expect(label)
+                    .expect("a stack of levels is confined");
+                let granted: Vec<_> = composed
+                    .fs
+                    .iter()
+                    .map(|(path, mode)| (path.to_str().expect("a utf-8 path"), *mode))
+                    .collect();
+                assert_eq!(granted, fs, "{label}");
+                assert_eq!(
+                    composed.hidden_working_dir,
+                    hidden.map(PathBuf::from),
+                    "{label}"
+                );
             }
         }
     }
@@ -1605,7 +1720,8 @@ mod tests {
         for (label, levels, memory, swap) in cases {
             let expected = ResolvedPolicy {
                 network: network_of(&[&["localhost:*"]]),
-                fs: vec![(PathBuf::from("/work"), FsMode::ReadWrite)],
+                fs: Vec::new(),
+                hidden_working_dir: Some(PathBuf::from("/work")),
                 env: Vec::new(),
                 memory,
                 swap,
@@ -2127,6 +2243,7 @@ mod tests {
                 .iter()
                 .map(|(path, mode)| (PathBuf::from(path), *mode))
                 .collect(),
+            hidden_working_dir: None,
             env: env.iter().map(ToString::to_string).collect(),
             memory: None,
             swap: None,

@@ -1338,9 +1338,13 @@ mod tests {
                 "{:?}",
                 composed.fs
             );
-            assert!(composed
-                .fs
-                .contains(&(ctx.working_dir.clone(), FsMode::ReadWrite)));
+            // No path of the stack reaches the working dir, so it is the backend's to show
+            // empty: the child still starts there.
+            assert_eq!(
+                composed.hidden_working_dir.as_ref(),
+                Some(&ctx.working_dir),
+                "{composed:?}"
+            );
             // The plugin's state directory is writable whatever the stack says, and it is the
             // only thing of the state root the child is given.
             assert!(

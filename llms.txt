@@ -660,7 +660,8 @@ A **jail** is a named OS confinement policy, enforced by the platform backend
   open a granted GPU node; under `read_only` it is a plain file. Every jail gets the
   backend's own minimal `/dev`, and no host device beyond it unless named.
 - A jailed service whose `work_dir` is not at or under a bound path is an `afk lint`
-  finding: its commands would start in a directory that does not exist in the box.
+  finding: its commands would start in a directory that shows them only the paths the
+  jail grants under it, and refuses their writes.
 - Every confined step runs in its own **pid namespace**: its whole process tree is torn
   down when it ends (nothing it backgrounds, daemonizes or `setsid`s survives), and it
   sees only its own processes in `ps`/`/proc`. So pids inside a jail are
@@ -1785,8 +1786,9 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
    when a sibling file imports it, and `fs.read_file` or `afkd.Run` wants `import "std:fs"`
    or `import "afkd"` in each file that writes it.
 3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
-   `"."` is an error — and under a jail it must also be bound, or the commands start
-   somewhere that does not exist in the box (an `afk lint` finding).
+   `"."` is an error — and under a jail it must also be bound, or the commands start in
+   a directory that shows them only the paths the jail grants under it and refuses their
+   writes (an `afk lint` finding).
 4. **`session=Per_Item` under a trigger that claims nothing.** It needs a tracker; on a
    clock, watch or webhook service it is an error. Use `session=Shared` for one
    conversation per service.

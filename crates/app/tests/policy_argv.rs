@@ -74,7 +74,7 @@ fn has_flag_arg(argv: &[String], flag: &str, value: &str) -> bool {
     argv.windows(2).any(|w| w[0] == flag && w[1] == value)
 }
 
-/// No `dirs`: a bare policy with no structural working dir.
+/// No `dirs`: a bare policy with no working dir.
 fn no_dirs() -> SpawnDirs {
     SpawnDirs::new(None, Vec::new())
 }
@@ -304,8 +304,8 @@ fn the_scratch_dir_is_bound_only_when_the_policy_names_it() {
     // deterministic half of the live pair: the composer adds no scratch path of its own,
     // so a stack without the reference, which only a hand-built one can be, produces NO
     // bind for it, even though `scratch_dir` is right there in the run context. Either way
-    // the structural working dir is still forced read-write. Same fixture; only the policy
-    // differs.
+    // the working dir, which no grant reaches, is an empty unwritable dir, not a bind. Same
+    // fixture; only the policy differs.
     for (grant, named) in [("@{run:scratch_dir}", true), ("/repo", false)] {
         let argv = argv(
             &stack(&[("network", list(&[])), ("read_write", scalar(grant))]),
@@ -326,36 +326,110 @@ fn the_scratch_dir_is_bound_only_when_the_policy_names_it() {
             "no literal `@{{run:…}}` ref leaks into the argv; argv={argv:?}"
         );
         assert!(
-            has_flag_arg(&argv, "--bind", "/work"),
+            !has_flag_arg(&argv, "--bind", "/work"),
             "{grant}; argv={argv:?}"
+        );
+        assert_hidden_window(&argv, "/work");
+    }
+}
+
+/// Asserts `argv` makes `dir` an empty unwritable dir: `--perms 0555 --dir <dir>` after every
+/// bind, `--chmod 0555 <dir>` right after it, and both before any `--symlink` and the
+/// closing `--`.
+fn assert_hidden_window(argv: &[String], dir: &str) {
+    let at = |wanted: &[&str]| argv.windows(wanted.len()).position(|w| w == wanted);
+    let window = at(&["--perms", "0555", "--dir", dir])
+        .unwrap_or_else(|| panic!("no empty dir at {dir}; argv={argv:?}"));
+    let last_bind = argv
+        .iter()
+        .rposition(|a| matches!(a.as_str(), "--bind" | "--ro-bind" | "--dev-bind"))
+        .map_or(0, |at| at + 2);
+    assert!(
+        window > last_bind,
+        "the dir follows every bind; argv={argv:?}"
+    );
+    assert_eq!(
+        at(&["--chmod", "0555", dir]),
+        Some(window + 4),
+        "the chmod follows the dir at once; argv={argv:?}"
+    );
+    let end = argv.iter().rposition(|a| a == "--").expect("the argv ends");
+    assert!(window + 6 < end, "both precede `--`; argv={argv:?}");
+    if let Some(symlink) = argv.iter().position(|a| a == "--symlink") {
+        assert!(
+            window + 6 < symlink,
+            "both precede the links; argv={argv:?}"
         );
     }
 }
 
 #[test]
-fn the_structural_working_dir_is_forced_read_write() {
-    // §4.3: the working dir is bound read-write regardless of the policy — even a
-    // policy that names it read_only cannot narrow the structural grant.
+fn the_working_dir_is_bound_as_the_policy_grants_it() {
+    // (label, the policy's grants, the bind flag naming /work or none, a grant below it).
+    type Row<'a> = (
+        &'a str,
+        &'a [(&'a str, &'a str)],
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+    // The current directory is bound only as the composed grant reaches it: read-only,
+    // read-write, or not at all, where the spawn still starts in an empty unwritable dir.
     let dirs = SpawnDirs::new(Some("/work".into()), Vec::new());
-    let argv = argv(
-        &stack(&[("network", list(&[])), ("read_only", scalar("/work"))]),
-        &dirs,
-    );
-    assert!(
-        has_flag_arg(&argv, "--bind", "/work"),
-        "the structural working dir is forced read-write; argv={argv:?}"
-    );
-    assert!(
-        !has_flag_arg(&argv, "--ro-bind", "/work"),
-        "the working dir must not be left read-only; argv={argv:?}"
-    );
+    let rows: [Row<'_>; 4] = [
+        (
+            "read-only",
+            &[("read_only", "/work")],
+            Some("--ro-bind"),
+            None,
+        ),
+        (
+            "read-write",
+            &[("read_write", "/work")],
+            Some("--bind"),
+            None,
+        ),
+        ("no grant", &[], None, None),
+        (
+            "a grant below it",
+            &[("read_only", "/work/cache")],
+            None,
+            Some("/work/cache"),
+        ),
+    ];
+    for (label, grants, flag, below) in rows {
+        let mut entries = vec![("network", list(&[]))];
+        entries.extend(grants.iter().map(|(key, path)| (*key, scalar(path))));
+        let argv = argv(&stack(&entries), &dirs);
+        for other in ["--bind", "--ro-bind"] {
+            assert_eq!(
+                has_flag_arg(&argv, other, "/work"),
+                flag == Some(other),
+                "{label}: {other} /work; argv={argv:?}"
+            );
+        }
+        if let Some(below) = below {
+            assert!(
+                argv.windows(3).any(|w| w == ["--ro-bind", below, below]),
+                "{label}: {below} is bound; argv={argv:?}"
+            );
+        }
+        if flag.is_some() {
+            assert!(
+                !argv.iter().any(|a| a == "--dir" || a == "--chmod"),
+                "{label}: a granted working dir is no empty dir; argv={argv:?}"
+            );
+        } else {
+            assert_hidden_window(&argv, "/work");
+        }
+    }
 }
 
 #[test]
 fn a_read_only_carveout_survives_over_its_read_write_parent() {
-    // A read-only island inside a read-write structural grant: the parent binds
-    // read-write, the carve-out binds read-only after it (ADR-0015 §6).
-    let dirs = SpawnDirs::new(Some("/work".into()), Vec::new())
+    // A read-only island inside a read-write structural grant, as a worktree has: the copy
+    // is a granted dir, the parent binds read-write, the carve-out binds read-only after it
+    // (ADR-0015 §6).
+    let dirs = SpawnDirs::new(Some("/work".into()), vec!["/work".into()])
         .with_carveouts(vec!["/work/.git/hooks".into()]);
     let argv = argv(&stack(&[("network", list(&[]))]), &dirs);
     assert!(

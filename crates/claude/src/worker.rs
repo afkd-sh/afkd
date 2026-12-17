@@ -1499,8 +1499,8 @@ done"#,
 
     /// The production shape: a **confined** streamed launch. The task's confinement
     /// stack flows through the same chokepoint the shell path uses, which composes it
-    /// (folding the structural working dir + granted dirs into the grant read-write,
-    /// §4.3) and rebuilds the `Command` behind the launch plan's launcher prefix
+    /// (folding the granted dirs into the grant read-write and noting the working dir no
+    /// grant reaches, §4.3) and rebuilds the `Command` behind the launch plan's launcher prefix
     /// (bwrap in production, a marker-touching `exec "$@"` stub here, ADR-0011 §7).
     /// The stdin pipe has to survive that reconstruction — if it did not, a sandboxed
     /// agent would be launched with a stdin it could never read and would hang until
@@ -1555,9 +1555,8 @@ done"#,
             .last()
             .expect("the confiner composed at least one policy");
         assert!(rp.network.reaches_nothing(), "{rp:?}");
-        assert!(rp
-            .fs
-            .contains(&(recdir.path().to_path_buf(), FsMode::ReadWrite)));
+        // The policy grants no path, so the working dir is the backend's to show empty.
+        assert_eq!(rp.hidden_working_dir.as_deref(), Some(recdir.path()));
         assert!(rp.fs.contains(&(granted, FsMode::ReadWrite)));
         assert_eq!(
             recorded(&record),

@@ -5,6 +5,11 @@
 //! `bwrap` for the filesystem and the process tree, by the absolute path the daemon found it
 //! at. The meet, the structural dirs and key validation all happened in `afkd-sandbox`.
 //!
+//! A working dir no grant reaches ([`ResolvedPolicy::hidden_working_dir`]) is still where the
+//! spawn starts: without a dir at that path `bwrap` would start the process in `/`, which
+//! moves the current directory. So the backend makes an empty unwritable dir there, after
+//! every bind, showing only what the grants put under it.
+//!
 //! A confiner that runs inside a jail with a network list, which a listed `afkd jail-net
 //! --nest` gave a control socket (ADR-0084 §4), can be told so with
 //! [`BwrapConfiner::with_jail_net`]: a spawn that reaches no more than that jail does gets
@@ -187,6 +192,8 @@ impl Confiner for BwrapConfiner {
     /// | `fs (P, ReadOnly)` | `--ro-bind P P` |
     /// | `fs (P, ReadWrite)` | `--bind P P`, or `--dev-bind P P` at or under `/dev` |
     /// | a network list | `--ro-bind <afkd> <afkd>`, after every grant, so none hides it |
+    /// | `hidden_working_dir D`, not under a recreated usrmerge link | `--perms 0555 --dir D` |
+    /// | `hidden_working_dir D`, as above | `--chmod 0555 D`, right after that `--dir` |
     /// | each host usrmerge symlink over a bound read-only root | `--symlink TARGET /<name>` |
     /// | always | `--` |
     ///
@@ -336,6 +343,8 @@ fn bwrap_argv(policy: &ResolvedPolicy, launcher: &str, bwrap: &Path) -> Vec<Stri
     let binds = without_paths_behind_links(&policy.fs, &links);
 
     // The composed `fs` is the whole grant, structural dirs included.
+    let fs_map: BTreeMap<PathBuf, FsMode> = binds.iter().cloned().collect();
+    let symlinks = usrmerge_links(&fs_map, &links);
     for (path, mode) in &binds {
         let p = path.to_string_lossy().into_owned();
         argv.push(bind_flag(path, *mode).to_owned());
@@ -353,10 +362,26 @@ fn bwrap_argv(policy: &ResolvedPolicy, launcher: &str, bwrap: &Path) -> Vec<Stri
         ]);
     }
 
+    // The working dir no grant reaches: an empty unwritable dir at its path, after every
+    // bind so it holds only what the grants put under it. `--dir` leaves a directory a
+    // grant's parents already created as it is, so the `--chmod` seals that one too. Not
+    // under a link recreated below: the link reaches the path through a read-only root, and
+    // a real dir there would make its `--symlink` fail.
+    if let Some(dir) = policy
+        .hidden_working_dir
+        .as_ref()
+        .filter(|dir| !symlinks.iter().any(|(_, link)| dir.starts_with(link)))
+    {
+        let dir = dir.to_string_lossy().into_owned();
+        argv.extend(["--perms", "0555", "--dir"].map(str::to_owned));
+        argv.push(dir.clone());
+        argv.extend(["--chmod", "0555"].map(str::to_owned));
+        argv.push(dir);
+    }
+
     // After the binds, since bwrap applies argv in order and a link's target must be
     // bound first. Additive and fail-tolerant.
-    let fs_map: BTreeMap<PathBuf, FsMode> = binds.iter().cloned().collect();
-    for (target, link) in usrmerge_links(&fs_map, &links) {
+    for (target, link) in symlinks {
         argv.push("--symlink".to_owned());
         argv.push(target.to_string_lossy().into_owned());
         argv.push(link.to_string_lossy().into_owned());
@@ -705,6 +730,7 @@ mod tests {
         ResolvedPolicy {
             network: Network::default(),
             fs: fs.iter().map(|(p, m)| (PathBuf::from(p), *m)).collect(),
+            hidden_working_dir: None,
             env: Vec::new(),
             memory: None,
             swap: None,
@@ -1425,6 +1451,71 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_working_dir_is_an_empty_unwritable_dir_after_the_binds() {
+        use FsMode::ReadOnly as Ro;
+        let (_, network) = jail();
+        let awkward = "/home/åsa/Мой проект";
+        // (label, policy, the hidden dir the plan must make, or none).
+        let cases: Vec<(&str, ResolvedPolicy, Option<&str>)> = vec![
+            (
+                "a path of spaces and unicode beside /usr",
+                ResolvedPolicy {
+                    hidden_working_dir: Some(PathBuf::from(awkward)),
+                    ..resolved(&[("/usr", Ro)])
+                },
+                Some(awkward),
+            ),
+            // The grant's parents make `/home/u` themselves, so `--dir` alone would leave it
+            // as they made it: the window and its chmod come after that bind.
+            (
+                "a grant below it",
+                ResolvedPolicy {
+                    hidden_working_dir: Some(PathBuf::from("/home/u")),
+                    ..resolved(&[("/home/u/x/cache", Ro), ("/usr", Ro)])
+                },
+                Some("/home/u"),
+            ),
+            (
+                "a network list, whose launcher is bound last",
+                ResolvedPolicy {
+                    hidden_working_dir: Some(PathBuf::from("/home/u")),
+                    ..listed(network)
+                },
+                Some("/home/u"),
+            ),
+            ("no hidden dir", resolved(&[("/usr", Ro)]), None),
+        ];
+        for (label, policy, hidden) in cases {
+            let argv = launcher_for(&policy);
+            let at = |wanted: &[&str]| argv.windows(wanted.len()).position(|w| w == wanted);
+            let Some(dir) = hidden else {
+                assert!(
+                    !argv.iter().any(|a| a == "--dir" || a == "--chmod"),
+                    "{label}: {argv:?}"
+                );
+                continue;
+            };
+            let window = at(&["--perms", "0555", "--dir", dir])
+                .unwrap_or_else(|| panic!("{label}: no window in {argv:?}"));
+            let last_bind = argv
+                .iter()
+                .rposition(|a| matches!(a.as_str(), "--bind" | "--ro-bind" | "--dev-bind"))
+                .expect("a grant is bound");
+            assert!(window > last_bind + 2, "{label}: {argv:?}");
+            assert_eq!(
+                at(&["--chmod", "0555", dir]),
+                Some(window + 4),
+                "{label}: {argv:?}"
+            );
+            let terminator = argv.iter().rposition(|a| a == "--").expect("terminator");
+            assert!(window + 6 < terminator, "{label}: {argv:?}");
+            if let Some(symlink) = argv.iter().position(|a| a == "--symlink") {
+                assert!(window + 6 < symlink, "{label}: {argv:?}");
+            }
+        }
+    }
+
+    #[test]
     fn launcher_recreates_host_usrmerge_links_after_the_usr_bind() {
         // The end-to-end argv shape on THIS host: a `/usr`+`/etc/ssl` read-only
         // policy (the shipped default). For every top-level host entry that IS a
@@ -1438,6 +1529,7 @@ mod tests {
         let policy = ResolvedPolicy {
             network: Network::default(),
             fs: fs.iter().map(|(p, m)| (p.clone(), *m)).collect(),
+            hidden_working_dir: None,
             env: Vec::new(),
             memory: None,
             swap: None,
@@ -1453,6 +1545,7 @@ mod tests {
 
         // Mirror the shell: for each host top-level symlink, run the pure predicate.
         let mut expected_any = false;
+        let mut recreated = Vec::new();
         if let Ok(rd) = std::fs::read_dir("/") {
             for entry in rd.flatten() {
                 let name = entry.file_name();
@@ -1482,8 +1575,28 @@ mod tests {
                          layers over the bound tree: {argv:?}"
                     );
                     assert!(at < terminator, "the --symlink must precede `--`");
+                    recreated.push(link);
                 }
             }
+        }
+        // A working dir under a recreated link is already reached through the read-only
+        // root the link points at, and a real dir there would make the `--symlink` fail: no
+        // window, and the link stays.
+        for link in &recreated {
+            let hidden = link.join("x");
+            let argv = launcher_for(&ResolvedPolicy {
+                hidden_working_dir: Some(hidden),
+                ..policy.clone()
+            });
+            assert!(
+                !argv.iter().any(|a| a == "--dir" || a == "--chmod"),
+                "{link:?}: {argv:?}"
+            );
+            assert!(
+                argv.iter()
+                    .any(|a| a == link.to_str().expect("a utf-8 link")),
+                "{link:?}: {argv:?}"
+            );
         }
         // On a merged host we expect at least /bin to be a link
         // into /usr, so SOMETHING was emitted; on a non-merged host the predicate

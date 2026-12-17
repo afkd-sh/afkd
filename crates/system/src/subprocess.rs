@@ -68,10 +68,10 @@ pub struct SpawnSpec {
     program: OsString,
     /// The program's arguments.
     args: Vec<OsString>,
-    /// The child's working directory, or `None` to inherit; also the primary structural dir
-    /// a confining backend binds read-write.
+    /// The child's working directory, or `None` to inherit. A confining backend binds it only
+    /// as the composed policy grants it, and shows it empty and unwritable where none does.
     cwd: Option<PathBuf>,
-    /// Extra structural directories a confining backend binds read-write beyond `cwd`.
+    /// Structural directories a confining backend binds read-write whatever the policy says.
     granted_dirs: Vec<PathBuf>,
     /// Subpaths of a granted dir forced read-only.
     read_only_carveouts: Vec<PathBuf>,
@@ -1033,7 +1033,6 @@ mod tests {
         let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let mut paths: Vec<PathBuf> = recorded[0].fs.iter().map(|(p, _)| p.clone()).collect();
         let mut expected = vec![
-            cwd.clone(),
             cwd.join(".afkd/worktrees/wörker/261018-073511"),
             cwd.join(".afkd/worktrees/wörker/261018-073511/.git/hooks"),
             cwd.join("target/debug/afkd"),
@@ -1046,6 +1045,11 @@ mod tests {
             paths, expected,
             "every structural dir is bound at its absolute path, `.` components dropped, \
              and the run path at the context's value"
+        );
+        // The relative working dir reaches the backend absolute too; no grant reaches it.
+        assert_eq!(
+            recorded[0].hidden_working_dir.as_deref(),
+            Some(cwd.as_path())
         );
     }
 

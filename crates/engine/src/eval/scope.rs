@@ -862,11 +862,13 @@ impl Interpreter<'_> {
         // The copy's backing store lives outside the working tree, so it is stamped on the
         // body's context for a confined spawn to reach; otherwise its work is discarded at
         // teardown. The scratch dir still points outside the copy.
+        // The copy is the body's current dir, which a jail binds only as its policy grants
+        // it, so it joins the store: bound read-write with it, its carve-outs read-only.
+        let mut store = worktree.backing_store().clone();
+        store.read_write.insert(0, worktree.path().to_path_buf());
         let inner = RunContext {
             working_dir: worktree.path().to_path_buf(),
-            ..ctx
-                .with_backing_store(worktree.backing_store().clone())
-                .with_worktree_held(&worktree)
+            ..ctx.with_backing_store(store).with_worktree_held(&worktree)
         };
         let flow = body(&inner);
         // Teardown always runs and never masks the body's outcome: a copy git refuses to
@@ -1009,8 +1011,16 @@ mod tests {
         assert_eq!(run(&p, "outside", &c), Signal::Proceed);
         let stores = p.commands.backing_stores();
         assert_eq!(p.commands.seen(), vec!["inside", "outside"]);
-        // The body spawn saw the copy's store; the spawn after the body saw none.
-        assert_eq!(stores[0], store, "body spawn carries the backing store");
+        // The body spawn saw the copy's store with the copy itself first, as the current dir
+        // it binds read-write; the spawn after the body saw none.
+        let expected = BackingStore::new(
+            vec![
+                PathBuf::from(format!("/wt/{}", c.run_token.as_str())),
+                PathBuf::from("/store"),
+            ],
+            store.read_only,
+        );
+        assert_eq!(stores[0], expected, "body spawn carries the backing store");
         assert!(
             stores[1].is_empty(),
             "a spawn outside the worktree body carries no backing store"

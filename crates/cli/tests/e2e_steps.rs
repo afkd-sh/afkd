@@ -145,12 +145,15 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
         return;
     }
 
-    let dir = dir_with_config(
-        r#"import "afkd"; import "std:env"; import "svc:interval"
+    // The jail grants the work dir, the confined command's cwd, which the config names as
+    // `{work}`.
+    let dir = dir_with_config("");
+    let config = r#"import "afkd"; import "std:env"; import "svc:interval"
 
 locked :: jail {
-  network   []
-  read_only [ "/usr", "/etc" ]
+  network    []
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{work}" ]
 }
 
 worker :: service(interval) {
@@ -170,8 +173,9 @@ worker :: service(interval) {
     }
   }
 }
-"#,
-    );
+"#
+    .replace("{work}", &dir.path().display().to_string());
+    std::fs::write(daemon_afk(dir.path()), config).expect("write the config");
 
     let out = run_observing(dir.path(), DONE);
 

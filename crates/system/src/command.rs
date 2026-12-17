@@ -818,11 +818,11 @@ mod tests {
     }
 
     /// ADR-0015 §5/§6 and ADR-0011 §4.3/§7: a confined `run_cmd` folds its context into
-    /// the spawn's structural dirs — the working dir read-write, a worktree's backing
-    /// store read-write with its carve-outs read-only — and the chokepoint composes them
-    /// and applies the launch plan's launcher prefix to `/bin/sh`. The per-run scratch
-    /// dir is no structural grant: a sandbox reaches it only by naming it, so it is
-    /// absent here even though it lives outside the working dir.
+    /// the spawn's dirs — the working dir, bound only as the policy grants it, and a
+    /// worktree's backing store read-write with its carve-outs read-only — and the
+    /// chokepoint composes them and applies the launch plan's launcher prefix to `/bin/sh`.
+    /// The per-run scratch dir is no structural grant: a sandbox reaches it only by naming
+    /// it, so it is absent here even though it lives outside the working dir.
     #[test]
     fn a_confined_run_cmd_composes_its_context_into_the_policy() {
         use afkd_engine::worktree::BackingStore;
@@ -879,8 +879,13 @@ mod tests {
                 (PathBuf::from("/repo/.git"), ReadWrite),
                 (PathBuf::from("/repo/.git/config"), ReadOnly),
                 (PathBuf::from("/repo/.git/hooks"), ReadOnly),
-                (dir.path().to_path_buf(), ReadWrite),
             ]
+        );
+        // No grant reaches the working dir, so it is the backend's to show empty.
+        assert_eq!(
+            policy.hidden_working_dir.as_deref(),
+            Some(dir.path()),
+            "{policy:?}"
         );
     }
 

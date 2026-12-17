@@ -11,7 +11,9 @@ use crate::context::RunToken;
 /// The backing store an isolated copy commits into: it lives outside the copy's working
 /// tree and is invisible under deny-by-default confinement, so a confined spawn must be
 /// granted it. Read-write dirs plus read-only carve-outs inside them, carried blindly:
-/// only the worktree adapter knows which paths close a sandbox-escape vector.
+/// only the worktree adapter knows which paths close a sandbox-escape vector. The store a
+/// worktree body's context carries also holds the copy itself, first among the read-write
+/// dirs: it is the body's current dir, which a jail binds only as its policy grants it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackingStore {
     /// Directories granted read-write to a confined spawn, structurally, never via a policy.

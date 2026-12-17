@@ -1693,7 +1693,7 @@ verify :: service(manual) {
 }
 ```
 
-- `work_dir` belongs at or under a path the jail binds, or its commands would start in a directory they cannot see. `afk lint` reports it when it is not.
+- `work_dir` belongs at or under a path the jail binds, or its commands would start in a directory that shows them only the paths the jail grants under it, and refuses their writes. `afk lint` reports it when it is not.
 - Wrapping every slot of a service in the same `jailed` block is a load error: the setting says it once.
 
 Full rules: [applying a jail](reference.md#82-applying-a-jail), [service settings](reference.md#102-service-settings).

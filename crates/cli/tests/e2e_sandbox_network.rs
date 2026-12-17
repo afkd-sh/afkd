@@ -598,6 +598,7 @@ fn nesting(outer_lists: &[&[&str]], policy_network: Network, script: &str) -> Ne
                 (PathBuf::from("/etc"), FsMode::ReadOnly),
                 (PathBuf::from("/usr"), FsMode::ReadOnly),
             ],
+            hidden_working_dir: None,
             env: Vec::new(),
             memory: None,
             swap: None,

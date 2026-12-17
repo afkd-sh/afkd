@@ -10,16 +10,20 @@ use std::path::PathBuf;
 use afkd_lang::SettingsTree;
 use serde::{Deserialize, Serialize};
 
-/// The structural spawn directories a confining backend binds even though the policy
-/// never names them: a deny-by-default sandbox that cannot see its own working directory
-/// is broken.
+/// The spawn directories a confining backend deals with though the policy never names
+/// them: the working directory the spawn starts in, and the structural dirs afkd makes for
+/// the run, which stay bound whatever the policy says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpawnDirs {
-    /// The spawn's working directory, bound read-write regardless of the policy; `None`
-    /// inherits the parent's cwd.
+    /// The directory the spawn starts in, bound only as the composed grant reaches it:
+    /// read-write, read-only, or not at all. When no grant reaches it, the backend puts an
+    /// empty unwritable dir at that path, so the spawn still starts there but sees only the
+    /// paths the jail grants under it and a write is refused. `None` inherits the parent's
+    /// cwd.
     pub working_dir: Option<PathBuf>,
-    /// Extra directories bound read-write beyond `working_dir`, such as a worktree body's
-    /// backing store.
+    /// Extra directories bound read-write whatever the policy says, such as a worktree
+    /// body's backing store. Like `read_only_carveouts` and `read_only_paths`, they stay
+    /// structural.
     pub granted_dirs: Vec<PathBuf>,
     /// Subpaths of a read-write structural dir forced read-only. They are applied after the
     /// read-write dirs, ancestor before descendant, so a backend where a later bind wins
@@ -37,7 +41,7 @@ pub struct SpawnDirs {
 }
 
 impl SpawnDirs {
-    /// Builds the structural dirs from a working directory and the granted dirs, with no
+    /// Builds the spawn dirs from a working directory and the granted dirs, with no
     /// carve-outs.
     #[must_use]
     pub fn new(working_dir: Option<PathBuf>, granted_dirs: Vec<PathBuf>) -> Self {

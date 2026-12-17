@@ -387,7 +387,8 @@ Bubblewrap (`bwrap`) on Linux.
   path under `read_only` is bound as a plain file. Every jail gets the backend's own
   minimal `/dev`, and no host device beyond it unless the policy names it.
 - A service with a `jail` whose `work_dir` is not at or under a bound path is an
-  `afk lint` finding: its commands would start somewhere that does not exist in the box.
+  `afk lint` finding: its commands would start in a directory that shows them only the
+  paths the jail grants under it, and refuses their writes.
 
 **A jail confines processes, not just a filesystem.** Every confined step runs in its
 own **pid namespace**, so when the step ends — normally, faulting, on its deadline or on a

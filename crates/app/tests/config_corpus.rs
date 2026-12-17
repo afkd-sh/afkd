@@ -626,7 +626,6 @@ nested :: service(manual) {
     let work = Path::new("/work/リポ");
     let scratch = Path::new("/run/afkd/scratch/nested");
     let scratch_rw = granted("/run/afkd/scratch/nested", FsMode::ReadWrite);
-    let work_rw = granted("/work/リポ", FsMode::ReadWrite);
     let grant = |names: &[&str]| -> BTreeSet<(PathBuf, FsMode)> {
         composed(&config, names, work, scratch)
             .fs
@@ -642,7 +641,6 @@ nested :: service(manual) {
             granted("/etc/ssl", FsMode::ReadOnly),
             granted("/srv/リポ", FsMode::ReadWrite),
             scratch_rw.clone(),
-            work_rw.clone(),
         ]),
         "[repo_like, offline] keeps the paths of repo_like"
     );
@@ -659,15 +657,27 @@ nested :: service(manual) {
         BTreeSet::from([
             granted("/srv/リポ/target", FsMode::ReadWrite),
             scratch_rw.clone(),
-            work_rw.clone(),
         ]),
         "[repo_like, narrow] is met"
     );
 
-    // With no level naming a path, the grant is the scratch dir and the work dir.
+    // With no level naming a path, the grant is the scratch dir alone.
     assert_eq!(
         grant(&["offline"]),
-        BTreeSet::from([scratch_rw, work_rw]),
+        BTreeSet::from([scratch_rw]),
         "[offline] alone grants the scratch dir"
     );
+
+    // No stack grants the work dir, so each leaves it to the backend as an empty dir.
+    for names in [
+        &["repo_like", "offline"][..],
+        &["repo_like", "narrow"],
+        &["offline"],
+    ] {
+        assert_eq!(
+            composed(&config, names, work, scratch).hidden_working_dir,
+            Some(work.to_path_buf()),
+            "{names:?} grants no path of the work dir"
+        );
+    }
 }

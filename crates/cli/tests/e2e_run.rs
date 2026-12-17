@@ -367,7 +367,7 @@ fn with_sandbox_confines_commands_two_proc_levels_deep() {
     let home = tempfile::TempDir::new().expect("home dir");
     let afkd = config_dir(home.path());
     std::fs::create_dir_all(&afkd).expect("mk the config dir");
-    // The service working dir (granted read-write, structurally) — absolute so the
+    // The service working dir (granted read-write by the `locked` jail) — absolute so the
     // confiner can bind it, and the cwd where the confined phase writes land.
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).expect("mk work");
@@ -382,8 +382,9 @@ fn with_sandbox_confines_commands_two_proc_levels_deep() {
         r#"import "afkd"; import "svc:interval"
 
 locked :: jail {{
-  network   []
-  read_only [ "/usr", "/etc" ]
+  network    []
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{work}" ]
 }}
 
 phase_a :: proc() {{
@@ -491,7 +492,7 @@ fn for_wraps_sandbox_each_iteration() {
     let home = tempfile::TempDir::new().expect("home dir");
     let afkd = config_dir(home.path());
     std::fs::create_dir_all(&afkd).expect("mk the config dir");
-    // The service working dir (granted read-write, structurally) — absolute so the
+    // The service working dir (granted read-write by the `locked` jail) — absolute so the
     // confiner can bind it, and the cwd where the confined per-iteration writes land.
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).expect("mk work");
@@ -506,8 +507,9 @@ fn for_wraps_sandbox_each_iteration() {
         r#"import "afkd"; import "svc:interval"
 
 locked :: jail {{
-  network   []
-  read_only [ "/usr", "/etc" ]
+  network    []
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{work}" ]
 }}
 
 worker :: service(interval) {{
