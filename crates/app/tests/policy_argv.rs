@@ -174,6 +174,41 @@ fn a_jail_childs_images_bind_as_exact_files_and_no_parent_dir() {
 }
 
 #[test]
+fn a_jail_childs_image_listed_by_a_link_under_a_read_only_root_is_left_to_it() {
+    // Arch's loader names `libcap.so.2` by a link under `/usr`, and the confiner lists the
+    // link's target beside it: a bind of either would land inside the `/usr` bound read-only.
+    let reached = [
+        "/usr/lib/libcap.so.2",
+        "/usr/lib/libcap.so.2.78",
+        "/usr/bin/bwrap",
+    ];
+    let dirs = no_dirs().with_read_only_paths(
+        std::iter::once(AFKD)
+            .chain(reached)
+            .map(PathBuf::from)
+            .collect(),
+    );
+    let argv = argv(
+        &stack(&[("read_only", scalar("/usr/")), ("network", list(&[]))]),
+        &dirs,
+    );
+    assert!(
+        has_flag_arg(&argv, "--ro-bind", "/usr/"),
+        "the grant binds /usr as it spells it; argv={argv:?}"
+    );
+    assert!(
+        argv.windows(3).any(|w| w == ["--ro-bind", AFKD, AFKD]),
+        "{AFKD}, which no grant reaches, is bound at its own path; argv={argv:?}"
+    );
+    for image in reached {
+        assert!(
+            !argv.iter().any(|arg| arg == image),
+            "{image} is reached by the /usr grant, so no bind names it; argv={argv:?}"
+        );
+    }
+}
+
+#[test]
 fn every_list_of_the_stack_reaches_the_launcher_and_no_network_is_unshared() {
     // Each level's list goes to the launcher, which checks a connection against all of
     // them; a level that sets none adds none. The sandbox never gets a network of its own.

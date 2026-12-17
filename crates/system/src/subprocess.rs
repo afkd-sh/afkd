@@ -75,7 +75,7 @@ pub struct SpawnSpec {
     granted_dirs: Vec<PathBuf>,
     /// Subpaths of a granted dir forced read-only.
     read_only_carveouts: Vec<PathBuf>,
-    /// Paths bound read-only where the composed grant names nothing at that exact path.
+    /// Paths bound read-only where no grant of the composed policy reaches them.
     read_only_paths: Vec<PathBuf>,
     /// Environment variables set on top of what the child starts from: the daemon's whole
     /// environment, or for a confined spawn only the variables its sandbox passes on.
@@ -169,8 +169,8 @@ impl SpawnSpec {
         self
     }
 
-    /// Adds the paths a confining backend binds read-only where its grant names nothing at
-    /// that exact path, such as the program serving an agent's tools.
+    /// Adds the paths a confining backend binds read-only where no grant reaches them, such
+    /// as the program serving an agent's tools: see `SpawnDirs::read_only_paths`.
     #[must_use]
     pub fn read_only_paths(mut self, paths: Vec<PathBuf>) -> Self {
         self.read_only_paths = paths;
@@ -528,7 +528,7 @@ impl ChildProcessGroups {
             .and_then(|leaf| self.ceilings.leave(&leaf))
     }
 
-    /// The files a jail child, and only a jail child, needs bound read-only at their exact
+    /// The files a jail child, and only a jail child, needs to reach read-only at their exact
     /// paths, as the confiner works them out; none without a confiner. For the spawner of a
     /// jail child to pass to [`SpawnSpec::read_only_paths`].
     ///

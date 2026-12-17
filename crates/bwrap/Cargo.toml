@@ -13,3 +13,6 @@ workspace = true
 
 [dependencies]
 afkd-sandbox.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

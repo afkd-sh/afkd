@@ -334,7 +334,7 @@ pub trait Confiner: Send + Sync {
         self.confine(policy)
     }
 
-    /// The files a jail child, and only a jail child, must be bound read-only at their exact
+    /// The files a jail child, and only a jail child, must reach read-only at their exact
     /// paths: the program it runs and the shared objects that program and this backend's
     /// launcher need to start inside the confinement. A backend whose confinement needs none
     /// gives none, as the default does.
@@ -841,7 +841,8 @@ fn bind_run_paths(
 
 /// Forces the structural dirs read-write in the composed grant, overriding the meet even
 /// where it made them invisible, then forces the read-only carve-outs inside them, then
-/// adds each read-only path the grant does not name exactly. The
+/// adds each read-only path as a read-only island, unless a read-only grant already reaches
+/// it (its closest grant is read-only) or the grant names it exactly. The
 /// carve-outs come after, and the grant sorts ancestor before descendant, so a backend
 /// binding in order with later-bind-wins renders each one a read-only island in its
 /// read-write parent: a confined agent cannot write what the daemon runs unconfined. Which
@@ -857,11 +858,27 @@ fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
     for carveout in &dirs.read_only_carveouts {
         fs.insert(carveout.clone(), FsMode::ReadOnly);
     }
-    // Only where nothing else names the exact path, so a path the policy or a structural
-    // dir already grants keeps its mode.
-    for path in &dirs.read_only_paths {
-        fs.entry(path.clone()).or_insert(FsMode::ReadOnly);
+    // Judge every path against the grant before adding any, so their order changes nothing.
+    let islands: Vec<&PathBuf> = dirs
+        .read_only_paths
+        .iter()
+        .filter(|path| needs_read_only_bind(fs, path))
+        .collect();
+    for path in islands {
+        fs.insert(path.clone(), FsMode::ReadOnly);
     }
+}
+
+/// Whether a read-only path needs a bind of its own in `fs`: when no entry covers it, or
+/// its most specific covering entry (the longest prefix, as in [`level_access`]) is a
+/// read-write ancestor, which makes it a read-only island. An exact entry keeps its mode,
+/// and a path whose closest entry is read-only is already reached by it, where a bind of
+/// its own could land on a link inside that entry's directory.
+fn needs_read_only_bind(fs: &BTreeMap<PathBuf, FsMode>, path: &Path) -> bool {
+    fs.iter()
+        .filter(|(prefix, _)| path.starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.components().count())
+        .is_none_or(|(prefix, mode)| prefix.as_path() != path && matches!(mode, FsMode::ReadWrite))
 }
 
 /// Exhaustive composition tests on **synthetic multi-level stacks** (ADR-0011
@@ -1161,9 +1178,10 @@ mod tests {
                 &[],
                 vec![("/store", Rw), ("/store/locked", Ro)],
             ),
-            // §9.8: the program serving an agent's tools, bound read-only where nothing
-            // names its exact path: an island under a read-write dir, beside a policy's
-            // read-only root, and its own mode kept where a grant names it exactly.
+            // §9.8: the program serving an agent's tools, bound read-only where no grant
+            // reaches it: an island under a read-write dir, beside a policy's read-only root,
+            // left to a read-only grant that reaches it, and its own mode kept where a grant
+            // names it exactly.
             (
                 "a read-only path is an island under a read-write dir",
                 vec![net(&[])],
@@ -1187,6 +1205,25 @@ mod tests {
                     ("/usr", Ro),
                     ("/work", Rw),
                 ],
+            ),
+            (
+                "a read-only path a read-only grant reaches is left to it",
+                vec![ro("/usr")],
+                work().with_read_only_paths(vec![
+                    PathBuf::from("/usr/lib/libcap.so.2"),
+                    PathBuf::from("/usr/lib/libcap.so.2.78"),
+                    PathBuf::from("/opt/afkd/afkd"),
+                ]),
+                &[],
+                vec![("/opt/afkd/afkd", Ro), ("/usr", Ro), ("/work", Rw)],
+            ),
+            (
+                "a read-only path under a carve-out in a read-write store is left to it",
+                vec![net(&[])],
+                dirs(None, &["/store"], &["/store/locked"], &[])
+                    .with_read_only_paths(vec![PathBuf::from("/store/locked/bin/afkd")]),
+                &[&[]],
+                vec![("/store", Rw), ("/store/locked", Ro)],
             ),
             (
                 "a read-only path a grant names exactly keeps the grant's mode",

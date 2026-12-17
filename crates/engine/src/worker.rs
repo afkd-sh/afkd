@@ -50,8 +50,8 @@ pub struct WorkerTask {
     /// Subpaths of a `granted_dir` forced back to read-only, such as a worktree store's
     /// escape vectors.
     pub read_only_carveouts: Vec<PathBuf>,
-    /// Paths a confining backend binds read-only where the policy grants nothing at that
-    /// exact path, such as the program that serves the agent's tools.
+    /// Paths a confining backend binds read-only where no grant of the policy reaches them,
+    /// such as the program that serves the agent's tools.
     pub read_only_paths: Vec<PathBuf>,
     /// Where the engine staged this agent's skills under scratch, or `None`. A skills-aware
     /// provider points its CLI at it; the engine names no plugin layout or launch flag.

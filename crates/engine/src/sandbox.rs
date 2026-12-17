@@ -25,9 +25,10 @@ pub struct SpawnDirs {
     /// read-write dirs, ancestor before descendant, so a backend where a later bind wins
     /// renders the island read-only. Which subpaths, and why, is the worktree adapter's call.
     pub read_only_carveouts: Vec<PathBuf>,
-    /// Paths bound read-only where the composed grant holds nothing at that exact path,
-    /// such as a file a confined agent runs but the policy does not name. One under a
-    /// read-write dir is a read-only island in it.
+    /// Paths bound read-only where no grant reaches them, such as a file a confined agent
+    /// runs but the policy does not name. One under a read-write dir is a read-only island
+    /// in it. One a read-only grant reaches (its closest grant is read-only) is left to that
+    /// grant, and one a grant names exactly keeps the grant's mode.
     pub read_only_paths: Vec<PathBuf>,
     /// The run context a deferred `@{run:KEY}` sandbox path late-binds against at spawn,
     /// built from the `RunContext` rather than the child env so a user's

@@ -289,8 +289,9 @@ impl Confiner for BwrapConfiner {
         Ok(plan)
     }
 
-    /// The files a jail child needs to start inside the confinement, each bound at its own
-    /// path and no directory above it: afkd's binary and the shared objects mapped into this
+    /// The files a jail child needs to start inside the confinement, each listed by its path
+    /// and by its resolved path, and bound at its own path and no directory above it where no
+    /// read-only grant reaches it: afkd's binary and the shared objects mapped into this
     /// process, then `bwrap` and the shared objects its loader reports for it. Worked out once,
     /// by reading `/proc/self/maps` and running `bwrap --version` under the loader's trace, and
     /// kept, a failure too.
@@ -298,7 +299,8 @@ impl Confiner for BwrapConfiner {
     /// # Errors
     ///
     /// A [`ConfinementError`] when the confiner has no launcher or no `bwrap`, when its maps
-    /// cannot be read, or when the probe of `bwrap` fails or finds a library it needs missing.
+    /// cannot be read, when the probe of `bwrap` fails or finds a library it needs missing, or
+    /// when an image cannot be resolved.
     fn jail_images(&self) -> Result<Vec<PathBuf>, ConfinementError> {
         self.images
             .get_or_init(|| resolve_images(self.launcher.as_deref(), self.bwrap.as_deref()))
@@ -365,8 +367,8 @@ fn bwrap_argv(policy: &ResolvedPolicy, launcher: &str, bwrap: &Path) -> Vec<Stri
     argv
 }
 
-/// The files a jail child needs, sorted and without duplicates: see
-/// [`BwrapConfiner::jail_images`].
+/// The files a jail child needs, sorted and without duplicates, each listed by its path and
+/// by its resolved path: see [`BwrapConfiner::jail_images`].
 fn resolve_images(
     launcher: Option<&Path>,
     bwrap: Option<&Path>,
@@ -381,6 +383,31 @@ fn resolve_images(
     images.extend(mapped_images(&maps));
     images.insert(bwrap.to_path_buf());
     images.extend(traced_images(&probe_bwrap(bwrap)?)?);
+    with_resolved_paths(images)
+}
+
+/// `images` with each one's resolved path added, sorted and without duplicates. A loader may
+/// name a library by a link, as Arch's does `/usr/lib/libcap.so.2`: the link is listed as
+/// named, and its target beside it, so the file is reached whichever of the two a grant
+/// covers.
+///
+/// # Errors
+///
+/// A [`ConfinementError`] naming the path and the error when an image cannot be resolved:
+/// bwrap could not bind it either.
+fn with_resolved_paths(mut images: BTreeSet<PathBuf>) -> Result<Vec<PathBuf>, ConfinementError> {
+    let resolved = images
+        .iter()
+        .map(|image| {
+            std::fs::canonicalize(image).map_err(|err| {
+                ConfinementError::new(format!(
+                    "afkd cannot resolve {}, which a jail child needs: {err}",
+                    image.display()
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    images.extend(resolved);
     Ok(images.into_iter().collect())
 }
 
@@ -1172,6 +1199,41 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn a_library_traced_by_a_link_is_listed_by_its_resolved_path_too() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path().canonicalize().expect("the temp dir resolves");
+        let lib = root.join("usr/lib");
+        std::fs::create_dir_all(&lib).expect("the lib dir");
+        let real = lib.join("libcap.so.2.78");
+        let link = lib.join("libcap.so.2");
+        std::fs::write(&real, b"").expect("the library");
+        std::os::unix::fs::symlink("libcap.so.2.78", &link).expect("the link");
+
+        let trace = format!(
+            "\tlinux-vdso.so.1 (0x00007ffd5a7f6000)\n\tlibcap.so.2 => {} (0x00007f9d4a3a0000)\n",
+            link.display()
+        );
+        let traced = traced_images(&trace).expect("a listing");
+        assert_eq!(traced, std::slice::from_ref(&link));
+
+        let images = with_resolved_paths(traced.into_iter().collect()).expect("both resolve");
+        assert_eq!(images, [link, real]);
+    }
+
+    #[test]
+    fn a_path_that_does_not_resolve_fails_the_listing_naming_it() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let missing = dir.path().join("libgone.so.1");
+        let err = with_resolved_paths(BTreeSet::from([missing.clone()]))
+            .expect_err("a missing image cannot be bound");
+        let message = err.to_string();
+        assert!(
+            message.contains(&missing.display().to_string()),
+            "the error names the path: {message}"
+        );
     }
 
     #[test]
