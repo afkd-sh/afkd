@@ -1,8 +1,10 @@
 //! Pure `codex exec --json` event handling for the live service log and the run tree.
 //! [`StreamState`] pairs each `item.started` with its `item.completed` by `item.id` into
-//! trace events, and passes a line that is not JSON through raw, which is all the log keeps
-//! of the stream; [`terminal_event`], [`thread_id`] and [`final_message`] read the stream's
-//! terminal turn event, conversation id and last message.
+//! trace events, says on the agent's node a completed `agent_message` and, as
+//! `error: <message>`, a completed `error` item such as a model-mismatch warning, and
+//! passes a line that is not JSON through raw, the only line of the stream the log keeps
+//! outside the tree; [`terminal_event`], [`thread_id`] and [`final_message`] read the
+//! stream's terminal turn event, conversation id and last message.
 //!
 //! Only the documented `thread.started`, `item.started`, `item.completed` and
 //! `turn.completed` lines are confirmed; every other field is read only when present and
@@ -73,6 +75,9 @@ struct Item {
 /// The item type carrying the agent's own prose, never a tool node.
 const AGENT_MESSAGE: &str = "agent_message";
 
+/// The item type carrying a warning or error the CLI reports, such as a model mismatch.
+const ERROR_ITEM: &str = "error";
+
 /// The item type carrying the model's private reasoning, rendered nowhere.
 const REASONING: &str = "reasoning";
 
@@ -137,7 +142,8 @@ impl StreamState {
 
     /// Feeds one event `line`, stamped `now`, returning the line itself, without its newline,
     /// when it is not JSON, which the log keeps verbatim, and the trace events this line
-    /// correlated. A JSON event has no line of its own: what it says is the tree's to tell.
+    /// correlated. A JSON event has no line of its own: what it says, the agent's messages
+    /// and the `error: <message>` of an error item, is the tree's to tell.
     pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Option<String>, Vec<TraceEvent>) {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         match serde_json::from_str::<Frame>(trimmed) {
@@ -146,13 +152,16 @@ impl StreamState {
         }
     }
 
-    /// Opens a node per started tool item and closes it on completion; a completion never
-    /// opened here is ignored. A completed `agent_message` is what the agent said.
+    /// Opens a node per started tool item, not an error item, and closes it on completion; a
+    /// completion never opened here is ignored. A completed `agent_message` is what the agent
+    /// said, and a completed `error` item is said as `error: <message>`, both on the agent's
+    /// node.
     fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
         match frame {
-            // The agent's message and reasoning are prose, not work, and open nothing.
+            // The agent's message, its reasoning and an error item are prose, not work, and
+            // open nothing: an error item is said whole when it completes.
             Frame::ItemStarted { item }
-                if !matches!(item.kind.as_str(), AGENT_MESSAGE | REASONING) =>
+                if !matches!(item.kind.as_str(), AGENT_MESSAGE | REASONING | ERROR_ITEM) =>
             {
                 let node_id = self.ids.fetch_add(1, Ordering::Relaxed);
                 self.open.insert(
@@ -182,6 +191,19 @@ impl StreamState {
                     parent: self.parent,
                     text: text.clone(),
                 })
+                .collect(),
+            // An error item, often only a warning, says why in the log as `error: <message>`.
+            // Said, not failed: the turn can still succeed, and a failure would make one up.
+            Frame::ItemCompleted { item } if item.kind == ERROR_ITEM => item
+                .fields
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|message| !message.trim().is_empty())
+                .map(|message| TraceEvent::Said {
+                    parent: self.parent,
+                    text: format!("error: {message}"),
+                })
+                .into_iter()
                 .collect(),
             Frame::ItemCompleted { item } => {
                 // Pair by id: codex runs several items at once.
@@ -553,6 +575,82 @@ mod tests {
             matches!(&events[..], [TraceEvent::Said { parent: None, .. }]),
             "{events:?}"
         );
+    }
+
+    const MISMATCH: &str = "Model metadata for `gpt-x` not found. Defaulting to fallback metadata.";
+
+    /// A 0.154 run without credentials, rebuilt from codex's documented item shape: the
+    /// model-mismatch warning arrives as a completed error item, then the turn fails.
+    fn warned_run() -> [String; 4] {
+        [
+            THREAD_STARTED.to_owned(),
+            r#"{"type":"turn.started"}"#.to_owned(),
+            format!(
+                r#"{{"type":"item.completed","item":{{"id":"item_0","type":"error","message":"{MISMATCH}"}}}}"#
+            ),
+            r#"{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}"#
+                .to_owned(),
+        ]
+    }
+
+    #[test]
+    fn an_error_item_is_said_on_the_agents_node() {
+        let run = warned_run();
+        let mut state = StreamState::new(Some(7), ids());
+        for line in [&run[0], &run[1], &run[3]] {
+            assert_eq!(state.feed(line, at(0, 0)), (None, vec![]), "{line}");
+        }
+        // The warning alone is said, with `error:` and no raw line for the log.
+        assert_eq!(
+            state.feed(&run[2], at(0, 1)),
+            (
+                None,
+                vec![TraceEvent::Said {
+                    parent: Some(7),
+                    text: format!("error: {MISMATCH}"),
+                }]
+            )
+        );
+        // No message, a message that is not a string and a blank one say nothing, and no
+        // line is left for the log.
+        for line in [
+            r#"{"type":"item.completed","item":{"id":"e","type":"error"}}"#,
+            r#"{"type":"item.completed","item":{"id":"e","type":"error","message":7}}"#,
+            r#"{"type":"item.completed","item":{"id":"e","type":"error","message":" \n"}}"#,
+        ] {
+            assert_eq!(state.feed(line, at(0, 2)), (None, vec![]), "{line}");
+        }
+        // A started error item opens no node, so its completion leaves none open and is
+        // still said once.
+        let start = r#"{"type":"item.started","item":{"id":"e","type":"error","message":"x"}}"#;
+        let done = r#"{"type":"item.completed","item":{"id":"e","type":"error","message":"x"}}"#;
+        assert_eq!(state.feed(start, at(0, 3)), (None, vec![]));
+        assert_eq!(
+            state.feed(done, at(0, 4)),
+            (
+                None,
+                vec![TraceEvent::Said {
+                    parent: Some(7),
+                    text: "error: x".to_owned(),
+                }]
+            )
+        );
+        assert!(state.open.is_empty());
+    }
+
+    #[test]
+    fn an_error_item_shows_in_the_log() {
+        use afkd_engine::narrate::{Level, Tree};
+
+        let mut state = StreamState::new(None, ids());
+        let mut tree = Tree::new("run", Level::Every, 200);
+        let rendered: Vec<String> = warned_run()
+            .iter()
+            .flat_map(|line| state.feed(line, at(0, 0)).1)
+            .flat_map(|event| tree.render(&event))
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(rendered, ["run", format!("  error: {MISMATCH}").as_str()]);
     }
 
     #[test]

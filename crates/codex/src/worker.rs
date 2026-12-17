@@ -137,7 +137,7 @@ fn log_stderr(agent: &str, stderr: &str) {
 /// read untouched. With `capture`, each line that is not a JSON event streams as it arrives
 /// and an event writes nothing; with `trace`, a [`StreamState`](crate::stream::StreamState)
 /// pairs each `item.started` with its `item.completed` as trace nodes and emits what the
-/// agent said. With neither, it is a plain drain.
+/// agent said and what an error item says. With neither, it is a plain drain.
 fn drain_decoding(
     mut reader: impl BufRead,
     capture: Option<(&dyn LogSink, &[u8])>,
