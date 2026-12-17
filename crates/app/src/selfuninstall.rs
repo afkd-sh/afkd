@@ -821,20 +821,32 @@ fn unread_note(layout: &Layout, what: &str) -> Vec<String> {
 }
 
 /// Item 2: the run corpus (and the `runs_dir` trees), the daemon logs and the daemon's
-/// state files, each atomic-write leftover included.
+/// state files, each atomic-write leftover, `<file>.json.….tmp`, included.
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
-    reason = "the state file names are afkd's own constants, each spelled `.json` exactly"
+    reason = "the state file names are afkd's own constants, each spelled `.json` exactly, \
+              and an atomic-write leftover's name ends in `.tmp` exactly, as afkd writes it"
 )]
 fn history_item(layout: &Layout) -> Option<Item> {
     let state = &layout.state_dir;
+    let entries = sorted_entries(state);
     let mut paths = vec![state.join(paths::RUNS_LEAF)];
     for leaf in STATE_FILES {
-        let path = state.join(leaf);
         if leaf.ends_with(".json") {
-            paths.push(path.with_extension("json.tmp"));
+            let prefix = format!("{leaf}.");
+            paths.extend(
+                entries
+                    .iter()
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .and_then(OsStr::to_str)
+                            .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".tmp"))
+                    })
+                    .cloned(),
+            );
         }
-        paths.push(path);
+        paths.push(state.join(leaf));
     }
     paths.extend(layout.runs_dir_trees.iter().cloned());
     paths_item(
@@ -1893,6 +1905,51 @@ mod tests {
         assert_eq!(config.bytes, 14 + 9 + 12);
         let _ = remove_item(config);
         assert!(!home.exists());
+    }
+
+    #[test]
+    fn the_history_item_takes_each_per_write_temp_file_in_a_flat_home() {
+        // A crash between a write and its rename leaves `<file>.json.<pid>.<n>.tmp` (or the
+        // app's shared `<file>.json.tmp`) in the state dir, which under `$AFKD_HOME` is the
+        // config's too; only the history item may take it, and it must leave unrelated files be.
+        let root = TempDir::new().expect("tempdir");
+        let home = root.path().join("afkd-home");
+        let mut layout = layout(root.path());
+        layout.config_dir = home.clone();
+        layout.state_dir = home.clone();
+        let sessions = home.join("codex-sessions.json");
+        let per_write = home.join("codex-sessions.json.4242.7.tmp");
+        let shared = home.join("status.json.tmp");
+        let notes = home.join("notes.tmp");
+        let config = home.join("daemon.afk");
+        for path in [&sessions, &per_write, &shared, &notes, &config] {
+            write(path, "x");
+        }
+
+        let survey = survey_at(layout);
+        let item = item(&survey, &ItemKind::History);
+        for taken in [&per_write, &shared] {
+            assert!(
+                item.details.contains(&taken.display().to_string()),
+                "{:?}",
+                item.details
+            );
+        }
+        for kept in [&notes, &config] {
+            assert!(
+                !item.details.contains(&kept.display().to_string()),
+                "{:?}",
+                item.details
+            );
+        }
+        let removal = remove_item(item);
+        assert!(removal.skipped.is_empty(), "{removal:?}");
+        for gone in [&per_write, &shared, &sessions] {
+            assert!(!gone.exists(), "{} is gone", gone.display());
+        }
+        for kept in [&config, &notes] {
+            assert!(kept.exists(), "{} stays", kept.display());
+        }
     }
 
     #[test]

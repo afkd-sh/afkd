@@ -1,13 +1,19 @@
 //! The session key → codex thread id map, `codex-sessions.json` in the afkd home. Codex
 //! mints its own conversation ids and cannot be told one, so resuming means remembering
-//! the id it reported. The one-daemon-per-home lock makes it single-writer. It is
-//! uncached, read-modify-write: a reload builds a new store, so a cached map could
-//! clobber a concurrent run's entry, and the file is tiny. Every fault degrades to a cold
-//! start, never a failed run.
+//! the id it reported. The one-daemon-per-home lock leaves one process writing, and a
+//! static lock serializes that process's stores. It is uncached, read-modify-write: a
+//! reload builds a new store, so a cached map could clobber a concurrent run's entry, and
+//! the file is tiny. Every fault degrades to a cold start, never a failed run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+
+/// Serializes every store's read-modify-write in the process: a reload builds a new store
+/// over the same file while runs on the old store still record, so a lock per instance
+/// would let the two interleave.
+static WRITE: Mutex<()> = Mutex::new(());
 
 /// The key → thread-id map backing an agent's `session` setting.
 #[derive(Debug)]
@@ -15,19 +21,13 @@ pub struct SessionStore {
     /// The JSON file the map persists to; `None` on a home-less build, where every lookup
     /// misses and nothing is written.
     path: Option<PathBuf>,
-    /// Serializes the read-modify-write against this process's other runs, so two services
-    /// recording at once lose no entry.
-    write: Mutex<()>,
 }
 
 impl SessionStore {
     /// A store persisting to `path`, or a permanently-empty one when `path` is `None`.
     #[must_use]
     pub fn at(path: Option<PathBuf>) -> Self {
-        Self {
-            path,
-            write: Mutex::new(()),
-        }
+        Self { path }
     }
 
     /// The thread id recorded for `key`, or `None` when there is none (a cold start).
@@ -35,13 +35,13 @@ impl SessionStore {
         read_map(self.path.as_deref()?).remove(key)
     }
 
-    /// Records `thread_id` under `key`, best-effort, read-modify-write under the mutex then
-    /// written atomically.
+    /// Records `thread_id` under `key`, best-effort, read-modify-write under the process-wide
+    /// lock then written atomically.
     pub(crate) fn record(&self, key: &str, thread_id: &str) {
         let Some(path) = self.path.as_deref() else {
             return;
         };
-        let _guard = afkd_engine::sync::lock(&self.write);
+        let _guard = afkd_engine::sync::lock(&WRITE);
         let mut map = read_map(path);
         if map.get(key).map(String::as_str) == Some(thread_id) {
             return;
@@ -60,15 +60,28 @@ fn read_map(path: &Path) -> BTreeMap<String, String> {
 }
 
 /// Writes `map` to `path` atomically, best-effort, pretty-printed so an operator can `cat`
-/// it. A local copy of the app's `write_atomic_json`, which a vendor crate cannot reach.
+/// it. Each write has its own temp name, so two writers never share one half-written
+/// file, and a failed write leaves no temp file behind. It stands in for the app's
+/// `write_atomic_json`, which a vendor crate cannot reach.
 fn write_map(path: &Path, map: &BTreeMap<String, String>) {
+    /// Tells apart the temporary files of the writes this process makes.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let Ok(mut body) = serde_json::to_string_pretty(map) else {
         return;
     };
     body.push('\n');
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = PathBuf::from(tmp);
+    if std::fs::write(&tmp, body)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -96,12 +109,20 @@ mod tests {
         store.record(key, thread);
         assert_eq!(store.get(key).as_deref(), Some(thread));
         // The on-disk shape an operator reads: pretty JSON with a trailing newline
-        // (the `claims.json` idiom), and the rename consumed the sibling temp file.
+        // (the `claims.json` idiom), and the rename consumed the per-write temp file.
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             format!("{{\n  \"{key}\": \"{thread}\"\n}}\n")
         );
-        assert!(!path.with_extension("json.tmp").exists());
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            names,
+            ["codex-sessions.json"],
+            "no per-write temp file is left"
+        );
         // The map survives a restart: a second store over the same path — what a
         // config reload or a restart builds — reads it, because nothing is cached.
         let reloaded = SessionStore::at(Some(path));
@@ -132,6 +153,41 @@ mod tests {
         let store = SessionStore::at(None);
         store.record("svc/bot/card-42", "thread-1");
         assert_eq!(store.get("svc/bot/card-42"), None);
+    }
+
+    #[test]
+    fn two_live_stores_lose_no_entry() {
+        // A config reload builds a second store over the file while runs on the first
+        // still record: the two must not interleave their writes.
+        let dir = tempfile::tempdir().unwrap();
+        let (first, path) = store_at(dir.path());
+        let second = SessionStore::at(Some(path.clone()));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for i in 0..200 {
+                    first.record(&format!("svc/bot/card-a{i}"), &format!("thread-a{i}"));
+                }
+            });
+            scope.spawn(|| {
+                for i in 0..200 {
+                    second.record(&format!("svc/bot/card-b{i}"), &format!("thread-b{i}"));
+                }
+            });
+        });
+        let map = read_map(&path);
+        assert_eq!(map.len(), 400, "every entry of both stores is kept");
+        for i in 0..200 {
+            assert_eq!(
+                map.get(&format!("svc/bot/card-a{i}")),
+                Some(&format!("thread-a{i}")),
+                "the first store's entry {i}"
+            );
+            assert_eq!(
+                map.get(&format!("svc/bot/card-b{i}")),
+                Some(&format!("thread-b{i}")),
+                "the second store's entry {i}"
+            );
+        }
     }
 
     #[test]
