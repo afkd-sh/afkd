@@ -498,8 +498,10 @@ pub struct PluginUnit {
     key: String,
     /// The claim: the plugin's `thread`, else the `key`.
     claim: String,
-    /// The comment ids the brief already carries: the watch's starting cursor.
-    seen: Vec<String>,
+    /// The comment ids the brief already carries: the watch's starting cursor. `None` when
+    /// the plugin did not read the thread, so the watch's first read takes it as it stands;
+    /// `Some(vec![])` when it read the thread and found no comments.
+    seen: Option<Vec<String>>,
     /// The author id afkd's own comments post as, never delivered back; empty when unnamed.
     me: String,
     /// The per-unit environment each run carries.
@@ -1517,7 +1519,7 @@ impl PluginUnits {
                     id: "poll".to_owned(),
                     claim: key.clone(),
                     key,
-                    seen: Vec::new(),
+                    seen: None,
                     me: String::new(),
                     env: BTreeMap::new(),
                     files: Vec::new(),
@@ -1899,7 +1901,7 @@ impl UnitsHalf for PluginUnits {
         let fetch = Box::new(move || wire.comments(&key));
         Some(Box::new(CommentWatcher::new(
             fetch,
-            unit.seen.iter(),
+            unit.seen.clone(),
             WatchSpec {
                 me: unit.me.clone(),
                 scratch,
@@ -2276,9 +2278,11 @@ struct WireUnit {
     /// The session key; defaults to the `key`. The wire spelling the published plugins read.
     #[serde(default, rename = "thread")]
     claim: Option<String>,
-    /// The comment ids already in the brief, so the watch does not re-deliver them.
+    /// The comment ids already in the brief, so the watch does not re-deliver them. Absent
+    /// or `null` means the plugin did not read the thread; `[]` means it read the thread and
+    /// found no comments.
     #[serde(default)]
-    seen: Vec<String>,
+    seen: Option<Vec<String>>,
     /// The author id afkd's own comments post as; `self` on the wire, a Rust keyword.
     #[serde(default, rename = "self")]
     me: Option<String>,
@@ -6644,6 +6648,25 @@ main = true
         assert!(
             !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
             "{printed}"
+        );
+    }
+
+    /// A plugin that read the thread and found it empty says `"seen": []`, which is not the
+    /// same as leaving `seen` out: only the first seeds the watch's cursor.
+    #[test]
+    fn a_wire_unit_tells_an_empty_thread_from_an_unread_one() {
+        let seen = |json: &str| {
+            let wire: WireUnit = serde_json::from_str(json).expect("a wire unit");
+            PluginUnit::decode(wire, None, &[], "issue")
+                .expect("a unit")
+                .seen
+        };
+        assert_eq!(seen(r#"{"id":"u1","seen":[]}"#), Some(Vec::new()));
+        assert_eq!(seen(r#"{"id":"u1"}"#), None);
+        assert_eq!(seen(r#"{"id":"u1","seen":null}"#), None);
+        assert_eq!(
+            seen(r#"{"id":"u1","seen":["c1"]}"#),
+            Some(vec!["c1".to_owned()])
         );
     }
 

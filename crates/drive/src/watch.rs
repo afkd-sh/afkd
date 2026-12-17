@@ -44,7 +44,8 @@ pub trait UnitWatcher: Send {
 /// round.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Unheard {
-    /// Comments the run-end sweep turned up.
+    /// Messages the run-end sweep turned up: at most one per [`CommentWatcher`] read, since
+    /// a read bundles its new comments into one message.
     pub swept: usize,
     /// Messages queued that no agent drained: an agent's stdin closes at a quiet turn
     /// boundary, and what arrives after sits in the inbox.
@@ -229,9 +230,10 @@ impl std::fmt::Debug for CommentWatcher {
     }
 }
 
-/// The watch's cursor. A claim that read no comments starts empty on a unit that may
-/// already have a long thread, so the first read establishes a baseline instead of
-/// delivering the backlog: "empty" and "unseeded" are two things.
+/// The watch's cursor. A claim that did not read the thread starts unseeded on a unit that
+/// may already have a long one, so the first read establishes a baseline instead of
+/// delivering the backlog. A claim that read it and found no comments seeds the cursor
+/// with nothing: "empty" and "unseeded" are two things.
 #[derive(Debug, Default)]
 pub struct WatchCursor {
     /// Every comment id already accounted for.
@@ -273,24 +275,23 @@ const WHILE_WORKING: &str = "while you were working";
 const AFTER_ROUND: &str = "after the previous round finished";
 
 impl CommentWatcher {
-    /// A watcher over `fetch`, its cursor seeded from the ids the claim already read only
-    /// while still empty, so later attempts inherit where earlier ones got to. Restores the
-    /// claim's history into the attempt's fresh brief, so a retry or a follow-up round does
-    /// not un-learn what an earlier attempt was told.
-    pub fn new(
-        fetch: FetchComments,
-        seen: impl IntoIterator<Item = impl ToString>,
-        spec: WatchSpec<'_>,
-    ) -> Self {
+    /// A watcher over `fetch`. `seen` is the ids of the comments the claim already read:
+    /// `None` when it did not read the thread, so the first read sets the baseline, and
+    /// `Some`, even an empty list, when it did, so a comment made since is news. It seeds
+    /// only a cursor not yet seeded and never unseeds one, so later attempts inherit where
+    /// earlier ones got to. Restores the claim's history into the attempt's fresh brief, so
+    /// a retry or a follow-up round does not un-learn what an earlier attempt was told.
+    #[must_use]
+    pub fn new(fetch: FetchComments, seen: Option<Vec<String>>, spec: WatchSpec<'_>) -> Self {
         {
             // Seed the cursor even past a poisoned lock: a skipped seed would re-deliver the
             // thread the claim already read.
             let mut cursor = lock(&spec.memory.cursor);
-            if cursor.seen.is_empty() {
-                cursor
-                    .seen
-                    .extend(seen.into_iter().map(|id| id.to_string()));
-                cursor.seeded = !cursor.seen.is_empty();
+            if !cursor.seeded {
+                if let Some(seen) = seen {
+                    cursor.seen.extend(seen);
+                    cursor.seeded = true;
+                }
             }
         }
         let watcher = Self {
@@ -639,16 +640,17 @@ mod tests {
         scratch
     }
 
-    /// A [`CommentWatcher`] over `thread`, sharing `memory`, writing into `scratch`.
+    /// A [`CommentWatcher`] over `thread`, sharing `memory`, writing into `scratch`. `seen`
+    /// is what the claim read: `None` for a claim that did not read the thread.
     fn comment_watcher(
         thread: &Arc<Thread>,
-        seen: &[&str],
+        seen: Option<&[&str]>,
         memory: &ClaimMemory,
         scratch: &Path,
     ) -> CommentWatcher {
         CommentWatcher::new(
             thread.fetch(),
-            seen.to_vec(),
+            seen.map(|ids| ids.iter().map(ToString::to_string).collect()),
             WatchSpec {
                 me: "afkd-bot".into(),
                 scratch,
@@ -667,7 +669,7 @@ mod tests {
         let thread = Thread::claimed();
         let memory = ClaimMemory::default();
         let scratch = scratch_with_brief();
-        let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
+        let watcher = comment_watcher(&thread, Some(&["c1"]), &memory, scratch.path());
         let stop = StopToken::new();
         let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
         let inbox = watch.inbox();
@@ -714,7 +716,7 @@ mod tests {
         let thread = Thread::claimed();
         let memory = ClaimMemory::default();
         let scratch = scratch_with_brief();
-        let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
+        let watcher = comment_watcher(&thread, Some(&["c1"]), &memory, scratch.path());
         let stop = StopToken::new();
         let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
         thread.say("c2", "robin", LATE, 200);
@@ -725,7 +727,7 @@ mod tests {
 
         thread.unreachable.store(false, Ordering::SeqCst);
         let next = scratch_with_brief();
-        let mut later = comment_watcher(&thread, &["c1"], &memory, next.path());
+        let mut later = comment_watcher(&thread, Some(&["c1"]), &memory, next.path());
         assert_eq!(later.poll().len(), 1, "the cursor never moved past it");
     }
 
@@ -776,13 +778,13 @@ mod tests {
         let memory = ClaimMemory::default();
 
         let first = scratch_with_brief();
-        let mut round_one = comment_watcher(&thread, &["c1"], &memory, first.path());
+        let mut round_one = comment_watcher(&thread, Some(&["c1"]), &memory, first.path());
         thread.say("c2", "robin", LATE, 200);
         assert_eq!(round_one.sweep().len(), 1, "round 1's sweep found it");
 
         // Round 2: a fresh scratch, its brief rewritten from claim-time data.
         let second = scratch_with_brief();
-        let mut round_two = comment_watcher(&thread, &["c1"], &memory, second.path());
+        let mut round_two = comment_watcher(&thread, Some(&["c1"]), &memory, second.path());
         assert!(round_two.poll().is_empty(), "not polled a second time");
         assert!(round_two.sweep().is_empty(), "nor swept a second time");
 
@@ -790,6 +792,49 @@ mod tests {
         assert!(
             brief.contains("max_backoff") && brief.contains(AFTER_ROUND),
             "round 2's brief carries what round 1's sweep found:\n{brief}"
+        );
+    }
+
+    /// A cursor that took its baseline on an empty thread is seeded, and stays so: the next
+    /// attempt's watcher does not take what was said since as a new baseline.
+    #[test]
+    fn a_baselined_empty_cursor_stays_seeded_across_attempts() {
+        let thread = Arc::new(Thread::default());
+        let memory = ClaimMemory::default();
+
+        let first = scratch_with_brief();
+        let mut round_one = comment_watcher(&thread, None, &memory, first.path());
+        assert!(
+            round_one.poll().is_empty(),
+            "the first read sets the baseline"
+        );
+
+        thread.say("c1", "robin", LATE, 200);
+        let second = scratch_with_brief();
+        let mut round_two = comment_watcher(&thread, None, &memory, second.path());
+        assert_eq!(
+            round_two.poll().len(),
+            1,
+            "c1 arrived after the baseline and is news"
+        );
+    }
+
+    /// A claim that read an empty thread says so, and the first comment after that is
+    /// news rather than the baseline.
+    #[test]
+    fn a_claim_that_read_an_empty_thread_delivers_the_first_comment() {
+        let thread = Arc::new(Thread::default());
+        let memory = ClaimMemory::default();
+        let scratch = scratch_with_brief();
+        let mut watcher = comment_watcher(&thread, Some(&[]), &memory, scratch.path());
+
+        thread.say("c1", "robin", LATE, 200);
+        let swept = watcher.sweep();
+        assert_eq!(swept.len(), 1, "{swept:?}");
+        assert!(
+            swept[0].contains(LATE.trim_end()),
+            "the comment arrives verbatim:\n{}",
+            swept[0]
         );
     }
 
@@ -809,7 +854,7 @@ mod tests {
         assert!(memory.history.is_poisoned(), "the history is poisoned");
 
         let first = scratch_with_brief();
-        let mut round_one = comment_watcher(&thread, &["c1"], &memory, first.path());
+        let mut round_one = comment_watcher(&thread, Some(&["c1"]), &memory, first.path());
         thread.say("c2", "robin", LATE, 200);
         assert_eq!(round_one.sweep().len(), 1, "round 1's sweep found it");
 
@@ -822,7 +867,7 @@ mod tests {
         );
 
         let second = scratch_with_brief();
-        let _round_two = comment_watcher(&thread, &["c1"], &memory, second.path());
+        let _round_two = comment_watcher(&thread, Some(&["c1"]), &memory, second.path());
         let brief = std::fs::read_to_string(second.path().join(crate::TASK_FILE)).unwrap();
         assert!(
             brief.contains("max_backoff") && brief.contains(AFTER_ROUND),
@@ -845,7 +890,7 @@ mod tests {
         );
         let memory = ClaimMemory::default();
         let scratch = scratch_with_brief();
-        let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
+        let watcher = comment_watcher(&thread, Some(&["c1"]), &memory, scratch.path());
         let stop = StopToken::new();
         let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
 
@@ -870,14 +915,22 @@ mod tests {
         };
         let polled = {
             let scratch = scratch_with_brief();
-            let mut w =
-                comment_watcher(&fixture(), &["c1"], &ClaimMemory::default(), scratch.path());
+            let mut w = comment_watcher(
+                &fixture(),
+                Some(&["c1"]),
+                &ClaimMemory::default(),
+                scratch.path(),
+            );
             w.poll()
         };
         let swept = {
             let scratch = scratch_with_brief();
-            let mut w =
-                comment_watcher(&fixture(), &["c1"], &ClaimMemory::default(), scratch.path());
+            let mut w = comment_watcher(
+                &fixture(),
+                Some(&["c1"]),
+                &ClaimMemory::default(),
+                scratch.path(),
+            );
             w.sweep()
         };
         assert_eq!(

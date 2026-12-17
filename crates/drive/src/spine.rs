@@ -1680,7 +1680,7 @@ mod tests {
             });
             Some(Box::new(crate::watch::CommentWatcher::new(
                 fetch,
-                seen,
+                Some(seen),
                 crate::watch::WatchSpec {
                     me: "afkd-bot".into(),
                     scratch,
@@ -2131,6 +2131,37 @@ mod tests {
                 && brief.contains("max_backoff")
                 && brief.contains(LATE.trim_end()),
             "round 2's brief carries the swept comment under the framed claim-time task:\n{brief}"
+        );
+    }
+
+    /// A unit that had no comments when it was claimed is no different: the claim read the
+    /// empty thread, so a comment made during the run is news the sweep delivers, not a
+    /// baseline it swallows.
+    #[test]
+    fn a_comment_during_the_run_on_an_uncommented_unit_earns_a_round() {
+        let script = Arc::new(Script {
+            releasable: Mutex::new(vec!["acme/widgets".into()]),
+            ..Script::default()
+        });
+        let h = Harness::with(script, &watching(1));
+        let runner = CommentingRunner::new(&h.script, [LATE.to_owned()], Signal::Proceed);
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert_eq!(
+            lock(&h.script.timeline).clone(),
+            vec!["run 1", "run 2", "finish"],
+            "the comment earns a second round"
+        );
+        let brief = std::fs::read_to_string(runner.attempts()[1].join(TASK_FILE)).unwrap();
+        assert!(
+            brief.contains(LATE.trim_end()),
+            "round 2's brief carries the comment:\n{brief}"
         );
     }
 
