@@ -1,7 +1,7 @@
 //! The stdin pump: the half of a streamed launch that speaks, and the rule for when the
 //! conversation is over. A streamed CLI reads messages off stdin until the pipe closes, so
 //! the agent falling silent is a turn boundary, not the end: write what is waiting, and
-//! close the pipe at the first boundary where nothing is.
+//! close the pipe at the first boundary past the last message where nothing is.
 //!
 //! The race that leaves is deliberate: a message landing between the final drain and the
 //! close stays in the inbox, since holding a finished agent open against someone still
@@ -88,16 +88,18 @@ impl TurnBeat {
     }
 }
 
-/// Drives one streamed launch's stdin: delivers `prompt`, then relays the inbox until a turn
-/// boundary finds it empty, and closes the pipe. Returns the number of extra messages
-/// delivered. A write error means the child is gone and ends the pump; the outcome is
-/// read from stdout. `stdin` is consumed, so the pipe closes on every path; the child
-/// waits on that EOF.
+/// Drives one streamed launch's stdin: delivers `prompt`, then relays the inbox, and closes
+/// the pipe at the first turn boundary after its last write that finds the inbox empty.
+/// Returns the number of extra messages delivered. A write error means the child is gone
+/// and ends the pump; the outcome is read from stdout. `stdin` is consumed, so the pipe
+/// closes on every path; the child waits on that EOF.
 pub(crate) fn pump(mut stdin: impl Write, beat: &TurnBeat, inbox: &Inbox, prompt: &str) -> u64 {
     if write_message(&mut stdin, prompt).is_err() {
         return 0;
     }
     let mut delivered = 0;
+    // The turn count when the pump last wrote, with the prompt at 0.
+    let mut asked = 0;
     loop {
         // Snapshot the turn count before draining, so a turn ending while we write is not
         // mistaken for one already answered.
@@ -110,12 +112,16 @@ pub(crate) fn pump(mut stdin: impl Write, beat: &TurnBeat, inbox: &Inbox, prompt
             delivered += 1;
             spoke = true;
         }
+        if spoke {
+            asked = seen;
+        }
         if beat.is_closed() {
             return delivered;
         }
-        // Close only at a boundary we added nothing to: having just spoken, the agent owes
-        // an answer, and closing now would cut it off mid-reply.
-        if seen > 0 && !spoke {
+        // Close only at a boundary past our last write with nothing new to say: a boundary
+        // at or before that write has not answered it, and closing then would cut off the
+        // reply. A tick that passes with no new turn is not a boundary.
+        if !spoke && seen > asked {
             return delivered;
         }
         beat.wait_past(seen);
@@ -197,7 +203,8 @@ mod tests {
     fn pump_delivers_until_the_conversation_closes() {
         // (queued before the first boundary, whether stdout closes instead of a turn
         // ending, whether the pipe is broken, extra messages delivered, every text the
-        // pipe received).
+        // pipe received). A case with queued messages gets the boundary that answers
+        // them once they are written, as the real CLI gives one.
         type Case<'a> = (Vec<&'a str>, bool, bool, u64, Vec<&'a str>);
         // Arbitrary human text — an issue comment carries quotes, newlines,
         // backslashes, non-ASCII and emoji — must stay ONE line per message, because
@@ -208,7 +215,7 @@ mod tests {
             // boundary closes the pipe.
             (vec![], false, false, 0, vec!["do the thing"]),
             // Queued messages ride in oldest-first as distinct turns, and only the
-            // boundary with nothing waiting closes the pipe.
+            // boundary that answers them with nothing waiting closes the pipe.
             (
                 vec!["also handle the edge case", nasty, "third"],
                 false,
@@ -224,6 +231,7 @@ mod tests {
         for (queued, closes, broken, extra, texts) in cases {
             let (q, inbox) = queue();
             let beat = fast_beat();
+            let answers = !closes && !broken && !queued.is_empty();
             for message in queued {
                 q.push(message);
             }
@@ -234,7 +242,19 @@ mod tests {
             }
             let pipe = Pipe::default();
             pipe.broken.store(broken, Ordering::SeqCst);
-            assert_eq!(pump(pipe.clone(), &beat, &inbox, "do the thing"), extra);
+            let delivered = std::thread::scope(|scope| {
+                if answers {
+                    // The turn that answers what the pump wrote, as the CLI ends one.
+                    scope.spawn(|| {
+                        while pipe.texts().len() < texts.len() {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        beat.turn_ended();
+                    });
+                }
+                pump(pipe.clone(), &beat, &inbox, "do the thing")
+            });
+            assert_eq!(delivered, extra);
             assert_eq!(pipe.texts(), texts);
             let raw = pipe.written.lock().unwrap().clone();
             let physical = String::from_utf8_lossy(&raw)
@@ -271,5 +291,54 @@ mod tests {
             pipe.texts(),
             vec!["start".to_owned(), "wait, one more thing".to_owned()]
         );
+    }
+
+    /// The probe from the brief: a reply that outlasts ten ticks does not close the pipe,
+    /// so a message queued before its boundary still reaches the live session.
+    #[test]
+    fn a_relayed_message_keeps_the_pipe_open_until_its_answer_ends() {
+        let (q, inbox) = queue();
+        let beat = Arc::new(fast_beat());
+        let pipe = Pipe::default();
+        beat.turn_ended();
+        q.push("second");
+        let producer = {
+            let beat = Arc::clone(&beat);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                q.push("third");
+                beat.turn_ended();
+                std::thread::sleep(Duration::from_millis(50));
+                beat.turn_ended();
+            })
+        };
+        let extra = pump(pipe.clone(), &beat, &inbox, "first");
+        producer.join().unwrap();
+        assert_eq!(extra, 2);
+        assert_eq!(pipe.texts(), vec!["first", "second", "third"]);
+        assert_eq!(inbox.drain(), Vec::<String>::new());
+    }
+
+    /// A relayed message whose reply never ends holds the pump until stdout closes, and
+    /// no longer than that.
+    #[test]
+    fn a_reply_that_never_ends_holds_the_pump_until_stdout_closes() {
+        let (q, inbox) = queue();
+        let beat = Arc::new(fast_beat());
+        let pipe = Pipe::default();
+        beat.turn_ended();
+        q.push("second");
+        let handle = {
+            let (beat, pipe) = (Arc::clone(&beat), pipe.clone());
+            std::thread::spawn(move || pump(pipe, &beat, &inbox, "first"))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !handle.is_finished(),
+            "ten ticks with no new turn do not close the pipe"
+        );
+        beat.closed();
+        assert_eq!(handle.join().unwrap(), 1);
+        assert_eq!(pipe.texts(), vec!["first", "second"]);
     }
 }
