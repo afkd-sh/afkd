@@ -251,7 +251,7 @@ config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        daemon.afk and the pac
                                                           imports, skills/, plugins/
 state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.json, claims.json,
                                                           due.json, codex-sessions.json,
-                                                          daemon.log[.old],
+                                                          codex-rollouts/, daemon.log[.old],
                                                           plugin-state/@scope/name/,
                                                           runs/<identity>/<run id>/…
 ```
@@ -489,8 +489,10 @@ for this agent in this service. Conversations are always scoped by service and a
 claude conversation follows its item across working directories: afkd moves it to the
 call's directory before resuming, so a service calling from a fresh `git.worktree` every
 run resumes across runs. Codex mints its own
-ids, which afkd remembers in `~/.local/state/afkd/codex-sessions.json`; a conversation
-the CLI has pruned is not an error, that call just starts cold.
+ids, which afkd remembers in `~/.local/state/afkd/codex-sessions.json`, and each
+conversation keeps its rollouts in its own dir under `codex-rollouts/` beside it; a
+conversation the CLI has pruned is not an error, that call just starts cold, and so does
+one whose dir afkd cannot make. A jailed call is granted its own conversation's dir.
 
 The setting governs every call to the agent. Code that picks which calls share a conversation
 makes one as a value: `chat := claude.session(coder)`, or

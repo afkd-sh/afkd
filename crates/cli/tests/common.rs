@@ -96,8 +96,9 @@ pub(crate) fn config_dir(home: &Path) -> PathBuf {
 }
 
 /// afkd's state directory under a temp `$HOME` — lock, socket, `status.json`,
-/// `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log[.old]`, the run
-/// corpus under `runs/` and each installed plugin's own directory under `plugin-state/`.
+/// `claims.json`, `due.json`, `codex-sessions.json`, `codex-rollouts/`, `daemon.log[.old]`,
+/// the run corpus under `runs/` and each installed plugin's own directory under
+/// `plugin-state/`.
 pub(crate) fn state_dir(home: &Path) -> PathBuf {
     home.join(".local").join("state").join("afkd")
 }

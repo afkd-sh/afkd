@@ -5,8 +5,9 @@
 //! Two things differ from the claude provider because the CLI does: codex mints its own
 //! conversation ids, so a `session` key maps to a remembered thread id ([`store`]), and it
 //! discovers skills from its config home, so each run gets a throwaway `CODEX_HOME`
-//! ([`home`]). The flags and event fields are read from the vendor's 0.147.0 docs and
-//! source, not a live binary, so each sits in one pure function pinned by its tests.
+//! ([`home`]). A keyed conversation keeps its rollouts under the store's `codex-rollouts`.
+//! The flags and event fields are read from the vendor's 0.154.0 docs and source, and each
+//! sits in one pure function pinned by its tests, so a CLI change is a one-line fix.
 
 #![deny(clippy::expect_used)]
 #![cfg_attr(
@@ -24,7 +25,7 @@ use afkd_lang::{Agent, SettingsError};
 use afkd_system::ChildProcessGroups;
 
 pub use settings::{CodexAgentConfig, DURATION_KEYS};
-pub use store::SessionStore;
+pub use store::{SessionStore, ROLLOUTS_DIR};
 pub use worker::CodexWorker;
 
 pub mod args;

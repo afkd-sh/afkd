@@ -830,7 +830,11 @@ fn unread_note(layout: &Layout, what: &str) -> Vec<String> {
 fn history_item(layout: &Layout) -> Option<Item> {
     let state = &layout.state_dir;
     let entries = sorted_entries(state);
-    let mut paths = vec![state.join(paths::RUNS_LEAF)];
+    // The conversations' rollouts sit beside the run corpus: each is a codex session's history.
+    let mut paths = vec![
+        state.join(paths::RUNS_LEAF),
+        state.join(afkd_codex::ROLLOUTS_DIR),
+    ];
     for leaf in STATE_FILES {
         if leaf.ends_with(".json") {
             let prefix = format!("{leaf}.");
@@ -1922,13 +1926,15 @@ mod tests {
         let shared = home.join("status.json.tmp");
         let notes = home.join("notes.tmp");
         let config = home.join("daemon.afk");
-        for path in [&sessions, &per_write, &shared, &notes, &config] {
+        let rollouts = home.join(afkd_codex::ROLLOUTS_DIR);
+        let rollout = rollouts.join("9f86d081884c/2026/12/17/rollout-x.jsonl");
+        for path in [&sessions, &per_write, &shared, &notes, &config, &rollout] {
             write(path, "x");
         }
 
         let survey = survey_at(layout);
         let item = item(&survey, &ItemKind::History);
-        for taken in [&per_write, &shared] {
+        for taken in [&per_write, &shared, &rollouts] {
             assert!(
                 item.details.contains(&taken.display().to_string()),
                 "{:?}",
@@ -1944,7 +1950,7 @@ mod tests {
         }
         let removal = remove_item(item);
         assert!(removal.skipped.is_empty(), "{removal:?}");
-        for gone in [&per_write, &shared, &sessions] {
+        for gone in [&per_write, &shared, &sessions, &rollout, &rollouts] {
             assert!(!gone.exists(), "{} is gone", gone.display());
         }
         for kept in [&config, &notes] {

@@ -1,6 +1,6 @@
 //! Maps a validated [`CodexAgentConfig`] and a run's prompt onto the `codex` argument
 //! vector. The one place the CLI's spelling lives: the flags come from the vendor's
-//! 0.147.0 docs and source, not a live binary, so a correction is a one-line diff here.
+//! 0.154.0 docs and source, so a correction is a one-line diff here.
 
 use std::path::Path;
 
@@ -10,17 +10,23 @@ use afkd_engine::tools::ToolMount;
 use crate::settings::CodexAgentConfig;
 
 /// Builds the `codex` argument vector for a run, continuing thread `resume` when `Some`:
-/// `codex exec [resume <id>] --json --sandbox danger-full-access -c approval_policy=never
+/// `codex exec --json --sandbox danger-full-access -c approval_policy=never
 /// --skip-git-repo-check [-c mcp_servers.afkd.command=<c> -c mcp_servers.afkd.args=<a>]
-/// [--output-schema <file>] [--model <m>] [-c model_reasoning_effort=<e>] -- <prompt>`,
-/// where `tools` is the server of the procs the agent may call (reference §7.6) and
-/// `schema_file` holds a typed agent's reply schema.
+/// [--output-schema <file>] [--model <m>] [-c model_reasoning_effort=<e>] [resume <id>] --
+/// <prompt>`, where `tools` is the server of the procs the agent may call (reference §7.6)
+/// and `schema_file` holds a typed agent's reply schema.
+///
+/// `resume` is a subcommand of `exec` with options of its own, `--sandbox` not among them,
+/// so `resume <id>` comes after every option, just before `--`: codex 0.154.0 parses that
+/// order and reaches the rollout lookup. The explicit `--sandbox` still governs the resumed
+/// thread: `exec` puts it into the config overrides, and `thread/resume` sends it whenever
+/// it was set explicitly.
 ///
 /// `--json` on every run guarantees the `thread.started` line the worker records. The
 /// posture flags hand codex's own sandbox and approvals to afkd: `exec` defaults to a
 /// read-only sandbox that would stop every edit, nobody can answer an approval prompt,
-/// and codex refuses to run outside a git repository. The OS sandbox stays the boundary,
-/// and with no `--add-dir` analogue it is the agent's only reach limit. With no
+/// and codex refuses to run outside a git repository. The OS sandbox stays the boundary
+/// and the agent's only reach limit, so afkd passes none of codex's `--add-dir`s. With no
 /// approvals, the agent calls its procs without a prompt.
 pub(crate) fn build_args(
     cfg: &CodexAgentConfig,
@@ -30,12 +36,6 @@ pub(crate) fn build_args(
     schema_file: Option<&Path>,
 ) -> Vec<String> {
     let mut args = vec!["exec".to_owned()];
-
-    // The resume id is a positional of `exec`, so it precedes every option.
-    if let Some(thread_id) = resume {
-        args.push("resume".to_owned());
-        args.push(thread_id.to_owned());
-    }
 
     args.push("--json".to_owned());
     args.push("--sandbox".to_owned());
@@ -75,6 +75,12 @@ pub(crate) fn build_args(
         args.push(format!("model_reasoning_effort={effort}"));
     }
 
+    // The subcommand follows every option of `exec`, and none of its own is given.
+    if let Some(thread_id) = resume {
+        args.push("resume".to_owned());
+        args.push(thread_id.to_owned());
+    }
+
     // A literal `--` ends option parsing, so a prompt beginning with `-` is never a flag.
     args.push("--".to_owned());
 
@@ -95,10 +101,8 @@ mod tests {
             Option<&'a str>,
             &'a str,
             Vec<&'a str>,
-            Vec<&'a str>,
         );
-        // The posture group every run carries, between the subcommand (and its resume
-        // positional) and the optional flags.
+        // The posture group every run carries, between `exec` and the optional flags.
         const POSTURE: [&str; 6] = [
             "--json",
             "--sandbox",
@@ -107,22 +111,21 @@ mod tests {
             "approval_policy=never",
             "--skip-git-repo-check",
         ];
-        // (model, effort, resume, prompt, what sits between `exec` and the posture,
-        // the flags between the posture and `--`). The expected argv is exact, which
-        // also forbids an `--ephemeral` (it would delete the rollout a later `resume`
-        // needs) and an `--add-dir` (codex has none; reach is the OS sandbox alone).
+        // (model, effort, resume, prompt, the flags between the posture and the resume
+        // subcommand). The expected argv is exact, which also forbids an `--ephemeral`
+        // (it would delete the rollout a later `resume` needs) and an `--add-dir` (afkd
+        // passes none; reach is the OS sandbox alone).
         let thread = "0199a213-81c0-7800-8aa1-bbab2a035a53";
         // A prompt a naive vector would let the option parser eat: a leading `-`,
         // several lines, wide text. It stays the last element, byte for byte.
         let adversarial = "--not-a-flag\nfix the デプロイ job\n  keep it small";
         let cases: Vec<Case<'_>> = vec![
-            (None, None, None, "do the thing", vec![], vec![]),
+            (None, None, None, "do the thing", vec![]),
             (
                 Some("gpt-5.1-codex"),
                 Some("high"),
                 None,
                 "review the diff",
-                vec![],
                 vec![
                     "--model",
                     "gpt-5.1-codex",
@@ -130,13 +133,12 @@ mod tests {
                     "model_reasoning_effort=high",
                 ],
             ),
-            // The resume id is a positional of `exec`, ahead of every option.
+            // `resume <id>` follows every option, just before `--`.
             (
                 Some("gpt-5.1-codex"),
                 None,
                 Some(thread),
                 "go on",
-                vec!["resume", thread],
                 vec!["--model", "gpt-5.1-codex"],
             ),
             (
@@ -144,27 +146,28 @@ mod tests {
                 Some("minimal"),
                 None,
                 adversarial,
-                vec![],
                 vec!["-c", "model_reasoning_effort=minimal"],
             ),
         ];
-        for (model, effort, resume, prompt, head, flags) in cases {
+        for (model, effort, resume, prompt, flags) in cases {
             let cfg = CodexAgentConfig {
                 model: model.map(Into::into),
                 effort: effort.map(Into::into),
                 session: None,
             };
             let mut expected = vec!["exec"];
-            expected.extend(head);
             expected.extend(POSTURE);
             expected.extend(flags);
+            if let Some(thread) = resume {
+                expected.extend(["resume", thread]);
+            }
             expected.extend(["--", prompt]);
             assert_eq!(build_args(&cfg, prompt, resume, None, None), expected);
         }
     }
 
     /// A typed agent's schema file rides after the posture, ahead of the optional flags,
-    /// on a cold run and after the `resume <id>` positional on a resumed one.
+    /// on a cold run and on a resumed one, whose `resume <id>` comes just before `--`.
     #[test]
     fn a_reply_schema_file_rides_after_the_posture() {
         let cfg = CodexAgentConfig {
@@ -175,11 +178,8 @@ mod tests {
         let file = Path::new("/scratch/run1/codex-home/reply-schema-00ab.json");
         let thread = "0199a213-81c0-7800-8aa1-bbab2a035a53";
         for resume in [None, Some(thread)] {
-            let mut expected = vec!["exec"];
-            if let Some(thread) = resume {
-                expected.extend(["resume", thread]);
-            }
-            expected.extend([
+            let mut expected = vec![
+                "exec",
                 "--json",
                 "--sandbox",
                 "danger-full-access",
@@ -190,9 +190,11 @@ mod tests {
                 "/scratch/run1/codex-home/reply-schema-00ab.json",
                 "--model",
                 "gpt-5.1-codex",
-                "--",
-                "find all invalid files",
-            ]);
+            ];
+            if let Some(thread) = resume {
+                expected.extend(["resume", thread]);
+            }
+            expected.extend(["--", "find all invalid files"]);
             let args = build_args(&cfg, "find all invalid files", resume, None, Some(file));
             assert_eq!(args, expected, "resume {resume:?}");
         }
@@ -235,6 +237,43 @@ mod tests {
                 "--",
                 "fix the build",
             ]
+        );
+    }
+
+    /// A resume argv passes the real CLI's parser and reaches the rollout lookup, which
+    /// misses in an empty home. Asserts only where `codex` is installed.
+    #[test]
+    fn probe_resume_argv_parses_on_the_real_cli() {
+        use std::process::Command;
+
+        if Command::new("codex").arg("--version").output().is_err() {
+            eprintln!("skipped: no `codex` on PATH to parse the argv");
+            return;
+        }
+        let home = tempfile::tempdir().expect("a temp home");
+        let cwd = tempfile::tempdir().expect("a temp cwd");
+        let cfg = CodexAgentConfig::default();
+        let thread = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+        let args = build_args(&cfg, "go on", Some(thread), None, None);
+        let output = Command::new("codex")
+            .args(&args)
+            .env("CODEX_HOME", home.path())
+            .current_dir(cwd.path())
+            .output()
+            .expect("codex runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_ne!(
+            output.status.code(),
+            Some(2),
+            "the parser refused: {stderr}"
+        );
+        assert!(
+            !stderr.contains("unexpected argument"),
+            "the parser refused: {stderr}"
+        );
+        assert!(
+            stderr.contains("no rollout found for thread id"),
+            "the argv did not reach the rollout lookup: {stderr}"
         );
     }
 

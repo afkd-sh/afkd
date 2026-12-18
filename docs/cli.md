@@ -1619,7 +1619,8 @@ It finds, in this order:
    goes;
 2. **run history, logs and daemon state**: the run corpus (and each service's tree
    under a [`runs_dir`](configuration.md#daemon), if the config sets one),
-   `daemon.log`, `status.json` and the other state files;
+   `daemon.log`, `status.json`, the codex conversations kept in `codex-rollouts/` and the
+   other state files;
 3. **installed plugins**, their state directories and the install verbs' staging scratch;
 4. a **systemd user unit** that runs afkd, with its `wants` links and drop-ins;
 5. **runtime files**: the run lock, the control socket, and this home's temp scratch;
@@ -2584,7 +2585,7 @@ afkd splits its files across two XDG base directories:
 | Family | Directory | Holds |
 |---|---|---|
 | **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `daemon.afk` and its packages, your own `skills/`, and any installed `plugins/`, each plugin's settings beside it as `plugins/@scope/name.afk` |
-| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, the credential of a machine joined to an organization, `cloud.json`, the run corpus under `runs/<service>/<run>/`, a configuration's under `runs/<configuration>/`, and each installed plugin's own directory under `plugin-state/@scope/name/` |
+| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `codex-rollouts/`, `daemon.log`, the credential of a machine joined to an organization, `cloud.json`, the run corpus under `runs/<service>/<run>/`, a configuration's under `runs/<configuration>/`, and each installed plugin's own directory under `plugin-state/@scope/name/` |
 
 The run corpus is transcript history, which is what the XDG spec files under
 state. To put it on another disk on its own, point

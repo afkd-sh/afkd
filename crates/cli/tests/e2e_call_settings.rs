@@ -203,7 +203,8 @@ fn a_call_launches_with_its_own_model_and_effort_and_the_next_with_the_agents() 
     assert_eq!(flags(launches[3]), (Some("gpt-5.1-codex"), Some("low")));
     assert!(!launches[2].contains("resume"), "{}", launches[2]);
     assert!(
-        launches[3].starts_with(&format!("exec resume {THREAD} ")),
+        launches[3].starts_with("exec --json ")
+            && launches[3].contains(&format!(" resume {THREAD} -- ")),
         "{}",
         launches[3]
     );

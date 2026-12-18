@@ -16,9 +16,9 @@ afkd keeps its files in two XDG base directories (ADR-0075): the **config** dire
 (`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `daemon.afk`, the packages it
 imports, your `skills/` and the installed `plugins/`; the **state** directory
 (`$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd`) holds the run lock, the control socket,
-`status.json`, `claims.json`, `due.json`, `codex-sessions.json`, the daemon log, each
-installed plugin's own directory in `plugin-state/` and the run corpus in `runs/` — a
-transcript history, which is what the XDG spec files under state. The
+`status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `codex-rollouts/`, the
+daemon log, each installed plugin's own directory in `plugin-state/` and the run corpus in
+`runs/` — a transcript history, which is what the XDG spec files under state. The
 `daemon` block's `runs_dir` puts the corpus somewhere else on its own. Setting `$AFKD_HOME`
 to an absolute path collapses both into that one directory, used verbatim — it names afkd's
 own directory, not a `$HOME` stand-in — and wins over both `$XDG_*` and `$HOME`. A relative
@@ -187,13 +187,14 @@ tool-permission settings at all: codex has no per-tool rule grammar, so `allow`,
 afkd fixes them open and lets OS confinement be the single boundary.
 
 Skills reach a codex agent through a per-run config home: afkd stages the agent's resolved
-skills under the run's scratch and points `CODEX_HOME` at that directory. So the
-operator's own `~/.codex` configuration deliberately does **not** apply to afkd's agents,
-and authentication has to reach the new home — an `OPENAI_API_KEY` (or `CODEX_API_KEY`) in
-the daemon's environment is inherited and needs nothing further, inside a jail once its
-`env` lists the name, while a saved CLI login is symlinked in. The symlink puts a
-credential inside a directory the agent can read, so prefer the environment key for a
-confined service. A service `env` naming `CODEX_HOME` overrides afkd's choice.
+skills under the run's scratch and points `CODEX_HOME` at that directory, or, for a call
+that keeps a conversation, at a home of that conversation's own inside it, which links
+the same skills. So the operator's own `~/.codex` configuration deliberately does **not**
+apply to afkd's agents, and authentication has to reach the new home — an `OPENAI_API_KEY`
+(or `CODEX_API_KEY`) in the daemon's environment is inherited and needs nothing further,
+inside a jail once its `env` lists the name, while a saved CLI login is symlinked in. The
+symlink puts a credential inside a directory the agent can read, so prefer the environment
+key for a confined service. A service `env` naming `CODEX_HOME` overrides afkd's choice.
 
 ### Calls, results and spend
 
@@ -294,6 +295,10 @@ service that calls from a fresh `git.worktree` every run resumes across runs.
 Underneath, claude is told an id afkd derives, while codex mints its own, so afkd remembers
 each codex conversation id in `~/.local/state/afkd/codex-sessions.json`. A conversation the
 CLI has since pruned is not a fault: that call starts cold and the new id replaces it.
+Each codex conversation keeps its rollouts in its own `codex-rollouts/<digest>`, beside
+`codex-sessions.json`, and only that conversation's spawn is granted it, so a call keeps
+its conversation under any `jail` without the jail binding the state directory. When afkd
+cannot make that directory, the call starts cold and the remembered id is left for the next.
 
 The setting governs every call to the agent. Code that picks which calls share a conversation
 makes one as a value, with a call of the agent kind's package:

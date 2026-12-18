@@ -15,6 +15,9 @@ use std::sync::Mutex;
 /// would let the two interleave.
 static WRITE: Mutex<()> = Mutex::new(());
 
+/// The directory, beside the store file, that holds one dir of rollouts per conversation.
+pub const ROLLOUTS_DIR: &str = "codex-rollouts";
+
 /// The key → thread-id map backing an agent's `session` setting.
 #[derive(Debug)]
 pub struct SessionStore {
@@ -28,6 +31,19 @@ impl SessionStore {
     #[must_use]
     pub fn at(path: Option<PathBuf>) -> Self {
         Self { path }
+    }
+
+    /// Where the rollouts of the conversation stored under `key` live:
+    /// `<store file's dir>/codex-rollouts/<sha256 of key>`, one dir per conversation, so no
+    /// two keys share one. `None` for a pathless store. It names the dir and touches no disk.
+    #[must_use]
+    pub fn conversation_dir(&self, key: &str) -> Option<PathBuf> {
+        let parent = self.path.as_deref()?.parent()?;
+        Some(
+            parent
+                .join(ROLLOUTS_DIR)
+                .join(afkd_lang::stdcore::hash::sha256_text(key)),
+        )
     }
 
     /// The thread id recorded for `key`, or `None` when there is none (a cold start).
@@ -153,6 +169,66 @@ mod tests {
         let store = SessionStore::at(None);
         store.record("svc/bot/card-42", "thread-1");
         assert_eq!(store.get("svc/bot/card-42"), None);
+    }
+
+    #[test]
+    fn a_pathless_store_has_no_conversation_dir_and_nothing_is_created() {
+        assert_eq!(
+            SessionStore::at(None).conversation_dir("svc/bot/card-42"),
+            None
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = store_at(dir.path());
+        let conversation = store.conversation_dir("svc/bot/card-42").unwrap();
+        assert!(!conversation.exists(), "the call only names the dir");
+        assert!(!dir.path().join(ROLLOUTS_DIR).exists());
+    }
+
+    #[test]
+    fn keys_that_differ_anywhere_get_distinct_conversation_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = store_at(dir.path());
+        let keys = [
+            "afkd.selfdev/bot/groom-cards/1OW0pvbF#2",
+            // Only the service, only the agent, only the key differs.
+            "afkd.other/bot/groom-cards/1OW0pvbF#2",
+            "afkd.selfdev/デプロイ bot/groom-cards/1OW0pvbF#2",
+            "afkd.selfdev/bot/groom-cards/1OW0pvbF#3",
+            // A `/`-bearing claim and a unicode one.
+            "afkd.selfdev/bot/org/repo#17",
+            "afkd.selfdev/bot/グルーミング-17",
+            // The same letters split at different `/`s.
+            "a/b/c",
+            "a/b/c/",
+            "a/bc/",
+            "ab/c/",
+        ];
+        let dirs: std::collections::BTreeSet<_> = keys
+            .iter()
+            .map(|key| store.conversation_dir(key).unwrap())
+            .collect();
+        assert_eq!(dirs.len(), keys.len(), "no two keys share a dir: {dirs:?}");
+    }
+
+    #[test]
+    fn a_second_store_over_the_file_names_the_same_conversation_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, path) = store_at(dir.path());
+        let second = SessionStore::at(Some(path));
+        let key = "afkd.selfdev/デプロイ bot/groom-cards/1OW0pvbF#2";
+        let conversation = first.conversation_dir(key).unwrap();
+        assert_eq!(second.conversation_dir(key), Some(conversation.clone()));
+        assert_eq!(
+            conversation.parent(),
+            Some(dir.path().join(ROLLOUTS_DIR).as_path())
+        );
+        let leaf = conversation.file_name().unwrap().to_str().unwrap();
+        assert_eq!(leaf.len(), 64, "{leaf}");
+        assert!(
+            leaf.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{leaf}"
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use afkd_lang::{Agent, SettingsError};
 
-/// The reasoning-effort levels the `codex` CLI accepts (its 0.147.0 config schema). Not
+/// The reasoning-effort levels the `codex` CLI accepts (its 0.154.0 config schema). Not
 /// claude's set: codex adds `minimal` and has no `max`.
 pub(crate) const EFFORTS: [&str; 5] = ["minimal", "low", "medium", "high", "xhigh"];
 

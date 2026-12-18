@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::BufRead;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
@@ -245,7 +246,23 @@ impl Worker for CodexWorker {
         let store_key = plan_session(cfg, task);
         // Codex mints its own ids and has no `--session-id`, so a resume needs a remembered
         // one; a miss just cold-starts.
-        let resume = store_key.as_deref().and_then(|key| self.store.get(key));
+        let mut resume = store_key.as_deref().and_then(|key| self.store.get(key));
+
+        // A keyed conversation keeps its rollouts in a dir of its own that outlives the run,
+        // reached through a home of its own, and a confined spawn is granted that dir alone.
+        // When it cannot be made, the run starts cold in the run home, as without a store:
+        // no resume is tried, which could only miss, and the stored id is left alone, since
+        // this run's rollout lands in scratch and would strand the conversation.
+        let mut remember = true;
+        let (home, grant) =
+            match self.conversation_home(task, store_key.as_deref(), home.as_deref()) {
+                Conversation::Kept { home, dir } => (Some(home), Some(dir)),
+                Conversation::Unkept => (home, None),
+                Conversation::Failed => {
+                    (resume, remember) = (None, false);
+                    (home, None)
+                }
+            };
         let mk_args = |resume: Option<&str>| {
             build_args(
                 cfg,
@@ -257,12 +274,13 @@ impl Worker for CodexWorker {
         };
 
         // A resume whose conversation was pruned respawns once, cold.
+        let (home, grant) = (home.as_deref(), grant.as_deref());
         let collected = match &resume {
-            None => self.spawn_and_collect(task, mk_args(None), home.as_deref()),
+            None => self.spawn_and_collect(task, mk_args(None), home, grant),
             Some(resume) => {
-                let first = self.spawn_and_collect(task, mk_args(Some(resume)), home.as_deref());
+                let first = self.spawn_and_collect(task, mk_args(Some(resume)), home, grant);
                 if is_resume_miss(&first) {
-                    self.spawn_and_collect(task, mk_args(None), home.as_deref())
+                    self.spawn_and_collect(task, mk_args(None), home, grant)
                 } else {
                     first
                 }
@@ -271,7 +289,7 @@ impl Worker for CodexWorker {
 
         // Remember the conversation this run ran in, so the next run of the same triple
         // continues it.
-        if let (Some(key), Some(thread_id)) = (&store_key, &collected.thread_id) {
+        if let (true, Some(key), Some(thread_id)) = (remember, &store_key, &collected.thread_id) {
             self.store.record(key, thread_id);
         }
 
@@ -369,22 +387,67 @@ fn plan_session(cfg: &CodexAgentConfig, task: &WorkerTask) -> Option<String> {
     ))
 }
 
+/// Where a run's conversation is kept, as [`CodexWorker::conversation_home`] finds it.
+enum Conversation {
+    /// The run has no key, no run home or no store dir: nothing is kept and nothing is lost.
+    Unkept,
+    /// The conversation's home, and its dir, the one extra dir a confined spawn is granted.
+    Kept { home: PathBuf, dir: PathBuf },
+    /// The dir or its home could not be made, so the conversation cannot be reached.
+    Failed,
+}
+
 impl CodexWorker {
-    /// Spawns `args` with `home` as `CODEX_HOME`, drains, reaps and classifies, self-contained so
-    /// the session dispatch can call it twice. It does not log stderr.
+    /// Where the conversation stored under `store_key` is kept, made under `run_home`. A
+    /// failure to make the dir or its home is logged and is [`Conversation::Failed`].
+    fn conversation_home(
+        &self,
+        task: &WorkerTask,
+        store_key: Option<&str>,
+        run_home: Option<&Path>,
+    ) -> Conversation {
+        let (Some(key), Some(run_home)) = (store_key, run_home) else {
+            return Conversation::Unkept;
+        };
+        let Some(dir) = self.store.conversation_dir(key) else {
+            return Conversation::Unkept;
+        };
+        match crate::home::prepare_conversation(run_home, &dir) {
+            Ok(home) => Conversation::Kept { home, dir },
+            Err(err) => {
+                eprintln!(
+                    "afkd: could not keep the codex conversation for agent '{}' at {}: {err} (it starts cold)",
+                    task.agent_name,
+                    dir.display(),
+                );
+                Conversation::Failed
+            }
+        }
+    }
+
+    /// Spawns `args` with `home` as `CODEX_HOME` and `grant`, when given, beside the task's
+    /// granted dirs, drains, reaps and classifies, self-contained so the session dispatch can
+    /// call it twice. It does not log stderr.
     fn spawn_and_collect(
         &self,
         task: &WorkerTask,
         args: Vec<String>,
-        home: Option<&std::path::Path>,
+        home: Option<&Path>,
+        grant: Option<&Path>,
     ) -> Collected {
+        let granted = task
+            .granted_dirs
+            .iter()
+            .cloned()
+            .chain(grant.map(Path::to_path_buf))
+            .collect::<Vec<_>>();
         // The chokepoint builds and confines the `Command` from this spec, so a launcher
         // prefix can never strand the piped stdio.
         let spec = SpawnSpec::new(&self.program)
             .args(args)
             .current_dir(&task.working_dir)
-            // Structural dirs a confining backend binds read-write.
-            .granted_dirs(task.granted_dirs.clone())
+            // Structural dirs a confining backend binds read-write, and the conversation's own.
+            .granted_dirs(granted)
             // Read-only carve-outs, so a confined agent cannot plant a sandbox-escape hook.
             .read_only_carveouts(task.read_only_carveouts.clone())
             // What the agent's tool server runs, which a confined agent must reach.
@@ -540,7 +603,7 @@ mod tests {
 
     /// Writes `body` to a temp `#!/bin/sh` stub, marks it `0o755`, and returns it with
     /// its owning `TempDir` (kept alive so the script survives the call).
-    fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    fn shell_stub(body: &str) -> (tempfile::TempDir, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::TempDir::new().unwrap();
         let script = dir.path().join("stub.sh");
@@ -551,7 +614,7 @@ mod tests {
 
     /// A worker over `program` with no registered agent config (the default, no-flag
     /// settings) and a pathless session store (never resumes, never writes).
-    fn worker_at(program: &std::path::Path) -> CodexWorker {
+    fn worker_at(program: &Path) -> CodexWorker {
         CodexWorker::with_program(
             program.to_string_lossy().into_owned(),
             ChildProcessGroups::new(),
@@ -735,7 +798,7 @@ mod tests {
     /// gets — ADR-0011 §7).
     struct MarkingRecorder {
         seen: Arc<Mutex<Vec<ResolvedPolicy>>>,
-        launcher: std::path::PathBuf,
+        launcher: PathBuf,
     }
     impl Confiner for MarkingRecorder {
         fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
@@ -904,6 +967,207 @@ mod tests {
             run_until_launched(&worker, &task),
             RunOutcome::Finished { .. }
         ));
+    }
+
+    /// What one confined run of agent `bot` saw: the last composed `fs` grant, and the
+    /// `CODEX_HOME` its stub was launched with.
+    struct ConfinedRun {
+        fs: Vec<(PathBuf, FsMode)>,
+        codex_home: PathBuf,
+    }
+
+    /// The stub, which finishes its turn, logs its `CODEX_HOME` under `dir`.
+    fn confined_run(dir: &Path, store: SessionStore, session: Option<&str>) -> ConfinedRun {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join("home.log");
+        let (_stub_dir, stub) = shell_stub(&format!(
+            "echo \"$CODEX_HOME\" >> '{}'\nprintf '%s\\n' '{TURN_COMPLETED}'",
+            log.display()
+        ));
+        let launcher = dir.join("fake-confiner");
+        std::fs::write(&launcher, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let process_groups = ChildProcessGroups::with_confiner(Box::new(MarkingRecorder {
+            seen: Arc::clone(&seen),
+            launcher,
+        }));
+        let configs = BTreeMap::from([(
+            "bot".to_owned(),
+            CodexAgentConfig {
+                session: session.map(str::to_owned),
+                ..CodexAgentConfig::default()
+            },
+        )]);
+        let worker = CodexWorker::with_program(
+            stub.to_string_lossy().into_owned(),
+            process_groups,
+            configs,
+            store,
+        );
+        let task = WorkerTask {
+            run_token: "run-keyed".into(),
+            service_name: Some("svc".into()),
+            claim: Some("card-42".into()),
+            scratch_dir: Some(dir.join("scratch")),
+            sandbox: sandboxed_stack(),
+            ..WorkerTask::new("bot", crate::WORKER_KIND, "go", dir)
+        };
+        let outcome = run_until_launched(&worker, &task);
+        assert!(
+            matches!(outcome, RunOutcome::Finished { .. }),
+            "{outcome:?}"
+        );
+        let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let fs = recorded.last().expect("a composed policy").fs.clone();
+        let codex_home = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .next_back()
+            .unwrap_or_default()
+            .into();
+        ConfinedRun { fs, codex_home }
+    }
+
+    /// A store over `store_file`.
+    fn store_over(store_file: &Path) -> SessionStore {
+        SessionStore::at(Some(store_file.to_path_buf()))
+    }
+
+    /// The conversation dir of `svc/bot/card-42` in the store at `store_file`.
+    fn card_42_dir(store_file: &Path) -> PathBuf {
+        store_over(store_file)
+            .conversation_dir("svc/bot/card-42")
+            .expect("a store with a path has a conversation dir")
+    }
+
+    #[test]
+    fn a_run_without_a_session_key_gains_no_grant_and_no_rollouts_dir() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = dir.path().join("state");
+        // The baseline is the same keyed task over a pathless store, which grants nothing.
+        let baseline = confined_run(dir.path(), SessionStore::at(None), Some("@{run:thread}"));
+        let keyless = confined_run(
+            dir.path(),
+            store_over(&state.join("codex-sessions.json")),
+            None,
+        );
+        assert_eq!(keyless.fs, baseline.fs);
+        assert!(!state.join(crate::ROLLOUTS_DIR).exists());
+    }
+
+    #[test]
+    fn a_keyed_run_is_granted_its_own_conversation_dir_alone() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store_file = dir.path().join("state/codex-sessions.json");
+        let run = confined_run(dir.path(), store_over(&store_file), Some("@{run:thread}"));
+        let conversation = card_42_dir(&store_file);
+        assert!(conversation.is_dir(), "the conversation dir was made");
+        let rollouts = dir.path().join("state").join(crate::ROLLOUTS_DIR);
+        let under_rollouts: Vec<_> = run
+            .fs
+            .iter()
+            .filter(|(path, _)| path.starts_with(&rollouts))
+            .collect();
+        assert_eq!(
+            under_rollouts,
+            [&(conversation, FsMode::ReadWrite)],
+            "{:?}",
+            run.fs
+        );
+    }
+
+    #[test]
+    fn a_keyed_run_whose_conversation_dir_cannot_be_made_starts_cold_with_no_grant() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let blocker = dir.path().join("state");
+        std::fs::write(&blocker, "not a dir").unwrap();
+        let baseline = confined_run(dir.path(), SessionStore::at(None), Some("@{run:thread}"));
+        let keyed = confined_run(
+            dir.path(),
+            store_over(&blocker.join("codex-sessions.json")),
+            Some("@{run:thread}"),
+        );
+        assert_eq!(keyed.fs, baseline.fs, "no extra entry");
+        assert_eq!(
+            keyed.codex_home,
+            dir.path().join("scratch").join(crate::SKILL_STAGING_SUBDIR),
+            "the run home, not a keyed one"
+        );
+    }
+
+    #[test]
+    fn a_conversation_that_cannot_be_kept_starts_cold_and_keeps_the_stored_id() {
+        // The store file is readable and holds an id for the key, but `codex-rollouts`
+        // cannot be made. A resume could only miss in the run home, and recording this
+        // run's id, whose rollout lands in scratch, would strand the conversation once the
+        // fault clears.
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let store_file = state.join("codex-sessions.json");
+        store_over(&store_file).record("svc/bot/card-42", "old-thread");
+        std::fs::write(state.join(crate::ROLLOUTS_DIR), "not a dir").unwrap();
+
+        let log = dir.path().join("args.log");
+        let (_stub_dir, stub) = shell_stub(&format!(
+            "echo \"$*\" >> '{}'\nprintf '%s\\n' '{THREAD_STARTED}' '{TURN_COMPLETED}'",
+            log.display()
+        ));
+        let configs = BTreeMap::from([(
+            "bot".to_owned(),
+            CodexAgentConfig {
+                session: Some("@{run:thread}".to_owned()),
+                ..CodexAgentConfig::default()
+            },
+        )]);
+        let worker = CodexWorker::with_program(
+            stub.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            configs,
+            store_over(&store_file),
+        );
+        let task = WorkerTask {
+            run_token: "run-unkept".into(),
+            service_name: Some("svc".into()),
+            claim: Some("card-42".into()),
+            scratch_dir: Some(dir.path().join("scratch")),
+            ..WorkerTask::new("bot", crate::WORKER_KIND, "go", dir.path())
+        };
+        let outcome = run_until_launched(&worker, &task);
+        assert!(
+            matches!(outcome, RunOutcome::Finished { .. }),
+            "{outcome:?}"
+        );
+
+        let spawns = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(spawns.lines().count(), 1, "a single spawn: {spawns}");
+        assert!(!spawns.contains(" resume "), "no resume is tried: {spawns}");
+        assert_eq!(
+            store_over(&store_file).get("svc/bot/card-42").as_deref(),
+            Some("old-thread"),
+            "the stored id is left alone"
+        );
+    }
+
+    #[test]
+    fn a_keyed_runs_codex_home_is_the_conversations_own() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store_file = dir.path().join("state/codex-sessions.json");
+        let run = confined_run(dir.path(), store_over(&store_file), Some("@{run:thread}"));
+        let digest = afkd_lang::stdcore::hash::sha256_text("svc/bot/card-42");
+        assert_eq!(
+            run.codex_home,
+            dir.path()
+                .join("scratch")
+                .join(crate::SKILL_STAGING_SUBDIR)
+                .join("conversations")
+                .join(digest)
+        );
+        assert_eq!(
+            run.codex_home.join("sessions").canonicalize().unwrap(),
+            card_42_dir(&store_file).canonicalize().unwrap()
+        );
     }
 
     /// A recording sink standing in for the frontend's `JsonlTraceSink`.
@@ -1160,7 +1424,7 @@ mod tests {
         );
         // The file sits in the run's codex home, named by its content, and the temporary
         // file it was written as is gone.
-        let schemas: Vec<std::path::PathBuf> =
+        let schemas: Vec<PathBuf> =
             std::fs::read_dir(scratch.path().join(crate::SKILL_STAGING_SUBDIR))
                 .unwrap()
                 .map(|entry| entry.unwrap().path())

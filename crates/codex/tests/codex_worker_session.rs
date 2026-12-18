@@ -4,16 +4,20 @@
 //!
 //! Codex mints its own conversation ids and has no `--session-id`, so — unlike
 //! claude, which *tells* the CLI a derived id — afkd remembers the id it saw in
-//! `~/.local/state/afkd/codex-sessions.json`. Three behaviours are pinned:
+//! `~/.local/state/afkd/codex-sessions.json`. Four behaviours are pinned:
 //!
 //! 1. **cold then resume** — the first run records the `thread.started` id, and a
 //!    second run of the same service+agent+key (through a *freshly built* store, as
-//!    a config reload or a daemon restart would) spawns `exec resume <that id>`.
+//!    a config reload or a daemon restart would) spawns `exec --json … resume <that id>
+//!    -- <prompt>`: the subcommand follows every option of `exec`.
 //! 2. **pruned conversation** — a resume whose rollout is gone starts no conversation
 //!    at all and prints codex's `no rollout found for thread id` to stderr; the worker
 //!    detects the miss by that marker, respawns once cold, finishes, and re-records the
 //!    *new* id. A resume merely stopped before it replies is no miss.
 //! 3. **no session key** — never resumes, and never writes the map at all.
+//! 4. **across scratch dirs** — a run's codex home is thrown away with its scratch, so the
+//!    rollouts a conversation needs live in the store's `codex-rollouts`, one dir per
+//!    conversation, and a later run under a fresh scratch finds the earlier run's.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -175,7 +179,7 @@ fn a_second_run_resumes_the_first_runs_conversation() {
         !argv_lines(&log)
             .last()
             .expect("one invocation")
-            .contains("resume"),
+            .contains(" resume "),
         "a cold run never resumes: {:?}",
         argv_lines(&log)
     );
@@ -191,7 +195,7 @@ fn a_second_run_resumes_the_first_runs_conversation() {
         .cloned()
         .expect("a second invocation");
     assert!(
-        last.starts_with(&format!("exec resume {COLD_ID} --json")),
+        last.starts_with("exec --json") && last.ends_with(&format!(" resume {COLD_ID} -- go")),
         "the second run continues the first run's conversation: {last}"
     );
 }
@@ -234,11 +238,11 @@ printf '%s\n' '{{"type":"thread.started","thread_id":"{FRESH_ID}"}}' '{TURN_COMP
     let lines = argv_lines(&log);
     let resume_at = lines
         .iter()
-        .position(|l| l.starts_with("exec resume stale-pruned-id"))
+        .position(|l| l.starts_with("exec --json") && l.ends_with(" resume stale-pruned-id -- go"))
         .expect("the stale id was tried first");
     let cold_at = lines
         .iter()
-        .position(|l| l.starts_with("exec --json"))
+        .position(|l| l.starts_with("exec --json") && !l.contains(" resume "))
         .expect("a cold respawn followed");
     assert!(
         resume_at < cold_at,
@@ -278,6 +282,119 @@ fn an_agent_with_no_session_key_never_resumes_and_writes_nothing() {
         !store.exists(),
         "a keyless agent writes no session map at all"
     );
+}
+
+#[test]
+fn a_second_run_finds_the_first_runs_rollout_across_scratch_dirs() {
+    // The stub finds rollouts the way the CLI does: a cold run mints `thread-N` and writes
+    // `$CODEX_HOME/sessions/…/rollout-…-thread-N.jsonl`; `resume <id>` looks for that file
+    // under `$CODEX_HOME/sessions` (following links) and fails with codex's own error on a
+    // miss. Each run has a scratch of its own, so only a rollout kept outside it is found.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let counter = dir.path().join("counter");
+    let log = dir.path().join("argv.log");
+    let store = dir.path().join("state/codex-sessions.json");
+    let body = format!(
+        r#"echo "$@" >> '{log}'
+report() {{
+  printf '%s\n' "{{\"type\":\"thread.started\",\"thread_id\":\"$1\"}}" '{AGENT_MESSAGE}' '{TURN_COMPLETED}'
+}}
+id=
+prev=
+for a in "$@"; do
+  if [ "$prev" = resume ]; then id=$a; fi
+  prev=$a
+done
+if [ -n "$id" ]; then
+  if find -L "$CODEX_HOME/sessions" -name "rollout-*-$id.jsonl" 2>/dev/null | grep -q .; then
+    report "$id"
+  else
+    echo "Error: thread/resume: no rollout found for thread id $id" >&2
+    exit 1
+  fi
+else
+  n=$(cat '{counter}' 2>/dev/null || echo 0)
+  n=$((n + 1))
+  echo "$n" > '{counter}'
+  mkdir -p "$CODEX_HOME/sessions/2026/12/17"
+  : > "$CODEX_HOME/sessions/2026/12/17/rollout-2026-12-17T00-00-00-thread-$n.jsonl"
+  report "thread-$n"
+fi"#,
+        log = log.display(),
+        counter = counter.display(),
+    );
+    let (_stub_dir, stub) = shell_stub(&body);
+
+    // A worker built afresh for each run, with agents `bot` and `other` on one session key.
+    let build = || {
+        let configs = ["bot", "other"].map(|name| {
+            (
+                name.to_owned(),
+                CodexAgentConfig {
+                    session: Some("@{run:thread}".to_owned()),
+                    ..Default::default()
+                },
+            )
+        });
+        CodexWorker::with_program(
+            stub.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::from(configs),
+            SessionStore::at(Some(store.clone())),
+        )
+    };
+    // One run of `agent` in a scratch dir of its own, dropped when the run is done.
+    let run_in_fresh_scratch = |agent: &str| {
+        let scratch = tempfile::TempDir::new().expect("scratch");
+        let task = WorkerTask {
+            scratch_dir: Some(scratch.path().join("run")),
+            ..WorkerTask {
+                run_token: "run-rollouts".into(),
+                service_name: Some("svc".into()),
+                claim: Some("card-42".into()),
+                ..WorkerTask::new(agent, WORKER_KIND, "go", dir.path())
+            }
+        };
+        match run_until_finished(&build(), &task) {
+            RunOutcome::Finished { session, .. } => session,
+            other => panic!("expected Finished, got {other:?}"),
+        }
+    };
+
+    assert_eq!(run_in_fresh_scratch("bot").as_deref(), Some("thread-1"));
+    assert_eq!(
+        run_in_fresh_scratch("bot").as_deref(),
+        Some("thread-1"),
+        "the second run found the first run's rollout and continued it: {:?}",
+        argv_lines(&log)
+    );
+    assert_eq!(
+        recorded(&store, "svc/bot/card-42").as_deref(),
+        Some("thread-1")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&counter)
+            .expect("the counter")
+            .trim(),
+        "1",
+        "only the first run started a conversation"
+    );
+
+    // Another agent is another conversation: a fresh id, and a dir of its own.
+    assert_eq!(run_in_fresh_scratch("other").as_deref(), Some("thread-2"));
+    let reader = SessionStore::at(Some(store.clone()));
+    let dirs: Vec<_> = ["svc/bot/card-42", "svc/other/card-42"]
+        .map(|key| reader.conversation_dir(key).expect("a store path"))
+        .into();
+    assert_ne!(dirs[0], dirs[1]);
+    for (dir, id) in dirs.iter().zip(["thread-1", "thread-2"]) {
+        assert_eq!(
+            dir.parent(),
+            Some(store.with_file_name(afkd_codex::ROLLOUTS_DIR).as_path())
+        );
+        let rollout = dir.join(format!("2026/12/17/rollout-2026-12-17T00-00-00-{id}.jsonl"));
+        assert!(rollout.is_file(), "{}", rollout.display());
+    }
 }
 
 /// Runs `worker` on `task` on its own thread and plays the engine's deadline: the stop
@@ -353,11 +470,11 @@ printf '%s\n' '{{"type":"thread.started","thread_id":"{FRESH_ID}"}}' '{TURN_COMP
     );
     assert_eq!(lines.len(), 1, "one spawn, no respawn: {lines:?}");
     assert!(
-        lines[0].starts_with("exec resume live-id --json"),
+        lines[0].starts_with("exec --json") && lines[0].ends_with(" resume live-id -- go"),
         "the one spawn resumes the live conversation: {lines:?}"
     );
     assert!(
-        !lines.iter().any(|l| l.starts_with("exec --json")),
+        !lines.iter().any(|l| !l.contains(" resume ")),
         "no cold respawn: {lines:?}"
     );
     assert_eq!(
