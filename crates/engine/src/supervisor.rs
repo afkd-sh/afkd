@@ -425,8 +425,8 @@ enum ServiceState {
     },
     /// A control `Restart` is in flight: as `Stopping`, except the terminal
     /// [`Event::Stopped`] re-arms the service. A `Stop` or a drain landing here downgrades it
-    /// to `Stopping` (parking is the safe outcome, and a shutdown never spawns a thread); a
-    /// second `Restart` joins its `acks`.
+    /// to `Stopping` (parking is the safe outcome, and a quit never re-arms a service it is
+    /// stopping); a second `Restart` joins its `acks`.
     ///
     /// A reload's [`Adopt`](ServiceControl::Adopt) restart may still wait here for its run
     /// in flight to end, `stop` not yet wound. A `Stop`, a quit and an operator `Restart`
@@ -875,7 +875,8 @@ fn drain_or_force(
     for service in services.values_mut() {
         // A quit does not wait for a run a reload's restart was waiting on.
         cut_deferred(service);
-        // The drain wins over a pending restart: a shutdown never spawns a service thread.
+        // Let the drain win over a pending restart: a quit never re-arms a service it is
+        // stopping.
         if let ServiceState::Restarting { .. } = service.state {
             downgrade_restart(service);
         }
@@ -1055,12 +1056,15 @@ fn park_restart(service: &mut Service, acks: Vec<AckSender>) {
 /// Serves, refuses or drops one control that arrived during the quit, decided per family
 /// because a family shares one stage.
 ///
-/// - Once every stage has begun and settled, every control is dropped, so an `on_stop`
-///   that stops another service cannot wedge the quit.
+/// - `Stop`, `Force`, `Crashed`, `Remove` and `Orphan` are always served; none starts work.
+///   This holds for a service the quit adopted in no stage, such as one already `Stopping`,
+///   which the quit still waits on.
 /// - `Start`, `Run` and `Restart` are served while the target's stage has not begun, and
 ///   refused otherwise: they would start work the quit is stopping.
-/// - `Stop`, `Force`, `Crashed`, `Remove` and `Orphan` are always served; none starts work.
 /// - `Insert`, `Restage` and `Adopt` are refused: the restart reads the config anyway.
+/// - Once every stage has begun and settled, a control that would be refused is dropped
+///   instead, so its waiter is released `Undelivered` and an `on_stop` that stops another
+///   service cannot wedge the quit.
 ///
 /// A refusal with no ack to answer is written on the target's log sink and always to the
 /// daemon log, so it is never silent.
@@ -1071,9 +1075,6 @@ fn quit_control(
     cx: &Dispatch<'_>,
     notify: &dyn Fn(&str),
 ) {
-    if order.begun_all() && stage_settled(order, services) {
-        return;
-    }
     let pending = |name: &str| order.pending(&family_key(name));
     let refused = match &request.command {
         ServiceControl::Start { name, .. } => (!pending(name)).then_some(("start", name)),
@@ -1092,6 +1093,9 @@ fn quit_control(
         dispatch_control(request, services, cx);
         return;
     };
+    if order.begun_all() && stage_settled(order, services) {
+        return;
+    }
     let name = name.clone();
     match request.ack {
         Some(ack) => ack.resolve(LifecycleOutcome::Refused),
@@ -9147,9 +9151,10 @@ mod tests {
     fn controls_after_every_bucket_has_stopped_are_dropped() {
         // Obligation 5 under ADR-0026 (2026-10-07): once every stage of the quit has begun
         // and settled, the drain lingers only on stops adopted at the quit, and a control
-        // then is **dropped**, whose `AckSender::drop` releases the waiter as `Undelivered`
-        // rather than hanging it. This is why a `cleanup` body issuing
-        // `afkd_stop x { wait true }` at the end of a quit proceeds instead of wedging it.
+        // other than a stop or a force is **dropped**, whose `AckSender::drop` releases the
+        // waiter as `Undelivered` rather than hanging it. This is why a `cleanup` body waiting
+        // on such a control at the end of a quit proceeds instead of wedging it; a stop or a
+        // force is still served (`a_stop_or_force_after_every_bucket_has_stopped_is_still_served`).
         let stop = StopToken::new();
         let runner = GatedRunner::new();
         let entered = runner.entered_signal();
@@ -9197,6 +9202,59 @@ mod tests {
             0,
             "the dropped start never re-armed svc",
         );
+    }
+
+    #[test]
+    fn a_stop_or_force_after_every_bucket_has_stopped_is_still_served() {
+        // A service the quit waits on but did not plan (already `Stopping`, in no stage) is
+        // still served `Force` and `Stop` once every stage has begun and settled, so the
+        // quit ends gracefully instead of waiting for a second interrupt.
+        for force in [true, false] {
+            let stop = StopToken::new();
+            let runner = GatedRunner::new();
+            let entered = runner.entered_signal();
+            let gate = runner.gate();
+            let (sender, events, signals, run) = spawn_run(vec![
+                gated_service("svc", runner),
+                service("idle", vec![Tick::UntilStop]),
+            ]);
+            wait_flag(&entered, "entered");
+
+            sender.send(ServiceControl::Stop("svc".into()));
+            wait_for(&events, "stopping:svc");
+            signals.release();
+            wait_for(&events, "paused:idle:true");
+
+            if force {
+                assert_eq!(
+                    settle(
+                        pending(&sender, ServiceControl::Force("svc".into()), &stop),
+                        &stop,
+                    ),
+                    LifecycleOutcome::Completed,
+                    "a force of a service the quit did not plan is served",
+                );
+                assert_eq!(
+                    join_within(run, RUN_DEADLINE),
+                    Shutdown::Graceful,
+                    "the forced stop lets the quit end gracefully",
+                );
+                set_flag(&gate);
+            } else {
+                let waiter = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
+                set_flag(&gate);
+                assert_eq!(
+                    settle(waiter, &stop),
+                    LifecycleOutcome::Completed,
+                    "a stop of a service the quit did not plan joins the stop in flight",
+                );
+                assert_eq!(
+                    join_within(run, RUN_DEADLINE),
+                    Shutdown::Graceful,
+                    "the quit ends gracefully once the stop settles",
+                );
+            }
+        }
     }
 
     // ---- ADR-0052 §5a: what the wait buys, end to end ------------------------
