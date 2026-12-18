@@ -48,7 +48,7 @@ pub(crate) use frame::Frame;
 pub(crate) use value::Val;
 
 use frame::{located, PathStep};
-use node::{add_opt, Flow};
+use node::{add_opt, close_with_usage, Flow};
 use scope::sandbox_node;
 use stdlib::{bound, SH_TIMEOUT};
 use value::{BoundVal, CallResult};
@@ -364,6 +364,25 @@ impl Usage {
             turns: add_opt(self.turns, other.turns, u32::saturating_add),
             tokens: add_opt(self.tokens, other.tokens, u64::saturating_add),
         }
+    }
+}
+
+/// The running sum of the sends under one evaluator node, shared by the `parallel`
+/// branches under it, which add to it at the same time.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UsageSum(Arc<Mutex<Usage>>);
+
+impl UsageSum {
+    /// Adds one send's usage to the sum.
+    fn add(&self, sent: Usage) {
+        let mut sum = lock(&self.0);
+        *sum = sum.plus(sent);
+    }
+
+    /// What the sends so far add up to.
+    #[must_use]
+    pub(crate) fn total(&self) -> Usage {
+        *lock(&self.0)
     }
 }
 
@@ -1241,15 +1260,15 @@ impl Evaluator<'_, '_> {
             format!("{}({written})", written_name(&code.name)),
             String::new(),
         );
+        let sum = UsageSum::default();
         let started = self.seams.clock.now();
-        let ended = self.block(&mut callee, &code.body, &ctx.in_call(id));
+        let ended = self.block(&mut callee, &code.body, &ctx.in_call(id).summing(&sum));
         let elapsed = self.seams.clock.now().saturating_duration_since(started);
         let status = match ended {
             Ok(_) => NodeStatus::Ok,
             Err(_) => NodeStatus::Failed,
         };
-        ctx.trace
-            .closed(id, status, millis(elapsed), None, None, None, None);
+        close_with_usage(ctx, id, status, elapsed, &sum.total());
         let value = match ended? {
             Ctl::Return(Some(value)) => value,
             Ctl::Return(None) | Ctl::Next | Ctl::Break | Ctl::Continue => Val::Unit,
@@ -1416,10 +1435,16 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// Folds a send's usage into the run's.
-    fn fold_usage(&self, sent: Usage) {
-        let mut usage = lock(&self.usage);
-        *usage = usage.plus(sent);
+    /// Folds a send's usage into the run's, and into the sum of every evaluator node open
+    /// around the send, so each closes with the usage of the sends under it.
+    fn fold_usage(&self, sent: Usage, ctx: &RunContext) {
+        {
+            let mut usage = lock(&self.usage);
+            *usage = usage.plus(sent);
+        }
+        for sum in &ctx.usage_sums {
+            sum.add(sent);
+        }
     }
 
     /// `map.delete(mut m, key)` (§14.25): `m` is a local, or a field or item of one; `key` is

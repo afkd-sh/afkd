@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use super::{Interpreter, Usage};
+use super::{Interpreter, Usage, UsageSum};
 use crate::context::RunContext;
 use crate::signal::Signal;
 use crate::trace::{NodeKind, NodeStatus};
@@ -48,6 +48,17 @@ impl Flow {
             node_elapsed: None,
             failure: None,
             stopped_waiting: false,
+        }
+    }
+
+    /// A scope body's flow carrying the usage of the sends under it: `body` runs under a
+    /// fresh sum, and its signal is passed up with that sum's total.
+    pub(super) fn summed(ctx: &RunContext, body: impl FnOnce(&RunContext) -> Signal) -> Self {
+        let sum = UsageSum::default();
+        let signal = body(&ctx.summing(&sum));
+        Self {
+            usage: sum.total(),
+            ..Self::of(signal)
         }
     }
 
@@ -105,6 +116,26 @@ pub(super) fn add_opt<T>(a: Option<T>, b: Option<T>, add: fn(T, T) -> T) -> Opti
     }
 }
 
+/// Closes the node `id` of `ctx`'s trace as `status` after `elapsed`, with the `usage` of the
+/// sends under it: none, as `None`, when no send ran.
+pub(super) fn close_with_usage(
+    ctx: &RunContext,
+    id: u64,
+    status: NodeStatus,
+    elapsed: Duration,
+    usage: &Usage,
+) {
+    ctx.trace.closed(
+        id,
+        status,
+        super::millis(elapsed),
+        None,
+        opt_cost(usage.cost),
+        usage.turns,
+        usage.tokens,
+    );
+}
+
 impl Interpreter<'_> {
     /// Runs `body` bracketed by the trace node `node` when there is one: opened before, and
     /// closed once after, so a leaf's early returns need no close of their own. The body runs
@@ -135,15 +166,7 @@ impl Interpreter<'_> {
         if let Some(why) = flow.failure.take() {
             ctx.trace.failed(Some(id), why);
         }
-        ctx.trace.closed(
-            id,
-            status,
-            elapsed.as_millis() as u64,
-            None,
-            opt_cost(flow.usage.cost),
-            flow.usage.turns,
-            flow.usage.tokens,
-        );
+        close_with_usage(ctx, id, status, elapsed, &flow.usage);
         (flow, elapsed)
     }
 }

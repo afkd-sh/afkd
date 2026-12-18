@@ -149,7 +149,7 @@ impl Evaluator<'_, '_> {
                     .send(&identity, prompt, Some(key.clone()), made, tools, ctx)
             }
         };
-        self.fold_usage(sent.usage);
+        self.fold_usage(sent.usage, ctx);
         let duration_ms = ms(sent.elapsed);
         self.fold_spent(identity, key, sent.usage, duration_ms);
         let result = match sent.end {
@@ -463,10 +463,7 @@ fn unfinished(outcome: &RunOutcome, timeout: Duration) -> String {
     match outcome {
         RunOutcome::Unfinished => "stopped at its turn limit".to_owned(),
         RunOutcome::CutShort => format!("timed out after {}", spelled(timeout)),
-        RunOutcome::Abandoned { pending } => {
-            let noun = if *pending == 1 { "task" } else { "tasks" };
-            format!("ended with {pending} background {noun} running")
-        }
+        RunOutcome::Abandoned { pending } => background_tasks(*pending),
         RunOutcome::NoReply {
             reason: Some(reason),
         } => format!("no reply: {reason}"),
@@ -474,6 +471,12 @@ fn unfinished(outcome: &RunOutcome, timeout: Duration) -> String {
         | RunOutcome::Finished { .. }
         | RunOutcome::Unfit { .. } => "no reply".to_owned(),
     }
+}
+
+/// How a run that ended with `pending` background tasks still running says so.
+fn background_tasks(pending: u32) -> String {
+    let noun = if pending == 1 { "task" } else { "tasks" };
+    format!("ended with {pending} background {noun} running")
 }
 
 /// What a send's `Agent` node shows beside the agent's name: the prompt's first line with any
@@ -762,9 +765,7 @@ impl Interpreter<'_> {
                 failed(" (Unfinished)", "ran out of turns".to_owned())
             }
             (Ok(RunOutcome::Abandoned { pending }), _) => {
-                let noun = if *pending == 1 { "task" } else { "tasks" };
-                let detail = format!("ended with {pending} background {noun} running");
-                failed(" (Abandoned)", detail)
+                failed(" (Abandoned)", background_tasks(*pending))
             }
             (Ok(RunOutcome::NoReply { reason }), _) => {
                 let failure = match reason {
@@ -830,7 +831,7 @@ mod tests {
     use afkd_lang::Agent;
 
     use super::*;
-    use crate::eval::fixture::{bare_ctx, ctx, traced_ctx, Parts};
+    use crate::eval::fixture::{bare_ctx, ctx, finished_spending, traced_ctx, Parts};
     use crate::filesystem::FileSystem;
     use crate::log::CapturedOutput;
     use crate::sandbox::{SandboxPolicy, SandboxStack};
@@ -931,18 +932,6 @@ mod tests {
         Agent {
             timeout: Duration::from_millis(20),
             ..agent("slow")
-        }
-    }
-
-    /// A finished envelope carrying `turns`, `cost` and `tokens`.
-    fn finished(turns: Option<u32>, cost: Option<f64>, tokens: Option<u64>) -> RunOutcome {
-        RunOutcome::Finished {
-            turns,
-            cost,
-            tokens,
-            text: String::new(),
-            session: None,
-            fields: BTreeMap::new(),
         }
     }
 
@@ -1359,22 +1348,22 @@ mod tests {
         type Spent = (Option<u32>, Option<u64>, Option<f64>);
         let rows: [(RunOutcome, NodeStatus, Spent); 8] = [
             (
-                finished(Some(3), Some(0.05), Some(1234)),
+                finished_spending(Some(3), Some(0.05), Some(1234)),
                 NodeStatus::Ok,
                 (Some(3), Some(1234), Some(0.05)),
             ),
             (
-                finished(Some(3), Some(0.05), None),
+                finished_spending(Some(3), Some(0.05), None),
                 NodeStatus::Ok,
                 (Some(3), None, Some(0.05)),
             ),
             (
-                finished(Some(3), None, None),
+                finished_spending(Some(3), None, None),
                 NodeStatus::Ok,
                 (Some(3), None, None),
             ),
             (
-                finished(None, None, None),
+                finished_spending(None, None, None),
                 NodeStatus::Ok,
                 (None, None, None),
             ),

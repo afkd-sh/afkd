@@ -13,10 +13,10 @@ use afkd_lang::{QueuePriority, MAX_QUEUE_WEIGHT};
 
 use super::expr::{plugin_label, PluginArgs};
 use super::frame::Frame;
-use super::node::{Flow, Node};
+use super::node::{close_with_usage, Flow, Node};
 use super::stdlib::{def, optional_string, string, write_reason};
 use super::value::Val;
-use super::{expected, millis, vars, Ctl, Evaluator, Fault, Interpreter, Jail};
+use super::{expected, vars, Ctl, Evaluator, Fault, Interpreter, Jail, Usage, UsageSum};
 use crate::context::RunContext;
 use crate::jail::wire::{ContextSnapshot, Ended, Program, Start, StartBody};
 use crate::queue::{wait_for_lane, Place};
@@ -245,17 +245,19 @@ impl Evaluator<'_, '_> {
             self.seams
                 .traced(Some(sandbox_node(afkd_lang::UNCONFINED)), ctx, |ctx| {
                     Interpreter::unconfined_scope(ctx, |inner| {
-                        result = if value_used {
-                            self.block_value(&mut copy, body, inner).map(Ended::Value)
-                        } else {
-                            self.block(&mut copy, body, inner).map(Ended::Ctl)
-                        };
-                        Flow::of(match &result {
-                            Ok(_) => Signal::Proceed,
-                            // A `return`, `break` or `continue` that leaves a value's block is
-                            // no failure.
-                            Err(fault) if fault.unwinds.is_some() => Signal::Proceed,
-                            Err(fault) => Signal::Fault(fault.reason.clone()),
+                        Flow::summed(inner, |inner| {
+                            result = if value_used {
+                                self.block_value(&mut copy, body, inner).map(Ended::Value)
+                            } else {
+                                self.block(&mut copy, body, inner).map(Ended::Ctl)
+                            };
+                            match &result {
+                                Ok(_) => Signal::Proceed,
+                                // A `return`, `break` or `continue` that leaves a value's block
+                                // is no failure.
+                                Err(fault) if fault.unwinds.is_some() => Signal::Proceed,
+                                Err(fault) => Signal::Fault(fault.reason.clone()),
+                            }
                         })
                     })
                 });
@@ -275,10 +277,13 @@ impl Evaluator<'_, '_> {
                 spent: before.clone(),
             };
             let jailed = self.seams.jails.run(&Jail::new(self.seams, &start, inner));
-            let (result, signal) = match jailed.into_result() {
-                Err(why) => (Err(frame.fault(&why).traced()), Signal::Fault(why)),
+            let (result, flow) = match jailed.into_result() {
+                Err(why) => (
+                    Err(frame.fault(&why).traced()),
+                    Flow::of(Signal::Fault(why)),
+                ),
                 Ok(done) => {
-                    self.fold_usage(done.usage);
+                    self.fold_usage(done.usage, inner);
                     {
                         // What else the run sent while the jail ran is kept beside its own.
                         let mut spent = lock(&self.spent);
@@ -294,11 +299,15 @@ impl Evaluator<'_, '_> {
                         Err(fault) if fault.unwinds.is_some() => Signal::Proceed,
                         Err(fault) => Signal::Fault(fault.reason.clone()),
                     };
-                    (done.ended, signal)
+                    let flow = Flow {
+                        usage: done.usage,
+                        ..Flow::of(signal)
+                    };
+                    (done.ended, flow)
                 }
             };
             ran = Some(result);
-            signal
+            flow
         });
         match (ran, signal) {
             (Some(result), _) => result,
@@ -343,18 +352,28 @@ impl Evaluator<'_, '_> {
         let mut stopped_waiting = false;
         let signal = match withable {
             Withable::Queue { lane, place } => {
-                let waited = self.seams.in_queue(&lane, place, ctx, run);
+                let waited = self
+                    .seams
+                    .in_queue(&lane, place, ctx, |inner| Flow::summed(inner, run));
                 stopped_waiting = waited.stopped;
                 waited.signal
             }
-            Withable::Unqueue { lane } => self.seams.in_unqueue(&lane, ctx, run),
+            Withable::Unqueue { lane } => self
+                .seams
+                .in_unqueue(&lane, ctx, |inner| Flow::summed(inner, run)),
             Withable::Worktree { rev, repo, written } => {
                 self.seams
-                    .in_worktree(&rev, repo.as_deref(), &written, ctx, run)
+                    .in_worktree(&rev, repo.as_deref(), &written, ctx, |inner| {
+                        Flow::summed(inner, run)
+                    })
             }
-            Withable::TempDir => self.seams.in_temp_dir(ctx, run),
+            Withable::TempDir => self
+                .seams
+                .in_temp_dir(ctx, |inner| Flow::summed(inner, run)),
             Withable::Lock { path, written } => {
-                let waited = self.seams.in_lock(&path, &written, ctx, run);
+                let waited = self
+                    .seams
+                    .in_lock(&path, &written, ctx, |inner| Flow::summed(inner, run));
                 stopped_waiting = waited.stopped;
                 waited.signal
             }
@@ -501,7 +520,8 @@ impl Evaluator<'_, '_> {
     ///
     /// The scope's `Call` node opens once the setup has returned, so the secrets it
     /// registered are masked in its label, holds the block, and closes after the teardown. A
-    /// refused setup opens and closes it failed, holding why.
+    /// refused setup opens and closes it failed, holding why. It closes with the usage of the
+    /// sends under the block, none for a setup refused.
     fn in_plugin_scope(
         &self,
         install: &str,
@@ -526,12 +546,12 @@ impl Evaluator<'_, '_> {
             Err(reason) => {
                 ctx.trace.failed(Some(id), reason.clone());
                 let span = self.seams.clock.now().saturating_duration_since(started);
-                ctx.trace
-                    .closed(id, NodeStatus::Failed, millis(span), None, None, None, None);
+                close_with_usage(ctx, id, NodeStatus::Failed, span, &Usage::default());
                 return Signal::Fault(reason);
             }
         };
-        let signal = body(&ctx.with_node(id));
+        let sum = UsageSum::default();
+        let signal = body(&ctx.with_node(id).summing(&sum));
         if let Err(reason) = scope.exit() {
             ctx.trace.failed(Some(id), reason);
         }
@@ -540,8 +560,7 @@ impl Evaluator<'_, '_> {
             Signal::Proceed | Signal::Break => NodeStatus::Ok,
         };
         let span = self.seams.clock.now().saturating_duration_since(started);
-        ctx.trace
-            .closed(id, status, millis(span), None, None, None, None);
+        close_with_usage(ctx, id, status, span, &sum.total());
         signal
     }
 }
@@ -556,14 +575,14 @@ impl Interpreter<'_> {
     /// fault that kept it from running. A copy teardown cannot remove is a `Failed` on the
     /// node, and `body`'s signal stands. A worktree inside another of the same repository,
     /// with no `parallel` branch or tool call between the two, fails at the `with`, `body`
-    /// not run.
+    /// not run. The node closes with the usage of `body`'s flow.
     pub(super) fn in_worktree(
         &self,
         rev: &str,
         repo: Option<&str>,
         written: &str,
         ctx: &RunContext,
-        body: impl FnOnce(&RunContext) -> Signal,
+        body: impl FnOnce(&RunContext) -> Flow,
     ) -> Signal {
         ctx.report.step_entered("in_worktree");
         // A relative checkout starts at the current directory, as a command's path does.
@@ -591,7 +610,7 @@ impl Interpreter<'_> {
             detail,
         );
         self.traced(Some(node), ctx, |ctx| match created {
-            Ok(worktree) => self.worktree_scope(worktree, ctx, |inner| Flow::of(body(inner))),
+            Ok(worktree) => self.worktree_scope(worktree, ctx, body),
             Err(err) => Flow::of(Signal::Fault(err.to_string())).failing(err.to_string()),
         })
         .0
@@ -599,15 +618,15 @@ impl Interpreter<'_> {
     }
 
     /// Runs `body` confined by the jail named `name` for `jailed j`
-    /// (reference §8.2): a `Sandbox` node.
+    /// (reference §8.2): a `Sandbox` node, closed with the usage of `body`'s flow.
     pub(super) fn in_sandbox(
         &self,
         name: &str,
         ctx: &RunContext,
-        body: impl FnOnce(&RunContext) -> Signal,
+        body: impl FnOnce(&RunContext) -> Flow,
     ) -> Signal {
         self.traced(Some(sandbox_node(name)), ctx, |ctx| {
-            self.sandbox_scope(name, ctx, |inner| Flow::of(body(inner)))
+            self.sandbox_scope(name, ctx, body)
         })
         .0
         .signal
@@ -623,16 +642,17 @@ impl Interpreter<'_> {
     /// reporter until its place is taken. Only a cancel cuts the wait: a drain leaves the run
     /// to finish, so it waits for its place. A cut wait fails at the `with`, `body` not run,
     /// and marks the wait [`Waited::stopped`] when the run's own stop is cancelled, so the run
-    /// ends stopped rather than failed (§17.6).
+    /// ends stopped rather than failed (§17.6). The `Queue` node closes with the usage of
+    /// `body`'s flow.
     pub(super) fn in_queue(
         &self,
         lane: &str,
         place: Place,
         ctx: &RunContext,
-        body: impl FnOnce(&RunContext) -> Signal,
+        body: impl FnOnce(&RunContext) -> Flow,
     ) -> Waited {
         if ctx.holds_lane(lane) {
-            return Waited::of(body(ctx));
+            return Waited::of(body(ctx).signal);
         }
         // `validate` refuses a queue declaration outside the daemon, so a miss is a wiring bug.
         let Some(lanes) = self.lanes else {
@@ -659,7 +679,7 @@ impl Interpreter<'_> {
                 let node = (NodeKind::Queue, lane.to_owned(), String::new());
                 self.traced(Some(node), ctx, |ctx| {
                     ctx.report.step_entered(&format!("queue {lane}"));
-                    Flow::of(body(&ctx.with_lane_held(held).with_stop(scope_stop)))
+                    body(&ctx.with_lane_held(held).with_stop(scope_stop))
                 })
                 .0
                 .signal
@@ -685,15 +705,16 @@ impl Interpreter<'_> {
     /// since the other branches still run on it; `body` is not run in either. A cancel that
     /// cuts the wait for the place again fails the run with `stopped while waiting on queue
     /// <lane>`, unless `body` failed, whose fault stands; a drain waits for the place. The run
-    /// still fails, not stops, because `body` has run (§17.6).
+    /// still fails, not stops, because `body` has run (§17.6). The node closes with the usage
+    /// of `body`'s flow.
     pub(super) fn in_unqueue(
         &self,
         lane: &str,
         ctx: &RunContext,
-        body: impl FnOnce(&RunContext) -> Signal,
+        body: impl FnOnce(&RunContext) -> Flow,
     ) -> Signal {
         if self.lanes.is_none() {
-            return body(ctx);
+            return body(ctx).signal;
         }
         let Some(held) = ctx.held_place(lane) else {
             return Signal::Fault(format!("unqueue({lane}): the run holds no place on it"));
@@ -708,19 +729,22 @@ impl Interpreter<'_> {
         self.traced(Some(node), ctx, |ctx| {
             ctx.report.step_entered(&format!("unqueue {lane}"));
             place.step_aside();
-            let signal = body(&ctx.without_lane(lane));
+            let flow = body(&ctx.without_lane(lane));
             // Cut by the place's own stop, the run's, not by `ctx.stop`: a tool call's stop
             // ends the call, and the run must not go on without the place it left behind.
             let back = wait_for_lane(lane, ctx, self.clock, |announce| {
                 place.step_back(announce).then_some(())
             });
-            match (signal, back) {
+            match (&flow.signal, back) {
                 // The block's own fault stands over a stop that cut the wait.
-                (Signal::Fault(fault), _) => Flow::of(Signal::Fault(fault)),
-                (signal, Some(())) => Flow::of(signal),
+                (Signal::Fault(_), _) | (_, Some(())) => flow,
                 (_, None) => {
                     let fault = format!("stopped while waiting on queue {lane}");
-                    Flow::of(Signal::Fault(fault.clone())).failing(fault)
+                    Flow {
+                        usage: flow.usage,
+                        ..Flow::of(Signal::Fault(fault.clone()))
+                    }
+                    .failing(fault)
                 }
             }
         })
@@ -733,11 +757,11 @@ impl Interpreter<'_> {
     /// under the run's scratch dir with the first free `n` from 1, as the current directory of
     /// `body`, removed after it however it ends. A directory that cannot be made fails at the
     /// `with`, `body` not run; one that cannot be removed is a `Failed` on the node, and
-    /// `body`'s signal stands.
+    /// `body`'s signal stands. The node closes with the usage of `body`'s flow.
     pub(super) fn in_temp_dir(
         &self,
         ctx: &RunContext,
-        body: impl FnOnce(&RunContext) -> Signal,
+        body: impl FnOnce(&RunContext) -> Flow,
     ) -> Signal {
         let node = (NodeKind::Fs, "fs.temp_dir()".to_owned(), String::new());
         self.traced(Some(node), ctx, |ctx| {
@@ -753,7 +777,7 @@ impl Interpreter<'_> {
                 working_dir: dir.clone(),
                 ..ctx.clone()
             };
-            let flow = Flow::of(body(&inner));
+            let flow = body(&inner);
             // Teardown always runs and never masks the body's outcome.
             if let Err(err) = self.fs.remove_dir_all(&dir) {
                 let reason = format!("fs.temp_dir: could not remove {}: {err}", dir.display());
@@ -795,17 +819,18 @@ impl Interpreter<'_> {
     /// A lock someone else holds is tried again every [`LOCK_POLL`]. Only a cancel of the
     /// run's stop cuts the wait: a drain leaves the run to finish, so it waits for the lock.
     /// A cut wait, or a file that cannot be opened, fails at the `with`, `body` not run; a cut
-    /// wait marks the result [`Waited::stopped`] (§17.6).
+    /// wait marks the result [`Waited::stopped`] (§17.6). The node closes with the usage of
+    /// `body`'s flow.
     pub(super) fn in_lock(
         &self,
         path: &str,
         written: &str,
         ctx: &RunContext,
-        body: impl FnOnce(&RunContext) -> Signal,
+        body: impl FnOnce(&RunContext) -> Flow,
     ) -> Waited {
         let resolved = ctx.resolve_path(path);
         if ctx.holds_lock(&resolved) {
-            return Waited::of(body(ctx));
+            return Waited::of(body(ctx).signal);
         }
         let node = (NodeKind::Fs, format!("fs.lock({written})"), String::new());
         let flow = self
@@ -842,7 +867,7 @@ impl Interpreter<'_> {
                     };
                     let _ = self.clock.wait(LOCK_POLL, pace);
                 };
-                Flow::of(body(&ctx.with_lock_held(&resolved)))
+                body(&ctx.with_lock_held(&resolved))
             })
             .0;
         Waited {
@@ -988,7 +1013,7 @@ mod tests {
         let signal = p
             .interp()
             .in_worktree("main", None, "\"main\"", &c, |inner| {
-                run(&p, "inside", inner)
+                Flow::of(run(&p, "inside", inner))
             });
         assert_eq!(signal, Signal::Proceed);
         let details: Vec<String> = rec
@@ -1048,7 +1073,7 @@ mod tests {
                     }
                     lane.set_capacity(1);
                 });
-                interp.in_queue("ops.重い-lane", Place::default(), c, |_| Signal::Proceed);
+                interp.in_queue("ops.重い-lane", Place::default(), c, |_| Flow::proceed());
             });
         });
         let shape: Vec<String> = events
@@ -1079,7 +1104,7 @@ mod tests {
         let waited = p
             .interp()
             .in_queue("heavy", Place::default(), &ctx(), |inner| {
-                run(&p, "x", inner)
+                Flow::of(run(&p, "x", inner))
             });
         assert_eq!(
             waited.signal,
@@ -1128,7 +1153,7 @@ mod tests {
             let waited = p
                 .interp()
                 .in_queue("heavy", Place::default(), &wound_down(), |inner| {
-                    run(&p, "x", inner)
+                    Flow::of(run(&p, "x", inner))
                 });
             assert_eq!(watcher.join().unwrap(), 1, "a drain cut the wait");
             waited
@@ -1150,7 +1175,7 @@ mod tests {
         let waited = p
             .interp()
             .in_queue("heavy", Place::default(), &cancelled(), |inner| {
-                run(&p, "x", inner)
+                Flow::of(run(&p, "x", inner))
             });
         assert_eq!(
             waited.signal,
@@ -1165,7 +1190,7 @@ mod tests {
         let waited = p
             .interp()
             .in_queue("heavy", Place::default(), &ctx(), |inner| {
-                run(&p, "x", inner)
+                Flow::of(run(&p, "x", inner))
             });
         assert_eq!((waited.signal, waited.stopped), (Signal::Proceed, false));
     }
@@ -1198,7 +1223,7 @@ mod tests {
         let mut interp = p.interp();
         interp.lanes = Some(&refusing);
         let live = interp.in_queue("heavy", Place::default(), &ctx(), |inner| {
-            run(&p, "x", inner)
+            Flow::of(run(&p, "x", inner))
         });
         assert_eq!(
             live.signal,
@@ -1206,11 +1231,11 @@ mod tests {
         );
         assert!(!live.stopped, "the stop had not tripped");
         let down = interp.in_queue("heavy", Place::default(), &wound_down(), |inner| {
-            run(&p, "x", inner)
+            Flow::of(run(&p, "x", inner))
         });
         assert!(!down.stopped, "a drain is no cut of a wait");
         let cut = interp.in_queue("heavy", Place::default(), &cancelled(), |inner| {
-            run(&p, "x", inner)
+            Flow::of(run(&p, "x", inner))
         });
         assert!(
             cut.stopped,
@@ -1226,7 +1251,7 @@ mod tests {
         let p = Parts::new();
         let signal = p
             .interp()
-            .in_unqueue("heavy", &c, |inner| run(&p, "x", inner));
+            .in_unqueue("heavy", &c, |inner| Flow::of(run(&p, "x", inner)));
         assert_eq!(signal, Signal::Proceed);
         assert_eq!(p.commands.seen(), vec!["x"]);
         assert!(rec
@@ -1250,10 +1275,10 @@ mod tests {
         let signal = interp.in_temp_dir(&c, |outer| {
             seen.push(outer.working_dir.clone());
             p.fs.put(outer.working_dir.join("rapport — 日本.md"), "x");
-            interp.in_temp_dir(outer, |inner| {
+            Flow::of(interp.in_temp_dir(outer, |inner| {
                 seen.push(inner.working_dir.clone());
-                Signal::Fault("make failed".into())
-            })
+                Flow::of(Signal::Fault("make failed".into()))
+            }))
         });
         assert_eq!(signal, Signal::Fault("make failed".into()));
         assert_eq!(
@@ -1293,7 +1318,7 @@ mod tests {
                 inner
                     .trace
                     .closed(id, NodeStatus::Ok, 0, None, None, None, None);
-                Signal::Proceed
+                Flow::proceed()
             });
         });
         let opened: Vec<_> = events
@@ -1323,7 +1348,7 @@ mod tests {
     fn a_scope_that_cannot_be_entered_says_why_on_its_node() {
         let p = Parts::new();
         let events = p.traced(|interp, c| {
-            interp.in_temp_dir(c, |inner| run(&p, "x", inner));
+            interp.in_temp_dir(c, |inner| Flow::of(run(&p, "x", inner)));
         });
         assert_eq!(
             failures(&events),
@@ -1340,7 +1365,7 @@ mod tests {
                 "gone ✓/build.lock",
                 "\"gone ✓/build.lock\"",
                 c,
-                |inner| run(&p, "x", inner),
+                |inner| Flow::of(run(&p, "x", inner)),
             );
         });
         assert_eq!(
@@ -1356,7 +1381,7 @@ mod tests {
         let p = Parts::new();
         p.fs.mkdir("/scratch/run1");
         let events = p.traced(|interp, c| {
-            interp.in_temp_dir(c, |_| Signal::Fault("make failed".into()));
+            interp.in_temp_dir(c, |_| Flow::of(Signal::Fault("make failed".into())));
         });
         assert_eq!(failures(&events), []);
     }
@@ -1395,7 +1420,7 @@ mod tests {
                 Some("repos/app"),
                 "\"origin/日本\", repo=\"repos/app\"",
                 c,
-                |_| Signal::Proceed,
+                |_| Flow::proceed(),
             );
         });
         let nodes: Vec<_> = events
@@ -1421,9 +1446,9 @@ mod tests {
         p.worktrees = MockWorktrees::failing();
         let mut refused = None;
         let events = p.traced(|interp, c| {
-            refused = Some(
-                interp.in_worktree("main", None, "\"main\"", c, |inner| run(&p, "never", inner)),
-            );
+            refused = Some(interp.in_worktree("main", None, "\"main\"", c, |inner| {
+                Flow::of(run(&p, "never", inner))
+            }));
         });
         let Some(Signal::Fault(why)) = refused else {
             panic!("a refused cut is a fault: {refused:?}");
@@ -1445,7 +1470,9 @@ mod tests {
             p.worktrees = MockWorktrees::refusing_teardown(reason.clone());
             let mut signal = None;
             let events = p.traced(|interp, c| {
-                signal = Some(interp.in_worktree("HEAD", None, "\"HEAD\"", c, |_| body_signal));
+                signal = Some(
+                    interp.in_worktree("HEAD", None, "\"HEAD\"", c, |_| Flow::of(body_signal)),
+                );
             });
             assert_eq!(p.worktrees.teardown_count(), 1, "the copy was torn down");
             (signal, events)
@@ -1468,7 +1495,9 @@ mod tests {
     #[test]
     fn a_temp_dir_that_cannot_be_made_faults_before_the_body() {
         let p = Parts::new();
-        let signal = p.interp().in_temp_dir(&ctx(), |inner| run(&p, "x", inner));
+        let signal = p
+            .interp()
+            .in_temp_dir(&ctx(), |inner| Flow::of(run(&p, "x", inner)));
         assert_eq!(
             signal,
             Signal::Fault(
@@ -1490,7 +1519,7 @@ mod tests {
                 signal = Some(interp.in_temp_dir(c, |inner| {
                     // Take the directory away, so the teardown finds nothing to remove.
                     p.fs.remove_dir_all(&inner.working_dir).unwrap();
-                    outcome.clone()
+                    Flow::of(outcome.clone())
                 }));
             });
             assert_eq!(signal, Some(outcome), "the body's signal stands");
@@ -1515,7 +1544,7 @@ mod tests {
         let waited = p
             .interp()
             .in_lock("ビルド.lock", "\"ビルド.lock\"", &ctx(), |inner| {
-                run(&p, "inside", inner)
+                Flow::of(run(&p, "inside", inner))
             });
         assert_eq!((waited.signal, waited.stopped), (Signal::Proceed, false));
         assert_eq!(p.commands.seen(), vec!["inside"]);
@@ -1537,15 +1566,17 @@ mod tests {
         p.fs.mkdir("/work");
         let interp = p.interp();
         let waited = interp.in_lock("build.lock", "\"build.lock\"", &ctx(), |outer| {
-            interp
+            let signal = interp
                 .in_lock("/work/build.lock", "\"/work/build.lock\"", outer, |inner| {
-                    interp
+                    let signal = interp
                         .in_lock("other.lock", "\"other.lock\"", inner, |last| {
-                            run(&p, "inside", last)
+                            Flow::of(run(&p, "inside", last))
                         })
-                        .signal
+                        .signal;
+                    Flow::of(signal)
                 })
-                .signal
+                .signal;
+            Flow::of(signal)
         });
         assert_eq!(waited.signal, Signal::Proceed);
         assert_eq!(p.commands.seen(), ["inside"]);
@@ -1567,7 +1598,7 @@ mod tests {
         let _theirs = p.fs.hold_lock("/work/build.lock");
         let interp = p.interp();
         let stopped = interp.in_lock("build.lock", "\"build.lock\"", &cancelled(), |inner| {
-            run(&p, "x", inner)
+            Flow::of(run(&p, "x", inner))
         });
         assert_eq!(
             stopped.signal,
@@ -1578,7 +1609,7 @@ mod tests {
             "gone ✓/build.lock",
             "\"gone ✓/build.lock\"",
             &wound_down(),
-            |inner| run(&p, "x", inner),
+            |inner| Flow::of(run(&p, "x", inner)),
         );
         assert_eq!(
             unopened.signal,
@@ -1597,7 +1628,7 @@ mod tests {
         let waited = p
             .interp()
             .in_lock("build.lock", "\"build.lock\"", &cancelled(), |inner| {
-                run(&p, "x", inner)
+                Flow::of(run(&p, "x", inner))
             });
         assert_eq!(
             waited.signal,
@@ -1617,7 +1648,7 @@ mod tests {
         let waited = p
             .interp()
             .in_lock("build.lock", "\"build.lock\"", &wound_down(), |inner| {
-                run(&p, "inside", inner)
+                Flow::of(run(&p, "inside", inner))
             });
         assert_eq!((waited.signal, waited.stopped), (Signal::Proceed, false));
         assert_eq!(p.commands.seen(), vec!["inside"]);
@@ -1633,7 +1664,7 @@ mod tests {
         let p = Parts::new();
         let signal = p
             .interp()
-            .in_sandbox("ghost", &ctx(), |inner| run(&p, "x", inner));
+            .in_sandbox("ghost", &ctx(), |inner| Flow::of(run(&p, "x", inner)));
         assert_eq!(signal, Signal::Fault("unknown jail 'ghost'".into()));
         assert!(p.commands.seen().is_empty(), "nothing ran unconfined");
     }
@@ -1659,10 +1690,10 @@ mod tests {
         let c = ctx().with_report(ReportHandle::new(reporter, "svc"));
         let interp = p.interp();
         let signal = interp.in_worktree("main", None, "\"main\"", &c, |c| {
-            interp.in_sandbox("repo-only", c, |c| {
+            Flow::of(interp.in_sandbox("repo-only", c, |c| {
                 interp.send("coder", "review — 日本".into(), None, None, None, c);
-                Signal::Proceed
-            })
+                Flow::proceed()
+            }))
         });
         assert_eq!(signal, Signal::Proceed);
         assert_eq!(

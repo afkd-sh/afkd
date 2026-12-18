@@ -464,6 +464,9 @@ impl JailChannel {
             locks_held: snapshot.locks,
             worktrees_held: snapshot.worktrees,
             calls: snapshot.calls,
+            // The jail's evaluator sums its own nodes, and the daemon folds the jail's total
+            // into the sums around the block.
+            usage_sums: Vec::new(),
             counts: Arc::new(ChannelCounts::new(
                 Arc::clone(&client),
                 &snapshot.run_token,

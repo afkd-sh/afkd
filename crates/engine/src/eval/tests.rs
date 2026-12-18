@@ -68,6 +68,7 @@ use crate::wallclock::UnixTime;
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::Worktree;
 
+use super::fixture::finished_spending;
 use super::frame::Frame;
 use super::tools::{LiveTool, ToolCalls as _, PROGRESS_EVERY};
 use super::{Evaluator, Fault, InProcessJail, Interpreter, Jail, JailHost, Jailed, Val};
@@ -943,6 +944,25 @@ impl Harness {
                     out,
                     ..
                 } if closed == id => Some((status, elapsed_ms, out)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("node {label:?} never closed"))
+    }
+
+    /// The `Closed` usage of the first node labelled `label`: its cost, turns and tokens.
+    #[track_caller]
+    fn usage(&self, label: &str) -> (Option<f64>, Option<u32>, Option<u64>) {
+        let (id, ..) = self.node(label);
+        self.events()
+            .into_iter()
+            .find_map(|ev| match ev {
+                TraceEvent::Closed {
+                    id: closed,
+                    cost,
+                    turns,
+                    tokens,
+                    ..
+                } if closed == id => Some((cost, turns, tokens)),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("node {label:?} never closed"))
@@ -7065,6 +7085,207 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
     };
     assert_eq!(usage("builder"), (Some(0.25), Some(3), Some(1000)));
     assert_eq!(usage("reviewer"), (None, Some(1), Some(24_885)));
+}
+
+/// What `finished_spending(7, 0.4375, 18 342)` closes a node with.
+const SEVEN_TURNS: (Option<f64>, Option<u32>, Option<u64>) = (Some(0.4375), Some(7), Some(18_342));
+
+#[test]
+fn a_proc_node_closes_with_the_usage_of_its_sends() {
+    let h = Harness::new(
+        "relay()",
+        &format!("{AGENTS}\nrelay :: proc() {{\n  _ = ask builder(\"from a proc\")\n}}\n"),
+    );
+    h.worker
+        .push(finished_spending(Some(7), Some(0.4375), Some(18_342)));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.usage("builder"), SEVEN_TURNS);
+    assert_eq!(h.usage("relay()"), SEVEN_TURNS);
+}
+
+#[test]
+fn a_jailed_node_closes_with_the_usage_of_its_sends() {
+    for jail in ["box", "unconfined"] {
+        let h = Harness::new(
+            "wrap()",
+            &format!(
+                "{AGENTS}\nbox :: jail {{\n  network []\n}}\nwrap :: proc() {{\n  jailed {jail} {{\n    _ = ask builder(\"ünï 日本\")\n  }}\n}}\n"
+            ),
+        );
+        h.worker
+            .push(finished_spending(Some(7), Some(0.4375), Some(18_342)));
+        let facts = h.facts(&h.ctx());
+        assert_eq!(facts.outcome, Signal::Proceed, "{jail}");
+        assert_eq!(h.usage("builder"), SEVEN_TURNS, "{jail}");
+        assert_eq!(h.usage(jail), SEVEN_TURNS, "{jail}");
+        assert_eq!(h.usage("wrap()"), SEVEN_TURNS, "{jail}");
+        assert_eq!(
+            (facts.cost, facts.turns, facts.tokens),
+            (0.4375, Some(7), Some(18_342)),
+            "{jail}"
+        );
+    }
+}
+
+#[test]
+fn a_worktree_node_closes_with_the_usage_of_its_sends() {
+    let h = Harness::new(
+        "with git.worktree(\"main\") {\n  _ = ask builder(\"fix the ünï 日本 test\")\n}",
+        AGENTS,
+    );
+    h.worker
+        .push(finished_spending(Some(7), Some(0.4375), Some(18_342)));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.usage("git.worktree(\"main\")"), SEVEN_TURNS);
+}
+
+#[test]
+fn a_parallel_and_its_branch_close_with_the_usage_of_their_sends() {
+    let h = Harness::new("parallel {\n  _ = ask builder(\"ünï 日本\")\n}", AGENTS);
+    h.worker
+        .push(finished_spending(Some(7), Some(0.4375), Some(18_342)));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.usage("builder"), SEVEN_TURNS);
+    assert_eq!(h.usage("parallel"), SEVEN_TURNS);
+    assert_eq!(h.usage("branch 1"), SEVEN_TURNS);
+}
+
+#[test]
+fn branches_carry_their_own_sends_usage_and_their_parents_the_sum() {
+    let h = Harness::new(
+        "with git.worktree(\"main\") {\n  fan()\n}",
+        &format!(
+            "{AGENTS}\nfan :: proc() {{\n  parallel {{\n    _ = ask builder(\"a — 日本\")\n    _ = ask reviewer(\"b ✓\")\n  }}\n}}\n"
+        ),
+    );
+    // One send reports no cost, the other no tokens.
+    h.worker
+        .push(finished_spending(Some(4), None, Some(12_480)));
+    h.worker.push(finished_spending(Some(2), Some(0.375), None));
+    let facts = h.facts(&h.ctx());
+    assert_eq!(facts.outcome, Signal::Proceed);
+
+    // Whichever envelope each agent got, its branch closes with the usage of the send under it.
+    let opened = h.opened();
+    let mut branches = Vec::new();
+    for branch in ["branch 1", "branch 2"] {
+        let (id, ..) = h.node(branch);
+        let sends: Vec<&str> = opened
+            .iter()
+            .filter(|(_, parent, kind, _)| *parent == Some(id) && *kind == NodeKind::Agent)
+            .map(|(.., label)| label.as_str())
+            .collect();
+        let [send] = sends.as_slice() else {
+            panic!("one send under {branch}: {sends:?}");
+        };
+        assert_eq!(h.usage(branch), h.usage(send), "{branch}");
+        branches.push(h.usage(branch));
+    }
+    branches.sort_by_key(|(_, turns, _)| *turns);
+    assert_eq!(
+        branches,
+        [(Some(0.375), Some(2), None), (None, Some(4), Some(12_480))]
+    );
+
+    let sum = (Some(0.375), Some(6), Some(12_480));
+    assert_eq!(h.usage("parallel"), sum);
+    assert_eq!(h.usage("fan()"), sum);
+    assert_eq!(h.usage("git.worktree(\"main\")"), sum);
+    assert_eq!(
+        (facts.cost, facts.turns, facts.tokens),
+        (0.375, Some(6), Some(12_480))
+    );
+}
+
+#[test]
+fn a_node_with_no_send_under_it_closes_with_no_usage() {
+    let h = Harness::new(
+        "quiet()\nwith git.worktree(\"main\") {\n  $ echo b\n}\njailed box {\n  $ echo c\n}\nwith queue(heavy) {\n  $ echo d\n}\nwith fs.temp_dir() {\n  $ echo e\n}\nwith fs.lock(\"build.lock\") {\n  $ echo f\n}",
+        "heavy :: queue { capacity 1 }\nbox :: jail {\n  network []\n}\nquiet :: proc() {\n  parallel {\n    $ echo a\n    $ echo a2\n  }\n}\n",
+    );
+    h.fs.mkdir("/work");
+    h.fs.mkdir("/scratch/run1");
+    assert_eq!(h.run(), Signal::Proceed);
+    for label in [
+        "quiet()",
+        "parallel",
+        "branch 1",
+        "branch 2",
+        "git.worktree(\"main\")",
+        "box",
+        "heavy",
+        "fs.temp_dir()",
+        "fs.lock(\"build.lock\")",
+    ] {
+        assert_eq!(h.usage(label), (None, None, None), "{label}");
+    }
+
+    // An `unqueue` of the service's place and a plugin's scope, which need a place held and a
+    // plugin to run.
+    let h = Harness::new(
+        "with unqueue(heavy) {\n  $ echo g\n}",
+        "heavy :: queue { capacity 1 }\n",
+    );
+    let lane = h.lane("heavy");
+    assert_eq!(
+        on_service_place(&h, &lane, &h.commands, &h.ctx()),
+        Signal::Proceed
+    );
+    assert_eq!(h.usage("heavy"), (None, None, None), "unqueue");
+    let h = Harness::files(&[(
+        "daemon.afk",
+        &kanban_run("with kanban.lock(card) {\n  $ echo h\n}", ""),
+    )]);
+    let plugin = Arc::new(RecordingActions::default());
+    assert_eq!(h.run_over(&h.commands, &h.carded(&plugin)), Signal::Proceed);
+    assert_eq!(h.usage("kanban.lock({…})"), (None, None, None), "plugin");
+}
+
+#[test]
+fn a_scope_node_closes_with_the_usage_of_its_sends() {
+    let send = "_ = ask builder(\"ünï 日本 ✓\")";
+    let envelope = || finished_spending(Some(7), Some(0.4375), Some(18_342));
+
+    // The scopes a plain run enters: the node each opens, labelled as written.
+    for (scope, label) in [
+        ("queue(heavy)", "heavy"),
+        ("fs.temp_dir()", "fs.temp_dir()"),
+        ("fs.lock(\"build.lock\")", "fs.lock(\"build.lock\")"),
+    ] {
+        let h = Harness::new(
+            &format!("$ echo before\nwith {scope} {{\n  {send}\n}}"),
+            &format!("{AGENTS}\nheavy :: queue {{ capacity 1 }}\n"),
+        );
+        h.fs.mkdir("/work");
+        h.fs.mkdir("/scratch/run1");
+        h.worker.push(envelope());
+        assert_eq!(h.run(), Signal::Proceed, "{scope}");
+        assert_eq!(h.usage("builder"), SEVEN_TURNS, "{scope}");
+        assert_eq!(h.usage(label), SEVEN_TURNS, "{scope}");
+    }
+
+    // An `unqueue` of the place the service holds.
+    let h = Harness::new(
+        &format!("with unqueue(heavy) {{\n  {send}\n}}"),
+        &format!("{AGENTS}\nheavy :: queue {{ capacity 1 }}\n"),
+    );
+    h.worker.push(envelope());
+    let lane = h.lane("heavy");
+    assert_eq!(
+        on_service_place(&h, &lane, &h.commands, &h.ctx()),
+        Signal::Proceed
+    );
+    assert_eq!(h.usage("heavy"), SEVEN_TURNS, "unqueue");
+
+    // A plugin's scope.
+    let program = format!(
+        "import \"afkd\"; import \"ai:claude\"; import \"ai:codex\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  jail unconfined\n  on_run proc(run: afkd.Run, card: kanban.Card) {{\n    with kanban.lock(card) {{\n      {send}\n    }}\n  }}\n}}\n{AGENTS}"
+    );
+    let h = Harness::files(&[("daemon.afk", &program)]);
+    h.worker.push(envelope());
+    let plugin = Arc::new(RecordingActions::default());
+    assert_eq!(h.run_over(&h.commands, &h.carded(&plugin)), Signal::Proceed);
+    assert_eq!(h.usage("kanban.lock({…})"), SEVEN_TURNS, "plugin");
 }
 
 /// Parity: a claude agent's `cost` reads exactly the run's folded cost as a float, and its

@@ -15,6 +15,7 @@ use afkd_lang::Value;
 
 use crate::action::{ActionHandle, PostRun};
 use crate::control::ControlHandle;
+use crate::eval::UsageSum;
 use crate::inbox::Inbox;
 use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream, MaskedSink};
 use crate::payload::Payload;
@@ -168,6 +169,10 @@ pub struct RunContext {
     /// call included: 0 in a slot's or `main`'s own code. A `parallel` branch's context and a
     /// tool call's are its caller's, so a branch or a tool counts on from its caller.
     pub(crate) calls: usize,
+    /// The usage sums of the evaluator nodes open around the code this context runs,
+    /// innermost last, which every send adds its usage to. A `parallel` branch's context and
+    /// a tool call's hold their caller's.
+    pub(crate) usage_sums: Vec<UsageSum>,
     /// The run-wide source of `parallel` branch and run-scoped session numbers, shared by
     /// every clone, so no two branches in one run share a token and no two sessions a key.
     /// A jail's context reaches the one of the run that started it through the channel.
@@ -244,6 +249,7 @@ impl std::fmt::Debug for RunContext {
             .field("locks_held", &self.locks_held)
             .field("worktrees_held", &self.worktrees_held)
             .field("calls", &self.calls)
+            .field("usage_sums", &self.usage_sums)
             .field("counts", &self.counts)
             .finish()
     }
@@ -284,6 +290,7 @@ impl RunContext {
             locks_held: Vec::new(),
             worktrees_held: Vec::new(),
             calls: 0,
+            usage_sums: Vec::new(),
             counts: Arc::new(LocalCounts::default()),
         }
     }
@@ -480,6 +487,18 @@ impl RunContext {
         Self {
             trace_node: Some(id),
             calls: self.calls + 1,
+            ..self.clone()
+        }
+    }
+
+    /// A copy of this context with `sum` open around the code it runs: every send under it
+    /// adds its usage to `sum`, as to every sum already open.
+    #[must_use]
+    pub(crate) fn summing(&self, sum: &UsageSum) -> Self {
+        let mut usage_sums = self.usage_sums.clone();
+        usage_sums.push(sum.clone());
+        Self {
+            usage_sums,
             ..self.clone()
         }
     }

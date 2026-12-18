@@ -2,6 +2,7 @@
 //! send, a scope, an `fs` write, a sleep, an `afkd.*` control — rather than a loaded
 //! program (`eval/tests.rs`'s harness): what its trace node is, and which seam it reached.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use afkd_lang::{Agent, Workflow};
@@ -17,7 +18,24 @@ use crate::testutil::{
     MockProcessGroups, MockWorktrees, RecordingWorker, Tick,
 };
 use crate::trace::{TraceEvent, TraceHandle, TraceSink};
-use crate::worker::Worker;
+use crate::worker::{RunOutcome, Worker};
+
+/// A finished run with no text or session, reporting `turns`, `cost` and `tokens`, each as
+/// given.
+pub(super) fn finished_spending(
+    turns: Option<u32>,
+    cost: Option<f64>,
+    tokens: Option<u64>,
+) -> RunOutcome {
+    RunOutcome::Finished {
+        turns,
+        cost,
+        tokens,
+        text: String::new(),
+        session: None,
+        fields: BTreeMap::new(),
+    }
+}
 
 /// The run context a leaf runs in: `/work`, `/scratch/run1`, run token `run1`, in the
 /// built-in jail as a service with `jail unconfined` runs it, so an agent may be sent.

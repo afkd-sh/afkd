@@ -10,8 +10,9 @@ use std::time::Duration;
 use afkd_lang::ir::{self, Iter, ParallelBody};
 
 use super::frame::Frame;
+use super::node::close_with_usage;
 use super::value::Val;
-use super::{bind_loop, expected, millis, Ctl, Evaluator, Fault, RUN_STACK};
+use super::{bind_loop, expected, Ctl, Evaluator, Fault, UsageSum, RUN_STACK};
 use crate::context::{RunContext, RunToken};
 use crate::trace::{NodeKind, NodeStatus};
 
@@ -99,15 +100,21 @@ impl Evaluator<'_, '_> {
         let id = ctx
             .trace
             .opened(ctx.trace_node, NodeKind::Parallel, label, String::new());
+        let sum = UsageSum::default();
         let started = self.seams.clock.now();
-        let ended = self.branches(frame, branches, max, value_used, &ctx.with_node(id));
+        let ended = self.branches(
+            frame,
+            branches,
+            max,
+            value_used,
+            &ctx.with_node(id).summing(&sum),
+        );
         let elapsed = self.seams.clock.now().saturating_duration_since(started);
         let status = match ended {
             Err(_) => NodeStatus::Failed,
             Ok(_) => NodeStatus::Ok,
         };
-        ctx.trace
-            .closed(id, status, millis(elapsed), None, None, None, None);
+        close_with_usage(ctx, id, status, elapsed, &sum.total());
         ended
     }
 
@@ -131,8 +138,8 @@ impl Evaluator<'_, '_> {
         thread::scope(|scope| {
             let mut pending = branches.into_iter().enumerate();
             let mut launched = 0;
-            // Each branch still running: its token, and its node.
-            let mut running: BTreeMap<usize, (RunToken, u64)> = BTreeMap::new();
+            // Each branch still running: its token, its node, and the sum of its sends.
+            let mut running: BTreeMap<usize, (RunToken, u64, UsageSum)> = BTreeMap::new();
             let mut fault: Option<Fault> = None;
             // What each branch gave, by its index, whatever order the branches end in.
             let mut slots: Vec<Option<Val>> = (0..total).map(|_| None).collect();
@@ -152,7 +159,8 @@ impl Evaluator<'_, '_> {
                         format!("branch {}", index + 1),
                         String::new(),
                     );
-                    let branch_ctx = branch_ctx.with_node(node);
+                    let branch_sum = UsageSum::default();
+                    let branch_ctx = branch_ctx.with_node(node).summing(&branch_sum);
                     let mut branch_frame = frame.clone();
                     branch_frame.push();
                     let branch_tx = tx.clone();
@@ -184,7 +192,7 @@ impl Evaluator<'_, '_> {
                         let fault = frame.fault(format!("cannot start the branch: {err}"));
                         let _ = tx.send((index, Err(fault), Duration::ZERO));
                     }
-                    running.insert(index, (token, node));
+                    running.insert(index, (token, node, branch_sum));
                     launched += 1;
                 }
                 if running.is_empty() {
@@ -194,7 +202,7 @@ impl Evaluator<'_, '_> {
                 let Ok((index, result, elapsed)) = rx.recv() else {
                     break;
                 };
-                let Some((_, node)) = running.remove(&index) else {
+                let Some((_, node, sum)) = running.remove(&index) else {
                     continue;
                 };
                 let status = match &result {
@@ -202,15 +210,14 @@ impl Evaluator<'_, '_> {
                     Err(_) if fault.is_some() => NodeStatus::Killed,
                     Err(_) => NodeStatus::Failed,
                 };
-                ctx.trace
-                    .closed(node, status, millis(elapsed), None, None, None, None);
+                close_with_usage(ctx, node, status, elapsed, &sum.total());
                 match result {
                     Ok(value) => slots[index] = Some(value),
                     Err(first) if fault.is_none() => {
                         stop.stop();
                         // One thread per ladder, so a branch that ignores SIGTERM does not
                         // hold back the next one's.
-                        for (token, _) in running.values() {
+                        for (token, ..) in running.values() {
                             let token = token.clone();
                             scope.spawn(move || {
                                 self.seams
