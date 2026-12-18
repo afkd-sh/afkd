@@ -109,8 +109,9 @@ pub(crate) enum Route {
         /// The channel `--nightly` or `--stable` moves it to; `None` keeps the binary's own.
         channel: Option<afkd_app::Channel>,
     },
-    /// Renders a finished run's tree from its `trace.jsonl`, offline: a path, a run directory
-    /// or a `<service>/<run>`. `None` is a usage refusal.
+    /// Renders a run's tree from its `trace.jsonl`, offline: a path, a run directory, a
+    /// `<service>/<run>`, or a service alone, whose newest run renders. `None` is a usage
+    /// refusal.
     Trace(Option<String>),
     /// Sends one operator verb to a running daemon and reports what it did.
     Control {

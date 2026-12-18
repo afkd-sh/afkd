@@ -67,7 +67,7 @@ types `afk` and the machine runs `afkd`:
 | `afk uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root, and its state directory. |
 | `afk self-uninstall` | nothing | Removes everything afkd left on this machine, asking per item, and keeps your configuration unless told otherwise. |
 | `afk self-update` | nothing | Replaces this `afk` and the `afkd` beside it, as a pair at one version, with the newest release binaries of their channel, nightly or stable, after checking each checksum. `--nightly` or `--stable` moves them to that channel. |
-| `afk trace [PATH]` | a run to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
+| `afk trace [PATH]` | a run or a service to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
 | `afkd tool-proxy SOCKET` | the socket of a tool server | The bridge afkd starts for an agent given procs as tools: its CLI runs it as an MCP server. Not one you run by hand. |
 | `afkd jail-net NETWORK -- PROGRAM…` | a jail's network and what it runs | The launcher every jail starts through: it raises the network walls and runs the program behind them. Not one you run by hand. |
 | `afkd jail-connect HOST PORT` | a listed name and port | The bridge a confined `ssh` reaches a listed name through, as its `ProxyCommand`. |
@@ -1788,6 +1788,7 @@ that finished days ago or one still running.
 
 ```sh
 afk trace build_docs/260822-165218   # <service>/<run>
+afk trace build_docs                 # a service: its newest run
 afk trace path/to/run                # a run directory
 afk trace path/to/run/trace.jsonl    # the file itself
 ```
@@ -1809,6 +1810,13 @@ at the terminal's width, or at 120 columns when the output is not a terminal, so
 dumps of the same run are byte-identical in a pipe. It is an offline inspector, not a
 reflowing live view — for the live tree, with its sizes and times, open the same run in
 `afk top`.
+
+Given a service alone, `trace` renders the newest run that has not ended, else the
+newest that has, out of what `afk runs <service>` lists. Its first line, above the tree,
+is the `<service>/<run>` it picked, never cut at the width, ready to hand back to
+`afk trace`. A service with no runs on disk exits `1` saying so, with the
+`<service>/<run>` form. A name with no runs that is near one that has them exits `1`
+naming that service.
 
 Given no argument at all it prints a usage line and exits `2` — it has to be told
 which run. A target that resolves to nothing exits `1`.

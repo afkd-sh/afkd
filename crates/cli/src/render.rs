@@ -292,7 +292,7 @@ fn write_afk_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "trace [PATH]",
-            "Render a past run's tree from its trace.jsonl (offline; no daemon).",
+            "Render a run's tree from its trace.jsonl, or a service's newest run (offline; no daemon).",
         ),
         (
             "fmt [PATH...]",
@@ -991,7 +991,9 @@ pub(crate) fn self_update_left_running_line(copy: &RunningCopy) -> String {
 
 /// The `afk trace` usage line, for a missing run; the caller exits 2.
 pub(crate) fn trace_usage() {
-    eprintln!("afk: trace needs a run: a trace.jsonl path, a run dir, or <service>/<run>");
+    eprintln!(
+        "afk: trace needs a run: a trace.jsonl path, a run dir, <service>/<run>, or a service"
+    );
 }
 
 /// The usage line for `tool-proxy` given no socket, printed by the daemon; the caller exits 2.

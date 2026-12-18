@@ -516,7 +516,9 @@ fn queue_mode(
 const TRACE_WIDTH_OFF_A_TERMINAL: usize = 120;
 
 /// The `afk trace` mode: print the narration tree of a run from its `trace.jsonl`, offline,
-/// cut at stdout's terminal width. A missing positional is a usage refusal (exit 2).
+/// cut at stdout's terminal width. The argument is a path, a run directory, a
+/// `<service>/<run>`, or a service alone, whose newest run renders under the pair it picked.
+/// A missing positional is a usage refusal (exit 2).
 fn trace_mode(arg: Option<String>) -> Outcome {
     let Some(arg) = arg else {
         render::trace_usage();

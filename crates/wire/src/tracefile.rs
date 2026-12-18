@@ -16,14 +16,23 @@ use serde::Deserialize;
 
 use crate::backfill::RunBases;
 use crate::paths::{anchor_unset, Family, RUNS_LEAF};
+use crate::runs::{self, RunsError, RUNS_LIMIT};
 
 /// Why an offline `trace.jsonl` read could not be turned into a tree.
 #[derive(Debug)]
 pub enum ReadTraceError {
-    /// A `<service>/<run>` was given but no home anchor is set.
+    /// A service alone or a `<service>/<run>` was given but no home anchor is set.
     HomeUnset,
     /// The resolved `trace.jsonl` does not exist.
     NotFound(PathBuf),
+    /// A service was named alone and has no run on disk to render.
+    NoRuns {
+        /// The service as typed.
+        service: String,
+        /// The on-disk segment of the nearest service that has runs, when one is near enough
+        /// to be a plausible slip.
+        closest: Option<String>,
+    },
     /// The file exists but could not be read.
     Io(io::Error),
 }
@@ -40,6 +49,18 @@ impl fmt::Display for ReadTraceError {
             Self::NotFound(path) => {
                 write!(f, "no trace found at {}", path.display())
             }
+            Self::NoRuns {
+                service,
+                closest: Some(closest),
+            } => write!(f, "no runs recorded for {service}; did you mean {closest}?"),
+            Self::NoRuns {
+                service,
+                closest: None,
+            } => write!(
+                f,
+                "no runs recorded for {service}: name a run as <service>/<run>, which afk runs \
+                 lists"
+            ),
             Self::Io(err) => write!(f, "{err}"),
         }
     }
@@ -52,17 +73,31 @@ impl std::error::Error for ReadTraceError {}
 /// agent said and the failures, each cut at `width` display columns. Malformed lines are dropped
 /// and the rest render.
 ///
+/// A service named alone renders the run `afk runs <service>` lists first among those with no
+/// recorded end, else its first, and the `<service>/<run>` it picked leads the lines, never cut
+/// at `width`, so it can be handed back as the argument.
+///
 /// # Errors
 ///
-/// Returns [`ReadTraceError::HomeUnset`] when `arg` names a run but no state directory can be
-/// named, [`ReadTraceError::NotFound`] when the resolved `trace.jsonl` does not exist, and
+/// Returns [`ReadTraceError::HomeUnset`] when `arg` names a run or a service but no state
+/// directory can be named, [`ReadTraceError::NotFound`] when the resolved `trace.jsonl` does
+/// not exist, [`ReadTraceError::NoRuns`] when a service named alone has no run on disk, and
 /// [`ReadTraceError::Io`] when it cannot be read.
 pub fn render_run_tree(arg: &str, width: usize) -> Result<Vec<String>, ReadTraceError> {
-    let path = resolve_target(arg, &RunBases::from_env())?;
+    render_with(arg, &RunBases::from_env(), width)
+}
+
+/// [`render_run_tree`] over given bases, so a test reads the runs it plants.
+fn render_with(arg: &str, bases: &RunBases, width: usize) -> Result<Vec<String>, ReadTraceError> {
+    let resolved = resolve_target(arg, bases)?;
     // Read here so a read fault surfaces as `Io`, where the backfill degrades silently.
-    let body = std::fs::read_to_string(&path).map_err(ReadTraceError::Io)?;
+    let body = std::fs::read_to_string(&resolved.path).map_err(ReadTraceError::Io)?;
     let (events, _, root) = trace_and_span_from_body(&body);
-    Ok(afkd_engine::narrate::replay(&events, &root, width))
+    let mut lines = afkd_engine::narrate::replay(&events, &root, width);
+    if let Some(pair) = resolved.picked {
+        lines.insert(0, pair);
+    }
+    Ok(lines)
 }
 
 /// Reads a whole `trace.jsonl` into its events, dropping malformed lines. Best-effort: a
@@ -136,34 +171,93 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
     body.lines().filter_map(trace_line_to_engine).collect()
 }
 
+/// A target resolved: where to read, and what a service named alone picked.
+#[derive(Debug)]
+struct Resolved {
+    /// The `trace.jsonl` to read.
+    path: PathBuf,
+    /// The `<segment>/<run>` pair a service named alone picked, or `None` when the argument
+    /// named the run itself.
+    picked: Option<String>,
+}
+
 /// Resolves `arg` to a `trace.jsonl`: an existing file directly, a directory's
 /// `trace.jsonl`, else a `<service>/<run>` under the default `runs/`, or under the live base
 /// while the run is in flight, since `trace` loads no config. The service part is folded as
-/// the writer named its directory, so any spelling of the identity reaches its corpus. A miss
-/// names the kept path, a run's durable home.
-fn resolve_target(arg: &str, bases: &RunBases) -> Result<PathBuf, ReadTraceError> {
+/// the writer named its directory, so any spelling of the identity reaches its corpus. An
+/// argument with no `/` is a service alone, and so is one whose pair misses but which is
+/// itself a service with runs (a name can hold a `/`): its run is picked by [`newest_run`].
+/// A pair that misses names the kept path, a run's durable home.
+fn resolve_target(arg: &str, bases: &RunBases) -> Result<Resolved, ReadTraceError> {
     let raw = Path::new(arg);
     if raw.is_file() {
-        return Ok(raw.to_path_buf());
+        return Ok(Resolved {
+            path: raw.to_path_buf(),
+            picked: None,
+        });
     }
     if raw.is_dir() {
-        return Ok(raw.join(TRACE_FILE));
+        return Ok(Resolved {
+            path: raw.join(TRACE_FILE),
+            picked: None,
+        });
     }
     let kept = bases.kept.as_deref().ok_or(ReadTraceError::HomeUnset)?;
-    let qualified = match arg.rsplit_once('/') {
-        Some((service, run)) => Path::new(&afkd_lang::name_segment(service)).join(run),
-        None => PathBuf::from(afkd_lang::name_segment(arg)),
+    let Some((service, run)) = arg.rsplit_once('/') else {
+        return newest_run(arg, bases);
     };
-    let path = kept.join(&qualified).join(TRACE_FILE);
-    if path.is_file() {
-        return Ok(path);
+    let qualified = Path::new(&afkd_lang::name_segment(service)).join(run);
+    if let Some(path) = run_trace(bases, &qualified) {
+        return Ok(Resolved { path, picked: None });
     }
-    bases
-        .live
-        .as_deref()
-        .map(|live| live.join(&qualified).join(TRACE_FILE))
-        .filter(|live| live.is_file())
-        .ok_or(ReadTraceError::NotFound(path))
+    newest_run(arg, bases)
+        .map_err(|_| ReadTraceError::NotFound(kept.join(&qualified).join(TRACE_FILE)))
+}
+
+/// The `trace.jsonl` of the run at `qualified` (`<segment>/<run>`): under the kept base, else
+/// under the live base while the run is in flight.
+fn run_trace(bases: &RunBases, qualified: &Path) -> Option<PathBuf> {
+    [bases.kept.as_deref(), bases.live.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(|base| base.join(qualified).join(TRACE_FILE))
+        .find(|path| path.is_file())
+}
+
+/// The run a service named alone renders: the first of `afk runs <service>`'s rows with no
+/// recorded end, else its first. Picking through [`runs::collect`] keeps `runs` and `trace`
+/// from disagreeing about which run is newest.
+fn newest_run(service: &str, bases: &RunBases) -> Result<Resolved, ReadTraceError> {
+    let rows = match runs::collect(bases, Some(service), RUNS_LIMIT) {
+        Ok(rows) => rows,
+        Err(RunsError::AnchorUnset) => return Err(ReadTraceError::HomeUnset),
+        Err(_) => return Err(no_runs(service, bases)),
+    };
+    rows.iter()
+        .find(|row| row.outcome.is_none())
+        .or_else(|| rows.first())
+        .and_then(|row| {
+            let path = run_trace(bases, &Path::new(&row.service).join(&row.run))?;
+            Some(Resolved {
+                path,
+                picked: Some(format!("{}/{}", row.service, row.run)),
+            })
+        })
+        .ok_or_else(|| no_runs(service, bases))
+}
+
+/// [`ReadTraceError::NoRuns`] for `service`, naming the service with runs nearest to it.
+fn no_runs(service: &str, bases: &RunBases) -> ReadTraceError {
+    let rows = runs::collect(bases, None, 1).unwrap_or_default();
+    // Rows come grouped by service, so adjacent duplicates are every duplicate.
+    let mut candidates: Vec<&str> = rows.iter().map(|row| row.service.as_str()).collect();
+    candidates.dedup();
+    let closest = afkd_lang::nearest_keyword(&afkd_lang::name_segment(service), &candidates)
+        .map(str::to_owned);
+    ReadTraceError::NoRuns {
+        service: service.to_owned(),
+        closest,
+    }
 }
 
 /// A zeroed civil stamp: the fallback for an unparseable `at`, shared with
@@ -1276,12 +1370,16 @@ mod tests {
         plant(&bases.live, "261028-091500-1");
         for spelling in ["lun.blocker", "Lun.Blocker"] {
             assert_eq!(
-                resolve_target(&format!("{spelling}/261028-101500-1"), &bases).unwrap(),
+                resolve_target(&format!("{spelling}/261028-101500-1"), &bases)
+                    .unwrap()
+                    .path,
                 live,
             );
         }
         assert_eq!(
-            resolve_target("lun.blocker/261028-091500-1", &bases).unwrap(),
+            resolve_target("lun.blocker/261028-091500-1", &bases)
+                .unwrap()
+                .path,
             copied
         );
         let got = resolve_target("lun.blocker/261028-000000-1", &bases);
@@ -1341,15 +1439,181 @@ mod tests {
         }
         let kept = RunBases::kept(home.path().join(RUNS_LEAF));
         for (target, want) in rows {
-            assert_eq!(resolve_target(&target, &kept).unwrap(), want, "{target}");
+            assert_eq!(
+                resolve_target(&target, &kept).unwrap().path,
+                want,
+                "{target}"
+            );
         }
         assert_eq!(
-            resolve_target(&copy.display().to_string(), &RunBases::default()).unwrap(),
+            resolve_target(&copy.display().to_string(), &RunBases::default())
+                .unwrap()
+                .path,
             copy
         );
         let got = resolve_target("no_such_service/260101-000000", &kept);
         assert!(matches!(got, Err(ReadTraceError::NotFound(_))), "{got:?}");
         let got = resolve_target("svc/run", &RunBases::default());
         assert!(matches!(got, Err(ReadTraceError::HomeUnset)), "{got:?}");
+    }
+
+    /// A run of one work node, closed or left open as a run in flight is.
+    fn work_run(ended: bool) -> Vec<TraceEvent> {
+        use crate::testutil::{closed, opened};
+        let mut events = vec![opened(1, None, NodeKind::Cmd, "echo hi", "")];
+        if ended {
+            events.push(closed(1, NodeStatus::Ok, 5, None, None, None, None));
+        }
+        events
+    }
+
+    #[test]
+    fn a_service_alone_resolves_to_its_unended_run_else_its_newest() {
+        use crate::testutil::write_corpus_run;
+        let home = tempfile::tempdir().expect("tempdir");
+        let kept = RunBases::kept(home.path().join(RUNS_LEAF));
+        let service = "harbor.build_service";
+        write_corpus_run(
+            home.path(),
+            service,
+            "261001-100000-a",
+            &work_run(true),
+            600,
+        );
+        let newer = write_corpus_run(home.path(), service, "261001-100900-b", &work_run(true), 60);
+        let pair = |run: &str| Some(format!("{service}/{run}"));
+        for spelling in [service, "Harbor.Build_Service"] {
+            let got = resolve_target(spelling, &kept).unwrap();
+            assert_eq!(got.path, newer.join(TRACE_FILE), "{spelling}");
+            assert_eq!(got.picked, pair("261001-100900-b"), "{spelling}");
+        }
+
+        let open = write_corpus_run(
+            home.path(),
+            service,
+            "261001-090000-c",
+            &work_run(false),
+            3600,
+        );
+        for spelling in [service, "Harbor.Build_Service"] {
+            let got = resolve_target(spelling, &kept).unwrap();
+            assert_eq!(got.path, open.join(TRACE_FILE), "{spelling}");
+            assert_eq!(got.picked, pair("261001-090000-c"), "{spelling}");
+        }
+    }
+
+    #[test]
+    fn a_service_alone_picks_the_run_afk_runs_lists_first_unended_else_first() {
+        use crate::testutil::{run_corpus, split_corpus, SPLIT_LIVE_ONLY, SPLIT_LIVE_RUN};
+        let home = run_corpus();
+        let kept = RunBases::kept(home.path().join(RUNS_LEAF));
+        let (_state, _temp, split) = split_corpus();
+        for bases in [&kept, &split] {
+            let services: Vec<String> = {
+                let mut seen: Vec<String> = Vec::new();
+                for row in runs::collect(bases, None, RUNS_LIMIT).unwrap() {
+                    if !seen.contains(&row.service) {
+                        seen.push(row.service);
+                    }
+                }
+                seen
+            };
+            assert_ne!(services, Vec::<String>::new());
+            for service in services {
+                let rows = runs::collect(bases, Some(&service), RUNS_LIMIT).unwrap();
+                let want = rows
+                    .iter()
+                    .find(|row| row.outcome.is_none())
+                    .unwrap_or(&rows[0]);
+                let got = resolve_target(&service, bases).unwrap();
+                let pair = format!("{}/{}", want.service, want.run);
+                assert_eq!(got.picked.as_deref(), Some(pair.as_str()), "{service}");
+                assert!(got.path.is_file(), "{service}: {got:?}");
+                assert!(
+                    got.path.ends_with(format!("{pair}/{TRACE_FILE}")),
+                    "{service}: {got:?}"
+                );
+            }
+        }
+        let live = split.live.as_deref().expect("a live base");
+        let got = resolve_target("lunchbox.develop", &split).unwrap();
+        assert_eq!(
+            got.path,
+            live.join("lunchbox.develop")
+                .join(SPLIT_LIVE_RUN)
+                .join(TRACE_FILE)
+        );
+        let got = resolve_target(SPLIT_LIVE_ONLY, &split).unwrap();
+        assert_eq!(
+            got.path,
+            live.join(SPLIT_LIVE_ONLY)
+                .join("260905-120000-i")
+                .join(TRACE_FILE)
+        );
+    }
+
+    #[test]
+    fn a_service_alone_with_no_runs_names_the_closest_or_the_pair_form() {
+        use crate::testutil::write_corpus_run;
+        let home = tempfile::tempdir().expect("tempdir");
+        let kept = RunBases::kept(home.path().join(RUNS_LEAF));
+        write_corpus_run(
+            home.path(),
+            "harbor.build_service",
+            "261001-100000-a",
+            &work_run(true),
+            60,
+        );
+
+        let got = resolve_target("wharf.build_service", &kept).unwrap_err();
+        assert!(
+            matches!(&got, ReadTraceError::NoRuns { service, closest: None }
+                if service == "wharf.build_service"),
+            "{got:?}"
+        );
+        assert!(got.to_string().contains("<service>/<run>"), "{got}");
+
+        let got = resolve_target("harbor.build_servic", &kept).unwrap_err();
+        assert!(
+            matches!(&got, ReadTraceError::NoRuns { closest: Some(closest), .. }
+                if closest == "harbor.build_service"),
+            "{got:?}"
+        );
+        assert!(
+            got.to_string()
+                .contains("did you mean harbor.build_service?"),
+            "{got}"
+        );
+
+        let empty = tempfile::tempdir().expect("tempdir");
+        let bare = RunBases::kept(empty.path().join(RUNS_LEAF));
+        let got = resolve_target("harbor.build_service", &bare).unwrap_err();
+        assert!(matches!(got, ReadTraceError::NoRuns { .. }), "{got:?}");
+        let got = resolve_target("harbor.build_service", &RunBases::default()).unwrap_err();
+        assert!(matches!(got, ReadTraceError::HomeUnset), "{got:?}");
+    }
+
+    #[test]
+    fn a_service_alone_renders_its_pair_uncut_above_the_tree() {
+        use crate::testutil::{run_history_events, write_corpus_run};
+        let home = tempfile::tempdir().expect("tempdir");
+        let kept = RunBases::kept(home.path().join(RUNS_LEAF));
+        let run = "261001-100000-card-Ab3Cd4Ef-1";
+        write_corpus_run(
+            home.path(),
+            "lunchbox.develop",
+            run,
+            &run_history_events(NodeStatus::Ok, 4_000),
+            60,
+        );
+        let pair = format!("lunchbox.develop/{run}");
+        // Narrower than the pair, over wide and multi-line labels.
+        let width = 20;
+        let lines = render_with("lunchbox.develop", &kept, width).unwrap();
+        assert_eq!(lines[0], pair);
+        assert!(pair.chars().count() > width);
+        let by_pair = render_with(&pair, &kept, width).unwrap();
+        assert_ne!(by_pair, Vec::<String>::new());
+        assert_eq!(lines[1..], by_pair[..]);
     }
 }

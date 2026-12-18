@@ -1307,6 +1307,111 @@ fn trace_renders_a_run_by_path_and_by_service_run() {
     }
 }
 
+/// The committed `trace.jsonl` fixture's text: one ended run, whose tree prints as
+/// [`FIXTURE_TREE`].
+fn trace_fixture_body() -> String {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("trace")
+        .join("trace.jsonl");
+    std::fs::read_to_string(fixture).expect("read the trace fixture")
+}
+
+/// What `afk trace` prints for the fixture run, below any line naming it.
+const FIXTURE_TREE: &str =
+    "on_run\n  nightly\n    $ echo hi\n    $ false\n      ✗ false failed: exit status 1\n";
+
+/// Writes `body` as the `trace.jsonl` of the run `<service>/<run>` under the runs base `runs`.
+fn plant_trace_run(runs: &Path, pair: &str, body: &str) {
+    let dir = runs.join(pair);
+    std::fs::create_dir_all(&dir).expect("mk the run dir");
+    std::fs::write(dir.join("trace.jsonl"), body).expect("plant the trace");
+}
+
+/// Runs `afk trace arg` against `home`, with `TMPDIR` pinned to `tmp`, an empty dir, so the live
+/// runs base is not the host's `/tmp/afkd/runs`. Returns the finished assertion.
+fn trace_in(home: &TempDir, tmp: &TempDir, arg: &str) -> assert_cmd::assert::Assert {
+    cmd_with_home(home)
+        .env("TMPDIR", tmp.path())
+        .arg("trace")
+        .arg(arg)
+        .assert()
+}
+
+#[test]
+fn trace_given_a_service_alone_renders_its_newest_run_named_on_its_first_line() {
+    // A service alone picks its newest run, its first line names the run as the
+    // `<service>/<run>` that goes back into `afk trace`, and a run with no end, here in the
+    // live base, comes before every ended one.
+    let body = trace_fixture_body();
+    let home = empty_home();
+    let tmp = empty_dir();
+    let runs = state_dir_in(home.path()).join("runs");
+    plant_trace_run(
+        &runs,
+        "harbor.build_service/261001-090000-card-aaaaaaaa-1",
+        &body,
+    );
+    let newer = "harbor.build_service/261001-100000-card-bbbbbbbb-1";
+    plant_trace_run(&runs, newer, &body);
+
+    let out = trace_in(&home, &tmp, "harbor.build_service").code(0);
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout);
+    assert_eq!(stdout, format!("{newer}\n{FIXTURE_TREE}"));
+
+    let pair = stdout.lines().next().expect("a first line");
+    let out = trace_in(&home, &tmp, pair).code(0);
+    assert_eq!(
+        String::from_utf8_lossy(&out.get_output().stdout),
+        FIXTURE_TREE
+    );
+
+    let unended = "harbor.build_service/261001-080000-card-cccccccc-1";
+    // The fixture's first four lines: began, both opens and the first command's close.
+    let began = body.lines().take(4).collect::<Vec<_>>().join("\n") + "\n";
+    plant_trace_run(&tmp.path().join("afkd").join("runs"), unended, &began);
+    let out = trace_in(&home, &tmp, "harbor.build_service").code(0);
+    assert_eq!(
+        String::from_utf8_lossy(&out.get_output().stdout),
+        format!("{unended}\non_run\n  nightly\n    $ echo hi\n")
+    );
+}
+
+#[test]
+fn trace_given_a_service_with_no_runs_says_so_and_shows_the_pair_form() {
+    let home = empty_home();
+    let tmp = empty_dir();
+    plant_trace_run(
+        &state_dir_in(home.path()).join("runs"),
+        "harbor.build_service/261001-100000-card-bbbbbbbb-1",
+        &trace_fixture_body(),
+    );
+    trace_in(&home, &tmp, "wharf.build_service")
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(
+            "no runs recorded for wharf.build_service",
+        ))
+        .stderr(predicate::str::contains("<service>/<run>"));
+}
+
+#[test]
+fn trace_given_a_misspelt_service_names_the_closest_with_runs() {
+    let home = empty_home();
+    let tmp = empty_dir();
+    plant_trace_run(
+        &state_dir_in(home.path()).join("runs"),
+        "harbor.build_service/261001-100000-card-bbbbbbbb-1",
+        &trace_fixture_body(),
+    );
+    trace_in(&home, &tmp, "harbor.build_servic")
+        .code(1)
+        .stderr(predicate::str::contains(
+            "did you mean harbor.build_service?",
+        ));
+}
+
 #[test]
 fn trace_on_a_missing_run_exits_1_naming_the_state_dir() {
     // A `<service>/<run>` that resolves to no `trace.jsonl` is a not-found fault (exit 1),
