@@ -907,6 +907,7 @@ fn every_ask(ctx: &RunContext) -> Vec<Ask> {
             swap: None,
         },
         Ask::LeafLeft { leaf: 3 },
+        Ask::LeafReleased { leaf: 3 },
         Ask::StageSkills {
             worker_kind: "claude".to_owned(),
             skills: vec!["@afkd/kanban/kanban".to_owned(), "技能/ü".to_owned()],
@@ -951,6 +952,8 @@ fn every_reply() -> Vec<Reply> {
         Reply::Left(Ok(Some(64 << 20))),
         Reply::Left(Ok(None)),
         Reply::Left(Err("unknown leaf 9".to_owned())),
+        Reply::Released(Ok(())),
+        Reply::Released(Err("unknown leaf 9".to_owned())),
         Reply::Staged(Some(PathBuf::from("/scratch/run1/zoë/claude-plugin"))),
         Reply::Staged(None),
     ];
@@ -2415,6 +2418,7 @@ struct RecordingLeaves {
     procs: PathBuf,
     asked: Mutex<Vec<(String, Ceiling)>>,
     left: Mutex<Vec<u64>>,
+    released: Mutex<Vec<u64>>,
 }
 
 impl RemoteLeaves for RecordingLeaves {
@@ -2438,6 +2442,11 @@ impl RemoteLeaves for RecordingLeaves {
         lock(&self.left).push(leaf);
         Ok(Some(4096))
     }
+
+    fn released(&self, leaf: u64) -> Result<(), String> {
+        lock(&self.released).push(leaf);
+        Ok(())
+    }
 }
 
 #[test]
@@ -2452,6 +2461,7 @@ fn a_jail_gets_the_leaf_its_server_makes_as_a_number_and_an_fd_and_gives_it_back
         procs: procs.clone(),
         asked: Mutex::default(),
         left: Mutex::default(),
+        released: Mutex::default(),
     };
     let server = rig.server(false).with_leaves(&leaves);
     let (ended_ok, ()) = serve_over(&rig, &server, |jail| {
@@ -2469,6 +2479,9 @@ fn a_jail_gets_the_leaf_its_server_makes_as_a_number_and_an_fd_and_gives_it_back
         let (reply, fds) = jail.call_fds(2, Ask::LeafLeft { leaf: 9 });
         assert!(matches!(reply, Reply::Left(Ok(Some(4096)))), "{reply:?}");
         assert!(fds.is_empty(), "a left carries no descriptor");
+        let (reply, fds) = jail.call_fds(3, Ask::LeafReleased { leaf: 9 });
+        assert!(matches!(reply, Reply::Released(Ok(()))), "{reply:?}");
+        assert!(fds.is_empty(), "a release carries no descriptor");
         jail.done(done_with(Val::Unit));
     });
     ended_ok.unwrap();
@@ -2478,6 +2491,7 @@ fn a_jail_gets_the_leaf_its_server_makes_as_a_number_and_an_fd_and_gives_it_back
         [("run1+2".to_owned(), (Some(1 << 30), None))]
     );
     assert_eq!(*lock(&leaves.left), [9]);
+    assert_eq!(*lock(&leaves.released), [9]);
 }
 
 #[test]
@@ -2548,7 +2562,7 @@ fn an_output_event_reaches_the_output_sink_under_the_mapped_node_and_with_none_i
 }
 
 #[test]
-fn a_server_without_leaves_refuses_an_enter_and_an_unknown_left() {
+fn a_server_without_leaves_refuses_an_enter_and_an_unknown_left_or_release() {
     let rig = Rig::new(Some(40));
     let server = rig.server(false);
     let (ended_ok, ()) = serve_over(&rig, &server, |jail| {
@@ -2567,6 +2581,11 @@ fn a_server_without_leaves_refuses_an_enter_and_an_unknown_left() {
         let reply = jail.call(2, Ask::LeafLeft { leaf: 3 });
         assert!(
             matches!(reply, Reply::Left(Err(ref why)) if why == "unknown leaf 3"),
+            "{reply:?}"
+        );
+        let reply = jail.call(3, Ask::LeafReleased { leaf: 3 });
+        assert!(
+            matches!(reply, Reply::Released(Err(ref why)) if why == "unknown leaf 3"),
             "{reply:?}"
         );
         jail.done(done_with(Val::Unit));

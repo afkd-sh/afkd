@@ -175,14 +175,10 @@ fn afkd_run(words: Vec<OsString>) -> Result<Outcome> {
             render::refusal("afkd", &words, hint.as_deref());
             Ok(Outcome::Usage)
         }
-        DaemonRoute::Run {
-            path,
-            json,
-            managed,
-        } => {
+        DaemonRoute::Run { path, json } => {
             // `--log-format` governs afkd's own records, on stdout and in `daemon.log`; child
             // output is passed through as-is, so `run.log` ignores it.
-            run_mode(path, log_format(json), managed)
+            run_mode(path, log_format(json))
         }
         DaemonRoute::ToolProxy(socket) => Ok(tool_proxy_mode(socket)),
     }
@@ -768,7 +764,7 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
     let readiness = match afkd_app::doctor(
         &path,
         &providers,
-        &afkd_app::MemoryCeilings::unmanaged(),
+        &afkd_app::MemoryCeilings::undetected(),
         joined,
     ) {
         Ok(readiness) => readiness,
@@ -949,7 +945,7 @@ fn script_mode(call: args::ScriptCall) -> Outcome {
 }
 
 /// The working mode: the only path that bootstraps the home and supervises.
-fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) -> Result<Outcome> {
+fn run_mode(path: Option<String>, format: afkd_app::LogFormat) -> Result<Outcome> {
     // A script runs from `afk [-v] [--log-format FORMAT] PATH [ARGS...]` alone; the daemon
     // is never what runs one.
     if let Some(script) = path
@@ -979,9 +975,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     // would run the files of a machine meant to run an organization's configurations.
     match afkd_wire::cloud::read() {
         Ok(None) => {}
-        Ok(Some(membership)) => {
-            return joined_mode(path.as_deref(), &membership, format, lock, managed)
-        }
+        Ok(Some(membership)) => return joined_mode(path.as_deref(), &membership, format, lock),
         Err(err) => {
             render::fault("afkd", err);
             return Ok(Outcome::Failure);
@@ -1033,7 +1027,6 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
                 &path,
                 format,
                 lock,
-                managed,
                 Arc::new(Dialer),
                 None,
             )?)
@@ -1050,7 +1043,6 @@ fn joined_mode(
     membership: &afkd_wire::cloud::Membership,
     format: afkd_app::LogFormat,
     lock: afkd_app::InstanceLock,
-    managed: bool,
 ) -> Result<Outcome> {
     let afkd_wire::cloud::Membership {
         organization,
@@ -1083,7 +1075,6 @@ fn joined_mode(
         &resolve_config_path(None)?,
         format,
         lock,
-        managed,
         Arc::new(Dialer),
         Some(membership),
     )?)

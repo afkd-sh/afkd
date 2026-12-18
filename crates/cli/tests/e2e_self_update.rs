@@ -1104,58 +1104,6 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
 }
 
 #[test]
-fn a_managed_afkd_copy_is_asked_to_restart() {
-    let (_install, root, afk, afkd) = real_install();
-    let ticks_file = root.join("ticks");
-    let home = ticking_home(&ticks_file);
-    // As the packaged unit starts it.
-    let daemon = spawn_headless_from(&afkd, home.path(), &["--managed"], &[]);
-    let pid = daemon.id();
-    assert!(
-        ticks_pass(&ticks_file, 0),
-        "the managed daemon runs its service before the update"
-    );
-
-    let (served_afk, served_afkd) = marked_release();
-    let releases = Releases::release(NIGHTLY, &served_afk, &served_afkd);
-    let req = Request {
-        afk,
-        afkd: afkd.clone(),
-        build: Build::Release(Channel::Nightly),
-        channel: None,
-        releases: Some(releases.base.clone()),
-        version: OLD_VERSION.to_owned(),
-        proxy: None,
-    };
-
-    let (done, _) = update(&req);
-
-    let Ok(Done::Updated { copies, .. }) = done else {
-        panic!("the update replaces the pair, got {done:?}");
-    };
-    let copy = copies
-        .iter()
-        .find(|copy| copy.pid == pid)
-        .unwrap_or_else(|| panic!("the managed daemon (pid {pid}) is a copy: {copies:?}"));
-    assert_eq!(copy.kind, CopyKind::Managed, "a --managed daemon restarts");
-    assert_eq!(copy.exe, afkd, "it ran the afkd path");
-    assert!(
-        copy.args.iter().any(|arg| arg == "--managed"),
-        "its args hold --managed: {:?}",
-        copy.args
-    );
-
-    ask_to_restart(pid).unwrap();
-    let out = wait_or_kill(daemon, Duration::from_secs(30));
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "SIGTERM drains the managed daemon to a clean exit; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[test]
 fn a_stable_release_missing_its_binary_is_a_plain_http_fault() {
     // The stable SHA256SUMS is there, so a stable release is published: a 404 on its binary
     // is a broken release, not "no stable release yet".

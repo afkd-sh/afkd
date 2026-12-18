@@ -785,13 +785,22 @@ fn daemon_log_records_start_and_exit() {
 }
 
 #[test]
-fn an_unmanaged_daemon_runs_uncapped_and_says_so_once() {
-    // A daemon its unit did not start with `--managed` never makes cgroups: its runs go
-    // uncapped, as every run did before ceilings, and it says so exactly once, at start, as
-    // a daemon record — in `daemon.log` and teed to stdout, never doubled onto stderr. Its
-    // run with no sandbox still runs.
+fn a_daemon_that_cannot_make_scopes_runs_uncapped_and_says_so_once() {
+    // A daemon that cannot reach its service manager makes no scopes: its runs go uncapped, as
+    // every run did before ceilings, and it says so exactly once, at start, as a daemon
+    // record — in `daemon.log` and teed to stdout, never doubled onto stderr. Its run with no
+    // sandbox still runs. The buses are pointed at nothing, so whatever unit the test runs in,
+    // the manager does not answer; the reason itself is worded by the `cgroup` unit tests.
     let dir = dir_with_config(&main_package(&[], &guarded_service("a")));
-    let child = spawn_headless(dir.path(), &[]);
+    let child = spawn_headless_from(
+        &afkd_path(),
+        dir.path(),
+        &[],
+        &[
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+            ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ],
+    );
     assert!(
         wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
         "service `a` must run uncapped"
@@ -800,12 +809,11 @@ fn an_unmanaged_daemon_runs_uncapped_and_says_so_once() {
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(0), "SIGTERM drains → exit 0");
 
-    let warning = "memory: runs are not capped: afkd makes cgroups only when its service unit \
-                   starts it with --managed";
+    let warning = "memory: runs are not capped: ";
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     let records: Vec<&str> = log.lines().filter(|l| l.contains("memory: ")).collect();
     assert_eq!(records.len(), 1, "one start-up verdict: {log}");
-    assert!(records[0].ends_with(warning), "{}", records[0]);
+    assert!(records[0].contains(warning), "{}", records[0]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(stdout.matches(warning).count(), 1, "{stdout}");
     let stderr = String::from_utf8_lossy(&out.stderr);

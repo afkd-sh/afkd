@@ -14,7 +14,8 @@ pub struct LeafGrant {
     pub procs: OwnedFd,
 }
 
-/// What makes a jail's cgroup leaves: a daemon's tree, or the channel to the daemon that has one.
+/// What makes a jail's cgroup leaves: a daemon's run scopes, or the channel to the daemon that
+/// makes them.
 pub trait RemoteLeaves: Send + Sync + std::fmt::Debug {
     /// A leaf for one child named by `token`, under the memory and swap ceilings in bytes
     /// `ceiling` asks for, an axis `None` where it asks for none. `None` is no leaf: the daemon
@@ -37,6 +38,14 @@ pub trait RemoteLeaves: Send + Sync + std::fmt::Debug {
     ///
     /// `Err` is why not: the leaf is unknown.
     fn left(&self, leaf: u64) -> Result<Option<u64>, String>;
+
+    /// Lets go of the leaf `leaf` without ending it: its child was detached, so the leaf lives
+    /// until its last process exits or the daemon's unit stops. Nothing of it is read or killed.
+    ///
+    /// # Errors
+    ///
+    /// `Err` is why not: the leaf is unknown.
+    fn released(&self, leaf: u64) -> Result<(), String>;
 }
 
 /// The source of a jail whose host makes no leaves.
@@ -53,6 +62,10 @@ impl RemoteLeaves for NoLeaves {
     }
 
     fn left(&self, leaf: u64) -> Result<Option<u64>, String> {
+        Err(format!("unknown leaf {leaf}"))
+    }
+
+    fn released(&self, leaf: u64) -> Result<(), String> {
         Err(format!("unknown leaf {leaf}"))
     }
 }

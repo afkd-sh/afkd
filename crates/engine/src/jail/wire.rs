@@ -364,7 +364,7 @@ pub(crate) enum Ask {
     /// A call of the local daemon, which a script's run dials through its reporter: answered by
     /// [`Reply::Daemon`].
     DaemonCall(DaemonRequest),
-    /// A cgroup leaf for a child the jail is about to spawn, under the memory and swap ceilings
+    /// A scope for a child the jail is about to spawn, under the memory and swap ceilings
     /// it composed (`None` for an axis it leaves unset): answered by [`Reply::Leaf`].
     LeafEnter {
         /// The run token the leaf is named for.
@@ -376,6 +376,12 @@ pub(crate) enum Ask {
     },
     /// The child of a leaf has left it: answered by [`Reply::Left`].
     LeafLeft {
+        /// The leaf, as [`Reply::Leaf`] numbered it.
+        leaf: u64,
+    },
+    /// The child of a leaf was detached: the leaf is let go of, not ended, and lives until its
+    /// last process exits or the daemon's unit stops. Answered by [`Reply::Released`].
+    LeafReleased {
         /// The leaf, as [`Reply::Leaf`] numbered it.
         leaf: u64,
     },
@@ -550,6 +556,8 @@ pub(crate) enum Reply {
     /// How a leaf's removal ended: the memory ceiling, in bytes, of the leaf the OOM killer
     /// killed in, or `None` when it killed nothing.
     Left(Result<Option<u64>, String>),
+    /// How a leaf's release ended: `Ok` when the daemon let go of it, or why not.
+    Released(Result<(), String>),
     /// The plugin dir the skills of an [`Ask::StageSkills`] were staged into, in the scope's
     /// scratch dir, or `None` when nothing was staged.
     Staged(Option<PathBuf>),

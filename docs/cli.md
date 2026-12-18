@@ -3,8 +3,7 @@
 Every command the `afk` and `afkd` binaries answer to, what each one prints, where
 afkd keeps its files, and the exit code each returns. `afk` takes every command a person
 types: the verbs, scripts, `--install` and the `@host` target. `afkd` takes the daemon's
-own words alone: `afkd [PATH]` with `--managed` and `--log-format`, and the helpers it
-starts itself.
+own words alone: `afkd [PATH]` with `--log-format`, and the helpers it starts itself.
 
 Supervising is the daemon's **default action**: a bare `afkd` supervises, and `afk run
 SERVICE` runs one service once on a daemon that already is. Everything `afk` takes is a
@@ -28,15 +27,14 @@ types `afk` and the machine runs `afkd`:
 | Binary | Takes | Is for |
 |---|---|---|
 | `afk` | every command, script, `--install` and `@host` target | what a person types: `afk validate`, `afk top`, `afk @orion stop web`, `afk build.afk` |
-| `afkd` | `afkd [PATH]`, `--managed`, `--log-format`, `tool-proxy` and the `jail-*` helpers | the daemon, and the helpers it starts itself: not run by hand |
+| `afkd` | `afkd [PATH]`, `--log-format`, `tool-proxy` and the `jail-*` helpers | the daemon, and the helpers it starts itself: not run by hand |
 
 - **afk is the command line.** Every verb in this page, a script's path and its
   arguments, `--install FILE` and the `@host[:port]` target are afk's, as is a script's
   `#!/usr/bin/env afk` line.
-- **afkd is the daemon.** `afkd [PATH]` supervises the config headlessly, `--managed`
-  tells it a process manager started it, and `--log-format` sets the format of its own
-  records. `tool-proxy` and the `jail-*` helpers are programs it starts for an agent's
-  tools and a jail, not commands.
+- **afkd is the daemon.** `afkd [PATH]` supervises the config headlessly, and
+  `--log-format` sets the format of its own records. `tool-proxy` and the `jail-*`
+  helpers are programs it starts for an agent's tools and a jail, not commands.
 - **afkd refuses an afk word.** A verb, `--install` or an `@host` target typed to afkd
   exits `2` and names the afk command to type instead, as `afk <word>`: a refusal and
   not an alias, so a script that types the wrong binary fails loudly rather than
@@ -370,7 +368,7 @@ that needs nothing gets just the memory row: `1 of 1`.
 ```text
 ✗ claude  `claude` was not found on PATH
 ✗ jail    repo_only  → no confinement backend on this host
-✓ memory  runs are not capped: its unit afkd.service does not set Delegate=yes, so afkd may not make cgroups under it
+✓ memory  runs are not capped: afkd is not running in a systemd unit (/)
 
 ✗ not ready — 1 of 3 checks passed (2 failed: claude, jail/repo_only)
 ```
@@ -383,8 +381,8 @@ daemon of its own files runs none of them.
 ✗ instances  pacer  → on places copies by the machine's name on afkd.sh, and this daemon is not joined, so it runs none of them
 ```
 
-A jail that sets a `memory` or `swap` ceiling also needs afkd to make
-cgroups, so its row fails where afkd cannot. A local `afk doctor` is never the
+A jail that sets a `memory` or `swap` ceiling also needs afkd to make a systemd
+scope for each run, so its row fails where afkd cannot. A local `afk doctor` is never the
 daemon its unit starts, so it cannot tell whether that daemon can. It marks
 the row as not determined and points at `afk @host doctor`, which asks the
 running daemon.
@@ -418,10 +416,10 @@ Three things are deliberately asymmetric with the local pass:
   still answering `status`, `runs` and `queue` as before. Give the endpoint a real
   `password` in that block and the pass runs.
 - **The memory row answers for the process running the pass.** The daemon
-  reports the cgroups it made at start, and judges each jail's ceiling
-  against them. A local pass makes none, so its memory row reads `runs are
-  not capped` with the `--managed` reason, and a jail's ceiling is not
-  determined.
+  reports whether it can make a scope for each run, found at start, and
+  judges each jail's ceiling against that. A local pass makes none, so its
+  memory row reads `runs are not capped: only the daemon gives each run a scope of its
+  own`, and a jail's ceiling is not determined.
 
 The daemon runs at most one pass at a time and re-reads its config file for each
 one, so a query arriving while another is in flight is refused rather than
@@ -1763,10 +1761,12 @@ binary is updated instead:
   manager. It is refused even when it is already the newest.
 
 **A running daemon.** Before the swap, it finds every other process running either binary.
-A daemon started with `--managed`, as the
+A daemon whose parent is systemd and whose cgroup is a `.service` unit's, which is how the
 [packaged unit](#running-under-a-service-manager) starts it, is sent the same `SIGTERM`
 drain `systemctl restart` sends. Its process manager then starts the new binary, and its
-services carry on as after a manual restart:
+services carry on as after a manual restart. A daemon started by hand and left running
+after its shell ended has systemd for its parent too, but keeps its login's or terminal's
+`.scope`, so it is not stopped:
 
 ```text
 Restarting the daemon (pid 1312): it drains its runs, and its process manager starts the new afkd.
@@ -2556,7 +2556,6 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 | `-v`, `--verbose` | a script, before its path | Narrates each step of the script's run on stderr, in the supervising mode's format, with an agent's live output. Without it, stderr holds only what went wrong: [Output](#afk-file-args--run-a-script). |
 | `--log-format console\|json` | the bare run, a script before its path, `afk validate`, `afk doctor` and `afk lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. For a script, the format of afk's lines on stderr, its narration and what went wrong; stdout stays the script's own. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. The run under `json` writes an invalid config's findings the same way but prints no verdict, so its stdout holds JSON records alone and exit `1` is the verdict. |
 | `--install FILE` | alone | Copies a `.afk` file into the daemon's config folder and hands it to a running daemon: [`afk --install FILE`](#afk---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |
-| `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afk stop` only | Makes the stop an abandon: `afk stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `--check` | `afk fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
 | `--update` | `afk test` only | Writes each `inspect`'s missing or changed `want` into its file, and prints a line for each file it wrote: [`afk test`](#afk-test-path-name--run-a-configs-tests). Anywhere in the arguments; beside any other command it is unrecognised input. |
@@ -2566,10 +2565,10 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`; beside `test`, `afk test -h` prints the test screen instead: its usage, `--update` and the fakes a test may set, for commands, the network and the file system ([`afk test`](#afk-test-path-name--run-a-configs-tests)). |
 | `-V`, `--version` | anywhere | Prints the version string and exits `0`: `0.2.600`, or on a nightly release binary `0.2.600 (nightly <commit>)` with the full commit hash it was built from. |
 
-`--managed` is run-only, `--log-format` belongs to the run, a script, `validate`, `doctor`
+`--log-format` belongs to the run, a script, `validate`, `doctor`
 and `lint`, `-v` to a script, `--check` to `fmt`, `--update` to `test`, `--key` to `cloud join`, `--yes`, `--config` and `--dry-run` to
 `self-uninstall`, and `--nightly` and `--stable` to `self-update`:
-given alongside any other command word they are unrecognised input, refused by name. Any unknown switch, or a switch given a value it does not take (`--managed=1`), is refused the same way,
+given alongside any other command word they are unrecognised input, refused by name. Any unknown switch, or a switch given a value it does not take (`--help=x`), is refused the same way,
 even when the rest of the invocation is valid:
 
 ```text
@@ -2615,54 +2614,111 @@ and the pid-stamped state lock above refuses a second instance;
 that lock.
 
 To run it unattended under systemd, use the reference unit at
-[`packaging/afkd.service`](../packaging/afkd.service): it wires SIGHUP to
-`systemctl reload`, respawns on the `75` restart-exit, and gives the drain a
-generous stop timeout. Point `--log-format json` at journald and pipe through
-`jq`. Keep API keys and forge tokens in the unit's `EnvironmentFile`, never in
-the committed config.
+[`packaging/afkd.service`](../packaging/afkd.service). It is a **user unit of
+the `afkd` user**, so afkd and the scope of each run it starts sit on one
+service manager. The unit wires SIGHUP to `systemctl reload`, respawns on a
+clean exit, as a self-update's drain ends, and on a crash, and gives the drain a
+generous stop timeout. Point
+`--log-format json` at journald and pipe through `jq`. Keep API keys and forge
+tokens in the unit's `EnvironmentFile`, never in the committed config. The
+`afkd` user's own manager reads that file, not root, so it must be readable by
+that user: `chown root:afkd /etc/afkd/afkd.env` and `chmod 0640
+/etc/afkd/afkd.env`. A file only root can read is skipped without a word
+(the `-` of `EnvironmentFile=-`), and every `@{env:…}` then fails the config.
+The unit sets no `ProtectSystem=`, `ReadWritePaths=` or `PrivateTmp=`: in a
+user unit they imply `PrivateUsers=`, which needs unprivileged user
+namespaces on the host.
 
-**Each run's memory ceiling.** Every command and agent a run starts gets a
-cgroup of its own, capped at its jail's `memory` and `swap` or else at 80 %
-of what afkd itself may use: the unit's `MemoryMax`, or the machine's RAM and
-swap when it has none. A run that reaches its ceiling is killed alone. Its step
-fails, its `run.log` says `out of memory`, and afkd and every other run carry
-on. Three lines in the unit make that possible:
-
-- **`--managed` in `ExecStart`.** afkd makes cgroups only when its unit started
-  it. A hand-run or test daemon never does.
-- **`Delegate=yes`.** It hands afkd the unit's cgroup. afkd moves itself into
-  `daemon/` and puts each run under `runs/`.
-- **`OOMPolicy=continue`.** A run killed at its ceiling also counts against the
-  unit, and systemd's default, `stop`, would then stop afkd with every run in
-  flight.
-
-afkd does not trust a cgroup it can write to: every unit of a user manager can
-write its own without delegation. It asks systemd at start instead, as these
-read it, and caps runs only when both read right:
+Install it as root, with both binaries in `/usr/local/bin`:
 
 ```sh
-systemctl show -p Delegate -p OOMPolicy afkd          # a system unit
-systemctl --user show -p Delegate -p OOMPolicy afkd   # a user unit
+useradd --system --create-home --home-dir /var/lib/afkd afkd
+loginctl enable-linger afkd     # the user's manager starts at boot, with no login
+chown root:afkd /etc/afkd/afkd.env && chmod 0640 /etc/afkd/afkd.env   # if you keep secrets there
+install -d -o afkd -g afkd /var/lib/afkd/.config \
+  /var/lib/afkd/.config/systemd /var/lib/afkd/.config/systemd/user
+install -o afkd -g afkd -m 644 packaging/afkd.service \
+  /var/lib/afkd/.config/systemd/user/afkd.service
+systemctl --user -M afkd@ daemon-reload
+systemctl --user -M afkd@ enable --now afkd
 ```
 
-Otherwise runs go uncapped, as before, and afkd says why once at start in
-`daemon.log` and on the `memory` row of `afk doctor`. A jail that sets its
-own ceiling refuses its steps then, rather than run them uncapped.
+**Each run is a scope of its own.** Every command and agent a run starts joins
+a transient systemd scope, made on the user manager with `StartTransientUnit`
+and stopped when the run ends. Its `MemoryMax` and `MemorySwapMax` are its
+jail's `memory` and `swap`, or else 80 % of what afkd itself may use: the
+tightest `MemoryMax` and `MemorySwapMax` on the chain of cgroups above afkd,
+or the machine's RAM and swap when none sets one. A run that reaches its
+ceiling has the kernel's OOM killer take its largest process, and that process
+alone: the scope is created with `OOMPolicy=continue`, which leaves
+`memory.oom.group` at 0, so the rest of the scope's processes go on. That is
+on purpose: `OOMPolicy=kill` would have systemd stop the whole scope at the
+first kill, and its cgroup would be gone before afkd reads the scope's
+`memory.events` to tell the step it ran out of memory. A shell or an agent
+therefore carries on after its killed child, and the step still ends with
+`out of memory` in its `run.log`, because the scope's `memory.events` counts
+the kill. afkd and every other run carry on.
 
-An existing install needs those three lines added by hand, because a self-update
-replaces the binary, never the unit file. Add them to the `[Service]` section of
-the system unit, as the reference template is, or of a user unit in
-`~/.config/systemd/user/afkd.service`, then reload and restart it:
+Each scope is bound to afkd's own unit, with `BindsTo=`, `PartOf=` and
+`Before=`. Whatever stops that unit stops every scope: a `systemctl stop`, a
+restart, a crash or a `SIGKILL`. A stop lets the run in flight drain first,
+since the scopes stop only after afkd's own process has, and a restart is
+immediate: systemd does not wait on a process a run left behind, which is in
+its scope and not in the unit's cgroup. A scope's processes get `SIGKILL`, so
+a run that detached a process, or backgrounded one and ended, has none left
+once its scope stops.
+
+afkd asks systemd at start whether it can do this, and says why it cannot,
+once, in `daemon.log` and on the `memory` row of `afk doctor`. Runs go
+**uncapped** when:
+
+- afkd is not running in a systemd unit, as in a container with no systemd;
+- afkd is not root and its unit belongs to the system manager, which refuses a
+  user's scopes: a system unit with a `User=`, or the scope of a login over
+  `ssh`. The reason names the user unit above as the fix. Run by hand from a
+  desktop terminal, whose scope is the user manager's, afkd caps its runs;
+- the memory controller, or swap accounting, is off in afkd's cgroup;
+- the host has no cgroup v2 hierarchy, or systemd is older than 253, the
+  first that sets `OOMPolicy=` on a scope; or
+- the manager does not answer `busctl`. afkd reaches a user manager over the
+  user's own D-Bus, which systemctl itself does not need, so a host with no
+  user bus, such as a Debian server without the `dbus-user-session` package,
+  says `Failed to connect to bus`; install that package and restart the user
+  manager, or reboot.
+
+A jail that sets its own ceiling refuses its steps then, rather than run them
+uncapped.
+
+**An existing install** of the old system unit moves to the user unit, because a
+self-update replaces the binary, never the unit file. As root, stop and disable
+the system unit and delete its file:
 
 ```sh
-systemctl daemon-reload && systemctl restart afkd                 # a system unit
-systemctl --user daemon-reload && systemctl --user restart afkd   # a user unit
+systemctl disable --now afkd
+rm /etc/systemd/system/afkd.service
+systemctl daemon-reload
 ```
 
-Under a daemon, the live tail of afkd's own narration is the journal:
+Then follow the steps above, with `/var/lib/afkd` as the state directory. Where
+the `afkd` user exists already, skip `useradd` and make that directory its home,
+which is where its manager reads the unit from:
 
 ```sh
-journalctl -u afkd -f -o cat
+usermod --home /var/lib/afkd afkd
+```
+
+The old file's `ExecStart` carries a switch the daemon no longer takes, so a
+copy left in place refuses to start. If the old unit read secrets from
+`/etc/afkd/afkd.env` as root, make the file readable by the `afkd` user as
+above: its own manager reads it now.
+
+Under a daemon, the live tail of afkd's own narration is the journal. As root,
+match the user unit by its field: journalctl's own user-unit filter would also
+match the caller's own uid, and the `afkd` user, a system user, logs to the
+system journal:
+
+```sh
+journalctl _SYSTEMD_USER_UNIT=afkd.service -f -o cat
 ```
 
 That is the tree of each run's steps and its faults — what each service is *doing*.

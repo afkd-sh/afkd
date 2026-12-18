@@ -1,8 +1,8 @@
 //! The daemon's argument parsing with `lexopt` (ADR-0029): `afkd` is the daemon alone, so its
 //! words classify into one [`DaemonRoute`]: help, the version, the run (a bare `afkd` or
-//! `afkd PATH`, with `--managed` and `--log-format`) or `tool-proxy`. Every word and flag that
-//! is afk's is refused with exit 2 and the hint `afk <word>`: a refusal, not an alias
-//! (ADR-0069). The helper modes the daemon re-executes into, `jail-net`, `jail-connect` and
+//! `afkd PATH`, with `--log-format`) or `tool-proxy`. Every word and flag that is afk's is
+//! refused with exit 2 and the hint `afk <word>`: a refusal, not an alias (ADR-0069). The
+//! helper modes the daemon re-executes into, `jail-net`, `jail-connect` and
 //! `jail-eval`, are taken before any parse and never reach it.
 
 use std::ffi::OsString;
@@ -25,10 +25,6 @@ pub(crate) enum DaemonRoute {
         path: Option<String>,
         /// Whether `--log-format=json` was given.
         json: bool,
-        /// Whether `--managed` was given: the daemon is under a process manager and may sweep
-        /// its own cgroup empty as its last act. Never inherited, so a transient `afkd` never
-        /// sweeps.
-        managed: bool,
     },
     /// The bridge an agent's CLI starts to reach the procs it was given as tools, over the
     /// tool server's socket; `None` is a usage refusal.
@@ -52,7 +48,6 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<DaemonRoute> {
     let mut help = false;
     let mut version = false;
     let mut json = false;
-    let mut managed = false;
     // `--log-format` seen and valid, for the refusal beside `tool-proxy`, which has no log.
     let mut log_format_seen = false;
     // The first bare value: `tool-proxy`, or the config PATH.
@@ -88,7 +83,6 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<DaemonRoute> {
             Long("help") => help |= bare(&mut parser, "--help", &mut unrecognized),
             Short('V') => version = true,
             Long("version") => version |= bare(&mut parser, "--version", &mut unrecognized),
-            Long("managed") => managed |= bare(&mut parser, "--managed", &mut unrecognized),
             Long("log-format") => {
                 // A bad or missing value is refused by the token as typed, with no `?` on the
                 // error: lexopt's would become the unexpected-error banner (exit 1), not a
@@ -181,13 +175,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<DaemonRoute> {
     }
 
     // `tool-proxy` bridges bytes and has no config to run and no log to format.
-    if tool_proxy {
-        if managed {
-            unrecognized.push("--managed".to_owned());
-        }
-        if log_format_seen {
-            unrecognized.push("--log-format".to_owned());
-        }
+    if tool_proxy && log_format_seen {
+        unrecognized.push("--log-format".to_owned());
     }
     if verbose {
         hint = Some("-v belongs to a script: afk -v FILE [ARGS...]".to_owned());
@@ -207,11 +196,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<DaemonRoute> {
     Ok(if tool_proxy {
         DaemonRoute::ToolProxy(socket)
     } else {
-        DaemonRoute::Run {
-            path: first,
-            json,
-            managed,
-        }
+        DaemonRoute::Run { path: first, json }
     })
 }
 
@@ -224,11 +209,10 @@ mod tests {
         parse_from(parser).unwrap()
     }
 
-    fn run(path: Option<&str>, json: bool, managed: bool) -> DaemonRoute {
+    fn run(path: Option<&str>, json: bool) -> DaemonRoute {
         DaemonRoute::Run {
             path: path.map(str::to_owned),
             json,
-            managed,
         }
     }
 
@@ -254,29 +238,25 @@ mod tests {
         // scope, never a target (ADR-0079 §2i), so it is a PATH too, as are the retired
         // `fire` and `force` (ADR-0069).
         let rows: Vec<(&[&str], DaemonRoute)> = vec![
-            (&[], run(None, false, false)),
-            (&["other.conf"], run(Some("other.conf"), false, false)),
-            (&["frobnicate"], run(Some("frobnicate"), false, false)),
-            (&["help"], run(Some("help"), false, false)),
-            (&["./validate"], run(Some("./validate"), false, false)),
-            (&["./run"], run(Some("./run"), false, false)),
-            (&["./@thing"], run(Some("./@thing"), false, false)),
-            (&["@a/b"], run(Some("@a/b"), false, false)),
-            (&["fire"], run(Some("fire"), false, false)),
-            // `--log-format` in both spellings (ADR-0059) and `--managed` (ADR-0058) compose
-            // with each other and with a PATH.
+            (&[], run(None, false)),
+            (&["other.conf"], run(Some("other.conf"), false)),
+            (&["frobnicate"], run(Some("frobnicate"), false)),
+            (&["help"], run(Some("help"), false)),
+            (&["./validate"], run(Some("./validate"), false)),
+            (&["./run"], run(Some("./run"), false)),
+            (&["./@thing"], run(Some("./@thing"), false)),
+            (&["@a/b"], run(Some("@a/b"), false)),
+            (&["fire"], run(Some("fire"), false)),
+            // `--log-format` in both spellings (ADR-0059) composes with a PATH.
             (
                 &["--log-format", "json", "other.conf"],
-                run(Some("other.conf"), true, false),
+                run(Some("other.conf"), true),
             ),
-            (&["--log-format=console"], run(None, false, false)),
+            (&["--log-format=console"], run(None, false)),
+            (&["x.afk", "--log-format=json"], run(Some("x.afk"), true)),
             (
-                &["x.afk", "--managed", "--log-format=json"],
-                run(Some("x.afk"), true, true),
-            ),
-            (
-                &["--managed", "--log-format=json", "other.conf"],
-                run(Some("other.conf"), true, true),
+                &["--log-format=json", "other.conf"],
+                run(Some("other.conf"), true),
             ),
             (&["-h"], DaemonRoute::Help),
             (&["--help"], DaemonRoute::Help),
@@ -310,7 +290,10 @@ mod tests {
                 hinted(&["self-update"], "afk self-update"),
             ),
             (&["cloud", "leave"], hinted(&["cloud"], "afk cloud")),
-            (&["--managed", "doctor"], hinted(&["doctor"], "afk doctor")),
+            (
+                &["--log-format=json", "doctor"],
+                hinted(&["doctor"], "afk doctor"),
+            ),
             // A target is afk's.
             (
                 &["@orion"],
@@ -365,6 +348,8 @@ mod tests {
             (&["-i"], refused(&["-i"])),
             (&["--bogus"], refused(&["--bogus"])),
             (&["--bogus=1"], refused(&["--bogus=1"])),
+            // `--managed` went with the cgroup tree (ADR-0058): it is an unknown flag now.
+            (&["--managed"], refused(&["--managed"])),
             (&["--managed=1"], refused(&["--managed=1"])),
             (&["--help=x"], refused(&["--help=x"])),
             (&["-h=x"], refused(&["-h=x"])),
@@ -375,7 +360,6 @@ mod tests {
             (&["--log-format"], refused(&["--log-format"])),
             // `tool-proxy` takes a socket and nothing else.
             (&["tool-proxy", "a", "b"], refused(&["b"])),
-            (&["tool-proxy", "--managed"], refused(&["--managed"])),
             (
                 &["tool-proxy", "--log-format=json", "S"],
                 refused(&["--log-format"]),

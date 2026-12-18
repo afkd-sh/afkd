@@ -853,14 +853,14 @@ driver :: service(interval) {
     );
 }
 
-/// A sandbox with a memory ceiling on a daemon that cannot make cgroups — every test daemon,
-/// since none is started by its unit with `--managed` — refuses its step rather than run it
-/// uncapped, and the run's log says why. The refusal comes before any confinement, so the
-/// gate is only the daemon booting a config applying a policy. The hermetic chokepoint test
+/// A sandbox with a memory ceiling on a daemon that cannot make scopes — here one whose
+/// service manager does not answer, its buses pointed at nothing — refuses its step rather than
+/// run it uncapped, and the run's log says why. The refusal comes before any confinement, so
+/// the gate is only the daemon booting a config applying a policy. The hermetic chokepoint test
 /// (`afkd_system::subprocess`'s `an_explicit_ceiling_without_cgroups_fails_closed`) covers it
 /// on every host.
 #[test]
-fn a_memory_sandbox_refuses_its_step_on_an_unmanaged_daemon() {
+fn a_memory_sandbox_refuses_its_step_where_afkd_cannot_make_scopes() {
     if !bwrap_on_path() {
         return;
     }
@@ -896,7 +896,14 @@ driver :: service(interval) {
 }
 "#,
     );
-    let out = run_observing(dir.path(), DONE);
+    let out = run_observing_with_env(
+        dir.path(),
+        &[
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+            ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ],
+        DONE,
+    );
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -907,9 +914,10 @@ driver :: service(interval) {
         !dir.path().join("hog.ran").exists(),
         "the capped step never ran"
     );
-    let refusal = "a jail here sets a memory ceiling, but afkd cannot make cgroups: afkd \
-                   makes cgroups only when its service unit starts it with --managed; refusing \
-                   to spawn uncapped";
+    // The reason in the middle depends on the host the test runs on, so only the frame is
+    // asserted: it is worded by the `cgroup` unit tests.
+    let refusal_head = "a jail here sets a memory ceiling, but afkd cannot make cgroups:";
+    let refusal_tail = "; refusing to spawn uncapped";
     // The log's tree says the step failed, under the step, and why as far as a line goes: it is
     // cut at 120 columns, an `…` at the cut.
     let logs = run_logs(dir.path(), "hog");
@@ -935,11 +943,18 @@ driver :: service(interval) {
         }),
         "a hog run's log names the failed step: {logs:?}"
     );
-    // ...and its trace holds the refusal whole.
+    // ...and its trace holds the refusal: whole, or cut where a host error is cut, at 200
+    // characters, an `…` at the cut. The reason in the middle names this host's cgroup when
+    // the test runs in a unit, which can be long enough to take the tail with it.
     let traces = run_traces(dir.path(), "hog");
     assert!(
         traces.iter().any(|trace| {
-            std::fs::read_to_string(trace).is_ok_and(|body| body.contains(refusal))
+            std::fs::read_to_string(trace).is_ok_and(|body| {
+                body.find(refusal_head).is_some_and(|at| {
+                    let line = body[at..].lines().next().unwrap_or_default();
+                    line.contains(refusal_tail) || line.contains("…")
+                })
+            })
         }),
         "a hog run's trace names the refusal: {traces:?}"
     );

@@ -187,6 +187,50 @@ fn stub_bin_dir() -> tempfile::TempDir {
     dir
 }
 
+/// The `memory` row of a report, which is **not** the same on the two transports: it answers
+/// for the process running the pass, and only the daemon can make the run scopes a ceiling
+/// needs. The daemon reads its own host, a unit's cgroup or none, so what it says depends on
+/// where the test runs; a local pass can only say that it is not the daemon.
+fn memory_row(report: &str) -> &str {
+    report
+        .lines()
+        .find(|line| line.split_whitespace().nth(1) == Some("memory"))
+        .unwrap_or_else(|| panic!("no `memory` row; stdout=\n{report}"))
+}
+
+/// A report without its `memory` row, which is what the two transports have to agree on
+/// byte for byte.
+fn without_memory_row(report: &str) -> String {
+    report
+        .lines()
+        .filter(|line| line.split_whitespace().nth(1) != Some("memory"))
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
+/// The two transports' `memory` rows, each as it must read: the local pass is not the daemon
+/// and says so, and the daemon's own row says what its runs are capped at or why they are not.
+fn assert_memory_rows(arm: &str, local: &str, remote: &str) {
+    // The label column is padded to the widest label of the report, so the rows are read
+    // word by word.
+    let words = |row: &str| row.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        words(memory_row(local)),
+        "✓ memory runs are not capped: only the daemon gives each run a scope of its own",
+        "[{arm}] a local pass cannot tell what the daemon can do"
+    );
+    let remote = words(memory_row(remote));
+    assert!(
+        remote.starts_with("✓ memory each run capped at ")
+            || remote.starts_with("✓ memory runs are not capped: "),
+        "[{arm}] the daemon's own memory row: {remote}"
+    );
+    assert!(
+        !remote.contains("only the daemon gives each run a scope of its own"),
+        "[{arm}] the remote row is the daemon's, not a local pass's: {remote}"
+    );
+}
+
 /// An empty bin dir — the not-ready arm, where `claude` resolves nowhere at all.
 fn empty_bin_dir() -> tempfile::TempDir {
     tempfile::TempDir::new().expect("tempdir for an empty PATH")
@@ -195,9 +239,11 @@ fn empty_bin_dir() -> tempfile::TempDir {
 // --- the remote report is the local one, over both verdicts ------------------------------
 
 /// The whole feature in one comparison, run twice: `afk doctor` on the daemon's own home and
-/// `afk @127.0.0.1:<port> doctor` from a **second** home print byte-identical stdout and exit
-/// on the same code — once with the stub on `PATH` (both ready, 0) and once with an empty bin
-/// dir (both not ready, 3).
+/// `afk @127.0.0.1:<port> doctor` from a **second** home print byte-identical stdout, bar the
+/// `memory` row, and exit on the same code — once with the stub on `PATH` (both ready, 0) and
+/// once with an empty bin dir (both not ready, 3). The `memory` row is the one that answers for
+/// the process running the pass: the local one says it is not the daemon, the remote one is the
+/// daemon's own.
 ///
 /// The client home holds no copy of the daemon's config, and the client reads none: it answers
 /// the daemon's challenge with the password piped on its stdin, so nothing it prints can have
@@ -227,10 +273,12 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
         );
 
         assert_eq!(
-            remote_out, local_out,
-            "[{arm}] the remote report is not byte-identical to the local one;\n\
-             local stderr=\n{local_err}\nremote stderr=\n{remote_err}"
+            without_memory_row(&remote_out),
+            without_memory_row(&local_out),
+            "[{arm}] the remote report is not byte-identical to the local one, \
+             bar its memory row;\nlocal stderr=\n{local_err}\nremote stderr=\n{remote_err}"
         );
+        assert_memory_rows(arm, &local_out, &remote_out);
         assert_eq!(
             remote_code, local_code,
             "[{arm}] the two transports disagree on the verdict; stdout=\n{remote_out}"
@@ -258,13 +306,13 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
     }
 }
 
-/// A jail with a memory ceiling, judged by a local pass, which is never the daemon its
-/// unit starts with `--managed` and so cannot tell whether the host's daemon could make
-/// cgroups: the row is indeterminate and the gate fails, pointing at `afk @host doctor`,
+/// A jail with a memory ceiling, judged by a local pass, which is never the daemon that makes
+/// the run scopes and so cannot tell whether the host's daemon could make them: the row is
+/// indeterminate and the gate fails, pointing at `afk @host doctor`,
 /// whether or not this host has a confinement backend, since the ceiling is judged first.
 /// The `memory` row says the runs are not capped, and is never what fails. Local only: the
 /// fixture's `PATH` holds its stubs alone, where a daemon finds no `bwrap` and refuses a
-/// config applying a jail, and the remote half of the memory row is the parity case
+/// config applying a jail, and the remote half of the memory row is in the parity case
 /// above.
 #[test]
 fn doctor_flags_a_memory_sandbox_it_cannot_vouch_for() {
@@ -298,7 +346,7 @@ hog :: service(manual) {
     for fragment in [
         "tight",
         "sets a memory ceiling",
-        "--managed",
+        "only the daemon",
         "`afk @host doctor`",
     ] {
         assert!(jail.contains(fragment), "{fragment}: {jail}");
@@ -306,8 +354,7 @@ hog :: service(manual) {
     assert!(!jail.starts_with('✓'), "{jail}");
     assert_eq!(
         row("memory"),
-        "✓ memory   runs are not capped: afkd makes cgroups only when its service unit \
-         starts it with --managed"
+        "✓ memory   runs are not capped: only the daemon gives each run a scope of its own"
     );
     assert!(
         out.contains("could not be determined"),
@@ -376,11 +423,12 @@ fn a_remote_doctor_of_a_config_nested_to_the_bound_matches_the_local_one() {
         &[&format!("@127.0.0.1:{port}"), "doctor"],
     );
     assert_eq!(
-        (remote_code, &remote_out),
-        (local_code, &local_out),
-        "the remote report is the local one;\nlocal stderr=\n{local_err}\n\
+        (remote_code, without_memory_row(&remote_out)),
+        (local_code, without_memory_row(&local_out)),
+        "the remote report is the local one, bar its memory row;\nlocal stderr=\n{local_err}\n\
          remote stderr=\n{remote_err}"
     );
+    assert_memory_rows("nested", &local_out, &remote_out);
     assert_eq!(local_code, Some(0), "stdout=\n{local_out}");
     assert!(remote_out.contains("✓ ready"), "stdout=\n{remote_out}");
 

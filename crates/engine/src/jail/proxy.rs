@@ -934,4 +934,11 @@ impl RemoteLeaves for ChannelLeaves {
             _ => Err(WRONG_REPLY.to_owned()),
         }
     }
+
+    fn released(&self, leaf: u64) -> Result<(), String> {
+        match self.client.ask(Ask::LeafReleased { leaf })? {
+            Reply::Released(released) => released,
+            _ => Err(WRONG_REPLY.to_owned()),
+        }
+    }
 }

@@ -172,7 +172,7 @@ On a box that has neither, the same config reports the gap instead — and exits
 ```text
 ✗ claude  `claude` was not found on PATH
 ✗ jail    repo_only  → no confinement backend on this host
-✓ memory  runs are not capped: its unit afkd.service does not set Delegate=yes, so afkd may not make cgroups under it
+✓ memory  runs are not capped: afkd is not running in a systemd unit (/)
 
 ✗ not ready — 1 of 3 checks passed (2 failed: claude, jail/repo_only)
 ```

@@ -1,13 +1,16 @@
-//! Live memory-ceiling tests: the real binary as a transient systemd
-//! **user** unit with `Delegate=yes` and `OOMPolicy=continue`, started `--managed`, so its
-//! runs get real cgroups under the unit's own and a real kernel OOM kill.
+//! Live memory-ceiling and run-scope tests: the real binary as a transient systemd **user**
+//! unit, so each of its runs is a transient scope of its own on the same user manager, with a
+//! real `MemoryMax=` and `MemorySwapMax=`, a real kernel OOM kill and a real `BindsTo=` on
+//! the unit (ADR-0058).
 //!
 //! Gated, and loudly skipped when the host cannot: cgroup v2 must offer the memory
-//! controller, the user manager must run a delegated transient unit, and `bwrap` must be
-//! able to confine. The builder's own sandbox has no `/sys` and no user bus, so there these
-//! skip; the hermetic proof is `afkd_system`'s `cgroup`, `subprocess`, `command` and `agent`
-//! tests over a fake tree, and `e2e_doctor` / `e2e_headless` / `e2e_service_sandbox` for the
-//! uncapped verdict through the real daemon.
+//! controller, the user manager must run a transient scope with `OOMPolicy=` and both
+//! ceilings, and `bwrap` must be able to confine. A jail with no `/sys` and no
+//! user bus is such a host; the hermetic proof is `afkd_system`'s `cgroup`,
+//! `subprocess`, `command` and `agent` tests over a fake manager, and `e2e_doctor` /
+//! `e2e_headless` / `e2e_service_sandbox` for the uncapped verdict through the real daemon.
+//! [`the_live_config_is_valid`] is not live: it validates the config every case runs, so the
+//! afk text is checked where the others skip.
 //!
 //! Set **`AFKD_LIVE_MEMORY=require`** to turn each skip into a failure, as
 //! `AFKD_LIVE_SANDBOX=require` does for the bwrap tests. CI sets it, since the runner is the
@@ -24,8 +27,11 @@ use crate::common::*;
 
 const BUDGET: Duration = Duration::from_secs(60);
 
-/// The tight jail's ceilings, as the config writes them and as `memory.max` and
-/// `memory.swap.max` read them.
+/// How long a process a run left behind, or a scope, may take to go once its end is ordered.
+const GONE: Duration = Duration::from_secs(5);
+
+/// The tight jail's ceilings, as the config writes them and as `MemoryMax=` and
+/// `MemorySwapMax=` read them.
 const TIGHT_MEMORY: u64 = 64 << 20;
 const TIGHT_SWAP: u64 = 16 << 20;
 
@@ -34,7 +40,9 @@ const UNIT_MEMORY: u64 = 2 << 30;
 const UNIT_SWAP: u64 = 512 << 20;
 
 /// The config every case runs: a tight jail, a hog that allocates 300M under it, a calm
-/// run beside it, and two that wait, one under the jail and one under no jail at all.
+/// run beside it, two that wait, one under the jail and one under no jail at all, and three
+/// that leave a process behind: `leaver` a backgrounded one, `drained` a detached one after a
+/// step that outlasts a stop, and `keeper` a detached one that ignores `SIGTERM`.
 /// `tail` holds a newline-free stream whole, so the hog needs nothing beyond coreutils.
 ///
 /// Every service keeps its runs (`keep_runs Always`): under the default, `On_Fail`, a clean
@@ -88,6 +96,36 @@ free :: service(manual) {{
     $ sleep 30
   }}
 }}
+
+leaver :: service(manual) {{
+  work_dir "{work}"
+  keep_runs Always
+  on_run proc(run: afkd.Run) {{
+    $ sleep 300 > /dev/null 2>&1 & echo $! > {work}/leaver.pid
+  }}
+}}
+
+drained :: service(manual) {{
+  work_dir "{work}"
+  keep_runs Always
+  on_run proc(run: afkd.Run) {{
+    $ sleep 4
+    $ echo "後 — after the drain"
+    if Err(e) := sh("echo $$ > {work}/drained.pid; exec sleep 300", detached=true, capture=false) {{
+      fail("detached: #{{e.message}}")
+    }}
+  }}
+}}
+
+keeper :: service(manual) {{
+  work_dir "{work}"
+  keep_runs Always
+  on_run proc(run: afkd.Run) {{
+    if Err(e) := sh("echo $$ > {work}/keeper.pid; trap '' TERM; while :; do sleep 1; done", detached=true, capture=false) {{
+      fail("detached: #{{e.message}}")
+    }}
+  }}
+}}
 "#
     )
 }
@@ -135,6 +173,47 @@ fn left(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
 }
 
+/// Whether `check` holds within `budget`, tried every 100 ms.
+fn within(budget: Duration, mut check: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + budget;
+    loop {
+        if check() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether the process `pid` is still there: a zombie is gone, as far as its scope goes.
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            != Some("Z")
+    })
+}
+
+/// The pid a run wrote to `file`, waited for up to [`BUDGET`].
+fn pid_in(file: &Path) -> Option<u32> {
+    let mut pid = None;
+    within(BUDGET, || {
+        pid = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        pid.is_some()
+    });
+    pid
+}
+
+/// `systemctl --user ARGS`'s trimmed stdout, `Err` when it gives no answer within `budget`.
+fn systemctl_user(args: &[&str], budget: Duration) -> Result<String, String> {
+    output_within(Command::new("systemctl").arg("--user").args(args), budget)
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
 /// Why this host cannot run the live cases, or `None` when it can.
 fn unusable() -> Option<String> {
     let controllers =
@@ -142,29 +221,33 @@ fn unusable() -> Option<String> {
     if !controllers.split_whitespace().any(|c| c == "memory") {
         return Some("cgroup v2 offers no memory controller here (or there is no /sys)".into());
     }
-    let delegated = output_within(
+    let scope = output_within(
         Command::new("systemd-run").args([
             "--user",
-            "--wait",
+            "--scope",
             "--quiet",
             "--collect",
             "-p",
-            "Delegate=yes",
+            "OOMPolicy=continue",
+            "-p",
+            "MemoryMax=64M",
+            "-p",
+            "MemorySwapMax=16M",
             "true",
         ]),
         BUDGET,
     );
-    match delegated {
+    match scope {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
             return Some(format!(
-                "the user manager cannot run a delegated transient unit: {}",
+                "the user manager cannot run a capped transient scope: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
         Err(why) => {
             return Some(format!(
-                "the user manager cannot run a delegated transient unit: {why}"
+                "the user manager cannot run a capped transient scope: {why}"
             ));
         }
     }
@@ -196,15 +279,17 @@ fn skip_or_fail(case: &str, why: &str) {
     );
     eprintln!(
         "SKIP e2e_memory_ceiling::{case}: {why}. The hermetic proof is afkd_system's \
-         cgroup/subprocess/command/agent tests over a fake tree."
+         cgroup/subprocess/command/agent tests over a fake manager."
     );
 }
 
-/// One live daemon: a transient user unit holding the real binary, `--managed`, rooted in a
-/// fresh `AFKD_HOME`. Stopped when dropped, so a failing case leaves no unit behind.
+/// One live daemon: a transient user unit holding the real binary, rooted in a fresh
+/// `AFKD_HOME`. Stopped when dropped, so a failing case leaves no unit behind.
 struct Unit {
     name: String,
     home: tempfile::TempDir,
+    /// The daemon's `MainPID` once it was up, which names its scopes: `afkd-<pid>-*`.
+    main_pid: u32,
 }
 
 impl Unit {
@@ -224,21 +309,26 @@ impl Unit {
         let path = std::env::var("PATH").unwrap_or_default();
         // Held from here on, so a `systemd-run` that gives no answer still has its unit
         // stopped, whether or not it got as far as creating it.
-        let unit = Self { name, home };
+        let mut unit = Self {
+            name,
+            home,
+            main_pid: 0,
+        };
         let name = &unit.name;
-        // `TimeoutStopSec` makes systemd escalate to SIGKILL on its own when a stop hangs.
+        // `TimeoutStopSec` makes systemd escalate to SIGKILL on its own when a stop hangs, and
+        // is the bound a restart is measured against. The restart is the unit's, as the
+        // packaged one's is: `Restart=always`, a second after the daemon exits.
         let started = output_within(
             Command::new("systemd-run")
                 .args(["--user", "--quiet", "--collect", "--unit", name.as_str()])
-                .args(["-p", "Delegate=yes", "-p", "OOMPolicy=continue"])
+                .args(["-p", "Restart=always", "-p", "RestartSec=1"])
                 .args(["-p", "TimeoutStopSec=10s"])
                 .args(["-p", &format!("MemoryMax={UNIT_MEMORY}")])
                 .args(["-p", &format!("MemorySwapMax={UNIT_SWAP}")])
                 .args(["-p", &format!("WorkingDirectory={}", work.display())])
                 .arg(format!("--setenv=AFKD_HOME={}", afkd.display()))
                 .arg(format!("--setenv=PATH={path}"))
-                .arg(afkd_path())
-                .arg("--managed"),
+                .arg(afkd_path()),
             BUDGET,
         );
         let started = started.unwrap_or_else(|why| panic!("systemd-run for {name}: {why}"));
@@ -253,11 +343,19 @@ impl Unit {
             unit.name,
             unit.daemon_log()
         );
+        unit.main_pid = unit
+            .main_pid_now(BUDGET)
+            .unwrap_or_else(|why| panic!("{}'s MainPID: {why}", unit.name));
         unit
     }
 
     fn afkd_home(&self) -> PathBuf {
         self.home.path().join("afkd")
+    }
+
+    /// The directory the config's services work in and leave their pid files in.
+    fn work(&self) -> PathBuf {
+        self.home.path().join("work")
     }
 
     fn daemon_log(&self) -> String {
@@ -283,12 +381,8 @@ impl Unit {
     /// `systemctl --user ARGS UNIT`'s trimmed stdout, `Err` when it gives no answer within
     /// `budget`.
     fn try_systemctl(&self, args: &[&str], budget: Duration) -> Result<String, String> {
-        let mut cmd = Command::new("systemctl");
-        cmd.arg("--user")
-            .args(args)
-            .arg(format!("{}.service", self.name));
-        output_within(&mut cmd, budget)
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        let unit = format!("{}.service", self.name);
+        systemctl_user(&[args, &[unit.as_str()]].concat(), budget)
     }
 
     /// [`try_systemctl`](Self::try_systemctl), panicking with the daemon's log when it gives
@@ -302,33 +396,77 @@ impl Unit {
         })
     }
 
-    /// Every run leaf under the unit's `runs/`, with its `memory.max` and `memory.swap.max`;
-    /// `Err` when `systemctl` gives no answer within `budget`.
-    fn leaves(&self, budget: Duration) -> Result<Vec<(PathBuf, u64, u64)>, String> {
-        let group = self.try_systemctl(&["show", "-p", "ControlGroup", "--value"], budget)?;
-        let runs = PathBuf::from(format!("/sys/fs/cgroup{group}/runs"));
-        let read = |path: PathBuf| {
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|text| text.trim().parse::<u64>().ok())
-        };
-        Ok(std::fs::read_dir(runs).map_or_default(|entries| {
-            entries
-                .flatten()
-                .filter(|e| e.path().is_dir())
-                .filter_map(|e| {
-                    let dir = e.path();
-                    let memory = read(dir.join("memory.max"))?;
-                    let swap = read(dir.join("memory.swap.max"))?;
-                    Some((dir, memory, swap))
-                })
-                .collect()
-        }))
+    /// The unit's `MainPID` now, which a restart changes; `Err` when `systemctl` gives no
+    /// answer within `budget` or the unit has no main process.
+    fn main_pid_now(&self, budget: Duration) -> Result<u32, String> {
+        let pid = self.try_systemctl(&["show", "-p", "MainPID", "--value"], budget)?;
+        match pid.parse::<u32>() {
+            Ok(pid) if pid != 0 => Ok(pid),
+            _ => Err(format!("no main process: {pid:?}")),
+        }
+    }
+
+    /// Every run scope of the daemon whose `MainPID` was `main_pid`, loaded in the user
+    /// manager, with its `MemoryMax=` and `MemorySwapMax=`; `Err` when `systemctl` gives no
+    /// answer within `budget`.
+    fn scopes_of(main_pid: u32, budget: Duration) -> Result<Vec<(String, u64, u64)>, String> {
+        let mut scopes = Vec::new();
+        for name in Self::scope_names(main_pid, budget)? {
+            let shown = systemctl_user(
+                &["show", "-p", "MemoryMax", "-p", "MemorySwapMax", &name],
+                budget,
+            )?;
+            let property = |key: &str| {
+                shown
+                    .lines()
+                    .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+                    .and_then(|value| value.parse::<u64>().ok())
+            };
+            // A scope that went between the listing and the read has no ceilings to give.
+            if let (Some(memory), Some(swap)) = (property("MemoryMax"), property("MemorySwapMax")) {
+                scopes.push((name, memory, swap));
+            }
+        }
+        Ok(scopes)
+    }
+
+    /// [`scopes_of`](Self::scopes_of) this daemon's first life.
+    fn scopes(&self, budget: Duration) -> Result<Vec<(String, u64, u64)>, String> {
+        Self::scopes_of(self.main_pid, budget)
+    }
+
+    /// Whether no scope of the daemon whose `MainPID` was `main_pid` is loaded, within `budget`.
+    fn no_scope_of(main_pid: u32, budget: Duration) -> bool {
+        within(budget, || {
+            Self::scope_names(main_pid, SEEN_BUDGET).is_ok_and(|names| names.is_empty())
+        })
+    }
+
+    /// The names of the run scopes of the daemon whose `MainPID` was `main_pid` that are loaded
+    /// in the user manager; `Err` when `systemctl` gives no answer within `budget`.
+    fn scope_names(main_pid: u32, budget: Duration) -> Result<Vec<String>, String> {
+        let pattern = format!("afkd-{main_pid}-*");
+        let listing = systemctl_user(
+            &[
+                "list-units",
+                "--all",
+                "--plain",
+                "--no-legend",
+                "--type=scope",
+                &pattern,
+            ],
+            budget,
+        )?;
+        Ok(listing
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// What a failing case saw, for its message: for each of `services` every
     /// `runs/<service>/*/run.log` and `afk runs <service>`, then `daemon.log` and the run
-    /// leaves. Each call it makes is bounded by [`SEEN_BUDGET`] and a failure of one is
+    /// scopes. Each call it makes is bounded by [`SEEN_BUDGET`] and a failure of one is
     /// printed in its place, so this never hangs or panics.
     fn seen(&self, services: &[&str]) -> String {
         use std::fmt::Write as _;
@@ -382,11 +520,11 @@ impl Unit {
             let _ = writeln!(out, "--- afk runs {service}:\n{listing}");
         }
         let _ = writeln!(out, "--- daemon.log:\n{}", self.daemon_log());
-        let leaves = match self.leaves(SEEN_BUDGET) {
-            Ok(leaves) => format!("{leaves:?}"),
+        let scopes = match self.scopes(SEEN_BUDGET) {
+            Ok(scopes) => format!("{scopes:?}"),
             Err(why) => why,
         };
-        let _ = writeln!(out, "--- leaves: {leaves}");
+        let _ = writeln!(out, "--- scopes: {scopes}");
         out
     }
 
@@ -488,6 +626,20 @@ impl Drop for Unit {
     }
 }
 
+/// Not live: the config every case runs is valid afk, so a slip in its text reddens the
+/// builder and not only the one host that runs the cases.
+#[test]
+fn the_live_config_is_valid() {
+    let dir = dir_with_config(&config(Path::new("/var/tmp/afkd-live-work")));
+    let out = run_subcommand(dir.path(), "validate");
+    assert!(
+        out.status.success(),
+        "afk validate refused the config:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Two runs under the tight jail at once; the one that allocates past its 64M is
 /// OOM-killed alone, its run.log names the OOM and its trace keeps the whole reason, the
 /// other finishes, and the daemon stays up.
@@ -500,7 +652,7 @@ fn one_run_over_its_ceiling_dies_alone() {
     let log = unit.daemon_log();
     assert!(
         log.contains("memory: each run capped at"),
-        "a delegated unit caps its runs; daemon.log:\n{log}"
+        "a daemon under a user manager caps its runs; daemon.log:\n{log}"
     );
     for service in ["hog", "calm"] {
         let out = unit.afkd(&["run", service], BUDGET);
@@ -555,7 +707,7 @@ fn one_run_over_its_ceiling_dies_alone() {
     );
 }
 
-/// Live: a leaf carries both ceilings, so a run cannot swap past its memory one;
+/// Live: a scope carries both ceilings, so a run cannot swap past its memory one;
 /// and a run under no jail gets the default, 80 % of the unit's own caps or less. The hog's
 /// trace keeps the whole OOM reason.
 #[test]
@@ -570,32 +722,32 @@ fn a_run_cannot_swap_past_its_ceiling() {
     }
     let services = ["held", "free", "hog"];
     let deadline = Instant::now() + BUDGET;
-    // The deadline is checked before each call, so a second leaf that never comes ends the
+    // The deadline is checked before each call, so a second scope that never comes ends the
     // wait with the last real listing for the asserts below, not with a call starved of
     // time and reported as a hang.
-    let mut leaves = Vec::new();
+    let mut scopes = Vec::new();
     while left(deadline) >= MIN_CALL {
-        leaves = unit.leaves(left(deadline)).unwrap_or_else(|why| {
-            panic!("listing the run leaves: {why}\n{}", unit.seen(&services))
+        scopes = unit.scopes(left(deadline)).unwrap_or_else(|why| {
+            panic!("listing the run scopes: {why}\n{}", unit.seen(&services))
         });
-        if leaves.len() >= 2 {
+        if scopes.len() >= 2 {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(
-        leaves
+        scopes
             .iter()
             .any(|(_, memory, swap)| (*memory, *swap) == (TIGHT_MEMORY, TIGHT_SWAP)),
-        "the jailed run's leaf carries both of its ceilings: {leaves:?}\n{}",
+        "the jailed run's scope carries both of its ceilings: {scopes:?}\n{}",
         unit.seen(&services)
     );
-    let free = leaves
+    let free = scopes
         .iter()
         .find(|(_, memory, _)| *memory != TIGHT_MEMORY)
         .unwrap_or_else(|| {
             panic!(
-                "no default-capped leaf: {leaves:?}\n{}",
+                "no default-capped scope: {scopes:?}\n{}",
                 unit.seen(&services)
             )
         });
@@ -616,7 +768,7 @@ fn a_run_cannot_swap_past_its_ceiling() {
     if swap_total == 0 {
         eprintln!(
             "NOTE e2e_memory_ceiling::a_run_cannot_swap_past_its_ceiling: this host has no \
-             swap, so the swap half is vacuous here; the leaf's memory.swap.max is still read"
+             swap, so the swap half is vacuous here; the scope's MemorySwapMax is still read"
         );
     }
     let out = unit.afkd(&["run", "hog"], BUDGET);
@@ -632,5 +784,126 @@ fn a_run_cannot_swap_past_its_ceiling() {
         "active",
         "the unit survived\n{}",
         unit.seen(&services)
+    );
+}
+
+/// Live: a run that backgrounds a process and ends has none left, since its scope is killed
+/// with it, and no scope of the daemon is left loaded.
+#[test]
+fn a_run_that_leaves_a_process_behind_has_none_left_once_it_ends() {
+    if !live("a_run_that_leaves_a_process_behind_has_none_left_once_it_ends") {
+        return;
+    }
+    let unit = Unit::start();
+    let out = unit.afkd(&["run", "leaver"], BUDGET);
+    assert!(out.status.success(), "afk run leaver: {out:?}");
+    let runs = unit.wait_for_outcome("leaver", "ok");
+    assert!(
+        runs.lines().nth(1).is_some_and(|row| row.ends_with("ok")),
+        "leaver's run is ok; afk runs leaver said:\n{runs}\n{}",
+        unit.seen(&["leaver"])
+    );
+    let pid = pid_in(&unit.work().join("leaver.pid"))
+        .unwrap_or_else(|| panic!("the run wrote no pid\n{}", unit.seen(&["leaver"])));
+    assert!(
+        within(GONE, || !alive(pid)),
+        "the process the run left behind (pid {pid}) outlived it\n{}",
+        unit.seen(&["leaver"])
+    );
+    assert!(
+        Unit::no_scope_of(unit.main_pid, GONE),
+        "a run scope is still loaded\n{}",
+        unit.seen(&["leaver"])
+    );
+}
+
+/// Live: a stop of the unit lets the run in flight finish, and its last steps are still given
+/// a scope of their own while the unit drains; then every scope goes with the unit, the
+/// process the run detached among them.
+#[test]
+fn stopping_the_unit_finishes_the_run_in_flight_then_stops_every_scope() {
+    if !live("stopping_the_unit_finishes_the_run_in_flight_then_stops_every_scope") {
+        return;
+    }
+    let unit = Unit::start();
+    let out = unit.afkd(&["run", "drained"], BUDGET);
+    assert!(out.status.success(), "afk run drained: {out:?}");
+    let first = within(BUDGET, || {
+        unit.scopes(SEEN_BUDGET)
+            .is_ok_and(|scopes| !scopes.is_empty())
+    });
+    assert!(
+        first,
+        "the run's first step never got a scope\n{}",
+        unit.seen(&["drained"])
+    );
+
+    unit.systemctl(&["stop"], BUDGET);
+
+    let after = unit.run_log_with("drained", "後 — after the drain");
+    assert!(
+        after.is_some(),
+        "the run in flight finished its steps through the stop\n{}",
+        unit.seen(&["drained"])
+    );
+    let pid = pid_in(&unit.work().join("drained.pid"))
+        .unwrap_or_else(|| panic!("the run detached nothing\n{}", unit.seen(&["drained"])));
+    assert!(
+        within(Duration::from_secs(10), || !alive(pid)),
+        "the process the run detached (pid {pid}) outlived the unit\n{}",
+        unit.seen(&["drained"])
+    );
+    assert!(
+        Unit::no_scope_of(unit.main_pid, Duration::from_secs(10)),
+        "a scope of the stopped daemon is still loaded\n{}",
+        unit.seen(&["drained"])
+    );
+}
+
+/// Live: a run leaves a detached process that ignores `SIGTERM`, and the unit's daemon is told
+/// to end: systemd restarts it at once, well inside the unit's `TimeoutStopSec`, since the
+/// process is in a scope that dies with the daemon and not in the unit's own cgroup, which
+/// systemd would wait on until the stop timeout.
+#[test]
+fn a_restart_is_immediate_though_a_run_left_a_process_behind() {
+    if !live("a_restart_is_immediate_though_a_run_left_a_process_behind") {
+        return;
+    }
+    let unit = Unit::start();
+    let out = unit.afkd(&["run", "keeper"], BUDGET);
+    assert!(out.status.success(), "afk run keeper: {out:?}");
+    let pid = pid_in(&unit.work().join("keeper.pid"))
+        .unwrap_or_else(|| panic!("the run kept nothing\n{}", unit.seen(&["keeper"])));
+    assert!(alive(pid), "the kept process runs");
+
+    let asked = Instant::now();
+    unit.systemctl(&["kill", "--kill-whom=main", "--signal=SIGTERM"], BUDGET);
+    let restarted = within(GONE, || {
+        unit.main_pid_now(SEEN_BUDGET)
+            .is_ok_and(|now| now != unit.main_pid)
+    });
+    assert!(
+        restarted,
+        "no new main process within {GONE:?}\n{}",
+        unit.seen(&["keeper"])
+    );
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "the restart waited out the stop timeout: {:?}",
+        asked.elapsed()
+    );
+    assert!(
+        within(GONE, || !alive(pid)),
+        "the process the run kept (pid {pid}) outlived its daemon\n{}",
+        unit.seen(&["keeper"])
+    );
+    let answers = within(BUDGET, || {
+        unit.try_afkd(&["status"], SEEN_BUDGET)
+            .is_ok_and(|out| out.status.success())
+    });
+    assert!(
+        answers,
+        "the restarted daemon does not answer\n{}",
+        unit.seen(&["keeper"])
     );
 }

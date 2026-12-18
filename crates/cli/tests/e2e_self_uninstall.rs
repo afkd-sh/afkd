@@ -375,7 +375,7 @@ fn seeded() -> Option<(Sandbox, Daemon)> {
     let units = home.join(".config/systemd/user");
     write(
         &units.join("afkd.service"),
-        "[Unit]\nDescription=afkd\n\n[Service]\nExecStart=%h/.local/bin/afkd --managed\nRestart=always\n",
+        "[Unit]\nDescription=afkd\n\n[Service]\nExecStart=%h/.local/bin/afkd\nRestart=always\n",
     );
     std::fs::create_dir_all(units.join("default.target.wants")).expect("mk wants");
     std::os::unix::fs::symlink(

@@ -1099,23 +1099,23 @@ mod tests {
             Ok(r#"{"ok":true}"#.to_owned())
         );
 
-        // Through a capped chokepoint: the action's child marks its own leaf killed, as the
+        // Through a capped chokepoint: the action's child marks its own scope killed, as the
         // kernel would, and goes without answering, so the action's error names the OOM.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let (tree, runs, _) = fake::capped(
+        let (scopes, runs, _) = fake::capped(
             &tmp.path().join("cgroup"),
             Ceiling {
                 memory: 256 << 20,
                 swap: 0,
             },
         )
-        .expect("the fake tree");
+        .expect("the fake scopes");
         let body = format!(
             "#!/bin/sh\nIFS= read -r request\nfor d in '{}'/*/; do echo 'oom_kill 1' > \"$d/memory.events\"; done\nexit 137\n",
             runs.display()
         );
         let providers = installed(&tmp.path().join("plugins"), &body);
-        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(tree)));
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(scopes)));
         let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
             .with_call_deadline(Duration::from_secs(5));
         let end = adapter

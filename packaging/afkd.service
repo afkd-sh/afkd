@@ -1,20 +1,27 @@
-# Reference template. Put both binaries, `afk` (every command) and `afkd` (the daemon),
-# in /usr/local/bin, then copy this to /etc/systemd/system/afkd.service, edit the marked
-# lines, then: systemctl daemon-reload && systemctl enable --now afkd
-# Reload config: systemctl reload afkd
-# Logs: journalctl -u afkd -f -o cat | jq .   — under a daemon this is afkd's own
-#   step-by-step narration (each run's tree of steps, and faults), the live tail of
+# Reference template: a **user** unit of the `afkd` user, so afkd and every run's scope sit on
+# one service manager (ADR-0058). Put both binaries, `afk` (every command) and `afkd` (the
+# daemon), in /usr/local/bin, then, as root:
+#   useradd --system --create-home --home-dir /var/lib/afkd afkd
+#   loginctl enable-linger afkd          # the user's manager starts at boot, with no login
+# copy this to /var/lib/afkd/.config/systemd/user/afkd.service (owned by afkd), edit the
+# marked lines, make /etc/afkd/afkd.env readable by afkd (`chown root:afkd` and `chmod 0640`,
+# see EnvironmentFile= below), then:
+#   systemctl --user -M afkd@ daemon-reload
+#   systemctl --user -M afkd@ enable --now afkd
+# Reload config: systemctl --user -M afkd@ reload afkd
+# Logs, as root: journalctl _SYSTEMD_USER_UNIT=afkd.service -f -o cat | jq .
+#   (not --user-unit, which matches the caller's own uid). Under a daemon this is afkd's
+#   own step-by-step narration (each run's tree of steps, and faults), the live tail of
 #   what each service is doing. Each JSON record's `message` is one indented tree line,
 #   readable with jq -r '"[\(.service)] \(.message)"'. Each run's *verbatim* agent/command
 #   transcript is not on the journal (ADR-0059); it lives complete in that run's run.log,
 #   under the service's run dir.
-# Any already-installed copy of this unit needs this same header edit.
+# An install of the old system unit moves to this one: docs/cli.md, "Running under a
+# service manager".
 
 [Unit]
 Description=afkd, self-running AI agent supervisor
 Documentation=https://afkd.sh
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=simple
@@ -26,30 +33,22 @@ Type=simple
 # usable. Note it does NOT set $HOME: a deployment whose worker is codex still needs
 # HOME= too, because the codex provider reads the real $HOME for ~/.codex regardless of
 # afkd's own anchors. Put secrets (API keys, tokens) in the EnvironmentFile, not the
-# committed config.
-User=afkd
-Group=afkd
+# committed config. The afkd user's own manager reads that file, not root, so it must be
+# readable by the afkd user: `chown root:afkd /etc/afkd/afkd.env && chmod 0640
+# /etc/afkd/afkd.env`. A file only root can read is skipped silently because of the `-`,
+# and every `@{env:…}` then fails the config.
 Environment=AFKD_HOME=/var/lib/afkd
 EnvironmentFile=-/etc/afkd/afkd.env
 
-# --managed tells afkd that this unit started it, the one thing that lets it sweep its
-# cgroup empty at exit (ADR-0058) and make a cgroup for each run below. A hand-run or test
-# afkd never does either.
-ExecStart=/usr/local/bin/afkd --managed --log-format json
+# afkd starts each command and agent as a scope of its own on this user's manager, bound
+# to this unit (ADR-0058), at its jail's memory and swap ceiling (`memory "8G"`, `swap
+# "1G"`) or else 80 % of what afkd may use. At it the kernel OOM-kills the run's largest
+# process alone, not its whole scope; afkd and every other run carry on, and whatever a run
+# leaves behind dies with its scope. A system unit with a non-root User= runs uncapped,
+# since the system manager refuses a user's scopes: afkd says so at start and in
+# `afk doctor`.
+ExecStart=/usr/local/bin/afkd --log-format json
 ExecReload=/bin/kill -HUP $MAINPID
-
-# Each run's memory ceiling. afkd moves itself into daemon/ and starts each command and
-# agent in a cgroup of its own under runs/, with the memory and swap ceiling of its
-# jail (`memory "8G"`, `swap "1G"`) or else 80 % of what this unit may use. A run that
-# reaches it is OOM-killed alone; afkd and every other run carry on. afkd reads this
-# setting from systemd at start: without it, runs go uncapped, a jail that sets a
-# ceiling refuses its steps, and afkd says so at start and in `afk doctor`. Do not add
-# ProtectControlGroups=yes, which makes that tree read-only.
-Delegate=yes
-# A run killed at its ceiling also counts in this unit's own memory.events, and the
-# default OOMPolicy=stop would then stop afkd with every run in flight. afkd caps runs
-# only when systemd reports this value.
-OOMPolicy=continue
 
 # Relaunch on a clean exit (the `afkd_quit` self-update drains and exits 0) and on
 # a crash, but never after an explicit `systemctl stop` (systemd does not restart an
@@ -71,17 +70,18 @@ RestartSec=10
 TimeoutStopSec=300
 
 NoNewPrivileges=true
-ProtectSystem=strict
-ReadWritePaths=/var/lib/afkd
-PrivateTmp=true
+# No ProtectSystem=, ReadWritePaths= or PrivateTmp= here: in a *user* unit they imply
+# PrivateUsers=, which puts afkd in a user namespace and needs the host to allow unprivileged
+# ones, or the unit does not start. The afkd user owns nothing but /var/lib/afkd, which is
+# what those lines would have protected.
 # The fd ceiling. afkd's steady state is single-digit fds, and every inbound control
 # connection adds to it. The accept loops survive hitting the ceiling (they back off and
 # keep accepting), and this is the headroom that keeps them from having to.
 LimitNOFILE=8192
-# A cap on afkd and all its runs together; with it set, a run with no ceiling of its own
-# is capped at half of it.
+# A cap on afkd itself, which also sets the default for the runs: a run with no ceiling of
+# its own is capped at 80 % of it.
 # MemoryMax=8G
 # CPUQuota=400%
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

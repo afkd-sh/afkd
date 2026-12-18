@@ -562,7 +562,7 @@ kick :: service(manual) {
                 None,
                 Some(Arc::clone(&observer)),
                 LogFormat::Console,
-                MemoryCeilings::unmanaged(),
+                MemoryCeilings::undetected(),
             );
             let Ok(FirstBuild::Ready {
                 process_groups,

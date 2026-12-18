@@ -180,10 +180,6 @@ fn write_afkd_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     header(out, "OPTIONS")?;
     for (label, desc) in [
         (
-            "--managed",
-            "Under a process manager: sweep the daemon's own control group at exit. The packaged unit sets it; never type it by hand.",
-        ),
-        (
             "--log-format",
             "console (default) or json: afkd's own log records, on stdout and in daemon.log.",
         ),
@@ -2209,7 +2205,7 @@ mod tests {
         }
         assert_eq!(
             labels(&text, "OPTIONS"),
-            ["--managed", "--log-format", "-h, --help", "-V, --version"]
+            ["--log-format", "-h, --help", "-V, --version"]
         );
         assert_eq!(
             text.lines().last(),

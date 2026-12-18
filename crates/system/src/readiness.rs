@@ -193,35 +193,33 @@ fn probe_confinable(
             "no confinement needed for this policy".to_owned(),
         );
     };
-    let capped = match (ceilings, resolved.memory, resolved.swap) {
-        (_, None, None) => String::new(),
-        (MemoryCeilings::Uncapped { reason, cause }, ..) => {
-            return match cause {
+    let capped =
+        match (ceilings, resolved.memory, resolved.swap) {
+            (_, None, None) => String::new(),
+            (MemoryCeilings::Uncapped { reason, cause }, ..) => return match cause {
                 UncappedCause::Host => (
                     ProbeOutcome::NotReady,
                     format!("sets a memory ceiling, but afkd cannot make cgroups here: {reason}"),
                 ),
-                UncappedCause::Unmanaged => (
+                UncappedCause::Undetected => (
                     ProbeOutcome::Indeterminate,
-                    "sets a memory ceiling; only a daemon its service unit starts with \
-                     --managed makes cgroups, so this pass cannot tell — `afk @host doctor` \
-                     asks the running daemon"
+                    "sets a memory ceiling; only the daemon gives each run a scope of its own, \
+                     so this pass cannot tell — `afk @host doctor` asks the running daemon"
                         .to_owned(),
                 ),
+            },
+            (MemoryCeilings::Capped(scopes), memory, swap) => {
+                let default = scopes.default_ceiling();
+                format!(
+                    ", memory capped at {} and swap at {}",
+                    format_size(memory.unwrap_or(default.memory)),
+                    format_size(swap.unwrap_or(default.swap))
+                )
             }
-        }
-        (MemoryCeilings::Capped(tree), memory, swap) => {
-            let default = tree.default_ceiling();
-            format!(
-                ", memory capped at {} and swap at {}",
-                format_size(memory.unwrap_or(default.memory)),
-                format_size(swap.unwrap_or(default.swap))
-            )
-        }
-        (MemoryCeilings::Remote(_), ..) => {
-            ", memory capped by the daemon that runs this jail".to_owned()
-        }
-    };
+            (MemoryCeilings::Remote(_), ..) => {
+                ", memory capped by the daemon that runs this jail".to_owned()
+            }
+        };
     match confiner {
         Some(confiner) => match confiner.confine(&resolved) {
             Ok(_plan) => (
@@ -707,7 +705,7 @@ mod tests {
             (ProbeOutcome, &'a str),
         );
         let tmp = tempfile::tempdir().expect("tempdir");
-        let (tree, _, _) = fake::capped(
+        let (scopes, _, _) = fake::capped(
             tmp.path(),
             Ceiling {
                 memory: 14 << 30,
@@ -715,14 +713,14 @@ mod tests {
             },
         )
         .unwrap();
-        let host_reason = "its unit afkd.service does not set Delegate=yes, so afkd may not \
-                           make cgroups under it";
+        let host_reason = "systemd 252 cannot set OOMPolicy= on a scope; afkd needs 253 or \
+                           newer to cap runs";
         let host = MemoryCeilings::Uncapped {
             reason: host_reason.into(),
             cause: UncappedCause::Host,
         };
-        let capped = MemoryCeilings::Capped(tree);
-        let unmanaged = MemoryCeilings::unmanaged();
+        let capped = MemoryCeilings::Capped(scopes);
+        let undetected = MemoryCeilings::undetected();
         let rejected = "the confinement backend cannot confine this policy here: confinement \
                         failed: cannot honor on this platform";
         let unconfinable = "no confinement backend on this host";
@@ -743,12 +741,11 @@ mod tests {
                 (NotReady, unconfinable),
             ),
             (
-                &unmanaged,
+                &undetected,
                 Some(&AlwaysConfines),
                 Indeterminate,
-                "sets a memory ceiling; only a daemon its service unit starts with --managed \
-                 makes cgroups, so this pass cannot tell — `afk @host doctor` asks the running \
-                 daemon"
+                "sets a memory ceiling; only the daemon gives each run a scope of its own, so \
+                 this pass cannot tell — `afk @host doctor` asks the running daemon"
                     .into(),
                 (Ready, confinable),
             ),

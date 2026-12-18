@@ -1262,18 +1262,18 @@ role = "worker"
     #[test]
     fn an_oom_killed_plugin_names_its_ceiling() {
         // A worker plugin its cgroup ceiling killed faults with the OOM, not with the exit
-        // code a confiner would have made of the kill; the fake tree's `memory.events`,
+        // code a confiner would have made of the kill; the fake scope's `memory.events`,
         // which the plugin itself marks, stands in for the kernel's.
         use afkd_system::cgroup::{fake, Ceiling, MemoryCeilings};
         let tmp = tempfile::tempdir().expect("tempdir");
-        let (tree, runs, _) = fake::capped(
+        let (scopes, runs, _) = fake::capped(
             &tmp.path().join("cgroup"),
             Ceiling {
                 memory: 512 << 20,
                 swap: 0,
             },
         )
-        .expect("the fake tree");
+        .expect("the fake scopes");
         let decl = plugin_dir(
             tmp.path(),
             &format!(
@@ -1281,7 +1281,7 @@ role = "worker"
                 runs.display()
             ),
         );
-        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(tree)));
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(scopes)));
         let worker = PluginWorker::new(&decl, BTreeMap::new(), Arc::clone(&groups));
         match worker.run(&adversarial_task(tmp.path())) {
             Err(WorkerError::Unavailable(sentence)) => assert!(

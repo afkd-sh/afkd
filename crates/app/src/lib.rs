@@ -645,7 +645,7 @@ pub(crate) fn build_hermetic(
 /// come from its manifest as data; its executable is never spawned to ask.
 ///
 /// `ceilings` is what the process answering caps runs with: the daemon's own for `afk
-/// @host doctor`, [`MemoryCeilings::unmanaged`] for a local pass, which cannot tell what
+/// @host doctor`, [`MemoryCeilings::undetected`] for a local pass, which cannot tell what
 /// the host's daemon can do. Each sandbox's ceiling is judged against it, and the report
 /// ends with its `memory` row. `joined` says whether the machine is joined to afkd.sh, which
 /// decides whether the services of `instances on({…})` run on it: each does not on a daemon of
@@ -4116,7 +4116,7 @@ mod tests {
             None,
             None,
             LogFormat::Console,
-            MemoryCeilings::unmanaged(),
+            MemoryCeilings::undetected(),
         )
         .expect("first build")
         {
@@ -4151,7 +4151,7 @@ mod tests {
             None,
             None,
             LogFormat::Console,
-            MemoryCeilings::unmanaged(),
+            MemoryCeilings::undetected(),
         )
         .expect("first build")
         else {
@@ -4209,7 +4209,7 @@ mod tests {
             None,
             None,
             LogFormat::Console,
-            MemoryCeilings::unmanaged(),
+            MemoryCeilings::undetected(),
         )
         .expect("first build")
         {

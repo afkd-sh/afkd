@@ -1216,11 +1216,41 @@ fn a_left_is_forwarded_and_gives_the_daemons_oom_ceiling() {
 }
 
 #[test]
+fn a_release_is_forwarded_as_its_own_ask_and_not_as_a_left() {
+    let (released, up) = leaves_answered(Reply::Released(Ok(())), Vec::new(), |leaves| {
+        leaves.released(5)
+    });
+    assert!(
+        matches!(
+            up,
+            Up::Ask {
+                id: 1,
+                ask: Ask::LeafReleased { leaf: 5 }
+            }
+        ),
+        "{up:?}"
+    );
+    assert_eq!(released, Ok(()));
+    let (refused, _) = leaves_answered(
+        Reply::Released(Err("unknown leaf 5".to_owned())),
+        Vec::new(),
+        |leaves| leaves.released(5),
+    );
+    assert_eq!(refused.unwrap_err(), "unknown leaf 5");
+    let (wrong, _) = leaves_answered(Reply::Ack, Vec::new(), |leaves| leaves.released(5));
+    assert_eq!(
+        wrong.unwrap_err(),
+        "the daemon answered with a reply of the wrong kind"
+    );
+}
+
+#[test]
 fn leaves_of_a_daemon_that_goes_away_fail_with_the_lost_link() {
     let rig = Rig::new(Some(40));
     let leaves = ChannelLeaves::new(lost(&rig));
     assert_eq!(leaves.enter("run1", (None, None)).unwrap_err(), LOST);
     assert_eq!(leaves.left(1).unwrap_err(), LOST);
+    assert_eq!(leaves.released(1).unwrap_err(), LOST);
 }
 
 // ---- skills ---------------------------------------------------------------------------

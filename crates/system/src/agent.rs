@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn an_oom_killed_agent_says_so_in_the_runs_log() {
         let dir = tempfile::TempDir::new().unwrap();
-        let (tree, runs, _steer) = fake::capped(
+        let (scopes, runs, _steer) = fake::capped(
             dir.path(),
             Ceiling {
                 memory: 7 << 30,
@@ -153,7 +153,7 @@ mod tests {
             },
         )
         .unwrap();
-        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(tree)));
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(scopes)));
         let captured = RecordingSink::shared();
         let task = WorkerTask {
             run_token: "groom/261024-0101".into(),

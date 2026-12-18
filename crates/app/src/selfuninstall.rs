@@ -2067,10 +2067,7 @@ mod tests {
                 true,
             ),
             ("[Service]\nExecStart=@/usr/bin/afkd afkd\n", true),
-            (
-                "[Service]\nExecStart = /opt/afkd/bin/afkd --managed\n",
-                true,
-            ),
+            ("[Service]\nExecStart = /opt/afkd/bin/afkd\n", true),
             ("[Service]\nExecStart=/usr/bin/afkd-helper\n", false),
             ("[Service]\nExecStart=/opt/afkdx\n", false),
             (
@@ -2093,7 +2090,7 @@ mod tests {
         let units = layout.user_unit_dir.clone().expect("a unit dir");
         write(
             &units.join("afkd.service"),
-            "[Service]\nExecStart=%h/.local/bin/afkd --managed\n",
+            "[Service]\nExecStart=%h/.local/bin/afkd\n",
         );
         write(
             &units.join("afkd.service.d/override.conf"),
@@ -2112,7 +2109,7 @@ mod tests {
         let system = &layout.system_unit_dirs[0];
         write(
             &system.join("afkd.service"),
-            "[Service]\nUser=afkd\nExecStart=/usr/local/bin/afkd --managed\n",
+            "[Service]\nUser=afkd\nExecStart=/usr/local/bin/afkd\n",
         );
 
         let survey = survey_at(layout.clone());

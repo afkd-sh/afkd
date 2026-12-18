@@ -493,7 +493,7 @@ impl SocketHost {
             config_path: None,
             plugins_root: PluginsRoot::default(),
             doctor_running: Arc::new(AtomicBool::new(false)),
-            memory_ceilings: MemoryCeilings::unmanaged(),
+            memory_ceilings: MemoryCeilings::undetected(),
             lane_set: OnceLock::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -6401,7 +6401,7 @@ mod tests {
             crate::doctor(
                 &gone,
                 &crate::ProviderRegistry::builtin(),
-                &MemoryCeilings::unmanaged(),
+                &MemoryCeilings::undetected(),
                 false,
             )
             .unwrap_err()
@@ -7689,7 +7689,7 @@ mod tests {
             config_path: None,
             plugins_root: PluginsRoot::default(),
             doctor_running: Arc::new(AtomicBool::new(false)),
-            memory_ceilings: MemoryCeilings::unmanaged(),
+            memory_ceilings: MemoryCeilings::undetected(),
             lane_set: OnceLock::new(),
         }))
     }

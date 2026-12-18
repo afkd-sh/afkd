@@ -130,7 +130,6 @@ pub fn run_headless(
     config_path: &Path,
     format: LogFormat,
     _lock: InstanceLock,
-    managed: bool,
     dialer: Arc<dyn DaemonDialer>,
     joined: Option<&Membership>,
 ) -> Result<Outcome, ConfigError> {
@@ -172,9 +171,9 @@ pub fn run_headless(
     }
 
     // What every child is capped with, fixed for the daemon's life, decided before anything
-    // spawns: a `--managed` daemon its unit delegates a cgroup to moves into `daemon/` and
-    // caps each child under `runs/`; anything else runs uncapped and says why, once.
-    let ceilings = Arc::new(afkd_system::cgroup::detect(managed));
+    // spawns: a daemon that reaches its service manager gives each child a systemd scope of its
+    // own, bound to its unit; anything else runs uncapped and says why, once.
+    let ceilings = Arc::new(afkd_system::cgroup::detect());
     daemon.memory(&ceilings.describe());
 
     // The caller holds the instance lock for the whole run: two daemons would double-run
@@ -762,13 +761,6 @@ pub fn run_headless(
         Shutdown::Forced => ("forced", Outcome::Interrupted),
     };
     reporter.mark_exited(reason);
-
-    // After every drain and reap, a `--managed` daemon kills any straggler in its cgroup tree,
-    // `daemon/` and every run's leaf, so systemd's relaunch is not stalled waiting for it to
-    // empty. Inert without `--managed`, so a manual run never touches a sibling.
-    for pid in afkd_system::cgroup::sweep_cgroup_tree(managed, ceilings.tree_root()) {
-        daemon.swept(pid);
-    }
 
     // The exit, always: the last line names the reason and the code.
     daemon.exit(reason, outcome.exit_code());
@@ -3558,7 +3550,7 @@ mod tests {
             None,
             Some(Arc::clone(observer)),
             LogFormat::Console,
-            afkd_system::cgroup::MemoryCeilings::unmanaged(),
+            afkd_system::cgroup::MemoryCeilings::undetected(),
         )
         .expect("builds")
         {

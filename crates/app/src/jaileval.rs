@@ -4,7 +4,7 @@
 //! [`JailSetup`] arguments. It builds the seams the block's std calls reach, each inside the
 //! confinement it was started under, runs the block the daemon sends over the channel and sends
 //! how it ended. What it cannot do for itself it asks the daemon: the trace, the lanes, the
-//! plugins and the cgroup leaves of its own spawns.
+//! plugins and the run scopes of its own spawns.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -162,7 +162,7 @@ fn serve(args: &[OsString], dialer: Arc<dyn DaemonDialer>) -> Result<(), String>
     let channel = JailChannel::connect(Arc::new(SocketLink::new(stream)))?;
 
     // This process's own spawns run in the jail it was started in, or nest under it when they
-    // are narrower, and ask the daemon for their cgroup leaves.
+    // are narrower, and ask the daemon for their run scopes.
     let confiner = BwrapConfiner::new(afkd_binary(), setup.bwrap.clone());
     let own = setup.own.clone();
     let confiner: Box<dyn Confiner> = match JailNet::from_process_env() {

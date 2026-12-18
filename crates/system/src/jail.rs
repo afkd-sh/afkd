@@ -2,7 +2,7 @@
 //! of a `jailed` block, or of a service's slot with a `jail` setting, in a child `afkd jail-eval`
 //! process under the composed confinement of the scope, so the kernel confines every std call
 //! and not only the `$` lines and agents. The daemon serves the child over a Unix socket with the
-//! engine's jail server: what the child cannot do for itself it asks for, and a cgroup leaf it
+//! engine's jail server: what the child cannot do for itself it asks for, and a scope it
 //! spawns under is made by the daemon.
 //!
 //! The child is told what it must build its seams from as [`JailSetup`] on its command line: the

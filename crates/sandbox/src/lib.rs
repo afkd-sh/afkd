@@ -246,7 +246,7 @@ impl ResolvedPolicy {
     /// at the same path with at least its mode, and each of its variables. A spawn inside a jail
     /// whose policy does needs no confinement of its own, since the jail around it already holds
     /// it to no more than that (ADR-0086 §2). The ceilings are not compared: the chokepoint holds
-    /// a spawn to its own with a cgroup leaf either way.
+    /// a spawn to its own with a scope either way.
     #[must_use]
     pub fn grants_all_of(&self, jail: &Self) -> bool {
         let fs: BTreeMap<&Path, FsMode> = self

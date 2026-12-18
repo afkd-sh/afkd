@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+use afkd_system::cgroup::own_unit;
 use afkd_system::tools::PROXY_COMMAND;
 
 /// Where the release files are published, unless `AFKD_RELEASES_URL` replaces it.
@@ -39,8 +40,9 @@ const SUMS_FILE: &str = "SHA256SUMS";
 /// The tag the nightly release is published under.
 const NIGHTLY_TAG: &str = "nightly";
 
-/// The flag the process manager's unit starts the daemon with; only the run accepts it.
-const MANAGED_FLAG: &str = "--managed";
+/// The `comm` of a service manager, the parent of a daemon its unit runs as the main process:
+/// the system's `systemd` and a user's `systemd --user` both carry it.
+const SERVICE_MANAGER_COMM: &str = "systemd";
 
 /// The file name of the daemon binary, beside the running `afk`.
 const AFKD_BINARY: &str = "afkd";
@@ -209,7 +211,11 @@ pub enum Done {
 /// What self-update does with another process running the binary it replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyKind {
-    /// A daemon a process manager runs: asked to drain, so its manager starts the new binary.
+    /// A daemon a service manager runs as its unit's main process: asked to drain, so its
+    /// manager starts the new binary. Told by its parent being a `systemd` process *and* its
+    /// cgroup being a `.service` unit's: a daemon started by hand and orphaned is
+    /// re-parented to `systemd` too, but keeps its login session's or terminal's `.scope`,
+    /// so it stays [`CopyKind::Other`] and is left running.
     Managed,
     /// Anything else, which nothing would start again: left running the old binary.
     Other,
@@ -676,7 +682,10 @@ fn running_copies(exe: &Path) -> Vec<RunningCopy> {
                 Some((last, rest)) if last.is_empty() => rest.to_vec(),
                 _ => args,
             };
-            let kind = copy_kind(&args)?;
+            let under_manager = parent_of(&entry.path()).is_some_and(is_service_manager)
+                && std::fs::read_to_string(entry.path().join("cgroup"))
+                    .is_ok_and(|cgroup| runs_as_service(&cgroup));
+            let kind = copy_kind(&args, under_manager)?;
             Some(RunningCopy {
                 pid,
                 exe: exe.to_owned(),
@@ -689,16 +698,51 @@ fn running_copies(exe: &Path) -> Vec<RunningCopy> {
     copies
 }
 
-/// What self-update does with a copy run with `args`, or `None` for a daemon's tool proxy,
-/// which belongs to one agent send and ends with it.
-fn copy_kind(args: &[String]) -> Option<CopyKind> {
+/// What self-update does with a copy run with `args`, which a service manager runs as a
+/// `.service` unit's process when `under_manager`, or `None` for a daemon's tool proxy, which
+/// belongs to one agent send and ends with it.
+fn copy_kind(args: &[String], under_manager: bool) -> Option<CopyKind> {
     if args.first().is_some_and(|word| word == PROXY_COMMAND) {
         return None;
     }
-    if args.iter().any(|arg| arg == MANAGED_FLAG) {
-        return Some(CopyKind::Managed);
-    }
-    Some(CopyKind::Other)
+    Some(if under_manager {
+        CopyKind::Managed
+    } else {
+        CopyKind::Other
+    })
+}
+
+/// The parent of the process whose `/proc` entry is `proc_dir`, if `/proc` tells.
+fn parent_of(proc_dir: &Path) -> Option<u32> {
+    std::fs::read_to_string(proc_dir.join("stat"))
+        .ok()
+        .as_deref()
+        .and_then(parent_pid)
+}
+
+/// Whether the process `pid` is a service manager: a process named `systemd`. One that cannot
+/// be read is not.
+fn is_service_manager(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .is_ok_and(|comm| comm.trim_end() == SERVICE_MANAGER_COMM)
+}
+
+/// Whether the process whose `/proc/<pid>/cgroup` body is `cgroup` runs in a `.service` unit,
+/// as a daemon its manager started does, and not in a `.scope` such as a login session's or a
+/// terminal's, which a daemon started by hand keeps when it is re-parented to `systemd`.
+fn runs_as_service(cgroup: &str) -> bool {
+    cgroup
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .and_then(own_unit)
+        .is_some_and(|(_, unit)| unit.ends_with(".service"))
+}
+
+/// The parent's pid in a `/proc/<pid>/stat` line, `pid (comm) state ppid …`. The `comm` may
+/// hold spaces and parentheses, so the fields are read past the last `)`.
+fn parent_pid(stat: &str) -> Option<u32> {
+    let after_comm = &stat[stat.rfind(')')? + 1..];
+    after_comm.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// The HTTP client every request of one update shares.
@@ -1094,39 +1138,94 @@ mod tests {
 
     #[test]
     fn a_copy_is_restarted_reported_or_left_out() {
+        // A daemon a service manager runs is restarted, whatever it was started with.
         for managed in [
-            &["--managed", "--log-format", "json"][..],
-            &["--log-format", "json", "--managed"],
+            &["--log-format", "json"][..],
+            &["--log-format=json", "./daemon.afk"],
+            &[],
         ] {
             assert_eq!(
-                copy_kind(&args(managed)),
+                copy_kind(&args(managed), true),
                 Some(CopyKind::Managed),
-                "{managed:?} runs under a process manager"
+                "{managed:?} runs under a service manager"
             );
         }
+        // One run by hand, or by a test, is reported, flag or no flag.
         for other in [
             &[][..],
             &["top"],
-            &["--managed=1"],
+            &["--log-format", "json"],
             &["./daemon.afk"],
             &["./tool-proxy.afk"],
             &["--log-format", "json", "tool-proxy", "/tmp/s"],
         ] {
             assert_eq!(
-                copy_kind(&args(other)),
+                copy_kind(&args(other), false),
                 Some(CopyKind::Other),
                 "{other:?} is reported, not restarted"
             );
         }
+        // A daemon's tool proxy is left out, whoever started it.
         for proxy in [
             &["tool-proxy", "/tmp/afkd-tools-x 日本/s"][..],
             &["tool-proxy"],
         ] {
-            assert_eq!(
-                copy_kind(&args(proxy)),
-                None,
-                "{proxy:?} is a daemon's tool proxy, left out"
-            );
+            for under_manager in [false, true] {
+                assert_eq!(
+                    copy_kind(&args(proxy), under_manager),
+                    None,
+                    "{proxy:?} is a daemon's tool proxy, left out"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_service_units_process_counts_as_managed() {
+        // The user's own manager unit, split so the line holds no address-shaped text.
+        let user = concat!(
+            "0::/user.slice/user-1000.slice/user",
+            "@1000.service/app.slice"
+        );
+        for (cgroup, service) in [
+            // A daemon's unit, system or user, or its `DelegateSubgroup=` leaf.
+            ("0::/system.slice/afkd.service\n".to_owned(), true),
+            (format!("{user}/afkd.service\n"), true),
+            (
+                "0::/system.slice/afkd.service/supervisor\n".to_owned(),
+                true,
+            ),
+            // A hand-run daemon orphaned to systemd keeps its session's or terminal's scope.
+            (
+                "0::/user.slice/user-1000.slice/session-2.scope\n".to_owned(),
+                false,
+            ),
+            (format!("{user}/app-gnome-terminal-1.scope\n"), false),
+            ("0::/\n".to_owned(), false),
+            (
+                "1:name=systemd:/system.slice/afkd.service\n".to_owned(),
+                false,
+            ),
+            (String::new(), false),
+        ] {
+            assert_eq!(runs_as_service(&cgroup), service, "{cgroup:?}");
+        }
+    }
+
+    #[test]
+    fn parent_pid_reads_past_a_comm_with_spaces_and_parens() {
+        for (stat, ppid) in [
+            ("4100 (afkd) S 1 4100 4100 0 -1 4194560", Some(1)),
+            ("4100 (afkd) S 3871 4100 4100 0 -1 4194560", Some(3871)),
+            // A comm may hold spaces, digits and parentheses of its own.
+            ("4100 (a b) 1 (c) S 77 4100 4100 0", Some(77)),
+            ("4100 (日本 (語)) R 9 4100", Some(9)),
+            ("4100 (afkd) S", None),
+            ("4100 (afkd) S x 4100", None),
+            ("4100 afkd S 1", None),
+            ("", None),
+        ] {
+            assert_eq!(parent_pid(stat), ppid, "{stat:?}");
         }
     }
 

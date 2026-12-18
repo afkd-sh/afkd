@@ -3160,8 +3160,7 @@ $ touch never"#;
     /// The words the chokepoint refuses a spawn under a ceiling with on a host with no cgroups.
     const CEILING_REFUSAL: &str =
         "a jail here sets a memory ceiling, but afkd cannot make cgroups: \
-         afkd makes cgroups only when its service unit starts it with --managed; refusing to \
-         spawn uncapped";
+         only the daemon gives each run a scope of its own; refusing to spawn uncapped";
 
     /// A jail with a memory ceiling on a chokepoint that cannot make cgroups starts no child,
     /// and its block runs in the daemon: its `$` line is refused by the chokepoint, as any spawn

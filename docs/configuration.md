@@ -375,9 +375,10 @@ Bubblewrap (`bwrap`) on Linux.
   credential is in, such as `ANTHROPIC_API_KEY`. An entry that is not a variable's name is
   an error.
 - **`memory` and `swap` are ceilings on each command and agent**, counted in 1024s
-  (`"512M"`, `"8G"`; `swap "0"` allows none). Each runs in a cgroup of its own, and one
-  over its ceiling is killed alone: its step fails and its `run.log` says `out of memory`.
-  A step outside any jail gets the default. Where afkd cannot make cgroups, a jail
+  (`"512M"`, `"8G"`; `swap "0"` allows none). Each runs in a systemd scope of its own, and one
+  over its ceiling has its largest process OOM-killed, and only that one, never the daemon or
+  another run: its step ends with `out of memory` in its `run.log`.
+  A step outside any jail gets the default. Where afkd cannot make scopes, a jail
   that sets a ceiling refuses its steps and the rest run uncapped; see [Running under a
   service manager](cli.md#running-under-a-service-manager).
 - **The run's scratch directory is always bound read-write**, in every jail; it is

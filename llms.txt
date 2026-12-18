@@ -53,7 +53,6 @@ afkd [PATH]                               supervise the config headlessly (the s
                                           path); afkd is the daemon alone, and afk takes every
                                           command, script and target below
 afkd [PATH] --log-format json             the same run, one JSON object per log line
-afkd [PATH] --managed                     the same run, declared to be under a process manager
 afk [-v] FILE [ARGS...]                   run a script once in the foreground, no daemon: a
                                           .afk file with a main proc, any service in it
                                           skipped (afk lint names it); every later word
@@ -236,12 +235,13 @@ endpoint on the header line. Every relative age in it is computed on the answeri
 daemon's clock, so a skewed client still reads them right; exit 0 when the daemon
 answered, 1 when it could not be reached.
 
-`--managed` (ADR-0058) is the other run-only flag: it declares that this daemon was
-launched by a process manager — the shipped systemd unit sets it in `ExecStart` — so the
-daemon may sweep its own cgroup empty as its last act at exit and, where the unit sets
-`Delegate=yes` and `OOMPolicy=continue`, give each run a memory ceiling of its own. It is
-off for every dev, test, and manual run, and is never inherited, which is exactly what keeps
-the sweep from running for a transient `afkd`. Never write it into a hand-run command.
+Under systemd (ADR-0058) the daemon makes each run a transient scope of its own, with a
+memory ceiling, on the manager of the unit it runs in, and binds every scope to that unit
+(`BindsTo=`, `PartOf=`, `Before=`), so stopping or losing the unit stops every scope. The
+shipped unit is a user unit of the `afkd` user (`loginctl enable-linger afkd`,
+`systemctl --user`); a daemon outside any systemd unit, or a non-root one under the system
+manager (a system unit with `User=`, or an ssh login's scope), runs uncapped and says so
+once.
 
 **Where afkd keeps its files.** Two XDG base directories (ADR-0075), each resolved
 independently:
@@ -649,11 +649,12 @@ A **jail** is a named OS confinement policy, enforced by the platform backend
   files, and the variable its credential is in. An entry that is not a variable's name is
   an error.
 - `memory` and `swap` are ceilings on each command and agent, counted in 1024s (`"512M"`,
-  `"8G"`; `swap "0"` allows none). Each runs in a cgroup of its own; one over its ceiling
-  is killed alone, its step fails, and its `run.log` says `out of memory`. Unconfined
-  steps get the default. Where afkd cannot make cgroups (its unit needs `--managed`,
-  `Delegate=yes` and `OOMPolicy=continue`), a jail that sets a ceiling refuses its
-  steps and the rest run uncapped.
+  `"8G"`; `swap "0"` allows none). Each runs in a systemd scope of its own; one over its ceiling
+  has its largest process OOM-killed, never the daemon or another run, and its step ends with
+  `out of memory` in its `run.log`. Unconfined
+  steps get the default. Where afkd cannot make scopes (it is not in a systemd unit, or
+  is not root under a system unit), a jail that sets a ceiling refuses its steps and the
+  rest run uncapped.
 - **The run's scratch directory is bound read-write in every jail**, never listed.
 - **A plugin's state directory is bound read-write for that plugin's confined children**
   (a child for one action call, a scope's child, a plugin worker), and nothing else of

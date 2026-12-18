@@ -288,11 +288,6 @@ impl DaemonLog {
         self.event(&format!("exited: reason={reason} code={code}"));
     }
 
-    /// A cgroup straggler `SIGKILL`ed at final exit, logged so a leak is visible.
-    pub(crate) fn swept(&self, pid: i32) {
-        self.event(&format!("swept cgroup straggler at exit: pid={pid}"));
-    }
-
     /// A panic reached the hook.
     pub(crate) fn panic(&self, info: &str) {
         self.error(&format!("panic: {info}"));

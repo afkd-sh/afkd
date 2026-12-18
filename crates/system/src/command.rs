@@ -120,7 +120,7 @@ enum Exit {
     Signalled(i32),
     /// The call's timeout passed, and its group was stopped.
     TimedOut,
-    /// The kernel killed it at its cgroup's memory ceiling. Told by the leaf's
+    /// The kernel killed it at its scope's memory ceiling. Told by the scope's
     /// `memory.events`, since a confiner turns the inner kill into an exit code.
     OutOfMemory(OomKill),
     /// The host, not the command, failed: the shell could not be launched or reaped. Carries
@@ -700,14 +700,14 @@ mod tests {
         (captured.stream_texts(), outcome)
     }
 
-    /// A step its cgroup ceiling killed fails as a killed command does, and its outcome
+    /// A step its scope's ceiling killed fails as a killed command does, and its outcome
     /// names the OOM and the ceiling, though the shell's own status, as a confiner reports
-    /// it, is a plain exit code. The fake tree's `memory.events` is the kernel's word.
+    /// it, is a plain exit code. The fake scope's `memory.events` is the kernel's word.
     #[test]
     fn an_oom_killed_step_names_its_ceiling() {
         use crate::cgroup::{fake, Ceiling, MemoryCeilings};
         let dir = TempDir::new().unwrap();
-        let (tree, runs, _steer) = fake::capped(
+        let (scopes, runs, _steer) = fake::capped(
             dir.path(),
             Ceiling {
                 memory: 3 << 30,
@@ -715,7 +715,7 @@ mod tests {
             },
         )
         .unwrap();
-        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(tree)));
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(scopes)));
         let work = TempDir::new().unwrap();
         let ctx = ctx_in(&work);
         let captured = RecordingSink::shared();
@@ -752,7 +752,7 @@ mod tests {
         assert_eq!(
             std::fs::read_dir(&runs).unwrap().count(),
             0,
-            "every leaf is gone"
+            "every scope is gone"
         );
         assert_eq!(groups.tracked_groups(), 0);
     }

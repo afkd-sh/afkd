@@ -794,7 +794,7 @@ fn looks_like_path(word: &str) -> bool {
         || word.starts_with('/')
 }
 
-/// Whether long `flag` stands bare. An attached value, as in `--managed=1`, is refused by the
+/// Whether long `flag` stands bare. An attached value, as in `--help=1`, is refused by the
 /// word as typed, and the flag then counts as not given. Long options only: inside a short
 /// chain such as `-hV`, the parser would hand back the next option letters as the value.
 pub(crate) fn bare(
@@ -1120,7 +1120,7 @@ mod tests {
                 &["cloud", "join", "--key", "a", "--key", "b"],
                 refused(&["--key"]),
             ),
-            // The run-only flags, and a target: it joins the machine it runs on.
+            // An unknown switch, and a target: it joins the machine it runs on.
             (&["cloud", "--managed"], refused(&["--managed"])),
             (
                 &["cloud", "join", "--log-format=json"],
@@ -1499,8 +1499,8 @@ mod tests {
                 &["fire", "lunchbox.develop"],
                 hinted(&["fire", "lunchbox.develop"], "afkd fire"),
             ),
-            // The daemon's own flags and word are no afk's: `--managed` is refused by name,
-            // beside a path or none, and `tool-proxy` is a path.
+            // `--managed` is an unknown switch, refused by name beside a path or none, and
+            // the daemon's own word `tool-proxy` is a path.
             (&["--managed"], refused(&["--managed"])),
             (&["--managed", "other.conf"], hinted(&["--managed", "other.conf"], "afkd other.conf")),
             (&["tool-proxy", "a"], hinted(&["tool-proxy", "a"], "afkd tool-proxy")),
@@ -1537,7 +1537,7 @@ mod tests {
             (&["-hz=1"], refused(&["-z=1"])),
             (&["-zh=1"], refused(&["-z", "-h=1"])),
             (&["--bogus=münchen テスト"], refused(&["--bogus=münchen テスト"])),
-            // The daemon's flag behind a command word: one generic refusal, so a row per verb
+            // An unknown switch behind a command word: one generic refusal, so a row per verb
             // whose positionals are collected differently.
             (&["validate", "--managed"], refused(&["--managed"])),
             (&["top", "--managed"], refused(&["--managed"])),

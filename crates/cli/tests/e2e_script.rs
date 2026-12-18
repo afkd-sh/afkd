@@ -2062,13 +2062,7 @@ fn a_script_after_a_flag_is_refused_with_a_hint() {
     // Each row: the binary, the words before the script, the `→` line, and for `afk` the body
     // line above it. A script is never sent to `afkd`, which would send it straight back.
     for (daemon, words, says, body) in [
-        (true, &["--managed"][..], bare.clone(), None),
-        (
-            true,
-            &["--log-format=json", "--managed"],
-            bare.clone(),
-            None,
-        ),
+        (true, &["--log-format=json"][..], bare.clone(), None),
         (
             false,
             &["-v", "--managed"],

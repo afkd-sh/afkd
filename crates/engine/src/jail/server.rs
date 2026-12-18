@@ -712,6 +712,9 @@ impl Serving<'_> {
             Ask::LeafLeft { leaf } => self.reply(scope, id, move || {
                 Reply::Left(self.server.leaves.left(leaf))
             }),
+            Ask::LeafReleased { leaf } => self.reply(scope, id, move || {
+                Reply::Released(self.server.leaves.released(leaf))
+            }),
             Ask::StageSkills {
                 worker_kind,
                 skills,

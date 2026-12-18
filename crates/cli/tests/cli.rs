@@ -306,6 +306,10 @@ fn usage_refusals_exit_2() {
             &["--bogus"][..],
             "afkd: refusing unrecognized input: --bogus",
         ),
+        (
+            &["--managed"],
+            "afkd: refusing unrecognized input: --managed",
+        ),
         (&["--install", "a.afk"], "afk --install FILE"),
         (&["lint"], "afk lint"),
     ] {

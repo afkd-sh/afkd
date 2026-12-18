@@ -3264,7 +3264,7 @@ mod tests {
                     None,
                     Some(Arc::clone(&observer)),
                     LogFormat::Console,
-                    afkd_system::cgroup::MemoryCeilings::unmanaged(),
+                    afkd_system::cgroup::MemoryCeilings::undetected(),
                 )
                 .expect("builds")
                 {

@@ -6189,15 +6189,13 @@ fn every_option_the_cli_pages_name_is_accepted() {
     // Each option spelling the pages print is handed to the real binary. `--help` routes
     // to the help screen (exit 0) **only** when nothing else was unrecognized, so a flag
     // the binary does not know refuses with exit 2 — which makes this one probe both a
-    // green and a red. Every flag goes to `afk`, bar `--managed`, which only the daemon
-    // takes and `afk` refuses. A flag that takes a value is given one and no flag is given
-    // a stray positional, which `afk` would refuse as a path for `afkd`. A flag scoped to
-    // one command is only accepted beside it, so the probe hands such a flag its owning
-    // command words first: `self-uninstall` and `self-update` refuse any positional at
-    // all, and `cloud join` any beyond its action word. A script's own option comes before
-    // its path, so the probe runs it before a script, which must run.
+    // green and a red. Every flag goes to `afk`. A flag that takes a value is given one and
+    // no flag is given a stray positional, which `afk` would refuse as a path for `afkd`. A
+    // flag scoped to one command is only accepted beside it, so the probe hands such a flag
+    // its owning command words first: `self-uninstall` and `self-update` refuse any
+    // positional at all, and `cloud join` any beyond its action word. A script's own option
+    // comes before its path, so the probe runs it before a script, which must run.
     const SCRIPT_SCOPED_FLAGS: &[&str] = &["-v", "--verbose"];
-    const DAEMON_FLAGS: &[&str] = &["--managed"];
     const COMMAND_SCOPED_FLAGS: &[(&str, &[&str], Option<&str>)] = &[
         ("--log-format", &["validate"], Some(PROBE_VALUE)),
         ("--abandon", &["stop"], None),
@@ -6234,12 +6232,7 @@ fn every_option_the_cli_pages_name_is_accepted() {
             .chain([flag])
             .chain(value)
             .collect();
-        let run = if DAEMON_FLAGS.contains(&flag) {
-            run_daemon_args
-        } else {
-            run_subcommand_args
-        };
-        run(dir.path(), &args).status.code()
+        run_subcommand_args(dir.path(), &args).status.code()
     };
 
     // The probe is proved to deny before it is trusted to accept — including the very
@@ -6281,17 +6274,6 @@ fn every_option_the_cli_pages_name_is_accepted() {
             "`{scoped}` without a script must refuse"
         );
     }
-    // …and the daemon's flag is the daemon's alone: `afk` refuses it, `afkd` takes it.
-    for flag in DAEMON_FLAGS {
-        assert_eq!(
-            run_subcommand_args(dir.path(), &["--help", flag])
-                .status
-                .code(),
-            Some(2),
-            "afk must refuse `{flag}`, which only afkd takes"
-        );
-    }
-
     let mut names = BTreeSet::new();
     for (name, doc) in CLI_PAGES {
         for flag in option_tokens(doc) {
@@ -6307,7 +6289,6 @@ fn every_option_the_cli_pages_name_is_accepted() {
     // not a loop over an empty set.
     for expected in [
         "--log-format",
-        "--managed",
         "--abandon",
         "--verbose",
         "--help",
@@ -7042,50 +7023,89 @@ fn comment_above(unit: &str, directive: &str) -> String {
 }
 
 #[test]
-fn the_packaged_unit_delegates_its_cgroup_and_survives_a_run_oom() {
-    // Each run's memory ceiling needs three lines in the unit, and each is
-    // there with its reason directly above it — a bare directive would be deleted by the
-    // first operator who did not know what it holds up.
-    let exec = AFKD_SERVICE
+fn the_packaged_unit_is_a_user_unit_with_ordinary_settings() {
+    // afkd makes each run a scope of its own on the manager it runs under, so the unit needs
+    // nothing of the cgroup tree it used to: no delegation, no OOM policy, no flag. It is a
+    // user unit of the `afkd` user, so afkd and its scopes sit on one manager, and the steps
+    // that start it at boot are in its header and on the CLI page.
+    let settings: Vec<&str> = AFKD_SERVICE
         .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    for directive in ["Delegate=", "OOMPolicy=", "User=", "Group="] {
+        assert!(
+            !settings.iter().any(|l| l.starts_with(directive)),
+            "a user unit of the afkd user sets no {directive} line"
+        );
+    }
+    let exec = settings
+        .iter()
         .find(|l| l.starts_with("ExecStart="))
         .expect("packaging/afkd.service has an ExecStart");
-    assert!(exec.contains(" --managed"), "{exec}");
-    let managed = comment_above(AFKD_SERVICE, "ExecStart=");
+    assert!(!exec.contains("--managed"), "{exec}");
     assert!(
-        managed.contains("--managed") && managed.contains("cgroup"),
-        "the comment must say what --managed lets afkd do:\n{managed}"
+        settings.contains(&"WantedBy=default.target"),
+        "a user unit is wanted by default.target, not multi-user.target"
     );
-    for (directive, reasons) in [
-        (
-            "Delegate=yes",
-            &["daemon/", "runs/", "ProtectControlGroups"][..],
-        ),
-        (
-            "OOMPolicy=continue",
-            &["memory.events", "OOMPolicy=stop"][..],
-        ),
+    let header: String = AFKD_SERVICE
+        .lines()
+        .take_while(|l| l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for needle in ["loginctl enable-linger afkd", "systemctl --user"] {
+        assert!(
+            header.contains(needle),
+            "the header must name `{needle}`:\n{header}"
+        );
+    }
+    // A user manager reads the EnvironmentFile as the afkd user, not as root, so the header and
+    // the comment above the line say the file must be readable by it.
+    assert!(
+        settings.contains(&"EnvironmentFile=-/etc/afkd/afkd.env"),
+        "the unit keeps its optional EnvironmentFile"
+    );
+    for needle in ["/etc/afkd/afkd.env", "root:afkd", "0640"] {
+        assert!(
+            header.contains(needle),
+            "the header must name `{needle}`:\n{header}"
+        );
+    }
+    let env_comment = comment_above(AFKD_SERVICE, "Environment=AFKD_HOME");
+    for needle in ["root:afkd", "0640", "readable by the afkd user"] {
+        assert!(
+            env_comment.contains(needle),
+            "the comment above the unit's environment must name `{needle}`:\n{env_comment}"
+        );
+    }
+    // ProtectSystem=, ReadWritePaths= and PrivateTmp= imply PrivateUsers= in a user unit and
+    // need unprivileged user namespaces, so the unit leaves them out.
+    for directive in [
+        "ProtectSystem=",
+        "ReadWritePaths=",
+        "PrivateTmp=",
+        "PrivateUsers=",
     ] {
         assert!(
-            AFKD_SERVICE.lines().any(|l| l == directive),
-            "packaging/afkd.service must set {directive}"
+            !settings.iter().any(|l| l.starts_with(directive)),
+            "a user unit sets no {directive} line: it implies a user namespace"
         );
-        let comment = comment_above(AFKD_SERVICE, directive);
-        for reason in reasons {
-            assert!(
-                comment.contains(reason),
-                "the comment above {directive} must name `{reason}`:\n{comment}"
-            );
-        }
     }
-    // …and the CLI page tells an existing install to add the same three, with reasons.
+    // The comment above ExecStart says what the scopes are and where the daemon goes uncapped.
+    let scopes = comment_above(AFKD_SERVICE, "ExecStart=");
+    for needle in ["scope", "80 %", "uncapped"] {
+        assert!(
+            scopes.contains(needle),
+            "the comment above ExecStart must name `{needle}`:\n{scopes}"
+        );
+    }
+    // …and the CLI page gives the same steps, and moves an existing install to them.
     let section = section(CLI_MD, "Running under a service manager");
     for needle in [
-        "`--managed` in `ExecStart`",
-        "`Delegate=yes`",
-        "`OOMPolicy=continue`",
-        "`stop`",
-        "systemctl --user daemon-reload",
+        "loginctl enable-linger afkd",
+        "systemctl --user",
+        "scope",
+        "root:afkd",
+        "0640",
     ] {
         assert!(
             section.contains(needle),
