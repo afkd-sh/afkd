@@ -14,8 +14,8 @@
 //! binary. So the only hermetic way to redirect an agent send through the real binary is
 //! to place a fake `claude` first on the child's `PATH`. The stub answers `--version`
 //! (the readiness-probe contract), finds the `@afkd/telegram/telegram` skill afkd staged
-//! under the `--plugin-dir` it passed, runs that staged `send.py` against the loopback bot
-//! with the env the daemon's own environment carries, then prints the terminal
+//! under the `--plugin-dir` it passed, runs that staged `send_message.py` against the loopback
+//! bot with the env the daemon's own environment carries, then prints the terminal
 //! `stream-json` success envelope so `classify` → `Finished` → the sequence proceeds. This
 //! reuses the real `ClaudeWorker` unchanged and touches no source crate. The plugin is the
 //! stand-in [`plant_telegram_plugin`] installs, so the skill resolves from the plugin tier.
@@ -49,7 +49,10 @@ const MESSAGE: &str = "pipeline-reply-from-the-stub-agent";
 /// agent's skill makes.
 fn bot() -> Loopback {
     Loopback::builder()
-        .post("/botT/sendMessage", r#"{"ok":true}"#)
+        .post(
+            "/botT/sendMessage",
+            r#"{"ok":true,"result":{"message_id":7}}"#,
+        )
         .start()
 }
 
@@ -91,7 +94,7 @@ fn dir_for_pipeline(body: &str) -> tempfile::TempDir {
 /// probe's contract — only `doctor` exercises it, but it keeps the stub honest), then
 /// reads the `--plugin-dir` afkd passed and refuses to go on (exit 3) unless the skill is
 /// staged there under its flattened name, `afkd-telegram-telegram`. It runs that staged
-/// `send.py` against the loopback bot using the `TELEGRAM_*` env it inherits from the
+/// `send_message.py` against the loopback bot using the `TELEGRAM_*` env it inherits from the
 /// daemon, and finally prints the terminal `stream-json` success envelope so `classify` →
 /// `Finished`. The interpreter is an absolute path interpolated by Rust; `message` is the
 /// fixed text.
@@ -108,7 +111,7 @@ while [ $# -gt 0 ]; do
 done
 skill="$plugin_dir/skills/afkd-telegram-telegram"
 [ -f "$skill/SKILL.md" ] || {{ echo "no staged skill under '$plugin_dir'" 1>&2; exit 3; }}
-"{py}" "$skill/send.py" "{message}" || exit 1
+"{py}" "$skill/send_message.py" "{message}" || exit 1
 printf '%s\n' '{envelope}'
 "#,
         py = python3_path().display(),
@@ -169,7 +172,7 @@ const SEND_BODY: &str = r#"    match sh("test ! -f done.marker") {
 
 /// Run → agent send → skill → bot write, end to end. The interval runs, the
 /// `on_run` body sends to `poster`, afkd resolves its `@afkd/telegram/telegram` skill from
-/// the installed plugin and stages it, and the stubbed agent runs the staged `send.py`,
+/// the installed plugin and stages it, and the stubbed agent runs the staged `send_message.py`,
 /// which POSTs the message. Asserts the message landed (the POST body) — proving the
 /// whole chain through the real binary.
 ///

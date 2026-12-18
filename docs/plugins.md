@@ -1424,48 +1424,6 @@ nightly :: service(interval) {
 `#{msg.body}` reads the `body` your reply sent, so the edit says what the message really
 says. A failed `send` fails the run before the build starts.
 
-`@afkd/telegram`, from [`afkd-sh/afkd-plugins`](https://github.com/afkd-sh/afkd-plugins), is
-built this way: its `send`, `send_file` and `reply` return the `telegram.Message` they sent,
-and `react`, `edit` and `delete` take one. Here a `service(telegram)` takes each message from
-a deploy chat, marks it seen, answers it, deploys and edits its answer:
-
-```conf
-import "std:env"
-
-import "@afkd/telegram"
-
-BOT_TOKEN :: env.get("TELEGRAM_BOT_TOKEN") ?? fail("TELEGRAM_BOT_TOKEN is unset")
-
-deploys :: service(telegram) {
-  token    BOT_TOKEN
-  chats    "-1001234567890"
-  work_dir "/srv/acme/widgets"
-
-  on_claim proc(message) {
-    match telegram.react(message, "👀") {
-      Ok() => {}
-      Err(seen) => fail("telegram.react: #{seen.message}")
-    }
-  }
-
-  on_run proc(_run, message) {
-    match telegram.reply(message, "deploying for #{message.sender_name} …") {
-      Ok(sent) => {
-        $ make deploy
-        match telegram.edit(sent, "deployed ✓") {
-          Ok() => {}
-          Err(edited) => fail("telegram.edit: #{edited.message}")
-        }
-      }
-      Err(e) => fail("telegram.reply: #{e.message}")
-    }
-  }
-}
-```
-
-The message the service was passed and the reply it sent are both a `telegram.Message`, so
-`react` takes the one and `edit` the other.
-
 ### An action that returns a list of handles
 
 An action that reads many items at once, such as the issues in a state, hands them back as a
@@ -2016,6 +1974,73 @@ its `Err`: ``it answered `files` with a `value` of [3], and its manifest says it
 A `returns` of `T?`, `"Account?"` or `"int?"`, reads an ok reply whose `value` is `null` or
 left out as `nil`. A `time` crosses as an integer of unix milliseconds, read to the whole
 second.
+
+`@afkd/telegram`, from [`afkd-sh/afkd-plugins`](https://github.com/afkd-sh/afkd-plugins),
+passes every slot of its `service(telegram)` the service's `telegram.Bot` before the
+`telegram.Update` the run is for, its one handle. `allowed_updates` names the kinds of update
+the service asks Telegram for. Every Bot API method is an action named for it in lower_snake
+that takes that bot first and the rest by name, and one that sends returns the
+`telegram.Message` it sent, a struct. Here a service takes the messages of a deploy chat,
+reacts to each, answers it, deploys and edits its answer:
+
+```conf
+import "std:env"
+import "std:int"
+
+import "@afkd/telegram"
+
+BOT_TOKEN :: env.get("TELEGRAM_BOT_TOKEN") ?? fail("TELEGRAM_BOT_TOKEN is unset")
+
+deploys :: service(telegram) {
+  token           BOT_TOKEN
+  chats           "-1001234567890"
+  allowed_updates Message
+  work_dir        "/srv/acme/widgets"
+
+  on_claim proc(bot, update) {
+    message := update.message
+    if message == nil { return }
+    match telegram.set_message_reaction(
+      bot,
+      chat_id=message.chat.id |> int.to_str,
+      message_id=message.message_id,
+      reaction=[telegram.ReactionType{ type: Emoji, emoji: "👀" }],
+    ) {
+      Ok() => {}
+      Err(e) => fail("telegram.set_message_reaction: #{e.message}")
+    }
+  }
+
+  on_run proc(_run, bot, update) {
+    message := update.message
+    if message == nil { return }
+    chat := message.chat.id |> int.to_str
+    match telegram.send_message(
+      bot,
+      chat_id=chat,
+      text="deploying …",
+      reply_parameters=telegram.ReplyParameters{ message_id: message.message_id },
+    ) {
+      Ok(sent) => {
+        $ make deploy
+        match telegram.edit_message_text(
+          bot,
+          chat_id=chat,
+          message_id=sent.message_id,
+          text="deployed ✓",
+        ) {
+          Ok(_) => {}
+          Err(e) => fail("telegram.edit_message_text: #{e.message}")
+        }
+      }
+      Err(e) => fail("telegram.send_message: #{e.message}")
+    }
+  }
+}
+```
+
+The update is the handle, while the message, the sent reply and the bot are structs, so the
+edit names the chat and the id read off `sent`.
 
 ### The run a call is made in
 

@@ -2050,47 +2050,54 @@ pub(crate) fn steady_trigger(home: &Path) {
 /// Places a stand-in `@afkd/telegram` under `home`'s plugins root, so a config may name its
 /// skill `@afkd/telegram/telegram`.
 ///
-/// The real plugin lives in another repository, so this is a conf-pack carrying the one
-/// skill: a `SKILL.md` that declares `python3`, and a stdlib-only `send.py` with the real
-/// helper's contract. It reads `TELEGRAM_API_URL`, `TELEGRAM_BOT_TOKEN` and
-/// `TELEGRAM_CHAT_ID`, exits 1 naming the first one unset before any request, so it never
-/// reaches the real Bot API, and POSTs its one argument as JSON to
-/// `<TELEGRAM_API_URL>/bot<token>/sendMessage`. Its shebang is the real helper's
-/// `/usr/bin/env python3`, so planting it needs no `python3`; a test that runs it gates on
-/// [`python3_available`] and calls it through [`python3_path`].
+/// The real plugin lives in another repository, so this is a provider whose manifest is the
+/// released `@afkd/telegram` one, the copy the plugin guide's fences are checked against, and
+/// which carries the one skill: a `SKILL.md` that declares `python3`, and a stdlib-only
+/// `send_message.py` with the real helper's name and contract. No executable is planted, since
+/// discovery never stats the manifest's `exec` and no test config imports the plugin. The
+/// helper reads `TELEGRAM_API_URL`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, exits 1
+/// naming the first one unset before any request, so it never reaches the real Bot API, and
+/// POSTs `{"chat_id", "text"}`, its one argument as the text, to
+/// `<TELEGRAM_API_URL>/bot<token>/sendMessage`. It prints the real helper's
+/// `send_message.py: sent message <id> to chat <chat>`, the id read from the reply's
+/// `result.message_id`. Its shebang is the real helper's `/usr/bin/env python3`, so planting it
+/// needs no `python3`; a test that runs it gates on [`python3_available`] and calls it through
+/// [`python3_path`].
 pub(crate) fn plant_telegram_plugin(home: &Path) {
     let dir = plugins_root(home).join("@afkd").join("telegram");
     let skill = dir.join("skills").join("telegram");
     std::fs::create_dir_all(&skill).expect("mk the skill dir");
     std::fs::write(
         dir.join("afkd-plugin.toml"),
-        "name = \"@afkd/telegram\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"conf-pack\"\n\
-         source = \"https://github.com/afkd-sh/afkd-plugins\"\n",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../lang/src/fence/telegram.toml"
+        )),
     )
     .expect("write the manifest");
     std::fs::write(
         skill.join("SKILL.md"),
         "---\nname: telegram\ndescription: Talk in the run's Telegram chat — 会話.\n\
-         requires-executables: [python3]\n---\n\nRun `send.py TEXT` to send a text.\n",
+         requires-executables: [python3]\n---\n\nRun `send_message.py TEXT` to send a text.\n",
     )
     .expect("write SKILL.md");
     write_executable(
-        &skill.join("send.py"),
+        &skill.join("send_message.py"),
         r#"#!/usr/bin/env python3
 import json, os, sys, urllib.request
 
 env = {}
 for name in ("TELEGRAM_API_URL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
     if not os.environ.get(name):
-        sys.exit(f"send.py: {name} is not set")
+        sys.exit(f"send_message.py: {name} is not set")
     env[name] = os.environ[name]
 url = f"{env['TELEGRAM_API_URL'].rstrip('/')}/bot{env['TELEGRAM_BOT_TOKEN']}/sendMessage"
 body = json.dumps({"chat_id": env["TELEGRAM_CHAT_ID"], "text": sys.argv[1]}).encode()
 request = urllib.request.Request(url, data=body, method="POST")
 request.add_header("Content-Type", "application/json")
 with urllib.request.urlopen(request, timeout=10) as response:
-    response.read()
-print("sent")
+    reply = json.load(response)
+print(f"send_message.py: sent message {reply['result']['message_id']} to chat {env['TELEGRAM_CHAT_ID']}")
 "#,
     );
 }

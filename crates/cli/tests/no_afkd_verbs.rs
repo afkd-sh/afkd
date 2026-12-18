@@ -16,9 +16,10 @@
 //!   afkd` is refused on any line, since that shebang starts the daemon instead of running the
 //!   script.
 //!
-//! Only the record is out of scope ([`EXEMPT_PREFIXES`], [`EXEMPT_FILES`]): it says what was true
-//! when it was written. Besides it, [`ALLOWED_LINES`] admits the few lines that spell the refused
-//! form to prove the refusal.
+//! Only the record and a verbatim copy of a third-party release, the `@afkd/telegram` manifest,
+//! are out of scope ([`EXEMPT_PREFIXES`], [`EXEMPT_FILES`]): the record says what was true when
+//! it was written, and the copy's wording is not afkd's to change. Besides them,
+//! [`ALLOWED_LINES`] admits the few lines that spell the refused form to prove the refusal.
 //!
 //! The match is a whole-word one ([`afkd_commands`]), so prose that names the product passes:
 //! `afkd starts`, `afkd.set_capacity`, `@afkd/telegram`, `afkd daemon.afk` and `afkd 1.2.3`.
@@ -53,6 +54,9 @@ const EXEMPT_FILES: &[&str] = &[
     "docs/test-coverage-matrix.md",
     // The extension's changelog, a history of what each version said.
     "tools/vscode-afkd/CHANGELOG.md",
+    // A verbatim copy of the released `@afkd/telegram` manifest, a third-party release whose
+    // wording is not afkd's to change: its comment "The slots afkd runs" reads as the command.
+    "crates/lang/src/fence/telegram.toml",
     // This file, whose fixtures spell the refused form.
     "crates/cli/tests/no_afkd_verbs.rs",
 ];

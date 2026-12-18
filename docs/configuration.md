@@ -1782,8 +1782,8 @@ hands its skill to no agent — the `skills` list does
 ([Shipping a skill](plugins.md#shipping-a-skill)).
 
 afkd never creates or writes the `~/.config/afkd/skills` tier: it is yours. The Telegram
-plugin's skill is `@afkd/telegram/telegram` — reply to the message a run works, react to it,
-send a text or a file to the chat.
+plugin's skill is `@afkd/telegram/telegram` — reply to the run's message, react to it, send or
+edit a text or a file, fetch a file, and call any other Bot API method.
 
 **A namespaced name is a path, not a sub-skill.** `kanban/commenting` names no part of
 another skill; it resolves only if some tier holds `kanban/commenting/SKILL.md`. (Once resolved

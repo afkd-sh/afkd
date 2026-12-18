@@ -1,10 +1,11 @@
 //! End-to-end tests for the **codex** worker provider, through the real binary.
 //!
-//! That stub is the contract: it answers `--version` (the readiness probe), asserts the
-//! run staged the agent's skill into **this run's** `$CODEX_HOME`, runs the
-//! `@afkd/telegram` plugin's `send.py` from that staged path, and replays the vendor's
-//! documented `--json` event stream verbatim, so `classify` → `Finished` and the
-//! sequence proceeds.
+//! The hermetic suite must never invoke a real vendor agent — so, exactly as `e2e_pipeline.rs` does
+//! for `claude`, a fake `codex` leads the child's `PATH`. That stub is the contract: it answers
+//! `--version` (the readiness probe), asserts the run staged the agent's skill into **this run's**
+//! `$CODEX_HOME`, runs the `@afkd/telegram` plugin's `send_message.py` from that staged path, and
+//! replays the vendor's documented `--json` event stream verbatim, so `classify` → `Finished` and
+//! the sequence proceeds.
 //!
 //! One leg: an interval trigger sends to a `codex.agent(…)` that reaches a staged skill,
 //! whose message lands on the loopback bot — and the run's `run.log` / `trace.jsonl` carry
@@ -57,7 +58,10 @@ fn stub_codex_dir(body: &str) -> tempfile::TempDir {
 /// agent's staged skill makes.
 fn bot() -> Loopback {
     Loopback::builder()
-        .post("/botT/sendMessage", r#"{"ok":true}"#)
+        .post(
+            "/botT/sendMessage",
+            r#"{"ok":true,"result":{"message_id":7}}"#,
+        )
         .start()
 }
 
@@ -107,7 +111,7 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
     // `codex.agent(…)`, the provider stages the agent's `@afkd/telegram/telegram` skill
     // into THIS run's codex home and names it on the spawn, and the stub — which refuses to
     // run unless `$CODEX_HOME/skills/afkd-telegram-telegram/SKILL.md` is really there —
-    // invokes the staged `send.py`, which POSTs to the loopback bot. Then it
+    // invokes the staged `send_message.py`, which POSTs to the loopback bot. Then it
     // replays the documented event stream, so the run's `run.log` and `trace.jsonl`
     // show what an attached `afk top` would.
     if !python3_available() {
@@ -120,7 +124,7 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
     // (c) replay the documented stream.
     let stub = stub_codex_dir(&format!(
         "test -f \"$CODEX_HOME/skills/afkd-telegram-telegram/SKILL.md\" || {{ echo \"no staged skill under $CODEX_HOME\" 1>&2; exit 3; }}\n\
-         \"{py}\" \"$CODEX_HOME/skills/afkd-telegram-telegram/send.py\" \"{MESSAGE}\" || exit 1\n\
+         \"{py}\" \"$CODEX_HOME/skills/afkd-telegram-telegram/send_message.py\" \"{MESSAGE}\" || exit 1\n\
          printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' '{ITEM_COMPLETED}' '{TURN_COMPLETED}'",
         py = python3_path().display(),
     ));
