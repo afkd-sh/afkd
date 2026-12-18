@@ -88,41 +88,55 @@ impl TurnBeat {
     }
 }
 
-/// Drives one streamed launch's stdin: delivers `prompt`, then relays the inbox, and closes
-/// the pipe at the first turn boundary after its last write that finds the inbox empty.
-/// Returns the number of extra messages delivered. A write error means the child is gone
-/// and ends the pump; the outcome is read from stdout. `stdin` is consumed, so the pipe
-/// closes on every path; the child waits on that EOF.
-pub(crate) fn pump(mut stdin: impl Write, beat: &TurnBeat, inbox: &Inbox, prompt: &str) -> u64 {
+/// Drives one streamed launch's stdin: delivers `prompt`, then the `carried` messages, then
+/// relays the inbox, and closes the pipe at the first turn boundary after its last write
+/// that finds nothing new to say.
+///
+/// Returns every message it took, oldest first: `carried`, then what it drained from the
+/// inbox, whether written or left unwritten when a write failed. A resume miss hands that
+/// list to the create-mode spawn as its `carried`, since the inbox cannot take a message
+/// back. A failed prompt write took nothing, so it returns `carried` untouched and drains
+/// nothing. A write error means the child is gone and ends the pump; the outcome is read
+/// from stdout. `stdin` is consumed, so the pipe closes on every path; the child waits on
+/// that EOF.
+pub(crate) fn pump(
+    mut stdin: impl Write,
+    beat: &TurnBeat,
+    inbox: &Inbox,
+    prompt: &str,
+    carried: Vec<String>,
+) -> Vec<String> {
     if write_message(&mut stdin, prompt).is_err() {
-        return 0;
+        return carried;
     }
-    let mut delivered = 0;
+    let mut taken = carried;
+    // How many of `taken` are written, so a failed write leaves the rest in the list.
+    let mut written = 0;
     // The turn count when the pump last wrote, with the prompt at 0.
     let mut asked = 0;
     loop {
         // Snapshot the turn count before draining, so a turn ending while we write is not
         // mistaken for one already answered.
         let seen = beat.turns();
-        let mut spoke = false;
-        for message in inbox.drain() {
-            if write_message(&mut stdin, &message).is_err() {
-                return delivered;
+        taken.extend(inbox.drain());
+        let spoke = written < taken.len();
+        for message in &taken[written..] {
+            if write_message(&mut stdin, message).is_err() {
+                return taken;
             }
-            delivered += 1;
-            spoke = true;
+            written += 1;
         }
         if spoke {
             asked = seen;
         }
         if beat.is_closed() {
-            return delivered;
+            return taken;
         }
         // Close only at a boundary past our last write with nothing new to say: a boundary
         // at or before that write has not answered it, and closing then would cut off the
         // reply. A tick that passes with no new turn is not a boundary.
         if !spoke && seen > asked {
-            return delivered;
+            return taken;
         }
         beat.wait_past(seen);
     }
@@ -138,17 +152,28 @@ fn write_message(mut stdin: impl Write, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
 
-    /// A writable sink that records every frame and can be made to fail, standing in
-    /// for the child's stdin pipe.
+    /// A writable sink that records every frame and breaks after `accepts` of them,
+    /// standing in for the child's stdin pipe; it is the only way the double fails.
     #[derive(Clone, Default)]
     struct Pipe {
         written: Arc<Mutex<Vec<u8>>>,
-        broken: Arc<AtomicBool>,
+        /// How many frames the pipe accepts before it breaks; `None` never breaks.
+        accepts: Option<usize>,
+        accepted: Arc<AtomicUsize>,
     }
 
     impl Pipe {
+        /// A pipe that takes `frames` frames and then breaks, as a child dying mid-batch does.
+        fn breaking_after(frames: usize) -> Self {
+            Self {
+                accepts: Some(frames),
+                ..Self::default()
+            }
+        }
+
         fn frames(&self) -> Vec<serde_json::Value> {
             let bytes = self.written.lock().unwrap().clone();
             String::from_utf8_lossy(&bytes)
@@ -174,10 +199,14 @@ mod tests {
 
     impl Write for Pipe {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            if self.broken.load(Ordering::SeqCst) {
+            let full = self
+                .accepts
+                .is_some_and(|n| self.accepted.load(Ordering::SeqCst) >= n);
+            if full {
                 return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "gone"));
             }
             self.written.lock().unwrap().extend_from_slice(buf);
+            self.accepted.fetch_add(1, Ordering::SeqCst);
             Ok(buf.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -202,10 +231,10 @@ mod tests {
     #[test]
     fn pump_delivers_until_the_conversation_closes() {
         // (queued before the first boundary, whether stdout closes instead of a turn
-        // ending, whether the pipe is broken, extra messages delivered, every text the
+        // ending, whether the pipe is broken, the list the pump returns, every text the
         // pipe received). A case with queued messages gets the boundary that answers
         // them once they are written, as the real CLI gives one.
-        type Case<'a> = (Vec<&'a str>, bool, bool, u64, Vec<&'a str>);
+        type Case<'a> = (Vec<&'a str>, bool, bool, Vec<&'a str>, Vec<&'a str>);
         // Arbitrary human text — an issue comment carries quotes, newlines,
         // backslashes, non-ASCII and emoji — must stay ONE line per message, because
         // the CLI reads line-delimited JSON.
@@ -213,25 +242,27 @@ mod tests {
         let cases: Vec<Case<'_>> = vec![
             // Nothing arrives: the prompt is the whole conversation and the first turn
             // boundary closes the pipe.
-            (vec![], false, false, 0, vec!["do the thing"]),
+            (vec![], false, false, vec![], vec!["do the thing"]),
             // Queued messages ride in oldest-first as distinct turns, and only the
             // boundary that answers them with nothing waiting closes the pipe.
             (
                 vec!["also handle the edge case", nasty, "third"],
                 false,
                 false,
-                3,
+                vec!["also handle the edge case", nasty, "third"],
                 vec!["do the thing", "also handle the edge case", nasty, "third"],
             ),
             // Stdout EOF means the child is gone: no boundary is coming.
-            (vec![], true, false, 0, vec!["do the thing"]),
-            // The deadline killed the group mid-run: the pump ends quietly.
-            (vec!["never arrives"], false, true, 0, vec![]),
+            (vec![], true, false, vec![], vec!["do the thing"]),
+            // The deadline killed the group mid-run: the pump ends quietly, takes nothing
+            // and leaves its message in the inbox.
+            (vec!["never arrives"], false, true, vec![], vec![]),
         ];
-        for (queued, closes, broken, extra, texts) in cases {
+        for (queued, closes, broken, returned, texts) in cases {
             let (q, inbox) = queue();
             let beat = fast_beat();
             let answers = !closes && !broken && !queued.is_empty();
+            let left = if broken { queued.clone() } else { Vec::new() };
             for message in queued {
                 q.push(message);
             }
@@ -240,9 +271,12 @@ mod tests {
             } else {
                 beat.turn_ended();
             }
-            let pipe = Pipe::default();
-            pipe.broken.store(broken, Ordering::SeqCst);
-            let delivered = std::thread::scope(|scope| {
+            let pipe = if broken {
+                Pipe::breaking_after(0)
+            } else {
+                Pipe::default()
+            };
+            let taken = std::thread::scope(|scope| {
                 if answers {
                     // The turn that answers what the pump wrote, as the CLI ends one.
                     scope.spawn(|| {
@@ -252,9 +286,10 @@ mod tests {
                         beat.turn_ended();
                     });
                 }
-                pump(pipe.clone(), &beat, &inbox, "do the thing")
+                pump(pipe.clone(), &beat, &inbox, "do the thing", Vec::new())
             });
-            assert_eq!(delivered, extra);
+            assert_eq!(taken, returned);
+            assert_eq!(inbox.drain(), left);
             assert_eq!(pipe.texts(), texts);
             let raw = pipe.written.lock().unwrap().clone();
             let physical = String::from_utf8_lossy(&raw)
@@ -284,9 +319,9 @@ mod tests {
                 beat.turn_ended();
             })
         };
-        let extra = pump(pipe.clone(), &beat, &inbox, "start");
+        let taken = pump(pipe.clone(), &beat, &inbox, "start", Vec::new());
         producer.join().unwrap();
-        assert_eq!(extra, 1);
+        assert_eq!(taken, vec!["wait, one more thing"]);
         assert_eq!(
             pipe.texts(),
             vec!["start".to_owned(), "wait, one more thing".to_owned()]
@@ -312,9 +347,9 @@ mod tests {
                 beat.turn_ended();
             })
         };
-        let extra = pump(pipe.clone(), &beat, &inbox, "first");
+        let taken = pump(pipe.clone(), &beat, &inbox, "first", Vec::new());
         producer.join().unwrap();
-        assert_eq!(extra, 2);
+        assert_eq!(taken, vec!["second", "third"]);
         assert_eq!(pipe.texts(), vec!["first", "second", "third"]);
         assert_eq!(inbox.drain(), Vec::<String>::new());
     }
@@ -330,7 +365,7 @@ mod tests {
         q.push("second");
         let handle = {
             let (beat, pipe) = (Arc::clone(&beat), pipe.clone());
-            std::thread::spawn(move || pump(pipe, &beat, &inbox, "first"))
+            std::thread::spawn(move || pump(pipe, &beat, &inbox, "first", Vec::new()))
         };
         std::thread::sleep(Duration::from_millis(200));
         assert!(
@@ -338,7 +373,66 @@ mod tests {
             "ten ticks with no new turn do not close the pipe"
         );
         beat.closed();
-        assert_eq!(handle.join().unwrap(), 1);
+        assert_eq!(handle.join().unwrap(), vec!["second"]);
         assert_eq!(pipe.texts(), vec!["first", "second"]);
+    }
+
+    /// A resume miss hands the missed spawn's list on: its messages go out right after the
+    /// prompt, ahead of the inbox's, and come back first in the returned list.
+    #[test]
+    fn carried_messages_follow_the_prompt_and_lead_the_returned_list() {
+        let (q, inbox) = queue();
+        let beat = fast_beat();
+        let pipe = Pipe::default();
+        q.push("from the inbox");
+        beat.closed();
+        let carried = vec!["carried one".to_owned(), "carried two".to_owned()];
+        let taken = pump(pipe.clone(), &beat, &inbox, "start", carried);
+        assert_eq!(taken, vec!["carried one", "carried two", "from the inbox"]);
+        assert_eq!(
+            pipe.texts(),
+            vec!["start", "carried one", "carried two", "from the inbox"]
+        );
+        assert_eq!(inbox.drain(), Vec::<String>::new());
+    }
+
+    /// A write that fails mid-batch leaves the rest of the batch in the returned list, in
+    /// order, for the next spawn.
+    #[test]
+    fn a_pipe_that_breaks_mid_batch_returns_the_unwritten_rest() {
+        let (q, inbox) = queue();
+        let beat = fast_beat();
+        // The prompt and the carried message go through; the next write fails.
+        let pipe = Pipe::breaking_after(2);
+        q.push("first queued");
+        q.push("second queued");
+        let taken = pump(
+            pipe.clone(),
+            &beat,
+            &inbox,
+            "start",
+            vec!["carried".to_owned()],
+        );
+        assert_eq!(taken, vec!["carried", "first queued", "second queued"]);
+        assert_eq!(pipe.texts(), vec!["start", "carried"]);
+        assert_eq!(inbox.drain(), Vec::<String>::new());
+    }
+
+    /// A failed prompt write takes nothing: the carried list comes back as it went in and
+    /// the inbox is not drained.
+    #[test]
+    fn a_failed_prompt_write_returns_the_carried_list_and_drains_nothing() {
+        let (q, inbox) = queue();
+        let beat = fast_beat();
+        q.push("still queued");
+        let taken = pump(
+            Pipe::breaking_after(0),
+            &beat,
+            &inbox,
+            "start",
+            vec!["carried".to_owned()],
+        );
+        assert_eq!(taken, vec!["carried"]);
+        assert_eq!(inbox.drain(), vec!["still queued"]);
     }
 }

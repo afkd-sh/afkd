@@ -408,17 +408,20 @@ impl Worker for ClaudeWorker {
         // `--resume`, and on a miss respawns once under the same id in create mode. The miss
         // fails before any API call, so it costs no tokens.
         let collected = match &session {
-            None => self.spawn_and_collect(task, mk_args(None), delivery),
+            None => self.spawn_and_collect(task, mk_args(None), delivery, Vec::new()),
             Some(resume) => {
                 self.relocate_conversation(task, &resume.id);
-                let first = self.spawn_and_collect(task, mk_args(Some(resume)), delivery);
+                let first =
+                    self.spawn_and_collect(task, mk_args(Some(resume)), delivery, Vec::new());
                 if is_resume_miss(&first) {
                     let create = crate::args::SessionArgs {
                         mode: crate::args::SessionMode::Create,
                         id: resume.id.clone(),
                         name: resume.name.clone(),
                     };
-                    self.spawn_and_collect(task, mk_args(Some(&create)), delivery)
+                    // The missed spawn's pump drained messages into a child that never
+                    // answered; the inbox cannot take them back, so the retry gets them.
+                    self.spawn_and_collect(task, mk_args(Some(&create)), delivery, first.taken)
                 } else {
                     first
                 }
@@ -453,6 +456,9 @@ impl Worker for ClaudeWorker {
 struct Collected {
     outcome: RunOutcome,
     stderr: String,
+    /// The inbox messages this spawn's pump took, oldest first, which a resume miss hands
+    /// to its create-mode retry. Empty for a positional launch or a spawn that failed.
+    taken: Vec<String>,
 }
 
 /// The error `--resume` prints when no conversation exists at the id (claude 2.1.168).
@@ -551,18 +557,23 @@ impl ClaudeWorker {
     }
 
     /// Spawns `args`, drains, reaps and classifies, self-contained so the session dispatch can
-    /// call it twice. It does not log stderr; the caller logs the final outcome only.
+    /// call it twice. It does not log stderr; the caller logs the final outcome only. A
+    /// streamed launch writes `carried` right after the prompt, ahead of the inbox's
+    /// messages; `Collected::taken` returns them with what the pump drained.
     fn spawn_and_collect(
         &self,
         task: &WorkerTask,
         args: Vec<String>,
         delivery: PromptDelivery,
+        carried: Vec<String>,
     ) -> Collected {
         let spec = self.spawn_spec(task, args, delivery);
 
         // The pump owns the child's stdin: it writes the prompt, relays the inbox, and
-        // closes the pipe, which makes the child exit. Its count is not logged, since the
-        // producer already narrates each delivery.
+        // closes the pipe, which makes the child exit. The messages it took come back over
+        // `taken_tx`, for a resume miss to hand on; the producer already narrates each
+        // delivery, so they are not logged.
+        let (taken_tx, taken_rx) = std::sync::mpsc::channel();
         let (pump, drain_beat) = match delivery {
             PromptDelivery::Positional => (None, None),
             PromptDelivery::Streamed => {
@@ -571,7 +582,9 @@ impl ClaudeWorker {
                     (Arc::clone(&beat), task.inbox.clone(), task.prompt.clone());
                 let pump: Box<dyn FnOnce(std::process::ChildStdin) + Send> =
                     Box::new(move |stdin| {
-                        crate::pump::pump(stdin, &pump_beat, &inbox, &prompt);
+                        let taken = crate::pump::pump(stdin, &pump_beat, &inbox, &prompt, carried);
+                        // The receiver outlives the launch; a send fails only if it is gone.
+                        let _unused = taken_tx.send(taken);
                     });
                 // Without a pump listening, the beat scan is pure cost.
                 (Some(pump), Some(beat))
@@ -598,6 +611,7 @@ impl ClaudeWorker {
             return Collected {
                 outcome: RunOutcome::no_reply(),
                 stderr: String::new(),
+                taken: Vec::new(),
             };
         };
         // Under `stream-json` stdout is JSONL: feed only the terminal `result` line to
@@ -614,6 +628,9 @@ impl ClaudeWorker {
         Collected {
             outcome,
             stderr: drained.stderr,
+            // `launch` joined the feeder, so a pump that ran has already sent; a positional
+            // launch has none.
+            taken: taken_rx.try_recv().unwrap_or_default(),
         }
     }
 }
@@ -1298,16 +1315,19 @@ mod tests {
         let miss = Collected {
             outcome: RunOutcome::no_reply(),
             stderr: format!("{RESUME_MISS}: 1234-abcd\n"),
+            taken: Vec::new(),
         };
         assert!(is_resume_miss(&miss), "NoReply + marker is a miss");
         let empty_reply = Collected {
             outcome: RunOutcome::no_reply(),
             stderr: "some unrelated diagnostic".into(),
+            taken: Vec::new(),
         };
         assert!(!is_resume_miss(&empty_reply), "bare NoReply is not a miss");
         let finished_with_marker = Collected {
             outcome: RunOutcome::finished(),
             stderr: RESUME_MISS.into(),
+            taken: Vec::new(),
         };
         assert!(
             !is_resume_miss(&finished_with_marker),
@@ -1471,6 +1491,91 @@ done"#,
             ..WorkerTask::new("planner", "claude", prompt, dir)
         };
         (task, queue)
+    }
+
+    /// A `streaming_stub` whose `--resume` misses as claude's does for a conversation it
+    /// does not know: it sleeps 0.3 s without reading stdin, so the pump has written
+    /// everything it can before the child goes, prints the marker to stderr and exits 1.
+    /// Any other launch records and answers frames like `streaming_stub`.
+    fn resume_miss_stub(record: &std::path::Path) -> (tempfile::TempDir, std::path::PathBuf) {
+        shell_stub(&format!(
+            r#"for arg in "$@"; do
+  if [ "$arg" = "--resume" ]; then
+    sleep 0.3
+    echo '{RESUME_MISS}: 616fb065' >&2
+    exit 1
+  fi
+done
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{}'
+  printf '%s\n' '{}'
+done"#,
+            record.display(),
+            SUCCESS_ENVELOPE,
+        ))
+    }
+
+    /// Runs a session task with one message queued before launch against `stub`, with the
+    /// config dir inside `dir` so the conversation move stays hermetic. Returns the outcome
+    /// and what is left in the inbox.
+    fn run_session_with_queued_message(
+        stub: &std::path::Path,
+        dir: &std::path::Path,
+    ) -> (RunOutcome, Vec<String>) {
+        let worker = ClaudeWorker::with_program(
+            stub.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::new(),
+        );
+        let (task, queue) = streamed_task(dir, "do the thing");
+        let task = WorkerTask {
+            session: Some("k".into()),
+            extra_env: BTreeMap::from([(
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                dir.join("config").to_string_lossy().into_owned(),
+            )]),
+            ..task
+        };
+        queue.push("queued before launch");
+        let outcome = run_until_launched(&worker, &task);
+        (outcome, queue.drain())
+    }
+
+    /// The missed `--resume` spawn's pump took the queued message, and the create-mode
+    /// retry that answers the run still hears it, after the prompt.
+    #[test]
+    fn a_resume_miss_hands_its_queued_messages_to_the_create_spawn() {
+        let recdir = tempfile::TempDir::new().unwrap();
+        let record = recdir.path().join("frames.jsonl");
+        let (_stub_dir, stub) = resume_miss_stub(&record);
+        let (outcome, left) = run_session_with_queued_message(&stub, recdir.path());
+        assert!(
+            matches!(outcome, RunOutcome::Finished { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            recorded(&record),
+            vec!["do the thing".to_owned(), "queued before launch".to_owned()],
+        );
+        assert_eq!(left, Vec::<String>::new());
+    }
+
+    /// A resume that hits delivers the queued message once: nothing is carried over.
+    #[test]
+    fn a_resume_hit_delivers_its_queued_message_once() {
+        let recdir = tempfile::TempDir::new().unwrap();
+        let record = recdir.path().join("frames.jsonl");
+        let (_stub_dir, stub) = streaming_stub(&record);
+        let (outcome, left) = run_session_with_queued_message(&stub, recdir.path());
+        assert!(
+            matches!(outcome, RunOutcome::Finished { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            recorded(&record),
+            vec!["do the thing".to_owned(), "queued before launch".to_owned()],
+        );
+        assert_eq!(left, Vec::<String>::new());
     }
 
     /// A run with no inbox takes the positional path unchanged: nothing is written to
