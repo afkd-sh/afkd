@@ -483,7 +483,7 @@ mod tests {
     /// The grammar, walked over every line shape: the class prefix, the casing, no trailing
     /// period, no parenthetical aside and no ` - ` separator. The daemon-minted lines are held
     /// to it too — their samples are the shapes `headless::reload_summary` and the keep-last-
-    /// good arms mint today, and that summary carries its own guard at the source.
+    /// good arms mint, and that summary carries its own guard at the source.
     #[test]
     fn the_grammar_holds_for_every_notice() {
         let lead = |s: &str| s.chars().next().unwrap_or(' ');

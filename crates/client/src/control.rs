@@ -946,9 +946,12 @@ mod tests {
 
     #[test]
     fn each_verb_settles_on_its_own_edge() {
-        // The §Approach-4 table. A faulting `init` carries the fault's own text, multi-line
-        // and all, and an **empty** reason still reads as a fault. A run settles on any of
-        // the three "the beat woke" edges — which one arrives depends on the trigger kind.
+        // Each verb's settling edge. `start`/`restart` settle on `ServiceArmed` — emitted only
+        // *after* `init` succeeds and never when it faults — so the CLI never reports a faulted
+        // `init` as armed, the case `e2e_top.rs` pins. A faulting `init` carries the fault's
+        // own text, multi-line and all, and an **empty** reason still reads as a fault. A run
+        // settles on any of the three "the beat woke" edges — which one arrives depends on
+        // the trigger kind.
         //
         // An admitting frame is never the outcome: `rearm` reports `paused(false)`
         // synchronously, *before* it spawns the thread, so it says the daemon began the
@@ -1361,7 +1364,7 @@ mod tests {
                 Waited::Accept,
             ),
             // A draining daemon answers every operator verb with `Meta::Error`, and a quit
-            // refuses per service with `Meta::ControlRefused` (ADR-0026, 2026-10-07). The
+            // refuses per service with `Meta::ControlRefused` (ADR-0026). The
             // text is the daemon's, prefixed `afk <verb>: ` because it is about the
             // invocation, not the service's state.
             (

@@ -669,7 +669,7 @@ mod tests {
                 assert_eq!(drained.all(action), live.all(action), "{action:?}");
             }
         }
-        // The table is the one ADR-0026's 2026-10-07 amendment leaves: the global reload,
+        // The table is the one ADR-0026 sets: the global reload,
         // which a draining daemon refuses outright, and nothing else. The operator verbs and
         // all four lane keys stay — a service whose quit band has not been reached still
         // takes them, and the daemon answers the ones it will not serve itself.

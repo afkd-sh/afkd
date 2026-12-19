@@ -142,10 +142,9 @@ mod tests {
 
     #[test]
     fn a_daemon_that_reports_no_outcome_is_never_read_as_success() {
-        // §3 skew, the direction `#[serde(default)]` creates: a daemon predating the outcome
-        // field spells no key, which decodes to `Unknown`. That is not a clean reload, and
-        // saying so is the whole honesty of this verb — the line names the endpoint and
-        // still carries whatever prose the old daemon did send.
+        // A daemon that predates the outcome field spells no key, which `#[serde(default)]`
+        // decodes to `Unknown`. That is not a clean reload, so the line says so: it names the
+        // endpoint and still carries whatever prose that daemon sent.
         let (frame, message) = reload_fixture(ReloadOutcome::Unknown);
         assert_eq!(
             classify(&frame, ENDPOINT),

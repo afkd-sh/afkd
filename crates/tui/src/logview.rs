@@ -568,7 +568,7 @@ mod tests {
         assert_eq!(log_view(&m, 50, 20).expect("open").lines.len(), 10);
     }
 
-    /// The headline bug, in physical-row space (ADR-0042): a frozen view keeps the *same* rows
+    /// The headline case, in physical-row space (ADR-0042): a frozen view keeps the *same* rows
     /// under the user's eyes while the ring evicts beneath it, clamps to the head (still
     /// frozen, never jumping to Following) once its anchor itself ages out, and a following
     /// view keeps tailing the newest page.

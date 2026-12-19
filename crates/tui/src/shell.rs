@@ -3165,7 +3165,7 @@ mod tests {
         // inert (`Continue`), so no list verb leaks through. In typing a printable char is
         // filter input, never a command, while `Ctrl+C` still quits. `q` is the single quit
         // key (`Q` is inert); `x` stops (no bare destructive key); `r` restarts and `Ctrl+R`
-        // reloads, in the list only; `i` never scrolls; digits and the retired keys are
+        // reloads, in the list only; `i` never scrolls; digits and the unbound keys are
         // inert. On a lane row `h`/`←` and `l`/`→` resolve through the `queues` scope to the
         // two lane verbs, shadowing two chords of `overview`'s group fold without capturing the
         // surface. Neither lane verb is refused while quitting.
@@ -4622,7 +4622,7 @@ mod tests {
             // executing diamond ◆; this test pins the outline ◇, so hold them armed/idle.
             card.badge = Badge::Idle;
         }
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // The board boots flat (ADR-0066) and this test renders the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty.
         m.apply_intent(UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the web.conf header
@@ -4868,7 +4868,7 @@ mod tests {
             card.group = "harbour.conf".to_owned();
             card.last_activity_at = Some(m.started);
         }
-        // The board boots flat (ADR-0066 amendment) and these tests render the grouped tree, so
+        // The board boots flat (ADR-0066) and these tests render the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty.
         m.apply_intent(UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the harbour.conf header
@@ -5134,7 +5134,7 @@ mod tests {
             card.group = long.to_owned();
             card.badge = Badge::Idle;
         }
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // The board boots flat (ADR-0066) and this test renders the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty.
         m.apply_intent(UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the group header
@@ -5462,7 +5462,7 @@ mod tests {
             c.group = "lunchbox.conf".to_owned();
             c.badge = Badge::Idle;
         }
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // The board boots flat (ADR-0066) and this test renders the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty. Expand from
         // the header, then step the cursor down onto the first member so the group header itself
         // is *not* the selected row.
@@ -5524,7 +5524,7 @@ mod tests {
         // component is widest). Where the widest value **saturates** the reserve, it is pinned
         // exactly: no dead cells are held off the content-fit `Service` column, and a shape
         // one cell wider trips here rather than clipping in silence. `Last Activity` is the one
-        // column its header sets the floor of (the run elapsed rides the `▶ Busy` badge now).
+        // column its header sets the floor of (the run elapsed rides the `▶ Busy` badge).
         // `State`'s widest is `■ Stopping 365d 23h` (`◎ Checking 365d 23h` ties it); a busy
         // multi-copy family's share rides between the label and the elapsed and saturates the
         // family board's wider column at both counts' ceiling. The `Trigger` cell is
@@ -5713,13 +5713,15 @@ mod tests {
         let (w, h) = (120u16, 12u16);
         let mut m = model();
         let now = m.started + Duration::from_hours(2);
+        // Space the cards apart: the first ran 20m 43s ago and is due in 59m, the second ran
+        // 1h 5m ago and is due in 2h — both far — and the third ran just now and is due soon.
         m.cards[0].last_activity_at =
-            Some(now.checked_sub(Duration::from_secs(20 * 60 + 43)).unwrap()); // 20m 43s ago
-        m.cards[0].next_run_at = Some(now + Duration::from_mins(59)); // 59m out — far
-        m.cards[1].last_activity_at = Some(now.checked_sub(Duration::from_mins(65)).unwrap()); // 1h 5m ago
-        m.cards[1].next_run_at = Some(now + Duration::from_hours(2)); // 2h out — far
-        m.cards[2].last_activity_at = Some(now.checked_sub(Duration::from_secs(27)).unwrap()); // fresh
-        m.cards[2].next_run_at = Some(now + Duration::from_secs(45)); // soon
+            Some(now.checked_sub(Duration::from_secs(20 * 60 + 43)).unwrap());
+        m.cards[0].next_run_at = Some(now + Duration::from_mins(59));
+        m.cards[1].last_activity_at = Some(now.checked_sub(Duration::from_mins(65)).unwrap());
+        m.cards[1].next_run_at = Some(now + Duration::from_hours(2));
+        m.cards[2].last_activity_at = Some(now.checked_sub(Duration::from_secs(27)).unwrap());
+        m.cards[2].next_run_at = Some(now + Duration::from_secs(45));
 
         let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
@@ -5882,12 +5884,10 @@ mod tests {
     /// exactly `y == LIST_TITLE_ROWS` under the list's pinned title band (title · host-load
     /// strip · spacer, ADR-0080). Read **positionally** rather than
     /// by sniffing a row that spells `Service` and `Trigger`: `Trigger` is the **first** column
-    /// the ladder sheds, so it is absent below the top rung (90 cols today —
-    /// `visible_columns`), and a whole-buffer scan can match a peek rail or a body cell that
-    /// carries the same word — the shape of false positive a retired width sweep once rode
-    /// on. If the **list's** title band ever changes height again every caller fails
-    /// loudly instead of silently matching a body row — which is exactly what it did when the
-    /// strip took row 1.
+    /// the ladder sheds, so it is absent below the top rung (90 cols, `visible_columns`), and a
+    /// whole-buffer scan can match a peek rail or a body cell that carries the same word. If
+    /// the **list's** title band changes height, every caller fails loudly instead of silently
+    /// matching a body row.
     fn header_line(buf: &ratatui::buffer::Buffer, w: u16) -> String {
         row_text(buf, LIST_TITLE_ROWS, w)
     }
@@ -6215,7 +6215,7 @@ mod tests {
         // ([`every_fixed_column_holds_its_widest_cell`] pins the widths), so
         // routing the header through `column_alignment` cannot move a glyph — the on-screen
         // change is provably **body**-only. The two literals are captured from the render, never
-        // hand-edited; the table **stretches** above the floor (ADR-0070 §6 as amended),
+        // hand-edited; the table **stretches** above the floor (ADR-0070 §6),
         // spending the right-hand dead space on `Service` and `Trigger` — so both rows end on
         // `"Next Run"`'s last cell instead of on a run of
         // blanks. 90 is the ladder's top rung, i.e. the stretch floor itself, where the slack is
@@ -6343,7 +6343,7 @@ mod tests {
     #[test]
     fn the_column_widths_fit_then_fill_the_terminal() {
         use crate::tracetree::NodeStatus;
-        // ADR-0070 §6 as amended, pure, swept over every width and five very different boards
+        // ADR-0070 §6, pure, swept over every width and five very different boards
         // (an empty frame, the floor, the assumed want, a long name, an absurd one):
         //
         // (a) from 30 up, the columns the table lays out fit the terminal — ratatui is never
@@ -6490,7 +6490,7 @@ mod tests {
         for card in &mut group.cards {
             card.group = "root.conf".to_owned();
         }
-        // The board boots flat (ADR-0066 amendment), where there is nothing to fold; the tree
+        // The board boots flat (ADR-0066), where there is nothing to fold; the tree
         // lands collapsed, so expanding it brings the long members on screen.
         group.apply_intent(UiIntent::ViewToggle);
         let mut expanded = group.clone();
@@ -7213,7 +7213,7 @@ mod tests {
     }
 
     /// The five section headers, in display order — the drift-checked set the grid tests scan
-    /// for (`Trigger` is its own section now, between `Overview` and `Activity`).
+    /// for (`Trigger` is its own section, between `Overview` and `Activity`).
     const INFO_SECTION_HEADERS: [&str; 5] = ["Overview", "Trigger", "Activity", "Usage", "Health"];
 
     #[test]
@@ -7831,10 +7831,10 @@ mod tests {
     fn every_popup_owns_exactly_one_gutter_row() {
         // The gutter belongs to `render_popup`'s `Padding` alone: every dialog shows exactly
         // one blank row inside each border, and its first content row is its own first datum —
-        // so a call site that re-seeds its body with a `Line::from("")` (the reported fan-out
-        // bug) or pads its tail fails here. The fixture is tall enough for the help overlay
-        // (~21 hint rows + `render_popup`'s 4 chrome rows) with headroom, so `centered_rect`
-        // never clamps a border out of the buffer.
+        // so a call site that re-seeds its body with a `Line::from("")` or pads its tail fails
+        // here. The fixture is tall enough for the help overlay (~21 hint rows +
+        // `render_popup`'s 4 chrome rows) with headroom, so `centered_rect` never clamps a
+        // border out of the buffer.
         let (w, h) = (100u16, 44u16);
         let first_datum = |what: &str| -> String {
             match what {
@@ -8382,7 +8382,7 @@ mod tests {
     #[test]
     fn every_24_bit_role_reaches_a_cell() {
         // Between them the surfaces paint every role each 24-bit arm spells, so no role is a
-        // spelling nothing paints. The arms no longer differ only in hue: the night look moves
+        // spelling nothing paints. The arms differ in more than hue: the night look moves
         // weights and draws rules the 16-colour render does not, which
         // `the_night_cues_stay_off_the_16_colour_and_plain_boards` holds apart.
         for palette in [Palette::Night, Palette::Day] {
@@ -10124,7 +10124,7 @@ mod tests {
                 },
             );
         }
-        // The board boots flat (ADR-0066 amendment), so flip it to the tree; the group stamps
+        // The board boots flat (ADR-0066), so flip it to the tree; the group stamps
         // land after `seed`, so the collapse set is empty.
         m.apply_intent(UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the `web.conf` header
@@ -10435,7 +10435,7 @@ mod tests {
         terminal
     }
 
-    /// The rightmost column of row `y` holding `g`, or `None` — used to prove the rail's
+    /// The rightmost column of row `y` holding `g`, or `None` — it proves the rail's
     /// `ST` glyph lands on the same screen column at every depth.
     fn glyph_col(buf: &ratatui::buffer::Buffer, y: u16, w: u16, g: &str) -> Option<u16> {
         (0..w).rev().find(|&x| glyph(buf, x, y) == g)
@@ -10510,13 +10510,13 @@ mod tests {
     }
 
     /// The first column of row `y` whose glyph equals `g`, or `None` — a leftward twin of
-    /// [`glyph_col`], used to land on a rail cell's own column (e.g. `$` for OUT).
+    /// [`glyph_col`], landing on a rail cell's own column (e.g. `$` for OUT).
     fn first_glyph_col(buf: &ratatui::buffer::Buffer, y: u16, w: u16, g: &str) -> Option<u16> {
         (0..w).find(|&x| glyph(buf, x, y) == g)
     }
 
     /// The starting column of the (ASCII, single-width) text `needle` on row `y`, or `None`
-    /// — the leftmost `x` whose consecutive cells spell it. Used to land on a label (`root`)
+    /// — the leftmost `x` whose consecutive cells spell it. Lands on a label (`root`)
     /// or a rail cell (`$0.73`, `47.2s`) by content rather than a fragile column guess.
     fn text_col(buf: &ratatui::buffer::Buffer, y: u16, w: u16, needle: &str) -> Option<u16> {
         let want: Vec<String> = needle.chars().map(|c| c.to_string()).collect();
@@ -10843,7 +10843,7 @@ mod tests {
         // troubled ◇. The marker's column is the mark's *measured* width plus the separating space,
         // derived from the glyphs rather than typed. Nothing is reserved for an absent marker,
         // so the marked names sit exactly one marker width right of the normal one, and no
-        // retired `!`/`*` sigil or spelled-out word tag appears on a service row. The shapes
+        // `!`/`*` sigil or spelled-out word tag appears on a service row. The shapes
         // carry it all, so it holds with colour off too.
         use crate::layout::{ORPHAN_MARKER, STALE_MARKER};
         use crate::model::{CardModel, DashboardModel};
@@ -10990,8 +10990,8 @@ mod tests {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
-            // The real default local socket, full path (ADR-0060 §4 as amended by
-            // ADR-0075) — the shape the hide is a claim about.
+            // The real default local socket, full path (ADR-0060 §4 and ADR-0075) — the shape
+            // the hide is a claim about.
             "/home/u/.local/state/afkd/sock",
             Instant::now(),
             vec![
@@ -12476,11 +12476,14 @@ mod tests {
 
     // ---- a VS16 glyph keeps the column afkd measured for it -------------------------
 
-    /// Every card wears the reconcile `marker`, [`layout::STALE_MARKER`] or
-    /// [`layout::ORPHAN_MARKER`]: the 🕸️ is afkd's shipped VS16 glyph, and the 🪦, of the same
-    /// width with no VS16, is its control.
+    /// A board whose wide glyphs can push a row one column out of step: a pair of services
+    /// (`autochill.develop` parked at its lane door, `autochill.discuss` idle), plus a
+    /// wide-CJK name and a combining-mark one, so a single frame carries wide glyphs of
+    /// three different kinds. Every card wears the reconcile `marker`, [`layout::STALE_MARKER`]
+    /// or [`layout::ORPHAN_MARKER`]: the 🕸️ is afkd's shipped VS16 glyph, and the 🪦, of the
+    /// same width with no VS16, is its control.
     ///
-    /// Groups are left empty deliberately: the reported rows sit at top level, which puts the
+    /// Groups are left empty deliberately: the pair's rows sit at top level, which puts the
     /// one-cell mark at column 0 and the marker at column 2, so its trailing column is column
     /// 3, inside the info page's `Overview` panel in the frame the list is diffed against.
     fn vs16_board(marker: &str) -> DashboardModel {
@@ -13260,7 +13263,7 @@ mod tests {
                             );
                         }
                     }
-                    // (b) One run holds it: today's look, at full weight.
+                    // (b) One run holds it: the held look, at full weight.
                     (_, false) => {
                         assert_eq!(
                             lane_line_style(held, false, palette),
@@ -13483,8 +13486,8 @@ mod tests {
         // …and nothing of the list's own grid reaches the section: the section's second column
         // stands on **its own** ladder — the board's longest lane name plus one gutter — and
         // lands on none of the list's own column origins. Asserted in that shape rather than as
-        // "`State` sits right of `Usage`", which was only ever true of the widths the two
-        // ladders happened to hold: both tables stretch now, and either may pass the other.
+        // "`State` sits right of `Usage`", which holds only for the widths the two ladders
+        // happen to hold: both tables stretch, and either may pass the other.
         let usage_x = section.find("Usage").expect("the Usage label");
         assert_eq!(
             usage_x,
@@ -13653,10 +13656,9 @@ mod tests {
                 floor - 1
             );
             for line in &lines {
-                // Every lane line ends with its `Waiting` count now that the pips ride in the
+                // Every lane line ends with its `Waiting` count, since the pips ride in the
                 // `Usage` field, so a surviving digit at the end *is* the surviving number
-                // cell — a stronger claim than the two-glyph allowlist the split placement
-                // needed.
+                // cell.
                 assert!(
                     line.trim_end().ends_with(|c: char| c.is_ascii_digit()),
                     "{} columns: a number cell was elided: {line:?}",
@@ -13786,7 +13788,7 @@ mod tests {
         assert_eq!(elide_spans(spans(), 0), [] as [Span<'_>; 0]);
     }
 
-    // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy family renders as one row --------
+    // ---- ADR-0047 #8: a multi-copy family renders as one row -----------------------------
 
     /// The family board's body rows at `w` columns, 250s after its seed — copy 0 of
     /// `selfdev.develop` has run `4m 10s` — each trimmed of its trailing blank cells.

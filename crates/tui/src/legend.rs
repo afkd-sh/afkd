@@ -914,8 +914,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "bracket")]
     fn canonical_glyph_guard_fires_on_a_bracketed_key() {
-        // The retired `[y]` modal holdout: a bracketed key cell must trip the guard, so a
-        // re-bracketing (keys whiten structurally, not with `[…]`) fails a unit test.
+        // A bracketed key cell such as `[y]` must trip the guard, so a re-bracketing (keys
+        // whiten structurally, not with `[…]`) fails a unit test.
         assert_canonical_key_glyphs(&[Hint::key("[y]", "yes")]);
     }
 

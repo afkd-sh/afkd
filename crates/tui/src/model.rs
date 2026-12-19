@@ -3354,7 +3354,7 @@ pub(crate) mod testkit {
     /// collapsed** — it stamps `group` *after* `DashboardModel::seed`, so
     /// [`seed_expanded_groups`](DashboardModel::seed_expanded_groups) saw no groups and the one
     /// [`ViewToggle`](super::UiIntent::ViewToggle) below lands on an empty collapse set. That
-    /// is the fixture's own choice, not the boot default (which is flat, ADR-0066 amendment) —
+    /// is the fixture's own choice, not the boot default (which is flat, ADR-0066) —
     /// see [`namespaced_boot`] for the production boot path. A test that wants rows expands
     /// what it needs.
     pub(crate) fn grouped_board() -> DashboardModel {
@@ -3383,9 +3383,9 @@ pub(crate) mod testkit {
         m
     }
 
-    /// A board holding **multi-copy families** (ADR-0047 #8, as amended 2026-10-20) — the one
-    /// fixture the family model tests and the layout/shell goldens share, so the row set they
-    /// assert over and the rows they render are one board. Config order:
+    /// A board holding **multi-copy families** (ADR-0047 #8) — the one fixture the family model
+    /// tests and the layout/shell goldens share, so the row set they assert over and the rows
+    /// they render are one board. Config order:
     ///
     /// - `selfdev.discuss`, idle;
     /// - `selfdev.develop.0`/`.1`/`.2` — an `n(3)` pool. Copies 0 and 1 are busy, copy 0
@@ -3438,9 +3438,8 @@ pub(crate) mod testkit {
     /// the leaf), a wide-unicode leaf `harbour.夜間_backup`, a main-package service `nightly`
     /// and a main-package pool copy `develop.0` (both top level, group `""`), and an **orphan**
     /// `lunchbox.digest` whose package is gone, so it too stands at top level, qualified behind
-    /// its 🪦 marker. The two pools are multi-copy families (ADR-0047 #8, as amended
-    /// 2026-10-20), so the board shows six rows: `selfdev.develop ×2` and `develop ×1` each
-    /// stand for their copies.
+    /// its 🪦 marker. The two pools are multi-copy families (ADR-0047 #8), so the board
+    /// shows six rows: `selfdev.develop ×2` and `develop ×1` each stand for their copies.
     ///
     /// Every card is `Idle` and the groups are stamped *before* `DashboardModel::seed`, so the
     /// board boots the way production does — flat, cursor on `alpha.svc` — and its first
@@ -3856,7 +3855,7 @@ mod tests {
         }
     }
 
-    // ---- ADR-0071 slice C: cross-pane node→log scoping --------------------------
+    // ---- ADR-0071: cross-pane node→log scoping ----------------------------------
 
     /// Builds a two-leaf run view (root `1` over leaves `2` and `3`) whose log ring carries
     /// distinct, adversarial lines per leaf — the fixture the scope tests drive. Node `2` gets
@@ -3922,7 +3921,7 @@ mod tests {
 
     #[test]
     fn s_scopes_the_log_to_the_tree_cursor_and_toggles_off_in_place() {
-        // ADR-0071 slice C / ADR-0076: `s` from the tree scopes the log to the cursor node and
+        // ADR-0071 and ADR-0076: `s` from the tree scopes the log to the cursor node and
         // shows it in one keystroke; the scope then rides the cursor, so moving it with the
         // tree shown re-scopes the log behind it. The scope is the node's **own** lines — a
         // container scopes to none (an honest `0–0/0`, not a union of its children's), and the
@@ -5715,8 +5714,8 @@ mod tests {
         for card in &mut m.cards {
             card.group = "afkd.conf".to_owned();
         }
-        // Flip to the grouped board this legacy suite indexes over (the boot default is flat,
-        // ADR-0066 amendment); the post-`seed` group stamp leaves the collapse set empty, so
+        // Flip to the grouped board this suite indexes over (the boot default is flat,
+        // ADR-0066); the post-`seed` group stamp leaves the collapse set empty, so
         // expand the group and pin the selection to row 1 (the first member). Production boot
         // lands on the flat board's first *service* instead — proven by
         // `boot_renders_flat_with_the_cursor_on_the_first_service`, not here.
@@ -5742,7 +5741,7 @@ mod tests {
         m.cards[0].group = "web.conf".to_owned();
         m.cards[1].group = "workers.conf".to_owned();
         m.cards[2].group = "web.conf".to_owned();
-        // The board boots **flat** (ADR-0066 amendment) and this suite is about the grouped
+        // The board boots **flat** (ADR-0066) and this suite is about the grouped
         // bucketing, so flip it. The groups were stamped after `seed`, so `seed_expanded_groups`
         // saw none of them and the collapse set is empty; the suite reads members and drives
         // explicit collapses from an expanded start, so expand both here. Collapse-default
@@ -6125,7 +6124,7 @@ mod tests {
 
     #[test]
     fn collapse_keys_are_inert_on_a_top_level_row() {
-        // ADR-0066 amendment: a top-level row has no parent group to fold — `enter`/`h`/`←`
+        // ADR-0066: a top-level row has no parent group to fold — `enter`/`h`/`←`
         // on it are no-ops and never touch the collapse set (nor fold the group above it).
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -6138,7 +6137,7 @@ mod tests {
         m.cards[0].group = "A".to_owned();
         // top level
         m.cards[1].group = String::new();
-        // Grouped view (the boot default is flat — ADR-0066 amendment) with A expanded, so the
+        // Grouped view (the boot default is flat — ADR-0066) with A expanded, so the
         // layout is `[A, a, loose]` and the top-level row sits at row 2.
         m.apply_intent(UiIntent::ViewToggle);
         m.ui.set_collapsed("A".to_owned(), false);
@@ -6781,7 +6780,7 @@ mod tests {
         // The sharp edge: with a group collapsed, for EVERY starting row
         // `selected_card()` is either `None` (a group row) or exactly the card that row
         // carried — never a neighbour shifted by hidden rows. Driven against the mechanism
-        // that can actually shift them now: after the cursor is placed, a peek block **grows
+        // that can actually shift them: after the cursor is placed, a peek block **grows
         // on the first service**, pushing every row below it down.
         let mut m = grouped();
         m.select_index(3); // the trailing `workers.conf` header
@@ -6831,7 +6830,7 @@ mod tests {
     /// A grouped seed the fixture itself parks **collapsed**: the group stamps land after
     /// `DashboardModel::seed`, so `seed_expanded_groups` saw no groups and the `ViewToggle`
     /// below enters the tree on an empty collapse set. The collapse is therefore the fixture's
-    /// own, not a boot default — the board boots flat (ADR-0066 amendment). Boot-in-grouped
+    /// own, not a boot default — the board boots flat (ADR-0066). Boot-in-grouped
     /// lands on the leading header.
     fn collapsed_grouped() -> DashboardModel {
         let mut m = DashboardModel::seed(
@@ -6854,7 +6853,7 @@ mod tests {
     #[test]
     fn boot_renders_flat_with_the_cursor_on_the_first_service() {
         // The *first frame* of a namespaced config — no intent applied, no key pressed — is
-        // the flat board (ADR-0066 amendment): one `depth: 0` service row per card, in config
+        // the flat board (ADR-0066): one `depth: 0` service row per card, in config
         // order, spelled fully qualified, with no group header anywhere. Over the production boot
         // path (`namespaced_boot` stamps `group` before `seed`) and an adversarial name set: two
         // leaves that collide across namespaces (`lunchbox.refine` / `internal.refine`, which a
@@ -6979,8 +6978,8 @@ mod tests {
     fn an_empty_collapse_set_renders_every_group_collapsed() {
         // With nothing in the `expanded` set the grouped tree renders every group collapsed —
         // only the group headers (and any top-level un-namespaced row) appear, no grouped member.
-        // (The board itself boots flat and pre-expanded, ADR-0066 amendment; this is the empty-set
-        // state a fixture or an `H` produces.) Drift 1: there is no synthetic ungrouped bucket; an
+        // (The board itself boots flat and pre-expanded, ADR-0066; this is the empty-set
+        // state a fixture or an `H` produces.) There is no synthetic ungrouped bucket: an
         // un-namespaced service is a visible top-level row.
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -7084,7 +7083,7 @@ mod tests {
             vec![CardModel::seed("s1", "manual", false)],
         );
         m.cards[0].group = "web.conf".to_owned();
-        // Grouped view (the boot default is flat — ADR-0066 amendment); reload adds no
+        // Grouped view (the boot default is flat — ADR-0066); reload adds no
         // expansion, which is the point.
         m.apply_intent(UiIntent::ViewToggle);
         m.select_initial();
@@ -7247,7 +7246,7 @@ mod tests {
             "and the restored model reports the same state back for the next push"
         );
 
-        // The view flag rides the same blob (2026-07-22 amendment): flip A back to flat, lift
+        // The view flag rides the same blob (ADR-0066): flip A back to flat, lift
         // the state again, and a *third* fresh model restores into flat view — then toggles back
         // to reproduce the grouped board A built, folds and all.
         a.apply_intent(UiIntent::ViewToggle);
@@ -7268,7 +7267,7 @@ mod tests {
         );
 
         // At the model: the view flag is daemon-held across a reconnect just like the
-        // collapse/peek sets it sits beside (ADR-0066 2026-07-22 amendment), and restoring it
+        // collapse/peek sets it sits beside (ADR-0066), and restoring it
         // never clobbers those sets — a client that reconnects into flat view still carries
         // the folds it left, so toggling back to grouped lands on the board it left.
         let mut m = ambiguous_leaves();
@@ -7590,10 +7589,8 @@ mod tests {
         }
     }
 
-    /// A post-reload config order that a reorder pass can get wrong: the
-    /// `afkd` group, then a `lunchbox` group written **between** it and the bare top-level
-    /// `printouts`. Its members are deliberately awkward — a wide/emoji name and a long one —
-    /// so the ordering pass is exercised on real names rather than `s1`/`s2`.
+    /// Its members are deliberately awkward — a wide/emoji name and a long one — so the ordering
+    /// pass is exercised on real names rather than `s1`/`s2`.
     const RELOADED_ORDER: [&str; 6] = [
         "afkd.selfdev",
         "afkd.prune_runs",
@@ -7619,7 +7616,7 @@ mod tests {
         m.cards[0].group = "afkd".to_owned();
         m.cards[1].group = "afkd".to_owned();
         // Grouped view, so the reorder is visible as headers over members (the boot default is
-        // flat — ADR-0066 amendment); the post-`seed` stamp leaves the collapse set empty, so
+        // flat — ADR-0066); the post-`seed` stamp leaves the collapse set empty, so
         // both groups are expanded explicitly (`lunchbox` before it exists — the reload adds it).
         m.apply_intent(UiIntent::ViewToggle);
         m.ui.set_collapsed("afkd".to_owned(), false);
@@ -8410,7 +8407,7 @@ mod tests {
         }
     }
 
-    // ---- ADR-0068 served-log backfill fold (remote log amendment) -------------------
+    // ---- ADR-0068 §5: served-log backfill fold --------------------------------------
 
     /// An **already-sanitized** served `run.log` tail — the ring texts the daemon puts on the
     /// wire (it sanitizes on its read), oldest→newest. Adversarial: a narration-tagged line, a
@@ -8632,12 +8629,14 @@ mod tests {
 
     #[test]
     fn folds_stamp_activity_only_while_a_run_is_in_flight() {
-        // ADR-0030 as amended: the list `Activity` anchor is the age of a service's last output
+        // ADR-0030: the list `Activity` anchor is the age of a service's last output
         // **from a run**. So the `apply_log`/`apply_trace` folds stamp it only while a run is
         // in flight (`in_flight_since.is_some()`) — the client twin of the daemon's own
         // `run_started_at` gate on its broadcast sinks. Output outside a run is real (the boot
-        // lifecycle's tree lines, `init`/`cleanup`), and it still reaches the ring and the
-        // tree; it just is not a run, so it must not re-anchor the column.
+        // lifecycle's tree lines, `init`/`cleanup`), and it still reaches the ring and
+        // the tree; it just is not a run, so it must not re-anchor the column. Without this
+        // gate a dashboard held open across a daemon restart re-stamps every card on the
+        // restart's boot narration, on a client the daemon-side seed can't reach.
         use afkd_engine::trace::{NodeKind, NodeStatus};
         let mut m = five();
 
@@ -8715,7 +8714,7 @@ mod tests {
 
     #[test]
     fn apply_replayed_trace_grows_the_tree_without_stamping_activity() {
-        // The remote backfill's fold (ADR-0068 decision 5's remote amendment): the daemon serves
+        // The remote backfill's fold (ADR-0068 §5): the daemon serves
         // a TCP client its persisted run tree, which is **history** — minutes old — not output
         // now. The tree must grow exactly as the live fold grows it, while the list `Activity`
         // anchor keeps the value the attach snapshot seeded from the daemon's own last-emit
@@ -9067,7 +9066,7 @@ mod tests {
     fn the_busy_lens_keeps_a_run_waiting_on_a_lane() {
         // The lens keeps a running run while its block waits on a lane, though it reads
         // `Queued`: the run is still something of the service's own in flight. A card
-        // `Queued` before its run starts stays out, as the lens has always left it.
+        // `Queued` before its run starts stays out of the lens.
         let mut m = every_badge_board();
         let t = m.started;
         m.apply(
@@ -9200,12 +9199,11 @@ mod tests {
 
     #[test]
     fn stopping_badge_always_settles_to_stopped() {
-        // The TUI half of the strand fix, and the optimistic transitional flow of
-        // ADR-0026: the optimistic `Stopping` badge (applied the instant a Stop control
-        // is sent) is cleared ONLY by `Paused { paused: true }`.
-        // The engine now guarantees exactly one such event for every accepted Stop — even
-        // when it resolves `NoOp` (already-stopped / unknown) — so once it arrives the card
-        // must fold to `Stopped` and never sit wedged at `Stopping`.
+        // The TUI half of ADR-0026's optimistic transitional flow: the optimistic `Stopping`
+        // badge (applied the instant a Stop control is sent) is cleared ONLY by
+        // `Paused { paused: true }`. The engine guarantees exactly one such event for every
+        // accepted Stop — even when it resolves `NoOp` (already-stopped / unknown) — so once it
+        // arrives the card must fold to `Stopped` and never sit wedged at `Stopping`.
         let mut m = model();
         m.apply(
             ServiceEvent::Armed {
@@ -9231,8 +9229,8 @@ mod tests {
         assert_eq!(card(&m, "svc").badge, Badge::Stopped);
     }
 
-    /// A model holding one card under the real namespaced name the strand was reported
-    /// against (`lunchbox.develop`), seeded at `at` so the timing anchors are known.
+    /// A model holding one card under a real namespaced name (`lunchbox.develop`), seeded at
+    /// `at` so the timing anchors are known.
     fn no_op_model(at: Instant) -> DashboardModel {
         DashboardModel::seed(
             "afkd.conf",
@@ -9523,7 +9521,8 @@ mod tests {
         // the attach keeps its real dwell — keeps it, while a plain card still lands on the
         // attach instant (the ADR-0034 invariant: a card in a model always has the anchor).
         let started = Instant::now();
-        let entered = started.checked_sub(Duration::from_mins(113)).unwrap(); // 1h 53m before the attach
+        // Back-date the entry 1h 53m before the attach.
+        let entered = started.checked_sub(Duration::from_mins(113)).unwrap();
         let mut back_dated = CardModel::seed("drained", "interval 30s", false);
         back_dated.state_entered_at = Some(entered);
         let m = DashboardModel::seed(
@@ -9944,7 +9943,7 @@ mod tests {
         assert_eq!(m.selected_index(), selected, "…and moves nothing");
     }
 
-    // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy service is one row ----------------
+    // ---- ADR-0047 #8: a multi-copy service is one row --------------------------------------
 
     /// The service rows' names, in order.
     fn service_row_names(m: &DashboardModel) -> Vec<String> {

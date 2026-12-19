@@ -33,7 +33,7 @@
 //!    **writer** (`afkd_app`'s `scratch_root`) and the run **reader** derive a packaged
 //!    service's path segment independently, so they must land on the same `pkg.name` directory
 //!    over one shared fixture. It reads through the daemon's served backfill, which the daemon's
-//!    crate reaches; criteria 5 and 10 hold the local [`backfill_latest_runs`] to that one.
+//!    crate reaches; items 5 and 10 hold the local [`backfill_latest_runs`] to that one.
 //! 8. [`a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces`] — one service's card is
 //!    pulled by two frames: a reload's `dropped` verdict and the out-of-band
 //!    [`Meta::Dropped`](afkd_wire::proto::Meta::Dropped) an orphan's stop edge broadcasts. Same
@@ -45,7 +45,7 @@
 //!    disk backfill on top. The local path holds no second opinion: the newest run dir by
 //!    mtime, un-filtered, would report an empty arming dir's mint time as activity, so the
 //!    two would disagree by hours over one disk.
-//! 10. [`remote_served_log_equals_local_backfilled_log`] — the log twin of criterion 5: a remote
+//! 10. [`remote_served_log_equals_local_backfilled_log`] — the log twin of item 5: a remote
 //!     client seeds its scrollback from the daemon's served `run.log` tail (`Frame::BackfillLog`)
 //!     rather than its own disk read, so the served read + the wire hop + the fold must reach the
 //!     ring as byte-identical text to the local backfill, over one adversarial `run.log` written
@@ -60,7 +60,7 @@
 //! 12. *(none)* — the claude and codex session-key resolution is one function,
 //!     [`afkd_engine::worker::WorkerTask::session_key`], so there is no second copy to compare.
 //!
-//! 13. [`a_pool_spawn_folds_like_a_reload_add_on_both_surfaces`] — the add twin of criterion 8:
+//! 13. [`a_pool_spawn_folds_like_a_reload_add_on_both_surfaces`] — the add twin of item 8:
 //!     one service's card is *minted* by two frames, a reload's `added` verdict and the
 //!     out-of-band [`Meta::Spawned`](afkd_wire::proto::Meta::Spawned) a pool
 //!     broadcasts. Same verdict, different trigger, so the two folds must leave the same card
@@ -68,7 +68,7 @@
 //!     and the same group rollups, over the shared group fixture.
 //!
 //! 14. [`the_local_and_remote_run_history_seeds_read_the_same_wire_value`] — the run-history
-//!     twin of criterion 9: `Runs`/`Failures`/`Total run time`/`Avg run time` are four numbers
+//!     twin of item 9: `Runs`/`Failures`/`Total run time`/`Avg run time` are four numbers
 //!     the daemon produces once (boot-seeded off its run dirs) and both transports consume
 //!     from the snapshot alone. A local client additionally runs the disk backfill on top, so
 //!     the two paths must land on the same four card counters over one disk — else the page
@@ -156,7 +156,7 @@ use crate::backfill::backfill_latest_runs;
 
 #[test]
 fn peek_label_equals_tree_label_for_every_node() {
-    // Criterion 1: the run tree's row label and the peek's label (minus its kind glyph) are the
+    // Item 1: the run tree's row label and the peek's label (minus its kind glyph) are the
     // *same* `node_line`, so they cannot drift. Compare the two real render outputs — the
     // `TreeRow.label` `flatten` emits and the `PeekLine.label` the peek builds — over every node
     // of the adversarial fixture (multi-line id2, unicode/long id3, rich-detail id4, …), not two
@@ -221,7 +221,7 @@ fn seed_model(service: &str) -> DashboardModel {
 
 #[test]
 fn backfilled_tree_equals_live_folded_tree() {
-    // Criterion 2: the on-attach backfill replays a run's persisted `trace.jsonl` into the same
+    // Item 2: the on-attach backfill replays a run's persisted `trace.jsonl` into the same
     // fold the live `Frame::Trace` client runs, so the two trees must be structurally identical.
     // Fold the fixture live, round-trip the *same* events through the real writer + the backfill
     // reader, and assert whole-tree equality. Because the fixture contains a guard/zero-output
@@ -346,7 +346,7 @@ fn service_state(service: &str) -> ServiceState {
 
 #[test]
 fn multi_run_backfill_union_equals_live_union() {
-    // Criterion 3: afkd_selfupdate's init (a guard, id 1) and each run (a cmd, id 2) persist
+    // Item 3: afkd_selfupdate's init (a guard, id 1) and each run (a cmd, id 2) persist
     // in *separate* run dirs. The live stream unions them; a single-latest-dir backfill would fold
     // only the run, dropping the guard on every restart. Fold the init then the run live, then
     // write them to two run dirs (init older than run by mtime) and fold via the real on-attach
@@ -427,7 +427,7 @@ fn multi_run_backfill_union_equals_live_union() {
 
 #[test]
 fn remote_served_tree_equals_local_backfilled_tree() {
-    // Criterion 5: a **local** client reads the daemon's `<state dir>/runs` itself; a
+    // Item 5: a **local** client reads the daemon's `<state dir>/runs` itself; a
     // **remote** one cannot, so the daemon performs that read and serves the events over the
     // wire. Two paths, one datum — they must build the same tree, or `afk @orion:8788 top`
     // renders a different history than `afk top` on the same daemon.
@@ -489,7 +489,7 @@ fn remote_served_tree_equals_local_backfilled_tree() {
 
 #[test]
 fn remote_backfill_then_live_overlap_equals_live_only_tree() {
-    // Criterion 6: the daemon registers the client *before*
+    // Item 6: the daemon registers the client *before*
     // it reads the disk, so the served backfill and the live stream overlap — and the live
     // nodes that follow are children of ancestors that arrived **only** in the backfill. Both
     // halves must fold as a purely-live client would:
@@ -640,7 +640,7 @@ const HOSTILE_TITLE_LINE: &str = "[kanban] claimed card \"\u{1b}[31mRED\u{1b}[0m
 
 #[test]
 fn backfilled_log_text_equals_live_folded_log_text() {
-    // Criterion 4: the ring is fed from two places — the live `ChannelLogSink`
+    // Item 4: the ring is fed from two places — the live `ChannelLogSink`
     // capture, and the on-attach backfill re-reading the run's persisted `run.log`. Both fold
     // the *same* source bytes, so both must produce the same ring text; anything else means a
     // mid-run attach renders a line differently from the client that watched it stream, and
@@ -741,7 +741,7 @@ const HOSTILE_INVISIBLES: [char; 5] = ['\u{202e}', '\u{202c}', '\u{200b}', '\u{f
 
 #[test]
 fn console_tui_and_json_surfaces_neutralize_one_hostile_line_alike() {
-    // Criterion 16: one log line is rendered by **three** sibling surfaces — the
+    // Item 16: one log line is rendered by **three** sibling surfaces — the
     // headless console (`StdioSink`), the interactive ring (`ChannelLogSink`) and the
     // structured stream (`JsonSink`, which also writes `daemon.log`). The line is not always
     // afkd's own text: a unit-driven trigger narrates a tracker title a stranger typed. A surface
@@ -794,7 +794,7 @@ fn console_tui_and_json_surfaces_neutralize_one_hostile_line_alike() {
     let ring_texts: Vec<String> = rx.try_iter().map(|l| l.line).collect();
 
     // (a) The strong parity: the console and the ring render one source line the same way,
-    // byte for byte, in order — not two expectations that happen to agree today.
+    // byte for byte, in order — not two expectations that happen to agree.
     assert_eq!(
         console_texts, ring_texts,
         "the console and the log ring must render the same source bytes identically",
@@ -861,7 +861,7 @@ fn console_tui_and_json_surfaces_neutralize_one_hostile_line_alike() {
 
 #[test]
 fn remote_served_log_equals_local_backfilled_log() {
-    // Criterion 10: the log ring is seeded from two places for the *same* run.log
+    // Item 10: the log ring is seeded from two places for the *same* run.log
     // — a **local** client reads the file itself (`backfill_latest_runs`), a **remote** one has
     // the daemon read it and serve the tail over the wire (`served_backfill_lines` →
     // `Frame::BackfillLog` → `apply_served_log`). Both must reach the ring as byte-identical text,
@@ -978,7 +978,7 @@ fn orphan_group_model() -> DashboardModel {
             now,
         );
     }
-    // The board boots **flat** (ADR-0066 amendment), which has no group headers at all, and this
+    // The board boots **flat** (ADR-0066), which has no group headers at all, and this
     // parity reads the group rollups — so park the fixture in the grouped tree. The cards arrive
     // as post-seed `Added` folds, so nothing seeded the collapse set; the rollup count is the
     // same either way.
@@ -1002,7 +1002,7 @@ fn card_names(model: &DashboardModel) -> Vec<&str> {
 
 #[test]
 fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
-    // Criterion 8: a stopped orphan's card is pulled by an out-of-band
+    // Item 8: a stopped orphan's card is pulled by an out-of-band
     // `Meta::Dropped` frame, while a reload's `dropped` verdict rides `Meta::Reloaded`. Two
     // frames, one verdict — so they must fold identically. Assert it over one shared fixture
     // rather than two hand-written expectations: same card set, same group rollups, read off
@@ -1055,7 +1055,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     );
 
     // Parity, half two: every group's rollup, including the untouched neighbours — and the
-    // criterion that the count *drops by one*, read the same way before and after.
+    // check that the count *drops by one*, read the same way before and after.
     for group in ["gamla", "gamlaste"] {
         assert_eq!(
             group_members(&stop_edge, group),
@@ -1165,7 +1165,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     // Parity, half two: the group rollups, including the untouched neighbours — the copy
     // joins its base's group rather than minting a group of its own off the `.1` suffix, and
     // there it joins its base's **row**: the base and its copy are one multi-copy family
-    // (ADR-0047 #8, as amended 2026-10-20), so the group still counts one service for them.
+    // (ADR-0047 #8), so the group still counts one service for them.
     for group in ["gamla", "gamlaste"] {
         assert_eq!(
             group_members(&spawn, group),
@@ -1220,7 +1220,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
 
 #[test]
 fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
-    // Criterion 9: `Last Activity` is one number, produced once by the daemon (which boot-seeds
+    // Item 9: `Last Activity` is one number, produced once by the daemon (which boot-seeds
     // it from the run dirs) and consumed identically by both transports. A **remote** client
     // seeds from the snapshot alone (`seed_from_snapshot`); a **local** one runs that same seed
     // and then the on-attach disk backfill on top. The local path holds no second opinion: the
@@ -1317,7 +1317,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
 
     // The blank arm, over that same disk: the daemon says this service has never run, so both
     // paths render blank. The local one must not reach for the arming dir's mtime — the very
-    // divergence this criterion removes.
+    // divergence this test guards against.
     let blank = ServiceState {
         last_activity_ms: None,
         ..service_state(SERVICE)
@@ -1355,7 +1355,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
 
 #[test]
 fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
-    // Criterion 14: the four run-history counters are produced once, by the daemon, off its own
+    // Item 14: the four run-history counters are produced once, by the daemon, off its own
     // run dirs — and consumed identically by both transports. A **remote** client seeds from the
     // snapshot alone (`seed_from_snapshot`); a **local** one runs that same seed and then the
     // on-attach disk backfill on top, which must not hold a second opinion about how many runs
@@ -1489,7 +1489,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
 
 #[test]
 fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
-    // Criterion 11: "connect `afk top` at any instant and see exactly what you would
+    // Item 11: "connect `afk top` at any instant and see exactly what you would
     // have, had you been connected from the first millisecond" is the whole contract, so it is
     // asserted directly rather than approximated by two hand-written expected trees.
     //
@@ -1601,7 +1601,7 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
     );
 }
 
-/// One status document as a *live* daemon serves it — the fixture criterion 15 renders twice.
+/// One status document as a *live* daemon serves it — the fixture item 15 renders twice.
 /// Deliberately adversarial where the report actually formats: two packaged names, one
 /// service mid-run with a non-ASCII breadcrumb and a live `run_started_ms` (the `run` column's
 /// moving half) beside one settled with a completed run and a `last_run` age, non-zero
@@ -1626,7 +1626,7 @@ fn status_document(now_ms: u64) -> String {
 
 #[test]
 fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
-    // Criterion 15: `afk status` reads one document over two transports — off the local
+    // Item 15: `afk status` reads one document over two transports — off the local
     // snapshot file, or off the wire from the daemon an `@host` target names — and prints one
     // report either way. So the endpoint may buy exactly one thing, the header's `afkd@…:`
     // prefix; every service line must come out byte-identical. Rendered from the **same**
@@ -1678,7 +1678,7 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
 }
 
 /// One [`Meta::Reloaded`] frame as a live daemon really broadcasts it, for the `outcome` the
-/// caller names — the fixture criterion 17 folds through both surfaces, and the one the
+/// caller names — the fixture item 17 folds through both surfaces, and the one the
 /// reload client's own outcome table is driven over. Returns the frame and the `message`
 /// riding on it, so a caller asserts against the fixture's own text rather than a copy.
 ///
@@ -1710,8 +1710,9 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
             "Reload failed · unknown property in service block: bogus_key (line 4) \
              · previous config still active"
         }
-        // The same success-shaped summary for both the honest apply and the older daemon's
-        // silent one: what separates them is the outcome field, never the prose.
+        // The same success-shaped summary for both the honest apply and the silent one of a
+        // daemon that predates the outcome field: what separates them is the outcome field,
+        // never the prose.
         ReloadOutcome::Applied | ReloadOutcome::Unknown => {
             "Config reloaded · 1 added, 1 changed, 1 removed, 1 orphaned, 1 adopted"
         }
@@ -1753,7 +1754,7 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
 
 #[test]
 fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
-    // Criterion 17: `afk reload`'s contract is that a script reads the one-line outcome the
+    // Item 17: `afk reload`'s contract is that a script reads the one-line outcome the
     // dashboard footer flashes — so the two are read off the *same* frame, through each
     // surface's own real code path (`apply_frame` → `flash_message` for the footer,
     // `reloadclient::classify` for the verb), and compared to each other. The footer's line
@@ -1828,7 +1829,7 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
     );
 }
 
-// --- criterion 18: the run listing, local and served ------------------------------------
+// --- item 18: the run listing, local and served ------------------------------------------
 
 #[test]
 fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
@@ -1876,7 +1877,7 @@ fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
 
 #[test]
 fn a_run_in_flight_reads_alike_off_the_live_base_on_both_transports() {
-    // Criterion 20: a `keep_runs On_Fail` run lives in the live base until it ends, and a
+    // Item 20: a `keep_runs On_Fail` run lives in the live base until it ends, and a
     // failed one is copied to the kept base before its source goes. A local client reads both
     // bases off its own disk, a remote one has the daemon read them and serve the result, so
     // the tree, the log ring and the listing are each folded both ways off one split corpus.
@@ -1968,10 +1969,10 @@ fn a_run_in_flight_reads_alike_off_the_live_base_on_both_transports() {
     );
 }
 
-// --- criterion 19: one lane's capacity, on the wire and on the board -----------------------
+// --- item 19: one lane's capacity, on the wire and on the board ----------------------------
 
 /// One lane's services as a daemon really serves them, plus the broadcast that moves that
-/// lane — the fixture criterion 19 folds through both surfaces. Returns
+/// lane — the fixture item 19 folds through both surfaces. Returns
 /// `(snapshot, frame, lane, capacity)`, so a caller asserts against the fixture's own lane and
 /// number rather than a copy.
 ///
@@ -2044,7 +2045,7 @@ fn blank_state() -> ServiceState {
 
 #[test]
 fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
-    // Criterion 19: `afk queue heavy 3`'s contract is that a script reads the capacity the
+    // Item 19: `afk queue heavy 3`'s contract is that a script reads the capacity the
     // dashboard is showing — so both are read off the *same* broadcast, through each surface's
     // own real code path (`apply_frame` → the card fold for the board,
     // `queueclient::answered_capacity` for the verb), and compared to each other as numbers.

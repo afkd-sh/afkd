@@ -2013,10 +2013,10 @@ mod tests {
         for card in &mut m.cards {
             card.group = "afkd.conf".to_owned();
         }
-        // The board boots flat (ADR-0066 amendment) and these tests read the grouped board, so
-        // flip it; the groups were stamped after `seed`, so the collapse set is empty. These
-        // tests read member rows and pin the historical boot selection on the first service, so
-        // expand the leading header and step onto its first member.
+        // The board boots flat (ADR-0066) and these tests read the grouped board, so flip it;
+        // the groups were stamped after `seed`, so the collapse set is empty. These tests read
+        // member rows and pin the selection on the first service, so expand the leading header
+        // and step onto its first member.
         m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the afkd.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
@@ -2730,10 +2730,10 @@ mod tests {
         m.cards[0].group = "web.conf".to_owned();
         m.cards[1].group = "workers.conf".to_owned();
         m.cards[2].group = "web.conf".to_owned();
-        // Flip to the grouped board these tests are about (the boot default is flat, ADR-0066
-        // amendment); the post-`seed` group stamps leave the collapse set empty. These tests
-        // read member rows, so expand both headers. Expand workers first (while web is still
-        // collapsed it sits at row 1), then web, leaving the selection on the leading header.
+        // Flip to the grouped board these tests are about (the boot default is flat, ADR-0066);
+        // the post-`seed` group stamps leave the collapse set empty. These tests read member
+        // rows, so expand both headers. Expand workers first (while web is still collapsed it
+        // sits at row 1), then web, leaving the selection on the leading header.
         m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — web.conf header
         m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — workers.conf header
@@ -2763,7 +2763,7 @@ mod tests {
         }
         park(&mut m);
         // Grouped, since that is the view these tests render; the boot default is flat
-        // (ADR-0066 amendment) and the post-`seed` stamp leaves the collapse set empty.
+        // (ADR-0066) and the post-`seed` stamp leaves the collapse set empty.
         m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the `afkd` group header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
@@ -3236,8 +3236,8 @@ mod tests {
         park(&mut m); // pin the outline ◇ (a seeded card is `Starting` → filled otherwise)
         m.cards[0].orphan = true;
         m.cards[1].stale = true;
-        // Grouped view (the boot default is flat, ADR-0066 amendment); the post-`seed` stamp
-        // leaves the collapse set empty, so the header opens on the `ToggleCollapse` below.
+        // Grouped view (the boot default is flat, ADR-0066); the post-`seed` stamp leaves the
+        // collapse set empty, so the header opens on the `ToggleCollapse` below.
         m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the `afkd` group header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
@@ -3773,7 +3773,7 @@ mod tests {
         }
 
         // The drain never swallows a view toggle: a quitting board keeps the five keys and
-        // the lens beside them (ADR-0026, 2026-10-07), and lensing it shows exactly what has
+        // the lens beside them (ADR-0026), and lensing it shows exactly what has
         // not settled `Stopped` — a `Stopping` service, a `Busy` one, and the `Crashed` alarm.
         let mut m = crate::model::testkit::ambiguous_leaves();
         m.apply_intent(UiIntent::GroupExpandAll);
@@ -3880,7 +3880,7 @@ mod tests {
     #[test]
     fn every_layout_label_set_is_title_case() {
         // Column headers, the `Queues` section's headers and the host-load strip's segment
-        // labels are all *labels* (ADR-0032 and its 2026-09-10 amendment), so they answer to
+        // labels are all *labels* (ADR-0032), so they answer to
         // the one shared casing source — the strip's trimmed to the word, since its consts
         // carry the whole drawn run. Those runs still measure what every rung's width
         // arithmetic was built on, so a respelling that re-slices the four lanes fails here.
@@ -4878,7 +4878,7 @@ mod tests {
     /// [`a_flash`]'s line.
     const A_FLASH: &str = "✕ lunchbox.デプロイ is idle";
 
-    // ---- ADR-0026 slice 5: quitting-mode render + footer precedence -----------
+    // ---- ADR-0026: quitting-mode render + footer precedence -------------------
 
     #[test]
     fn a_quit_drain_renders_each_card_in_its_real_state() {
@@ -4887,7 +4887,7 @@ mod tests {
         // `Stopping` with its dwell on the badge (not the run clock) and a blank `Last
         // Activity`, still counted alive, until the engine settles it (`Paused(true)`) to
         // `Stopped`; a card in a later band, which the engine has not reached yet, keeps its
-        // own `Idle` (ADR-0026, 2026-10-07: bands stop slowest first).
+        // own `Idle` (ADR-0026: bands stop slowest first).
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -5094,8 +5094,8 @@ mod tests {
         ] {
             m.apply(event, t);
         }
-        // Grouped view (the boot default is flat — ADR-0066 amendment); the post-`seed` stamp
-        // leaves the collapse set empty, so expand both so a cursor can reach a member.
+        // Grouped view (the boot default is flat — ADR-0066); the post-`seed` stamp leaves the
+        // collapse set empty, so expand both so a cursor can reach a member.
         m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — web.conf header
         m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — workers.conf header
@@ -5166,7 +5166,7 @@ mod tests {
 
     #[test]
     fn footer_precedence_is_typing_over_flash_over_contextual() {
-        // Precedence (slice 5), three levels deep: filter-typing > transient flash > normal
+        // Precedence, three levels deep: filter-typing > transient flash > normal
         // contextual. Quitting owns no level — the drain is the header's report — and a flash
         // never flips the header's run state.
         let mut m = model();
@@ -6324,8 +6324,8 @@ mod tests {
         // octave and the very same rate reads higher. The printed rate is the anchor either
         // way. 177 is an ordinary width that happens to give 32-cell lanes — wide enough to
         // keep the head in the drawn window — against 73 = `text + 4 × TREND_MIN_CELLS`, the
-        // group-shed floor, where it has scrolled off. Both are one column up on what they
-        // were: the values are fixed-width now, so the text is 49 rather than 48.
+        // group-shed floor, where it has scrolled off. The values are fixed-width, so the text is
+        // 49 columns.
         let window = window();
         for (w, glyph) in [(177usize, '▂'), (73, '▅')] {
             let strip = plan_load_strip(&window, w, LoadChips::Bare).unwrap();
@@ -6743,7 +6743,7 @@ mod tests {
     }
 
     /// The `Queues` section's lane rows off a rendered view, each as
-    /// `(lane name, the whole composed line)` — the line is the row now, so there is no second
+    /// `(lane name, the whole composed line)` — the line is the row, so there is no second
     /// field to read.
     fn queue_cells(v: &ListView) -> Vec<(String, String)> {
         v.rows
@@ -6839,9 +6839,8 @@ mod tests {
     /// the widest lane name (`ops.gpu`) exactly fits past the floor's 47, the very number
     /// ADR-0025 quotes. Here the section has no slack at all, so `Usage` sits at
     /// `QUEUE_USAGE_MIN` and every golden below is the section's narrow-end picture
-    /// (`the_stretch_is_purely_additive_below_its_floor` pins that it is the pre-stretch one,
-    /// modulo the counts' retired leading pad). An **unstamped** model reads 0 and floors the
-    /// name column at `QUEUE_NAME_COL_MIN`, which
+    /// (`the_stretch_is_purely_additive_below_its_floor` pins that it is the unstretched one).
+    /// An **unstamped** model reads 0 and floors the name column at `QUEUE_NAME_COL_MIN`, which
     /// `an_unstamped_model_still_composes_a_whole_line` pins.
     fn stamped_queue_board() -> DashboardModel {
         let mut m = queue_board();
@@ -7928,7 +7927,7 @@ mod tests {
             }
         }
         // …and the `Usage` **cell** is still exactly its column wide at the section's floor,
-        // whatever the field drew into it — so a bar-less lane that now draws a door and a run
+        // whatever the field drew into it — so a bar-less lane that draws a door and a run
         // of pips pads out like any other and moves no column right of it.
         let floor = QueueCols {
             name: 12,

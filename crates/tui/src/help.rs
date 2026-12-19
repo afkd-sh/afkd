@@ -349,7 +349,7 @@ q Quit
 
     /// A drain can be held for an hour by one wedged service, so the `?` overlay stays each
     /// view's full legend throughout and drops **only** the rows of the actions the input side
-    /// refuses (ADR-0026, 2026-10-07): the sigil notes, every still-pressable key, and the run
+    /// refuses (ADR-0026): the sigil notes, every still-pressable key, and the run
     /// and info legends (which name no refused action) are untouched.
     #[test]
     fn a_quitting_legend_drops_only_the_refused_rows() {

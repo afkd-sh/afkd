@@ -1989,7 +1989,7 @@ mod tests {
                 .clone()
         };
         // The added service is a full card, not a blank husk: its group (never hoisted to
-        // the top level, ADR-0066 amendment), description and lane crossed the `Added` seam —
+        // the top level, ADR-0066), description and lane crossed the `Added` seam —
         // a lane *distinct* from the changed service's below, so a copy-paste between the two
         // `Meta::Reloaded` loops fails here rather than passing.
         let fresh = card_of(&model, "fresh");
@@ -2353,7 +2353,7 @@ mod tests {
             )),
             "the table folded"
         );
-        // A future daemon's `Meta::Unknown` (the §3 skew catch-all) folds to nothing.
+        // A future daemon's `Meta::Unknown` (ADR-0060 §3's skew catch-all) folds to nothing.
         assert_eq!(fold(Frame::Meta(Meta::Unknown), &mut model), Repaint::None);
         assert_eq!(
             model.flash_message(Instant::now()),
@@ -2750,9 +2750,6 @@ mod tests {
         }
     }
 
-    /// The post-reload config, in **config order**: two namespaced groups with the second
-    /// written *between* the first and a bare top-level service (a shape a reorder pass can
-    /// get wrong), including a wide/emoji member name and a long one.
     fn reloaded_config() -> Vec<ServiceState> {
         vec![
             state("afkd.selfdev", "afkd"),
@@ -2786,7 +2783,7 @@ mod tests {
     }
 
     /// [`row_labels`] over the **grouped** tree with every group expanded, so the comparison
-    /// covers members as well as group placement. The board boots flat (ADR-0066 amendment), so
+    /// covers members as well as group placement. The board boots flat (ADR-0066), so
     /// the view toggle comes first — the group folds are inert while flat.
     fn expanded_row_labels(model: &mut DashboardModel) -> Vec<String> {
         model.apply_intent(UiIntent::ViewToggle);
@@ -2843,7 +2840,7 @@ mod tests {
         // realistic config fixture (nested groups, an emoji member, a bare top-level
         // service), and with one name the config has since dropped riding along.
         //
-        // The ADR-0066 amendment rides the same assertion, and the fixture makes it
+        // ADR-0066's boot expansion rides the same assertion, and the fixture makes it
         // *discriminating*: every service in the snapshot carries a group, so `seed`'s boot
         // expansion would open **both** `afkd` and `lunchbox`, while the restored blob names only
         // `lunchbox`. The board below therefore proves the restore replaced the seed rather than
@@ -3776,10 +3773,10 @@ mod tests {
     #[test]
     fn a_reseed_restamps_the_daemons_totals_and_live_runs_stack_on_them() {
         // `seed_from_snapshot` IS the reconnect reseed path: a reconnect re-stamps the uptime,
-        // the usage and the run history to the daemon's now-larger totals — not back to 0 (the
-        // reported reset-on-reconnect bug) and not summed with the first seed (a double
-        // count). A post-attach run then stacks *on top of* the seed rather than replacing it,
-        // which is what makes the count exactly-once across the attach instant.
+        // the usage and the run history to the daemon's now-larger totals — not back to 0 (a
+        // reset on reconnect) and not summed with the first seed (a double count). A post-attach
+        // run then stacks *on top of* the seed rather than replacing it, which is what makes the
+        // count exactly-once across the attach instant.
         let target = Target::Uds("/tmp/sock".into());
         let first = ServiceState {
             tokens: 100,
@@ -3919,13 +3916,13 @@ mod tests {
     /// A grouped model: `cards`, each stamped into group `grp`, with the selection moved onto the
     /// group header (`SelectFirst` lands on row 0, the group's header row).
     ///
-    /// Parked **grouped and collapsed** deliberately. The board boots flat (ADR-0066 amendment)
+    /// Parked **grouped and collapsed** deliberately. The board boots flat (ADR-0066)
     /// and the group is stamped *before* `seed`, so `seed_expanded_groups` already opened `grp` —
     /// hence the explicit `GroupCollapseAll` after the toggle. This suite is about command
     /// fan-out and push dedupe, not about which view boots, and every caller's sequence (a fold
     /// toggle from a collapsed start, a `SelectDown` onto the member it reveals) is written
     /// against that state. `GroupCollapseAll` writes only the group set — never the cursor, never
-    /// per-service state — so the parked model is exactly what these tests have always read.
+    /// per-service state — so the parked model is the state these tests are written against.
     fn grouped_model(cards: Vec<CardModel>) -> DashboardModel {
         let mut cards = cards;
         for c in &mut cards {
@@ -4270,7 +4267,7 @@ mod tests {
                 card("b", eligible),
                 card("c", eligible),
             ]);
-            row.apply_intent(UiIntent::GroupExpandAll); // groups boot collapsed (ADR-0066)
+            row.apply_intent(UiIntent::GroupExpandAll); // grouped_model parks the group collapsed
             row.apply_intent(UiIntent::SelectDown);
             let selected: Vec<String> = row
                 .selected_targets()
@@ -4309,7 +4306,7 @@ mod tests {
             c.group = group.to_owned();
         }
         let mut model = model_with(cards);
-        // The board boots flat (ADR-0066 amendment), where there are no headers to fan out from;
+        // The board boots flat (ADR-0066), where there are no headers to fan out from;
         // flip into the grouped tree this test is about.
         model.apply_intent(UiIntent::ViewToggle);
         model.apply_intent(UiIntent::SelectFirst); // the `afkd` header
@@ -4675,7 +4672,7 @@ mod tests {
 
         // `Ctrl+R` while the daemon drains is the one verb a drain refuses client-side — the
         // restart reads the config anyway. A service verb is the daemon's to refuse
-        // (ADR-0026, 2026-10-07): `x` on the same draining card still reaches the wire.
+        // (ADR-0026): `x` on the same draining card still reaches the wire.
         let mut draining = selected_row(Badge::Idle);
         draining.begin_quitting(now);
         assert_eq!(
@@ -4811,8 +4808,8 @@ mod tests {
     #[test]
     fn a_daemon_no_op_or_refusal_takes_the_optimistic_edge_back() {
         // The daemon answers a verb it did not act on — emitting no event of its own — with
-        // `Meta::ControlNoOp`, or with `Meta::ControlRefused` during a quit (ADR-0026,
-        // 2026-10-07: a quit still dispatches `s`, and the daemon decides per service). That
+        // `Meta::ControlNoOp`, or with `Meta::ControlRefused` during a quit (ADR-0026:
+        // a quit still dispatches `s`, and the daemon decides per service). That
         // frame is the only thing that can take the card back out of its optimistic edge, so
         // it repaints now and names what the daemon left: the badge the revert restored, or,
         // for a verb that minted no edge, that there was nothing to do.
@@ -5071,7 +5068,7 @@ mod tests {
             Some("Queue ops.媒体-gpu paused")
         );
         // A drain sends a lane key all the same: a lane whose services' stop band has not
-        // been reached still runs work (ADR-0026, 2026-10-07).
+        // been reached still runs work (ADR-0026).
         model.begin_quitting(now);
         assert_eq!(
             dispatch_recording(Control::QueueWiden, &mut model),
@@ -5082,7 +5079,7 @@ mod tests {
         );
     }
 
-    // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy family's keys reach every copy ----
+    // ---- ADR-0047 #8: a multi-copy family's keys reach every copy -------------------------
 
     /// A board of `selfdev.develop ×3` (copies wearing `badges`) beside `selfdev.review`,
     /// both in the `selfdev` package, the cursor on the family row.

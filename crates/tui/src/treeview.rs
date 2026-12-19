@@ -1249,7 +1249,7 @@ mod tests {
     /// The rail is right-flushed by `unicode_width`, so it lands on one column only if
     /// every glyph's *measured* width equals what the terminal *paints*. A glyph is
     /// alignment-safe iff it is one of:
-    ///   - all-ASCII (painted 1:1 — a structural branch no kind glyph exercises today);
+    ///   - all-ASCII (painted 1:1 — a structural branch no kind glyph exercises);
     ///   - a genuine width-2 emoji (measured 2 == painted 2, e.g. `🤖 🔧 🌿 🚀`);
     ///   - a width-1 symbol forced to *text* presentation with a trailing VS15
     ///     (`\u{fe0e}`), so an emoji-presentation-default terminal paints 1, not 2.
@@ -1980,7 +1980,9 @@ mod tests {
 
     /// Folds one realistic selfdev **run** into `tree`, using ids `base + 1 ..= base + 10`:
     /// `wf task → wf commit → { agent(builder) → six tool leaves, then a trailing childless
-    /// guard sibling of the agent }`. Returns the agent's six tool-leaf labels
+    /// guard sibling of the agent }`. `live` leaves the run open (tools still `Running`, no
+    /// guard yet); otherwise every node closes `Ok` and the trailing guard opens+closes after
+    /// the agent — the shape under test. Returns the agent's six tool-leaf labels
     /// (glyph-prefixed) in open order.
     ///
     /// `base` exists so a tree can hold several runs: ids are per-service monotonic and
