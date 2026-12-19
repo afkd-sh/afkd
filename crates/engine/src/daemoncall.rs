@@ -43,7 +43,7 @@ impl Daemon {
     /// # Errors
     ///
     /// The message of the call's `afkd.Daemon_Error` when the endpoint is not a
-    /// `host[:port]`: `afkd.stop: "orion:http" is not a host[:port]: the port must be 1 to
+    /// `host[:port]`: `afkd.stop: "ci.example:http" is not a host[:port]: the port must be 1 to
     /// 65535`.
     pub fn target(&self, call: &str) -> Result<DaemonTarget<'_>, String> {
         match &self.dialled {

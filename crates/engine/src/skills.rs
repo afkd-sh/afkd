@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(flatten_name("review"), "review");
         assert_eq!(flatten_name("code/review"), "code-review");
         assert_eq!(flatten_name("a/b/c"), "a-b-c");
-        // A scoped plugin's skill (ADR-0082 amendment): the `@` afkd itself put into the
+        // A scoped plugin's skill (ADR-0082 §1): the `@` afkd itself put into the
         // name is REMOVED, not mapped — a staged `@testplugs-webui-triage` would not load
         // under ADR-0021, and neither would a leading `-`.
         assert_eq!(
@@ -464,7 +464,7 @@ mod tests {
 
     #[test]
     fn candidate_dirs_offers_a_plugin_root_only_to_a_name_that_addresses_it() {
-        // The plugin tier (ADR-0082 amendment) is offered ONLY on a path-segment prefix
+        // The plugin tier (ADR-0082 §1) is offered ONLY on a path-segment prefix
         // match with a non-empty remainder. Asserted as whole vectors, so an extra
         // candidate fails rather than passes: `resolve_one` stats exactly what this
         // returns, which is how "no extra statting for a prefix-less name" is observable.
@@ -547,12 +547,12 @@ mod tests {
     }
 
     /// One row per resolution: what is planted where, the names asked for, and the
-    /// directories they resolve to. The tier is project → user → plugin (ADR-0082
-    /// amendment): the first root holding a name wins, so an operator override shadows a
-    /// plugin's copy. A namespaced name joins under each root as the relative path it is;
-    /// a directory without its `SKILL.md` marker does not resolve (ADR-0017 §5); a name
-    /// that resolves nowhere is dropped, never fatal; and a bare leaf no plugin addresses
-    /// resolves nowhere, even when a plugin carries it.
+    /// directories they resolve to. The tier is project → user → plugin (ADR-0082 §1): the
+    /// first root holding a name wins, so an operator override shadows a plugin's copy. A
+    /// namespaced name joins under each root as the relative path it is; a directory
+    /// without its `SKILL.md` marker does not resolve (ADR-0017 §5); a name that resolves
+    /// nowhere is dropped, never fatal; and a bare leaf no plugin addresses resolves
+    /// nowhere, even when a plugin carries it.
     #[test]
     fn resolve_walks_project_user_then_plugin() {
         const PROJECT: &str = "/repo/.afkd/skills";
@@ -683,14 +683,13 @@ mod tests {
         );
     }
 
-    /// One row per staging (Revision §1/§2/§3, ADR-0082 amendment): a resolved skill is
-    /// staged FLAT into `<scratch>/<subdir>/skills/<flat>` (never under a working dir or
-    /// `.claude/`) by `link_skill` copy, and the staged plugin dir is handed back. A
-    /// plugin's skill stages under its flattened segment with no `@` left in it; an
-    /// override shadows the plugin's copy, which is then never touched. A kind with no
-    /// staging subdir, or no resolved skill, stages nothing and hands back no dir. An
-    /// already-staged leaf is never overwritten, and a copy that fails is logged and skipped,
-    /// never fatal.
+    /// One row per staging (ADR-0017, ADR-0082 §1): a resolved skill is staged FLAT into
+    /// `<scratch>/<subdir>/skills/<flat>` (never under a working dir or `.claude/`) by
+    /// `link_skill` copy, and the staged plugin dir is handed back. A plugin's skill stages
+    /// under its flattened segment with no `@` left in it; an override shadows the plugin's
+    /// copy, which is then never touched. A kind with no staging subdir, or no resolved
+    /// skill, stages nothing and hands back no dir. An already-staged leaf is never
+    /// overwritten, and a copy that fails is logged and skipped, never fatal.
     #[test]
     fn prepare_stages_each_resolved_skill_flat_under_scratch() {
         const STAGED: &str = "/scratch/run1/stage-here";
@@ -829,7 +828,7 @@ mod tests {
         );
     }
 
-    /// The flatten is non-injective (Revision §3): `a/b` and `a\b` both flatten to the
+    /// The flatten is non-injective (ADR-0017): `a/b` and `a\b` both flatten to the
     /// staged segment `a-b`, and dropping `@` widens it by one case (`@a/b`). The FIRST
     /// listed name claims the segment and is staged; a later DISTINCT name colliding with
     /// it is SKIPPED with a warning (no second copy, no silent overwrite). The same name

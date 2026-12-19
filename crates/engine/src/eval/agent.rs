@@ -1034,11 +1034,11 @@ mod tests {
 
     #[test]
     fn run_agent_stages_skills_under_scratch_and_hands_the_staging_dir() {
-        // ADR-0017 Revision §1/§2/§3, ADR-0062 amendment: a resolved skill is staged
-        // (by copy) FLAT under the run's scratch plugin area (never under the working
-        // dir or `.claude/`), and the staged plugin dir reaches the task's
-        // (vendor-blind) `skill_staging_dir`. No separate reachable/read-only grant is
-        // contributed — the copy lives in already-granted scratch.
+        // ADR-0017 and ADR-0062 §11: a resolved skill is staged (by copy) FLAT under the
+        // run's scratch plugin area (never under the working dir or `.claude/`), and the
+        // staged plugin dir reaches the task's (vendor-blind) `skill_staging_dir`. No
+        // separate reachable/read-only grant is contributed — the copy lives in
+        // already-granted scratch.
         let mut p = Parts::new();
         // A resolvable skill under the (only) search root.
         p.fs.touch("/skills-root/code/review/SKILL.md");
@@ -1063,7 +1063,7 @@ mod tests {
         assert!(!p.fs.exists(Path::new("/work/.claude/skills/code/review")));
 
         let task = worker.task();
-        // The resolved dir is NOT granted separately (ADR-0062 amendment): the copy
+        // The resolved dir is NOT granted separately (ADR-0062 §11): the copy
         // lives inside scratch, which the agent reaches.
         let resolved = PathBuf::from("/skills-root/code/review");
         assert!(

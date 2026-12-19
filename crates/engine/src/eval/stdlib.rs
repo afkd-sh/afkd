@@ -1303,7 +1303,7 @@ impl Evaluator<'_, '_> {
 
     /// Serves `request` on the daemon `target` names through the run's reporter, as the
     /// `Lifecycle` node `node`, whose label names the endpoint of another daemon: `afkd.stop
-    /// develop at orion:8788`.
+    /// develop at ci.example:8788`.
     fn over_endpoint(
         &self,
         node: (NodeKind, String, String),

@@ -1364,9 +1364,9 @@ mod tests {
 
     // --- `run_missed`: the durable next-due record --------------------------
 
-    /// The period every `run_missed` interval test uses: `every 24h`, the case the
-    /// restart-reset bug actually bites (a daemon restarted more often than the period
-    /// never reaches its first run).
+    /// The period every `run_missed` interval test uses: `every 24h`, the case the durable
+    /// record exists for (a daemon restarted more often than the period would otherwise
+    /// never reach its first run).
     const DAY: Duration = Duration::from_hours(24);
 
     /// The service name every record below is keyed on — packaged, as a real one is.
@@ -1879,7 +1879,7 @@ mod tests {
 
     #[test]
     fn a_target_the_host_slept_across_is_made_up_on_the_resume_beat() {
-        // The case, exactly: `daily at "02:00" run_missed true`, the laptop suspended
+        // A laptop's suspend: `daily at "02:00" run_missed true`, the host suspended
         // at 23:00 and resumed at 06:00, and afkd — daemon, supervisor and this drive loop
         // — alive throughout, so nothing ever re-arms and the durable record is never
         // re-read. The record is seeded in the **future** (3h, pointing at the coming

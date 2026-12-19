@@ -688,7 +688,7 @@ mod tests {
 
     /// The stamped report, trace, current node, control handle and identity propagate
     /// through the `..self.clone()` builders (`with_stop`, `with_pushed_sandbox`) for
-    /// free (ADR-0068 decision 3): a step deep inside an `in_sandbox` body still reports
+    /// free (ADR-0068 §3): a step deep inside an `in_sandbox` body still reports
     /// and emits against its service, parents its nodes onto the carried `trace_node`,
     /// reaches the supervisor and knows which service it is.
     #[test]

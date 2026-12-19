@@ -870,8 +870,8 @@ mod tests {
     const HOSTILE_NARRATION: &str = "[kanban] claimed card \"\u{1b}[31mRED\u{1b}[0m \
          \u{1b}]0;pwned\u{7} \u{202e}EVIL\u{202c} 日本語 \u{200b}\u{feff}\u{7f}\u{e0041}\"\n";
 
-    /// The JSON stream is a machine record, so the classes the render surfaces
-    /// drop are *escaped* here instead, losslessly. One row per input: the record holds no
+    /// The JSON stream is a machine record, so the classes the render surfaces drop are
+    /// *escaped* here instead, losslessly. One row per input: the record holds no
     /// raw C0, DEL or `Cf` codepoint, carries each listed escape, and decodes back to the
     /// exact message. JSON has no six-digit escape, so a supplementary `Cf` codepoint (the
     /// tag block, the musical-notation controls) must be a surrogate pair: a bare
@@ -917,10 +917,10 @@ mod tests {
     fn sanitizing_a_json_record_is_a_no_op() {
         // The escape set is chosen so a JSON record survives the console sanitizer
         // untouched — `push_json_string` escapes *every* class `sanitize_log_line` drops.
-        // That is what keeps the `--log-format json` console stream byte-identical to what
-        // it emitted before `StdioSink` began sanitizing, and what keeps the `daemon.log`
-        // tee's two branches identical on that format. It reds the moment someone widens
-        // the sanitizer without widening the escaper.
+        // That is what keeps the `--log-format json` console stream byte-identical to the
+        // record `JsonSink` renders, and what keeps the `daemon.log` tee's two branches
+        // identical on that format. It reds the moment someone widens the sanitizer
+        // without widening the escaper.
         let sink = JsonSink::new("hostile_intake", Arc::new(FixedClock(fixed())));
         for line in [
             HOSTILE_NARRATION.as_bytes(),

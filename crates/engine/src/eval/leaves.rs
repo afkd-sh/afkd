@@ -267,7 +267,7 @@ mod tests {
         outcome: Option<LifecycleOutcome>,
         sent: Vec<ServiceControl>,
         /// One per `sent` entry — how it was addressed: a lifecycle operand is a family
-        /// base, which addresses every live copy (ADR-0047 decision #8).
+        /// base, which addresses every live copy (ADR-0047 §8).
         scopes: Vec<ControlScope>,
         /// One per `sent` entry: whether the request carried an ack, i.e. whether the
         /// send waited. The tell for whether the send waited, read off the request rather
@@ -383,7 +383,7 @@ mod tests {
 
     /// A control leaf answers with its outcome: a fire-and-forget send has none, a waiting
     /// send the §5a verdict the supervisor answered, a detached one `Undelivered`, and a
-    /// quitting daemon's refusal (ADR-0026, 2026-10-07) is `Refused`. `afkd.set_capacity`
+    /// quitting daemon's refusal (ADR-0026) is `Refused`. `afkd.set_capacity`
     /// opens one `Lifecycle` node for `afk trace`.
     #[test]
     fn a_control_leaf_answers_with_its_outcome() {
@@ -438,7 +438,7 @@ mod tests {
         }
     }
 
-    /// ADR-0047 decision #8: a family operand addresses the whole instance family, so all
+    /// ADR-0047 §8: a family operand addresses the whole instance family, so all
     /// four verbs send [`ControlScope::Family`].
     #[test]
     fn a_named_operand_addresses_the_family() {

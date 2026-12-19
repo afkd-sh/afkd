@@ -1925,7 +1925,7 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::new(ticks)),
-            // No-regression default: empty lifecycle bodies behave as before.
+            // Run no lifecycle body unless a test sets one.
             init: Body::default(),
             cleanup: Body::default(),
             on_fail: Body::default(),
@@ -2388,7 +2388,7 @@ mod tests {
         );
     }
 
-    // ---- ADR-0012 Slice C: cleanup on graceful drain, stop-aware (§6) -------
+    // ---- Cleanup on graceful drain, stop-aware (ADR-0012 §6) ----------------
     //
     // These tests exercise the drain contract with a *real* interpreter behind
     // the runner, so a `sleep` in `cleanup` actually rides `Clock::wait(dur,
@@ -2932,7 +2932,7 @@ mod tests {
         // returns: the returned duration *is* the reported one. The inner runner's
         // cost/turns/tokens aggregate rides through untouched, and so does the run name
         // the ServiceRunner stamped one layer down (the two stamps are on disjoint
-        // fields, ADR-0064 as amended), so a faulting run still names the run.log that
+        // fields, ADR-0064), so a faulting run still names the run.log that
         // holds the fault for an `on_fail` comment. The run is named to the reporter before
         // its end, and a run whose facts name no run dir names nothing.
         let rows = [
@@ -3877,7 +3877,7 @@ mod tests {
         // A graceful drain is "take no new work", not "abandon the work in hand": the
         // run in flight wakes from its interruptible wait but is **not cancelled**, so
         // the evaluator runs it to its end; and `cleanup` (a v2 `on_stop`) runs under
-        // the same wound-down token, so every statement of it runs too (Decision 6).
+        // the same wound-down token, so every statement of it runs too (ADR-0012 §6).
         let runner = StopLevelRunner::new();
         let log = runner.log();
         let supervisor = Supervisor::new(vec![stop_level_service(runner)]);
@@ -4505,14 +4505,14 @@ mod tests {
         );
     }
 
-    // ---- ADR-0026 P0-A: force-quit is reachable while a control-Stop join is pending --
+    // ---- Force-quit is reachable while a control-Stop join is pending (ADR-0026) ----
 
     /// A [`StepsRunner`] whose **run** (`run_once`) blocks **ignoring the stop token**
     /// until a gate is released — the in-flight run that `child.wait()` models in the
-    /// real system. Its `init`/`cleanup` (`run_body`) proceed immediately. This is the
-    /// fixture that pins P0-A: a control `Stop` flips the token, but this run does not
-    /// honor it, so the `Stop`'s join is *pending* — and the test proves the select loop
-    /// still escalates a global interrupt to `kill_all` while that join hangs.
+    /// real system. Its `init`/`cleanup` (`run_body`) proceed immediately. With it, a
+    /// control `Stop` flips the token, but this run does not honor it, so the `Stop`'s
+    /// join is *pending* — and the test proves the select loop still escalates a global
+    /// interrupt to `kill_all` while that join hangs.
     struct GatedRunner {
         /// Signalled once the run has actually started (so the test stops *after* a
         /// run is in flight, not before).
@@ -5057,7 +5057,7 @@ mod tests {
         assert!(!groups.killed(), "a graceful drain must not kill");
     }
 
-    // ---- ADR-0026 (2026-10-07): a quit stops services in bands by run time, slowest first
+    // ---- A quit stops services in bands by run time, slowest first (ADR-0026) ----
 
     /// One service of the quit fixture: a [`StepsRunner`] that logs, into a log shared
     /// across services, every lifecycle step it runs (`"<svc>: <cmd>"`), the start of each
@@ -5395,9 +5395,9 @@ mod tests {
 
     #[test]
     fn a_quit_stops_the_slowest_bucket_first_and_waits_for_it() {
-        // The slowest first. `slow` (3h, a run in flight) is the slowest
-        // band and stops first; `medium` (45m) and `fast` (1m) stay up, idle with their
-        // real state, until every service before them has settled `stopped`.
+        // A quit stops the slowest band first: `slow` (3h, a run in flight) stops first, and
+        // `medium` (45m) and `fast` (1m) stay up, idle with their real state, until every
+        // service before them has settled `stopped`.
         let log = Arc::new(Mutex::new(Vec::new()));
         let active_runs = ActiveRuns::new();
         let (slow, slow_probe) =
@@ -5923,10 +5923,10 @@ mod tests {
             1,
             "the control-Stop on a Running service must announce exactly once; saw {seen:?}",
         );
-        // P0-A: `service_paused(true)` is reported only AFTER the off-loaded join
-        // completes (via Event::Stopped), never synchronously at Stop dispatch. The FIFO
-        // barrier proves every control ahead of it was dispatched, so the absence below
-        // is the deferral, not a race.
+        // `service_paused(true)` is reported only AFTER the off-loaded join completes (via
+        // Event::Stopped), never synchronously at Stop dispatch. The FIFO barrier proves
+        // every control ahead of it was dispatched, so the absence below is the deferral,
+        // not a race.
         dispatched(&sender);
         assert!(
             !events
@@ -7573,7 +7573,7 @@ mod tests {
         // `Start` genuinely re-arms: the operator fixes the dependency the `init` needed and
         // starts the service again. Were nothing to join its thread, the entry would stay
         // `Running` and the `Start` guard would turn every later `[s]` into a silent no-op.
-        // The name is in its packaged `pkg.name` form.
+        // The name has the packaged `pkg.name` form.
         let runner = RecordingRunner::faulting_once_on("init");
         let log = runner.log();
         let svc = recording_service(
@@ -7888,6 +7888,8 @@ mod tests {
         );
     }
 
+    /// A fault in the shape a failing `init` step reports — a step-qualified reason with a
+    /// command and an exit status in it, not `boom`.
     const INIT_FAULT: &str = "init step 2 (docker start lunchbox-mongodb) failed: exit status 1";
 
     #[test]
@@ -8850,9 +8852,9 @@ mod tests {
         (sender, events, signals, run)
     }
 
-    /// Obligation 1: every dispatch guard *acks* at once with `NoOp`: it does not hang the
-    /// step, and it is not `Undelivered` (which is what dropping the ack into the
-    /// `mem::replace` placeholder would quietly produce). A `Start` on a running service
+    /// Every dispatch guard *acks* at once with `NoOp`: it does not hang the step, and it is
+    /// not `Undelivered` (which is what dropping the ack into the `mem::replace`
+    /// placeholder would quietly produce). A `Start` on a running service
     /// re-runs no init and a `Stop` on a stopped one no cleanup (no double-spawn, no
     /// double-cleanup), and a `Run` of a stopped service has no live drive to run. A
     /// `Stop` still SETTLES, whatever it lands on: a front-end applies the optimistic
@@ -9097,10 +9099,10 @@ mod tests {
 
     #[test]
     fn restart_on_a_running_target_resolves_after_the_rearm_and_never_pauses() {
-        // Obligation 3: a `Restart`'s `Completed` rides the re-arm, and the transition
-        // stream carries no `paused:true` — a front-end sees no stop flicker. `Completed`
-        // is *armed*, not "`init` finished" (§5a), so arm 2's `armed:svc` may still be in
-        // flight here; the claim is about `paused`.
+        // A `Restart`'s `Completed` rides the re-arm, and the transition stream carries no
+        // `paused:true` — a front-end sees no stop flicker. `Completed` is *armed*, not
+        // "`init` finished" (§5a), so arm 2's `armed:svc` may still be in flight here; the
+        // claim is about `paused`.
         let stop = StopToken::new();
         let runner = RecordingRunner::new();
         let log = runner.log();
@@ -9149,12 +9151,12 @@ mod tests {
 
     #[test]
     fn controls_after_every_bucket_has_stopped_are_dropped() {
-        // Obligation 5 under ADR-0026 (2026-10-07): once every stage of the quit has begun
-        // and settled, the drain lingers only on stops adopted at the quit, and a control
-        // other than a stop or a force is **dropped**, whose `AckSender::drop` releases the
-        // waiter as `Undelivered` rather than hanging it. This is why a `cleanup` body waiting
-        // on such a control at the end of a quit proceeds instead of wedging it; a stop or a
-        // force is still served (`a_stop_or_force_after_every_bucket_has_stopped_is_still_served`).
+        // Under ADR-0026, once every stage of the quit has begun and settled, the drain
+        // lingers only on stops adopted at the quit, and a control other than a stop or a
+        // force is **dropped**, whose `AckSender::drop` releases the waiter as `Undelivered`
+        // rather than hanging it. This is why a `cleanup` body waiting on such a control at
+        // the end of a quit proceeds instead of wedging it; a stop or a force is still served
+        // (`a_stop_or_force_after_every_bucket_has_stopped_is_still_served`).
         let stop = StopToken::new();
         let runner = GatedRunner::new();
         let entered = runner.entered_signal();
@@ -9573,11 +9575,10 @@ mod tests {
 
     #[test]
     fn a_global_stop_releases_a_parked_waiter_and_the_step_proceeds() {
-        // Obligation 6, half 2, at the level it matters: the ack's wake is a child of the
-        // waiting step's own `ctx.stop`, so the drain's token flip cascades in, the wait
-        // resolves `Interrupted`, and the step **proceeds** — shutdown is not a run
-        // failure. `db`'s cleanup is parked, so nothing but the cascade can release the
-        // driver's wait.
+        // The ack's wake is a child of the waiting step's own `ctx.stop`, so the drain's
+        // token flip cascades in, the wait resolves `Interrupted`, and the step **proceeds**
+        // — shutdown is not a run failure. `db`'s cleanup is parked, so nothing but the
+        // cascade can release the driver's wait.
         let switch = crate::testutil::ParkSwitch::new();
         let fs = StdArc::new(MockFs::new());
         let driver = interp_service(
@@ -9685,9 +9686,9 @@ mod tests {
             LifecycleOutcome::Completed,
             "the `wait true` waiter rides the real `Stopped` edge",
         );
-        // Obligation 2: `Completed` means the thread joined (its `cleanup` ran) and the
-        // service is parked. Read *before* any wait: had the ack resolved before
-        // `finish_stop`'s work, the park would not be reported yet.
+        // `Completed` means the thread joined (its `cleanup` ran) and the service is parked.
+        // Read *before* any wait: had the ack resolved before `finish_stop`'s work, the park
+        // would not be reported yet.
         {
             let seen = events.lock().unwrap();
             assert_eq!(
@@ -9707,7 +9708,7 @@ mod tests {
         assert!(!groups.killed());
     }
 
-    // ---- ADR-0047 #8: a base name addresses the whole instance family ------------
+    // ---- ADR-0047 §8: a base name addresses the whole instance family ------------
 
     /// The `bosse` family plus the neighbours that must never be caught by it: `bossey.1`
     /// shares a prefix but is `bossey`'s copy, `bosse_2` is an ordinary authored name, and
@@ -9751,7 +9752,7 @@ mod tests {
 
     #[test]
     fn a_family_verb_reaches_the_base_and_every_live_copy() {
-        // Decision #8 over the **real** select loop: naming the base acts on the base and
+        // ADR-0047 §8 over the **real** select loop: naming the base acts on the base and
         // on every live copy of it, and the members' acks fold into the one answer the
         // waiting step hears. The fourth copy is minted the way a pool
         // mints one — `Insert` then `Start`, at run time, with no load-time expansion — so

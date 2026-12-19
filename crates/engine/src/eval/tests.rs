@@ -3018,7 +3018,7 @@ fn a_dollar_line_failure_the_adapter_explains_says_it_as_the_adapter_does() {
 
 #[test]
 fn a_timed_out_dollar_statement_fails_naming_the_timeout() {
-    // Not v1's `killed by a signal`: the line's own bound stopped it (§7.11).
+    // Name the timeout, not a signal: the line's own bound stopped it (§7.11).
     let h = Harness::new("$ sleep 900 # 日本\n$ echo next", "");
     h.commands.push(CommandStatus::timed_out());
     assert_eq!(
@@ -3129,7 +3129,7 @@ fn a_wound_down_run_runs_to_its_end() {
     );
     assert_eq!(h.closed("parallel(max=1)").0, NodeStatus::Ok);
 
-    // A drain landing mid-run wakes an interruptible `time.sleep` at once, as v1's did,
+    // A drain landing mid-run wakes an interruptible `time.sleep` at once,
     // and the statements after it still run.
     let h = Harness::new(
         "$ echo a\ntime.sleep(1h)\nnote := \"after the drain ✓\"\n$ echo #{note}\n$ echo end",
@@ -8655,9 +8655,9 @@ fn daemon_start_and_restart_send_their_control_and_wait() {
 
 #[test]
 fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
-    // ADR-0026 (2026-10-07), by its two routes. The quit has stopped `web`, so the start
-    // is refused by the supervisor's ack: an error the caller sees, its node failed, and
-    // an ignored one dropped (§7.9).
+    // Refuse a start and a reload on a quitting daemon (ADR-0026), each by its own route. The
+    // quit has stopped `web`, so the start is refused by the supervisor's ack: an error the
+    // caller sees, its node failed, and an ignored one dropped (§7.9).
     let h = Harness::new(
         "r := afkd.start(\"web\", wait=true)\nmatch r {\n  Ok() => { }\n  Err(e) => {\n    $ echo #{e.service} #{e.message}\n  }\n}\n_ = afkd.start(\"web\", wait=true)\n$ echo after",
         WEB,

@@ -918,8 +918,8 @@ pub struct MockWorktrees {
     /// The reason `teardown` returns, when it refuses.
     teardown_refused: Option<String>,
     /// The backing store the created copy carries (ADR-0015 §5/§6) — empty by
-    /// default (the pre-Slice-2 shape); set via [`MockWorktrees::with_backing_store`]
-    /// to prove the store reaches a worktree body's spawns.
+    /// default; set via [`MockWorktrees::with_backing_store`] to prove the store
+    /// reaches a worktree body's spawns.
     backing_store: crate::worktree::BackingStore,
     created: Mutex<Vec<String>>,
     created_in: Mutex<Vec<Option<PathBuf>>>,
