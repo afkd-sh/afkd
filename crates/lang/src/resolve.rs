@@ -1185,8 +1185,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
         );
     }
 
-    /// Records `fix`, a std name used at `span` of `file` without its import or in an old
-    /// spelling, for [`finish`](Self::finish) to report once, at its first use.
+    /// Records `fix`, a std name used at `span` of `file` without its import or in a
+    /// spelling the checker recognises as meaning another, for [`finish`](Self::finish) to
+    /// report once, at its first use.
     pub(crate) fn std_fix(&mut self, file: FileId, span: Span, fix: StdFix) {
         let at = self
             .std_fixes
@@ -1407,12 +1408,12 @@ impl<'p, 'o> Resolver<'p, 'o> {
 
     /// Binds the std imports of `file` in `names`, after its packages and plugins: each
     /// under its default or `as` name, which no other import of the file may bind. An
-    /// import of the retired `core:schedule` is the error whose hint writes the imports of
-    /// the schedule kinds the file's services write bare. An import of a gone path binds its
-    /// name to nothing, and is the error, reported once the code is walked, whose hint writes
-    /// the imports of what replaces the calls the file reads off it. A std package may bind
-    /// the prelude word it shares, `int` or `float`, by its default name, and `std:test` binds
-    /// the reserved word `test`.
+    /// import of `core:schedule` is the error whose hint writes the imports of the schedule
+    /// kinds the file's services write bare. An import of `std:strconv` or `core:strconv` binds
+    /// its name to nothing, and is the error, reported once the code is walked, whose hint
+    /// writes the imports of what replaces the calls the file reads off it. A std package may
+    /// bind the prelude word it shares, `int` or `float`, by its default name, and `std:test`
+    /// binds the reserved word `test`.
     fn bind_std(&mut self, id: FileId, file: &'p LoadedFile, names: &mut FileNames<'p>) {
         let mut paths: HashMap<&str, Span> = HashMap::new();
         let mut retired = None;
@@ -2033,9 +2034,8 @@ impl<'p> Resolver<'p, '_> {
     /// the plugin or package import it lacks, else the one std function named like
     /// `member`, the member read off it, or like a bare `name` that is no primitive type,
     /// else the v2 spelling of another language's boolean or null, else the nearest
-    /// visible name. A bare `sleep` is not unknown but moved, and says so with its
-    /// `time.sleep` spelling (§14.8). `locals` are the visible locals, innermost first,
-    /// all in `file`.
+    /// visible name. A bare `sleep` is not unknown: its error writes `time.sleep` in its
+    /// place (§14.8). `locals` are the visible locals, innermost first, all in `file`.
     pub(crate) fn undefined(
         &mut self,
         file: FileId,
@@ -2426,8 +2426,9 @@ impl<'p> Resolver<'p, '_> {
 
     /// The type parameters proc, struct or type alias `decl`, declared in `file`, takes (§8.7,
     /// §5.8, §5.12). A second one of a name is reported; a type's name reads the first. One
-    /// that is a retired type word, a local definition in scope, or a name the package, an
-    /// import or the prelude holds is refused (§12.6): it would hide it in the type.
+    /// that is a capitalised word read as a global type (`List`, `Map`, `Result`), a local
+    /// definition in scope, or a name the package, an import or the prelude holds is refused
+    /// (§12.6): it would hide it in the type.
     fn type_params_of(&mut self, file: FileId, decl: &ast::Decl) -> Vec<Arc<TypeVar>> {
         for param in decl.type_params() {
             let name = param.name.as_str();
@@ -2660,8 +2661,8 @@ impl<'p> Resolver<'p, '_> {
     /// `<leaf>.Error`, or a worker kind's agent or reply type, which the checker judges;
     /// or a std package's type, `afkd.Run`, `fs.Error` or `claude.Session`, refused as a
     /// signature or field type only when it is `afkd.Scope`. A std type the file does not
-    /// import, and the old spellings `core.Run` and `Process_Result`, are errors; the
-    /// retired `afkd.Result` names its replacement.
+    /// import is an error; `core.Run` and `Process_Result` are errors, and `afkd.Result` is
+    /// an error whose hint writes `result[T, E]`.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
         // A one-word name already found to be a struct, enum or alias, where no type parameter
         // is in play and no local definition is in scope, is found again and checks nothing more.
@@ -2761,7 +2762,8 @@ impl<'p> Resolver<'p, '_> {
         };
         let hint = match (std, segments.as_slice(), package) {
             (StdType::Found(ty, fix), ..) => {
-                // A missing import is the package's name; an old spelling is all of it.
+                // Point a missing import's fix at the package's name, and any other fix at the
+                // whole name.
                 match fix {
                     Some(fix @ StdFix::Import { .. }) => {
                         self.std_fix(file, name.segments[0].span, fix);

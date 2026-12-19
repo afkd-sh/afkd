@@ -227,7 +227,7 @@ mod tests {
             ConfigError::ReadMainConfig {
                 path: "/home/ops/.config/afkd/daemon.afk".into(),
             },
-            // The v1 entry a config dir may still hold, under a non-ASCII home.
+            // An entry that is not an `.afk` file, under a non-ASCII home.
             ConfigError::NotAfkFile {
                 path: "/home/媒体 ops/.config/afkd/afkd.conf".into(),
             },

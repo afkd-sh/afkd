@@ -587,8 +587,9 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// A `#` outside a string: v1's comment, or a `#!` off line 1. Skipped to end of
-    /// line like the comment it was meant to be, so the rest of it raises nothing.
+    /// A `#` outside a string: a comment as a shell or TOML file writes one, or a `#!` off
+    /// line 1. Skipped to end of line like the comment it was meant to be, so the rest of it
+    /// raises nothing.
     fn hash(&mut self, start: usize) {
         let diag = if self.at("#!") {
             Diagnostic::error(

@@ -61,7 +61,7 @@ mod tests {
     #[test]
     fn name_segment_is_the_case_fold_alone() {
         let cases = [
-            // `::` is not special: the v1 separator is gone, so nothing substitutes it.
+            // `::` is not special, so nothing substitutes it.
             ("a::b", "a::b"),
             ("Afkd::Develop", "afkd::develop"),
             // A packaged instance copy is written exactly as authored, bar case.

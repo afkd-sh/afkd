@@ -370,7 +370,7 @@ impl<'a> CheckerCx<'_, 'a> {
     /// value that is no level.
     fn retired_priority(&self, service: Service<'a>, setting: &'a Setting) -> Diagnostic {
         let level = match &setting.value {
-            // A level is a retired setting's word, however it was written.
+            // Read the level `priority` was set to, however it was written.
             SettingValue::Expr(value) => schema::written_word(value)
                 .and_then(QueuePriority::from_word)
                 .map(|level| level.word().to_owned()),

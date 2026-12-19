@@ -389,9 +389,8 @@ mod tests {
             Some("half_up")
         );
         assert_eq!(keymap.action_for(Scope::Overview, chord("ctrl-u")), None);
-        // ADR-0066 amendment: the overview's view toggle lives on `v`, and `f` is unbound
-        // there (no alias, ADR-0069) while staying `follow` in the two
-        // output scopes.
+        // ADR-0066: the overview's view toggle lives on `v`, and `f` is unbound there (no alias,
+        // ADR-0069) while staying `follow` in the two output scopes.
         assert_eq!(
             keymap.action_for(Scope::Overview, chord("v")),
             Some("view"),

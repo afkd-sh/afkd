@@ -414,10 +414,10 @@ pub struct StdImport {
     pub path_span: Span,
     /// The `import` line.
     pub span: Span,
-    /// The package it names, or, for a moved package's old path (`core`, `core:daemon`,
-    /// `core:<kind>`, `vendor:<kind>`, `core:fs`), the package it means, whose error the
-    /// loader reported; `None` when it names none, which the loader reported, or is the
-    /// retired `core:schedule` or the gone `std:strconv`, which the resolver reports.
+    /// The package it names, or, for a path the loader recognises as meaning a package (`core`,
+    /// `core:daemon`, `core:<kind>`, `vendor:<kind>`, `core:fs`), the package it means, whose
+    /// error the loader reported; `None` when it names none, which the loader reported, or is
+    /// `core:schedule`, `std:strconv` or `core:strconv`, which the resolver reports.
     pub package: Option<PackageRef>,
 }
 
@@ -1199,7 +1199,8 @@ impl<'a> Loader<'a> {
         if import.path == collection::SCHEDULE || collection::gone(&import.path) {
             return;
         }
-        // Each moved import still binds its package, so its uses report nothing more.
+        // An import of a path that means the runtime package still binds it, so its uses
+        // report nothing more.
         if collection::moved_runtime(&import.path).is_some() {
             let alias = import.alias.as_ref().map(|a| a.name.as_str());
             self.push(

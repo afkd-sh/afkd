@@ -776,12 +776,11 @@ mod tests {
 
     #[test]
     fn duplicate_keys_read_find_first_only_where_the_block_declared_it() {
-        // G76 (read half), as amended by the cardinality rule: a repeated key is
-        // legal only where the block *declared* it repeatable, and there the tree
-        // preserves both entries (nothing is collapsed) — the list accessors fold
-        // every occurrence, while the scalar accessors stay find-first. A key the
-        // block did NOT declare repeatable never reaches those accessors: it is a
-        // load-time fault, so find-first is sound rather than lossy.
+        // A repeated key is legal only where the block *declared* it repeatable, and there the
+        // tree preserves both entries (nothing is collapsed) — the list accessors fold every
+        // occurrence, while the scalar accessors stay find-first. A key the block did NOT declare
+        // repeatable never reaches those accessors: it is a load-time fault, so find-first is
+        // sound rather than lossy.
         let t = SettingsTree::from_entries(vec![
             entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
             entry_at("read_write", 5, scalar_value("/srv/data")),

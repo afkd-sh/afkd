@@ -821,7 +821,7 @@ const SESSION_FN: StdFn = fun(
 .giving("A session with the agent, each of whose turns names its reply type at the call.")
 .faulting(&["<fn>: the key is empty"]);
 
-/// The retired name of [`SESSION`], which is an error naming it.
+/// The name the checker recognises as meaning [`SESSION`], an error whose hint writes `session`.
 pub(crate) const SESSION_OPEN: &str = "session_open";
 
 /// The std package that draws random values (§14.20), whose every value is only known at run

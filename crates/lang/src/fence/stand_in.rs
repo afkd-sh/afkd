@@ -345,7 +345,7 @@ pub struct StandIn {
 /// manifest, `@afkd/telegram` from `TELEGRAM_MANIFEST` with its `telegram` skill, the
 /// [`COMPANION`](super::COMPANION) `companion` fences configure (its manifest
 /// `web_ui_manifest`, the repo's example plugin's, read rather than retyped, so a setting
-/// the example renames reddens the fence that still writes the old one), and the plugin
+/// the example's manifest does not declare reddens the fence that writes it), and the plugin
 /// guide's own `@local/inbox`, with the `triage` skill its skills fence names, its
 /// `@local/echoer` worker, its `@local/telegram`, whose `send` returns a handle, its
 /// `@local/tracker`, whose `issues` returns a list of them, its `@local/desk`, which declares

@@ -865,7 +865,7 @@ nightly :: service(interval) {
         }
         // And the shapes no mint produces: a bare name, a non-digit tail, an empty half
         // either side, a digit-led tail with a letter, a non-ASCII digit, a padded index,
-        // an index at the cap, and v1's retired `+` suffix.
+        // an index at the cap, and a `+` suffix.
         for name in [
             "bosse", "bosse.x", "bosse.", ".0", "bosse.1x", "bosse.١", "bosse.01", "bosse.10",
             "bosse+1",

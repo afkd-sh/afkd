@@ -2445,11 +2445,10 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `key value`, `key lo~hi`, `key { … }` or `key proc(params) { … }`. `key lo to hi`,
-    /// the old jitter range, is an error whose hint writes `lo~hi`: a value followed by a
-    /// name on its line is otherwise never valid, so the name `to` stays free everywhere
-    /// else. A slot written without its `proc`, `key(params) { … }`, is an error whose
-    /// hint writes it in.
+    /// `key value`, `key lo~hi`, `key { … }` or `key proc(params) { … }`. `key lo to hi` is an
+    /// error whose hint writes `lo~hi`: a value followed by a name on its line is otherwise
+    /// never valid, so the name `to` stays free everywhere else. A slot written without its
+    /// `proc`, `key(params) { … }`, is an error whose hint writes it in.
     fn setting(&mut self) -> PResult<Setting> {
         if self.at_kw(Keyword::Package) {
             return Err(self.package_line());
@@ -2891,8 +2890,8 @@ impl<'s> Parser<'s> {
         Ok(Stmt::new(kind, self.since(start)))
     }
 
-    /// Whether the `fail` here is written as the old keyword, `fail "reason"` or a bare
-    /// `fail`: a string or the statement's end follows it.
+    /// Whether the `fail` here is written as a keyword, `fail "reason"` or a bare `fail`: a
+    /// string or the statement's end follows it.
     fn at_fail_keyword(&self) -> bool {
         matches!(
             self.nth(1),

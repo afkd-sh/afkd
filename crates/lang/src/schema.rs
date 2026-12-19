@@ -1599,13 +1599,13 @@ pub(crate) fn check_body<'a, C: SettingsCx<'a>>(
     seen
 }
 
-/// A key's former name and the key that took it over, so a written former name is pointed
-/// at its successor: a claim-bearing kind waits between checks with `every`, as `interval`
-/// does (§13.8).
+/// An unknown key name and the key its error points at in its place: a claim-bearing kind
+/// waits between checks with `every`, as `interval` does (§13.8), so `poll_interval` is
+/// pointed at `every`.
 const RENAMED_KEYS: [(&str, &str); 1] = [("poll_interval", "every")];
 
-/// The key of `names` an unknown `name` stands for: its successor, when the schema has it,
-/// else the nearest spelling.
+/// The key of `names` an unknown `name` stands for: the one [`RENAMED_KEYS`] pairs it with,
+/// when the schema has it, else the nearest spelling.
 fn stands_for<'n>(name: &str, names: &[&'n str]) -> Option<&'n str> {
     names
         .iter()
@@ -2158,8 +2158,9 @@ const NIL_NOTE: &str = "only password nil, written as the value, binds unauthent
 /// value is spelled `nil` (§5.7), so no setting takes `none`.
 const NONE_WORDS: [(&str, &str); 1] = [("session", "Fresh")];
 
-/// The words `network` took before it took a list (§10.1), each with how its sandbox writes
-/// it now. A bare word there is one of these far more often than a constant's misspelling.
+/// The bare words a sandbox's `network` refuses (§10.1), each paired with the list form its
+/// hint writes. A bare word there is one of these far more often than a constant's
+/// misspelling.
 const OLD_NETWORK_WORDS: [(&str, &str); 4] = [
     ("off", "nothing to reach is written network []"),
     ("none", "nothing to reach is written network []"),
@@ -2174,7 +2175,7 @@ const OLD_NETWORK_WORDS: [(&str, &str); 4] = [
 ];
 
 /// A `password`'s value (§17.1): a non-empty string, or `nil` written as the value. A bare
-/// `none` is the old spelling of that `nil`. A `str?` types, so its value, not its type,
+/// `none` is an error whose hint writes `nil`. A `str?` types, so its value, not its type,
 /// says whether it is `nil`.
 fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
     if let ExprKind::Name(word) = &expr.kind {
@@ -2650,9 +2651,9 @@ pub(crate) fn word_error(
         .note(takes)
 }
 
-/// A bare `word` written for a sandbox's `network` at `span`: one of the words it took
-/// before it took a list, pointed at how its sandbox writes it now, or any other word,
-/// pointed at an entry.
+/// A bare `word` written for a sandbox's `network` at `span`: one of [`OLD_NETWORK_WORDS`], an
+/// error whose hint writes its list form, or any other word, an unknown name whose hint
+/// writes an entry.
 fn network_word<'a, C: SettingsCx<'a>>(cx: &mut C, word: &str, span: Span) {
     let diag = match OLD_NETWORK_WORDS.iter().find(|(old, _)| *old == word) {
         Some((_, hint)) => {
@@ -2797,8 +2798,8 @@ struct FileCx<'f> {
 }
 
 impl FileCx<'_> {
-    /// The variable name of `env.NAME`, an error now (§14.6), if `expr` is that: `env.get`
-    /// and `env.vars` are functions.
+    /// The variable name of `env.NAME`, an error (§14.6), if `expr` is that: `env.get` and
+    /// `env.vars` are functions.
     fn env_name(expr: &Expr) -> Option<&str> {
         let ExprKind::Field { base, member } = &expr.kind else {
             return None;

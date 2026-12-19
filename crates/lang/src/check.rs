@@ -7458,9 +7458,9 @@ impl<'a> Checker<'a> {
                         .entry((f.ns, f.name))
                         .or_insert_with(|| Rc::new(f.signature())),
                 );
-                // The retired `session_open` took its key by position, which its error's
-                // hint writes by name, so its arguments report nothing more, by position
-                // or by name.
+                // A `session_open` call is an error whose hint writes its key as `key=`, so
+                // let each parameter the call does not name take its argument by position too,
+                // and the call raise nothing more.
                 let sig = if retired {
                     let mut sig = Signature::clone(&built);
                     let named = |name: &str| {
@@ -7965,8 +7965,8 @@ impl<'a> Checker<'a> {
                     let f = stdlib::lookup(None, p).expect("every prelude function is typed");
                     return Callee::Std(*f);
                 }
-                // A prelude function read as a namespace, as an old `queue.set_capacity()`
-                // writes it: the std function of that name is the fix.
+                // A prelude function read as a namespace, as `queue.set_capacity()` writes it:
+                // the std function of that name is the fix.
                 (Some(Target::Prelude(p)), [(Member::Name(member), _)]) => {
                     let std = resolved.files.get(&sc.file).map(|scope| &scope.std);
                     if let Some(hint) = std.and_then(|std| std_member_hint(&member.name, std)) {
@@ -7998,7 +7998,7 @@ impl<'a> Checker<'a> {
                 (Some(Target::Std(ns)), [(Member::Name(member), _)])
                     if ns != "env" || stdlib::lookup(Some(ns), &member.name).is_some() =>
                 {
-                    // The retired `session_open`, which `call` reports, is typed as `session`.
+                    // Type `session_open`, which `call` reports, as `session`.
                     let agents = self.program.agents;
                     let name = match stdlib::session_of(ns, &member.name, agents) {
                         Some(session) => session.name,

@@ -606,8 +606,9 @@ pub(crate) fn schedule_split(span: Span, paths: &[&str]) -> Diagnostic {
         ))
 }
 
-/// The import paths that name no package but that the resolver recognises as meaning the
-/// parses `int.from_str` and `float.from_str`: importing one is the [`strconv_gone`] error.
+/// The import paths that name no package but whose calls the resolver recognises as meaning
+/// the parses `int.from_str` and `float.from_str`: importing one is the [`strconv_gone`]
+/// error.
 const GONE: [&str; 2] = ["std:strconv", "core:strconv"];
 
 /// The name an import of a [`GONE`] path binds when it has no `as`.
@@ -810,8 +811,8 @@ pub fn writes_core(diagnostic: &Diagnostic) -> bool {
             || message == "unknown name \"daemon\""))
 }
 
-/// The hint of a moved import: the import of `path`, written in its place with the file's
-/// `alias` when it has one.
+/// The hint of an import that means another package: the import of `path`, written in its
+/// place with the file's `alias` when it has one.
 fn write_import(path: &str, alias: Option<&str>) -> String {
     match alias {
         Some(alias) => format!("write import \"{path}\" as {alias}"),
@@ -933,7 +934,7 @@ pub struct StdBindings {
     bound: BTreeMap<String, (&'static str, Span)>,
     /// The path of every std package the file imports, whatever name it is under.
     imported: BTreeSet<&'static str>,
-    /// Whether the file imports the retired `core:schedule`.
+    /// Whether the file imports `core:schedule`, the [`schedule_split`] error.
     retired: bool,
     /// Each name an import of a [`GONE`] path binds, which names nothing.
     gone: BTreeSet<String>,
@@ -962,7 +963,7 @@ impl StdBindings {
         self.imported.insert(path);
     }
 
-    /// Records that the file imports the retired `core:schedule`.
+    /// Records that the file imports `core:schedule`, the [`schedule_split`] error.
     pub(crate) fn import_retired(&mut self) {
         self.retired = true;
     }
@@ -1165,8 +1166,9 @@ impl StdBindings {
 
     /// The std type `segments` name in the file, once they are known to name no struct,
     /// enum, package or plugin of the file's: a type of a std import bound to the first
-    /// segment, of a std package the file does not import ([`StdFix`]), or an old
-    /// spelling ([`StdFix`]); else the hint for an unknown one, or [`StdType::NotStd`].
+    /// segment, of a std package the file does not import ([`StdFix`]), or a spelling the
+    /// checker recognises as meaning a type ([`StdFix`]); else the hint for an unknown one, or
+    /// [`StdType::NotStd`].
     pub(crate) fn std_type(&self, segments: &[&str]) -> StdType {
         match segments {
             [name, ty] => {
