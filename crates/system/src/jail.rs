@@ -613,8 +613,8 @@ pub(crate) const NESTING_REFUSED: &str =
      jail cannot start here unless it grants all its outer jail does; on Ubuntu, \
      kernel.apparmor_restrict_unprivileged_userns and the bwrap-userns-restrict profile refuse it";
 
-/// The parts of `bwrap`'s lines that say the kernel or the host refused it a namespace: its old
-/// and new wordings of the permission refusal, the failed `clone` and the uid map it could not
+/// The parts of `bwrap`'s lines that say the kernel or the host refused it a namespace: its two
+/// wordings of the permission refusal, the failed `clone` and the uid map it could not
 /// write.
 const NESTING_REFUSALS: [&str; 3] = [
     "No permissions to creat",

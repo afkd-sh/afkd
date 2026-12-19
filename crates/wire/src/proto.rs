@@ -81,8 +81,8 @@ pub enum Handshake {
         proto: u32,
     },
 
-    /// An unrecognised tag, so an old client stops with a clear "unexpected handshake
-    /// reply" rather than reading a transport fault and spinning in the reconnect loop.
+    /// An unrecognised tag, so a client that does not know it stops with a clear "unexpected
+    /// handshake reply" rather than reading a transport fault and spinning in the reconnect loop.
     #[serde(other)]
     Unknown,
 }
@@ -358,7 +358,7 @@ pub enum Command {
     /// Sets a queue lane's capacity for this daemon's life (the dashboard's `+`/`-`); the
     /// next reload puts the declared one back. Absolute, never a delta, so two dashboards
     /// do not stack: the daemon clamps and broadcasts [`Meta::QueueCapacity`]. The wire
-    /// keeps the pre-rename key spelling, since a rename would break compatibility.
+    /// spells the key `queue_parallelism`, fixed so that changing it would break a peer.
     #[serde(rename = "queue_parallelism")]
     QueueCapacity {
         /// The lane's resolved canonical name, as [`ServiceState::queue`] spells it.
@@ -712,7 +712,8 @@ pub struct ServiceState {
     /// The lane's live capacity from the daemon's registry, so a late attach reads a runtime
     /// `+`. `Some(0)` is a lane of capacity zero, not silence. `None` must go out as an
     /// absent key: an older peer decodes it as `u32`, and a `null` would fail the whole line.
-    /// The key keeps its pre-rename spelling.
+    /// The wire spells the key `queue_parallelism`, fixed so that changing it would break a
+    /// peer.
     #[serde(
         rename = "queue_parallelism",
         default,
@@ -1177,11 +1178,10 @@ mod tests {
 
     #[test]
     fn every_additive_variant_spells_its_frozen_tag_and_round_trips() {
-        // Each of these frames was added after the first cut. Additive means two things:
-        // the variant spells its own frozen tag (an older peer decodes it to its enum's
-        // catch-all and ignores it — the rows of
-        // `every_unknown_spelling_decodes_to_its_catch_all`), and `PROTO_VERSION` does **not**
-        // move. The payloads are the shapes each frame was filed against: packaged and dotted
+        // Each of these frames is additive, which means two things: the variant spells its
+        // own frozen tag (a peer that does not know it decodes it to its enum's catch-all and
+        // ignores it — the rows of `every_unknown_spelling_decodes_to_its_catch_all`), and
+        // `PROTO_VERSION` does **not** move. The payloads exercise packaged and dotted
         // names, a namespaced pool copy, a wide CJK group, and a status document that is JSON
         // *inside* JSON, so the escaping is not cosmetic.
         let lane = "ops.媒体-gpu";
@@ -1376,7 +1376,7 @@ mod tests {
                 }),
                 r#"{"type":"meta","meta":"host_load","cpu_pct":100,"mem_used":7696581394432,"mem_total":8796093022208,"rx_bps":3221225472,"tx_bps":0}"#.into(),
             ),
-            // ADR-0083 §1.4 renamed `fire` to `run` and folded `force` into `stop --abandon`.
+            // ADR-0083 §3: the `abandon` verb is `stop --abandon`, and `run` starts a service.
             (
                 "the abandon verb",
                 Frame::Command(Command::Abandon {
@@ -1596,7 +1596,7 @@ mod tests {
         assert!(line.contains(r#""afkd":"reject""#));
         assert_eq!(from_line::<Handshake>(&line).unwrap(), reject);
         // The `auth: open` spelling is pinned: it is what tells a client an
-        // unauthenticated TCP attach from the local UDS one (§6 amendment).
+        // unauthenticated TCP attach from the local UDS one (ADR-0060 §6).
         assert_eq!(
             to_line(&Handshake::Welcome {
                 proto: PROTO_VERSION,
@@ -1605,7 +1605,7 @@ mod tests {
             }),
             r#"{"afkd":"welcome","proto":1,"daemon":"0.1.0","auth":"open"}"#
         );
-        // The auth challenge (§3's reserved shape, §6 amendment) carries only the proto.
+        // The auth challenge (§3's reserved shape, ADR-0060 §6) carries only the proto.
         let challenge = Handshake::Challenge {
             proto: PROTO_VERSION,
         };
@@ -1619,8 +1619,8 @@ mod tests {
     #[test]
     fn a_reloads_optional_members_are_omitted_when_empty_and_default_when_absent() {
         // Every verdict list is `#[serde(default, skip_serializing_if)]`: a
-        // reload carrying none never spells the key (so an older client that predates it
-        // sees a shape it already understood), a line missing the key decodes to empty
+        // reload carrying none never spells the key (so a peer that does not know the key
+        // sees a shape it understands), a line missing the key decodes to empty
         // (the additive rule, both directions), and present members cross whole.
         let seed = |name: &str, state: &str, group: &str| ServiceState {
             trigger_label: "Every 1h".into(),
@@ -1665,15 +1665,15 @@ mod tests {
             r#"{"type":"meta","meta":"reloaded","message":"Config reloaded (no changes)","outcome":"applied"}"#,
             "an empty member is never serialized"
         );
-        // The same line is what an older daemon that predates every member sends.
+        // The same line is what a daemon that does not know the members sends.
         assert_eq!(from_line::<Frame>(&line).unwrap(), quiet);
     }
 
     #[test]
     fn a_reload_frame_without_an_outcome_decodes_as_unknown() {
-        // The **older-daemon** direction of the outcome field (§3 skew). A pre-change daemon
-        // spells no `outcome` key at all, so `#[serde(default)]` decides what that silence
-        // means — and it must not mean success, or a scripted `afk reload` would exit 0
+        // The **older-daemon** direction of the outcome field (§3 skew). A daemon that does not
+        // know the field spells no `outcome` key at all, so `#[serde(default)]` decides what that
+        // silence means — and it must not mean success, or a scripted `afk reload` would exit 0
         // against a daemon that never told it anything. The line below is one such daemon's
         // applied reload, verdict vectors and all.
         let old = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded: 1 added (parked), 1 orphaned","added":[],"orphaned":["older.chore"],"order":["grp.b","München.清理"]}"#;
@@ -1726,8 +1726,8 @@ mod tests {
         // service omits it entirely.
         //
         // `None` must serialize as an **absent key**, not as `null`: an absent key is
-        // byte-for-byte what a daemon predating the field already sends, so a peer still
-        // decoding into the old `#[serde(default)] u32` reads `0` and lives, where a `null`
+        // byte-for-byte what a daemon that does not know the field sends, so a peer that
+        // decodes the key as a `u32` reads `0` and lives, where a `null`
         // would fail that decode and take the whole `ServiceState` line with it. The
         // assertion is therefore *textual* — the substring must not appear at all — since
         // that is the only shape of assertion a `null` cannot pass.
@@ -1769,7 +1769,7 @@ mod tests {
             "`None` must go out as an absent key, not a `null`: {absent}"
         );
         // A capacity — including **zero**, which is a capacity and not silence (ADR-0079 §2h) —
-        // spells the plain number the old `u32` spelled, under the key's frozen wire spelling.
+        // spells the plain number a `u32` spells, under the key's frozen wire spelling.
         for (capacity, pinned) in [
             (Some(0), r#""queue_parallelism":0"#),
             (Some(3), r#""queue_parallelism":3"#),
@@ -1936,7 +1936,7 @@ mod tests {
 
     #[test]
     fn a_view_frame_and_a_snapshots_view_round_trip_both_skew_ways() {
-        // The fold state's wire shape (ADR-0066 amendment), over the names a real board
+        // The fold state's wire shape (ADR-0066), over the names a real board
         // carries: a multi-word group name, a unicode/emoji one, a long one, and service
         // names with the same shapes — none of which the codec may mangle.
         let view = ViewState {
@@ -1975,8 +1975,7 @@ mod tests {
         assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
 
         // (c) The older-daemon decode direction: a snapshot with no `view` key decodes to
-        // `None`, which leaves the client at its boot default — the flat board (ADR-0066
-        // amendment).
+        // `None`, which leaves the client at its boot default — the flat board (ADR-0066).
         let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}],"uptime_ms":0}"#;
         let Frame::Meta(Meta::Snapshot { view, .. }) = from_line::<Frame>(older).unwrap() else {
             panic!("expected a snapshot frame");
@@ -2038,10 +2037,10 @@ mod tests {
             }),
             "no view key ⇒ the restored board is flat and unlensed"
         );
-        // …and a *stale* blob still spelling the retired `flat` key decodes to that same flat
-        // board: `ViewState` carries no `deny_unknown_fields`, so the dead key is ignored rather
-        // than faulting the frame. No compat shim (ADR-0069) — the old spelling simply has no
-        // meaning.
+        // …and a blob spelling a `flat` key, which `ViewState` does not have, decodes to that
+        // same flat board: `ViewState` carries no `deny_unknown_fields`, so the unknown key is
+        // ignored rather than faulting the frame. No compat shim (ADR-0069) — the spelling
+        // simply has no meaning.
         assert_eq!(
             from_line::<Frame>(r#"{"type":"view","expanded":["infra"],"flat":true}"#).unwrap(),
             Frame::View(ViewState {
@@ -2055,7 +2054,8 @@ mod tests {
 
         // (d) The older-*daemon* skew for the push itself: a `type` a peer does not know
         // decodes to `Unknown` and is ignored, never faulting the frame — which is exactly
-        // what a pre-amendment daemon does with the `view` line above (no version bump).
+        // what a peer that does not know the `view` type does with the `view` line above (no
+        // version bump).
         assert_eq!(
             from_line::<Frame>(r#"{"type":"fold","expanded":["infra"]}"#).unwrap(),
             Frame::Unknown
@@ -2119,7 +2119,7 @@ mod tests {
             })
         );
 
-        // The true skew shape for the newest of those fields: a daemon that knows **lanes**
+        // The skew shape for a missing level: a daemon that knows **lanes**
         // but not **levels** sends `queue` and no `queue_priority`. It decodes to `""`, which
         // is the info view's "render the bare lane" key — the degraded row, not a fault and
         // not an invented `normal`.
@@ -2139,8 +2139,8 @@ mod tests {
         );
 
         // The live carrier of the poison bit is `#[serde(default)]` like the snapshot's
-        // (asserted `false` above): an older `ServiceCrashed` decodes to a plain, re-armable
-        // `false` (Decision 4, blocking #2).
+        // (asserted `false` above): a `ServiceCrashed` with no `poisoned` key decodes to a
+        // plain, re-armable `false`.
         assert_eq!(
             from_line::<Frame>(
                 r#"{"type":"event","event":"service_crashed","service":"web","reason":"boom"}"#
@@ -2175,8 +2175,8 @@ mod tests {
     fn every_unknown_spelling_decodes_to_its_catch_all() {
         // The §3 skew rule: whatever a newer peer adds — a field, a `type`, a tag, an enum
         // spelling — decodes to the catch-all its enum owns and is ignored, rather than
-        // faulting the line (and with it the connection). A retired spelling is just one
-        // more tag nobody knows (ADR-0083 §1.4, no alias per ADR-0069).
+        // faulting the line (and with it the connection). A spelling no variant has is just
+        // one more tag nobody knows (ADR-0083 §3, no alias per ADR-0069).
         let stamp =
             r#"{"year":2026,"month":7,"day":14,"hour":9,"minute":30,"second":15,"millis":250}"#;
         let trace = |event: TraceEvent| {
@@ -2319,9 +2319,9 @@ mod tests {
             assert_eq!(from_line::<Frame>(&line).unwrap(), want, "{label}");
         }
 
-        // The handshake family too: an unknown `afkd` tag is what lets an old client stop
-        // with "unexpected handshake reply" instead of spinning in the reconnect loop, and an
-        // unknown `auth` still decodes the whole `Welcome`.
+        // The handshake family too: an unknown `afkd` tag is what lets a client that does not
+        // know it stop with "unexpected handshake reply" instead of spinning in the reconnect
+        // loop, and an unknown `auth` still decodes the whole `Welcome`.
         for (label, line, want) in [
             (
                 "an unknown handshake",

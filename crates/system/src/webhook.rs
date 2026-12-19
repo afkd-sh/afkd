@@ -752,8 +752,8 @@ mod tests {
     }
 
     /// A scripted `accept`: one result per call, so the loop can be driven over the exact
-    /// error sequence an fd ceiling produces with no real fd pressure — and over the
-    /// vendor's old failure mode, a step that panics the accept thread outright.
+    /// error sequence an fd ceiling produces with no real fd pressure — and over a step
+    /// that panics the accept thread outright.
     ///
     /// An exhausted script answers `WouldBlock` (an idle listener), **not** a fatal errno:
     /// a mis-scripted test then simply serves nothing and ends on `shutdown`, rather than

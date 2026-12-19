@@ -93,8 +93,8 @@ pub fn closed(
 
 /// The **shared** realistic/adversarial event stream both parity assertions fold — one run
 /// (a single Workflow root, so the still-open nodes stay `Running` on both sides), all
-/// `Opened`s first then the selected `Closed`s. It covers every class the earlier drifts hid
-/// behind `foo`/`bar` fixtures:
+/// `Opened`s first then the selected `Closed`s. It covers every class `foo`/`bar` fixtures
+/// hide:
 ///
 /// - **id1** `Workflow` "deploy web", **empty detail**, root — left open (`Running`).
 /// - **id2** `Cmd`, a **multi-line** label (`\`-continuation + an indented second line): the

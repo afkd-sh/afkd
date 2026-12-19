@@ -1894,7 +1894,7 @@ mod tests {
                 4,
                 true,
             ),
-            // The old word, as a lone item, is an entry with no port.
+            // A lone `host` is a name like any other: an entry with no port.
             (
                 "a network host",
                 attach(vec![("network", scalar("host"), 5)]),

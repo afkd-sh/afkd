@@ -1,11 +1,11 @@
 //! The service manager afkd asks for a scope per run: the [`ServiceManager`] seam, the
 //! [`ScopeSpec`] a scope is made from, and [`Systemd`], the adapter over `busctl`.
 //!
-//! No D-Bus crate: `busctl` makes the call as `systemctl show` answered the old question, and
-//! every call is killed at a deadline. A scope is made by `StartTransientUnit` with a holder
-//! process in it ([`hold`]), a process afkd forks that holds nothing and waits: a transient
-//! scope needs a process to start with, and the holder keeps the scope's cgroup alive until
-//! afkd has read its `memory.events`, so that read cannot race systemd removing it.
+//! No D-Bus crate: `busctl` makes each D-Bus call, and every call is killed at a deadline. A
+//! scope is made by `StartTransientUnit` with a holder process in it ([`hold`]), a process afkd
+//! forks that holds nothing and waits: a transient scope needs a process to start with, and the
+//! holder keeps the scope's cgroup alive until afkd has read its `memory.events`, so that read
+//! cannot race systemd removing it.
 //!
 //! The holder execs a plain `sleep infinity` after the fork. A forked process that never execs
 //! carries the daemon's page tables, so the kernel's OOM killer, which ranks by a process's own

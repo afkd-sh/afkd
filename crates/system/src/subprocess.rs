@@ -1227,7 +1227,7 @@ mod tests {
 
     /// An **empty** stack composes to `None` ⇒ unconfined: no launcher is
     /// prepended even with a backend installed, so the program runs exactly as
-    /// configured (byte-for-byte the no-sandbox behavior — no regression).
+    /// configured (byte-for-byte the no-sandbox behavior).
     #[test]
     fn empty_stack_is_unconfined_even_with_a_backend() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -2129,8 +2129,8 @@ mod tests {
     }
 
     /// Forced shutdown (the second interrupt) must kill the whole spawned
-    /// **process tree**, not just the direct
-    /// child. Spawn a shell that backgrounds a grandchild
+    /// **process tree**, not just the direct child: a child's background grandchildren
+    /// die with it. Spawn a shell that backgrounds a grandchild
     /// `sleep` into the same group, track it through the one spawn seam, then
     /// [`ProcessGroups::kill_all`] and assert the entire group is gone (bounded:
     /// SIGKILL is immediate; a reaper reaps the shell so the probe sees ESRCH).

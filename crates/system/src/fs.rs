@@ -649,7 +649,7 @@ mod tests {
         let helper = src.join("helper.py");
         fs::write(&helper, "#!/usr/bin/env python3\n").unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
-        // An internal link is copied *through* (ADR-0062 amendment), unlike the run-dir
+        // An internal link is copied *through* (ADR-0062 §11), unlike the run-dir
         // move's link-preserving copy: a staged skill points at nothing outside scratch.
         std::os::unix::fs::symlink("helper.py", src.join("alias.py")).unwrap();
 

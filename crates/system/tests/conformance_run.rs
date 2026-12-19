@@ -799,7 +799,7 @@ fn a_run_case_that_cannot_run_is_reported() {
     );
 }
 
-/// The case acceptance pins: two lines, then a failure.
+/// The run case that writes two lines, then fails.
 const TWO_LINES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../lang/tests/conformance/run/two_lines_then_fail.afk"

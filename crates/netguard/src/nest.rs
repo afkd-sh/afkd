@@ -1,4 +1,4 @@
-//! Nested jails under one supervisor (ADR-0084 §4, amended 2026-11-27): the kernel allows one
+//! Nested jails under one supervisor (ADR-0084 §4): the kernel allows one
 //! seccomp listener per process, so a listed `afkd jail-net --nest` gives its confined child a
 //! control socket, and a listed launcher inside that child registers on it instead of raising
 //! a filter of its own. The outer launcher then holds that launcher's subtree to the meet of

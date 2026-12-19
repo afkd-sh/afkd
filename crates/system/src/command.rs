@@ -757,10 +757,15 @@ mod tests {
         assert_eq!(groups.tracked_groups(), 0);
     }
 
-    /// Each outcome's error must name the launch stage AND its own OS error, and must
-    /// never fabricate an exit code.
+    /// The shell could not be launched at all — driven end-to-end through the real
+    /// `run` two ways, since the OS can refuse a spawn for unrelated reasons: a
+    /// working dir that does not exist (`ENOENT` from `execve`) and
+    /// a non-empty sandbox stack with no confiner installed (the chokepoint failing
+    /// closed). Each outcome's error must name the launch stage AND its own OS error, and
+    /// must never fabricate an exit code.
     #[test]
     fn spawn_failure_tells_the_host_error_not_exit_127() {
+        // Run a real-looking command, so the assertion reads like a daemon's log line.
         let cmd = "docker start lunchbox-mongodb";
         for (label, fragment, mutate) in [
             (
@@ -995,7 +1000,7 @@ mod tests {
         assert!(group_gone(pgid), "the pidfile teardown reaped the group");
     }
 
-    /// ADR-0026 (2026-10-07): a detached child is registered under the run
+    /// ADR-0026: a detached child is registered under the run
     /// token, so the forced `kill_all` backstop SIGKILLs its group, and is attributed to
     /// the service whose body made it, so a graceful quit can stop that service last. A
     /// run with no service to name marks nothing. No waiter runs for a detached child,
