@@ -27,9 +27,9 @@ declared `jail`. `afk doctor` reports which of them *your* config wants.
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd
 cd afkd
-# provides the `afk` and `afkd` commands
+# Install the `afk` and `afkd` commands.
 cargo install --path crates/cli
-# seeds ~/.config/afkd/daemon.afk, then supervises
+# Seed ~/.config/afkd/daemon.afk, then supervise its services.
 afkd
 ```
 

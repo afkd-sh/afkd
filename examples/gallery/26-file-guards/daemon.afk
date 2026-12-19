@@ -20,8 +20,8 @@ ingest :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  // Idempotent setup: `parents=true` makes the whole tree and succeeds when it
-  // already exists, so a restart runs `on_start` again safely.
+  // Makes the cache dir: `parents=true` makes the whole tree and succeeds when it already
+  // exists, so a restart runs `on_start` again safely.
   on_start proc() {
     match fs.make_dir("var/cache", parents=true) {
       Ok() => {}

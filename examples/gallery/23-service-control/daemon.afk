@@ -102,7 +102,7 @@ release :: service(manual) {
       Ok() => {}
       Err(err) => fail("afkd.start: #{err.message}")
     }
-    // An immediate post-deploy run.
+    // Run the API's health check once, right after the deploy.
     match afkd.run("api_server", wait=true) {
       Ok() => {}
       Err(err) => fail("afkd.run: #{err.message}")

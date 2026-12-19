@@ -311,7 +311,7 @@ plan_and_build :: proc(coder: claude.Agent, key: str) {
     Ok(_) => {}
     Err(e) => fail(e.message)
   }
-  // the same conversation
+  // Ask again in the same conversation.
   match ask chat("now implement the plan") {
     Ok(_) => {}
     Err(e) => fail(e.message)

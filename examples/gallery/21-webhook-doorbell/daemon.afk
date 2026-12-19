@@ -31,7 +31,8 @@ deploy :: service(webhook) {
 
   work_dir "/path/to/repo"
 
-  // Ring it from CI:  curl -X POST "https://your-proxy.example/hook/$DEPLOY_HOOK_SECRET"
+  // Runs the deploy when CI rings the hook, as with:
+  //   curl -X POST "https://your-proxy.example/hook/$DEPLOY_HOOK_SECRET"
   on_run proc(_run, _request) {
     // A deploy may take longer than the 10m a `$` line stops at unless it is an `sh` call
     // with its own bound.

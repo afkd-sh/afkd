@@ -55,8 +55,8 @@ afkd_selfrestart :: service(fswatch) {
   events   Create, Modify       // the atomic rename-in arrives as either
   debounce 2s                   // collapse the install's write burst into one run
 
-  // Daemon-wide quit: drains every service on the same path `q` uses, then exits 0. The
-  // process manager (`Restart=always`) relaunches afkd into the new binary.
+  // Quits the whole daemon: drains every service on the same path `q` uses, then exits 0.
+  // The process manager (`Restart=always`) relaunches afkd into the new binary.
   on_run proc(_run, _changes) {
     match afkd.quit() {
       Ok() => {}

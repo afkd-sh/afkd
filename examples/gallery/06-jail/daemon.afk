@@ -26,7 +26,7 @@ repo_only :: jail {
   env        "HOME", "PATH"     // cargo is found on PATH and keeps its cache under HOME
 }
 
-// Region form: confine just the build, leaving the rest of the run unconfined.
+// Region form: the service confines just the build, leaving the rest of the run unconfined.
 build_release :: service(interval) {
   every 6h
 

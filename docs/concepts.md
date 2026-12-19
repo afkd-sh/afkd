@@ -235,13 +235,13 @@ bump :: proc() {
       Ok(_) => {}
       Err(e) => fail(e.message)
     }
-    // no changes: the run ends here
+    // End the run when the agent changed nothing, since the commit then fails.
     r := $ git commit -am deps
     match r {
       Ok(_) => {}
       Err(_) => return
     }
-    // don't take the agent's word
+    // Run the tests rather than take the agent's word that they pass.
     $ cargo test
     $ git push origin HEAD
     $ gh pr create --fill

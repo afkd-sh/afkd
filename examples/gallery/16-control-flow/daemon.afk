@@ -19,7 +19,7 @@ import "std:env"
 import "std:fs"
 import "svc:interval"
 
-// Whether a command worked: its result is `Ok`.
+// Says whether a command worked: its result is `Ok`.
 worked :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   match r {
     Ok(_) => true

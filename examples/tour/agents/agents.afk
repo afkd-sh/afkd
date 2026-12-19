@@ -25,7 +25,7 @@ coder :: agent(claude) {
   effort          Medium
   permission_mode Accept_Edits
   skills          "@afkd/telegram/telegram" // an installed plugin's skill (default: none)
-  // Tool permissions: two optional lists that scope what THIS agent may do. They are
+  // `allow` and `deny` are two optional lists that scope what THIS agent may do. They are
   // SCOPING, not confinement: the jail stays the security boundary. `allow` is what
   // the agent has and may use, a tool's name for all of it and a rule for what the
   // rule matches alone. Unattended, a call no item allows is refused. `deny` is what

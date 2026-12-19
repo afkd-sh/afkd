@@ -36,7 +36,7 @@ fix_flaky :: service(interval) {
           Ok(_) => {}
           Err(e) => fail("fixer: #{e.message}")
         }
-        // stop the loop once the suite is green
+        // Stop the loop once the suite is green.
         match sh("cargo test", timeout=30m) {
           Ok(_) => break
           Err(_) => {}

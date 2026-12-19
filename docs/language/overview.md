@@ -1261,7 +1261,7 @@ publish :: service(manual) {
       fail("tests failed")
     }
 
-    // best effort: a failure is ignored on purpose
+    // Remove the upload log if there is one: `_ =` drops a failure on purpose.
     _ = $ rm -f target/upload.log
     $ ./upload target/release/app
   }

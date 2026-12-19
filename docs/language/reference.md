@@ -212,7 +212,7 @@ CHECKS :: ["cargo fmt --check", "cargo clippy -- -D warnings"]
 
 docs :: service(fswatch) {
   paths "docs/",
-        // the Japanese notes are watched too
+        // Watch README.md and the Japanese notes too.
         "README.md",
         "日本語/メモ.md"
 
@@ -4612,7 +4612,7 @@ builds :: queue { capacity 2 }
 
 /// Builds the release binary, once the builds' lane has a place for it.
 build :: proc() {
-  // the place on agents is free from here until the build is done
+  // Give back the place on agents until the build is done.
   with unqueue(agents) {
     with queue(builds) {
       $ cargo build --release
