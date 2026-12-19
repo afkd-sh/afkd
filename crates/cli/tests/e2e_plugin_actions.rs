@@ -8,7 +8,7 @@
 //! a pid that received nothing else, no `hello` — and which went to the trigger child,
 //! whose pid also received `hello` and `poll`, and that a per-call child ran in the calling
 //! service's `work_dir` with its `env`. No call passes `note`'s `by`, so each shows its
-//! manifest default crossing either wire: how a plugin gives "myself" now that it exposes
+//! manifest default crossing either wire: how a plugin gives "myself" when it exposes
 //! no values.
 //!
 //! The plugin declares a `[config]`, and its settings file `plugins/@test/kanban.afk` sets

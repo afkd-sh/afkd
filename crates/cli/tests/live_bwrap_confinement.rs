@@ -1,6 +1,6 @@
-//! Live (gated) bwrap confinement test — ADR-0008 v1.3b.
+//! Live (gated) bwrap confinement test (ADR-0008).
 //!
-//! The v1.3a unit tests in `afkd-bwrap` are the **deterministic** proof of the
+//! The unit tests in `afkd-bwrap` are the **deterministic** proof of the
 //! policy → argv mapping (asserted without executing `bwrap`). This test is the
 //! complementary **live** validation: it builds a real [`BwrapConfiner`] launch
 //! plan, which starts through the afkd binary's network launcher (ADR-0084), so it
@@ -9,8 +9,8 @@
 //! OS confinement:
 //!
 //! - it can **exec** a real command (`/bin/sh -c …`) — the check that surfaces
-//!   whether the v1 argv is *usable* (this is what proved `--proc`/`--dev` were
-//!   needed: without `/dev/null`, stdio redirection fails);
+//!   whether the argv is *usable* (it needs `--proc`/`--dev`: without `/dev/null`,
+//!   stdio redirection fails);
 //! - **filesystem**: it can write inside a declared `read_write` dir, and CANNOT
 //!   write a path that was not granted; it can read a declared `read_only` path;
 //! - **`network []`**: a connectivity attempt fails (no TCP socket at all);
@@ -38,7 +38,7 @@
 //! a failure carrying the same explanation: a host (or CI job) that believes it can
 //! sandbox pins that belief with one env var, and the default stays a loud skip.
 //!
-//! It exercises the **new ADR-0011 path**: a [`SandboxStack`] is composed at the
+//! It exercises the **ADR-0011 path**: a [`SandboxStack`] is composed at the
 //! chokepoint (`afkd_sandbox::compose`, which binds the working dir only as the grant
 //! reaches it, §4.3) and handed to a real [`BwrapConfiner`].
 
@@ -340,7 +340,7 @@ fn a_granted_device_node_is_openable_in_the_sandbox() {
 
 /// The probe both scratch tests run. It writes a file in the bound working dir, the
 /// run's `run.log` into the per-run scratch dir (a sibling of the working dir, never
-/// inside it — the ADR-0050 relocated-runs layout), and a file in an un-granted
+/// inside it — the ADR-0050 runs layout), and a file in an un-granted
 /// sibling of the scratch dir. One script therefore answers all three questions the
 /// two tests care about — is scratch reachable, is `working_dir` still bound, did
 /// anything else leak — so the tests differ **only** in the sandbox policy.
@@ -543,7 +543,7 @@ fn init_repo_with_worktree_config() -> tempfile::TempDir {
     dir
 }
 
-/// ADR-0015 Slice 2 — the **backing-store escape guard**, live. A confined spawn in
+/// ADR-0015 §6 — the **backing-store escape guard**, live. A confined spawn in
 /// a real worktree, granted its backing store (commondir read-write with
 /// `.git/hooks` + `.git/config` carved read-only), must be able to **commit** (write
 /// `.git/objects`) yet must **not** be able to plant a hook (`.git/hooks`) or rewrite
@@ -944,7 +944,7 @@ fn a_working_dir_the_jail_does_not_grant_is_empty_and_unwritable() {
 /// `--die-with-parent` cannot deliver that on its own: it is a single
 /// `prctl(PR_SET_PDEATHSIG)` on the process bwrap execs, and PDEATHSIG is not
 /// inherited across a fork — so a grandchild reparents to the nearest subreaper and
-/// outlives the run (what this test pins). The always-on `--unshare-pid` is
+/// outlives the run. The always-on `--unshare-pid` is
 /// what closes it: the command runs inside its own pid namespace, whose pid 1 is
 /// bwrap's own init, and when the monitor goes away the kernel tears down every
 /// process left in that namespace.

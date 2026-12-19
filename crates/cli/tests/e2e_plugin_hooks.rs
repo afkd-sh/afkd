@@ -1,4 +1,4 @@
-//! End-to-end trigger hooks (reference §11.9, ADR-0083 step 17): the real `afkd` binary on a
+//! End-to-end trigger hooks (reference §11.9, ADR-0083): the real `afkd` binary on a
 //! v2 config whose `service(kanban)` fills the four hook slots of a proto 2 plugin's main
 //! trigger kind, driven by a headless daemon over the real plugin wire.
 //!

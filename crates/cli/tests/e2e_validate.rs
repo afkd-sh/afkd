@@ -915,7 +915,7 @@ fn a_package_tree_names_every_file_it_checked() {
 
 #[test]
 fn validate_is_static_and_creates_no_run_artifacts() {
-    // ADR-0050 §4 (as amended) / ADR-0068: the per-run file-log tee AND the JSONL trace
+    // ADR-0050 §4, ADR-0068: the per-run file-log tee AND the JSONL trace
     // sink both ride the run path only. The `validate` build constructs each service's
     // trigger to read its faults and drops it without ever running, so it stays
     // `run_log: None` / `trace_sink: None` — and, more broadly, static: a successful

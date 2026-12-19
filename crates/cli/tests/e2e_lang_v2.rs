@@ -1,4 +1,4 @@
-//! End-to-end config language v2 (ADR-0083 step 15): the real `afkd` binary
+//! End-to-end config language v2 (ADR-0083): the real `afkd` binary
 //! on a v2 package tree, `tests/fixtures/v2/`, seeded as a temp home's config directory.
 //!
 //! The tree is two packages, and no file has a `package` line: each directory names its

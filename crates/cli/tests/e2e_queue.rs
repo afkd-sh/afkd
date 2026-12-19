@@ -214,7 +214,7 @@ waiter :: service(manual) {
 /// naming the band, printed before a socket is touched. No daemon is needed to see that: this
 /// home has none, so an invocation that dialled would exit 1 on the missing socket instead.
 /// The bound is rebuilt from the constant the config layer and the daemon share, never typed
-/// here, and `33` is the edge the widened band moved (`0` is a capacity, ADR-0079 §2h).
+/// here, and `33` is the first number past the band's top (`0` is a capacity, ADR-0079 §2h).
 #[test]
 fn a_bad_capacity_refuses_before_anything_dials() {
     let dir = tree("", &one_holder());

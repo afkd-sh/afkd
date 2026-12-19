@@ -245,6 +245,9 @@ fn control_stop_start_round_trips_against_a_live_daemon() {
 
 /// The honesty leg, and the reason `start` settles on `ServiceArmed` rather than on the
 /// admission the daemon emits first: a service whose `on_start` faults **never** emits `armed`.
+/// The dashboard suite's `top_s_recovers_a_service_that_crashed_on_init` (`e2e_top.rs`) pins
+/// the same case for `[s]`, which must not look like it worked against a failing `on_start`,
+/// and the CLI verb is held to it too.
 ///
 /// Both legs, so the failure is not a permanently-red artefact: the `on_start`'s precondition
 /// is then created and the same command exits 0.
@@ -743,7 +746,7 @@ fn a_daemon_call_with_no_password_names_the_endpoint_and_never_prompts() {
     drain(daemon);
 }
 
-// --- The sixth verb: `afk reload` (ADR-0079 §2a amendment) ----------------------------
+// --- The sixth verb: `afk reload` (ADR-0079 §2c) --------------------------------------
 
 /// One reload, asked over both transports, must read the same either side of the
 /// wire — so the two `(code, stdout, stderr)` triples are compared to **each other** rather

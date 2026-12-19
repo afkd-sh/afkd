@@ -218,7 +218,7 @@ const CLI_PAGES: &[(&str, &str)] = &[
 ];
 
 /// The only `~`-anchored paths the manual may name — one per family it has to reach
-/// (ADR-0075 as corrected). The entry file, the plugins root and the user skills tier are
+/// (ADR-0075). The entry file, the plugins root and the user skills tier are
 /// **config**-family files, hand-edited beside each other; the codex session map, the daemon
 /// log and the due record are afkd-rewritten **state**.
 const ALLOWED_HOME_PATHS: &[&str] = &[
@@ -231,7 +231,7 @@ const ALLOWED_HOME_PATHS: &[&str] = &[
     "~/.config/afkd/plugins/",
     "~/.config/afkd/skills",
     // State family: the directory — the run corpus's parent too, since the data family is
-    // retired (ADR-0075 corrected) — and the three leaves the manual names by hand.
+    // retired (ADR-0075) — and the three leaves the manual names by hand.
     "~/.local/state/afkd",
     "~/.local/state/afkd/codex-sessions.json",
     "~/.local/state/afkd/daemon.log",
@@ -275,23 +275,22 @@ const SWEEP_EXEMPT: &[&str] = &[
 ];
 
 /// The path prefixes that make a `.afkd` literal **home-anchored** — i.e. one of the files
-/// ADR-0075 moved, so the literal is now simply wrong. `/home/` catches the rendered
+/// ADR-0075 places elsewhere, so such a literal is wrong. `/home/` catches the rendered
 /// fixture spellings (`/home/u/.afkd/runs/…`) the placeholder prefixes miss.
 ///
 /// The bare `.afkd/` of ADR-0019's per-project namespace (`<service root>/.afkd/skills`,
 /// `work_dir/.afkd/runs`, `.afkd/worktrees/`) hangs off no such prefix, so it is deliberately
-/// **not** matched — it is a different directory that did not move, and needs no allowlist.
+/// **not** matched — it is a different directory, one afkd still writes, and needs no allowlist.
 const HOME_ANCHORS: &[&str] = &["~/", "$HOME/", "<home>/", "<afkd-home>/", "/home/"];
 
-/// The socket's retired leaf (ADR-0060 §4 as amended by ADR-0075: the containing directory
-/// is now literally named `afkd`, so the stem is redundant and `afkd.conf` is the rule's
-/// last member).
+/// The socket's retired leaf (ADR-0060 §4, ADR-0075): the containing directory is named
+/// `afkd`, so the stem is redundant and `afkd.conf` is the rule's last member.
 const RETIRED_SOCKET_LEAF: &str = "afkd.sock";
 
-/// The retired **data family**'s two spellings (ADR-0075 corrected 2026-08-19): the
-/// directory afkd never creates, and the variable no code path reads. Both
-/// needles in one guard, so "no `~/.local/share/afkd` survives" and "a tree-wide search
-/// for `$XDG_DATA_HOME` finds nothing" are discharged together — they are the same drift.
+/// The retired **data family**'s two spellings (ADR-0075): the directory afkd never creates,
+/// and the variable no code path reads. Both needles in one guard, so "no `~/.local/share/afkd`
+/// survives" and "a tree-wide search for `$XDG_DATA_HOME` finds nothing" are discharged
+/// together — they are the same drift.
 ///
 /// Deliberately literal, like [`RETIRED_SOCKET_LEAF`]: a regex wide enough to catch a
 /// novel spelling would start flagging the historical record's own prose about them.
@@ -531,8 +530,8 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
 /// `instances` takes (`n`, `on`), the
 /// fields every handle carries, the parameters the compiled-in kinds pass their slots (`run`,
 /// `changes`, `request`, `outcome`), the std collections (`std`, `svc`, `ai`), and the case
-/// everything but a type or a constant is written in. All read live, so a renamed word
-/// reddens the manual that kept the old one.
+/// everything but a type or a constant is written in. All read live, so a word the language drops
+/// reddens the manual that still names it.
 fn language_words() -> BTreeSet<String> {
     fn walk(ty: &ValueType, into: &mut BTreeSet<String>) {
         match ty {
@@ -620,7 +619,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "main",
     "as",
     // The binary itself, `afkd`, which the prose names bare; it names nothing in the
-    // language since the runtime's types moved to `import "afkd"` (§3.4).
+    // language, whose runtime types come from `import "afkd"` (§3.4).
     "afkd",
     // `password`'s refused bare word (reference §15.1), which the manuals name where they
     // list the password errors; no schema takes it as a word.
@@ -1895,8 +1894,8 @@ fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
     // The agent kinds are the `ai` collection, a reply type is written at the call and an agent
     // or a session takes none, a conversation is made by `claude.session`, a local agent by its
     // call and an agent declared with `::` is a block (reference §12.5, §7.1, §7.3, §7.5): no
-    // fence of a snippet page and no package file the repo ships or tests with writes the old
-    // way.
+    // fence of a snippet page and no package file the repo ships or tests with writes a
+    // retired spelling.
     let retired = found_in_repo(|diagnostic| {
         afkd_lang::writes_a_retired_agent_spelling(diagnostic, afkd_app::agents())
     });
@@ -3103,7 +3102,7 @@ recursive :: proc() {
 
 #[test]
 fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence() {
-    // The guard above is a positive over fences that are now clean, so on its own it
+    // The guard above is a positive over fences that are clean, so on its own it
     // cannot show the scan still REPORTS anything. This drives the negative — and every
     // trap that would make a lazier matcher either miss the real violation or invent a
     // fake one. Line numbers are body-relative, exactly as the guard consumes them.
@@ -6326,7 +6325,7 @@ fn every_option_the_cli_pages_name_is_accepted() {
         "docs/cli.md no longer shows the refusal `{REFUSED_EXAMPLE_FLAG}` is driven for"
     );
     // …and a scoped flag is really scoped: away from its command it refuses, so handing it
-    // the command above is what the acceptance rests on, not a flag accepted everywhere.
+    // the command above is what the check rests on, not a flag accepted everywhere.
     for (scoped, _, value) in COMMAND_SCOPED_FLAGS {
         let args: Vec<&str> = ["--help", scoped].into_iter().chain(*value).collect();
         assert_eq!(
@@ -6499,12 +6498,12 @@ fn doc_section<'a>(doc: &'a str, heading: &str) -> &'a str {
 
 #[test]
 fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
-    // ADR-0079 moved the daemon's address off `top`'s positional and onto the invocation's
-    // `@host[:port]` target. `is_option_token` needs a leading dash, so the selector is
+    // ADR-0079 puts the daemon's address on the invocation's `@host[:port]` target, not on
+    // `top`'s positional. `is_option_token` needs a leading dash, so the selector is
     // invisible to the option sweep above — this is the gate that holds the pages to it.
     //
     // Two directions, like every other page property here. **Backwards:** no page may write
-    // `afk top <host>` again, since the binary now refuses it. **Forwards:** every `@…` a
+    // `afk top <host>`, since the binary refuses it. **Forwards:** every `@…` a
     // page tells an operator to type is handed to the real binary and must survive the
     // grammar.
     //
@@ -6793,7 +6792,7 @@ fn sweepable_files(root: &Path, dir: &Path, into: &mut Vec<PathBuf>) {
 /// Every home-anchored `.afkd` path token on `line`. Each `/.afkd` directory segment is
 /// widened to the whole path token around it (delimiters are the characters a path cannot
 /// contain in prose or code) and kept only if that token hangs off one of [`HOME_ANCHORS`]
-/// — which is what separates the moved files from ADR-0019's project-relative namespace.
+/// — which is what separates a home-anchored path from ADR-0019's project-relative namespace.
 fn home_anchored_afkd_paths(line: &str) -> Vec<String> {
     const OPENERS: &str = " \t`\"'(,=[{|";
     const CLOSERS: &str = " \t`\"')],}|;:";
@@ -6857,11 +6856,11 @@ fn sweep_hits(exempt: &[&str], flag: impl Fn(&str) -> bool) -> Vec<String> {
 
 #[test]
 fn no_home_anchored_dot_afkd_literal_survives_outside_the_record() {
-    // ADR-0075: `~/.afkd` and its spellings named afkd's old single dotfolder. The
-    // split moved every one of those files, so a surviving literal is simply **wrong**
-    // — it points a reader (or an LLM handed `llms.txt`) at a directory afkd never creates.
+    // ADR-0075: afkd's files live in the config and state families, so a `~/.afkd` literal
+    // in any spelling is simply **wrong** — it points a reader (or an LLM handed `llms.txt`)
+    // at a directory afkd never creates.
     //
-    // A durable guard rather than a one-shot grep: the whole point of the new layout is
+    // A durable guard rather than a one-shot grep: the whole point of the layout is
     // that the paths are discoverable, and a doc line that drifts back would otherwise land
     // silently. The historical record keeps its literals — see `SWEEP_EXEMPT`, which states
     // that boundary in code so a future addition to a live doc cannot widen it by accident.
@@ -6936,9 +6935,8 @@ fn is_package_line(line: &str) -> bool {
 #[test]
 fn the_retired_socket_leaf_survives_only_in_the_record() {
     // ADR-0075: the control socket's leaf is `sock`. Nothing live may write, bind,
-    // assert or document `afkd.sock` — while ADR-0060's own body, which decided
-    // the stem in the first place, keeps every mention it always had (it gets an amendment
-    // blockquote, never a rewrite).
+    // assert or document `afkd.sock` — while ADR-0060's own body, which decided the stem,
+    // keeps every mention of it.
     let hits = sweep_hits(RETIRED_LEAF_DENIERS, |line| {
         line.contains(RETIRED_SOCKET_LEAF)
     });
@@ -7095,7 +7093,7 @@ fn comment_above(unit: &str, directive: &str) -> String {
 #[test]
 fn the_packaged_unit_is_a_user_unit_with_ordinary_settings() {
     // afkd makes each run a scope of its own on the manager it runs under, so the unit needs
-    // nothing of the cgroup tree it used to: no delegation, no OOM policy, no flag. It is a
+    // nothing of the cgroup tree: no delegation, no OOM policy, no flag. It is a
     // user unit of the `afkd` user, so afkd and its scopes sit on one manager, and the steps
     // that start it at boot are in its header and on the CLI page.
     let settings: Vec<&str> = AFKD_SERVICE

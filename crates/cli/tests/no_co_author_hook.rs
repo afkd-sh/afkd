@@ -7,6 +7,9 @@
 //! the setting says. The file is tracked, so every worktree cut from `origin/master` carries
 //! it, and a session reads it from its working directory, the worktree. Each hook case runs
 //! the real script on a payload shaped as Claude Code hands it one.
+//!
+//! No line here spells the trailer: the hook it tests, and the user's own beside it, refuse a
+//! tool call that writes one, so the key is put together at run time.
 
 use std::io::Write;
 use std::path::PathBuf;

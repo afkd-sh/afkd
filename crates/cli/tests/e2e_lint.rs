@@ -827,7 +827,7 @@ fn monthly_fifth_ordinal_is_a_finding_and_stays_valid() {
 
 #[test]
 fn instances_pool_without_claims_is_a_finding_and_stays_valid() {
-    // ADR-0047's `auto` amendment: an elastic pool behind a trigger that claims no work is a
+    // ADR-0047, under `auto`: an elastic pool behind a trigger that claims no work is a
     // nudge, not a fault. The pool still loads and runs; the copies add runs, not capacity.
     let block = lone_finding(&main(&service(
         "bosse",

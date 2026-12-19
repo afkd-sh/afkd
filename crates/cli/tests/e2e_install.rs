@@ -121,7 +121,7 @@ fn installs_from_a_local_path_and_records_the_source_it_resolved() {
         "{out}"
     );
 
-    // The discovery slice then finds it, with its version and the source as resolved.
+    // Discovery then finds it, with its version and the source as resolved.
     assert_eq!(
         listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1")
@@ -1778,14 +1778,14 @@ fn a_legacy_update_from_a_path_or_git_never_touches_the_index() {
 
 // ---- A plugin whose manifest this afkd refuses ------------------------------------------
 //
-// After a type was renamed, every installed manifest still writing the old one is refused by
-// discovery. The plugin is still *installed*, by its directory, so `install` says so and
-// `update` restores it rather than answering that no such plugin exists. A manifest that
-// cannot be read at all records no source, so only a name the operator typed to `update` goes
-// to the index; a bare sweep reports the plugin instead.
+// A manifest that writes a type this afkd does not know is refused by discovery. The plugin
+// is still *installed*, by its directory, so `install` says so and `update` restores it
+// rather than answering that no such plugin exists. A manifest that cannot be read at all
+// records no source, so only a name the operator typed to `update` goes to the index; a bare
+// sweep reports the plugin instead.
 
 /// Rewrites the placed manifest of `name` so this afkd refuses it: the setting type `string`,
-/// which only `str` replaced.
+/// which this afkd does not know, in place of `str`.
 fn refuse_placed_manifest(dir: &Path, name: &str) -> PathBuf {
     let path = plugins_root(dir).join(name).join("afkd-plugin.toml");
     let text = std::fs::read_to_string(&path).expect("read the placed manifest");

@@ -348,7 +348,7 @@ mod tests {
             (&["-i"], refused(&["-i"])),
             (&["--bogus"], refused(&["--bogus"])),
             (&["--bogus=1"], refused(&["--bogus=1"])),
-            // `--managed` went with the cgroup tree (ADR-0058): it is an unknown flag now.
+            // `--managed` is an unknown flag: the daemon keeps no cgroup tree (ADR-0058).
             (&["--managed"], refused(&["--managed"])),
             (&["--managed=1"], refused(&["--managed=1"])),
             (&["--help=x"], refused(&["--help=x"])),

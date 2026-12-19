@@ -6,9 +6,9 @@
 //! in `args.rs`, `render.rs` and the language conformance suite; a case here keeps one
 //! binary-level instance of each shape.
 //!
-//! The boundary is mocked at the filesystem. Since ADR-0020 §2 the **default**
-//! config is absolute (not CWD-relative), and since ADR-0075 it lives in afkd's
-//! config directory — `$HOME/.config/afkd/daemon.afk` (reference §12.2) — so a no-`[PATH]`
+//! The boundary is mocked at the filesystem. The **default** config is absolute, not
+//! CWD-relative (ADR-0020 §2), and lives in afkd's config directory (ADR-0075) —
+//! `$HOME/.config/afkd/daemon.afk` (reference §12.2) — so a no-`[PATH]`
 //! invocation must NOT depend on the developer's real `$HOME`: every such test runs the
 //! binary with `HOME` pointed at a fresh temp home and every other anchor cleared, seeded
 //! (or not) under `<home>/.config/afkd/`. Tests that operate on a *specific* file instead
@@ -75,7 +75,7 @@ fn config_dir_in(home: &Path) -> PathBuf {
 }
 
 /// afkd's **state** directory under a controlled `$HOME` — `<home>/.local/state/afkd`,
-/// the run corpus's parent included (ADR-0075 corrected).
+/// the run corpus's parent included (ADR-0075).
 fn state_dir_in(home: &Path) -> PathBuf {
     home.join(".local").join("state").join("afkd")
 }
@@ -85,8 +85,8 @@ fn empty_dir() -> TempDir {
     TempDir::new().expect("tempdir")
 }
 
-/// A directory seeded with the named files (used to host an explicit-`[PATH]`
-/// config file the test names on the command line).
+/// A directory seeded with the named files, holding a config file the test names on the
+/// command line as its `[PATH]`.
 fn dir_with(files: &[(&str, &str)]) -> TempDir {
     let dir = TempDir::new().expect("tempdir");
     for (name, content) in files {
@@ -543,6 +543,9 @@ fn a_second_headless_run_in_the_same_home_refuses() {
     let first = spawn_bare(&home, &[]);
     // Wait until the first has acquired the lock and started supervising (a run lands).
     let ran = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
+    // Plant the `skills/` tier by hand and remove it again, so the probe below shows that
+    // the second daemon writes no skills tier when it is absent, and that the live daemon
+    // does not recreate it (ADR-0062 §13).
     let skills = config_dir_in(home.path()).join("skills");
     std::fs::create_dir_all(&skills).expect("plant the tier by hand");
     std::fs::remove_dir_all(&skills).expect("remove it again");
@@ -590,7 +593,7 @@ fn a_second_headless_run_in_the_same_home_refuses() {
 
 #[test]
 fn bare_run_bootstraps_home_then_supervises() {
-    // A bare `afkd` with an EMPTY home now bootstraps `~/.config/afkd/` (ADR-0020/0075) and then
+    // A bare `afkd` with an EMPTY home bootstraps `~/.config/afkd/` (ADR-0020, ADR-0075) and then
     // supervises the seeded `welcome` service headlessly; a SIGINT drains it (exit 0).
     let home = empty_home();
     let child = spawn_bare(&home, &[]);
@@ -625,7 +628,7 @@ fn bare_run_bootstraps_home_then_supervises() {
         "SIGINT drains the seeded run → exit 0"
     );
     // The status file outlives the daemon by design (ADR-0059) — `afk status` crosses
-    // it against the run-lock to report "not running". A clean drain now stamps the exit
+    // it against the run-lock to report "not running". A clean drain stamps the exit
     // into it, so a raw read of the dead daemon's file is self-describing rather than
     // frozen mid-state with a live-looking pid. Read the post-drain file and prove the
     // `run_headless` join→map→mark_exited wiring stamped a graceful, non-zero exit.
@@ -633,7 +636,7 @@ fn bare_run_bootstraps_home_then_supervises() {
         .expect("the status snapshot survives the drain");
     // Parse the pretty-printed file structurally rather than scraping compact
     // substrings — a real end-to-end consumer reading the on-disk snapshot, and
-    // formatting-proof (the file is now `to_string_pretty`).
+    // formatting-proof (the file is written with `to_string_pretty`).
     let v: serde_json::Value = serde_json::from_str(&status)
         .unwrap_or_else(|e| panic!("the pretty status.json parses ({e}); status=\n{status}"));
     assert_eq!(
@@ -1113,7 +1116,7 @@ fn plant_skill_manifest(home: &TempDir, name: &str, text: &str) {
 
 /// Installs a plugin under `home`'s plugins root at its install name `plugin` (such as
 /// `@local/inbox`), carrying `skills`, and declaring `requires-executables: [<exe>]` on each
-/// (ADR-0044/ADR-0082 amendment). A proto 2 `conf-pack` shape, because a skill is data:
+/// (ADR-0044, ADR-0082). A proto 2 `conf-pack` shape, because a skill is data:
 /// the shape rules that gate `exec` do not apply, and the shape with no executable is the
 /// one that proves it. Its skills are named `<plugin>/<skill>` (reference §7.2).
 fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe: &str) {
@@ -1141,7 +1144,7 @@ fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe
 
 #[test]
 fn lint_finds_only_a_skill_nothing_supplies() {
-    // ADR-0017 §5, ADR-0082 amendment: the load may not stat, so a skill name no installed
+    // ADR-0017 §5, ADR-0082: the load may not stat, so a skill name no installed
     // plugin carries is an `unknown-skill` finding of `afk lint`, never an error, since a
     // skills root on the running host may still hold it, placed at the name in the list.
     // `validate` prints none of it: its stderr is byte-empty either way. The suppression set
@@ -1270,7 +1273,7 @@ fn doctor_reads_skill_executables_only_inside_the_frontmatter_fence() {
 
 #[test]
 fn trace_renders_a_run_by_path_and_by_service_run() {
-    // ADR-0068 decision 5, ADR-0075 corrected: `afk trace` renders a past run's tree to
+    // ADR-0068 §5, ADR-0075: `afk trace` renders a past run's tree to
     // stdout with NO daemon and NO socket, from the committed fixture named two ways — as a
     // file path, which needs no anchor at all (`cmd_in` removes every one), and as
     // `<service>/<run>` under the **state** directory's `runs/`, planted beneath a
@@ -1722,7 +1725,7 @@ impl PtyMaster {
 }
 
 /// Whether a process by pid is still alive (`kill -0` succeeds). A reaped/dead pid
-/// returns false; used to prove no orphan child survives a forced quit.
+/// returns false. The forced-quit tests read it to show no orphan child survives.
 fn pid_alive(pid: i32) -> bool {
     StdCommand::new("kill")
         .arg("-0")

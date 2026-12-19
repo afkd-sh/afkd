@@ -8,7 +8,7 @@
 //! oversight the next reader has to re-derive with greps.
 //!
 //! The property is enforced here rather than asserted once in a commit message,
-//! because a commit-message claim rots the moment the next slice lands an allow.
+//! because a commit-message claim rots the moment the next change lands an allow.
 //! It follows the repo-walking precedent in [`config_manuals`](../config_manuals.rs)
 //! (reach the repo root through `CARGO_MANIFEST_DIR`) and the colocated drift guards
 //! in `crates/tui/src/legend.rs`.

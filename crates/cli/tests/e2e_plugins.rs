@@ -5,7 +5,7 @@
 //!
 //! The discovery cases are straight spawn-and-capture runs under a controlled `$HOME`,
 //! like `e2e_validate.rs`, and none of them starts a supervisor — which is the point of
-//! that slice: the manifest is read, never run, so `validate` and `doctor` answer without
+//! discovery: the manifest is read, never run, so `validate` and `doctor` answer without
 //! ever spawning a stranger's binary (`validate_and_doctor_never_spawn_the_plugin` is the
 //! standing proof).
 //!
@@ -180,6 +180,9 @@ fn hook_config(hook: &str) -> String {
 
 #[test]
 fn validate_and_doctor_never_spawn_the_plugin() {
+    // Neither `validate` nor `doctor` spawns a plugin, shown against probes **proved able to
+    // run**: each manifest's `exec` is a script that writes a sentinel, and the test runs
+    // both directly first, so an absent sentinel afterwards cannot mean "the script is inert".
     //
     // Both startable shapes are installed and in use at once: the provider, through the
     // service's `service(linear)` and a hook's action call, and the **companion**, which

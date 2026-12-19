@@ -1584,10 +1584,10 @@ fn bold_red(out: &mut dyn WriteColor, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // The verdict/listing composers moved into `afkd-app` with the card itself (ADR-0079 §2g),
-    // so the daemon can compose what this crate writes. Imported under their own names here so
-    // the assertions below — the byte-level lock on the *local* `validate` output — are the
-    // ones that were always there, with no expectation edited.
+    // Import the verdict and listing composers from `afkd-wire`, which holds them with the card
+    // itself (ADR-0079 §2g) so the daemon can compose what this crate writes. They keep their
+    // own names, so the assertions below are the byte-level lock on the *local* `validate`
+    // output.
     use afkd_wire::card::{card_rows, checked_files_lines, invalid_verdict};
     use termcolor::{Ansi, NoColor};
 
@@ -1673,7 +1673,7 @@ mod tests {
     fn the_plugin_verb_lines_read_the_way_the_manual_prints_them() {
         // The three verbs' wording, pinned without capturing a process stream (the
         // `control_usage_line` idiom) — and against the *same* strings `docs/cli.md`'s
-        // transcripts show, since a manual that quotes a line the binary no longer prints
+        // transcripts show, since a manual that quotes a line the binary does not print
         // is worse than one that quotes none.
         assert_eq!(
             INSTALL_USAGE,
@@ -2616,9 +2616,8 @@ mod tests {
         );
 
         // (b) The readiness card, over the same token as a probe target beside an ASCII
-        // one. This half is green before *and* after: it pins that the fixed surface now
-        // measures the way the already-correct one does, over the identical datum, rather
-        // than against a second hand-written expected string.
+        // one. It pins that the readiness card is measured over the same datum as the
+        // findings card, rather than against a second hand-written expected string.
         let readiness = readiness_rows(&[
             skill(WIDE, ProbeOutcome::NotReady, "resolves nowhere"),
             sandbox("repo-only", ProbeOutcome::Ready, "confinable on this host"),

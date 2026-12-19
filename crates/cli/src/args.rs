@@ -260,12 +260,12 @@ pub(crate) struct ScriptCall {
 }
 
 /// The script run `words` would be, when they name a file after a script's own options
-/// (ADR-0029, as amended 2026-10-23 and 2026-11-16). The options are `-v` or `--verbose`, and
-/// `--log-format` with `console` or `json`, attached by `=` or as the next word, each at most
-/// once and in any order. The path is the first other word, which is not a flag, an `@` word
-/// or a command word, the shape a `#!` line gives, and every later word is the script's own,
-/// verbatim, flags included. Any other word before the path leaves `words` to [`parse`],
-/// which refuses it. Whether the file is a script is the caller's to ask.
+/// (ADR-0029). The options are `-v` or `--verbose`, and `--log-format` with `console` or
+/// `json`, attached by `=` or as the next word, each at most once and in any order. The path is
+/// the first other word, which is not a flag, an `@` word or a command word, the shape a `#!`
+/// line gives, and every later word is the script's own, verbatim, flags included. Any other
+/// word before the path leaves `words` to [`parse`], which refuses it.
+/// Whether the file is a script is the caller's to ask.
 pub(crate) fn script_candidate(words: &[OsString]) -> Option<ScriptCall> {
     let mut words = words.iter().map(|word| word.to_string_lossy().into_owned());
     let mut verbose = false;
@@ -637,8 +637,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                     hint: Some(hint),
                 });
             }
-            // `top`'s old `<ip:port>` positional is now the `@host[:port]` target, so the
-            // refusal says what to type. This is the last offender any path can add.
+            // Name the daemon's `@host[:port]` target in the refusal, since `top` takes no
+            // `<ip:port>` positional, so the operator sees what to type.
             if matches!(command, Some(Command::Top)) {
                 let hint = format!("name the daemon with a target: afk @{surplus} top");
                 unrecognized.push(surplus);
@@ -1476,7 +1476,7 @@ mod tests {
         const ONE_CHANNEL: &str = "self-update moves to one channel: --nightly or --stable";
         const VERBOSE: &str = "-v belongs to a script: afk -v FILE [ARGS...]";
         let rows: Vec<(&[&str], Route)> = vec![
-            // Unknown switches — `-i` among them since ADR-0060 removed it — and a surplus
+            // Unknown switches — `-i` among them (ADR-0060) — and a surplus
             // value refuse, even beside valid words. Only the first bare value is a command
             // word, so one past a PATH is a surplus too.
             (&["-i"], refused(&["-i"])),

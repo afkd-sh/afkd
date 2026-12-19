@@ -92,8 +92,8 @@ fn status_line_containing(dir: &std::path::Path, service: &str, needle: &str) ->
     }
 }
 
-/// Attaches `afk top` and waits for the painted board. The overview boots **flat** (ADR-0066
-/// amendment), so every service is already a top-level, fully-qualified row and the boot cursor
+/// Attaches `afk top` and waits for the painted board. The overview boots **flat** (ADR-0066),
+/// so every service is already a top-level, fully-qualified row and the boot cursor
 /// is on the first one — there is no header to expand and **no key is sent**. A case that needs
 /// the grouped tree sends `v` itself (which enters *expanded*, since `seed` seeds every group
 /// path); one that needs a *collapsed* chevron sends `v` then `H`.
@@ -416,13 +416,13 @@ fn top_paints_the_daemons_host_load_strip() {
     );
 }
 
-/// A parked service's `on_start` faults (`test -f ready` with no `ready` file), so its thread
-/// reports `crashed` and exits — and nothing joined it, so the supervisor entry stayed
-/// `Running` and the `Start` guard turned every later `[s]` into a silent no-op. Three legs,
-/// all observed on the client's screen:
+/// The init-crash recovery loop, on a real PTY against a real daemon. A parked service's
+/// `on_start` faults (`test -f ready` with no `ready` file), so its thread reports `crashed`
+/// and exits; an entry nothing joined would stay `Running`, and the `Start` guard would turn
+/// every later `[s]` into a silent no-op. Three legs, all observed on the client's screen:
 ///
-/// 1. `s` → `Crashed`: the alarm lands while the crashed arm's `on_stop` (a `sleep 3`, the
-///    `docker stop`-shaped teardown of the field case) is still running.
+/// 1. `s` → `Crashed`: the alarm lands while the crashed arm's `on_stop` (a `sleep 3`, a slow
+///    teardown) is still running.
 /// 2. `s` **inside that crash window** → the `Start` meets the still-`Running` entry and is
 ///    silently refused, so the optimistic `Starting` badge has no event to settle it. The
 ///    card comes back to the startable `Crashed` anyway: the daemon's `control_no_op`
@@ -461,7 +461,7 @@ svc :: service(interval) {
         "the daemon never bound its control socket"
     );
 
-    // The board boots flat with the cursor on the one service (ADR-0066 amendment).
+    // The board boots flat with the cursor on the one service (ADR-0066).
     let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
@@ -482,7 +482,7 @@ svc :: service(interval) {
     // keypress painted has nothing to settle it — and on `Starting` a second `[s]` is gated
     // off, so the card would be stuck short of reattaching. The daemon's
     // `control_no_op` answer takes the badge straight back (the fast path); the park's
-    // re-announced crash is the backstop behind it. The optimistic badge is now too short-lived
+    // re-announced crash is the backstop behind it. The optimistic badge is too short-lived
     // to observe reliably, so this waits on the settled end state, not the transient.
     tui.send(b"s");
     assert!(
@@ -1765,9 +1765,8 @@ waiter :: service(inbox) {{
     );
 
     // The third surface, read post-drain: one `queued` line for the one wait, naming the lane.
-    // `grep -c queued` over a daemon's live logs returned 0 on a host where six services share
-    // two lanes — this is that count. Exactly one: the second check window's lane was free, so
-    // it added none — and neither window may surface as a failure.
+    // Assert exactly one `queued` line: the second check window's lane was free, so it added
+    // none, and neither window may surface as a failure.
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert_eq!(
         log.lines()
@@ -2065,8 +2064,8 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
     );
 
     // The reseeded board's trees are empty — so the run's nodes appearing again is the
-    // reconnect's *served* backfill, not a leftover render. The reseed re-boots flat (ADR-0066
-    // amendment) with the cursor on the `busy` row, so `o` drills straight in.
+    // reconnect's *served* backfill, not a leftover render. The reseed re-boots flat (ADR-0066)
+    // with the cursor on the `busy` row, so `o` drills straight in.
     remote.send(b"o");
     remote.send(b"\t"); // Tab to the tree pane (`o` lands on the log, ADR-0076)
     assert!(
@@ -2188,7 +2187,7 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
     detach_and_drain(cold, daemon);
 }
 
-/// The dial-first client never prompts up front (ADR-0060 §6 amendment). A deterministic
+/// The dial-first client never prompts up front (ADR-0060 §6). A deterministic
 /// refused port (`127.0.0.1:1`), with **no** password given and on a **PTY** — the two
 /// conditions under which an eager prompt would run. A client that
 /// prompted first would `eprint!("Password: ")` and block on a stdin that never answers
@@ -2441,7 +2440,7 @@ fn one_service_config() -> tempfile::TempDir {
 }
 
 /// End to end: a still-running `afk top` must adopt the
-/// **new** daemon's version after a reconnect, not keep showing the old one. Start a daemon at
+/// **new** daemon's version after a reconnect, not keep showing the first one. Start a daemon at
 /// `AFKD_DAEMON_VERSION=9.9.9`, confirm the header reads 9.9.9, drain it away (the client shows
 /// the reconnecting overlay), then restart at `AFKD_DAEMON_VERSION=8.8.8` on the same HOME. On
 /// re-attach the reseed re-stamps `model.version` from the fresh `Welcome`, so the header flips
@@ -2582,7 +2581,7 @@ wedged :: service(manual) {
         "the daemon never bound its control socket"
     );
 
-    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so the
+    // The board boots flat with the cursor on the one service (ADR-0066), so the
     // per-service footer keys are live from frame one.
     let tui = attach_and_wait_for_board(dir.path());
     assert!(
@@ -3312,7 +3311,7 @@ holder :: service(interval) {
 /// daemon — end to end, on the one surface a unit test cannot reach.
 ///
 /// The lever exists because the alternative at 2am is editing the config file and reloading:
-/// a permanent write for a temporary decision, which marks the changed service stale
+/// a permanent write for a one-off decision, which marks the changed service stale
 /// (ADR-0028) and is unavailable to anyone attached to a daemon whose config they do not own.
 /// So `+`/`-` move the **live** lane, in the daemon's memory only.
 ///

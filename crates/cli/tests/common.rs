@@ -135,8 +135,8 @@ pub(crate) fn daemon_afk(home: &Path) -> PathBuf {
     config_dir(home).join("daemon.afk")
 }
 
-/// The control socket under a temp `$HOME` — `<state dir>/sock` (ADR-0060 §4 as
-/// amended by ADR-0075: the leaf is `sock`, not `afkd.sock`).
+/// The control socket under a temp `$HOME` — `<state dir>/sock`, its leaf `sock`, not
+/// `afkd.sock` (ADR-0060 §4, ADR-0075).
 pub(crate) fn socket_path(home: &Path) -> PathBuf {
     state_dir(home).join("sock")
 }
@@ -941,7 +941,7 @@ pub(crate) fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
 /// addition to the pinned `HOME` — the frame-capturing counterpart of
 /// [`spawn_headless_with_env`]. The quit-drain test uses it to lead the child's `PATH` with a
 /// stub `claude`, so a `run_agent` run parks in flight while the drain frame is captured.
-/// [`spawn_captured`] delegates here with an empty slice, so existing callers are unchanged.
+/// [`spawn_captured`] delegates here with an empty slice.
 pub(crate) fn spawn_captured_with_env(
     dir: &Path,
     args: &[&str],
@@ -1367,7 +1367,7 @@ fn run_feeding(
     wait_or_kill(Daemon::new(child), Duration::from_secs(30))
 }
 
-/// Sends `signum` to `child` — a best-effort `kill(2)`. Used to drive the **headless**
+/// Sends `signum` to `child` — a best-effort `kill(2)` that drives the **headless**
 /// supervisor's shutdown (`libc::SIGINT`/`libc::SIGTERM` → graceful drain, a second
 /// → forced) and its config reload (`libc::SIGHUP`). The pid comes straight from the
 /// just-spawned `Child`.
@@ -1392,8 +1392,7 @@ pub(crate) fn spawn_headless(dir: &Path, args: &[&str]) -> Daemon {
 /// civil "now" at/just-before a boundary for a wall-clock trigger), a stub-led `PATH`
 /// (resolve a fake `claude`), and `AFKD_DAEMON_VERSION=<ver>` (override the daemon's
 /// reported handshake version so an e2e can force daemon≠client and exercise the version
-/// skew display). [`spawn_headless`] delegates here with an empty slice, so existing
-/// callers are byte-identical.
+/// skew display). [`spawn_headless`] delegates here with an empty slice.
 pub(crate) fn spawn_headless_with_env(
     dir: &Path,
     args: &[&str],
@@ -1704,7 +1703,7 @@ pub(crate) fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) 
 
 /// The per-run transcripts a service left under `<root>/.local/state/afkd/runs/<service>/`
 /// (ADR-0050 §3): the `run.log` inside each run's scratch dir. Empty when the service
-/// never ran a body; every supervised run now writes it, headless or interactive (the
+/// never ran a body; every supervised run writes it, headless or interactive (the
 /// tee rides the run path, not just `-i`).
 ///
 /// Matches that one filename at that one level of nesting, never a glob: an agent is
@@ -2106,8 +2105,8 @@ print(f"send_message.py: sent message {reply['result']['message_id']} to chat {e
 /// lines and with a trailing newline — the doc-driven suites' one extractor.
 ///
 /// Keyed on the marker rather than on an ordinal, so re-ordering a page's examples moves
-/// nothing here, and **panics** when the marker is absent or the fence is empty: a
-/// renamed example has to redden the test that copied it, never silently skip it.
+/// nothing here, and **panics** when the marker is absent or the fence is empty: an
+/// example whose marker changes has to redden the test that copied it, never silently skip it.
 pub(crate) fn doc_example(doc: &str, name: &str) -> String {
     afkd_lang::fence::doc_example(doc, name).unwrap_or_else(|err| panic!("{err}"))
 }

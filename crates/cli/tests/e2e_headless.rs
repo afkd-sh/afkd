@@ -613,7 +613,7 @@ fn status_line(stdout: &str, name: &str) -> Option<String> {
 
 #[test]
 fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
-    // ADR-0060 §4 (amended by ADR-0075): a running daemon always hosts a UDS at
+    // ADR-0060 §4, ADR-0075: a running daemon always hosts a UDS at
     // `~/.local/state/afkd/sock`
     // (0600), gated on the running flag (this headless run binds it; `validate`/`doctor`
     // never do). A client speaking the part-B JSONL codec attaches — Hello → Welcome with
@@ -632,8 +632,8 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
     assert!(bound, "the daemon binds the control socket");
     let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "the socket is created 0600");
-    // The leaf is `sock` and nothing else: ADR-0075 de-stuttered it (the containing
-    // directory is now literally named `afkd`), so no file named `afkd.sock` may be
+    // The leaf is `sock` and nothing else: the containing directory is named `afkd`
+    // (ADR-0075), so the stem is redundant, and no file named `afkd.sock` may be
     // created beside it.
     assert!(
         !state_dir(dir.path()).join("afkd.sock").exists(),
@@ -766,7 +766,7 @@ fn daemon_log_records_start_and_exit() {
         "the exit is recorded with a reason and code: {log}"
     );
 
-    // ADR-0065 (amended): the same records are teed to stdout, where systemd captures them
+    // ADR-0065: the same records are teed to stdout, where systemd captures them
     // into the journal. Both the startup records and, above all, the exit reach stdout
     // byte-identically to the file.
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -822,7 +822,7 @@ fn a_daemon_that_cannot_make_scopes_runs_uncapped_and_says_so_once() {
 
 #[test]
 fn daemon_records_and_operator_diagnostics_stay_on_disjoint_streams() {
-    // ADR-0065 (amended): daemon *records* tee to stdout (→ journal), operator *diagnostics*
+    // ADR-0065: daemon *records* tee to stdout (→ journal), operator *diagnostics*
     // stay `eprintln!` on stderr. Neither stream carries the other's text, so no diagnostic
     // is doubled onto the journal via the record tee.
     let dir = dir_with_config(&main_package(&[], &guarded_service("a")));
@@ -889,7 +889,7 @@ fn daemon_log_honors_json_format() {
         "the exit is recorded as a JSON record: {log}"
     );
 
-    // ADR-0065 (amended): the same JSON records are teed to stdout, where a Loki shipper /
+    // ADR-0065: the same JSON records are teed to stdout, where a Loki shipper /
     // the journal reads them — the exit record included, matching the file's json form.
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(

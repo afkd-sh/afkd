@@ -1,11 +1,11 @@
 //! The extension contract: **every file of the afk language ends in `.afk`, and no text names
 //! one by the extension it had before** (reference §1.1, lang-v2 decision 232).
 //!
-//! The language was renamed from the daemon's name to its own, and a stray old spelling is a
-//! file the loader never reads or a doc that tells a reader to write one. So the gate reads
-//! every file `git ls-files -z` lists:
+//! The language's files carry its own name, not the daemon's, and a stray spelling of the
+//! retired extension is a file the loader never reads or a doc that tells a reader to write
+//! one. So the gate reads every file `git ls-files -z` lists:
 //!
-//! - no path ends in the old extension ([`OLD`]);
+//! - no path ends in the retired extension ([`OLD`]);
 //! - no text holds it where it ends a file name or names the extension ([`hits`]): after a
 //!   stem (`daemon`, `日本`), after a `*` (`**/*`), or bare (a `` ` `` before it), and not followed
 //!   by a name character or a `-`, or by a `.` and a letter. A `/` after it ends a file name too
@@ -24,7 +24,7 @@
 //! - **A field read off a value** (`self.afkd(…)`, `args.afkd`, `req.afkd`): the daemon's
 //!   binary in a test helper or a self-update request, as [`FIELDS`] lists them.
 //!
-//! This file spells the old extension to forbid it, so it is outside its own walk.
+//! This file spells the retired extension to forbid it, so it is outside its own walk.
 
 use std::path::Path;
 use std::process::Command;
