@@ -1498,8 +1498,7 @@ mod tests {
         poll_interval: DurationSpec,
         max_attempts: u32,
         /// The watch interval, as the spine sees it. `None` — the default — is a spine
-        /// that asks for no watch, and must behave exactly as it did before the run-end
-        /// sweep existed.
+        /// that asks for no watch, so it runs no watcher and no run-end sweep.
         watch_interval: Option<DurationSpec>,
     }
 

@@ -2441,7 +2441,7 @@ standup :: service(manual) {
 
     /// Hand-places a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,
     /// its recorded source a checkout at 0.2.0 declaring `upstream`, its manifest with `edit`
-    /// applied — what `update` meets on a host that installed it before `@local`, or since.
+    /// applied — what `update` meets with the plugin placed flat or under `@local/`.
     fn placed_for_update(
         root: &Path,
         dir: &str,
@@ -2490,8 +2490,8 @@ standup :: service(manual) {
         manifest_facts(&path).expect("placed manifest").version
     }
 
-    /// `manifest` as this afkd refuses it: a setting written with the type `string`, which
-    /// only `str` replaced.
+    /// `manifest` as this afkd refuses it: a setting written with the type `string` in place of
+    /// `str`, a type the manifest reader does not know.
     fn written_with_string(manifest: &str) -> String {
         let refused = manifest.replacen("type = \"str\"", "type = \"string\"", 1);
         assert_ne!(refused, manifest, "the fixture has a `str` to turn");
@@ -2703,9 +2703,9 @@ standup :: service(manual) {
 
     #[test]
     fn update_of_a_flat_or_local_plugin_advances_it_in_place_or_refuses_a_rename() {
-        // A plugin placed before `@local` (flat) or since (`@local/…`, its manifest still
-        // unscoped) advances where it is — update never moves it — and a flat one whose
-        // source now declares another name is refused, untouched.
+        // A plugin placed flat or under `@local/` (its manifest still unscoped) advances
+        // where it is — update never moves it — and a flat one whose source now declares
+        // another name is refused, untouched.
         for (dir, upstream, want) in [
             ("kanban", "kanban", Ok("@local/kanban")),
             ("@local/kanban", "kanban", Ok("kanban")),

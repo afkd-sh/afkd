@@ -267,11 +267,10 @@ mod tests {
                 "`{word}` is a path or a URL and must never be looked up"
             );
         }
-        // The one word the widening deliberately leaves alone: a `@…` holding no `/` is
-        // classed exactly as it was before scopes existed, because it never gets here —
-        // `args.rs` claims it as the invocation's target (ADR-0079 §2) and refuses it as
-        // unrecognized input long before any verb runs. Narrowing it would be a rule with
-        // no reader.
+        // The one word the scoped rule deliberately leaves alone: a `@…` holding no `/` is
+        // classed as a name, because it never gets here — `args.rs` claims it as the
+        // invocation's target (ADR-0079 §2) and refuses it as unrecognized input long before
+        // any verb runs. Narrowing it would be a rule with no reader.
         assert!(is_name("@"), "a bare sigil keeps its class");
         assert!(is_name("@orion"), "…and so does a target-shaped word");
     }

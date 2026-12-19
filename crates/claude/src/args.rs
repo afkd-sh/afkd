@@ -413,7 +413,7 @@ mod tests {
                 PromptDelivery::Positional,
                 vec!["--disallowed-tools", "Bash(rm *)", "--", "do the thing"],
             ),
-            // ADR-0017 Revision §2: a staged plugin dir under scratch.
+            // A staged plugin dir under scratch (ADR-0017).
             (
                 &bare,
                 &[],

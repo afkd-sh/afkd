@@ -2,8 +2,8 @@
 //! directory per plugin, each with a [`MANIFEST_FILENAME`] declaring who it is, its shape and,
 //! for a provider, its kinds, actions and withables, read by [`afkd_lang::manifest`]. A
 //! provider's kinds register as `<install>.<kind>`. An unscoped plugin lives under `@local`;
-//! a flat `plugins/inbox/` from before still loads. The manifest is read, never run, so
-//! `validate` and `doctor` never spawn a stranger's binary; the one write is
+//! a flat `plugins/inbox/` loads too, and a config names it `@local/inbox`. The manifest is
+//! read, never run, so `validate` and `doctor` never spawn a stranger's binary; the one write is
 //! [`crate::install`]'s rewrite of the `source` span in staging. [`Plugins::load_from`] is
 //! pure over a path; [`PluginsRoot::installed`] resolves the real root, and the root of the
 //! state directories every plugin's children are handed ([`ensure_state_dir`]).
@@ -492,8 +492,9 @@ impl Plugins {
     }
 
     /// This set with each plugin `staged` holds in place of its namesake here, kinds and
-    /// actions included: what the config would load against once `update` places it. The old
-    /// kinds go first, so one the new version dropped no longer resolves.
+    /// actions included: what the config would load against once `update` places it. The
+    /// installed version's kinds are removed first, so one the staged version drops does not
+    /// resolve.
     pub(crate) fn with_staged(mut self, staged: Self) -> Self {
         let names: Vec<String> = staged.installed.iter().map(|p| p.name.clone()).collect();
         let replaced = |plugin: &str| names.iter().any(|name| name == plugin);
@@ -890,7 +891,7 @@ mod tests {
 
     /// Plants one skill inside the plugin at `<root>/<dir>`: `skills/<skill>/SKILL.md` with
     /// `body` as its text, the layout a plugin supplies skills through (ADR-0082
-    /// amendment).
+    /// §1).
     fn plant_skill(root: &Path, dir: &str, skill: &str, body: &str) {
         let home = root.join(dir).join(SKILLS_SUBDIR).join(skill);
         std::fs::create_dir_all(&home).expect("skill dir");
@@ -1603,7 +1604,7 @@ settings = ["port"]
             "@local/kanban",
             &crate::testutil::manifest_v2::kanban_fixture("kanban"),
         );
-        // A flat plugin placed before `@local` existed.
+        // A flat plugin, placed straight under the plugins root.
         plant(tmp.path(), "webui", &companion_manifest());
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
@@ -2221,7 +2222,7 @@ homepage = "https://example.com/afkd-notes"
         for (row, cells) in report.lines[2..].iter().zip(rows) {
             assert_eq!(offsets(row, &cells), want, "sheared columns on row {row:?}");
         }
-        // The header names what the column now holds, since a skill is not a kind.
+        // The header reads SUPPLIES, not KINDS, since a skill is not a kind.
         assert!(
             report.lines[1].contains("SUPPLIES") && !report.lines[1].contains("KINDS"),
             "{:?}",
@@ -2256,7 +2257,8 @@ homepage = "https://example.com/afkd-notes"
             "alpha",
             &linear_manifest().replacen("name = \"linear\"", "name = \"alpha\"", 1),
         );
-        // Refused for a type this afkd no longer accepts, between the two others.
+        // Refused for the setting type `string`, which the manifest does not accept (it is
+        // `str`), between the two others.
         plant(
             tmp.path(),
             "mid",

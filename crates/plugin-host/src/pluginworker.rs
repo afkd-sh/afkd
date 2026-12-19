@@ -1,4 +1,4 @@
-//! The worker protocol: run one agent step through an installed plugin's executable, behind
+//! The worker protocol: runs one agent step through an installed plugin's executable, behind
 //! the same `dyn Worker` as the compiled-in providers. One child per task, spawned through the
 //! one chokepoint with the task's token and sandbox stack, so confinement wraps the plugin and
 //! everything it forks; the task goes in as one JSON line and one outcome envelope comes out:
@@ -1249,7 +1249,7 @@ role = "worker"
 
         // The child was stopped before it replied, so the run faults with the
         // no-envelope sentence. The engine, not this worker, maps its own expiry to
-        // `CutShort` (ADR-0006 OQ1) — the e2e leg observes that half.
+        // `CutShort` (ADR-0006 §12) — the e2e leg observes that half.
         match outcome {
             Err(WorkerError::Unavailable(sentence)) => assert!(
                 sentence.contains("without writing an outcome envelope"),

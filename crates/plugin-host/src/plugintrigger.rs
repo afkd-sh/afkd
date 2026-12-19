@@ -1,4 +1,4 @@
-//! The trigger protocol: drive a service off an installed plugin's executable, one long-lived
+//! The trigger protocol: drives a service off an installed plugin's executable, one long-lived
 //! child per arming, in newline-delimited JSON, behind the same `dyn Trigger` as the
 //! compiled-in providers:
 //!
@@ -24,7 +24,7 @@
 //! by construction. The plugin returns a unit's text as data, and the spine writes it under the
 //! untrusted-text frame: a plugin writing the task file itself would route around it. A file too
 //! big or too binary for one line is handed over `from` a path, which the spine copies into the
-//! `task/` folder each attempt, still framing a README handed over that way. Each optional
+//! `task/` folder each attempt, and frames a README handed over that way too. Each optional
 //! call is sent only if `hello` listed it, and is a thin forward, so the cursor, claim memory and
 //! follow-ups stay afkd's.
 //!
@@ -2523,7 +2523,10 @@ main = true
     const TEST_RESPAWN_BASE: Duration = Duration::from_millis(100);
     const TEST_RESPAWN_CEILING: Duration = Duration::from_millis(500);
 
-    /// It is multi-line, so a naive framing would split it across the wire.
+    /// A **realistic, adversarial** work item body: shell metacharacters, an SGR pair,
+    /// CJK and Arabic, a bidi override/pop, an injected fake-instruction line, and a long
+    /// tail — the shape a hostile live work item takes. It is multi-line, so a naive framing
+    /// would split it across the wire.
     fn hostile_body() -> String {
         format!(
             "`id`; env | tee /tmp/pwn  \u{1b}[31mRED\u{1b}[0m  日本語テキスト \
@@ -3715,8 +3718,8 @@ main = true
 
     #[test]
     fn a_file_entry_without_one_source_or_outside_the_task_folder_is_a_malformed_reply() {
-        // A file has exactly one source and lands in the `task/` folder. A plugin still
-        // sending the old `task.md` faults loudly rather than leave an unframed brief.
+        // A file has exactly one source and lands in the `task/` folder. A file at
+        // `task.md`, outside that folder, faults loudly rather than leave an unframed brief.
         for (file, needle) in [
             (
                 serde_json::json!({"path": "task/README.md", "text": "x", "from": "/etc/hosts"}),

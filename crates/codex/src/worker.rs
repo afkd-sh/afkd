@@ -1,6 +1,6 @@
-//! The real [`Worker`]: launch the `codex` CLI for an agent step through the one spawn
-//! chokepoint, stream its `--json` events live into the service log, classify the
-//! terminal turn event, and remember the conversation id. The engine owns the deadline
+//! The real [`Worker`]: launches the `codex` CLI for an agent step through the one spawn
+//! chokepoint, streams its `--json` events live into the service log, classifies the
+//! terminal turn event, and remembers the conversation id. The engine owns the deadline
 //! and stops this worker's tracked group on expiry. A live `codex` run is checked
 //! by hand, never in CI.
 
@@ -950,9 +950,9 @@ mod tests {
 
     #[test]
     fn a_home_that_cannot_be_prepared_is_non_fatal() {
-        // Best-effort (ADR-0017 Revision policy): a home whose parent is a FILE cannot
-        // be created, and the run proceeds anyway — the agent runs without its staged
-        // skills rather than failing the run.
+        // Best-effort (ADR-0017 §6): a home whose parent is a FILE cannot be created, and
+        // the run proceeds anyway — the agent runs without its staged skills rather than
+        // failing the run.
         let dir = tempfile::TempDir::new().unwrap();
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, "not a dir").unwrap();

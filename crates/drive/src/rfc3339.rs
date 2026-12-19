@@ -61,7 +61,7 @@ fn split_offset(time_and_tz: &str) -> Option<(&str, i64)> {
     Some((time_and_tz, 0))
 }
 
-/// Days since 1970-01-01 for a civil date (Howard Hinnant's `days_from_civil`).
+/// Days since 1970-01-01 for a civil date, by the `days_from_civil` algorithm.
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;

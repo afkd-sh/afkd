@@ -1,5 +1,5 @@
-//! The real [`Worker`]: launch the `claude` CLI for an agent step through the one spawn
-//! chokepoint, stream its `stream-json` events live into the service log, and classify
+//! The real [`Worker`]: launches the `claude` CLI for an agent step through the one spawn
+//! chokepoint, streams its `stream-json` events live into the service log, and classifies
 //! the terminal result envelope. The engine owns the deadline and kills this worker's
 //! tracked group on expiry. A live `claude` run is checked by hand, never in CI.
 
@@ -52,13 +52,13 @@ const STRUCTURED_RETRIES: &str = "error_max_structured_output_retries";
 
 /// Classifies the terminal `claude` result envelope into a [`RunOutcome`], keyed off
 /// `is_error` and `subtype`. The exact turn-limit subtype is matched loosely, over
-/// `max_turns`, `max-turns` and `maxturns`, until acceptance pins it. A `typed` agent's
-/// reply is the envelope's `structured_output`, as compact JSON; a typed success without one
-/// answered in text instead, and is [`RunOutcome::Unfit`] with its `result` as the text. An
-/// untyped agent's reply is the `result`. A run that ran out of retries to fit the schema is
-/// [`RunOutcome::Unfit`] with no text, whatever `is_error` says. Any other error envelope is
-/// [`RunOutcome::NoReply`], with its `result` as the reason, since claude words the error
-/// there.
+/// `max_turns`, `max-turns` and `maxturns`, since claude's turn-limit subtype is not pinned
+/// (ADR-0005). A `typed` agent's reply is the envelope's `structured_output`, as compact
+/// JSON; a typed success without one answered in text instead, and is [`RunOutcome::Unfit`]
+/// with its `result` as the text. An untyped agent's reply is the `result`. A run that ran
+/// out of retries to fit the schema is [`RunOutcome::Unfit`] with no text, whatever
+/// `is_error` says. Any other error envelope is [`RunOutcome::NoReply`], with its `result`
+/// as the reason, since claude words the error there.
 pub fn classify(stdout: &str, typed: bool) -> RunOutcome {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
@@ -757,11 +757,11 @@ mod tests {
 
     #[test]
     fn the_skills_plugin_manifest_is_written_best_effort() {
-        // ADR-0017 Revision §2: a `--plugin-dir` plugin only loads with a manifest, so
-        // the worker writes one HOST-SIDE into the staged dir before the spawn; it is
-        // valid JSON naming the plugin. Best-effort (Revision policy): where it cannot
-        // be written (the plugin dir's parent is a FILE) the run is not faulted. A
-        // `true` stub stands in for the CLI: it exits 0 with no JSON, so `NoReply`.
+        // ADR-0017: a `--plugin-dir` plugin only loads with a manifest, so the worker writes
+        // one HOST-SIDE into the staged dir before the spawn; it is valid JSON naming the
+        // plugin. Best-effort (ADR-0017 §6): where it cannot be written (the plugin dir's
+        // parent is a FILE) the run is not faulted. A `true` stub stands in for the CLI: it
+        // exits 0 with no JSON, so `NoReply`.
         let dir = tempfile::TempDir::new().unwrap();
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, "not a dir").unwrap();
@@ -789,14 +789,11 @@ mod tests {
 
     #[test]
     fn log_stderr_never_panics_slicing_a_multibyte_truncation_boundary() {
-        // Renamed to what this can actually prove. `log_stderr` writes with
-        // `eprintln!` — there is no sink seam here, so the emitted text is not
-        // observable in-process and "emits short / truncates long" cannot be
-        // asserted (extracting a pure `snippet()` helper would be a production
-        // change, which this audit does not make). What IS a real contract is that
-        // it never panics: `&trimmed[..end]` panics outright if `end` is not a char
-        // boundary, so the backstep loop is load-bearing and a 2-byte char
-        // straddling MAX is exactly the input that would trip it.
+        // `log_stderr` writes with `eprintln!`, through no sink, so its text cannot be
+        // read in-process; what it guarantees is that it never panics: `&trimmed[..end]`
+        // panics outright if `end` is not a char boundary, so the backstep loop is
+        // load-bearing and a 2-byte char straddling MAX is exactly the input that would
+        // trip it.
         log_stderr("agent", ""); // empty: the early return
         log_stderr("agent", "boom"); // short: the whole-snippet arm
         log_stderr("agent", &"x".repeat(5000)); // > MAX: the truncating arm
@@ -998,7 +995,7 @@ mod tests {
     /// The `stream-json` stdout a streaming stub prints: a `system/init`, an assistant
     /// text turn, an assistant `tool_use`, then the terminal `result` envelope — one
     /// JSON object per line, as the live CLI emits them. The `init` and `result` frames
-    /// are noise: they decode to zero lines and stream nothing (ADR-0035 amendment).
+    /// are noise: they decode to zero lines and stream nothing (ADR-0035).
     const STREAM_INIT: &str = r#"{"type":"system","subtype":"init"}"#;
     const STREAM_TEXT: &str =
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"thinking"}]}}"#;

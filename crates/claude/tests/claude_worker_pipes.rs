@@ -1,15 +1,8 @@
-//! Regression test for the worker's spawn path: a chatty child must never wedge
-//! the reaper on a full stderr pipe.
-//!
-//! The original reaper drained only stdout while stderr was piped but never
-//! read. A child that writes more than a pipe buffer (64 KiB) to stderr *before*
-//! its stdout result then blocks mid-write, so stdout EOF — and the `wait`
-//! behind it — never arrive: the run only ever ends via the deadline cut-short.
-//!
-//! This test substitutes a stub program (no real `claude`) that dumps well over
-//! 128 KiB to stderr and *then* prints a success envelope on stdout, and asserts
-//! the worker returns [`RunOutcome::Finished`] promptly — proving both pipes are
-//! drained concurrently.
+//! The worker drains a child's stdout and stderr at once, so a child that writes more than a
+//! pipe buffer (64 KiB) to stderr before its stdout result cannot wedge the reaper: the run
+//! finishes rather than being cut short at the deadline. A stub program (no real `claude`)
+//! dumps well over 128 KiB to stderr, then prints a success envelope, and the worker must
+//! return [`RunOutcome::Finished`] promptly.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;

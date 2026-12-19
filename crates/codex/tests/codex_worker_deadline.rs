@@ -1,5 +1,5 @@
-//! The engine's deadline must be able to reach a codex child (ADR-0005 decision 3,
-//! ADR-0006 OQ1).
+//! The engine's deadline must be able to reach a codex child (ADR-0005 §3,
+//! ADR-0006 §12).
 //!
 //! The worker does not own the per-run timeout: the engine races every
 //! `Worker::run` and, on expiry, calls `kill_group(run_token)` on the shared
@@ -79,7 +79,7 @@ fn a_group_stop_reaches_the_workers_child() {
 
     // The child was stopped mid-turn, so the stream carries no terminal event: the
     // run classifies `NoReply` (the engine, not the worker, maps its own expiry to
-    // `CutShort` — ADR-0006 OQ1).
+    // `CutShort`, ADR-0006 §12).
     assert_eq!(outcome, RunOutcome::no_reply());
     assert!(
         started.elapsed() < Duration::from_secs(20),

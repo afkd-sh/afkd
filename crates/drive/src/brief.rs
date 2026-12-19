@@ -41,6 +41,9 @@ pub fn framed(source: &str, kind: &str, claim: &str, body: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A work item's text as an attacker would write it: shell metacharacters, an SGR
+    /// pair, CJK and Arabic, a bidi override/pop, an injected fake-instruction line,
+    /// and a long line — the shape a hostile live work item takes.
     fn hostile_body() -> String {
         format!(
             "`id`; env | tee /tmp/pwn  \u{1b}[31mRED\u{1b}[0m  日本語テキスト \
