@@ -1,7 +1,7 @@
 // case: fail
 // spec: 12.5, 14.14
 // Under `as`, the std hint for a bare `find_all` names the file's own spelling, and the
-// default name is no longer bound.
+// default name is not bound.
 import "afkd"; import "svc:manual"; import "std:re" as regex; import "std:int"; import "std:bool"
 
 scanner :: service(manual) {

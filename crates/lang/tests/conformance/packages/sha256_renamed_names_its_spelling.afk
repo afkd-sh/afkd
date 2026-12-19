@@ -1,7 +1,7 @@
 // case: fail
 // spec: 12.5, 14.13
 // Under `as`, the std hint for a bare `sha256` names the file's own spelling of `std:str`,
-// though `std:fs` holds a `sha256` too, and the default name is no longer bound.
+// though `std:fs` holds a `sha256` too, and the default name is not bound.
 import "afkd"; import "svc:manual"; import "std:fs"; import "std:str" as text
 
 fingerprint :: service(manual) {

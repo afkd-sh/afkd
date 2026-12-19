@@ -4,7 +4,7 @@
 // hint writes the block, its kind in parentheses and each named argument as a setting, an
 // enum's member as its word, a list as its items and a value over more than one line as `…`.
 // The error sits on the call's first line, and the call is still bound and checked, so the
-// agent is what it was.
+// agent is as written.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:bool"; import "std:int"
 import "ai:codex" as ai_codex
 import "@test/kanban"

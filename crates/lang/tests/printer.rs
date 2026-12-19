@@ -1252,7 +1252,7 @@ review :: proc(
 
 #[test]
 fn a_jitter_range_written_with_to_is_refused() {
-    // The old spelling is an error on the range itself, whose hint writes it the new way.
+    // A range written `lo to hi` is an error on the range itself, whose hint writes it `lo~hi`.
     let src = "import \"svc:interval\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src, support::agents()) else {
         panic!("a `to` range formats");
@@ -4073,7 +4073,7 @@ stop :: proc() -> ! {
 
 #[test]
 fn a_return_nil_that_ends_a_proc_formats_to_a_nil_that_loads() {
-    // The issue's proc: the `return nil` that ends it drops to a bare `nil`.
+    // A proc that returns early and ends in `return nil`: the last one drops to a bare `nil`.
     let before = r#"f :: proc(x: int) -> str? { if x > 0 { return "y" }; return nil }
 "#;
     let after = r#"f :: proc(x: int) -> str? {
@@ -4163,7 +4163,7 @@ with_inline :: proc(x: int) -> str? {
 
 #[test]
 fn a_proc_type_that_does_not_fit_breaks_its_parameters_one_a_line() {
-    // The issue's struct: 137 columns on one line.
+    // A struct whose proc-typed field is 137 columns on one line.
     let before = r#"import "afkd"
 
 Project :: struct {

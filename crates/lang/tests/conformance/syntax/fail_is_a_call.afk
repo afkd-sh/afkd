@@ -2,9 +2,9 @@
 // spec: 4.9
 import "afkd"
 
-// The keyword form fail was: a string or nothing after `fail` is one error each, whose
-// hint writes the call, and it still reads as that call, so the checker reports
-// nothing more.
+// `fail` written as a keyword, with a string or nothing after it, is one error each, whose
+// hint writes the call, and it still reads as that call, so the checker reports nothing
+// more.
 p :: proc(run: afkd.Run) {
   // error-next: `fail` is a call, not a keyword // hint: write fail("失敗 ✗ #{run.id}")
   fail "失敗 ✗ #{run.id}"

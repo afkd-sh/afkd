@@ -726,7 +726,7 @@ fn blank_and_comment_lines_collapse_into_one_newline_and_none_leads() {
 #[test]
 fn a_line_starting_with_a_pipe_continues_the_line_before() {
     // The comment and blank lines between push no token, so `|>` takes back the one
-    // `Newline` after `a`. Inside `( )` there was none to take, and a lone `|` takes none.
+    // `Newline` after `a`. Inside `( )` there is none to take, and a lone `|` takes none.
     let src = "x := a\n// step\n\n  |> f\n(b\n|> g)\nc\n| d\n";
     let expected = r#"1:1 Ident(x) "x"
 1:3 ColonEq ":="

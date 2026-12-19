@@ -1,9 +1,8 @@
 // case: fail
 // spec: 12.5, 14.19
 // Under `as`, the std hint for a bare `trim` names the file's own spelling, and the default
-// name is no longer bound. The file imports `std:str` and not `std:path`, so a bare `join`
-// names only the imported package's, and a `list.contains` given a string names
-// `text.contains()` too.
+// name is not bound. The file imports `std:str` and not `std:path`, so a bare `join` names only
+// the imported package's, and a `list.contains` given a string names `text.contains()` too.
 import "afkd"; import "svc:manual"; import "std:list"; import "std:str" as text; import "std:bool"
 
 tidy :: service(manual) {

@@ -157,7 +157,7 @@ fn test_needs_its_import_like_every_package() {
 #[test]
 fn a_brace_literal_is_a_map_anywhere_but_a_fakes_err() {
     // Outside the answer of `test.fake_sh`, `Err({ … })` is no `afkd.Process_Error`: a map
-    // where an error is expected is a type error as it always was.
+    // where an error is expected is a type error.
     let src = r"fail_with :: proc() -> result[str, afkd.Process_Error] {
   return Err({ code: 2 })
 }

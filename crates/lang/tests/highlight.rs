@@ -411,9 +411,9 @@ fn a_slot_naming_a_proc_paints_both_words_plain() {
 
 #[test]
 fn afkd_is_a_namespace_only_before_a_dot() {
-    // `afkd` paints as the runtime's package only when a `.` follows it, and `core`, its
-    // retired name, is a word like any other: the ink on its own, and before a `.` a
-    // package by its position, as a local there is.
+    // `afkd` paints as the runtime's package only when a `.` follows it, and `core`, which names
+    // no package, is a word like any other: the ink on its own, and before a `.` a package by
+    // its position, as a local there is.
     let src =
         "halt :: proc(afkd: str, core: afkd.Service) {\n  _ = afkd.stop(core.name) // 日本\n  \
                $ echo #{afkd} #{core.name}\n}\n";

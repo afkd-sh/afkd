@@ -1,9 +1,9 @@
 // case: run
 // spec: 14.3
 // On the real disk: `stat` of a file whose mtime was set a week back gives `modified` a week back
-// and `changed`, its ctime, now, since the `touch` itself changed the entry; `size` and the kind
-// read as ever. A link's `changed` is its own, so it stays put when the file it points to is
-// changed later.
+// and `changed`, its ctime, the time of the `touch`, since the `touch` itself changed the entry;
+// `size` and the kind read as the file's own. A link's `changed` is its own, so it stays put when
+// the file it points to is changed later.
 import "afkd"; import "svc:manual"; import "std:fs"; import "std:time"; import "std:int"; import "std:bool"
 
 site :: service(manual) {

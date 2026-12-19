@@ -1,7 +1,7 @@
 // case: fail
 // spec: 12.5, 14.15
 // Under `as`, the std hint for a bare `abs` names the file's own spelling, and the default
-// name is no longer bound.
+// name is not bound.
 import "afkd"; import "svc:manual"; import "std:math" as numbers
 
 ledger :: service(manual) {

@@ -1,7 +1,7 @@
 //! The spec's two worked examples parse without an error: its selfdev package tree
 //! and the v2 half of its before-and-after pair, copied under `fixtures/` with the
-//! tracker plugin renamed `kanban` and no `package` lines, since each file's directory
-//! names its package. This file checks both, and `ir.rs` builds them.
+//! tracker plugin named `kanban` and no `package` lines, since each file's directory names
+//! its package. This file checks both, and `ir.rs` builds them.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -443,10 +443,10 @@ fn the_before_and_after_example_type_checks_clean() {
 
 #[test]
 fn the_complete_example_checks_clean_against_the_kanban_double() {
-    // §24 as a tree, the tracker renamed `kanban`: every agent, jail, lane and
-    // service setting, the plugin's main kind and hooks with their parameters, procs
-    // taking the run as `afkd.Run`, `session Per_Item` on an agent only claiming
-    // services use, and the outcome in post-run hooks.
+    // §24 as a tree, its tracker named `kanban`: every agent, jail, lane and service setting, the
+    // plugin's main kind and hooks with their parameters, procs taking the run as `afkd.Run`,
+    // `session Per_Item` on an agent only claiming services use, and the outcome in post-run
+    // hooks.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
     assert_typecheck(&root, &installed, &SELFDEV_ENV, "");

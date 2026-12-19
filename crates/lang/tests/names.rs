@@ -381,9 +381,9 @@ fn a_member_s_word_is_left_to_the_checker_and_reported_once() {
 
 #[test]
 fn jail_called_to_enter_a_block_is_an_unknown_name_with_no_hint_toward_jailed() {
-    // The prelude has no `jail` function now (decision 283): a block is confined by
-    // `jailed NAME { }`, and the old call is the plain unknown name, as `sandbox(x)` is. The
-    // word stays a definition kind and a service's setting.
+    // The prelude has no `jail` function: a block is confined by `jailed NAME { }`, and a
+    // `jail(…)` call is the plain unknown name, as `sandbox(x)` is. The word stays a definition
+    // kind and a service's setting.
     let src = "import \"afkd\"; import \"svc:manual\"\n\nbox :: jail { network [ ] }\n\n\
                go :: service(manual) {\n  jail box\n  on_run proc(run: afkd.Run) {\n    \
                with jail(box) {\n      $ echo \"囲い\"\n    }\n  }\n}\n";
@@ -398,10 +398,10 @@ fn jail_called_to_enter_a_block_is_an_unknown_name_with_no_hint_toward_jailed() 
 
 #[test]
 fn sandbox_is_an_unknown_name_with_no_hint_toward_jail() {
-    // What a jail was called is no word of the language now (ADR-0069): an unknown type
-    // where a type is written, an unknown setting where a service sets it, an unknown name
-    // where a scope is entered, and an ordinary name where one is declared. The source is
-    // inline, so no tracked path or case spells the word.
+    // `sandbox` is no word of the language (ADR-0069): an unknown type where a type is written,
+    // an unknown setting where a service sets it, an unknown name where a scope is entered, and
+    // an ordinary name where one is declared. The source is inline, so no tracked path or case
+    // spells the word.
     let src = "import \"afkd\"; import \"svc:manual\"\n\nx :: sandbox { network [ ] }\n\n\
                go :: service(manual) {\n  sandbox x\n  on_run proc(run: afkd.Run) {\n    \
                with sandbox(x) {\n      $ echo \"囲い\"\n    }\n  }\n}\n\n\

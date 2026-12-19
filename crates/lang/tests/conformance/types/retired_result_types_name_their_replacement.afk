@@ -8,7 +8,7 @@ ran :: proc(_p: afkd.Process_Result) { }
 typo :: proc(_e: fs.Eror) { } // error: unknown type "fs.Eror" // hint: did you mean "fs.Error"?
 odd :: proc(_w: kanban.Widget, _e: kanban.Error?) { } // error: plugin kanban has no handle type "Widget" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
 
-// An error a config holds of its own is still optional, and still no result.
+// An error a config holds of its own is optional, and no result.
 same :: proc(a: fs.Error?, b: fs.Error?, moved: kanban.Error?) -> bool {
   if moved { // error: a condition is a bool, found kanban.Error? // hint: compare it with nil: moved != nil
     return false

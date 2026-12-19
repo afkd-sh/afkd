@@ -1,8 +1,8 @@
 // case: check
 // spec: 1.8, 2.6
 // `"#{x}"` is legal for a `str` `x`, in a setting and in code: it is redundant, not an
-// error, and no warning marks it (§2.6, decision 159). A lone `"#{…}"` of the proc that
-// writes an enum member, an int, a float, a duration or a bool as text loads the same.
+// error, and no warning marks it (§2.6). A lone `"#{…}"` of the proc that writes an enum
+// member, an int, a float, a duration or a bool as text loads the same.
 import "ai:claude"; import "std:str"; import "std:int"; import "std:float"; import "std:duration"; import "std:bool"
 
 MODEL :: "opus — 日本"

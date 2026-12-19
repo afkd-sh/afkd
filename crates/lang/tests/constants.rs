@@ -637,10 +637,9 @@ N :: BIG.names
 #[test]
 fn an_optional_list_or_map_field_written_nil_is_nil_and_a_lone_value_is_still_a_list() {
     // `nil` may be written for a `T?` field (§5.11), a `list[T]?` or `map[K, T]?` one
-    // included, and so may a value that may be `nil`: the field is then `nil`. These
-    // were refused as "expected list[int], found nil", and the evaluator made a list of
-    // the `nil`. Any other lone value is still the list of it (§4.3), and an item of
-    // a `list[list[int]?]` may be `nil` alike.
+    // included, and so may a value that may be `nil`: the field is then `nil`. Any other lone
+    // value is still the list of it (§4.3), and an item of a `list[list[int]?]` may be `nil`
+    // alike.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"import "std:env"
@@ -704,9 +703,8 @@ F :: BIG.left
 #[test]
 fn an_optional_enum_field_written_nil_is_nil_and_a_word_is_still_a_member() {
     // `nil` may be written for an enum `E?` field (§5.11), and for an `E?` item of a list
-    // or value of a map: the field or item is then `nil`. These were refused as "nil has no type
-    // here" and "hue takes a bare word". A bare word is still the member, a lone one into
-    // a `list[E?]` still the list of it (§4.3), and an unknown word one error with its
+    // or value of a map: the field or item is then `nil`. A bare word is still the member, a lone
+    // one into a `list[E?]` still the list of it (§4.3), and an unknown word one error with its
     // did-you-mean, as for an `E` field.
     let dir = config_dir(&[(
         "daemon.afk",
@@ -789,9 +787,7 @@ daemon.afk:11:10: error: pinned has no value "Redd"
 fn a_map_field_of_a_user_enum_takes_its_members_bare_and_an_unknown_word_once() {
     // An entry value of a map that is a setting's whole value takes a bare enum word as a
     // list item does (§4.3, §5.11), a `map[str, E?]`'s `nil` and a `map[str, E]?`'s members
-    // included. Every member was refused as `unknown name "Red"`, by the resolver and
-    // again by the evaluator. An unknown word is one error with its did-you-mean, as for
-    // an `E` field.
+    // included. An unknown word is one error with its did-you-mean, as for an `E` field.
     let dir = config_dir(&[(
         "daemon.afk",
         r"

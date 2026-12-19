@@ -3,7 +3,7 @@
 // A result that gives nothing carries no value, so it is `Ok()` as a value and as a pattern:
 // `Ok(nil)` and `Ok("x")` as a value, a bare `Ok`, and `Ok(_)`, `Ok(v)`, `Ok(nil)` and a bare
 // `Ok` as a pattern are each an error whose hint writes `Ok()`. A result of any other value
-// keeps `Ok(value)`, so `Ok()` on one is the error it always was.
+// keeps `Ok(value)`, so `Ok()` on one is an error.
 import "afkd"; import "svc:manual"
 
 said :: proc(r: result[nil, str]) -> str {

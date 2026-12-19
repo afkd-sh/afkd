@@ -12,11 +12,11 @@ use syn::{Data, DeriveInput, Fields, Ident};
 
 /// What the derive emits for one field (see the crate docs).
 enum Mode {
-    /// No attribute: recurse into the field's own `StripSpans` walk.
+    /// No attribute: recurses into the field's own `StripSpans` walk.
     Recurse,
-    /// `#[strip_spans(span)]`: reset the field to `Default::default()`.
+    /// `#[strip_spans(span)]`: resets the field to `Default::default()`.
     Span,
-    /// `#[strip_spans(keep)]`: leave the field untouched.
+    /// `#[strip_spans(keep)]`: leaves the field untouched.
     Keep,
 }
 

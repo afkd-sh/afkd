@@ -1,8 +1,8 @@
 // case: fail
 // spec: 2.14
 // An `Ada_Case` name with an enum's member after `::` is a constant out of case, not an alias
-// of an unknown type: `Verdict.Approved` has an enum's name before its member's, both
-// `Ada_Case` now that a config's members are, and is a value.
+// of an unknown type: `Verdict.Approved` has an enum's name before its member's, both `Ada_Case`,
+// as a config's members are, and is a value.
 import "afkd"; import "svc:manual"
 
 Verdict :: enum { Approved, Rejected }

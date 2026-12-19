@@ -1,7 +1,8 @@
 //! `afkd.*` is the one std namespace for acting on the running daemon (reference §14.6,
-//! §14.7). Its load errors, and the old `svc.`, `queue.`, `afkd.` and `slots` spellings
-//! they name it in, are the conformance cases in `tests/conformance/daemon/`; this is what
-//! the calls and a lane's capacity lower to.
+//! §14.7). Its load errors, among them those for `svc.stop`, `queue.set_capacity`,
+//! `afkd.set_slots` and a queue's `slots`, spellings the checker recognises but the language
+//! does not have, are the conformance cases in `tests/conformance/daemon/`; this is what the
+//! calls and a lane's capacity lower to.
 
 use afkd_lang::ir::{Callee, Expr, SettingValue, StmtKind};
 

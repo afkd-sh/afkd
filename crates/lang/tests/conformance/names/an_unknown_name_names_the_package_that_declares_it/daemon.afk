@@ -7,7 +7,7 @@
 // two std packages hold the name, both, `str.contains or list.contains`. A std namespace read
 // bare, `map(xs, f)`, is that unknown name too (plain.afk), and with its import it is the
 // namespace that is not a value, with the same hint (imported_namespace.afk). A name read off an
-// unknown one, `svc.stop()`, is the std function it was.
+// unknown one, `svc.stop()`, has a hint naming the std function of that name, `afkd.stop`.
 import "afkd"; import "svc:manual"
 import "apps"
 import "@test/locker"

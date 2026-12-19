@@ -2,9 +2,9 @@
 // spec: 5.4, 7.1
 // `::` declares an agent as a block in every block, a proc's, a slot's, a nested `if` and a
 // local proc's, as it does at the top level: one made by the call is an error whose hint
-// writes the block, with each named argument as a setting. The
-// call is still bound and checked, so the agent is what it was and nothing else is
-// reported. A local whose settings the code works out is `writer := claude.agent(…)`.
+// writes the block, with each named argument as a setting. The call is still bound and checked,
+// so the agent is as written and nothing else is reported. A local whose settings the code works
+// out is `writer := claude.agent(…)`.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:bool"
 import "@test/kanban"
 

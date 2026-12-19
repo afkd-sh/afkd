@@ -32,7 +32,8 @@ typed :: proc(fast: kanban.Fast_Agent, outcome: afkd.Outcome) {
   $ echo "#{ok(reply) ?? ""} #{ok(codex_reply) ?? ""} #{ok(k) ?? ""}"
 }
 
-// What a process result carried of its own before is read off the call's result now.
+// Reads a process call's status and output off its result directly, which the checker refuses:
+// they are read off its `Ok` or `Err`.
 unchecked :: proc() {
   r := sh("make")
   // error-next: result[afkd.Process_Result, afkd.Process_Error] has no field "error" // hint: the Err carries the failure: match r { Ok(p) => …; Err(e) => … e.message … }

@@ -5,8 +5,8 @@
 // an agent, `claude.agent[T](…)` and `codex.agent[T](…)`, are an error at the brackets, for a
 // constant, a local and a plugin's kind alike. The hint of a claude or codex agent writes the
 // call with the agent's name and the type as written, `ask counter[int](…)`; a plugin's kind
-// takes no reply type at its calls, so its hint only drops the type. The agent is still what
-// it was, so its calls report nothing more.
+// takes no reply type at its calls, so its hint only drops the type. The agent is still as
+// written, so its calls report nothing more.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:int"
 import "@test/scribe"
 

@@ -691,9 +691,9 @@ fn jailed_takes_only_a_name_after_it() {
 
 #[test]
 fn fail_written_as_a_keyword_reads_as_the_call() {
-    // The keyword form fail was (reference §4.9) is an error each time, whose hint writes
-    // the call (`conformance/syntax/fail_is_a_call.afk`), and it still reads as that
-    // call, so the checker reports nothing more; `fmt` refuses it.
+    // `fail` written as a keyword (reference §4.9) is an error each time, whose hint writes the
+    // call (`conformance/syntax/fail_is_a_call.afk`), and it still reads as that call, so the
+    // checker reports nothing more; `fmt` refuses it.
     let keyword = r#"import "afkd"
 
 p :: proc(run: afkd.Run) {
@@ -1969,7 +1969,8 @@ fn a_settings_body_in_code_is_one_error_whose_hint_writes_the_literal() {
         "1:8",
         "Team{ key: \"DEV\" }",
     );
-    // The neighbours keep the errors they gave before.
+    // A path, an index or a call alone in a literal is the error of a field alone, whose hint
+    // names the field.
     for (stmt, shown, hint) in [
         ("x := Repo{ cfg.path }", "cfg.path", "path: cfg.path"),
         ("x := Repo{ xs[0] }", "xs[0]", "name: xs[0]"),
@@ -1996,9 +1997,8 @@ fn a_settings_body_in_code_is_one_error_whose_hint_writes_the_literal() {
 
 #[test]
 fn a_bare_member_is_a_pattern_and_the_dotted_form_is_no_expression() {
-    // A bare name or a name with places is a member's pattern, `_` is any; the dotted forms
-    // of a member are gone, so `.High` is the plain error of a token that starts no
-    // expression, with no hint.
+    // A bare name or a name with places is a member's pattern, `_` is any; a member has no dotted
+    // form, so `.High` is the plain error of a token that starts no expression, with no hint.
     assert_body(
         "match r {\n  Ok(v) => stop()\n  Queued => stop()\n  Failed(why, _) => stop()\n  _ => stop()\n}",
         "match r\n  Ok(v) =>\n    stop()\n  Queued =>\n    stop()\n  Failed(why, _) =>\n    stop()\n  _ =>\n    stop()",
