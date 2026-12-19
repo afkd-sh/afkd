@@ -410,21 +410,134 @@ fn a_slot_naming_a_proc_paints_both_words_plain() {
 }
 
 #[test]
-fn afkd_is_a_namespace_only_before_a_dot() {
-    // `afkd` paints as the runtime's package only when a `.` follows it, and `core`, which names
-    // no package, is a word like any other: the ink on its own, and before a `.` a package by
-    // its position, as a local there is.
-    let src =
-        "halt :: proc(afkd: str, core: afkd.Service) {\n  _ = afkd.stop(core.name) // 日本\n  \
-               $ echo #{afkd} #{core.name}\n}\n";
-    assert_eq!(role_of(src, "afkd", 0), Role::Plain);
-    assert_eq!(role_of(src, "afkd", 1), Role::Identity);
-    assert_eq!(role_of(src, "Service", 0), Role::Identity);
-    assert_eq!(role_of(src, "afkd", 2), Role::Identity);
-    assert_eq!(role_of(src, "stop", 0), Role::Plain);
-    assert_eq!(role_of(src, "core", 0), Role::Plain);
-    assert_eq!(role_of(src, "core", 1), Role::Identity);
-    assert_tiles(src);
+fn a_package_word_paints_as_a_package_only_before_a_dot() {
+    // `highlight::word_role` paints a word before a `.` by its position alone, so each of
+    // these words, a common field or local name as well as a package, is a package there and
+    // a plain word, or an aside in a comment, anywhere else.
+    use Role::*;
+    type Case = (&'static str, usize, Role);
+    let rows: [(&str, &[Case]); 12] = [
+        // `core` names no package: the ink on its own, and before a `.` a package by its
+        // position, as a local there is.
+        (
+            "halt :: proc(afkd: str, core: afkd.Service) {\n  _ = afkd.stop(core.name) // 日本\n  \
+             $ echo #{afkd} #{core.name}\n}\n",
+            &[
+                ("afkd", 0, Plain),
+                ("afkd", 1, Identity),
+                ("Service", 0, Identity),
+                ("afkd", 2, Identity),
+                ("stop", 0, Plain),
+                ("core", 0, Plain),
+                ("core", 1, Identity),
+            ],
+        ),
+        (
+            "wait :: proc(time: duration) {\n  time.sleep(time) // 日本\n  t := run.time\n}\n",
+            &[
+                ("time", 0, Plain),
+                ("time", 1, Identity),
+                ("sleep", 0, Plain),
+                ("time", 2, Plain),
+                ("time", 3, Plain),
+            ],
+        ),
+        (
+            "ids :: proc(json: str) -> list[str] {\n  ids := ok(json.decode[list[str]](json)) ?? [ ]\n  return ids // 日本 ✓\n}\n",
+            &[
+                ("json", 0, Plain),
+                ("json", 1, Identity),
+                ("decode", 0, Plain),
+                ("json", 2, Plain),
+            ],
+        ),
+        (
+            "consult :: proc(io: str) -> str {\n  line := io.read_line(io) ?? io\n  return line // 日本 ✓\n}\n",
+            &[
+                ("io", 0, Plain),
+                ("io", 1, Identity),
+                ("read_line", 0, Plain),
+                ("io", 2, Plain),
+                ("io", 3, Plain),
+            ],
+        ),
+        (
+            "find :: proc(os: str) -> str {\n  path := os.which(os) ?? os\n  return path // 日本 ✓\n}\n",
+            &[
+                ("os", 0, Plain),
+                ("os", 1, Identity),
+                ("which", 0, Plain),
+                ("os", 2, Plain),
+                ("os", 3, Plain),
+            ],
+        ),
+        (
+            "log :: proc(path: str) -> str {\n  path := path.join([ path, \"rapport — 日本.md\" ])\n  return path\n}\n",
+            &[
+                ("path", 0, Plain),
+                ("path", 1, Plain),
+                ("path", 2, Identity),
+                ("join", 0, Plain),
+                ("path", 3, Plain),
+                ("path", 4, Plain),
+            ],
+        ),
+        (
+            "scan :: proc(re: str) -> bool {\n  hit := ok(re.match(re, pattern=\"日本 ✓\")) ?? false\n  return hit // re\n}\n",
+            &[
+                ("re", 0, Plain),
+                ("re", 1, Identity),
+                ("match", 0, Plain),
+                ("re", 2, Plain),
+            ],
+        ),
+        (
+            "total :: proc(math: list[int]) -> int {\n  sum := math.sum(math)\n  return sum // math 日本 ✓\n}\n",
+            &[
+                ("math", 0, Plain),
+                ("math", 1, Identity),
+                ("sum", 1, Plain),
+                ("math", 2, Plain),
+            ],
+        ),
+        (
+            "pick :: proc(rnd: int) -> int {\n  rnd := rnd.int(0, 6) + rnd\n  return rnd // rnd 日本 ✓\n}\n",
+            &[
+                ("rnd", 0, Plain),
+                ("rnd", 1, Plain),
+                ("rnd", 2, Identity),
+                ("rnd", 3, Plain),
+                ("rnd", 4, Plain),
+                ("rnd", 5, Aside),
+            ],
+        ),
+        // `fn` before a name, the habit error's word, stays plain.
+        (
+            "fn deploy(repo) {\n}\n\nall :: proc(xs: list[int]) -> list[int] {\n  fn.compose(all, all) // fn 日本 ✓\n}\n",
+            &[("fn", 0, Plain), ("fn", 1, Identity), ("fn", 2, Aside)],
+        ),
+        (
+            "count :: proc(csv: str) -> int {\n  rows := ok(csv.decode_rows(csv)) ?? [ ]\n  return len(rows) // csv 日本 ✓\n}\n",
+            &[
+                ("csv", 0, Plain),
+                ("csv", 1, Identity),
+                ("decode_rows", 0, Plain),
+                ("csv", 2, Plain),
+            ],
+        ),
+        (
+            "ping :: proc(net: str) -> int {\n  resp := ok(net.http_get(net)) ?? fail()\n  return resp.status // net 日本 ✓\n}\n",
+            &[
+                ("net", 0, Plain),
+                ("net", 1, Identity),
+                ("http_get", 0, Plain),
+                ("net", 2, Plain),
+            ],
+        ),
+    ];
+    for (src, cases) in rows {
+        assert_roles(src, cases);
+    }
 }
 
 #[test]
@@ -473,19 +586,6 @@ fn a_word_before_a_dot_paints_as_a_package() {
 }
 
 #[test]
-fn time_is_a_namespace_only_before_a_dot() {
-    // `time` is a common field and local name, so like `afkd` it paints as the std
-    // package only when a `.` follows it.
-    let src = "wait :: proc(time: duration) {\n  time.sleep(time) // 日本\n  t := run.time\n}\n";
-    assert_eq!(role_of(src, "time", 0), Role::Plain);
-    assert_eq!(role_of(src, "time", 1), Role::Identity);
-    assert_eq!(role_of(src, "sleep", 0), Role::Plain);
-    assert_eq!(role_of(src, "time", 2), Role::Plain);
-    assert_eq!(role_of(src, "time", 3), Role::Plain);
-    assert_tiles(src);
-}
-
-#[test]
 fn int_and_float_are_packages_before_a_dot() {
     // `int` and `float` are names as types, as the prelude's conversions before a `(`, and
     // as the `std:int` and `std:float` packages before a `.`; a field after a `.` keeps the
@@ -505,54 +605,6 @@ fn int_and_float_are_packages_before_a_dot() {
             ("int", 3, Plain),
         ],
     );
-    assert_tiles(src);
-}
-
-#[test]
-fn json_is_a_namespace_only_before_a_dot() {
-    // Like `time`, `json` paints as the std package only when a `.` follows it.
-    let src = "ids :: proc(json: str) -> list[str] {\n  ids := ok(json.decode[list[str]](json)) ?? [ ]\n  return ids // 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "json", 0), Role::Plain);
-    assert_eq!(role_of(src, "json", 1), Role::Identity);
-    assert_eq!(role_of(src, "decode", 0), Role::Plain);
-    assert_eq!(role_of(src, "json", 2), Role::Plain);
-    assert_tiles(src);
-}
-
-#[test]
-fn io_is_a_namespace_only_before_a_dot() {
-    // Like `json`, `io` paints as the std package only when a `.` follows it.
-    let src = "consult :: proc(io: str) -> str {\n  line := io.read_line(io) ?? io\n  return line // 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "io", 0), Role::Plain);
-    assert_eq!(role_of(src, "io", 1), Role::Identity);
-    assert_eq!(role_of(src, "read_line", 0), Role::Plain);
-    assert_eq!(role_of(src, "io", 2), Role::Plain);
-    assert_eq!(role_of(src, "io", 3), Role::Plain);
-    assert_tiles(src);
-}
-
-#[test]
-fn os_is_a_namespace_only_before_a_dot() {
-    // Like `io`, `os` paints as the std package only when a `.` follows it.
-    let src = "find :: proc(os: str) -> str {\n  path := os.which(os) ?? os\n  return path // 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "os", 0), Role::Plain);
-    assert_eq!(role_of(src, "os", 1), Role::Identity);
-    assert_eq!(role_of(src, "which", 0), Role::Plain);
-    assert_eq!(role_of(src, "os", 2), Role::Plain);
-    assert_eq!(role_of(src, "os", 3), Role::Plain);
-    assert_tiles(src);
-}
-
-#[test]
-fn path_is_a_namespace_only_before_a_dot() {
-    // Like `os`, `path` paints as the std package only when a `.` follows it.
-    let src = "log :: proc(path: str) -> str {\n  path := path.join([ path, \"rapport — 日本.md\" ])\n  return path\n}\n";
-    assert_eq!(role_of(src, "path", 0), Role::Plain);
-    assert_eq!(role_of(src, "path", 1), Role::Plain);
-    assert_eq!(role_of(src, "path", 2), Role::Identity);
-    assert_eq!(role_of(src, "join", 0), Role::Plain);
-    assert_eq!(role_of(src, "path", 3), Role::Plain);
-    assert_eq!(role_of(src, "path", 4), Role::Plain);
     assert_tiles(src);
 }
 
@@ -599,17 +651,6 @@ fn string_is_a_plain_name() {
 }
 
 #[test]
-fn re_is_a_namespace_only_before_a_dot() {
-    // Like `os`, `re` paints as the std package only when a `.` follows it.
-    let src = "scan :: proc(re: str) -> bool {\n  hit := ok(re.match(re, pattern=\"日本 ✓\")) ?? false\n  return hit // re\n}\n";
-    assert_eq!(role_of(src, "re", 0), Role::Plain);
-    assert_eq!(role_of(src, "re", 1), Role::Identity);
-    assert_eq!(role_of(src, "match", 0), Role::Plain);
-    assert_eq!(role_of(src, "re", 2), Role::Plain);
-    assert_tiles(src);
-}
-
-#[test]
 fn match_is_a_keyword_only_where_a_statement_starts() {
     // `match` before the value it matches starts a statement; before a string, `:=` or
     // after a dot it is a name, as fswatch's setting, a local and `re.match` are.
@@ -627,65 +668,6 @@ fn match_is_a_keyword_only_where_a_statement_starts() {
     assert_eq!(role_of(local, "match", 0), Role::Plain);
     assert_eq!(role_of(local, "result", 0), Role::Plain);
     assert_eq!(role_of(local, "match", 1), Role::Plain);
-}
-
-#[test]
-fn math_is_a_namespace_only_before_a_dot() {
-    // Like `os`, `math` paints as the std package only when a `.` follows it.
-    let src = "total :: proc(math: list[int]) -> int {\n  sum := math.sum(math)\n  return sum // math 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "math", 0), Role::Plain);
-    assert_eq!(role_of(src, "math", 1), Role::Identity);
-    assert_eq!(role_of(src, "sum", 1), Role::Plain);
-    assert_eq!(role_of(src, "math", 2), Role::Plain);
-    assert_tiles(src);
-}
-
-#[test]
-fn rnd_is_a_namespace_only_before_a_dot() {
-    // `rnd` paints as the std package by its position before a `.` alone, as every package
-    // does, so a parameter or a local named `rnd` stays a plain word, and in a comment an aside.
-    let src = "pick :: proc(rnd: int) -> int {\n  rnd := rnd.int(0, 6) + rnd\n  return rnd // rnd 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "rnd", 0), Role::Plain);
-    assert_eq!(role_of(src, "rnd", 1), Role::Plain);
-    assert_eq!(role_of(src, "rnd", 2), Role::Identity);
-    assert_eq!(role_of(src, "rnd", 3), Role::Plain);
-    assert_eq!(role_of(src, "rnd", 4), Role::Plain);
-    assert_eq!(role_of(src, "rnd", 5), Role::Aside);
-    assert_tiles(src);
-}
-
-#[test]
-fn fn_is_a_namespace_only_before_a_dot() {
-    // `fn` paints as the std package by its position before a `.` alone, as every package
-    // does, so `fn` before a name, the habit error's word, stays plain, and so does one in a
-    // comment's aside.
-    let src = "fn deploy(repo) {\n}\n\nall :: proc(xs: list[int]) -> list[int] {\n  fn.compose(all, all) // fn 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "fn", 0), Role::Plain);
-    assert_eq!(role_of(src, "fn", 1), Role::Identity);
-    assert_eq!(role_of(src, "fn", 2), Role::Aside);
-    assert_tiles(src);
-}
-
-#[test]
-fn csv_is_a_namespace_only_before_a_dot() {
-    // Like `os`, `csv` paints as the std package only when a `.` follows it.
-    let src = "count :: proc(csv: str) -> int {\n  rows := ok(csv.decode_rows(csv)) ?? [ ]\n  return len(rows) // csv 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "csv", 0), Role::Plain);
-    assert_eq!(role_of(src, "csv", 1), Role::Identity);
-    assert_eq!(role_of(src, "decode_rows", 0), Role::Plain);
-    assert_eq!(role_of(src, "csv", 2), Role::Plain);
-    assert_tiles(src);
-}
-
-#[test]
-fn net_is_a_namespace_only_before_a_dot() {
-    // Like `csv`, `net` paints as the std package only when a `.` follows it.
-    let src = "ping :: proc(net: str) -> int {\n  resp := ok(net.http_get(net)) ?? fail()\n  return resp.status // net 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "net", 0), Role::Plain);
-    assert_eq!(role_of(src, "net", 1), Role::Identity);
-    assert_eq!(role_of(src, "http_get", 0), Role::Plain);
-    assert_eq!(role_of(src, "net", 2), Role::Plain);
-    assert_tiles(src);
 }
 
 #[test]

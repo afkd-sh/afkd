@@ -896,8 +896,35 @@ fn assert_described_top_and_local(prelude: &str, decl: &str, name: &str) {
 }
 
 #[test]
-fn a_constant_takes_a_description() {
-    assert_described_top_and_local("", "LIMIT :: 3", "LIMIT");
+fn every_declaration_kind_takes_a_description() {
+    let claude = "import \"ai:claude\"\n\n";
+    let rows = [
+        ("", "LIMIT :: 3", "LIMIT"),
+        (
+            "Target :: struct { host: str }\n\n",
+            "STAGING :: Target {\n  host \"staging.example.com\"\n}",
+            "STAGING",
+        ),
+        ("", "heavy :: queue { capacity 2 }", "heavy"),
+        (
+            "",
+            "work_jail :: jail {\n  read_only \"/usr\"\n}",
+            "work_jail",
+        ),
+        (
+            claude,
+            "builder :: agent(claude) {\n  model \"opus\"\n}",
+            "builder",
+        ),
+        (
+            claude,
+            "reviewer :: claude.agent(model=\"opus\")",
+            "reviewer",
+        ),
+    ];
+    for (prelude, decl, name) in rows {
+        assert_described_top_and_local(prelude, decl, name);
+    }
 }
 
 #[test]
@@ -976,47 +1003,6 @@ Target :: struct {
         panic!("a struct");
     };
     assert_eq!(decl.fields[0].description.as_deref(), Some("Tries."));
-}
-
-#[test]
-fn a_struct_constant_takes_a_description() {
-    assert_described_top_and_local(
-        "Target :: struct { host: str }\n\n",
-        "STAGING :: Target {\n  host \"staging.example.com\"\n}",
-        "STAGING",
-    );
-}
-
-#[test]
-fn a_queue_takes_a_description() {
-    assert_described_top_and_local("", "heavy :: queue { capacity 2 }", "heavy");
-}
-
-#[test]
-fn a_jail_takes_a_description() {
-    assert_described_top_and_local(
-        "",
-        "work_jail :: jail {\n  read_only \"/usr\"\n}",
-        "work_jail",
-    );
-}
-
-#[test]
-fn an_agent_block_takes_a_description() {
-    assert_described_top_and_local(
-        "import \"ai:claude\"\n\n",
-        "builder :: agent(claude) {\n  model \"opus\"\n}",
-        "builder",
-    );
-}
-
-#[test]
-fn an_agent_made_by_a_call_takes_a_description() {
-    assert_described_top_and_local(
-        "import \"ai:claude\"\n\n",
-        "reviewer :: claude.agent(model=\"opus\")",
-        "reviewer",
-    );
 }
 
 #[test]

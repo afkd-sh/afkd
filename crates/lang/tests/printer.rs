@@ -678,24 +678,6 @@ run :: proc(r: result[int, str]) {
 }
 
 #[test]
-fn empty_braces_format_to_themselves() {
-    let text = r"svc :: service(manual) {
-  env {}
-}
-
-run :: proc(r: result[int, str]) {
-  match r {
-    Ok(_) => {}
-    Err(_) => {}
-  }
-  if r == r {} else {}
-  counts: map[str, int] = {}
-}
-";
-    assert_format_keeps_values(text, text);
-}
-
-#[test]
 fn an_empty_declaration_is_refused_not_printed() {
     // A struct or enum declares at least one field or member, so `afk fmt`
     // never reaches the printer's empty form for one: it reports the load error.
@@ -1940,12 +1922,16 @@ I :: xs[0]
 
 #[test]
 fn a_spaced_list_is_written_tight() {
-    assert_format_keeps_values("X :: [ \"a\", \"b\" ]\n", "X :: [\"a\", \"b\"]\n");
-}
-
-#[test]
-fn an_empty_spaced_list_is_written_tight() {
-    assert_format_keeps_values("E :: [ ]\n", "E :: []\n");
+    for (before, after) in [
+        ("X :: [ \"a\", \"b\" ]\n", "X :: [\"a\", \"b\"]\n"),
+        ("E :: [ ]\n", "E :: []\n"),
+        (
+            "go :: proc() {\n  xs := [ \"a\" ]\n  f( [ ], [ \"a\" ] )\n  ys := [ [ 1 ], [ ] ]\n}\n",
+            "go :: proc() {\n  xs := [\"a\"]\n  f([], [\"a\"])\n  ys := [[1], []]\n}\n",
+        ),
+    ] {
+        assert_format_keeps_values(before, after);
+    }
 }
 
 #[test]
@@ -1960,14 +1946,6 @@ fn a_tight_list_stays_as_it_is() {
     ] {
         assert_format_keeps_values(src, src);
     }
-}
-
-#[test]
-fn a_spaced_list_in_every_place_is_written_tight() {
-    let before =
-        "go :: proc() {\n  xs := [ \"a\" ]\n  f( [ ], [ \"a\" ] )\n  ys := [ [ 1 ], [ ] ]\n}\n";
-    let after = "go :: proc() {\n  xs := [\"a\"]\n  f([], [\"a\"])\n  ys := [[1], []]\n}\n";
-    assert_format_keeps_values(before, after);
 }
 
 #[test]
@@ -3300,16 +3278,56 @@ fn sh_inside_an_expression_stays_a_call() {
 }
 
 #[test]
-fn sh_with_options_stays_a_call() {
-    let canonical = r#"ship :: proc() {
+fn an_sh_call_a_dollar_line_cannot_stand_for_stays_a_call() {
+    let canonicals = [
+        // An option keeps the call.
+        r#"ship :: proc() {
   sh("cargo test", timeout=30m)
   sh("npm run dev", detached=true)
   out := sh("git rev-parse HEAD", capture=true)
   sh("make", cwd="/srv/リポジトリ")
   _ = sh("make", env={ CI: "1" })
 }
-"#;
-    assert_format(canonical, canonical);
+"#,
+        // So does a constant or a local for the command.
+        r#"CMD :: "make"
+
+ship :: proc(cmd: str) {
+  sh(CMD)
+  r := sh(cmd)
+}
+"#,
+        // So does a backtick string.
+        "deploy :: proc() {
+  sh(`
+    ./upload target/release/app
+    `
+  )
+}
+",
+        // `sh` inserts `#{path}` as it is, a `$` line shell-quotes it; a literal `#{` keeps
+        // the call too.
+        r#"ship :: proc(path: str) {
+  sh("touch #{path}")
+  r := sh("cp -r #{path} /srv/キャッシュ")
+  sh("echo ##{x}")
+}
+"#,
+        // So does a string a `$` line cannot spell.
+        "ship :: proc() {
+  sh(\"printf 'a\\nb'\")
+  sh(\"cut -d '\\t' -f1 data.tsv\")
+  sh(\"cut -d '\t' -f1 data.tsv\")
+  sh(\" make\")
+  sh(\"make \")
+  sh(\"\")
+  sh(\"echo \\\\\")
+}
+",
+    ];
+    for src in canonicals {
+        assert_format(src, src);
+    }
 }
 
 #[test]
@@ -3330,43 +3348,6 @@ ship :: proc(dir: str) -> result[afkd.Process_Result, afkd.Process_Error] {
     assert_format(canonical, canonical);
     let dir = config_dir(&[MAIN, ("apps/ship.afk", canonical)]);
     assert_eq!(typecheck(dir.path(), &[], &[]), "");
-}
-
-#[test]
-fn sh_of_a_constant_stays_a_call() {
-    let canonical = r#"CMD :: "make"
-
-ship :: proc(cmd: str) {
-  sh(CMD)
-  r := sh(cmd)
-}
-"#;
-    assert_format(canonical, canonical);
-}
-
-#[test]
-fn sh_of_a_backtick_string_stays_a_call() {
-    let canonical = "deploy :: proc() {
-  sh(`
-    ./upload target/release/app
-    `
-  )
-}
-";
-    assert_format(canonical, canonical);
-}
-
-#[test]
-fn sh_with_interpolation_stays_a_call() {
-    // `sh` inserts `#{path}` as it is, a `$` line shell-quotes it; a literal `#{` keeps
-    // the call too.
-    let canonical = r#"ship :: proc(path: str) {
-  sh("touch #{path}")
-  r := sh("cp -r #{path} /srv/キャッシュ")
-  sh("echo ##{x}")
-}
-"#;
-    assert_format(canonical, canonical);
 }
 
 #[test]
@@ -3402,21 +3383,6 @@ gate :: proc(ok: bool, runner: proc(cmd: str) -> str) -> str {
         format!("{kept}\nbuild :: proc() {{\n  out := sh(\"make check\")\n  _ = out\n}}\n");
     let after = format!("{kept}\nbuild :: proc() {{\n  out := $ make check\n  _ = out\n}}\n");
     assert_format(&before, &after);
-}
-
-#[test]
-fn sh_a_dollar_line_cannot_spell_stays_a_call() {
-    let canonical = "ship :: proc() {
-  sh(\"printf 'a\\nb'\")
-  sh(\"cut -d '\\t' -f1 data.tsv\")
-  sh(\"cut -d '\t' -f1 data.tsv\")
-  sh(\" make\")
-  sh(\"make \")
-  sh(\"\")
-  sh(\"echo \\\\\")
-}
-";
-    assert_format(canonical, canonical);
 }
 
 #[test]

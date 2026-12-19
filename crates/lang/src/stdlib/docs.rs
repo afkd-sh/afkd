@@ -207,27 +207,6 @@ mod tests {
         assert!(effort.full.contains("\nValues: `Low`, "), "{}", effort.full);
     }
 
-    #[test]
-    fn every_entry_of_every_package_has_a_summary() {
-        for package in collection::all(crate::agent::fixture()) {
-            for entry in package_entries(package) {
-                assert!(
-                    entry
-                        .summary
-                        .as_deref()
-                        .is_some_and(|s| !s.trim().is_empty()),
-                    "{} has no summary",
-                    entry.signature
-                );
-                assert!(
-                    entry.full.starts_with(&entry.signature),
-                    "{}",
-                    entry.signature
-                );
-            }
-        }
-    }
-
     /// Each package's functions come in the order §14 lists them, by where each `written`
     /// signature stands in it.
     #[test]

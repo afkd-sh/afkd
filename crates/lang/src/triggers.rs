@@ -749,6 +749,7 @@ mod tests {
         .expect("valid monthly");
         assert_eq!(cfg.days, vec![1, 15]);
         assert!(cfg.last);
+        assert_eq!(cfg.ordinals, Vec::<OrdinalDayToken>::new());
         assert_eq!(cfg.at, vec![540, 1020]);
         assert_eq!(cfg.timezone, "Asia/Kolkata");
     }
@@ -776,6 +777,9 @@ mod tests {
         let err = monthly_config(&tree(vec![scalar("at", "09:00")])).unwrap_err();
         assert_eq!(err.key, "day");
         assert!(err.problem.contains("required"), "{}", err.problem);
+        // The message names both the named-ordinal and the class form of a day.
+        assert!(err.problem.contains("First_Mon"), "{}", err.problem);
+        assert!(err.problem.contains("First_Weekday"), "{}", err.problem);
     }
 
     #[test]
@@ -915,24 +919,6 @@ mod tests {
         assert_eq!(cfg.ordinals, vec![ord(OrdinalToken::Last, 4)]);
     }
 
-    /// A numeric-only config carries no ordinals: `day 1 15 Last` is a plain day list.
-    #[test]
-    fn monthly_numeric_only_config_has_no_ordinals() {
-        let cfg = monthly_config(&tree(vec![
-            list("day", &["1", "15", "Last"]),
-            scalar("at", "09:00"),
-        ]))
-        .expect("valid");
-        assert_eq!(cfg.ordinals, Vec::<OrdinalDayToken>::new());
-    }
-
-    /// The required-`day` message names the ordinal form alongside the numerics/`Last`.
-    #[test]
-    fn monthly_required_day_message_names_the_ordinal_form() {
-        let err = monthly_config(&tree(vec![scalar("at", "09:00")])).unwrap_err();
-        assert!(err.problem.contains("First_Mon"), "{}", err.problem);
-    }
-
     // --- monthly weekday class (ADR-0078) ----------------------------------
 
     /// Every ordinal word × the `Weekday` class parses, and each round-trips back
@@ -1021,14 +1007,6 @@ mod tests {
         );
     }
 
-    /// The required-`day` message names the class beside the named ordinal form, so an
-    /// empty `monthly` block points at both halves of the vocabulary.
-    #[test]
-    fn monthly_required_day_message_names_the_class() {
-        let err = monthly_config(&tree(vec![scalar("at", "09:00")])).unwrap_err();
-        assert!(err.problem.contains("First_Weekday"), "{}", err.problem);
-    }
-
     // --- hourly ------------------------------------------------------------
 
     #[test]
@@ -1067,46 +1045,19 @@ mod tests {
     }
 
     #[test]
-    fn hourly_between_needs_two_times() {
-        let err = hourly_config(&tree(vec![
-            scalar("at", ":15"),
-            list("between", &["08:00"]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "between");
-        assert!(err.problem.contains("two"), "{}", err.problem);
-    }
-
-    #[test]
-    fn hourly_between_must_be_ascending() {
-        let err = hourly_config(&tree(vec![
-            scalar("at", ":15"),
-            list("between", &["20:00", "08:00"]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "between");
-        assert!(err.problem.contains("before end"), "{}", err.problem);
-    }
-
-    #[test]
-    fn hourly_between_rejects_a_bad_time() {
-        let err = hourly_config(&tree(vec![
-            scalar("at", ":15"),
-            list("between", &["08:00", "bad"]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "between");
-        assert!(err.problem.contains("HH:MM"), "{}", err.problem);
-    }
-
-    #[test]
-    fn hourly_between_rejects_a_bad_start_time() {
-        let err = hourly_config(&tree(vec![
-            scalar("at", ":15"),
-            list("between", &["nope", "20:00"]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "between");
+    fn hourly_refuses_a_between_that_is_no_ascending_pair_of_times() {
+        let rows: [(&[&str], &str); 4] = [
+            (&["08:00"], "two"),
+            (&["20:00", "08:00"], "before end"),
+            (&["08:00", "bad"], "`bad` is not a `HH:MM` time"),
+            (&["nope", "20:00"], "`nope` is not a `HH:MM` time"),
+        ];
+        for (items, fragment) in rows {
+            let err = hourly_config(&tree(vec![scalar("at", ":15"), list("between", items)]))
+                .unwrap_err();
+            assert_eq!(err.key, "between", "{items:?}");
+            assert!(err.problem.contains(fragment), "{items:?}: {}", err.problem);
+        }
     }
 
     /// The other side of `hourly`'s cardinality: `at` and `day` **are** sequences,

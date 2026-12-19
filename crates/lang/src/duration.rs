@@ -89,56 +89,28 @@ mod tests {
     use crate::Value;
 
     #[test]
-    fn parses_a_plain_duration_as_fixed() {
-        assert_eq!(
-            parse_duration_spec("3m"),
-            Some(DurationSpec::Fixed(Duration::from_secs(180)))
-        );
-    }
-
-    #[test]
-    fn parses_a_range() {
-        assert_eq!(
-            parse_duration_spec("2m~3m"),
+    fn parse_duration_spec_reads_a_fixed_duration_or_a_glued_range() {
+        let range = |lo, hi| {
             Some(DurationSpec::Range {
-                lo: Duration::from_secs(120),
-                hi: Duration::from_secs(180),
+                lo: Duration::from_secs(lo),
+                hi: Duration::from_secs(hi),
             })
-        );
-    }
-
-    #[test]
-    fn an_inverted_range_still_parses() {
-        // Ordering is a `bounds_ok` concern, not a parse concern.
-        assert_eq!(
-            parse_duration_spec("3m~2m"),
-            Some(DurationSpec::Range {
-                lo: Duration::from_secs(180),
-                hi: Duration::from_secs(120),
-            })
-        );
-    }
-
-    #[test]
-    fn a_bad_end_is_none() {
-        assert_eq!(parse_duration_spec("2m~3x"), None);
-        assert_eq!(parse_duration_spec("xx~3m"), None);
-    }
-
-    #[test]
-    fn a_second_tilde_is_none() {
-        assert_eq!(parse_duration_spec("2m~~3m"), None);
-        assert_eq!(parse_duration_spec("2m~3m~4m"), None);
-    }
-
-    #[test]
-    fn the_dotted_range_is_no_longer_read() {
-        assert_eq!(parse_duration_spec("2m..3m"), None);
-    }
-
-    #[test]
-    fn a_plain_typo_is_none() {
-        assert_eq!(parse_duration_spec("5mss"), None);
+        };
+        let rows = [
+            ("3m", Some(DurationSpec::Fixed(Duration::from_secs(180)))),
+            ("2m~3m", range(120, 180)),
+            // Ordering is a `bounds_ok` concern, not a parse concern.
+            ("3m~2m", range(180, 120)),
+            ("2m~3x", None),
+            ("xx~3m", None),
+            ("2m~~3m", None),
+            ("2m~3m~4m", None),
+            ("2m..3m", None),
+            ("5mss", None),
+        ];
+        for (text, expected) in rows {
+            assert_eq!(parse_duration_spec(text), expected, "{text:?}");
+        }
     }
 
     #[test]
@@ -191,39 +163,6 @@ mod tests {
         .bounds_ok());
     }
 
-    /// The `ms` (millisecond) suffix the `fswatch` debounce needs (ADR-0016 §3
-    /// `500ms`) parses to a sub-second [`Duration`]; the whole-second `s`/`m`/`h`
-    /// units are unaffected (no existing config uses `ms`), and a bare `m` still
-    /// reads as minutes (the `ms` arm is checked first so it is not swallowed).
-    #[test]
-    fn ms_suffix_parses_to_milliseconds() {
-        assert_eq!(parse_duration("500ms"), Some(Duration::from_millis(500)));
-        assert_eq!(parse_duration("0ms"), Some(Duration::from_millis(0)));
-        assert_eq!(parse_duration("1500ms"), Some(Duration::from_millis(1500)));
-        // The whole-second units stay whole-second, and a bare `m` is still minutes.
-        assert_eq!(parse_duration("1s"), Some(Duration::from_secs(1)));
-        assert_eq!(parse_duration("2m"), Some(Duration::from_secs(120)));
-        assert_eq!(parse_duration("1h"), Some(Duration::from_secs(3600)));
-        // A malformed sub-second unit (not `ms`) is still rejected.
-        assert_eq!(parse_duration("5mss"), None);
-        assert_eq!(parse_duration("5us"), None);
-    }
-
-    #[test]
-    fn out_of_range_duration_is_rejected_not_overflowed() {
-        // A value that parses as a `u64` but whose `× 60` / `× 3600` would overflow must
-        // read as an invalid (out-of-range) duration — `None` — rather than panicking
-        // (debug) or silently wrapping to a tiny duration (release). `1e16 h × 3600`
-        // exceeds `u64::MAX`, as does `4e17 m × 60`.
-        assert_eq!(parse_duration("10000000000000000h"), None);
-        assert_eq!(parse_duration("400000000000000000m"), None);
-        // A representable large duration still parses (no false rejection).
-        assert_eq!(
-            parse_duration("1000000h"),
-            Some(Duration::from_hours(1_000_000))
-        );
-    }
-
     /// The lowering writes a duration value as `Value::Duration(ms).to_string()` and a
     /// settings reader reads it back with [`parse_duration`]: both ends of that trip
     /// agree on every value, sub-second, wide and at the `i64` edge.
@@ -249,16 +188,37 @@ mod tests {
     }
 
     /// The reader is the language's literal grammar, so every literal a config may
-    /// write reads, and nothing past one literal does.
+    /// write reads, and nothing past one literal does. `ms` is checked before a bare
+    /// `m`, so `500ms` is not read as minutes; a value whose `× 60` or `× 3600` would
+    /// overflow is `None` rather than a panic or a wrapped duration, while a large
+    /// representable one still reads.
     #[test]
     fn the_literal_grammar_is_the_language_s() {
-        assert_eq!(parse_duration("1h30m"), Some(Duration::from_mins(90)));
-        assert_eq!(parse_duration("1d"), Some(Duration::from_hours(24)));
-        assert_eq!(parse_duration("1_000ms"), Some(Duration::from_secs(1)));
-        for bad in [
-            "", "5", "m", "-5m", "30m1h", "1h 30m", "5m5m", "1m~3m", "日本", "5ｍ",
-        ] {
-            assert_eq!(parse_duration(bad), None, "{bad:?}");
+        let rows = [
+            ("1h30m", Some(Duration::from_mins(90))),
+            ("1d", Some(Duration::from_hours(24))),
+            ("1_000ms", Some(Duration::from_secs(1))),
+            ("500ms", Some(Duration::from_millis(500))),
+            ("0ms", Some(Duration::from_millis(0))),
+            ("1500ms", Some(Duration::from_millis(1500))),
+            ("1000000h", Some(Duration::from_hours(1_000_000))),
+            ("", None),
+            ("5", None),
+            ("m", None),
+            ("-5m", None),
+            ("30m1h", None),
+            ("1h 30m", None),
+            ("5m5m", None),
+            ("1m~3m", None),
+            ("日本", None),
+            ("5ｍ", None),
+            ("5us", None),
+            ("5mss", None),
+            ("10000000000000000h", None),
+            ("400000000000000000m", None),
+        ];
+        for (text, expected) in rows {
+            assert_eq!(parse_duration(text), expected, "{text:?}");
         }
     }
 

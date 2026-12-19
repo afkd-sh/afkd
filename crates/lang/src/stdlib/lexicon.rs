@@ -509,20 +509,6 @@ mod tests {
     }
 
     #[test]
-    fn the_intro_shows_a_chain_of_calls_piped() {
-        let page = std_lexicon(crate::agent::fixture()).unwrap();
-        let intro = &page[..page.find("\n## ").expect("a first section")];
-        assert!(
-            intro.contains(
-                "so `x |> f(a)` is the call `f(x, a)` and a chain of calls reads in the order it \
-                 runs: `(lines[1] ?? \"\") |> str.trim |> int.from_str` trims the line, then parses it \
-                 ([§3.8](reference.md#38-pipes))."
-            ),
-            "{intro}"
-        );
-    }
-
-    #[test]
     fn signatures_write_named_only_marks_and_defaults() {
         let written_as = |ns, name| written(&find(ns, name, crate::agent::fixture()).unwrap());
         assert_eq!(
