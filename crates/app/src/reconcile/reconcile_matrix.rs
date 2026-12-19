@@ -1,4 +1,4 @@
-//! The reload-staleness spec: **drift means semantic drift** (ADR-0028 amendment).
+//! The reload-staleness spec: **drift means semantic drift** (ADR-0028).
 //!
 //! `ctrl+r` marks a running service *stale* when its [`EffectiveDef`](super::EffectiveDef)
 //! drifted, and the only cure for a stale service is a restart: `on_stop`, a fresh
@@ -34,16 +34,15 @@ use crate::testconfig::reload_src;
 
 /// [`super::reconcile`] under the **production** schema — the `BuiltinSchema` the reload
 /// wiring passes, which declares each provider's duration keys. The whole matrix reconciles
-/// through this shim, so a row stays about drift rather than about the declaration seam; the
-/// two tests that are *about* the seam call `super::reconcile` with their own schema.
+/// through this shim, so a row stays about drift rather than about the declaration seam.
 fn reconcile(old: &ConfigOfRecord, new: &Config, running: &HashSet<String>) -> Reconcile {
     super::reconcile(old, new, running, &BuiltinSchema)
 }
 
 /// [`super::behaves_the_same`] under the production schema — the reload's "Config unchanged"
 /// notion, which canonicalizes provider-declared durations. The matrix asserts equality
-/// through this rather than the narrower [`semantically_eq`], because the `duration_millis`
-/// style axis rewrites an opaque trigger scalar that is span-equal only after canonicalization.
+/// through this rather than the narrower [`afkd_lang::semantically_eq`], so a row holds the
+/// verdict the reload itself reaches.
 fn behaves_the_same(a: &Config, b: &Config) -> bool {
     super::behaves_the_same(a, b, &BuiltinSchema)
 }
@@ -60,7 +59,7 @@ fn all_running(old: &Config) -> HashSet<String> {
 /// The primitive the whole matrix is built from. It carries the two things no fixture may
 /// break, whatever the run state: the adopted corner stays empty (it has its own tests),
 /// and `stale ⊆ changed` — the containment the autostart-blind projection preserves by
-/// construction, asserted here on every row and every property case anyway.
+/// construction, asserted here on every row anyway.
 fn drift_at(old: &Config, new: &Config, running: &HashSet<String>) -> (Vec<String>, Vec<String>) {
     let cor = ConfigOfRecord {
         config: old.clone(),
@@ -106,8 +105,9 @@ fn drift_sets(old: &Config, new: &Config) -> (Vec<String>, Vec<String>) {
 /// [`drift_sets`] plus the equality that holds for every semantic edit **but `autostart`**:
 /// a running service whose definition drifted is stale. Returns the drifted names, sorted.
 ///
-/// The carve-out is [`autostart_is_changed_but_never_stale`]'s; every other row goes
-/// through here, so the exception cannot silently widen to a second field.
+/// The carve-out is `reconcile`'s own "autostart flipped on a running service" row; every
+/// row of this module goes through here, so the exception cannot silently widen to a second
+/// field.
 fn drift_between(old: &Config, new: &Config) -> Vec<String> {
     let (changed, stale) = drift_sets(old, new);
     assert_eq!(
@@ -252,11 +252,11 @@ other :: service(manual) {
 #[test]
 fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
     // One row per reach edge. In [`A3_V2`]: an agent reached only through a called proc
-    // (the live miss: `aa`'s timeout doubled), one sent to by a service's own slot, one
-    // held in a local and one passed as an argument; a sandbox entered by a `with` inside a
-    // called proc and one named by the `jail` key; a proc a service calls, directly or
-    // as `consult`. Then a proc value called through a loop variable, and a struct constant's
-    // proc field called through the constant. An agent nothing reaches drifts nothing.
+    // (`aa`'s timeout doubled), one sent to by a service's own slot, one held in a local and
+    // one passed as an argument; a sandbox entered by a `jailed` block inside a called proc
+    // and one named by the `jail` key; a proc a service calls, directly or as `consult`. Then a
+    // proc value called through a loop variable, and a struct constant's proc field called
+    // through the constant. An agent nothing reaches drifts nothing.
     let model = |agent: &str, from: &str, to: &str| {
         (
             format!("{agent} :: agent(claude) {{ model \"{from}\" }}"),

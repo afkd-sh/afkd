@@ -4364,7 +4364,7 @@ mod tests {
                 findings.map(str::to_owned).to_vec()
             )]
         );
-        // The line `afk cloud`'s row says is the first finding's, as before.
+        // The line `afk cloud`'s row says is the first finding's.
         assert_eq!(
             machine.status().fault,
             Some(format!("develop does not run: {}", findings[0]))

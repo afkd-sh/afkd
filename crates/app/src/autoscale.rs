@@ -1282,8 +1282,8 @@ mod tests {
         }
         "#;
 
-    /// The config at fault: the same `on` pool, on a **paused** lane. The lane admits
-    /// nothing, so every run parks at its door.
+    /// The same `on` pool as [`POOLED`], on a lane of capacity 0. The lane admits nothing, so
+    /// every run parks at its door.
     const HELD: &str = r#"import "afkd"; import "svc:interval"
 
         hold :: queue { capacity 0 }
@@ -1564,8 +1564,8 @@ mod tests {
                 ),
                 Some(Action::Retire(1)),
             ),
-            // The whole shape of the fault: one copy at a door that admits nothing holds the
-            // mint, since another copy would only join the same line one deeper.
+            // A copy at a door that admits nothing holds the mint, since another copy would
+            // only join the same line one deeper.
             (
                 "a base waiting with a run due grows for nobody",
                 pool_with(&[(0, Member::Queued)]),
@@ -1849,7 +1849,7 @@ mod tests {
         // bases carrying an underscore and a digit — then the shapes that are *not* this
         // pool's copies: another service, the bare family name, a non-digit tail, an
         // empty tail, a non-canonical `.01`, a deeper suffix that belongs to another base,
-        // an index past the cap, and v1's retired `+1` spelling.
+        // an index past the cap, and a `+1` suffix.
         for base in [
             "bosse.0",
             "ops.bosse.0",
@@ -2646,13 +2646,12 @@ mod tests {
         assert_eq!(copy.env.len(), base.env.len());
     }
 
-    /// The shape at fault: a pooled groomer beside a plain
-    /// builder and a longer-named third service — mixed trigger kinds, package-qualified
-    /// names, and a pooled base whose name is **shorter** than the daemon's longest,
-    /// which is the column a copy has to pad up to. Every trigger builds hermetically
-    /// (ADR-0010). The packages sort, import and declare in one order, so config order is
-    /// `selfdev.discuss.0`, `selfdev.implement`, `ship.nightly_release` however the loader
-    /// walks them.
+    /// A pooled groomer beside a plain builder and a longer-named third service — mixed
+    /// trigger kinds, package-qualified names, and a pooled base whose name is **shorter**
+    /// than the daemon's longest, which is the column a copy has to pad up to. Every trigger
+    /// builds hermetically (ADR-0010). The packages sort, import and declare in one order, so
+    /// config order is `selfdev.discuss.0`, `selfdev.implement`, `ship.nightly_release`
+    /// however the loader walks them.
     const BOARD: [(&str, &str); 3] = [
         ("daemon.afk", "\n\nimport \"selfdev\"\nimport \"ship\"\n"),
         (
@@ -3377,10 +3376,8 @@ mod tests {
         }
     }
 
-    /// On the real supervisor: a pool whose services wait on a lane declared `capacity 0`
-    /// stays one copy wide. Were a waiting copy folded `Busy`, the tick would mint
-    /// another, whose first beat parks at the same door, until the pool stood at ten
-    /// copies with nothing running.
+    /// A pool on a lane declared `capacity 0` never grows: a held run parks in
+    /// `acquire_notifying` as `Queued`, not `Busy`, so the tick mints no `bosse.1`.
     ///
     /// The lane here is genuinely shut: [`PoolRun`] builds through [`crate::build_first`],
     /// so the `hold` lane is a real [`QueueRegistry`] slot of capacity 0 and the run below
@@ -3388,8 +3385,6 @@ mod tests {
     /// siblings — `every "1h"` plus [`ServiceControl::Run`] instead of a beat, so nothing
     /// runs on its own — and the assertions are read **synchronously after `tick()`
     /// returns**, since the mint is committed under the pool lock inside `tick`.
-    ///
-    /// **Red on `master`**: the wait folds `Busy` there, and the first tick mints `bosse.1`.
     #[test]
     fn a_pool_on_a_shut_lane_never_grows() {
         let home = tempfile::TempDir::new().unwrap();
@@ -3429,7 +3424,7 @@ mod tests {
         run.wait_for("queued:bosse.0:hold");
         run.wait_member("`bosse.0` to fold queued", "bosse.0", 0, folded_queued);
 
-        // The assertion: tick as often as a daemon does, and the pool holds.
+        // Tick three times: the pool holds at the base alone.
         for _ in 0..3 {
             run.autoscale.tick();
         }

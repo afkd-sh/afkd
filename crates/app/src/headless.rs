@@ -2497,11 +2497,11 @@ mod tests {
     #[test]
     fn reload_requested_after_draining_is_refused_and_not_queued() {
         // A body's `afkd.reload()` enqueues onto the SAME coalescing reload channel a
-        // SIGHUP / the wire `reload` feed. Once the daemon crosses its drain edge (ADR-0026,
-        // 2026-10-07) it is answered with the refusal instead of queued — the restart reads
-        // the config anyway, and the body that asked must not hear "queued". Each reader
-        // reports back over a channel, so a missing enqueue fails on the timeout instead of
-        // hanging the test.
+        // SIGHUP / the wire `reload` feed. Once the daemon crosses its drain edge (ADR-0026)
+        // it is answered with the refusal instead of queued — the restart reads the config
+        // anyway, and the body that asked must not hear "queued". Each reader reports back
+        // over a channel, so a missing enqueue fails on the timeout instead of hanging the
+        // test.
         let listener = Arc::new(SignalListener::install().expect("install"));
         let reporter = HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
@@ -3044,7 +3044,8 @@ mod tests {
     /// of a set — and the two that must not drift are the awkward ones: `lun.sweep` names a
     /// wide emoji and sits in another package's queue lane, and `keeper` names **no**
     /// description at all, so it renders the no-`About`-band card a real config is mostly
-    /// made of.
+    /// made of. `None` is a service with no `description` line, the one an operator adds a
+    /// description to.
     fn cosmetic_fixture(description: Option<&str>) -> Tree {
         let description_line = description.map_or_default(|d| format!(r#"description "{d}""#));
         vec![
@@ -3111,11 +3112,12 @@ mod tests {
 
     #[test]
     fn a_cosmetic_only_edit_behaves_the_same_but_drifts_the_wire() {
-        // The second question is the whole fix: the card really did change, and
-        // `wire_drift` is what sees it, which is what keeps a re-worded service off the 🕸️
-        // stale path. The other direction pins what the earlier side renders: the empty
-        // string that is the info view's "no `About` band" key, or the sentence it
-        // carried.
+        // Adding or re-wording a `description` leaves the config *behaving* identically —
+        // `StripSpans` zeroes the field — so the reload's first question answers "no-op". The
+        // second question sees that the card changed: `wire_drift` reports it, which keeps a
+        // re-worded service off the 🕸️ stale path. The other direction pins what the
+        // earlier side renders: the empty string that is the info view's "no `About` band"
+        // key, or the sentence it carried.
         let rows = [
             (
                 "an added description",
@@ -3429,10 +3431,10 @@ mod tests {
     // per-service `ReportHandle` the build path stamps onto the trigger, so recording both
     // catches a future split between them.
 
-    /// The one fixture both halves build from, shaped like a real config rather than a
-    /// placeholder: services in a **package** on **jittered range** intervals, which is
-    /// exactly the service that was observed silent (`lun::refine`, `every 1m~3m`), plus a
-    /// fixed-cadence sibling so the countdown is asserted over more than one trigger shape.
+    /// The one fixture both halves build from: a service in a **package** on a **jittered
+    /// range** interval (`lun::refine`, `every 1m~3m`), the shape whose countdown must still
+    /// reach a client, plus a fixed-cadence sibling so the countdown is asserted over more
+    /// than one trigger shape.
     fn namespaced_fixture() -> Tree {
         vec![
             ("daemon.afk", "\n\nimport \"lun\"\n".to_owned()),
@@ -3496,7 +3498,7 @@ mod tests {
 
     /// The recipes a **reload** hands the supervisor for `src`, built with `observer` as the
     /// build path's reporter. The config-of-record starts empty, so every service in `src`
-    /// reconciles as *added* — the reload-added case the fan-out bug was about.
+    /// reconciles as *added* — the reload-added case whose report fan-out the tests pin.
     fn reload_recipes(files: &Tree, observer: &Arc<dyn Reporter>) -> Vec<SupervisedService> {
         let (_dir, path) = write_tree(files);
         let daemon = Arc::new(DaemonLog::disabled());
@@ -3595,8 +3597,10 @@ mod tests {
         );
     }
 
-    /// A sibling service is always present so "the changed one" is picked out of a set
-    /// rather than being the whole config.
+    /// A service in a package whose `on_start` is a long shell one-liner guarded by a `||`
+    /// fallback, parameterised on the two axes the reload tests vary: the resolved `autostart`
+    /// and the `on_start` command that drifts. A sibling service is always present so "the
+    /// changed one" is picked out of a set rather than being the whole config.
     fn drift_fixture(autostart: bool, init: &str) -> Tree {
         vec![
             ("daemon.afk", "\n\nimport \"infra\"\n".to_owned()),

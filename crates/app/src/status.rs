@@ -529,8 +529,8 @@ mod tests {
         // cleared once the run completes.
         assert_eq!(svc["busy_ms"], 1500);
         assert!(svc["run_started_ms"].is_null());
-        // ADR-0083 §1.4 renamed the run keys with no alias (ADR-0069): the retired spellings
-        // are gone from the document, not written beside the new ones.
+        // Check that each run key stands under its one name: no alias such as `fires`,
+        // `last_fire` or `fire_started_ms` is written beside it (ADR-0069).
         for retired in ["fires", "last_fire", "fire_started_ms"] {
             assert!(
                 svc.get(retired).is_none(),

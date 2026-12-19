@@ -3254,11 +3254,11 @@ mod tests {
 
     #[test]
     fn a_force_abandon_persists_the_poison_onto_the_snapshot_until_the_reclaim() {
-        // Blocking #2 (daemon half): `service_abandoned` broadcasts the live
-        // `ServiceCrashed { poisoned: true }` edge AND makes the poison **durable** on the
-        // stored entry, so a client attaching *after* the abandon (the reconnect case) reads
-        // `state: "crashed"` + `poisoned: true` from the snapshot — not a plain re-armable
-        // crash. Without the persisted field a reconnect would drop the poison.
+        // `service_abandoned` broadcasts the live `ServiceCrashed { poisoned: true }` edge AND
+        // makes the poison **durable** on the stored entry, so a client attaching *after* the
+        // abandon (the reconnect case) reads `state: "crashed"` + `poisoned: true` from the
+        // snapshot — not a plain re-armable crash. Without the persisted field a reconnect
+        // would drop the poison.
         //
         // …and it is durable, not permanent: the `ServicePaused { paused: true }` reclaim —
         // which a poisoned service reaches only when its abandoned thread finally joins —
@@ -5191,8 +5191,8 @@ mod tests {
         // The boot seed of `Last Activity`: a free function over the run dirs — no
         // `SocketHost`, no registry, no lock (its result is *moved* into `Inner`, so a
         // regression that reads under the lock is compile-visible) — keyed by each service's
-        // newest **real** run's own last-write age, not the boot instant (or a service
-        // reads the restart instead). One
+        // newest **real** run's own last-write age, not the boot instant, so a service that
+        // last ran hours before a restart does not read the restart as its last activity. One
         // planted disk, one call:
         //   - `web`: the run grammar's `-<ms>` conflict segment sorts a same-second conflict
         //     *before* the earlier natural name, so the pick is by mtime, not name; and the
@@ -5381,11 +5381,11 @@ mod tests {
 
     #[test]
     fn the_boot_lifecycle_narration_does_not_re_anchor_the_seed() {
-        // The decided rule (ADR-0030 amendment): `Last Activity` is the age of a service's last
-        // output **from a run**. At boot each service opens an init-lifecycle run, and a
-        // sandboxed one writes its tree into it — an emit, on the very sinks that stamp the map. If
-        // that counted, the disk seed would be overwritten by the restart instant for every
-        // sandboxed service and only the blank rows would be fixed, not the misreporting ones.
+        // ADR-0030: `Last Activity` is the age of a service's last output **from a run**. At
+        // boot each service opens an init-lifecycle run, and a sandboxed one writes its tree
+        // into it — an emit, on the very sinks that stamp the map. If that counted, the
+        // restart instant would overwrite the disk seed of every sandboxed service, and its
+        // `Last Activity` would read the boot rather than its last run.
         // `init`/`cleanup` emit no run-boundary events, so `run_started_at` is the seam.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
@@ -5478,7 +5478,7 @@ mod tests {
         }
 
         // Second beat: a *different* fresh interval runs a *second* frame — the push
-        // re-arms every beat, not once (the freeze-at-`0s` bug's fix).
+        // re-arms every beat, not once, so a client's countdown never freezes at `0s`.
         observer.service_next_run("web", Some(Duration::from_secs(18)));
         match client.read::<Frame>() {
             Frame::Event(Event::ServiceNextRun { service, next_ms }) => {
@@ -5761,10 +5761,10 @@ mod tests {
 
     #[test]
     fn a_control_command_while_quitting_reaches_the_supervisor_and_a_refusal_answers_it() {
-        // ADR-0026 (2026-10-07): a quit serves or refuses each verb per service, so the host
-        // does not refuse operator commands outright — the command reaches the supervisor,
-        // and when the supervisor refuses it (that service's quit stage has begun) the
-        // issuing client is told why with `Meta::ControlRefused`.
+        // ADR-0026: a quit serves or refuses each verb per service, so the host does not
+        // refuse operator commands outright — the command reaches the supervisor, and when the
+        // supervisor refuses it (that service's quit stage has begun) the issuing client is
+        // told why with `Meta::ControlRefused`.
         let (host, path, rx, _dir) = started(&["afkd.develop.1"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut client = TestClient::connect(&path);
@@ -5867,13 +5867,13 @@ mod tests {
 
     #[test]
     fn a_draining_daemon_answers_read_only_queries_and_lanes_but_refuses_a_reload() {
-        // The drain guard (ADR-0026, 2026-10-07). A read-only query has nothing to drop, and
-        // "what is it doing / what has it run / can this host still run it / would this
-        // config still load?" are fair questions of a daemon that is winding down — so all
-        // four are answered ahead of the guard, the drain visible in the status document's
-        // own states. A quit stops services band by band, so a lane whose band has not been
-        // reached still runs work: the lane verb is served and broadcast. `Ctrl-R` is the one
-        // verb refused outright — no reconcile runs against a draining supervisor.
+        // The drain guard (ADR-0026). A read-only query has nothing to drop, and "what is it
+        // doing / what has it run / can this host still run it / would this config still
+        // load?" are fair questions of a daemon that is winding down — so all four are answered
+        // ahead of the guard, the drain visible in the status document's own states. A quit
+        // stops services band by band, so a lane whose band has not been reached still runs
+        // work: the lane verb is served and broadcast. `Ctrl-R` is the one verb refused
+        // outright — no reconcile runs against a draining supervisor.
         use std::sync::atomic::AtomicUsize;
 
         let home = tempfile::tempdir().unwrap();
@@ -7696,7 +7696,7 @@ mod tests {
 
     #[test]
     fn a_backed_up_client_loses_log_and_trace_frames_but_an_event_reclaims_it() {
-        // §3 asymmetry, the crux (ADR-0027, ADR-0068 decision 4). The deep `CLIENT_QUEUE`
+        // §3 asymmetry, the crux (ADR-0027, ADR-0068 §4). The deep `CLIENT_QUEUE`
         // softens the event prune, so an alive-but-behind client survives a *transient*
         // backlog. Once its queue is genuinely full, a log or trace frame is dropped and the
         // client keeps its slot — those classes are lossy, and the fold reconciles the loss —
@@ -7796,7 +7796,7 @@ mod tests {
         }
     }
 
-    // --- The served run-tree backfill (ADR-0068 decision 5, remote amendment) ------------
+    // --- The served run-tree backfill (ADR-0068 §5) --------------------------------------
 
     /// Plants one service's persisted run under a fresh runs base and returns the base — the
     /// disk a served backfill reads. The body is the shared adversarial fixture
@@ -8454,12 +8454,12 @@ mod tests {
 
     #[test]
     fn flapping_pressure_still_writes_one_pair_of_lines() {
-        // Observed, not imagined: a daemon under `ulimit -n 64` taking a 120-connection
-        // burst does NOT fail steadily — it sits exactly at the ceiling, where every
-        // `STOP_POLL` slice frees one fd, serves one connection and fails the next. A
-        // counter alone therefore reads that as a run of length 1 over and over, and the
-        // edge trigger writes a `deferred`/`recovered` pair per slice (measured: 40 lines
-        // in one second). `ACCEPT_RECOVERY_QUIET` is what makes the run one run.
+        // A daemon under `ulimit -n 64` taking a 120-connection burst does NOT fail
+        // steadily — it sits exactly at the ceiling, where every `STOP_POLL` slice frees one
+        // fd, serves one connection and fails the next. A counter alone reads that as a run
+        // of length 1 over and over, and the edge trigger would write a `deferred`/`recovered`
+        // pair per slice, dozens of lines a second. `ACCEPT_RECOVERY_QUIET` is what makes the
+        // run one run.
         let (shared, home, control, _rx, triggers) = accept_loop_fixture();
         let mut script = Vec::new();
         for _ in 0..6 {

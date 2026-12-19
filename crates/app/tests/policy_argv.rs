@@ -297,15 +297,14 @@ fn command_dirs() -> SpawnDirs {
 
 #[test]
 fn the_scratch_dir_is_bound_only_when_the_policy_names_it() {
-    // ADR-0011 §4.3 amendment: a `read_write "@{run:scratch_dir}"` grant survives config
-    // load as a literal ref (loading adds it to every declared sandbox); the composer
-    // late-binds it against the run's run context, so it reaches `bwrap` as a
-    // `--bind <resolved>` of the real scratch dir — never the literal `@{run:…}` text. The
-    // deterministic half of the live pair: the composer adds no scratch path of its own,
-    // so a stack without the reference, which only a hand-built one can be, produces NO
-    // bind for it, even though `scratch_dir` is right there in the run context. Either way
-    // the working dir, which no grant reaches, is an empty unwritable dir, not a bind. Same
-    // fixture; only the policy differs.
+    // ADR-0011 §4.3: a `read_write "@{run:scratch_dir}"` grant survives config load as a
+    // literal ref (loading adds it to every declared sandbox); the composer late-binds it
+    // against the run's run context, so it reaches `bwrap` as a `--bind <resolved>` of the
+    // real scratch dir — never the literal `@{run:…}` text. The composer adds no scratch path
+    // of its own, so a stack without the reference, which only a hand-built one can be,
+    // produces NO bind for it, even though `scratch_dir` is right there in the run context.
+    // Either way the working dir, which no grant reaches, is an empty unwritable dir, not a
+    // bind. Same fixture; only the policy differs.
     for (grant, named) in [("@{run:scratch_dir}", true), ("/repo", false)] {
         let argv = argv(
             &stack(&[("network", list(&[])), ("read_write", scalar(grant))]),
