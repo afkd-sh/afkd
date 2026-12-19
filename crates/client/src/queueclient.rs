@@ -1,4 +1,4 @@
-//! `afk queue [NAME] [CAPACITY]`: the scripted twin of the dashboard's `+`/`-`. The two read
+//! `afk queue [LANE] [CAPACITY]`: the scripted twin of the dashboard's `+`/`-`. The two read
 //! forms send one `Command::Lanes` and read the daemon's own answer, its lane table, every
 //! declared lane at its live capacity, a drain in progress included, so the client never reads
 //! the attach snapshot, whose size no cap bounds. A lane only `with queue(…)` blocks reach is
@@ -129,7 +129,7 @@ impl Lanes {
 }
 
 /// Dials `target`, reads its lane table, and sets the lane `written` names to `capacity`,
-/// reading the daemon's broadcast: the round trip of `afk queue NAME N`. `Err` is why the
+/// reading the daemon's broadcast: the round trip of `afk queue LANE N`. `Err` is why the
 /// command never reached the daemon.
 fn request_capacity(target: &mut Target, written: String, capacity: u32) -> Result<Report, String> {
     let mut lanes = request_lanes(target)?;

@@ -1,4 +1,4 @@
-//! End-to-end **queue verb** tests (ADR-0079 §2e): `afk queue [NAME] [CAPACITY]` driven as a
+//! End-to-end **queue verb** tests (ADR-0079 §2e): `afk queue [LANE] [CAPACITY]` driven as a
 //! real process against a real daemon over a real socket and a real TCP bind.
 //!
 //! The sibling of `e2e_control.rs`, and it shares that suite's observables: the process's own
@@ -220,7 +220,7 @@ fn a_bad_capacity_refuses_before_anything_dials() {
     let dir = tree("", &one_holder());
     let expected = format!(
         "afk: queue capacity must be a whole number from 0 to {max}: \
-         afk queue NAME [0-{max}]",
+         afk queue LANE [0-{max}]",
         max = afkd_lang::MAX_QUEUE_CAPACITY
     );
     for capacity in ["33", "three", "2.5", ""] {

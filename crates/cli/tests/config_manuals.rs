@@ -5641,19 +5641,38 @@ fn llms_command_words(block: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The command words the **binary's own** `--help` lists, read out of its `COMMANDS`
-/// section — the same left-column-of-the-row idiom `render.rs`'s unit tests use. Anchored
-/// on the header *line*, since the `USAGE` block above points at the section by name.
-fn help_command_words(help: &str) -> BTreeSet<String> {
-    let section = help
-        .split("\nCOMMANDS\n")
+/// The `COMMANDS` section of a help screen, up to its `OPTIONS` header. Anchored on the
+/// header *line*, since the `USAGE` block above points at the section by name.
+fn help_commands_section(help: &str) -> &str {
+    help.split("\nCOMMANDS\n")
         .nth(1)
-        .and_then(|s| s.split("\nOPTIONS\n").next())
-        .expect("the help screen has a COMMANDS section");
-    section
+        .and_then(|rest| rest.split("\nOPTIONS\n").next())
+        .expect("the help screen has a COMMANDS section")
+}
+
+/// The command words the **binary's own** `--help` lists, read out of its `COMMANDS`
+/// section — the same left-column-of-the-row idiom `render.rs`'s unit tests use.
+fn help_command_words(help: &str) -> BTreeSet<String> {
+    help_commands_section(help)
         .lines()
         .filter_map(|line| line.split_whitespace().next())
         .map(str::to_owned)
+        .collect()
+}
+
+/// The label of each row of the `COMMANDS` section of a help screen: the row, indent
+/// dropped, cut at its first two-space gutter, so `trace RUN` and `jail-net NETWORK --
+/// PROGRAM…` come whole where [`help_command_words`] keeps only their first word.
+fn help_command_labels(help: &str) -> Vec<String> {
+    help_commands_section(help)
+        .lines()
+        .map(str::trim)
+        .filter(|row| !row.is_empty())
+        .map(|row| {
+            row.split_once("  ")
+                .map_or(row, |(label, _)| label)
+                .to_owned()
+        })
         .collect()
 }
 
@@ -6182,6 +6201,57 @@ fn llms_txt_lists_every_command_the_help_screen_lists() {
         real.difference(&listed).collect::<Vec<_>>(),
         listed.difference(&real).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn the_cli_page_tabulates_every_help_row_by_its_label() {
+    // The commands table holds a row for each COMMANDS row of each help screen, spelt as the
+    // screen spells it, placeholders and all: `trace RUN` against the page's `trace [PATH]`,
+    // or `jail-net NETWORK -- PROGRAM…` against the screen's bare `PROGRAM`, is red here, so
+    // the two cannot drift apart unseen. An alternation, `cloud [join|leave]`, is held to the
+    // row of its bare word and to a row for each alternative.
+    let dir = dir_with_config(NEUTRAL);
+    let table: Vec<String> = section(CLI_MD, "The commands")
+        .lines()
+        .skip_while(|line| !line.starts_with('|'))
+        .take_while(|line| line.starts_with('|'))
+        .map(str::to_owned)
+        .collect();
+    let tabulated = |prefix: &str| table.iter().any(|row| row.starts_with(prefix));
+
+    for (binary, help) in [
+        ("afk", run_subcommand_args(dir.path(), &["--help"])),
+        ("afkd", run_daemon_args(dir.path(), &["--help"])),
+    ] {
+        assert_eq!(help.status.code(), Some(0), "`{binary} --help` exits 0");
+        let labels = help_command_labels(&String::from_utf8_lossy(&help.stdout));
+        assert!(
+            labels.len() >= 4,
+            "`{binary} --help` yields only {labels:?} — the scrape is not reaching COMMANDS"
+        );
+        for label in labels {
+            let wanted: Vec<String> = match label.split_once(" [").filter(|_| label.contains('|')) {
+                Some((word, alternation)) => {
+                    let mut wanted = vec![format!("| `{binary} {word}` |")];
+                    wanted.extend(
+                        alternation
+                            .trim_end_matches(']')
+                            .split('|')
+                            .map(|alternative| format!("| `{binary} {word} {alternative}")),
+                    );
+                    wanted
+                }
+                None => vec![format!("| `{binary} {label}` |")],
+            };
+            for prefix in wanted {
+                assert!(
+                    tabulated(&prefix),
+                    "`{binary} --help` lists `{label}`, but docs/cli.md's commands table has no \
+                     row starting {prefix:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

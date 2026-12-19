@@ -67,10 +67,10 @@ types `afk` and the machine runs `afkd`:
 | `afk uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root, and its state directory. |
 | `afk self-uninstall` | nothing | Removes everything afkd left on this machine, asking per item, and keeps your configuration unless told otherwise. |
 | `afk self-update` | nothing | Replaces this `afk` and the `afkd` beside it, as a pair at one version, with the newest release binaries of their channel, nightly or stable, after checking each checksum. `--nightly` or `--stable` moves them to that channel. |
-| `afk trace [PATH]` | a run or a service to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
+| `afk trace RUN` | a run or a service to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
 | `afkd tool-proxy SOCKET` | the socket of a tool server | The bridge afkd starts for an agent given procs as tools: its CLI runs it as an MCP server. Not one you run by hand. |
 | `afkd jail-net NETWORK -- PROGRAM…` | a jail's network and what it runs | The launcher every jail starts through: it raises the network walls and runs the program behind them. Not one you run by hand. |
-| `afkd jail-connect HOST PORT` | a listed name and port | The bridge a confined `ssh` reaches a listed name through, as its `ProxyCommand`. |
+| `afkd jail-connect HOST PORT` | a listed name and port | The bridge a confined `ssh` reaches a listed name through, as its `ProxyCommand`. Not one you run by hand. |
 | `afkd jail-eval SETUP…` | a jail's setup | The process a jail's code runs in: the daemon starts it under the jail's confinement and sends it the block over a socket. Not one you run by hand. |
 | `afk start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afk stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
@@ -78,14 +78,14 @@ types `afk` and the machine runs `afkd`:
 | `afk run SERVICE` | one service name | Runs an armed service now, once. |
 | `afk stop --abandon SERVICE` | one service name | Abandons a service wedged in a stop. |
 | `afk reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
-| `afk queue [NAME] [CAPACITY]` | an optional lane, an optional capacity | Lists a daemon's queue lanes, reads one lane's capacity, or sets it for as long as the daemon lives. |
+| `afk queue [LANE] [CAPACITY]` | an optional lane, an optional capacity | Lists a daemon's queue lanes, reads one lane's capacity, or sets it for as long as the daemon lives. |
 | `afk fmt [PATH...]` | files, directories, or `-` | Rewrites `.afk` files in the one canonical style, in place; with `--check`, only lists the ones that would change. |
 | `afk cloud` | nothing | Says which organization on app.afkd.sh this machine is joined to, as which machine and in which configurations, and what its daemon runs, or that it runs its own files. |
 | `afk cloud join [--key KEY]` | an optional join key | Joins this machine to an organization, by a link a person opens or with the organization's join key. |
 | `afk cloud leave` | nothing | Takes this machine out of its organization and deletes its credential. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
-config (`~/.config/afkd/daemon.afk`). At most one positional argument is accepted:
+config (`~/.config/afkd/daemon.afk`), `doc` apart. At most one positional argument is accepted:
 a second one is a usage error, and so is any positional at all after `status`,
 `top`, `plugins`, `reload`, `self-uninstall` or `self-update`, which act on the whole directory or on
 a named daemon rather than on one file. `runs` takes one optional positional too, but a
@@ -97,12 +97,18 @@ package other than `main`) — and omitting it is a usage error.
 names neither a service nor a file.
 `queue` takes **two** positionals, both optional — a lane
 and the capacity to set it to — and a third value there is a usage error like
-any other surplus. `fmt` is the other exception: it takes **any number** of paths, and
-none at all means the current directory.
-The three plugin verbs take the one positional too, and are the only commands whose
-positional is neither a config file nor a service: `install` takes a **required**
+any other surplus. `fmt`, `test` and `doc` are the other exceptions. `fmt` takes **any
+number** of paths, and none at all means the current directory. `test` takes an optional
+path, its first word when that ends in `.afk`, then **any number** of test names. `doc` takes an
+optional path, then a package, then an optional name: its first word is the path only when
+it looks like one, as [`afk doc`](#afk-doc-path-package-name--look-a-name-up) says, and a
+word past the name is a usage error. Unlike the other commands, `doc` with no path reads the
+**current directory**, not the default config.
+The three plugin verbs take the one positional too, and theirs is neither a config
+file nor a service: `install` takes a **required**
 source, `uninstall` a **required** plugin name, and `update` an optional one — omit it
-and every installed plugin is swept. `tool-proxy` takes one **required** positional, the
+and every installed plugin is swept. `trace` takes one **required** positional, the run
+or the service to render. `tool-proxy` takes one **required** positional, the
 socket of the tool server afkd opened for an agent. `cloud` takes one optional positional,
 an action word, `join` or `leave`, and nothing beyond it; omit it and `cloud` says which
 organization the machine is in.
@@ -874,7 +880,7 @@ lists once. Run a local `afk runs` with the daemon's `$TMPDIR` to see these runs
 remote one reads the daemon's own.
 
 The `SERVICE` and `RUN` cells concatenate into the argument
-[`afk trace`](#afk-trace-path--re-render-a-run) takes, so reading a run's
+[`afk trace`](#afk-trace-run--re-render-a-run) takes, so reading a run's
 tree is a copy of two columns:
 
 ```sh
@@ -1164,7 +1170,7 @@ name, which starts as its `autostart` says, until you stop the orphan with `afk 
 block's `listen` and `password` — the daemon holds the endpoint it bound at startup,
 and says so in its log rather than changing nothing silently.
 
-### `afk queue [NAME] [CAPACITY]` — read or set a lane's capacity
+### `afk queue [LANE] [CAPACITY]` — read or set a lane's capacity
 
 The seventh verb, and the scripted twin of the dashboard's `+` / `-`: it reads how
 many runs a [queue](configuration.md#queues) lane admits at once — its capacity — and
@@ -1230,7 +1236,7 @@ services' band of the quit is reached. A number that is not a whole number from 
 back a capacity nobody asked for:
 
 ```text
-afk: queue capacity must be a whole number from 0 to 32: afk queue NAME [0-32]
+afk: queue capacity must be a whole number from 0 to 32: afk queue LANE [0-32]
 ```
 
 ### `afk plugins` — what is installed
@@ -1778,7 +1784,7 @@ transcript above. Restart it yourself to
 move it to the new one. The bridge a daemon starts for an agent's tools, `afkd
 tool-proxy`, ends with its agent and is left alone.
 
-### `afk trace [PATH]` — re-render a run
+### `afk trace RUN` — re-render a run
 
 A kept run — a failed one, or every run of a `keep_runs Always` service — has a
 `trace.jsonl` beside its `run.log`, and a run still in flight under `keep_runs
@@ -1839,7 +1845,7 @@ exits when the server closes. It reads no config and asks no daemon. A socket no
 listens on exits `1`, `afkd: cannot reach the tool server at <path>: <why>`; no socket at
 all prints a usage line and exits `2`.
 
-### `afkd jail-net` and `afkd jail-connect` — a jail's network
+### `afkd jail-net NETWORK -- PROGRAM…` and `afkd jail-connect HOST PORT` — a jail's network
 
 Every confined step starts through `afkd jail-net`, which the daemon puts in front of
 `bwrap` with the jail's network lists, one per jail of the stack ([the
@@ -2560,7 +2566,7 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afk top`, `afk status`, `afk doctor`, `afk validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afk @orion top` and `afk top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `self-update`, `cloud`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The four verbs that read and write this host's own plugins root, `plugins`, `install`, `update` and `uninstall`, then `lint`, which reads this host's config files, `self-uninstall` and `self-update`, and `cloud`, which joins this machine to an organization, say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
+| `@host[:port]` | `afk top`, `afk status`, `afk runs`, `afk queue`, `afk validate`, `afk doctor`, the control verbs (`start`, `stop`, `restart`, `run`, `stop --abandon`) and `afk reload` | Names the daemon to aim at, anywhere in the arguments — `afk @orion top` and `afk top @orion` are the same invocation. The port defaults to `8788`. Given to any other command — `plugins`, `install`, `update`, `uninstall`, `lint`, `test`, `doc`, `self-uninstall`, `self-update`, `cloud`, `trace`, `fmt`, a script, `--install`, or the bare run — it is unrecognised input. The ten verbs that act on this host alone say so: `plugins`, `install`, `update` and `uninstall`, which read and write this host's own plugins root, `lint`, `test` and `doc`, which read this host's config files, `self-uninstall` and `self-update`, which act on this host's own afkd, and `cloud`, which joins this machine to an organization. The refusal names the host-local rule and tells you to run the verb on that host instead; `trace`, `fmt` and the rest are refused without that hint. The daemon binary refuses a target as an afk word: it exits `2` and names the afk command to type instead. |
 | `-v`, `--verbose` | a script, before its path | Narrates each step of the script's run on stderr, in the supervising mode's format, with an agent's live output. Without it, stderr holds only what went wrong: [Output](#afk-file-args--run-a-script). |
 | `--log-format console\|json` | the bare run, a script before its path, `afk validate`, `afk doctor` and `afk lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. For a script, the format of afk's lines on stderr, its narration and what went wrong; stdout stays the script's own. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. The run under `json` writes an invalid config's findings the same way but prints no verdict, so its stdout holds JSON records alone and exit `1` is the verdict. |
 | `--install FILE` | alone | Copies a `.afk` file into the daemon's config folder and hands it to a running daemon: [`afk --install FILE`](#afk---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |

@@ -34,7 +34,7 @@ confines every command in its region to the paths and network hosts it lists, an
 backend installed the command fails rather than run unconfined
 ([Jails](configuration.md#jails)). A run leaves a `run.log` and a trace that
 `afk trace` draws as a tree, and `afk top` shows the services live
-([CLI](cli.md#afk-trace-path--re-render-a-run)).
+([CLI](cli.md#afk-trace-run--re-render-a-run)).
 
 ---
 
@@ -59,7 +59,7 @@ file change or a webhook as well as a clock ([Triggers](configuration.md#trigger
 card in an issue tracker ([Issue trackers](configuration.md#issue-trackers)). Each jail
 lists the network hosts it reaches, and nothing else is reached
 ([Jails](configuration.md#jails)). A failed run's tree can be read back days later
-([`afk trace`](cli.md#afk-trace-path--re-render-a-run)).
+([`afk trace`](cli.md#afk-trace-run--re-render-a-run)).
 
 **Where they are the better pick.** One command on a schedule is one crontab line or one timer
 unit, with no language to learn and no daemon of afkd's to keep running. afkd itself runs

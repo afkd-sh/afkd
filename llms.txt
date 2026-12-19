@@ -129,15 +129,15 @@ afk cloud [join [--key KEY]|leave]        join this host to an organization on a
                                           in the state dir, never in a .afk file
 afk [@host[:port]] runs [SERVICE]         list a daemon's run corpus, newest first; the
                                           <svc>/<run> pair feeds afk trace
-afk trace <svc>/<run>                     render a run's tree offline from its
+afk trace RUN                             render a run's tree offline from its
                                           trace.jsonl, ended or still running
 afkd tool-proxy SOCKET                    the bridge afkd starts for an agent's ~tools: the
                                           stdio MCP server its CLI runs; not run by hand
-afkd jail-net NETWORK -- PROGRAM          the launcher a jail starts through, behind its
+afkd jail-net NETWORK -- PROGRAM…         the launcher a jail starts through, behind its
                                           network walls; not run by hand
 afkd jail-connect HOST PORT               the bridge a confined ssh reaches a listed name
-                                          through, as its ProxyCommand
-afkd jail-eval SETUP                      the process a jail's code runs in, which afkd starts;
+                                          through, as its ProxyCommand; not run by hand
+afkd jail-eval SETUP…                     the process a jail's code runs in, which afkd starts;
                                           not run by hand
 afk [@host] start|stop|restart|run SERVICE
                                           send one operator verb to a daemon and report what it
@@ -146,7 +146,7 @@ afk [@host] stop --abandon SERVICE        abandon a service wedged in a stop, le
                                           thread
 afk [@host] reload                        ask a daemon to re-read its own config and apply it;
                                           exit 0 only if the new config is live
-afk [@host[:port]] queue [NAME] [CAPACITY]
+afk [@host[:port]] queue [LANE] [CAPACITY]
                                           list a daemon's queue lanes, read one lane's capacity,
                                           or set it for as long as the daemon lives
 afk fmt [--check] [PATH...|-]             format .afk files in place (a directory

@@ -37,8 +37,11 @@ const DAEMON_TAGLINE: &str = "The afkd daemon: it supervises the services of a c
 /// Where to send users for more than the built-in help can say.
 const DOCS_URL: &str = "https://afkd.sh";
 
-/// Label-column width for the `COMMANDS`/`OPTIONS` rows: two clear of the longest label
-/// (`queue [NAME] [CAPACITY]`, 23), so every description starts at one column.
+/// Label-column width for the `COMMANDS`/`OPTIONS` rows: two clear of afk's longest label
+/// (`queue [LANE] [CAPACITY]`, 23 columns), so every description of afk's screen starts at one
+/// column. afkd's screen shares it, and its `jail-net NETWORK -- PROGRAM…` row (28 columns)
+/// overruns the column: `row` keeps that label's two-space gutter, so its description starts
+/// further right.
 const ITEM_WIDTH: usize = 25;
 
 /// Label-column width for the (wider) `EXAMPLES` invocations.
@@ -161,7 +164,7 @@ fn write_afkd_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "The bridge afkd starts for an agent's tools; not run by hand.",
         ),
         (
-            "jail-net NETWORK -- PROGRAM",
+            "jail-net NETWORK -- PROGRAM…",
             "The launcher a jail starts through, behind its network walls; not run by hand.",
         ),
         (
@@ -169,7 +172,7 @@ fn write_afkd_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "The bridge a confined ssh reaches a listed name through, as its ProxyCommand; not run by hand.",
         ),
         (
-            "jail-eval SETUP",
+            "jail-eval SETUP…",
             "The process a jail's code runs in, which afkd starts; not run by hand.",
         ),
     ] {
@@ -280,7 +283,7 @@ fn write_afk_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "uninstall NAME",
-            "Remove an installed plugin: its directory under the plugins root.",
+            "Remove an installed plugin: its directory under the plugins root and its state directory.",
         ),
         (
             "self-uninstall",
@@ -288,10 +291,10 @@ fn write_afk_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "self-update",
-            "Replace this afkd with the newest release of its channel, nightly or stable.",
+            "Replace this afk and the afkd beside it with the newest release of its channel, nightly or stable.",
         ),
         (
-            "trace [PATH]",
+            "trace RUN",
             "Render a run's tree from its trace.jsonl, or a service's newest run (offline; no daemon).",
         ),
         (
@@ -313,14 +316,14 @@ fn write_afk_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "run SERVICE",
-            "Run an armed service now, once per live copy (the only way to run a manual trigger).",
+            "Run an armed service now, once per live copy (the only way to run a manual service).",
         ),
         (
             "reload",
             "Re-read a daemon's config and apply it (local, or the @host target).",
         ),
         (
-            "queue [NAME] [CAPACITY]",
+            "queue [LANE] [CAPACITY]",
             "Read or set a queue lane's capacity on a running daemon.",
         ),
         (
@@ -350,13 +353,13 @@ fn write_afk_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "--install FILE",
             "Copy a .afk file into the daemon's config, validate, reload and start its services.",
         ),
-        // An OPTIONS row rather than a `stop --abandon SERVICE` command row, whose label
-        // would overrun ITEM_WIDTH.
+        // An OPTIONS row rather than a `stop --abandon SERVICE` command row: it is a flag of
+        // `stop`, not a command word.
         (
             "--abandon",
             "With stop: abandon a service wedged in a stop, leaking its thread.",
         ),
-        // An OPTIONS row for the same reason: `fmt [--check] [PATH...]` is 23 wide.
+        // An OPTIONS row for the same reason: it is a flag of `fmt`, not a command word.
         (
             "--check",
             "With fmt: change nothing; list what would change and exit 1.",
@@ -413,7 +416,7 @@ fn write_afk_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "afk trace svc/260714-...",
-            "Render a completed run's tree from its trace.jsonl.",
+            "Render a run's tree from its trace.jsonl.",
         ),
         (
             "afk queue heavy 3",
@@ -590,9 +593,10 @@ fn header(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
 }
 
 /// One two-column row: `label` padded to `width`, then `desc`, with a gutter of at least two
-/// spaces so an over-wide label still separates from its description.
+/// spaces so an over-wide label still separates from its description. The label is measured in
+/// display columns, not bytes, so a `…` (three bytes, one column) pads like any other character.
 fn row(out: &mut dyn WriteColor, label: &str, desc: &str, width: usize) -> io::Result<()> {
-    let gap = width.saturating_sub(label.len()).max(2);
+    let gap = width.saturating_sub(label.width()).max(2);
     writeln!(out, "  {label}{blank:gap$}{desc}", blank = "")
 }
 
@@ -1024,7 +1028,7 @@ pub(crate) fn queue_usage_line() -> String {
     let max = MAX_QUEUE_CAPACITY;
     format!(
         "afk: queue capacity must be a whole number from 0 to {max}: \
-         afk queue NAME [0-{max}]"
+         afk queue LANE [0-{max}]"
     )
 }
 
@@ -2183,6 +2187,59 @@ mod tests {
     }
 
     #[test]
+    fn every_commands_row_starts_its_description_at_one_column() {
+        for (name, write) in [
+            ("afk", write_afk_usage as fn(&mut dyn WriteColor, &str) -> _),
+            ("afkd", write_afkd_usage),
+        ] {
+            let text = screen(write);
+            let mut columns = Vec::new();
+            for row in text
+                .lines()
+                .skip_while(|line| *line != "COMMANDS")
+                .skip(1)
+                .take_while(|line| !line.is_empty())
+            {
+                let row = row.strip_prefix("  ").expect("an indented row");
+                let label = row.split("  ").next().expect("a label");
+                // A label that fills the column keeps its two-space gutter instead.
+                if label.width() + 2 > ITEM_WIDTH {
+                    continue;
+                }
+                let gutter = row[label.len()..].len() - row[label.len()..].trim_start().len();
+                columns.push((label, 2 + label.width() + gutter));
+            }
+            assert!(!columns.is_empty(), "{name} lists commands: {text}");
+            assert!(
+                columns.iter().all(|(_, column)| *column == 2 + ITEM_WIDTH),
+                "{name}'s descriptions start at column {}: {columns:?}",
+                2 + ITEM_WIDTH
+            );
+        }
+    }
+
+    #[test]
+    fn afks_screen_names_trace_s_run_and_queue_s_lane() {
+        let commands = labels(&screen(write_afk_usage), "COMMANDS");
+        for label in ["trace RUN", "queue [LANE] [CAPACITY]"] {
+            assert!(
+                commands.contains(&label.to_owned()),
+                "{label:?} is a COMMANDS label: {commands:?}"
+            );
+        }
+        assert!(
+            !commands.iter().any(|label| label.starts_with("trace [")),
+            "trace's run is required, so it is not bracketed: {commands:?}"
+        );
+        assert!(
+            !commands
+                .iter()
+                .any(|label| label.contains("[NAME]") && label.starts_with("queue")),
+            "queue names a lane, not a name: {commands:?}"
+        );
+    }
+
+    #[test]
     fn afkds_screen_lists_its_four_helpers_and_points_to_afk() {
         let text = screen(write_afkd_usage);
         assert!(text.starts_with("afkd 1.2.3\n"), "{text}");
@@ -2192,9 +2249,9 @@ mod tests {
             commands,
             [
                 "tool-proxy SOCKET",
-                "jail-net NETWORK -- PROGRAM",
+                "jail-net NETWORK -- PROGRAM…",
                 "jail-connect HOST PORT",
-                "jail-eval SETUP"
+                "jail-eval SETUP…"
             ]
         );
         for row in text

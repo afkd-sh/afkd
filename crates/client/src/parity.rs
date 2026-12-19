@@ -107,7 +107,7 @@
 //!
 //! 19. [`the_width_a_script_reads_equals_the_width_the_dashboard_folds`] — one
 //!     [`Meta::QueueCapacity`](afkd_wire::proto::Meta::QueueCapacity) broadcast is read by
-//!     two surfaces: `afk queue NAME CAPACITY` composes its line from the frame, and every
+//!     two surfaces: `afk queue LANE CAPACITY` composes its line from the frame, and every
 //!     dashboard card on that lane re-stamps its own `queue_capacity` from it. The verb's
 //!     promise is that a script reads the number the operator watching `afk top` sees, so the
 //!     two are folded off one shared frame ([`queue_lane_fixture`]) and the **numbers**

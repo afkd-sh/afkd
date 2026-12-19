@@ -823,7 +823,7 @@ fn remote_config_word(command: Option<Command>) -> Option<&'static str> {
 }
 
 /// The `→` line for a target given to a host-local command: the verbs that act on this
-/// machine's plugins root, `lint` and `test`, which read this machine's config files,
+/// machine's plugins root, `lint`, `test` and `doc`, which read this machine's config files,
 /// `self-uninstall` and `self-update`, which act on this machine's own afkd, and `cloud`.
 fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
     match command {

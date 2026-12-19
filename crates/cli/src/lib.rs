@@ -488,7 +488,7 @@ fn control_mode(
     Ok(afkd_client::run_control(verb, &service, target)?)
 }
 
-/// The `afk queue [NAME] [CAPACITY]` mode. The capacity arrives as typed, so this is where
+/// The `afk queue [LANE] [CAPACITY]` mode. The capacity arrives as typed, so this is where
 /// it becomes a number: one outside `0..=MAX_QUEUE_CAPACITY` is refused before anything
 /// dials, since the daemon would clamp it to a capacity the operator never asked for.
 fn queue_mode(

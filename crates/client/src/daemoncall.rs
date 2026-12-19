@@ -2,7 +2,7 @@
 //! script's, sent to its daemon over the control socket, and any call made with a `daemon`,
 //! sent over TCP as `afk @host` sends it, each with the frames the CLI's verbs send. A
 //! lifecycle call goes through the control client's send and read halves, a lane's capacity
-//! is read off the daemon's answer to a lane query and set as `afk queue NAME N` sets it, and
+//! is read off the daemon's answer to a lane query and set as `afk queue LANE N` sets it, and
 //! a reload and a quit are `afk reload`'s and a SIGTERM's round trips, none of which reads
 //! the attach snapshot, so a daemon of any size is served. So the waits and the verdict edges
 //! are the CLI's; what is this module's is how a verdict becomes the call's value: `nil`, or
@@ -206,7 +206,7 @@ fn waited(
 
 /// Reads or sets the lane `written` names, matched by its folded name as `afk queue`
 /// matches one: a read off the daemon's answer to a lane query, a set or a reset sent as
-/// `afk queue NAME N` sends it, on the same connection.
+/// `afk queue LANE N` sends it, on the same connection.
 fn lane(endpoint: &Target, written: &str, ask: LaneAsk) -> DaemonReply {
     let label = endpoint.label();
     let mut lanes = queueclient::request_lanes_over(dial(endpoint)?, &label)?;
