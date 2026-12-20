@@ -254,17 +254,13 @@ const AFKD_SERVICE: &str = include_str!(concat!(
 /// The **historical record**, which keeps its pre-ADR-0075 path literals verbatim, and the
 /// generated/vendored trees the layout sweep has no business walking.
 ///
-/// The first three are the deliberate carve-out (ADR-0075):
-/// an ADR body records what was true when it was written, `docs/adr/README.md`'s rows are
-/// one-line summaries *of those ADRs*, `docs/archive/` says so in its header, and
-/// `docs/architecture-review.md` is a dated ledger that disclaims HEAD-accuracy. Rewriting
-/// any of them would falsify the record they exist to keep. Everything else — production
-/// code, tests, live docs, the seeded template, `examples/`, `packaging/`,
+/// `docs/adr/` is the deliberate carve-out (ADR-0075): an ADR body records what was true
+/// when it was written, and `docs/adr/README.md`'s rows are one-line summaries *of those
+/// ADRs*. Rewriting either would falsify the record it exists to keep. Everything else —
+/// production code, tests, live docs, the seeded template, `examples/`, `packaging/`,
 /// `tools/vscode-afkd/` — must reach zero.
 const SWEEP_EXEMPT: &[&str] = &[
     "docs/adr/",
-    "docs/archive/",
-    "docs/architecture-review.md",
     // Generated, vendored, or scratch — never tracked, and huge.
     ".git/",
     ".afkd/",
@@ -2060,8 +2056,8 @@ fn no_page_says_a_vendors_vocabulary_lives_in_an_agent_calls_arguments() {
     // A top-level agent is its block (reference §7.1), whose settings are its lines, and only a
     // local is made by a `<kind>.agent(…)` call: a vendor's vocabulary lives in an agent's
     // settings, which a call's named arguments are one way to write. No page of `docs/` and
-    // not `llms.txt` puts it in a call's arguments alone; the design records, the archive and
-    // the lang-v2 spec keep the history they describe.
+    // not `llms.txt` puts it in a call's arguments alone; the design records and the
+    // lang-v2 spec keep the history they describe.
     fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
         let entries =
             std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
@@ -2072,7 +2068,7 @@ fn no_page_says_a_vendors_vocabulary_lives_in_an_agent_calls_arguments() {
                 .and_then(|n| n.to_str())
                 .unwrap_or_default();
             if path.is_dir() {
-                if !(name == "adr" || name == "archive") {
+                if name != "adr" {
                     walk(&path, into);
                 }
             } else if path.extension().is_some_and(|ext| ext == "md") && name != "lang-v2.md" {
@@ -4318,10 +4314,6 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
     ),
 ];
 
-/// A dated review whose proposals quote the spelling of their day, kept as the historical
-/// records under [`SWEEP_EXEMPT`] are.
-const STRING_TYPE_EXEMPT: &str = "docs/language-design-review.md";
-
 /// The shapes that write `string` as a type, each as the text that must stand before and
 /// after the word.
 const STRING_TYPE_SHAPES: &[(&str, &str, &str)] = &[
@@ -4370,7 +4362,6 @@ fn swept_docs() -> Vec<(String, String)> {
             // Skip a `node_modules/` an editor-extension build leaves: its package READMEs
             // write TypeScript's `: string`.
             let kept = (path.extension().is_some_and(|ext| ext == "md") || rel == "llms.txt")
-                && rel != STRING_TYPE_EXEMPT
                 && !rel.split('/').any(|seg| seg == "node_modules");
             if !kept {
                 return None;

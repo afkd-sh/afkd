@@ -35,23 +35,15 @@ use crate::no_retired_words::{rust_text, sources};
 
 /// Path prefixes the file walk skips: the record, which says what was true when it was written.
 const EXEMPT_PREFIXES: &[&str] = &[
-    "docs/adr/",     // the decisions, each with its status
-    "docs/archive/", // retired notes, kept as they were
+    "docs/adr/", // the decisions, each with its status
 ];
 
 /// Whole paths the file walk skips, matched exactly.
 const EXEMPT_FILES: &[&str] = &[
-    // The dated ledgers, each carrying a "Living ledger … not necessarily at HEAD" or a
-    // "History" banner.
-    "docs/architecture-review.md",
-    "docs/code-quality-review.md",
-    "docs/coverage-baseline.md",
-    "docs/doc-coverage.md",
+    // The design record and the dated ledgers, each carrying a "Living ledger … not
+    // necessarily at HEAD" or a "History" banner.
     "docs/lang-v2.md",
-    "docs/language-design-review.md",
-    "docs/rust-conventions-review.md",
     "docs/security-review.md",
-    "docs/test-coverage-matrix.md",
     // The extension's changelog, a history of what each version said.
     "tools/vscode-afkd/CHANGELOG.md",
     // A verbatim copy of the released `@afkd/telegram` manifest, a third-party release whose

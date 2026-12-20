@@ -14,7 +14,7 @@
 //! - no line of a page that is not history names the record ([`names_record`]): by a link, a
 //!   code-span path, its published address or a citation of its sections.
 //!
-//! History may name the record ([`is_history`]): the record itself, the ADRs, the archive, the
+//! History may name the record ([`is_history`]): the record itself, the ADRs, the
 //! dated reviews and a changelog. So may two lines that name it as history, not for a rule
 //! ([`RECORD_LINES`]).
 //!
@@ -93,11 +93,10 @@ const RECORD_LINES: &[(&str, &str)] = &[
 const RECORD_CITATION: &str = "lang-v2";
 
 /// Whether the page at `path` is history, which may name the record: the record itself, an
-/// ADR, the archive, a dated review or a changelog.
+/// ADR, a dated review or a changelog.
 fn is_history(path: &str) -> bool {
     path == RECORD
         || path.starts_with("docs/adr/")
-        || path.starts_with("docs/archive/")
         || path.ends_with("-review.md")
         || path.ends_with("CHANGELOG.md")
 }

@@ -52,11 +52,9 @@ const NOT_KEYS: &[&str] = &[
 ];
 
 /// Whether the page at `path` under `docs/` is a record of the past, read by no gate here: an
-/// ADR, the archive, or a dated review.
+/// ADR or a dated review.
 fn is_record(path: &str) -> bool {
-    path.starts_with("docs/adr/")
-        || path.starts_with("docs/archive/")
-        || path.ends_with("-review.md")
+    path.starts_with("docs/adr/") || path.ends_with("-review.md")
 }
 
 /// The slot heads in `line` that write a parameter's type, each as written.

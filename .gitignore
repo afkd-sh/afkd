@@ -8,7 +8,6 @@ __pycache__/
 .afkd/
 .claude/worktrees/
 
-
 # `crates/*/proptest-regressions/` is deliberately NOT ignored, and must stay that way.
 # It is how a counterexample the fuzzers find once becomes a permanent test: a persisted
 # seed is replayed before any novel case, so it fails deterministically even at

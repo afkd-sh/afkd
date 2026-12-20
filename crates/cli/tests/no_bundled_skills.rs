@@ -38,14 +38,11 @@ const NEEDLES: &[&str] = &[
 
 /// Path prefixes the walk skips: the record, which says what was true when it was written.
 const EXEMPT_PREFIXES: &[&str] = &[
-    "docs/adr/",     // the decisions, ADR-0062 the tier's own, each with its status
-    "docs/archive/", // retired notes, kept as they were
+    "docs/adr/", // the decisions, ADR-0062 the tier's own, each with its status
 ];
 
 /// Whole paths the walk skips, matched exactly.
 const EXEMPT_FILES: &[&str] = &[
-    "docs/architecture-review.md", // a dated review of the tree as it stood
-    "docs/coverage-baseline.md",   // a ledger of past pickups, true as of each entry
     "crates/cli/tests/no_bundled_skills.rs", // this file, whose needles spell the tier
 ];
 
@@ -186,17 +183,14 @@ fn every_needle_is_found_in_any_case() {
 fn only_the_record_and_this_file_are_exempt() {
     for path in [
         "docs/adr/0062-two-tier-bundled-skills.md",
-        "docs/archive/x.md",
-        "docs/architecture-review.md",
-        "docs/coverage-baseline.md",
         "crates/cli/tests/no_bundled_skills.rs",
     ] {
         assert!(exempt(path), "{path}");
     }
     for path in [
         "docs/configuration.md",
-        "docs/test-coverage-matrix.md",
-        "docs/coverage-baseline.mdx",
+        "docs/cli-review.md",
+        "crates/cli/tests/no_bundled_skills.rs.bak",
         "llms.txt",
         "README.md",
         "crates/cli/src/args.rs",

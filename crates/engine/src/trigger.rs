@@ -719,11 +719,11 @@ mod tests {
         }
     }
 
-    // --- exactly-once dedup (the run-once audit, docs/archive/timed-trigger-fire-once-audit.md)
+    // --- exactly-once dedup: a timed trigger runs once per due time
 
     #[test]
     fn wall_clock_backward_jump_does_not_rerun() {
-        // Risk #1, the prime double-run vector. Run 13:00, then a capped recheck at
+        // The prime double-run vector: run 13:00, then a capped recheck at
         // 13:00:10 (no run), then the wall clock steps BACK to 12:59:30 (NTP/manual
         // set) and `next_gap` re-selects 13:00 — the ratchet suppresses the rerun.
         // Without the guard this drive would run twice; with it, exactly once.

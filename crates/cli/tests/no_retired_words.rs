@@ -2819,7 +2819,6 @@ fn only_the_manual_afk_files_and_crate_sources_are_scanned() {
         ("crates/app/src/a/b.rs", Some(Surface::Rust)),
         ("crates/app/src/lib.rs", Some(Surface::Rust)),
         ("docs/adr/0001.md", None),
-        ("docs/archive/x.md", None),
         ("docs/agents/00-conventions.md", None),
         ("crates/tui/README.md", None),
         ("crates/cli/tests/cli.rs", None),
@@ -3584,12 +3583,7 @@ const NOT_A_DSL: &[&str] = &["dsl", "dsls"];
 /// The tracked paths the DSL sweep does not read: the historical record, which keeps what was
 /// true when it was written (the carve-out `config_manuals.rs`'s `SWEEP_EXEMPT` names), and
 /// this file, which spells the word to forbid it.
-const DSL_EXEMPT: &[&str] = &[
-    "docs/adr/",
-    "docs/archive/",
-    "docs/architecture-review.md",
-    "crates/cli/tests/no_retired_words.rs",
-];
+const DSL_EXEMPT: &[&str] = &["docs/adr/", "crates/cli/tests/no_retired_words.rs"];
 
 /// The lines of `text` that call the language a DSL, as `(line, trimmed text)`, each once: a
 /// [`NOT_A_DSL`] word whole, as `\b` reads one, in any case.
@@ -3650,7 +3644,7 @@ fn no_tracked_file_calls_the_language_a_dsl() {
     assert!(
         found.is_empty(),
         "afk is a language: call it the language (or the afk language), never a DSL; the \
-         historical record under docs/adr/ and docs/archive/ is exempt:\n{}",
+         historical record under docs/adr/ is exempt:\n{}",
         found.join("\n")
     );
 }

@@ -6,8 +6,7 @@
 //! Live confinement enforcement (deny-outside writes, `network []`) is proven
 //! separately and at the OS layer by `crates/app/tests/live_bwrap_confinement.rs`
 //! (gated on `bwrap` + user namespaces) and the deterministic `afkd-sandbox` /
-//! `afkd-bwrap` unit + `policy_argv` integration suites. That split is recorded in
-//! `docs/test-coverage-matrix.md`.
+//! `afkd-bwrap` unit + `policy_argv` integration suites.
 
 use crate::common::*;
 

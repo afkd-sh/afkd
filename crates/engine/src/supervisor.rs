@@ -6056,10 +6056,9 @@ mod tests {
         );
     }
 
-    // ---- Concurrency audit: no two arms of a service ever overlap ----------------
+    // ---- No two arms of a service ever overlap -----------------------------------
 
-    /// A test-only [`StepsRunner`] that does two jobs for the concurrency audit
-    /// (docs/archive/concurrency-audit-service-lifecycle.md sec. b/c):
+    /// A test-only [`StepsRunner`] that does two jobs for the overlap tests:
     ///
     /// 1. **Overlap detector.** A single shared counter is bumped on entry to *every*
     ///    `run_once`/`run_body`, so it spans `init` / run / `cleanup` within an arm and,
@@ -6152,9 +6151,7 @@ mod tests {
 
     #[test]
     fn no_two_arms_overlap_under_control_spam() {
-        // The concurrency-audit lock (sec. b/c of
-        // docs/archive/concurrency-audit-service-lifecycle.md):
-        // a single service never has two runner bodies (init / run / cleanup, across arms)
+        // A single service never has two runner bodies (init / run / cleanup, across arms)
         // live at once — not under a re-arm that races an unfinished arm, and not under
         // repeated Stop/Start spam (the Stopped -> Start -> Running -> Stop ABA path).
         let runner = OverlapGuardRunner::new();

@@ -115,7 +115,6 @@ const DIRECTORY_MENTIONS: &[(&str, &str)] = &[
         "docs/adr/0075-xdg-base-directories.md",
         "home-anchored `.afkd`",
     ),
-    ("docs/architecture-review.md", "`.afkd` namespaces"),
     ("docs/cli.md", "keeps\nits `.afkd`"),
 ];
 
