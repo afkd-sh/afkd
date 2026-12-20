@@ -2673,7 +2673,7 @@ definition = expr                                         (a constant, §5.2)
            | type                                         (a type alias, §2.14)
            | 'queue' [ body ]                             (§9.1)
            | 'jail' [ body ]                              (§8.1)
-           | 'agent' '(' qualified_name ')' [ '->' type ] [ body ]  (§7.1)
+           | 'agent' '(' qualified_name ')' [ body ]      (§7.1)
            | 'service' '(' qualified_name ')' [ body ]    (§10.1)
 ```
 

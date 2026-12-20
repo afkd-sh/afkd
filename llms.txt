@@ -333,7 +333,7 @@ path, for an agent in a checkout, and by its web address, for one with network:
   By topic: names, literals and comments are its chapter 1; types, 2; expressions, 3;
   statements, `$` lines and the failure rules, 4; declarations, constants and settings bodies, 5;
   procs, 6; packages, imports and qualified identity, 12; the standard library and the
-  prelude, 14; scripts, 18.
+  prelude, 14; scripts, 18; tests, 19.
 - **The language overview**, `docs/language/overview.md`, web `https://afkd.sh/docs/overview`,
   tours the language one feature at a time.
 
@@ -1563,8 +1563,9 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
   missing kind or `on_run`, `priority=` written as a service setting, a weight outside 1
   to 1000, a slot without `proc` or short of its typed signature or with too many
   parameters, `self` outside a service's slots.
-- **agents, scopes, daemon and plugins**: the old `agent(kind) { … }` form, an argument
-  invalid for the kind, `session=Per_Item` under a trigger that claims nothing, a
+- **agents, scopes, daemon and plugins**: an agent declared by its call,
+  `critic :: claude.agent(…)`, a local written as a block, `x := agent(claude) { … }`, an
+  argument invalid for the kind, `session=Per_Item` under a trigger that claims nothing, a
   non-scope after `with`, every slot wrapped in one jail, a `daemon` block outside
   `main`, `listen` without `password`,
   `password none`, an empty password, a password that is `nil` at load or falls back to

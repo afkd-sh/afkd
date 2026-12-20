@@ -42,7 +42,8 @@ This page documents afkd's features. The language they are written in has pages 
 
 - The [language guide](language/guide.md) teaches it task by task, each chapter ending in a
   complete config: services and triggers, `$` lines, agents, procs and structs, jails,
-  scopes, parallel work, failures, packages, plugins and the conventions.
+  scopes, parallel work, failures, packages, plugins and a tracker pipeline, the
+  conventions, and scripts.
 - The [language reference](language/reference.md) describes every construct and quotes every
   error message. By topic:
   - [lexical structure](language/reference.md#1-lexical-structure): comments, names and
@@ -56,7 +57,9 @@ This page documents afkd's features. The language they are written in has pages 
   - [procs](language/reference.md#6-procs);
   - [packages and imports](language/reference.md#12-packages-and-imports), with
     [std imports](language/reference.md#125-std-imports) and qualified identity;
-  - the [standard library](language/reference.md#14-standard-library) and its prelude.
+  - the [standard library](language/reference.md#14-standard-library) and its prelude;
+  - [scripts](language/reference.md#18-scripts);
+  - [tests](language/reference.md#19-tests).
 - The [language overview](language/overview.md) tours it one feature at a time.
 
 ---
@@ -1889,8 +1892,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 | procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority=` written as a service setting, a queue weight outside 1 to 1000, `instances` out of range, `description` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
-| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=Per_Item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
-
+| agents | an agent declared by its call, `critic :: claude.agent(…)`, a local written as a block, `x := agent(claude) { … }`, an argument invalid for the kind, `session=Per_Item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return`, `break` or `continue` in a branch, every slot of a service wrapped in the same jail or `env.vars` |
 | daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a missing required plugin config key, an uninstalled or unimported plugin |

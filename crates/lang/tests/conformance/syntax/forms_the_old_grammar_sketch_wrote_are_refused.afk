@@ -1,0 +1,14 @@
+// case: fail
+// spec: 2.4, 4.14
+// Forms the design record's grammar sketch (§21.1) once wrote and the language refuses: an
+// enum member written with a leading dot, as a value and in a pattern.
+
+Mode :: enum { Fast, Slow }
+
+pick :: proc(mode: Mode) -> int {
+  _fast := .Slow // error: expected an expression, found `.`
+  match mode {
+    Fast => 1
+    .Slow => 2 // error: expected a pattern: Member, Member(…) or _, found `.` // hint: an arm is <pattern> => <statement>
+  }
+}

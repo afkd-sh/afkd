@@ -1,0 +1,114 @@
+// case: check
+// spec: 1.3, 2.4, 2.5, 2.7, 2.13, 2.14, 3.5, 3.6, 4.5, 4.11, 4.12, 4.14, 5.3, 6.1, 6.4, 6.7, 8.2, 10.6, 19.1
+// One instance of each form the design record's grammar sketch (§21.1) writes beyond the
+// basic declarations, so the sketch and the parser stay one: a test block, type parameters
+// on a proc, a struct and an alias, an alias that is a plain type and one that is a proc
+// type, an enum member that carries values, a struct's field defaults, `-> !`, a parameter
+// typed `result[_, E]`, a type with several type arguments, a struct literal and a call
+// that name their types in brackets, a chain of `??`, an `if`, a `match`, a `with`, a
+// `jailed` and a `parallel` where a value stands, an inline proc, a literal place in a
+// pattern and a service's instance copy. A pattern-headed `if`, a guard, an inline proc's
+// list of return types and a member's values have their own cases beside this one.
+import "afkd"; import "std:fs"; import "std:io"; import "std:int"
+
+import "@test/kanban"
+
+Level :: enum { Low, High(str, int) }
+
+Settings :: struct {
+  name:  str = "ops",
+  retry := 3,
+  tags:  list[str] = [ ],
+}
+
+Pair[A, B] :: struct { left: A, right: B }
+
+Names :: list[str]
+
+Id[T] :: T
+
+Visit :: proc(path: str)
+
+lane :: jail { network [] }
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+join[A, B] :: proc(left: A, right: B) -> Pair[A, B] {
+  Pair[A, B]{ left, right }
+}
+
+stop :: proc(why: str) -> ! {
+  fail(why)
+}
+
+settled :: proc(res: result[_, str]) -> bool {
+  match res {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+describe :: proc(level: Level) -> str {
+  match level {
+    Low => "low"
+    High("page", _) => "page"
+    High(why, 2) => why
+    High(_, _) => "high"
+  }
+}
+
+pick :: proc(xs: list[str], name: str) -> str {
+  m := { a: "a" }
+  fallback := m["x"] ?? m["y"] ?? "-"
+  kind := if len(xs) == 0 { "empty" } else { first(xs) ?? fallback }
+  with fs.temp_dir() {
+    io.println(kind)
+  }
+  "#{name}#{kind}"
+}
+
+keep :: proc(id: Id[int], names: Names, visit: Visit) -> int {
+  s := Settings{ name: "x" }
+  p := Pair[int, str]{ left: id, right: s.name }
+  both := join[int, str](p.left, p.right)
+  io.println(int.to_str(both.left + s.retry))
+  for n in names {
+    visit(n)
+  }
+  factor := 2
+  twice := proc(x: int) -> int {
+    x * factor
+  }
+  jailed lane {
+    io.println("confined")
+  }
+  low, high := parallel {
+    1
+    2
+  }
+  twice(low + high)
+}
+
+copies :: service(kanban) {
+  board     "https://kanban.example/b/1"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+  instances n(2)
+  on_run proc(_run: afkd.Run, _card: kanban.Card) {
+    io.println(self.name)
+    io.println(copies.1.name)
+    io.println(describe(High("page", 1)))
+  }
+}
+
+test "the forms load" {
+  if !settled(Ok(1)) {
+    fail("an Ok is settled")
+  }
+}
