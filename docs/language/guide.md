@@ -1447,7 +1447,7 @@ advice :: proc(check: Check) -> str {
 }
 ```
 
-- The body still sets the field, `hint nil`.
+- A `T?` field may be left out of a body or a literal, and is then `nil`. `LINT` writes `hint nil` to show it has none, which loads the same.
 - A `str?` is not a `str`. Interpolating it, or passing it where a `str` goes, is a load error until it is checked. After `if hint == nil { return … }`, and inside `if hint != nil { … }`, `hint` is a plain `str`.
 - Only a local or a parameter is narrowed by the check, not a field, so `advice` copies `check.hint` into a local first.
 - `??` gives a fallback instead: `check.hint ?? ""` is the hint, or an empty string when there is none.
@@ -2225,7 +2225,7 @@ The licence check fails while the build is still compiling. The run's log, from 
 - `parallel` and its branches have no lines of their own: the two commands sit under `on_run`, side by side. When a line follows a step other than the last one written, the step is written again first, as the build's line is before its failure, so a line is never left under the wrong step.
 - The first branch to fail cancels the others. Their running commands get SIGTERM, then SIGKILL 10 seconds later, their agents are stopped, and no further branch starts.
 - The `parallel` statement then fails, and the run with it, so the `echo` never runs.
-- A branch fails only on what fails a run: a `$` line on its own, a `fail(…)`, a failed proc. A branch that keeps a failed result in a local, as section 9.2's `r`, goes on.
+- A branch fails only on what fails a run: a `$` line on its own, a `fail(…)`, a failed proc. A branch that matches a failed result, as section 9.2's `sh` does, goes on.
 
 Full rules: [`parallel`](reference.md#411-parallel), [failure rules](reference.md#413-failure-rules).
 
@@ -2444,7 +2444,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return a result
 
-Every call that can fail returns a `result`, as section 5 showed for a proc. One that gives nothing back, such as the `fs` writes `fs.make_dir` and `fs.write_file`, the `git` writes such as `git.push`, and the `afkd` calls, returns a `result[nil, E]`: `Ok()` when the call worked, and `Err` of an error with a `message` when it did not. So does a call that gives a value: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str`, `float.from_str` and `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders, the `net` calls and a call to an agent. Its `Ok` holds the value, and its `Err` the error.
+Every call that can fail returns a `result`, as section 5 showed for a proc. One that gives nothing back, such as the `fs` writes `fs.make_dir` and `fs.write_file`, the `git` writes such as `git.push`, and the `afkd` calls that act on the daemon, returns a `result[nil, E]`: `Ok()` when the call worked, and `Err` of an error with a `message` when it did not. So does a call that gives a value: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str`, `float.from_str` and `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders, the `net` calls and a call to an agent. Its `Ok` holds the value, and its `Err` the error.
 
 
 <!-- validate: steps -->
@@ -3426,7 +3426,7 @@ develop :: service(trello) {
 ```
 
 - The run is `run`, a tracker's item is named for what it is, `card` or `issue`, a webhook's request is `request` and an `fswatch` service's list is `changes`. A post-run hook's last parameter is `outcome`.
-- A parameter that a slot does not read keeps its name, or takes `_`: `on_fail proc(_, card, outcome)`.
+- A slot names every parameter its kind passes. One it does not read is written `_name`, as the example's `on_fail proc(_run, card, outcome)` does, or `_`, which skips it. A plain name it never reads is the `unused-parameter` warning, ``parameter `run` is never read``.
 - `self` is the service whose slot is running, an `afkd.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `agent`, `jail`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
 - A struct constant's proc field written in place (section 13.5) is the same: the body names the field type's parameters, their types left to the type, and the names are its own.
 

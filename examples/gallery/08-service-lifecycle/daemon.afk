@@ -1,6 +1,7 @@
 // 08 — Service lifecycle: on_start / on_run / on_stop
 //
-// A service holds up to three code slots around its trigger:
+// Every service may write these slots around its trigger, besides `on_fail` and a
+// tracker kind's hooks:
 //   on_start  runs ONCE at start, before the trigger arms (setup the runs
 //             assume is already done).
 //   on_run    runs on EACH run.

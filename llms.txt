@@ -868,9 +868,10 @@ docs :: service(daily) {
 
 ## 7. Services
 
-A **service** is a supervised unit: one trigger, named in its header, and up to three code
-slots. The trigger's settings and the service's own share one flat block — by convention
-the trigger's first, a blank line, the service's, then the slots.
+A **service** is a supervised unit: one trigger, named in its header, and its code
+slots: every service may write `on_start`, `on_stop` and `on_fail`, and its trigger kind
+gives it the run slots. The trigger's settings and the service's own share one flat block —
+by convention the trigger's first, a blank line, the service's, then the slots.
 
 | Key            | Type                                     | Default                  |
 |----------------|------------------------------------------|--------------------------|
@@ -903,13 +904,13 @@ kind's (§8), and an unknown key is an error with a did-you-mean over both sets.
 **Lifecycle.** `on_start proc()` runs once when the service starts (at boot, on `s`, on a
 restart); if it faults no run happens and `on_stop proc()` still runs. `on_run proc(…)` runs once
 per run, and runs never overlap: an event during a run coalesces into one pending run.
-`on_stop proc()` runs once when the service stops — after a clean stop, a faulted run or a
-faulted `on_start` — never after each run, so write it to tolerate an `on_start` that
-never finished. A bare `return` ends a slot early with success; `fail` ends it with a
-fault. **A foreground command that never returns holds the graceful drain until its
-timeout** (10m unless its `sh` or `exec` call writes another): start a long-running process
-in `on_start proc()` with `sh(…, detached=true)`, which returns once it is spawned, and kill it
-in `on_stop proc()` (§12).
+`on_stop proc()` runs once when the service stops, whatever stops it: a stop, a restart, a
+quit, `stop_on_fail` after a faulted run, or a faulted `on_start`. It never runs after each
+run, so write it to tolerate an `on_start` that never finished. A bare `return` ends a slot
+early with success; `fail` ends it with a fault. **A foreground command that never returns
+holds the graceful drain until its timeout** (10m unless its `sh` or `exec` call writes
+another): start a long-running process in `on_start proc()` with `sh(…, detached=true)`,
+which returns once it is spawned, and kill it in `on_stop proc()` (§12).
 
 **`keep_runs`.** Every run gets a directory — its `run.log`, `trace.jsonl` and scratch.
 By default (`On_Fail`) it runs under `$TMPDIR/afkd/runs/<identity>/<run id>/`, is deleted
@@ -1017,7 +1018,8 @@ A tracker's post-run hooks are `on_done`, `on_park` and `on_fail`. Every slot is
 whose value is a proc, `on_start proc() { … }`, and names every parameter the kind passes, in
 order, leaving their types to the kind — `on_run proc(run, card)` is checked as
 `run: afkd.Run, card: trello.Card` written out would be. Names are free; an unread parameter
-is simply unused. A type that is written must be the kind's. A missing or extra parameter, or
+is written `_name`, or `_` to skip it, and a plain name never read is the `unused-parameter`
+warning. A type that is written must be the kind's. A missing or extra parameter, or
 another type, is a load error whose hint writes the head. The run comes first, as an
 `afkd.Run` (`on_claim` gets none): `run.id` is the run directory's name, what `afk runs`
 lists, and `run.scratch_dir` its scratch directory. `run.machine` is the machine's name in

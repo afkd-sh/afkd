@@ -716,9 +716,10 @@ library](language/reference.md#14-standard-library)).
 
 ## Services
 
-A **service** is the unit of supervision: one trigger, named in its header, and up to three
-code slots. Its trigger's settings and its own sit in one flat block — by convention the
-trigger's first, a blank line, the service's, then the slots.
+A **service** is the unit of supervision: one trigger, named in its header, and its code
+slots: every service may write `on_start`, `on_stop` and `on_fail`, and its trigger kind
+gives it the run slots. Its trigger's settings and its own sit in one flat block — by
+convention the trigger's first, a blank line, the service's, then the slots.
 
 ```conf
 import "std:env"
@@ -819,12 +820,13 @@ card with no restart asked for.
   never runs after a run that ends well or parks, nor after a faulted `on_start`. A fault in
   it is logged once and does not run it again. A tracker kind's own `on_fail` takes the item
   too and replaces it.
-- `on_stop proc()` runs once when the service stops: after a clean stop, a faulted run or a
-  faulted `on_start`. It does not run after each run, and it has to tolerate an `on_start`
-  that never finished. A daemon quit stops the services in bands by their typical run time,
-  slowest first, waiting for each band before the next, so a service in a later band keeps
-  running until its band is reached; a service that keeps a detached process alive stops
-  last, so a process `on_start` launched stays up until every other service has stopped.
+- `on_stop proc()` runs once when the service stops, whatever stops it: a stop, a restart, a
+  quit, `stop_on_fail` after a faulted run, or a faulted `on_start`. It does not run after
+  each run, and it has to tolerate an `on_start` that never finished. A daemon quit stops
+  the services in bands by their typical run time, slowest first, waiting for each band
+  before the next, so a service in a later band keeps running until its band is reached; a
+  service that keeps a detached process alive stops last, so a process `on_start` launched
+  stays up until every other service has stopped.
 - A bare `return` ends a slot early with success; `fail` ends it with a fault.
 
 **A foreground command that never returns holds the graceful drain until its timeout**
@@ -1067,9 +1069,10 @@ its hooks) and what each is passed.
   slot written without `proc`, `on_run(run) { … }`, or without its parentheses is an error.
 - A slot names every parameter the kind passes, in the kind's order, and leaves their types
   to the kind — `on_run proc(run, card)` is checked as `run: afkd.Run, card: trello.Card`
-  written out would be. Names are free, and a parameter the slot does not read is simply
-  unused. A type that is written must be the kind's. A missing or extra parameter, or another
-  type, is an error whose hint writes the head: `write on_run proc(run, changes)`.
+  written out would be. Names are free, and a parameter the slot does not read is written
+  `_name`, or `_` to skip it: a plain name it never reads is the `unused-parameter` warning.
+  A type that is written must be the kind's. A missing or extra parameter, or another type,
+  is an error whose hint writes the head: `write on_run proc(run, changes)`.
 - Every run slot is passed the run first, an `afkd.Run`: `run.id` is the run's directory
   name under `runs/<identity>/` — what `afk runs` lists — and `run.scratch_dir` its
   scratch directory. `run.machine` is the machine's name in the organization it joined on

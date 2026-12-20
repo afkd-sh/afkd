@@ -27,7 +27,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Triggers](#triggers): [`interval`](#interval), [`daily`](#daily), [`hourly`](#hourly), [`monthly`](#monthly), [`fswatch`](#fswatch), [`webhook`](#webhook), [`manual`](#manual)
    - [Tracker plugins](#tracker-plugins): [importing a plugin](#importing-a-plugin), [claims](#claims), [hooks](#hooks), [actions](#actions)
    - [Queues](#queues): [lanes](#lanes), [priority and weight](#priority-and-weight)
-   - [The daemon](#the-daemon): [controlling services](#controlling-services), [queue capacity at run time](#queue-capacity-at-run-time), [reload and quit](#reload-and-quit)
+   - [The daemon](#the-daemon): [controlling services](#controlling-services), [queue capacity at run time](#queue-capacity-at-run-time), [reload and quit](#reload-and-quit), [another daemon](#another-daemon)
    - [Where to go next](#where-to-go-next)
 
 ## A first program
@@ -426,16 +426,18 @@ Full rules: [value semantics](reference.md#212-value-semantics).
 
 ### Built-in types
 
-Every expression has a type, known at load. Six are built in:
+Every expression has a type, known at load. Eight are built in:
 
 | Type | Values | Written |
 | --- | --- | --- |
 | `int` | whole numbers | `3`, `-1`, `1_000` |
+| `float` | 64-bit doubles, never NaN or infinite | `0.92`, `-1.5` |
 | `bool` | truth values | `true`, `false` |
 | `str`    | text | `"..."`, or a backtick string |
 | `duration` | lengths of time | `500ms`, `30s`, `4h` |
 | `list[T]` | ordered items of one type | `[ "a", "b" ]` |
 | `map[K, V]` | keys of type `K`, a `str` or an enum, to values of type `V` | `{ blog: "/srv/blog" }` |
+| `result[T, E]` | a `T` that worked or an `E` that did not | `Ok(3)`, `Err("no lane")` |
 
 ```afk
 import "std:bool"
@@ -503,7 +505,7 @@ release :: service(manual) {
 }
 ```
 
-afkd's and plugins' own sets are written the same way in code, `at=Top`, and in the call that makes an agent, `effort=High`, and in a setting as the bare word only, `keep_runs On_Fail`: `keep_runs On_Fail` is an error.
+afkd's and plugins' own sets are written the same way in code, `at=Top`, and in the call that makes an agent, `effort=High`, and in a setting as the bare word only, `keep_runs On_Fail`: a quoted `keep_runs "On_Fail"` is an error.
 
 A member may carry values, each member its own: `Failed(str, int)` declares their types in order, `Failed("clippy is red", 101)` builds one, and a `match` reads them by position, `Failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values. `str.from_enum` gives the member's name alone, and what a member carries is read by matching it first.
 
@@ -681,7 +683,7 @@ What a call returns is a type of its own: every call that can fail returns a `re
 | `csv.Error` | `message`, `line`, `column` | the `Err` of `csv.decode` and `csv.decode_rows` |
 | `net.Http_Error` | `message` | the `Err` of `net.http_get`, `net.http_post` and `net.http_request` |
 | `claude.Error`, `codex.Error` | `message` | the `Err` of a call to an agent of that kind |
-| `afkd.Error?` | `message` | an `afkd.Outcome`'s `error` |
+| `afkd.Error` | `message` | an `afkd.Outcome`'s `error`, which is an `afkd.Error?` |
 | `kanban.Error` | `message` | the `Err` of every action of a plugin, here `kanban`'s |
 
 `afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter or field type may name it, and the only return type that may is a declared proc's one, which makes that proc a withable ([`with`](#with)). The rest, results and errors included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `consult` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
@@ -1218,7 +1220,7 @@ Full rules: [`fail`](reference.md#49-fail), [failure rules](reference.md#413-fai
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a `result[T, E]`: `sh`, `exec` and `git.fetch` return a `result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders and the `net` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions a `result[nil, E]`, `Ok()` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `Err`, read with `match` or given a fallback with `ok(…) ??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a `result[T, E]`: `sh`, `exec` and `git.fetch` return a `result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders and the `net` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls that act on the daemon and plugin actions a `result[nil, E]`, `Ok()` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `Err`, read with `match` or given a fallback with `ok(…) ??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
 A call whose `result` is never used, standing alone as a statement, is a load error, with a hint that writes the `match` and the `_ =`; any other value never used is a warning, which `afk lint` reports. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as a write to an index out of range.
 
@@ -2091,11 +2093,11 @@ Full rules: [`parallel`](reference.md#411-parallel), [failure rules](reference.m
 
 ## Services
 
-A service is a supervised unit: one trigger, named in its header, and up to three slots of code. The trigger's settings and the service's own share one flat block, the trigger's first by convention. The service settings, `work_dir`, `jail`, `queue`, `env`, `autostart`, `stop_on_fail` and the rest, are listed in the [configuration manual](../configuration.md).
+A service is a supervised unit: one trigger, named in its header, and its slots of code: every service may write `on_start`, `on_stop` and `on_fail`, and its trigger kind gives it the run slots, `on_run` always and a tracker's hooks. The trigger's settings and the service's own share one flat block, the trigger's first by convention. The service settings, `work_dir`, `jail`, `queue`, `env`, `autostart`, `stop_on_fail` and the rest, are listed in the [configuration manual](../configuration.md).
 
 ### Slots
 
-`on_start proc()` runs once when the service starts, `on_run` once per run, and `on_stop proc()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `sh(…, detached=true)` and is killed in `on_stop`. Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parentheses written even when it takes nothing. A slot may name a proc of its type instead, `on_run build` with `build :: proc(run: afkd.Run) { … }`, so two services that run the same steps share one proc, each running it in its own `work_dir` and jail.
+`on_start proc()` runs once when the service starts, `on_run` once per run, and `on_stop proc()` once when the service stops, whatever stops it: a stop, a restart, a quit, `stop_on_fail` after a faulted run, or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `sh(…, detached=true)` and is killed in `on_stop`. Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parentheses written even when it takes nothing. A slot may name a proc of its type instead, `on_run build` with `build :: proc(run: afkd.Run) { … }`, so two services that run the same steps share one proc, each running it in its own `work_dir` and jail.
 
 ```afk
 import "std:fs"
@@ -2162,7 +2164,7 @@ Full rules: [slots](reference.md#103-slots), [run data](reference.md#172-run-dat
 
 ### Payloads
 
-The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Every parameter is named, in the kind's order, and the kind gives each its type: `on_run proc(run, changes)` is checked as `run: afkd.Run, changes: list[str]` written out would be. Names are free, and a parameter the slot does not read is simply unused. A type may be written, and must then be the kind's. A missing or extra parameter, or another type, is a load error whose hint writes the head.
+The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Every parameter is named, in the kind's order, and the kind gives each its type: `on_run proc(run, changes)` is checked as `run: afkd.Run, changes: list[str]` written out would be. Names are free, and a parameter the slot does not read is written `_name`, as `_changes` below, or `_`: a plain name it never reads is the `unused-parameter` warning. A type may be written, and must then be the kind's. A missing or extra parameter, or another type, is a load error whose hint writes the head.
 
 ```afk
 import "std:env"
@@ -2655,7 +2657,7 @@ Full rules: [joining a queue](reference.md#92-joining-a-queue).
 
 ## The daemon
 
-`afkd.*` calls act on the running daemon from any slot or script, or on another daemon named by `daemon`: its services, its config and its queue lanes. Each returns a `result[nil, afkd.Daemon_Error]`, `Ok()` when it worked, and never fails the slot by itself: match it to stop on a failure. The error's `service` names the service the call acted on, and is empty for the calls that name none.
+`afkd.*` calls act on the running daemon from any slot or script, or on another daemon named by `daemon`: its services, its config and its queue lanes. The calls that act (`start`, `stop`, `restart`, `run`, `reload`, `quit`, `set_capacity` and `reset_capacity`) return a `result[nil, afkd.Daemon_Error]`, `Ok()` when it worked, and `afkd.get_capacity` a `result[int, afkd.Daemon_Error]`; none fails the slot by itself: match it to stop on a failure. `afkd.is_stopping` gives a `bool` and `afkd.connect` an `afkd.Daemon`, and neither fails. The error's `service` names the service the call acted on, and is empty for the calls that name none.
 
 ### Controlling services
 

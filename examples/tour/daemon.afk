@@ -102,8 +102,9 @@ ship_task :: proc() {
 
 // ---- Service: run the proc on a timer -----------------------------------------
 // A service names its trigger kind in the header, sets that kind's keys and its own
-// flat in the block, and holds up to three code slots: `on_start` (once at start),
-// `on_run` (each run) and `on_stop` (once at stop).
+// flat in the block, and holds its code slots: here `on_start` (once at start),
+// `on_run` (each run) and `on_stop` (once at stop); `on_fail` and a tracker kind's
+// hooks are the others.
 acme :: service(interval) {
   every 1h
 

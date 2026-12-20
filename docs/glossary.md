@@ -12,7 +12,7 @@ names the words a term replaced: they do not appear in new text or new code.
 
 | Term | What it names | Retires |
 |------|---------------|---------|
-| **service** | A supervised unit: a name, one trigger named in its header (`service(interval)`), its settings, and up to three code slots. The unit the supervisor owns a loop for. | — |
+| **service** | A supervised unit: a name, one trigger named in its header (`service(interval)`), its settings, and its code slots (`on_start`, `on_stop` and `on_fail` for every service, the run slots its trigger kind gives it). The unit the supervisor owns a loop for. | — |
 | **trigger** | What causes runs: an interval, a wall-clock schedule, a file watch, a `webhook`, `manual`, or a tracker plugin's poll. Its kind is the argument of `service(...)`, and a service has exactly one. | "trigger" as a verb |
 | **run** (noun) | One execution of a service's `on_run`, with its own scratch dir, `run.log` and run tree. | "fire" as a noun |
 | **run** (verb) | What a trigger does to a service; also `afkd.run(...)` in code, `afk run` on the command line and the dashboard's "run now". | "fire", "force-fire" |

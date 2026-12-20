@@ -166,12 +166,12 @@ welcome :: service(interval) {
 // }
 
 // ===========================================================================
-// SERVICES - a service binds a trigger + up to three code slots: `on_start` (once
-// at start), `on_run` (each run) and `on_stop` (once at stop). Every slot is a setting
-// whose value is a proc and names every parameter its trigger kind passes, such as
-// `on_run proc(_run)`, `_` for an unread name; the kind gives each its type. The trigger kind is
-// named in the header and its settings sit flat in the block. One service per trigger kind
-// follows, as a complete reference.
+// SERVICES - a service binds a trigger + its code slots: `on_start` (once at start),
+// `on_run` (each run), `on_stop` (once at stop), `on_fail` (after a faulted run) and
+// a tracker kind's hooks. Every slot is a setting whose value is a proc and names every
+// parameter its trigger kind passes, such as `on_run proc(_run)`, `_` for an unread name;
+// the kind gives each its type. The trigger kind is named in the header and its settings
+// sit flat in the block. One service per trigger kind follows, as a complete reference.
 // ===========================================================================
 
 // ---- interval: a simple clock-driven job -----------------------------------
