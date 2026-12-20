@@ -2897,9 +2897,13 @@ fn an_n_pool_grows_only_where_the_server_asks_and_never_past_its_n() {
     assert_eq!(started_since(free, 0), ["pool.1"], "{}", log(free));
     assert_eq!(listed(other_server), ["pool.1"]);
 
-    // The server asks the other machine to stop it: the run finishes first, the copy leaves the
-    // machine's status and lines, and it does not run again.
+    // The server asks the other machine to stop it. The stop lands while the run is held at its
+    // gate, which the row's `stopping` shows, so the run finishes first, the copy leaves the
+    // machine's status and lines only then, and it does not run again.
     other_server.push(&service_frame(2, "develop", "pool.1", "stop"));
+    eventually_logged(free, "pool.1 stops, its run held", || {
+        status_row(free, "develop/pool.1").contains(" stopping ")
+    });
     open_gates(free, &["pool.1"]);
     assert_eq!(
         answer_to(free, other_server, 2),
@@ -2908,8 +2912,14 @@ fn an_n_pool_grows_only_where_the_server_asks_and_never_past_its_n() {
     eventually_sent(
         free,
         other_server,
-        "pool.1 leaves the other machine",
-        || sorted_status(free).is_empty() && listed(other_server).is_empty(),
+        "pool.1 leaves the other machine's status",
+        || sorted_status(free).is_empty(),
+    );
+    eventually_sent(
+        free,
+        other_server,
+        "pool.1 leaves the other machine's lines",
+        || listed(other_server).is_empty(),
     );
     std::thread::sleep(QUIET);
     assert_eq!(
