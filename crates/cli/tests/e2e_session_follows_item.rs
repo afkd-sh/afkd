@@ -90,7 +90,7 @@ done
     )
 }
 
-/// The v2 config: `develop`, a service of the plugin's kind over `repo`, calls a `session
+/// The config: `develop`, a service of the plugin's kind over `repo`, calls a `session
 /// Per_Item` claude agent from a fresh worktree on every run.
 fn config(repo: &Path) -> String {
     format!(

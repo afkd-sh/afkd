@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
-description = "afkd agentic engine: pure control flow (v2 evaluator, triggers, supervisor) and the concept seams the effectful adapters implement (incl. the worker seam)."
+description = "afkd agentic engine: pure control flow (evaluator, triggers, supervisor) and the concept seams the effectful adapters implement (incl. the worker seam)."
 
 [lints]
 workspace = true

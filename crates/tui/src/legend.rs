@@ -498,7 +498,7 @@ mod tests {
     /// [`list_footer`] against an arbitrary keymap — the cross-surface tables' seam.
     fn list_footer_in(keys: Keys<'_>, mutate: impl FnOnce(&mut DashboardModel)) -> Vec<Hint> {
         let mut m = DashboardModel::seed(
-            "lunchbox.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed(
                 "lunchbox.stäubchen-north",
@@ -516,7 +516,7 @@ mod tests {
     /// idle so every fan-out operator key is live, selected on its header row, folded or open.
     fn group_footer_in(keys: Keys<'_>, folded: bool) -> Vec<Hint> {
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("lunchbox.stäubchen-north", "Every 5m", false),
@@ -524,7 +524,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "lunchbox.conf".to_owned();
+            card.group = "lunchbox".to_owned();
             card.badge = Badge::Idle;
         }
         m.apply_intent(UiIntent::ViewToggle); // the grouped board
@@ -542,7 +542,7 @@ mod tests {
     /// rows are the last thing on the board).
     fn queue_footer_in(keys: Keys<'_>) -> Vec<Hint> {
         let mut m = DashboardModel::seed(
-            "lunchbox.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed(
                 "lunchbox.stäubchen-north",
@@ -600,7 +600,7 @@ mod tests {
     /// The service-row info footer against `keys`: the one service, opened in the info view.
     fn info_footer_in(keys: Keys<'_>) -> Vec<Hint> {
         let mut m = DashboardModel::seed(
-            "lunchbox.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed(
                 "lunchbox.stäubchen-north",

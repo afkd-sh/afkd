@@ -188,7 +188,7 @@ fn is_bare_word(item: &str, program: bool) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_./:@%+,-".contains(c) || (c == '=' && !program))
 }
 
-/// What a v2 `sh(...)` call asks the runner to do. Its `env` is overlaid on the
+/// What an `sh(...)` call asks the runner to do. Its `env` is overlaid on the
 /// [`RunContext`] instead, so it reaches the spawn as every other environment layer does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellRequest {
@@ -262,7 +262,7 @@ pub trait CommandRunner {
     /// expires and reports [`CommandStatus::timed_out`].
     fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome;
 
-    /// Runs a v2 `sh(...)` call in `ctx`, in its own tracked group, or launched detached:
+    /// Runs an `sh(...)` call in `ctx`, in its own tracked group, or launched detached:
     /// registered under the run token so `kill_all` can reap it, but never joined. Required
     /// rather than defaulted to `run`, which would silently drop the capture and timeout.
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome;

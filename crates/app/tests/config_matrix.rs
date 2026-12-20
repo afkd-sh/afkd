@@ -1,7 +1,7 @@
 //! Cross-module **real-world config → plan** integration coverage on the public
 //! `afkd_app::{load, validate, service_plan, plan_run}` surface. Unlike the
 //! `config_corpus.rs` table walker (which asserts a header verdict per fixture), these
-//! load a real v2 package tree **from disk** through the whole loader — including an
+//! load a real package tree **from disk** through the whole loader — including an
 //! imported package — and assert the resulting multi-service plan, so a mix of
 //! inbound + clock + watch services is proven to compose end to end.
 //!

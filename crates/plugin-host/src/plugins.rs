@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use afkd_lang::{ConfigError, PluginShape};
 
-/// The plugin protocol this build speaks, manifest v2: its own integer, not the control
+/// The plugin protocol this build speaks, plugin protocol 2: its own integer, not the control
 /// wire's, since the two evolve for different reasons.
 pub const PROTO_V2: u32 = 2;
 
@@ -27,7 +27,7 @@ pub(crate) fn speaks(proto: u32) -> bool {
 
 /// The refusal of a manifest declaring a protocol this build does not speak.
 fn unspoken(proto: u32) -> String {
-    format!("declares plugin protocol {proto}; this afkd requires manifest v2 (proto = {PROTO_V2})")
+    format!("declares plugin protocol {proto}; this afkd speaks plugin protocol {PROTO_V2}")
 }
 
 /// The manifest every plugin's directory holds; a directory without one (an editor backup, a
@@ -1195,7 +1195,7 @@ exec = "webui"
         };
         let protocol = |proto: u32| {
             Says::Exactly(format!(
-                "declares plugin protocol {proto}; this afkd requires manifest v2 (proto = 2)"
+                "declares plugin protocol {proto}; this afkd speaks plugin protocol 2"
             ))
         };
         let no_exec = |shape: &str, dir: &str| {
@@ -1470,7 +1470,7 @@ exec = "webui"
         );
     }
 
-    /// A proto 1 manifest, the shape every pre-v2 plugin shipped.
+    /// A proto 1 manifest, the shape every plugin shipped before plugin protocol 2.
     const PROTO_1: &str = r#"
 name = "linear"
 version = "0.2.0"
@@ -2028,7 +2028,7 @@ settings = ["port"]
         let (plugins, faults) = load(tmp.path());
         assert_eq!(
             one_problem(&faults),
-            "declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)"
+            "declares plugin protocol 3; this afkd speaks plugin protocol 2"
         );
         assert!(plugins.installed_by_install_name("@local/linear").is_none());
         assert!(

@@ -20,7 +20,7 @@
 //! Note: a confined spawn needs an **absolute** working dir — bwrap can only bind
 //! absolute paths. A *relative* `work_dir` (or the default `.`) leaves a confined body
 //! with no writable cwd inside the sandbox, so the live test sets an absolute `work_dir`
-//! and binds it `read_write` in the policy, which is also what keeps v2's "`work_dir` is not
+//! and binds it `read_write` in the policy, which is also what keeps the "`work_dir` is not
 //! under a path the jail binds" warning (reference §8.2) quiet.
 
 use std::time::Duration;

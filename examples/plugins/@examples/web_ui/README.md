@@ -59,8 +59,9 @@ shadows this one, exactly as it would shadow a skill afkd ships. See
 
 ## Settings
 
-Its manifest is a proto 2 one ([manifest v2](../../../../docs/plugins.md#manifest-v2)),
-declaring each setting as a typed `[[config.setting]]`:
+Its manifest speaks plugin protocol 2
+([a proto 2 manifest](../../../../docs/plugins.md#a-proto-2-manifest)), declaring each
+setting as a typed `[[config.setting]]`:
 
 | Key | Default | What it does |
 |---|---|---|
@@ -68,9 +69,6 @@ declaring each setting as a typed `[[config.setting]]`:
 | `log_lines` | `200` | how many log lines to keep per service |
 
 From a settings file a value arrives typed by that declaration, an `int` as a JSON number.
-A v1 `plugin` block delivers every value as a string (and a bare key with no value as
-`true`), so the program coerces both in one place and says so in a sentence when the
-coercion fails.
 
 ## Routes
 

@@ -233,7 +233,7 @@ mod tests {
             },
             ConfigError::PluginManifest {
                 path: "/home/ops/.config/afkd/plugins/媒体-linear/afkd-plugin.toml".into(),
-                problem: "declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)".into(),
+                problem: "declares plugin protocol 3; this afkd speaks plugin protocol 2".into(),
             },
             ConfigError::UnknownKind {
                 role: "trigger".into(),
@@ -347,7 +347,7 @@ mod tests {
     /// before it can fail this walk (the count assert in the catalogue test above only
     /// catches a *removed* specimen, never a missing one).
     ///
-    /// A `Lang` fault is the one exemption: its message is v2's own §18.1 wording
+    /// A `Lang` fault is the one exemption: its message is the language's own §18.1 wording
     /// (lowercase, like a compiler's), and a card shows it as the rendered block, never
     /// in the aligned columns this convention governs.
     #[test]

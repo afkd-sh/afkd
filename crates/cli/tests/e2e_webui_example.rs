@@ -124,7 +124,7 @@ const BUSY: &str = "ops.monitor";
 
 /// A home holding [`SERVICES`] and [`OPS`], plus the shipped example's settings file
 /// (`plugins/@examples/web_ui.afk`, reference §13.9) holding `settings` — the file that
-/// configures an installed companion, which under a v2 config runs whether or not it has
+/// configures an installed companion, which under a config runs whether or not it has
 /// one.
 fn config_with_settings(settings: &str) -> TempDir {
     let dir = dir_with_tree(SERVICES, &[("ops", OPS)]);

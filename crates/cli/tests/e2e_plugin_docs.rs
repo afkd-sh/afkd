@@ -52,7 +52,7 @@ const PLUGINS_MD: &str = include_str!(concat!(
 const EXAMPLES: &[&str] = &[
     "trigger-manifest",
     "worker-manifest",
-    "manifest-v2",
+    "proto-2-manifest",
     "trigger-transcript",
     "trigger-plugin",
     "trigger-config",
@@ -179,7 +179,7 @@ fn masked(mut frame: Value) -> Value {
     frame
 }
 
-/// A controlled `$HOME` whose config directory holds `config` as the v2 entry file,
+/// A controlled `$HOME` whose config directory holds `config` as the entry file,
 /// `daemon.afk` — where a bare `afkd` and its `validate` look first.
 fn home_with(config: &str) -> TempDir {
     let home = TempDir::new().expect("tempdir");
@@ -285,14 +285,14 @@ fn wait_until(budget: Duration, mut f: impl FnMut() -> bool) -> bool {
 }
 
 #[test]
-fn the_documented_manifest_v2_installs_and_lists_what_it_provides() {
+fn the_documented_proto_2_manifest_installs_and_lists_what_it_provides() {
     // The guide's proto 2 manifest, byte for byte, through the real `afk install`: it
     // passes every install rule the section lists, lands at its scoped name, and
     // `afk plugins` words each thing it provides as the section says a config writes it.
     let dir = home_with("\n");
     let source = dir.path().join("afkd-kanban");
     std::fs::create_dir_all(&source).expect("mk the plugin source");
-    std::fs::write(source.join("afkd-plugin.toml"), example("manifest-v2"))
+    std::fs::write(source.join("afkd-plugin.toml"), example("proto-2-manifest"))
         .expect("write the manifest");
     let exec = source.join("afkd-kanban");
     write_executable(&exec, "#!/bin/sh\nexec cat\n");
@@ -313,7 +313,7 @@ fn the_documented_manifest_v2_installs_and_lists_what_it_provides() {
                       kanban.move_to, withable kanban.lock";
     assert!(row.contains(documented), "{row}");
     // …and the section quotes that listing verbatim, reflowed.
-    let section = doc_section(PLUGINS_MD, "## Manifest v2")
+    let section = doc_section(PLUGINS_MD, "## A proto 2 manifest")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

@@ -766,8 +766,8 @@ mod tests {
     }
 
     /// The service names a `daemon.afk` importing package `selfdev` (written from `src`)
-    /// lowers to, through the config crate's own v2 load with no plugin installed.
-    fn load_v2_names(src: &str) -> Vec<String> {
+    /// lowers to, through the config crate's own load with no plugin installed.
+    fn load_names(src: &str) -> Vec<String> {
         struct NoPlugins;
         impl afkd_lang::Schemas for NoPlugins {
             fn plugin(&self, _: &str) -> Option<&afkd_lang::PluginSchema> {
@@ -787,9 +787,9 @@ mod tests {
         std::fs::write(dir.path().join("selfdev").join("selfdev.afk"), src)
             .expect("write the package");
         let env = |_: &str| None;
-        let outcome = afkd_lang::load_v2(
+        let outcome = afkd_lang::load_config(
             &dir.path().join("daemon.afk"),
-            &afkd_lang::V2Options {
+            &afkd_lang::ConfigOptions {
                 installed: &[],
                 schemas: &NoPlugins,
                 env: &env,
@@ -820,7 +820,7 @@ mod tests {
         // `.0`, and the other copies from the one naming rule the pool controller mints them
         // by, so the test tracks the naming rule instead of re-encoding it; only the expected
         // branch is spelled out, so the encoding cannot pass tautologically.
-        let services = load_v2_names(
+        let services = load_names(
             r#"import "afkd"; import "svc:interval"
 
 develop :: service(interval) {

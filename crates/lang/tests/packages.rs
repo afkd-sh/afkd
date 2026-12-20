@@ -261,9 +261,9 @@ fn two_packages_ending_alike_load_each_under_its_whole_path() {
 
     let schemas = support::TestSchemas::new();
     let env = |_: &str| None;
-    let outcome = afkd_lang::load_v2(
+    let outcome = afkd_lang::load_config(
         &dir.path().join("daemon.afk"),
-        &afkd_lang::V2Options {
+        &afkd_lang::ConfigOptions {
             installed: &[],
             schemas: &schemas,
             env: &env,
@@ -632,7 +632,7 @@ fn leftover_conf_settings_files_are_not_read() {
         ("daemon.afk", ""),
         (
             "top.conf",
-            "// 監視 dashboard, left from before v2 took .afk\nendpoint \"orion:8788\"\ncolor    truecolor\n",
+            "// 監視 dashboard, left from before `.afk` took the name\nendpoint \"orion:8788\"\ncolor    truecolor\n",
         ),
         // A directory nothing imports.
         ("sub/top.conf", BROKEN),

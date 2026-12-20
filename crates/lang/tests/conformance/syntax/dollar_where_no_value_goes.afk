@@ -36,7 +36,7 @@ f :: proc() {
   _x := y = $ ls
 }
 
-// v1's `let` keeps its own error, the fix quoting the `$` value.
+// `let` keeps its own error, the fix quoting the `$` value.
 g :: proc() {
   // error-next: `let` is not a keyword // hint: a local is declared with `:=`: write `status := $ git status --porcelain`
   let status = $ git status --porcelain

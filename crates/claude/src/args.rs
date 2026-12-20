@@ -922,9 +922,9 @@ mod tests {
         )
         .expect("write the config");
         let env = |_: &str| None;
-        let outcome = afkd_lang::load_v2(
+        let outcome = afkd_lang::load_config(
             &entry,
-            &afkd_lang::V2Options {
+            &afkd_lang::ConfigOptions {
                 installed: &[],
                 schemas: &OwnKinds,
                 env: &env,

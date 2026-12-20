@@ -2022,8 +2022,8 @@ fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
 }
 
 /// The structured info-view trigger config: each set key as an ordered `(key, value)` row,
-/// spelled as v2 writes it, values echoed as written, lists space-joined. Formatted app-side
-/// so the settings tree never enters the pure core.
+/// spelled as the config writes it, values echoed as written, lists space-joined. Formatted
+/// app-side so the settings tree never enters the pure core.
 fn trigger_fields(service: &Service) -> Vec<(String, String)> {
     let settings = &service.trigger.settings;
     let mut fields = Vec::new();
@@ -2040,7 +2040,7 @@ fn trigger_fields(service: &Service) -> Vec<(String, String)> {
                 _ => continue,
             }
         };
-        let key = afkd_lang::v2_trigger_key(&service.trigger.kind, key);
+        let key = afkd_lang::written_trigger_key(&service.trigger.kind, key);
         fields.push((key.to_owned(), value));
     }
     fields
@@ -2468,7 +2468,7 @@ mod tests {
 
     /// The config-of-record a daemon holds for `files`: loaded under the registry every
     /// `headless_reload` below discovers from the root the test hands it, as boot loads it
-    /// and as the reload loads the next generation — a v2 load reads the discovered plugins'
+    /// and as the reload loads the next generation — a load reads the discovered plugins'
     /// settings files, so a config loaded under another registry could differ from the
     /// reload's.
     fn load_discovered(files: &Tree) -> Config {
@@ -2789,7 +2789,7 @@ mod tests {
             let schema = afkd_lang::schema::trigger(kind).unwrap();
             let names = schema.settings.names();
             for &(key, _) in trigger_keys(kind) {
-                let key = afkd_lang::v2_trigger_key(kind, key);
+                let key = afkd_lang::written_trigger_key(kind, key);
                 assert!(
                     names.contains(&key),
                     "{kind}: the info view reads `{key}`, which the schema lacks: {names:?}"

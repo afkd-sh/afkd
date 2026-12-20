@@ -6442,19 +6442,18 @@ mod tests {
         };
         let row = |i: usize| afkd_wire::card::CardRow {
             glyph: '✗',
-            loc: format!("/home/u/.config/afkd/services/team/fragment-{i:04}.conf:42"),
+            loc: format!("/home/u/.config/afkd/services/team/fragment-{i:04}.afk:42"),
             body: format!("Unknown step `run_agnt` in service `münchen.deploy-{i:04}`"),
             fix: "Did you mean `run_agent`?".to_owned(),
-            trail: " (included by /home/u/.config/afkd/afkd.conf)".to_owned(),
             block: String::new(),
             json: String::new(),
         };
         let card = |n: usize| afkd_wire::card::ValidateCard {
-            config_path: "/home/u/.config/afkd/afkd.conf".to_owned(),
+            config_path: "/home/u/.config/afkd/daemon.afk".to_owned(),
             rows: (0..n).map(row).collect(),
             n_errors: n,
             stopped_early: false,
-            subject: "/home/u/.config/afkd/afkd.conf".to_owned(),
+            subject: "/home/u/.config/afkd/daemon.afk".to_owned(),
             k_files: n,
             files: Vec::new(),
         };

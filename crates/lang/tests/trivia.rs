@@ -1,5 +1,5 @@
 //! The comments and blank lines the parser keeps (`ast::Trivia`): every comment of every
-//! v2 file in the repo lands on exactly one node, each placement rule as a
+//! `.afk` file in the repo lands on exactly one node, each placement rule as a
 //! `support::attachments` golden, the blank-line counts per gap, what is not a comment,
 //! the raw text of `$` lines and backtick strings, the descriptions `///` lines give,
 //! and a check that nothing past the parser reads a plain comment.
@@ -14,8 +14,8 @@ use afkd_lang::ast::{
 use afkd_lang::{lex, parse, parse_settings, Span};
 
 use crate::support::{
-    self, attachments, build_ir, comments, config_dir, holders, provider, settings_attachments,
-    settings_holders, typecheck, v2_files, Held, Holder,
+    self, afk_files, attachments, build_ir, comments, config_dir, holders, provider,
+    settings_attachments, settings_holders, typecheck, Held, Holder,
 };
 
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -57,10 +57,10 @@ fn assert_each_comment_once(src: &str, holders: &[Holder<'_>], what: &str) {
 }
 
 #[test]
-fn every_comment_in_every_v2_file_is_in_the_tree_once() {
+fn every_comment_in_every_afk_file_is_in_the_tree_once() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
-    v2_files(&root, &mut files);
+    afk_files(&root, &mut files);
     let found: Vec<String> = files
         .iter()
         .map(|path| {
@@ -71,7 +71,7 @@ fn every_comment_in_every_v2_file_is_in_the_tree_once() {
     for expected in [
         "crates/app/assets/default-config.afk",
         "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afk",
-        "crates/cli/tests/fixtures/v2/tools/tools.afk",
+        "crates/cli/tests/fixtures/tree/tools/tools.afk",
     ] {
         assert!(
             found.iter().any(|f| f == expected),
@@ -564,7 +564,7 @@ p :: proc() {
 fn shell_lines_and_backtick_strings_keep_their_raw_text() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
-    v2_files(&root, &mut files);
+    afk_files(&root, &mut files);
     let mut seen = 0;
     for path in &files {
         let src = fs::read_to_string(path).unwrap();

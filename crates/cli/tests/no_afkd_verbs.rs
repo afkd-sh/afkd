@@ -42,7 +42,7 @@ const EXEMPT_PREFIXES: &[&str] = &[
 const EXEMPT_FILES: &[&str] = &[
     // The design record and the dated ledgers, each carrying a "Living ledger … not
     // necessarily at HEAD" or a "History" banner.
-    "docs/lang-v2.md",
+    "docs/lang-design.md",
     "docs/security-review.md",
     // The extension's changelog, a history of what each version said.
     "tools/vscode-afkd/CHANGELOG.md",

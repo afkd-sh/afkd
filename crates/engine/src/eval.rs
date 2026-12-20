@@ -1,4 +1,4 @@
-//! The v2 evaluator (reference §2-§4, §6, §7, §14, §17): runs the code a checked program lowers
+//! The evaluator (reference §2-§4, §6, §7, §14, §17): runs the code a checked program lowers
 //! to, a proc body or a service slot, against a run's [`RunContext`]. [`Interpreter`]
 //! borrows the seams and never touches the outside world itself. No call or send fails
 //! the run by itself (§4.13); only a `$` line, `fail`, a failed proc and the always-fatal

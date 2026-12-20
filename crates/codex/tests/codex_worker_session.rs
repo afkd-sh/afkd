@@ -150,7 +150,7 @@ fn a_second_run_resumes_the_first_runs_conversation() {
     let task = session_task(dir.path());
 
     // Each run reports the conversation it ran in and the agent's last message: what
-    // a v2 `reply` reads as `session` and `text`.
+    // a `reply` reads as `session` and `text`.
     let finished_in = |outcome: RunOutcome| match outcome {
         RunOutcome::Finished {
             text,

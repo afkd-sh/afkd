@@ -1,4 +1,4 @@
-//! End-to-end plugin actions from any slot (reference §13.5): the real `afkd` binary on a v2
+//! End-to-end plugin actions from any slot (reference §13.5): the real `afkd` binary on a
 //! config where an interval service calls a proto 2 plugin's action from its `on_run` and
 //! from a proc, and a service of that plugin's own trigger kind calls it from its `on_run`.
 //!
@@ -24,7 +24,7 @@
 //! handles, and the config hands each to an action that takes a second `Issue`, by position
 //! or by name, so the record shows both crossing as `{"id","key"}`.
 //!
-//! A fourth, `@test/vault`, declares a struct whose `token` is `secret` (lang-v2 §22.109):
+//! A fourth, `@test/vault`, declares a struct whose `token` is `secret` (lang-design §22.109):
 //! its action echoes what it was sent to stderr and refuses with the token in its reason,
 //! and the config stores a second token into the field by assignment, so every place afkd
 //! prints a value, the console, the daemon log, the run log, the trace and `afk runs`,
@@ -190,7 +190,7 @@ done
     )
 }
 
-/// The v2 config: proc `ping` calls `note`; `digest`, an interval service with a `work_dir`
+/// The config: proc `ping` calls `note`; `digest`, an interval service with a `work_dir`
 /// and an `env`, calls it from its `on_run` and then calls `ping()`, once, behind a
 /// sentinel; `develop`, a service of the plugin's own kind, calls it from its `on_run` for
 /// the card it is handed.

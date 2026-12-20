@@ -123,7 +123,7 @@ There is no `build` key: afkd never builds a plugin, so what you publish is what
 Unknown top-level keys are tolerated, so a newer plugin's extra field is not a fault on an
 older afkd. `proto` is the one version gate: a manifest whose `proto` this afkd does not
 speak is refused at discovery. What each typed table holds is in
-[Manifest v2](#manifest-v2) below.
+[A proto 2 manifest](#a-proto-2-manifest) below.
 
 ### A worked manifest, per shape
 
@@ -271,7 +271,7 @@ reaches its `hello`, and a provider's reaches each
 of a provider's kinds still go in the service or agent that names the kind. A plugin that
 declares no `[config]` takes no settings of its own, so it gets `{}`.
 
-## Manifest v2
+## A proto 2 manifest
 
 A config written in [the afk language](language/reference.md) — an entry file whose name
 ends in `.afk` — reads a plugin from its **`proto = 2`** manifest. It keeps the header above
@@ -283,7 +283,7 @@ whether it runs before or after the run, and every action's signature.
 A proto 2 provider's trigger kinds, their hooks, its actions and its withables run today. The runtime for
 its worker kinds is on its way ([the worker protocol](#the-worker-protocol)).
 
-<!-- example: manifest-v2 -->
+<!-- example: proto-2-manifest -->
 ```toml
 name = "@acme/kanban"
 version = "0.1.0"
@@ -521,7 +521,7 @@ your triggers hand over, and one that names `list[<Type>]` hands back many
 
 ### What install refuses
 
-A manifest v2 that installs is one a config can use: `afk install` and `afk update`
+A proto 2 manifest that installs is one a config can use: `afk install` and `afk update`
 validate the staged tree through discovery, so each rule below refuses the manifest before
 anything is placed, and names the rule.
 

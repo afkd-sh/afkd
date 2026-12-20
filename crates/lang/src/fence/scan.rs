@@ -348,7 +348,7 @@ pub struct DefineBeforeUse {
 /// **within the body**, so the caller adds the fence's own line to report a file line (a
 /// body's first line is the opening fence + 1).
 ///
-/// v2 has one declaration form (`name :: …`) and a bare word is always a name (reference
+/// The language has one declaration form (`name :: …`) and a bare word is always a name (reference
 /// §1.4), so a use is any `code_tokens` identifier spelling a declared name, on any line
 /// but its declaration's, that `is_use` reads as one. A name the body does not declare is
 /// ignored: a fence is read on its own, and a name it never shows is illustrative rather

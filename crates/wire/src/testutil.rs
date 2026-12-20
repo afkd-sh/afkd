@@ -651,13 +651,13 @@ pub fn readiness_fixture() -> ReadinessReport {
 /// One `validate` findings card — the fixture the parity module's criterion 21 sends across the
 /// wire. Its rows are worded by the config core's own accessors through the real
 /// [`crate::card::validate_card`],
-/// over a report holding the faults each layer raises: a config language v2 error, carried
+/// over a report holding the faults each layer raises: a config language error, carried
 /// as its §18.1 block, and the wiring layer's own rows, worded as columns.
 ///
 /// Deliberately adversarial where the document and the renderer actually work:
 ///
-/// - a fault in a package file below the root, so a `(included by …)` trail crosses and
-///   `subject`/`k_files` describe **two** files rather than one,
+/// - a fault in a package file below the root, so `subject`/`k_files` describe **two** files
+///   rather than one,
 /// - that file's directory named in **wide CJK** and at length, so a row's `loc` has a
 ///   terminal width its `char` count does not predict — the class the column-alignment bug
 ///   lives in,
@@ -665,7 +665,7 @@ pub fn readiness_fixture() -> ReadinessReport {
 ///   omitted for) beside rows that do,
 /// - a fault whose **body** quotes a wide/unicode plugin name, so the second aligned column is
 ///   measured over more than ASCII too,
-/// - a v2 row whose multi-line §18.1 block and JSON object both cross.
+/// - a language row whose multi-line §18.1 block and JSON object both cross.
 ///
 /// Shared with [`crate::card`]'s and the validate client's tests, so the document's own
 /// field-level assertions and this cross-surface one cannot drift onto two different cards.
@@ -714,7 +714,7 @@ pub fn validation_fixture() -> crate::card::ValidateCard {
                     suggestion: Some("claude".into()),
                 },
             ),
-            // A v2 fault, carried as its §18.1 block.
+            // A language fault, carried as its §18.1 block.
             finding(
                 &package,
                 ConfigError::Lang {

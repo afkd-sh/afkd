@@ -180,10 +180,10 @@ mod tests {
 
     /// A one-file config.
     fn load_src(src: &str) -> Config {
-        testload::v2(&[("daemon.afk", src)])
+        testload::config(&[("daemon.afk", src)])
     }
 
-    /// Every span-bearing construct v2 lowers to, across two packages: the daemon's
+    /// Every span-bearing construct the lowering reaches, across two packages: the daemon's
     /// `runs_dir`, a sandbox, a queue with a capacity, an agent with settings and
     /// skills, a proc, services behind three trigger kinds with `instances`, `env` and
     /// every code slot, and an imported package's service.
@@ -266,7 +266,7 @@ watch :: service(fswatch) {
     const WORKERS: &str = "import \"afkd\"\nimport \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    $ echo 監視\n  }\n}\n";
 
     fn kitchen_sink() -> Config {
-        testload::v2(&[
+        testload::config(&[
             ("daemon.afk", KITCHEN_SINK),
             ("workers/workers.afk", WORKERS),
         ])

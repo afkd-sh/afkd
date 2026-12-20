@@ -24,7 +24,7 @@ fn validate(dir: &std::path::Path) -> (Option<i32>, String, String) {
 /// The config behind the shared [`sandbox_confinement_usable`] preflight validates clean —
 /// no error and no warning. That probe gates every live confined test, and on a host that
 /// cannot confine (or a config that cannot load) it reports "unusable" and those tests
-/// **skip**; a shape mistake in its v2 text would therefore turn them all into silent skips
+/// **skip**; a shape mistake in its text would therefore turn them all into silent skips
 /// on every host. This guard needs no `bwrap`, so it runs everywhere.
 #[test]
 fn the_confinement_probe_config_validates_clean() {

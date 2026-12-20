@@ -1,6 +1,6 @@
 // case: check
 // spec: 1.6, 16
-// Each habit needs a word right before a name or value, which no v2 code has, so names
+// Each habit needs a word right before a name or value, which no afk code has, so names
 // spelled like other languages' keywords still work.
 import "apps"
 

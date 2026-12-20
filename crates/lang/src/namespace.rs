@@ -3,7 +3,7 @@
 //! configuration a name is declared under ([`qualified`]).
 
 /// A service's identity as a path- and ref-safe segment: the case fold and nothing else,
-/// so `Selfdev.Develop.1` writes `…/runs/selfdev.develop.1`. A v2 identifier joined by
+/// so `Selfdev.Develop.1` writes `…/runs/selfdev.develop.1`. An identifier joined by
 /// `.` is already legal to every filesystem and to git. The fold cannot collide within a
 /// config, since two names that fold alike are refused as one.
 #[must_use]

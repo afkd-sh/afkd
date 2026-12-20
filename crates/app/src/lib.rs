@@ -2113,12 +2113,12 @@ mod tests {
     #[test]
     fn the_default_config_template_runs_only_welcome_and_reads_clean() {
         // The embedded `assets/default-config.afk` is the commented template afkd seeds into
-        // the config directory on first run (ADR-0020 §5), in v2 syntax (reference §12.2). A
-        // fresh `afkd` must do ONLY its harmless `welcome` echo — every realistic example is
-        // commented out, so nothing can fail on a placeholder by default — through the same
-        // load + build path `run` takes. It reads clean with zero edits: no error, no warning,
-        // no `REPLACE_ME` outside a comment. And it is text afkd writes to the user's disk, so
-        // it holds to the UI-string sweep: no em dash.
+        // the config directory on first run (ADR-0020 §5), in the language's syntax (reference
+        // §12.2). A fresh `afkd` must do ONLY its harmless `welcome` echo — every realistic
+        // example is commented out, so nothing can fail on a placeholder by default — through
+        // the same load + build path `run` takes. It reads clean with zero edits: no error, no
+        // warning, no `REPLACE_ME` outside a comment. And it is text afkd writes to the user's
+        // disk, so it holds to the UI-string sweep: no em dash.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afk");
         let config = load(path, &ProviderRegistry::builtin()).expect("the template parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
@@ -2657,11 +2657,11 @@ mod tests {
     }
 
     #[test]
-    fn docs_triggers_section_covers_every_v2_trigger_kind() {
+    fn docs_triggers_section_covers_every_trigger_kind() {
         // The trigger reference must document exactly the compiled-in kind set of the
         // language it describes: no missing kind (a born-incomplete reference) and no
         // stale or renamed one. Slice the `## Triggers` section and compare its
-        // `### \`<kind>\`` headings against config language v2's
+        // `### \`<kind>\`` headings against the config language's
         // `afkd_lang::schema::TRIGGER_KINDS` (the same manifest-relative path reaches the
         // doc as `bootstrap`'s skill-parity test reaches `../../skills`).
         let doc = std::fs::read_to_string(concat!(
@@ -2987,8 +2987,8 @@ mod tests {
     }
 
     #[test]
-    fn uses_in_sandbox_reads_every_sandbox_v2_code_names() {
-        // A v2 body confines through `jailed`, which is code, not an `in_sandbox`
+    fn uses_in_sandbox_reads_every_sandbox_code_names() {
+        // A body confines through `jailed`, which is code, not an `in_sandbox`
         // step. Each service reaches its jail another way: straight in the slot, two
         // procs down, naming a second jail, in an `else`, in `on_stop` alone, and in a
         // `parallel for` branch. Every one applies a sandbox, so every one must read as
@@ -4438,7 +4438,7 @@ role = "worker"
                 assert_eq!(path, manifest("aa"));
                 assert_eq!(
                     problem,
-                    "declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)"
+                    "declares plugin protocol 3; this afkd speaks plugin protocol 2"
                 );
             }
             Err(other) => panic!("expected a PluginManifest fault, got {other:?}"),
@@ -4472,8 +4472,7 @@ role = "worker"
                 file: manifest.clone(),
                 error: ConfigError::PluginManifest {
                     path: manifest.clone(),
-                    problem: "declares plugin protocol 3; this afkd requires manifest v2 \
-                              (proto = 2)"
+                    problem: "declares plugin protocol 3; this afkd speaks plugin protocol 2"
                         .to_owned(),
                 },
             }],
@@ -4488,11 +4487,11 @@ role = "worker"
         );
     }
 
-    /// The keyless-gate refusal speaks v2: the only source of a `@{run:thread}` in a
+    /// The keyless-gate refusal speaks the language: the only source of a `@{run:thread}` in a
     /// setting is `session=Per_Item`, so the message names that session, never the
     /// internal session-key template it lowers to.
     #[test]
-    fn a_per_item_session_under_a_keyless_trigger_names_the_v2_session() {
+    fn a_per_item_session_under_a_keyless_trigger_names_the_written_session() {
         use afkd_lang::SettingsEntry;
 
         let agent = Agent {
@@ -4554,7 +4553,7 @@ role = "worker"
     }
 
     #[test]
-    fn a_v2_trees_errors_print_by_file_then_line() {
+    fn a_trees_errors_print_by_file_then_line() {
         // The load finds `zeta` before `alpha` (import order), and in `alpha` a resolver
         // error on line 3 before a lexer error on line 1: the card reads alpha 1, alpha 3,
         // the entry file, then zeta.
@@ -4591,10 +4590,10 @@ role = "worker"
     }
 
     #[test]
-    fn v2_groups_are_packages_and_main_is_top_level() {
-        // The e2e's v2 tree: `main` importing `tools`.
+    fn groups_are_packages_and_main_is_top_level() {
+        // The e2e's tree: `main` importing `tools`.
         let entry =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afk");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/tree/daemon.afk");
         let config = load(entry, &ProviderRegistry::builtin()).expect("loads");
         let groups: Vec<(&str, &str)> = config
             .services
@@ -4605,14 +4604,16 @@ role = "worker"
     }
 
     #[test]
-    fn a_v2_daemon_block_feeds_runs_dir_and_bind() {
-        use afkd_plugin_host::testutil::V2_MAIN;
+    fn a_daemon_block_feeds_runs_dir_and_bind() {
+        use afkd_plugin_host::testutil::DAEMON_AFK;
 
         use crate::host::{parse_tcp_endpoint, AuthPolicy};
 
         let daemon = |block: &str| {
-            let (dir, entry) =
-                write_tree(&[("daemon.afk", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
+            let (dir, entry) = write_tree(&[(
+                "daemon.afk",
+                &format!("{DAEMON_AFK}\ndaemon {{\n{block}}}\n"),
+            )]);
             let config = load(&entry, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("`{block}` loads: {e}"));
             (dir, entry, config)

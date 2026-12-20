@@ -502,7 +502,7 @@ fn write_test_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "      test.fake_http(\"https://api.example.com/*\", Ok({{ status: 200, body: \"v2\" }}))"
+        "      test.fake_http(\"https://api.example.com/*\", Ok({{ status: 200, body: \"ok\" }}))"
     )?;
     writeln!(out, "      …")?;
     writeln!(out, "    }}")?;
@@ -1193,8 +1193,8 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool, to: VerdictTo) {
 /// line and the files it covered.
 fn write_verdict(out: &mut dyn WriteColor, card: &ValidateCard) -> io::Result<()> {
     if card.n_errors > 0 {
-        // The verdict names the files the errors live in, never a clean root: an
-        // include-only break must not brand the main config.
+        // The verdict names the files the errors live in, never a clean root: a break in
+        // a package file must not brand the entry file.
         let verdict = afkd_wire::card::invalid_verdict(
             &card.subject,
             card.n_errors,
@@ -1206,7 +1206,7 @@ fn write_verdict(out: &mut dyn WriteColor, card: &ValidateCard) -> io::Result<()
 
     let verdict = afkd_wire::card::valid_verdict(&card.config_path);
     write_severity_line(out, &verdict)?;
-    // The closure the verdict covered, relative to the root config's directory.
+    // The files the verdict covered, relative to the root config's directory.
     let root_dir = Path::new(&card.config_path).parent();
     let files: Vec<PathBuf> = card.files.iter().map(PathBuf::from).collect();
     for line in afkd_wire::card::checked_files_lines(&files, card.stopped_early, root_dir) {
@@ -1231,8 +1231,8 @@ fn card_widths(lines: &[CardLine<'_>]) -> (usize, usize) {
 
 /// The findings card as plain strings, the rows [`write_findings_card`] colours.
 #[cfg(test)]
-pub(crate) fn findings_rows(errors: &[Finding], root: &str) -> Vec<String> {
-    let rows = afkd_wire::card::card_rows(errors, root);
+pub(crate) fn findings_rows(errors: &[Finding]) -> Vec<String> {
+    let rows = afkd_wire::card::card_rows(errors);
     let lines = afkd_wire::card::card_lines(&rows);
     let (w1, w2) = card_widths(&lines);
     lines
@@ -1244,15 +1244,14 @@ pub(crate) fn findings_rows(errors: &[Finding], root: &str) -> Vec<String> {
         .collect()
 }
 
-/// The row text after the glyph. The `(included by …)` trail comes last, so it never widens
-/// the aligned columns.
+/// The row text after the glyph.
 fn row_tail(row: &CardRow, w1: usize, w2: usize) -> String {
     let loc = pad_to(&row.loc, w1);
     if row.fix.is_empty() {
-        format!(" {loc}  {}{}", row.body, row.trail)
+        format!(" {loc}  {}", row.body)
     } else {
         let body = pad_to(&row.body, w2);
-        format!(" {loc}  {body}  → {}{}", row.fix, row.trail)
+        format!(" {loc}  {body}  → {}", row.fix)
     }
 }
 
@@ -1351,8 +1350,8 @@ fn write_diagnostic(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes the findings card: a v1 row with only its glyph coloured, a §18.1 block through
-/// [`write_diagnostic`]. A file's errors past
+/// Writes the findings card: a column row with only its glyph coloured, a §18.1 block
+/// through [`write_diagnostic`]. A file's errors past
 /// [`MAX_ERRORS_PER_FILE`](afkd_wire::card::MAX_ERRORS_PER_FILE) collapse into one
 /// `... and N more in <file>` line.
 fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result<()> {
@@ -1909,7 +1908,7 @@ mod tests {
             "Ok(text)",
             "Err({ code, message, stdout, stderr })",
             "`exit status <code>`",
-            "test.fake_http(\"https://api.example.com/*\", Ok({ status: 200, body: \"v2\" }))",
+            "test.fake_http(\"https://api.example.com/*\", Ok({ status: 200, body: \"ok\" }))",
             "test.fake_http(url, answer)",
             "net.http_get, net.http_post and net.http_request calls whose url matches, whatever the method",
             "no test.fake_http answers <url>",
@@ -2021,7 +2020,7 @@ mod tests {
     }
 
     /// `n` syntax errors of one file, each a multi-line §18.1 block under a CJK path with
-    /// wide glyphs ahead of its carets: what `afk fmt` and a v2 card row both print.
+    /// wide glyphs ahead of its carets: what `afk fmt` and a block card row both print.
     fn many_syntax_errors(n: usize) -> Vec<String> {
         (1..=n)
             .map(|line| {
@@ -2033,7 +2032,7 @@ mod tests {
             .collect()
     }
 
-    /// The v2 findings `afk validate` reports for `diagnostics`, all of file `file`.
+    /// The language findings `afk validate` reports for `diagnostics`, all of file `file`.
     fn lang_findings(file: &str, diagnostics: &[String]) -> Vec<Finding> {
         diagnostics
             .iter()
@@ -2065,7 +2064,7 @@ mod tests {
             .collect();
         let mut errors = lang_findings("媒体/a.afk", &many);
         errors.extend(lang_findings("b.afk", &few));
-        let rows = card_rows(&errors, "b.afk");
+        let rows = card_rows(&errors);
 
         let mut buf = NoColor::new(Vec::new());
         write_findings(&mut buf, &rows, false).expect("write");
@@ -2085,7 +2084,7 @@ mod tests {
         // `validate` card and from `afk fmt`, overflow line included, so the two surfaces
         // cannot drift on how they cap.
         let diagnostics = many_syntax_errors(afkd_wire::card::MAX_ERRORS_PER_FILE + 7);
-        let rows = card_rows(&lang_findings("媒体/a.afk", &diagnostics), "媒体/a.afk");
+        let rows = card_rows(&lang_findings("媒体/a.afk", &diagnostics));
         let mut buf = NoColor::new(Vec::new());
         write_findings_card(&mut buf, &rows).expect("write");
         let card = String::from_utf8(buf.into_inner()).expect("utf-8");
@@ -2528,7 +2527,7 @@ mod tests {
                 },
             ),
         ];
-        let rows = findings_rows(&errors, "afkd.conf");
+        let rows = findings_rows(&errors);
         assert_eq!(rows.len(), 3);
         assert!(
             rows[0].contains("afkd.conf:3") && !rows[0].contains('→'),
@@ -2582,8 +2581,7 @@ mod tests {
 
         // (a) The findings card, over a wide row and an ASCII row that both carry a `→`.
         // The wide row is wide *twice*: a CJK file name in the `loc` column and a CJK
-        // kind name quoted into the body, plus the `(included by …)` trail a fault in
-        // another file carries (which sits past the arrow and must not move it).
+        // kind name quoted into the body.
         let errors = vec![
             err_finding(
                 &format!("{WIDE}.afk"),
@@ -2604,7 +2602,7 @@ mod tests {
                 },
             ),
         ];
-        let card = findings_rows(&errors, "afkd.conf");
+        let card = findings_rows(&errors);
         assert!(
             card.iter().any(|r| r.contains(WIDE)),
             "the wide row really rendered: {card:?}"
@@ -2633,7 +2631,7 @@ mod tests {
     fn the_invalid_verdict_line() {
         // `N errors`, singular/plural per count, and no warnings clause, since `validate`
         // counts none; a stopped-early bail flags it; the subject is the first error-bearing
-        // file — an include, never a falsely branded root — and `k > 1` such files append
+        // file — a package file, never a falsely branded root — and `k > 1` such files append
         // ` across K files`.
         for ((path, errors, stopped_early, files), want) in [
             (
@@ -2658,7 +2656,7 @@ mod tests {
         }
     }
 
-    /// A v2 fault as the collecting load produces it: its §18.1 block rendered over a wide,
+    /// A language fault as the collecting load produces it: its §18.1 block rendered over a wide,
     /// multi-line source (a CJK path, a unicode string, a hint), so a renderer that indents,
     /// wraps or measures it shows up.
     fn lang_finding() -> Finding {
@@ -2674,11 +2672,11 @@ mod tests {
     }
 
     #[test]
-    fn a_v2_block_renders_verbatim_and_widens_no_column() {
-        // reference §16.2: a v2 fault's row is its rendered block, byte for byte, and the v1
-        // row beside it keeps exactly the aligned columns it has without it: its long location
-        // takes no part in the measurement.
-        let v1_error = || {
+    fn a_block_renders_verbatim_and_widens_no_column() {
+        // reference §16.2: a language fault's row is its rendered block, byte for byte, and
+        // the column row beside it keeps exactly the aligned columns it has without it: the
+        // block's long location takes no part in the measurement.
+        let column_error = || {
             err_finding(
                 "afkd.conf",
                 ConfigError::UnknownKind {
@@ -2689,21 +2687,21 @@ mod tests {
                 },
             )
         };
-        let v1_errors = vec![v1_error()];
-        let errors = vec![v1_error(), lang_finding()];
+        let column_errors = vec![column_error()];
+        let errors = vec![column_error(), lang_finding()];
         let mut buf = NoColor::new(Vec::new());
-        write_findings_card(&mut buf, &card_rows(&errors, "afkd.conf")).expect("write");
+        write_findings_card(&mut buf, &card_rows(&errors)).expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
 
         let ConfigError::Lang { rendered, .. } = &lang_finding().error else {
-            unreachable!("the fixture is a v2 fault")
+            unreachable!("the fixture is a language fault")
         };
         assert!(
             text.contains(rendered.as_str()),
             "the block is verbatim: {text}"
         );
         let columned: Vec<&str> = text.lines().filter(|l| l.starts_with("  ")).collect();
-        let without = findings_rows(&v1_errors, "afkd.conf");
+        let without = findings_rows(&column_errors);
         assert_eq!(
             columned
                 .iter()
@@ -2711,13 +2709,13 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             without,
-            "the v1 rows are byte-identical with and without the v2 row: {text}"
+            "the column rows are byte-identical with and without the block row: {text}"
         );
     }
 
     #[test]
     fn json_mode_writes_one_object_per_row() {
-        // `--log-format json`: every row, v2 and v1 alike, is one parseable §18.1 object on a
+        // `--log-format json`: every row, block or columns, is one parseable §18.1 object on a
         // line of its own, in the card's order, and nothing else is written.
         let errors = vec![
             lang_finding(),
@@ -2731,7 +2729,7 @@ mod tests {
                 },
             ),
         ];
-        let rows = card_rows(&errors, "afkd.conf");
+        let rows = card_rows(&errors);
         let mut buf = NoColor::new(Vec::new());
         write_findings(&mut buf, &rows, true).expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
@@ -2769,7 +2767,7 @@ mod tests {
         )];
 
         let mut ansi = Ansi::new(Vec::new());
-        write_findings_card(&mut ansi, &card_rows(&errors, "afkd.conf")).expect("write");
+        write_findings_card(&mut ansi, &card_rows(&errors)).expect("write");
         let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
         assert!(
             coloured.contains('\u{1b}'),
@@ -2779,7 +2777,7 @@ mod tests {
         assert!(coloured.contains("\u{1b}[31m"), "{coloured:?}");
 
         let mut plain = NoColor::new(Vec::new());
-        write_findings_card(&mut plain, &card_rows(&errors, "afkd.conf")).expect("write");
+        write_findings_card(&mut plain, &card_rows(&errors)).expect("write");
         let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
         assert!(
             !plain.contains('\u{1b}'),
@@ -2787,7 +2785,7 @@ mod tests {
         );
         assert!(plain.contains('✗'), "glyph kept: {plain:?}");
         // The plain sink's rows match the pure `findings_rows` bytes exactly.
-        let rows = findings_rows(&errors, "afkd.conf").join("\n");
+        let rows = findings_rows(&errors).join("\n");
         assert_eq!(plain.trim_end(), rows);
     }
 
@@ -2811,46 +2809,6 @@ mod tests {
             let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
             assert_eq!(plain, format!("{line}\n"));
         }
-    }
-
-    #[test]
-    fn a_row_from_an_included_file_trails_included_by_the_root() {
-        // An error finding whose file differs from the root trails `(included by
-        // <root>)`; a finding in the root itself carries no trail. The trail sits after
-        // the `→ fix` column (or the body when there is no fix), so it never widens the
-        // aligned columns.
-        let errors = vec![
-            err_finding(
-                "child.conf",
-                ConfigError::UnknownKind {
-                    role: "trigger".into(),
-                    kind: "t".into(),
-                    line: 1,
-                    suggestion: None,
-                },
-            ),
-            err_finding(
-                "afkd.conf",
-                ConfigError::UnknownKind {
-                    role: "trigger".into(),
-                    kind: "s".into(),
-                    line: 2,
-                    suggestion: None,
-                },
-            ),
-        ];
-        let rows = findings_rows(&errors, "afkd.conf");
-        // Sorted by file:line — `afkd.conf:2` sorts before `child.conf:1` (file first).
-        assert!(rows[0].contains("afkd.conf:2"), "{rows:?}");
-        assert!(
-            !rows[0].contains("included by"),
-            "a root finding has no trail: {rows:?}"
-        );
-        assert!(rows[1].contains("child.conf:1"), "{rows:?}");
-        assert!(
-            rows[1].ends_with("(included by afkd.conf)"),
-            "the include row trails the root: {rows:?}"
-        );
     }
 
     /// What `write` puts on a colour sink and on a plain one.
@@ -2963,11 +2921,11 @@ mod tests {
         assert_eq!(coloured, "\u{1b}[0m\u{1b}[32m✓\u{1b}[0m t.afk: valid\n");
     }
 
-    /// Every block the colour tests write: the two above, the card's v2 fixture, a headline
+    /// Every block the colour tests write: the two above, the card's language fixture, a headline
     /// alone, and lines that are no diagnostic at all.
     fn blocks() -> Vec<String> {
         let ConfigError::Lang { rendered, .. } = lang_finding().error else {
-            unreachable!("the fixture is a v2 fault")
+            unreachable!("the fixture is a language fault")
         };
         vec![
             ERROR_BLOCK.to_owned(),
@@ -2993,7 +2951,8 @@ mod tests {
             let (_, plain) = on_sinks(|out| write_invalid_verdict(out, &line, n_errors));
             assert_eq!(plain, format!("{line}\n"));
         }
-        // The card, v1 and v2 rows together, is what it is with each block written verbatim.
+        // The card, block and column rows together, is what it is with each block written
+        // verbatim.
         let errors = vec![
             lang_finding(),
             err_finding(
@@ -3006,7 +2965,7 @@ mod tests {
                 },
             ),
         ];
-        let rows = card_rows(&errors, "afkd.conf");
+        let rows = card_rows(&errors);
         let (_, plain) = on_sinks(|out| write_findings_card(out, &rows));
         let lines = afkd_wire::card::card_lines(&rows);
         let (w1, w2) = card_widths(&lines);
@@ -3059,7 +3018,7 @@ mod tests {
         };
 
         // `validate`, a script that does not load, and the run's card.
-        let rows = card_rows(&[err_finding("t.afk", lang(ERROR_BLOCK))], "t.afk");
+        let rows = card_rows(&[err_finding("t.afk", lang(ERROR_BLOCK))]);
         let (card, _) = on_sinks(|out| write_findings_card(out, &rows));
         assert_eq!(card, want, "the card");
 

@@ -1,6 +1,6 @@
-// The `tools` package of the v2 e2e: a proc, `$` lines, both arms of a `$` command's result,
+// The `tools` package of the language e2e: a proc, `$` lines, both arms of a `$` command's result,
 // a `with env.vars` overlay and the run's own data, on one interval service. It touches
-// `v2.flag` first and `done.marker` on the next run, so both arms run before it stops.
+// `first_run.flag` first and `done.marker` on the next run, so both arms run before it stops.
 
 import "afkd"
 import "std:env"
@@ -18,7 +18,7 @@ beat :: service(interval) {
     say("héllo wörld ✓ 'q' 日本")
     $ echo run: #{run.id}
     $ touch #{run.scratch_dir}/scratch.flag
-    probe := $ test -f v2.flag
+    probe := $ test -f first_run.flag
     match probe {
       Ok(_) => {
         $ echo branch: seen
@@ -26,7 +26,7 @@ beat :: service(interval) {
       }
       Err(_) => {
         $ echo branch: unset
-        $ touch v2.flag
+        $ touch first_run.flag
       }
     }
     with env.vars({ GREETING: "hej 日本 ✓" }) {

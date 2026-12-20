@@ -1,8 +1,8 @@
 # Language reference
 
-afk is a hybrid scripting language of declarations and procs. This reference specifies it construct by construct: its grammar, meaning and load errors.
+afk is a hybrid scripting language of declarations and procs. This reference specifies the afk language 1 construct by construct: its grammar, meaning and load errors.
 
-The reference is normative: it describes the language exactly as afkd builds and checks it today. The [language overview](overview.md) tours the same language by example, and the [language guide](guide.md) teaches it task by task. The [design record](../lang-v2.md) is the specification the language was built from, and it keeps the history, alternatives and decisions that this page leaves out.
+The reference is normative: it describes the language exactly as afkd builds and checks it today. The [language overview](overview.md) tours the same language by example, and the [language guide](guide.md) teaches it task by task. The [design record](../lang-design.md) is the specification the language was built from, and it keeps the history, alternatives and decisions that this page leaves out.
 
 ## Notation
 
@@ -5485,7 +5485,7 @@ The directory-name errors are §1.5's and §1.6's.
 
 - `afkd`, `afk validate` and `afk doctor` load the entry file the command line names. Without one they load `daemon.afk` in afkd's config directory: `$AFKD_HOME`, else `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`.
 - An entry file run by hand that declares a `main` proc is a script: it is loaded alone and run once (chapter 18). Loaded by the daemon, one that also declares a service is a daemon config, and its `main` a proc nobody calls.
-- The entry file's name ends in `.afk`. One that does not, a v1 `afkd.conf` among them, is refused before it is read, and afkd never reads an `afkd.conf` in place of `daemon.afk`.
+- The entry file's name ends in `.afk`. One that does not is refused before it is read, and no other file is read in place of a missing `daemon.afk`.
 - The entry file's directory is the **config root**. It is package `main`, whatever the directory is called, and every other `.afk` file directly in it is a file of main too.
 - `main` cannot be imported, and no other directory is package main.
 - Only package main holds the `daemon { … }` block (§15.1). Anything else it declares, any package may declare.
@@ -5835,7 +5835,7 @@ A provider's manifest declares, with types, everything a config can name of it:
 | skills | a skill name under the install name | `@local/inbox/triage` | §7.2 |
 | hooks | slots of a service of its trigger kind | `on_claim proc(card) { … }` | §11.9 |
 
-The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../plugins.md#manifest-v2):
+The manifest's tables, whose full rules are the plugin guide's [A proto 2 manifest](../plugins.md#a-proto-2-manifest):
 
 | Table | Declares |
 | --- | --- |
@@ -5854,7 +5854,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 - **afkd provides the rest.** `<leaf>.Error` exists for every provider, and each worker kind's agent type, and its reply type when the kind declares reply fields, though no manifest declares them. A handle type may not take the agent or reply type's name of any worker kind, whether or not it declares reply fields. `id` and `key` are fields of every handle.
 - A member the manifest does not declare is a load error that names what it does declare.
 - **Secrets.** A struct's `secret` field holds a credential. afkd shows its value as `***` in every log line, the run's trace, `afk top` and every error, a failed call's included, from the moment it enters the field, however it enters: a literal, a constant, an assignment, or a value the plugin hands over. Each form afkd writes it in is masked too, shell-quoted in a `$` line and escaped in the JSON a plugin is sent, so a `'`, a `"` or a `\` in it shows nothing. A secret a run registers is that run's alone. The command or plugin it is passed to still gets the real value. A string code derives from it, `str.upper(account.token)`, is a new value and is not masked.
-- **Types.** A manifest types a setting, a parameter, what an action returns, a handle field or a reply field by the plugin guide's grammar ([Manifest v2](../plugins.md#manifest-v2)): `int`, `float`, `bool`, `str`, `duration`, `time`, `enum`, `list[T]`, a list of lists included, `list[list[Button]]`, or `map[str, T]`, a map keyed by `str` alone, a handle type's name on a parameter, `afkd.Run` or `afkd.Run?` on an action's or withable's parameter (§13.5), or one of its own enums or structs, each optional by one trailing `?`, `int?`, and each where it can stand: an enum anywhere, a `map` of one included, and a struct in a kind's setting, a parameter, a slot's value, what an action returns, a handle's or another struct's field and a reply field that holds no secret at any depth, never in a `map` or in the plugin's settings file. A struct may hold another and itself, behind a `?` or a list, and may be declared after the struct that holds it; a struct that reaches itself with no `?` or `list` on the way, and a `default` on a field that holds a struct, are refused. A `time` is a `time.Time` in code, crosses the wire as unix milliseconds read to the whole second, and is never a setting's, since a setting is read at load. A `T?` is `T` or `nil`, which crosses as JSON `null`; a `T?` struct field with no default may be left out of a literal and is then `nil`; a `T?` parameter passed `nil` is sent as `null`, while a named-only one left out is not sent at all; and a value of type `T` sent as `null` is malformed. A `string` type, `list[string]` and `map[str, string]` included, is refused by `afk install` and `afk update`, and an installed one is a load fault at its manifest, as a `[[value]]` table is (§13.6). So is a type written with `List` or `Map`, which are `list` and `map`.
+- **Types.** A manifest types a setting, a parameter, what an action returns, a handle field or a reply field by the plugin guide's grammar ([A proto 2 manifest](../plugins.md#a-proto-2-manifest)): `int`, `float`, `bool`, `str`, `duration`, `time`, `enum`, `list[T]`, a list of lists included, `list[list[Button]]`, or `map[str, T]`, a map keyed by `str` alone, a handle type's name on a parameter, `afkd.Run` or `afkd.Run?` on an action's or withable's parameter (§13.5), or one of its own enums or structs, each optional by one trailing `?`, `int?`, and each where it can stand: an enum anywhere, a `map` of one included, and a struct in a kind's setting, a parameter, a slot's value, what an action returns, a handle's or another struct's field and a reply field that holds no secret at any depth, never in a `map` or in the plugin's settings file. A struct may hold another and itself, behind a `?` or a list, and may be declared after the struct that holds it; a struct that reaches itself with no `?` or `list` on the way, and a `default` on a field that holds a struct, are refused. A `time` is a `time.Time` in code, crosses the wire as unix milliseconds read to the whole second, and is never a setting's, since a setting is read at load. A `T?` is `T` or `nil`, which crosses as JSON `null`; a `T?` struct field with no default may be left out of a literal and is then `nil`; a `T?` parameter passed `nil` is sent as `null`, while a named-only one left out is not sent at all; and a value of type `T` sent as `null` is malformed. A `string` type, `list[string]` and `map[str, string]` included, is refused by `afk install` and `afk update`, and an installed one is a load fault at its manifest, as a `[[value]]` table is (§13.6). So is a type written with `List` or `Map`, which are `list` and `map`.
 
 The plugin guide's `@local/helpdesk` declares the enum `Priority`, the struct `Account`, whose `token` is secret and whose `base_url` has a default, and the action `open`, which returns a `Ticket` whose `priority` is a `Priority` ([Enums and structs of your own](../plugins.md#enums-and-structs-of-your-own)):
 
@@ -6233,7 +6233,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 <!-- validate: steps -->
 ```afk
-name := "café menu; v2 — メニュー"
+name := "café menu; r2 — メニュー"
 match exec(["cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}"], timeout=2m) {
   Ok(_) => {}
   Err(copied) => fail("cp: #{copied.message}\n#{copied.stderr}")
@@ -6249,7 +6249,7 @@ match sh("./serve --port 5173", detached=true, env={ PORT: "5173", LANG: "ja_JP.
 $ echo #{count} #{int.to_str(len(name))} #{bool.to_str(list.contains([ "a", "b" ], "b"))}
 ```
 
-`cp` gets `drafts/café menu; v2 — メニュー` as one argument, and `len(name)` is 20.
+`cp` gets `drafts/café menu; r2 — メニュー` as one argument, and `len(name)` is 20.
 
 **`int`, `float` and `len`** give a new value from their argument and leave it as it was. The functions that read a list or a map, `list.contains`, `list.sort`, `map.keys` and the rest, are the packages' own (§14.24, §14.25).
 

@@ -1762,7 +1762,7 @@ role = "worker"
         // discovery tolerates because it never runs anything, but install *places* the tree
         // and the daemon would then run a file the plugin does not own; a name that becomes a
         // path escape under the plugins root.
-        let proto_1 = "# afkd-linear, before manifest v2.\n\
+        let proto_1 = "# afkd-linear, before plugin protocol 2.\n\
                        name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
                        source = \"https://github.com/example/afkd-linear\"\n\
                        exec = \"afkd-linear\"\n\
@@ -1773,7 +1773,7 @@ role = "worker"
                        settings = [\"add_label\", \"comment\"]\nrepeatable = [\"add_label\"]\n";
         let linear = linear_manifest;
         let protocol = |proto: u32| {
-            format!("declares plugin protocol {proto}; this afkd requires manifest v2 (proto = 2)")
+            format!("declares plugin protocol {proto}; this afkd speaks plugin protocol 2")
         };
         let mut rows: Vec<(&str, String, String)> = vec![
             (
@@ -1983,7 +1983,7 @@ role = "worker"
     /// Writes every `(relative path, body)` in `files` under a fresh root that doubles as
     /// the config directory, and the plugins discovery loads under its `plugins/` — the
     /// path `config_of_record` takes on a real host.
-    fn v2_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, Plugins) {
+    fn config_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, Plugins) {
         let root = tempfile::tempdir().expect("tempdir");
         for (rel, body) in files {
             let path = root.path().join(rel);
@@ -1997,7 +1997,7 @@ role = "worker"
         (root, entry, plugins)
     }
 
-    /// A v2 config that holds `@acme/kanban` twice over: `cards` runs on its main trigger
+    /// A config that holds `@acme/kanban` twice over: `cards` runs on its main trigger
     /// kind, and reaches an agent on its worker kind only through a proc its slot calls.
     /// Beside it, `quiet` sends to a `claude` agent and holds nothing — the control.
     const KANBAN_HOLDING_CONFIG: &str = r#"import "afkd"; import "svc:manual"; import "ai:claude"
@@ -2052,13 +2052,13 @@ quiet :: service(manual) {
 "#;
 
     #[test]
-    fn holders_under_a_v2_config_name_a_service_on_a_trigger_kind_and_an_agent_reached_through_a_proc(
-    ) {
+    fn holders_under_a_config_name_a_service_on_a_trigger_kind_and_an_agent_reached_through_a_proc()
+    {
         // Two installs share the leaf `kanban` and every kind name; only the imported one is
-        // held, because a v2 kind is keyed by its install (`@acme/kanban.card`).
+        // held, because a kind is keyed by its install (`@acme/kanban.card`).
         let acme = crate::testutil::manifest_v2::kanban_fixture("@acme/kanban");
         let other = crate::testutil::manifest_v2::kanban_fixture("@other/kanban");
-        let (root, entry, plugins) = v2_tree(&[
+        let (root, entry, plugins) = config_tree(&[
             ("plugins/@acme/kanban/afkd-plugin.toml", &acme),
             ("plugins/@other/kanban/afkd-plugin.toml", &other),
             ("daemon.afk", KANBAN_HOLDING_CONFIG),
@@ -2093,7 +2093,7 @@ quiet :: service(manual) {
 
     /// A realistic proto 2 **conf pack**: a manifest and an agent file, installed as
     /// `@local/notes`.
-    const V2_CONF_PACK: [(&str, &str); 2] = [
+    const CONF_PACK: [(&str, &str); 2] = [
         (
             "plugins/@local/notes/afkd-plugin.toml",
             "# afkd-notes — a working recipe for a note-taking board.\nname = \"notes\"\n\
@@ -2113,9 +2113,9 @@ quiet :: service(manual) {
         let entry = "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\n\n\
                      standup :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
                      undefined_proc(run)\n  }\n}\n";
-        let mut all = V2_CONF_PACK.to_vec();
+        let mut all = CONF_PACK.to_vec();
         all.push(("daemon.afk", entry));
-        let (root, path, plugins) = v2_tree(&all);
+        let (root, path, plugins) = config_tree(&all);
         let outcome = crate::configload::collecting(&path, &plugins, crate::testutil::agents());
         assert!(!outcome.errors.is_empty(), "the config does not load");
         assert_eq!(
@@ -2138,7 +2138,7 @@ quiet :: service(manual) {
 
     /// A realistic proto 2 provider with no kind at all, only an action: nothing of it can be
     /// held, so only an import ties a config to it. Installed as `@local/relay`.
-    const V2_RELAY: (&str, &str) = (
+    const RELAY: (&str, &str) = (
         "plugins/@local/relay/afkd-plugin.toml",
         "# afkd-relay — posts a note to the team's channel.\nname = \"relay\"\n\
          version = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
@@ -2171,8 +2171,8 @@ standup :: service(manual) {
 
     #[test]
     fn an_imported_action_only_provider_is_refused_and_goes_once_the_import_does() {
-        let (root, entry, _) = v2_tree(&[
-            V2_RELAY,
+        let (root, entry, _) = config_tree(&[
+            RELAY,
             (
                 "plugin-state/@local/relay/token.json",
                 "{\"token\":\"relay — トークン\"}",
@@ -2181,7 +2181,7 @@ standup :: service(manual) {
         ]);
         let root = root.path();
         let state_root = root.join("plugin-state");
-        let manifest = root.join(V2_RELAY.0);
+        let manifest = root.join(RELAY.0);
         let token = state_root.join("@local/relay/token.json");
 
         let fault = uninstall_under(

@@ -39,7 +39,7 @@ const BUDGET: Duration = Duration::from_secs(10);
 const SVC: &str = "lunchbox.develop";
 
 /// Its on-disk segment: the spelling the `SERVICE` column prints, since `name_segment` is not
-/// reversible and the listing has no config to decode against. A v2 identity is already
+/// reversible and the listing has no config to decode against. An identity is already
 /// `pkg.name`, so the two spell alike; the tests still read the column through this name.
 const SEGMENT: &str = "lunchbox.develop";
 

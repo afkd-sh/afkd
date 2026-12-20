@@ -1453,7 +1453,7 @@ develop :: service(kanban) {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2048))]
 
-    /// Over a soup of v2's keywords, punctuation, brackets, newlines, comments and
+    /// Over a soup of the language's keywords, punctuation, brackets, newlines, comments and
     /// multi-byte text, parsing never panics, every diagnostic renders, every span lies
     /// on character boundaries inside the file, and every comment is in the tree once.
     #[test]

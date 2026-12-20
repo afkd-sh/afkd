@@ -1,9 +1,9 @@
-//! Lowering a checked v2 program onto the runtime model: [`lower`] turns
+//! Lowering a checked program onto the runtime model: [`lower`] turns
 //! the [`ir::Program`] a clean [`build`](crate::build()) returns into the [`Config`] the
 //! engine runs. Declarative settings map onto the providers' settings trees key for key, in
-//! v1's spelling, so a provider reads a lowered tree as it reads a parsed one; code is carried
-//! whole as [`ir::Code`]. Only what was written goes into a settings tree; its provider owns
-//! the defaults.
+//! the model's spelling, so a provider reads a lowered tree as it reads a parsed one; code is
+//! carried whole as [`ir::Code`]. Only what was written goes into a settings tree; its
+//! provider owns the defaults.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -26,7 +26,7 @@ use crate::schema;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 use crate::Value;
 
-/// A checked v2 program that the model cannot hold, and where.
+/// A checked program that the model cannot hold, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LowerError {
     /// The file the construct is written in.
@@ -51,28 +51,30 @@ const RUN_REF: &str = "@{run:";
 /// The key a `Per_Item` session is kept under: the claimed item's thread (§9.4).
 const ITEM_SESSION: &str = "@{run:thread}";
 
-/// Trigger keys v1 spells differently, by kind (§20.2).
+/// Trigger keys the model spells differently from the config, by kind, as `(kind, written,
+/// model)` (§20.2).
 const TRIGGER_KEYS: [(&str, &str, &str); 2] =
     [("fswatch", "match", "glob"), ("webhook", "secret", "id")];
 
-/// The v1 spelling the lowering gives `key`, a v2 setting of a `kind` trigger (§20.2).
-fn v1_trigger_key<'a>(kind: &str, key: &'a str) -> &'a str {
+/// The model's spelling the lowering gives `key`, a setting of a `kind` trigger as the config
+/// writes it (§20.2).
+fn model_trigger_key<'a>(kind: &str, key: &'a str) -> &'a str {
     TRIGGER_KEYS
         .iter()
-        .find(|(k, v2, _)| *k == kind && *v2 == key)
-        .map_or(key, |(_, _, v1)| v1)
+        .find(|(k, written, _)| *k == kind && *written == key)
+        .map_or(key, |(_, _, model)| model)
 }
 
-/// The v2 spelling of `key`, a lowered setting of a `kind` trigger: the inverse of
-/// [`v1_trigger_key`], the lowering's rename (§20.2), so a surface showing a lowered
-/// trigger spells its keys the way the config wrote them (`glob` reads `match`). A key both
-/// languages spell alike is `key`.
+/// The spelling the config writes for `key`, a lowered setting of a `kind` trigger: the
+/// inverse of [`model_trigger_key`], the lowering's rename (§20.2), so a surface showing a
+/// lowered trigger spells its keys the way the config wrote them (`glob` reads `match`). A key
+/// both spell alike is `key`.
 #[must_use]
-pub fn v2_trigger_key<'a>(kind: &str, key: &'a str) -> &'a str {
+pub fn written_trigger_key<'a>(kind: &str, key: &'a str) -> &'a str {
     TRIGGER_KEYS
         .iter()
-        .find(|(k, _, v1)| *k == kind && *v1 == key)
-        .map_or(key, |(_, v2, _)| v2)
+        .find(|(k, _, model)| *k == kind && *model == key)
+        .map_or(key, |(_, written, _)| written)
 }
 
 /// The worker settings afkd types on [`Agent`] rather than leaving to the provider.
@@ -367,7 +369,7 @@ fn lower_main(proc: &ir::Proc) -> Arc<ir::Code> {
     })
 }
 
-/// v1's shape for a value of `atoms`: one is a scalar, any other number a list.
+/// The model's shape for a value of `atoms`: one is a scalar, any other number a list.
 pub(crate) fn atoms_value(mut atoms: Vec<String>) -> SettingsValue {
     if atoms.len() == 1 {
         SettingsValue::Scalar(atoms.remove(0))
@@ -397,8 +399,8 @@ impl Lowering {
         });
     }
 
-    /// `value` as one v1 atom: text as it is, an int in decimal, a float as its `#{…}`
-    /// text, a bool as `true`/`false`, a duration in its largest whole unit.
+    /// `value` as one atom in the model's spelling: text as it is, an int in decimal, a float as
+    /// its `#{…}` text, a bool as `true`/`false`, a duration in its largest whole unit.
     fn atom(&mut self, at: At<'_>, key: &str, value: &Value) -> Option<String> {
         let text = match value {
             Value::Str(text) => text.clone(),
@@ -418,7 +420,7 @@ impl Lowering {
             | Value::Composed(_) => {
                 self.error(
                     at,
-                    format!("{key}: a nested list or map has no v1 spelling"),
+                    format!("{key}: a nested list or map has no settings-tree form"),
                 );
                 return None;
             }
@@ -454,8 +456,8 @@ impl Lowering {
         }
     }
 
-    /// Setting `key` = `value` as a v1 settings entry: its inline value, or its nested
-    /// block. `word` spells an enum word.
+    /// Setting `key` = `value` as a settings entry in the model's spelling: its inline value, or
+    /// its nested block. `word` spells an enum word.
     fn entry(
         &mut self,
         at: At<'_>,
@@ -493,7 +495,10 @@ impl Lowering {
                         ir::SettingValue::Word(w) => Some(word(w)),
                         ir::SettingValue::Value(value) => self.atom(at, key, value),
                         _ => {
-                            self.error(at, format!("{key}: a nested list has no v1 spelling"));
+                            self.error(
+                                at,
+                                format!("{key}: a nested list has no settings-tree form"),
+                            );
                             None
                         }
                     })
@@ -516,12 +521,18 @@ impl Lowering {
             }
             // Only a service's `queue` takes a place, and `service` reads it itself.
             ir::SettingValue::Place(..) => {
-                self.error(at, format!("{key}: a queue place has no v1 spelling"));
+                self.error(
+                    at,
+                    format!("{key}: a queue place has no settings-tree form"),
+                );
                 return None;
             }
             // Only a service's `instances` takes a form, and `service` reads it itself.
             ir::SettingValue::Instances(_) => {
-                self.error(at, format!("{key}: an instances form has no v1 spelling"));
+                self.error(
+                    at,
+                    format!("{key}: an instances value has no settings-tree form"),
+                );
                 return None;
             }
         };
@@ -533,8 +544,9 @@ impl Lowering {
         })
     }
 
-    /// `settings` as a v1 settings tree, each key spelled by `rename` and each enum word
-    /// by `word`. An error names the key as the config wrote it, not as `rename` spells it.
+    /// `settings` as a settings tree in the model's spelling, each key spelled by `rename` and
+    /// each enum word by `word`. An error names the key as the config wrote it, not as `rename`
+    /// spells it.
     fn tree(
         &mut self,
         file: &Path,
@@ -932,7 +944,7 @@ impl Lowering {
             }
         }
         let trigger = ir::Settings { entries: trigger };
-        let rename = |key: &str| v1_trigger_key(&kind, key).to_owned();
+        let rename = |key: &str| model_trigger_key(&kind, key).to_owned();
         lowered.trigger.settings =
             self.tree(&origin.file, &trigger, &rename, &|word| word.to_owned());
         (self.errors.len() == errors).then_some((lowered, sizing))
@@ -958,7 +970,7 @@ impl Lowering {
             .collect()
     }
 
-    /// The `daemon` block (§17.1) as v1's `runs_dir` and `bind { listen; password }`.
+    /// The `daemon` block (§17.1) as the model's `runs_dir` and `bind { listen; password }`.
     fn daemon(&mut self, daemon: &ir::Daemon) -> (Option<RunsDirSetting>, Option<BindSetting>) {
         let mut runs_dir = None;
         let mut bind = Vec::new();
@@ -1067,7 +1079,7 @@ fn hook_list() -> String {
 }
 
 /// The value spellings, over hand-built IR; the whole programs are
-/// `tests/lower_v2.rs`'s.
+/// `tests/lower_program.rs`'s.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1408,25 +1420,25 @@ mod tests {
     }
 
     #[test]
-    fn v2_trigger_key_inverts_the_lowering_rename() {
-        assert_eq!(v2_trigger_key("fswatch", "glob"), "match");
-        assert_eq!(v2_trigger_key("webhook", "id"), "secret");
-        // A key both languages spell alike, and a renamed key on a kind that keeps it.
-        assert_eq!(v2_trigger_key("fswatch", "paths"), "paths");
-        assert_eq!(v2_trigger_key("interval", "glob"), "glob");
+    fn written_trigger_key_inverts_the_lowering_rename() {
+        assert_eq!(written_trigger_key("fswatch", "glob"), "match");
+        assert_eq!(written_trigger_key("webhook", "id"), "secret");
+        // A key both spellings share, and a renamed key on a kind that keeps it.
+        assert_eq!(written_trigger_key("fswatch", "paths"), "paths");
+        assert_eq!(written_trigger_key("interval", "glob"), "glob");
         // Every rename round-trips, so the two directions cannot drift apart.
-        for (kind, v2, v1) in TRIGGER_KEYS {
-            assert_eq!(v1_trigger_key(kind, v2), v1, "{kind} {v2}");
+        for (kind, written, model) in TRIGGER_KEYS {
+            assert_eq!(model_trigger_key(kind, written), model, "{kind} {written}");
             assert_eq!(
-                v2_trigger_key(kind, v1_trigger_key(kind, v2)),
-                v2,
-                "{kind} {v2}"
+                written_trigger_key(kind, model_trigger_key(kind, written)),
+                written,
+                "{kind} {written}"
             );
         }
     }
 
     #[test]
-    fn values_take_v1s_atom_shapes() {
+    fn values_take_the_models_atom_shapes() {
         let list = |items: Vec<Value>| ir::SettingValue::Value(Value::List(items));
         let text = |t: &str| Value::Str(t.into());
         assert_eq!(
@@ -1570,7 +1582,7 @@ mod tests {
              helper :: agent(claude) {{ model \"sonnet\" }}\n\n{}",
             service_src("batch")
         );
-        let config = crate::testload::v2(&[
+        let config = crate::testload::config(&[
             ("daemon.afk", root.as_str()),
             ("workers/workers.afk", package.as_str()),
         ]);

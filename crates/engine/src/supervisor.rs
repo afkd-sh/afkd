@@ -2250,7 +2250,7 @@ mod tests {
             vec!["init".to_owned(), "cleanup".to_owned()],
             "cleanup was reached and ran despite faulting",
         );
-        // The operator's copy names the v2 slot (§1.4), byte for byte.
+        // The operator's copy names the slot (§1.4), byte for byte.
         assert_eq!(
             sink.texts(),
             vec!["[svc] on_stop failed (best-effort, ignored): scripted fault in cleanup\n"],
@@ -2819,7 +2819,7 @@ mod tests {
 
         supervisor.run(&signals, &groups, &notify);
 
-        // The operator's copy names the v2 slot (§1.4), byte for byte.
+        // The operator's copy names the slot (§1.4), byte for byte.
         assert_eq!(
             sink.texts(),
             vec!["[svc] on_start failed, skipping its work: scripted fault in init\n"],
@@ -3876,7 +3876,7 @@ mod tests {
     fn a_drain_winds_the_run_and_cleanup_down_without_cancelling_them() {
         // A graceful drain is "take no new work", not "abandon the work in hand": the
         // run in flight wakes from its interruptible wait but is **not cancelled**, so
-        // the evaluator runs it to its end; and `cleanup` (a v2 `on_stop`) runs under
+        // the evaluator runs it to its end; and `cleanup` (an `on_stop`) runs under
         // the same wound-down token, so every statement of it runs too (ADR-0012 §6).
         let runner = StopLevelRunner::new();
         let log = runner.log();

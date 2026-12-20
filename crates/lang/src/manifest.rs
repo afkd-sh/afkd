@@ -34,10 +34,10 @@ pub(crate) use agent::KIND_TYPES;
 
 mod agent;
 
-/// The v2 tables of a manifest, read from the same text as its header. Unknown fields are
+/// The typed tables of a manifest, read from the same text as its header. Unknown fields are
 /// tolerated, as in the header's `Manifest`.
 #[derive(Debug, Deserialize)]
-struct ManifestV2 {
+struct ManifestTables {
     #[serde(default, rename = "enum")]
     enums: Vec<EnumDecl>,
     #[serde(default, rename = "struct")]
@@ -179,7 +179,7 @@ struct ConfigDecl {
 /// A proto 2 manifest, read.
 #[derive(Debug)]
 pub struct Manifest {
-    /// What a v2 config's checker reads.
+    /// What a config's checker reads.
     pub schema: PluginSchema,
     /// What `afk plugins` lists, each worded as a config writes it: `service kanban`,
     /// `agent kanban.fast`, `action kanban.move_to`.
@@ -189,7 +189,7 @@ pub struct Manifest {
 /// The `type` spellings, for the fault naming them.
 const TYPES: &str = "int, float, bool, str, duration, time, enum, list[T], map[str, T] or T?";
 
-/// Reads the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
+/// Reads the typed tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
 /// header declares `shape`, or returns the one-line problem that refuses it.
 ///
 /// # Errors
@@ -197,7 +197,8 @@ const TYPES: &str = "int, float, bool, str, duration, time, enum, list[T], map[s
 /// Returns the one-line problem that refuses `text`: TOML that does not parse, or tables that
 /// `shape` or the manifest format does not allow.
 pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, String> {
-    let manifest: ManifestV2 = toml::from_str(text).map_err(|err| one_line(&err.to_string()))?;
+    let manifest: ManifestTables =
+        toml::from_str(text).map_err(|err| one_line(&err.to_string()))?;
 
     let provides = !manifest.kind.is_empty()
         || !manifest.action.is_empty()
@@ -1666,7 +1667,7 @@ fn bare_type(
     }
 }
 
-/// `default` as a value of `ty`, if it is one. A duration is a v2 duration literal in a
+/// `default` as a value of `ty`, if it is one. A duration is a duration literal in a
 /// string (`"90s"`), with no jitter range; an enum default is its word, a struct's a table of
 /// its fields, each left out its own default, and an optional's a value of its type. A time
 /// has none.

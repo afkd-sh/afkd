@@ -18,7 +18,7 @@ names the words a term replaced: they do not appear in new text or new code.
 | **run** (verb) | What a trigger does to a service; also `afkd.run(...)` in code, `afk run` on the command line and the dashboard's "run now". | "fire", "force-fire" |
 | **run id** | A run's identifier: its directory name under `runs/<service>/`, the `id` of the `afkd.Run` a run slot receives, and the `RUN` column of `afk runs`. | "stamp", "run name" |
 | **start**, **stop** | A service being armed or parked: `s` / `x` in `afk top`, `afk start` / `afk stop`, `afkd.start(...)` / `afkd.stop(...)`. | "arm" in user-facing text |
-| **`on_start`**, **`on_run`**, **`on_stop`** | A service's lifecycle slots: code run once when it starts, once per run, and once when it stops. | `init`, `cleanup`, the v1 `run` body |
+| **`on_start`**, **`on_run`**, **`on_stop`** | A service's lifecycle slots: code run once when it starts, once per run, and once when it stops. | `init`, `cleanup`, the old `run` body |
 | **hook** | A trigger kind's own `on_*` slot, such as a tracker's `on_claim` or `on_done`. | — |
 | **copy** | One of a service's instances: `develop.0`, `develop.1`. | `develop+1` |
 | **proc** | A named, typed piece of code, called like a function: `lint_and_test()`. | workflow |

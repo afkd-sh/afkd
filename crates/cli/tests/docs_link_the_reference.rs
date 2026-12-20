@@ -53,7 +53,7 @@ const PLUGINS: &str = "docs/plugins.md";
 const REFERENCE: &str = "docs/language/reference.md";
 
 /// The design record, which is history.
-const RECORD: &str = "docs/lang-v2.md";
+const RECORD: &str = "docs/lang-design.md";
 
 /// The record's first line.
 const RECORD_TITLE: &str = "# The afk language: design record";
@@ -70,7 +70,11 @@ const FULL_RULES_FLOOR: usize = 70;
 
 /// What names the record on a line: its file as a link target or a path, its published address,
 /// or a citation of one of its sections.
-const RECORD_NAMES: &[&str] = &["lang-v2.md", "afkd.sh/docs/lang-v2", "lang-v2 §"];
+const RECORD_NAMES: &[&str] = &[
+    "lang-design.md",
+    "afkd.sh/docs/lang-design",
+    "lang-design §",
+];
 
 /// The lines of pages that are not history that name the record as history, not for a rule, as
 /// `(path, fragment of the line)`: each is allowed in its own file only, and must still be
@@ -79,18 +83,18 @@ const RECORD_LINES: &[(&str, &str)] = &[
     // The docs index, which lists every page.
     (
         "docs/README.md",
-        "- **[`lang-v2.md`](lang-v2.md)** — the design record the afk language was built from,",
+        "- **[`lang-design.md`](lang-design.md)** — the design record the afk language was built from,",
     ),
     // The reference's opening, which names the record as what it was built from.
     (
         "docs/language/reference.md",
-        "The [design record](../lang-v2.md) is the specification the language was built from",
+        "The [design record](../lang-design.md) is the specification the language was built from",
     ),
 ];
 
 /// How a message cites the record: its short name, which the reference's own citations
 /// (`reference §N.M`) replace.
-const RECORD_CITATION: &str = "lang-v2";
+const RECORD_CITATION: &str = "lang-design";
 
 /// Whether the page at `path` is history, which may name the record: the record itself, an
 /// ADR, a dated review or a changelog.
@@ -105,7 +109,7 @@ fn is_history(path: &str) -> bool {
 /// record's name, where a citation wrapped before its `§` goes on with the section on the next
 /// line.
 fn names_record(line: &str) -> bool {
-    RECORD_NAMES.iter().any(|name| line.contains(name)) || line.trim_end().ends_with("lang-v2")
+    RECORD_NAMES.iter().any(|name| line.contains(name)) || line.trim_end().ends_with("lang-design")
 }
 
 /// The id the site gives a heading whose text is `heading`, by the rule Markdown hosts share:
@@ -474,7 +478,7 @@ fn a_link_target_resolves_against_its_page() {
         );
     }
     assert_eq!(
-        resolve(OVERVIEW, "../lang-v2.md").as_deref(),
+        resolve(OVERVIEW, "../lang-design.md").as_deref(),
         Some(RECORD),
         "`..` leaves the page's directory"
     );
@@ -507,17 +511,17 @@ fn a_link_target_resolves_against_its_page() {
 #[test]
 fn a_line_names_the_record_by_link_path_or_section() {
     for line in [
-        "| [`lang`](crates/lang) | the afk language ([spec](docs/lang-v2.md)): lexer to …",
-        "(`docs/lang-v2.md`). No language server or compiler",
-        "its calls took this run (lang-v2 §9.3).",
-        "see https://afkd.sh/docs/lang-v2/ for the rules",
-        "as every call that gives a value or an error does (lang-v2",
+        "| [`lang`](crates/lang) | the afk language ([spec](docs/lang-design.md)): lexer to …",
+        "(`docs/lang-design.md`). No language server or compiler",
+        "its calls took this run (lang-design §9.3).",
+        "see https://afkd.sh/docs/lang-design/ for the rules",
+        "as every call that gives a value or an error does (lang-design",
     ] {
         assert!(names_record(line), "{line:?} names the record");
     }
     for line in [
         "accepted in [ADR-0083](adr/0083-config-language-v2.md)",
-        "the text type is str (lang-v2 22.68)",
+        "the text type is str (lang-design 22.68)",
         "the [language reference](reference.md) holds every rule",
         "",
     ] {

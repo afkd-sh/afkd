@@ -243,8 +243,8 @@ fn info_flags_ignore_a_broken_config() {
 }
 
 #[test]
-fn help_names_the_v2_entry_file_never_afkd_conf() {
-    // reference §12.2: afkd refuses the v1 `afkd.conf` entry file, so help that names it sends
+fn help_names_the_entry_file_never_afkd_conf() {
+    // reference §12.2: afkd refuses an `afkd.conf` entry file, so help that names it sends
     // the reader to a file afkd does not read. The examples name `daemon.afk`, the file
     // afkd loads when no PATH is given.
     for flag in ["--help", "-h"] {
@@ -254,7 +254,7 @@ fn help_names_the_v2_entry_file_never_afkd_conf() {
         let stale: Vec<&str> = help.lines().filter(|l| l.contains("afkd.conf")).collect();
         assert!(
             stale.is_empty(),
-            "afk {flag} names the v1 entry file: {stale:#?}"
+            "afk {flag} names the `afkd.conf` entry file: {stale:#?}"
         );
         for invocation in ["afk validate", "afk doctor"] {
             // `row` keeps a gutter of at least two spaces, so the label match cannot catch a
@@ -909,8 +909,8 @@ fn doctor_reads_a_package_local_jail_setting_exactly_as_the_qualified_one() {
 
 #[test]
 fn doctor_probes_a_jailed_block_exactly_as_the_jail_setting() {
-    // `doctor` and the run-time confiner selection find a service's jail in v2 code too:
-    // a walk that read only v1 `in_sandbox` steps would read a service confined only by
+    // `doctor` and the run-time confiner selection find a service's jail in code too:
+    // a walk that read only `in_sandbox` steps would read a service confined only by
     // `jailed` as needing no backend (`0 of 0`), and its confined spawns would fail
     // closed at run time.
     //
@@ -1990,17 +1990,17 @@ fn no_path_validate_resolves_the_home_default_config() {
 }
 
 #[test]
-fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
-    // reference §1.1, §12.2: afkd never reads a v1 `afkd.conf`. A home holding only one fails
+fn a_home_with_only_an_afkd_conf_is_refused_naming_daemon_afk() {
+    // reference §1.1, §12.2: afkd never reads an `afkd.conf`. A home holding only one fails
     // `validate` with one error naming `daemon.afk`, and the file named outright is refused
     // by its name. Once `daemon.afk` exists it is the entry, and a leftover
     // `top.conf` or `plugins/@s/n.conf` is neither read nor named.
     let home = empty_dir();
     let conf_dir = config_dir_in(home.path());
     std::fs::create_dir_all(&conf_dir).expect("mk the config dir");
-    let v1 = conf_dir.join("afkd.conf");
+    let old = conf_dir.join("afkd.conf");
     std::fs::write(
-        &v1,
+        &old,
         "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
     )
     .expect("write afkd.conf");
@@ -2032,10 +2032,10 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
     );
     assert!(!stderr.contains("afkd.conf"), "{stderr}");
 
-    // (b) The v1 file named outright is refused by its name.
+    // (b) The `afkd.conf` named outright is refused by its name.
     let out = cmd_with_home(&home)
         .arg("validate")
-        .arg(&v1)
+        .arg(&old)
         .assert()
         .code(1);
     let out = out.get_output();
@@ -2044,7 +2044,7 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
     assert!(
         stderr.contains(&format!(
             "Not a .afk config file: {}  → Name it with the .afk extension",
-            v1.display()
+            old.display()
         )),
         "{stderr}"
     );

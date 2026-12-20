@@ -779,7 +779,7 @@ fn string(lit: &StrLit) -> String {
 /// Every `.afk` package file under `dir`: not under `plugins/`, where plugin config files
 /// live, `conformance/`, whose cases are the language's inputs and fail or are laid out as
 /// written on purpose, build output, dependencies or a hidden directory.
-pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn afk_files(dir: &Path, out: &mut Vec<PathBuf>) {
     const SKIPPED: [&str; 5] = ["target", "node_modules", "dist", "plugins", "conformance"];
     let mut entries: Vec<_> = fs::read_dir(dir)
         .expect("read dir")
@@ -793,7 +793,7 @@ pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
             .to_string_lossy();
         if path.is_dir() {
             if !(name.starts_with('.') || SKIPPED.contains(&&*name)) {
-                v2_files(&path, out);
+                afk_files(&path, out);
             }
         } else if name.ends_with(".afk") {
             out.push(path);

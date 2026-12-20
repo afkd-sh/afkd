@@ -10,7 +10,7 @@ daemon.afk:2:1: error: `#!` is only allowed as the first line of a file
   hint: delete it; only line 1 may start with `#!`
 == lexer/hash_comment ==
 daemon.afk:1:1: error: `#` does not start a comment
-# a v1 comment
+# an old comment
 ^
   hint: use `//`
 == lexer/unterminated_block_comment ==

@@ -38,7 +38,7 @@ pub(crate) fn load_tree<S: AsRef<str>>(files: &[(&str, S)]) -> Config {
     load_tree_with(files, &ProviderRegistry::builtin())
 }
 
-/// [`load_tree`] under `providers`: a v2 load reads the installed plugins' settings files
+/// [`load_tree`] under `providers`: a load reads the installed plugins' settings files
 /// too, so a test comparing its config with one the daemon loaded loads it the same way.
 pub(crate) fn load_tree_with<S: AsRef<str>>(
     files: &[(&str, S)],

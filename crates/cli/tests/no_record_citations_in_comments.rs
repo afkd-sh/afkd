@@ -84,7 +84,7 @@ const RECORD_READS: &[(&str, &str)] = &[
 
 /// The record's short name, joined from two halves so this file never spells it.
 fn record() -> String {
-    ["lang", "-v2"].concat()
+    ["lang", "-design"].concat()
 }
 
 /// How a file's comments are written.

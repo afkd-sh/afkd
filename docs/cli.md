@@ -631,7 +631,7 @@ it, and a `$` line that gets an `Err` fails it as a run would.
 `net.http_post` and `net.http_request` calls a faked test reaches, in its body and in the
 procs it calls, send nothing and are answered by the last fake whose `url` matches the
 whole URL, whatever the call's method, with `*` as in a command. An
-`Ok({ status: 200, body: "v2" })` answers with that response, its `headers` `{ }` unless
+`Ok({ status: 200, body: "ok" })` answers with that response, its `headers` `{ }` unless
 the literal says, and an `Err({ message: "refused" })` with a `net.Http_Error`. A URL no
 fake answers fails the test at the call:
 
@@ -1288,7 +1288,7 @@ NAME          VERSION  SHAPE      SUPPLIES        SOURCE
 ```
 
 ```text
-afk plugins: /home/you/.config/afkd/plugins/@local/zed/afkd-plugin.toml: declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)
+afk plugins: /home/you/.config/afkd/plugins/@local/zed/afkd-plugin.toml: declares plugin protocol 3; this afkd speaks plugin protocol 2
 ```
 
 [`afk update`](#afk-update-name--advance-installed-plugins) replaces such a plugin.

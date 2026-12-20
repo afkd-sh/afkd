@@ -3,8 +3,8 @@
 //! A composed [`ValidateCard`] is plain strings and counts, so it is also what `afk @host
 //! validate` sends: the daemon composes it off its own config and the client renders it
 //! through the one local renderer, so byte-identity is structural. A broken plugin manifest
-//! leads the card, since it is often why a row below says a kind is unknown. A v2 fault's
-//! row carries its rendered block whole; every row carries its JSON object for
+//! leads the card, since it is often why a row below says a kind is unknown. A language
+//! fault's row carries its rendered block whole; every row carries its JSON object for
 //! `--log-format json`.
 
 use std::collections::HashMap;
@@ -25,13 +25,13 @@ pub struct ValidationReport {
     pub lints: Vec<LintFinding>,
     /// Whether a fatal fault cut the scan short, so the count is not exhaustive.
     pub stopped_early: bool,
-    /// The config files the load read, the root and its `include` closure. Not
-    /// exhaustive when `stopped_early`.
+    /// The config files the load read: the entry file and the package files its imports
+    /// reach. Not exhaustive when `stopped_early`.
     pub files: Vec<PathBuf>,
 }
 
-/// One row of the findings card: glyph, location, body, optional fix and include trail. Free
-/// of config types, so it is the wire form too; served rows arrive in the daemon's order.
+/// One row of the findings card: glyph, location, body and optional fix. Free of config
+/// types, so it is the wire form too; served rows arrive in the daemon's order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardRow {
     /// The severity glyph, `✗`: every row is an error.
@@ -42,13 +42,11 @@ pub struct CardRow {
     pub body: String,
     /// What to type, for a fault with a one-line fix; empty omits the `→` column.
     pub fix: String,
-    /// The ` (included by <root>)` trail for a row from another file, trailing so it never
-    /// disturbs the aligned columns.
-    pub trail: String,
-    /// A v2 fault's text block, written verbatim in place of the columns; empty otherwise.
+    /// A language fault's text block, written verbatim in place of the columns; empty
+    /// otherwise.
     #[serde(default)]
     pub block: String,
-    /// The row as one compact JSON diagnostic; a field a v1 row lacks is `null`.
+    /// The row as one compact JSON diagnostic; a field a row without a block lacks is `null`.
     #[serde(default)]
     pub json: String,
 }
@@ -81,7 +79,7 @@ pub fn validate_card(root: &str, report: &ValidationReport) -> ValidateCard {
     let (subject, k_files) = verdict_subject(root, &report.errors);
     ValidateCard {
         config_path: root.to_owned(),
-        rows: card_rows(&report.errors, root),
+        rows: card_rows(&report.errors),
         n_errors: report.errors.len(),
         stopped_early: report.stopped_early,
         subject,
@@ -97,12 +95,12 @@ pub fn validate_card(root: &str, report: &ValidationReport) -> ValidateCard {
 /// The errors as card rows, sorted stably by `(file, line)`, so ties keep discovery order.
 /// Public for the CLI's row-level tests.
 #[must_use]
-pub fn card_rows(errors: &[Finding], root: &str) -> Vec<CardRow> {
+pub fn card_rows(errors: &[Finding]) -> Vec<CardRow> {
     // The sort keys, kept beside the rows rather than on them.
     let mut rows: Vec<(CardRow, (String, usize))> = Vec::with_capacity(errors.len());
     for e in errors {
         // A plugin manifest has no source position, so it sorts ahead of every config row
-        // on an empty file key, the diagnosis order, with no include trail.
+        // on an empty file key, the diagnosis order.
         let manifest = matches!(e.error, ConfigError::PluginManifest { .. });
         let file = e.file.display().to_string();
         let sort_key = if manifest {
@@ -110,19 +108,13 @@ pub fn card_rows(errors: &[Finding], root: &str) -> Vec<CardRow> {
         } else {
             (file.clone(), e.error.line().unwrap_or(0))
         };
-        let (trail, block, json) = if let ConfigError::Lang { rendered, json, .. } = &e.error {
-            (String::new(), rendered.clone(), json.clone())
+        let (block, json) = if let ConfigError::Lang { rendered, json, .. } = &e.error {
+            (rendered.clone(), json.clone())
         } else {
-            let trail = if manifest {
-                String::new()
-            } else {
-                trail_for(&file, root)
-            };
             let line = e.error.line();
             (
-                trail,
                 String::new(),
-                v1_json(
+                column_json(
                     &file,
                     line,
                     "error",
@@ -137,7 +129,6 @@ pub fn card_rows(errors: &[Finding], root: &str) -> Vec<CardRow> {
                 loc: e.location(),
                 body: e.error.card_message(),
                 fix: e.error.fix_note(),
-                trail,
                 block,
                 json,
             },
@@ -207,7 +198,7 @@ pub fn card_lines(rows: &[CardRow]) -> Vec<CardLine<'_>> {
     lines
 }
 
-/// The file `row` names where it prints: a v2 block's headline, or the location.
+/// The file `row` names where it prints: a block's headline, or the location.
 fn shown_file(row: &CardRow) -> &str {
     let headline = row.block.lines().next().unwrap_or_default();
     let located = headline.split_once(": error: ").map(|(located, _)| located);
@@ -220,8 +211,14 @@ fn shown_file(row: &CardRow) -> &str {
     path.unwrap_or_else(|| split_loc(&row.loc).0)
 }
 
-/// A v1 row as the JSON diagnostic a v2 one is, filled with what the row knows.
-fn v1_json(file: &str, line: Option<usize>, severity: &str, message: &str, fix: &str) -> String {
+/// A row without a block as the JSON diagnostic a block row is, filled with what the row knows.
+fn column_json(
+    file: &str,
+    line: Option<usize>,
+    severity: &str,
+    message: &str,
+    fix: &str,
+) -> String {
     let hints: Vec<&str> = [fix].into_iter().filter(|fix| !fix.is_empty()).collect();
     serde_json::json!({
         "file": file,
@@ -238,15 +235,6 @@ fn v1_json(file: &str, line: Option<usize>, severity: &str, message: &str, fix: 
     .to_string()
 }
 
-/// The ` (included by <root>)` trail for a row from a file other than `root`.
-fn trail_for(file: &str, root: &str) -> String {
-    if file == root {
-        String::new()
-    } else {
-        format!(" (included by {root})")
-    }
-}
-
 /// A `file:line` location split on the last `:`; with no numeric line it is all file.
 fn split_loc(loc: &str) -> (&str, Option<usize>) {
     match loc.rsplit_once(':') {
@@ -258,7 +246,7 @@ fn split_loc(loc: &str) -> (&str, Option<usize>) {
 }
 
 /// The verdict subject and the number of error-bearing files: the root when it has an error,
-/// else the first error-bearing include, so a clean main config is never branded invalid.
+/// else the first error-bearing file, so a clean entry file is never branded invalid.
 fn verdict_subject(root: &str, errors: &[Finding]) -> (String, usize) {
     let mut files: Vec<String> = Vec::new();
     for e in errors {
@@ -298,7 +286,7 @@ pub fn valid_verdict(path: &str) -> String {
     format!("✓ {path}: valid")
 }
 
-/// The `Checked N files under <dir>:` header and one path per file: the closure the verdict
+/// The `Checked N files under <dir>:` header and one path per file: the files the verdict
 /// covered, relative to the root's directory (a file outside it absolute). Empty after a
 /// fatal bail, since a partial closure is false confidence, and for a single file, which the
 /// verdict already names.
@@ -352,7 +340,7 @@ mod tests {
         }
     }
 
-    /// A v2 error in `file` at `line`, rendered as the config language renders it: a
+    /// A language error in `file` at `line`, rendered as the config language renders it: a
     /// multi-line block with a wide glyph ahead of its carets.
     fn lang_error(file: &str, line: usize) -> Finding {
         let shown = shown(file);
@@ -369,7 +357,7 @@ mod tests {
         )
     }
 
-    /// `file` as a v2 block spells it: from the config root.
+    /// `file` as a block spells it: from the config root.
     fn shown(file: &str) -> &str {
         file.rsplit_once("afkd/").map_or(file, |(_, rest)| rest)
     }
@@ -397,7 +385,7 @@ mod tests {
             .map(|line| lang_error(a, line))
             .collect();
         errors.extend([lang_error(b, 7), lang_error(b, 2)]);
-        let rows = card_rows(&errors, a);
+        let rows = card_rows(&errors);
         let lines = printed(&card_lines(&rows));
         let mut expected = vec![format!("✗ {b}:2"), format!("✗ {b}:7")];
         expected.extend((1..=MAX_ERRORS_PER_FILE).map(|line| format!("✗ {a}:{line}")));
@@ -408,16 +396,16 @@ mod tests {
         assert_eq!(rows.len(), MAX_ERRORS_PER_FILE + 5);
 
         // The edges: exactly the limit prints whole and one more collapses to a line of
-        // one; and a path-located v1 fault's location is the bare path, the same file a
+        // one; and a path-located fault's location is the bare path, the same file a
         // `file:line` row names, so both count against one cap.
         let root = "/home/ops/.config/afkd/daemon.afk";
-        let v1 = "/home/ops/.config/afkd/afkd.conf";
+        let other = "/home/ops/.config/afkd/other.afk";
         let at =
             |n: usize| -> Vec<Finding> { (1..=n).map(|line| lang_error(root, line)).collect() };
         let mut path_located: Vec<Finding> = (1..=MAX_ERRORS_PER_FILE)
             .map(|line| {
                 err_finding(
-                    v1,
+                    other,
                     ConfigError::UnknownKind {
                         role: "trigger".into(),
                         kind: format!("媒体-{line}"),
@@ -428,33 +416,30 @@ mod tests {
             })
             .collect();
         path_located.push(err_finding(
-            v1,
-            ConfigError::ReadMainConfig { path: v1.into() },
+            other,
+            ConfigError::ReadMainConfig { path: other.into() },
         ));
-        for (label, errors, root, len, more) in [
+        for (label, errors, len, more) in [
             (
                 "at the limit",
                 at(MAX_ERRORS_PER_FILE),
-                root,
                 MAX_ERRORS_PER_FILE,
                 None,
             ),
             (
                 "one past",
                 at(MAX_ERRORS_PER_FILE + 1),
-                root,
                 MAX_ERRORS_PER_FILE + 1,
                 Some("... and 1 more in daemon.afk".to_owned()),
             ),
             (
                 "a path-located row",
                 path_located,
-                v1,
                 MAX_ERRORS_PER_FILE + 1,
-                Some(more_errors_line(v1, 1)),
+                Some(more_errors_line(other, 1)),
             ),
         ] {
-            let lines = printed(&card_lines(&card_rows(&errors, root)));
+            let lines = printed(&card_lines(&card_rows(&errors)));
             assert_eq!(lines.len(), len, "{label}");
             match more {
                 Some(more) => assert_eq!(lines.last(), Some(&more), "{label}"),
@@ -464,96 +449,77 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_row_leads_the_card_and_carries_no_include_trail() {
-        // ADR-0082: a broken manifest is not in the config's `include` closure, so it must
-        // not claim to be — and it leads, because "this kind is unknown" is very often its
-        // consequence. Over the realistic pair: the manifest path sorts *after* the config
-        // path alphabetically, so a plain source-order sort would put the cause second.
+    fn a_manifest_row_leads_the_card() {
+        // ADR-0082: a broken manifest leads, because "this kind is unknown" is very often
+        // its consequence. Over the realistic pair: the manifest path sorts *after* the
+        // config path alphabetically, so a plain source-order sort would put the cause second.
         let manifest = "/home/ops/.config/afkd/plugins/zed/afkd-plugin.toml";
-        let root = "/home/ops/.config/afkd/afkd.conf";
+        let root = "/home/ops/.config/afkd/daemon.afk";
         assert!(root < manifest, "the fixture's whole point");
-        let rows = card_rows(
-            &[
-                err_finding(
-                    root,
-                    ConfigError::UnknownKind {
-                        role: "trigger".into(),
-                        suggestion: None,
-                        kind: "zed".into(),
-                        line: 3,
-                    },
-                ),
-                err_finding(
-                    manifest,
-                    ConfigError::PluginManifest {
-                        path: manifest.into(),
-                        problem:
-                            "declares plugin protocol 4; this afkd requires manifest v2 (proto = 2)"
-                                .into(),
-                    },
-                ),
-                err_finding(
-                    "/home/ops/.config/afkd/conf.d/媒体.conf",
-                    ConfigError::UnknownKind {
-                        role: "trigger".into(),
-                        kind: "媒体-ingest".into(),
-                        line: 9,
-                        suggestion: None,
-                    },
-                ),
-            ],
-            root,
-        );
+        let rows = card_rows(&[
+            err_finding(
+                root,
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    suggestion: None,
+                    kind: "zed".into(),
+                    line: 3,
+                },
+            ),
+            err_finding(
+                manifest,
+                ConfigError::PluginManifest {
+                    path: manifest.into(),
+                    problem: "declares plugin protocol 4; this afkd speaks plugin protocol 2"
+                        .into(),
+                },
+            ),
+            err_finding(
+                "/home/ops/.config/afkd/媒体/ingest.afk",
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: "媒体-ingest".into(),
+                    line: 9,
+                    suggestion: None,
+                },
+            ),
+        ]);
         assert_eq!(rows[0].loc, manifest, "the manifest row leads: {rows:?}");
-        assert!(rows[0].trail.is_empty(), "nothing included it: {rows:?}");
-        // …while a genuinely included file still trails, so the trail was suppressed for
-        // the manifest alone rather than switched off.
-        assert_eq!(rows[2].trail, format!(" (included by {root})"), "{rows:?}");
     }
 
     #[test]
     fn every_row_kind_speaks_the_18_1_json_fields_it_has() {
-        // A v2 fault is not in any include closure (a v2 tree has none), so it trails
-        // nothing even when its file is not the root; its block and JSON are v2's own.
-        let root = "/home/ops/.config/afkd/daemon.afk";
         let rendered = "tools/媒体.afk:4:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n";
         let json = r#"{"file":"tools/媒体.afk","line":4}"#;
-        let rows = card_rows(
-            &[err_finding(
-                "/home/ops/.config/afkd/tools/媒体.afk",
-                ConfigError::Lang {
-                    line: 4,
-                    message: "unknown name \"sya\"".into(),
-                    rendered: rendered.into(),
-                    json: json.into(),
-                },
-            )],
-            root,
-        );
+        let rows = card_rows(&[err_finding(
+            "/home/ops/.config/afkd/tools/媒体.afk",
+            ConfigError::Lang {
+                line: 4,
+                message: "unknown name \"sya\"".into(),
+                rendered: rendered.into(),
+                json: json.into(),
+            },
+        )]);
         assert_eq!(rows[0].block, rendered);
         assert_eq!(rows[0].json, json);
-        assert!(rows[0].trail.is_empty(), "{rows:?}");
         assert_eq!(rows[0].loc, "/home/ops/.config/afkd/tools/媒体.afk:4");
 
-        // `--log-format json` is one shape for every row: a v1 fault fills the §18.1 field
-        // set with what it knows, a path-located one with a null line, and a row with no
-        // fix carries no hint.
-        let root = "/home/ops/.config/afkd/afkd.conf";
-        let rows = card_rows(
-            &[
-                err_finding(
-                    root,
-                    ConfigError::UnknownKind {
-                        role: "trigger".into(),
-                        kind: "媒体-ingest".into(),
-                        line: 9,
-                        suggestion: Some("interval".into()),
-                    },
-                ),
-                err_finding(root, ConfigError::ReadMainConfig { path: root.into() }),
-            ],
-            root,
-        );
+        // `--log-format json` is one shape for every row: a row without a block fills the
+        // §18.1 field set with what it knows, a path-located one with a null line, and a row
+        // with no fix carries no hint.
+        let root = "/home/ops/.config/afkd/daemon.afk";
+        let rows = card_rows(&[
+            err_finding(
+                root,
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: "媒体-ingest".into(),
+                    line: 9,
+                    suggestion: Some("interval".into()),
+                },
+            ),
+            err_finding(root, ConfigError::ReadMainConfig { path: root.into() }),
+        ]);
         let parse = |row: &CardRow| -> serde_json::Value {
             serde_json::from_str(&row.json).expect("a row's json is one object")
         };
@@ -584,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn verdict_subject_prefers_the_root_else_the_first_include() {
+    fn verdict_subject_prefers_the_root_else_the_first_file_with_an_error() {
         // The root is the subject iff it has ≥1 error, else the first (source-order)
         // error-bearing file; `k` counts the distinct error-bearing files.
         let triggerless = |name: &str| ConfigError::UnknownKind {
@@ -593,25 +559,27 @@ mod tests {
             line: 1,
             suggestion: None,
         };
-        // Root has an error ⇒ subject is the root, even with an include also broken.
+        // Root has an error ⇒ subject is the root, even with another file also broken.
         let (subject, k) = verdict_subject(
-            "afkd.conf",
+            "daemon.afk",
             &[
-                err_finding("child.conf", triggerless("t")),
-                err_finding("afkd.conf", triggerless("s")),
+                err_finding("pkg/child.afk", triggerless("t")),
+                err_finding("daemon.afk", triggerless("s")),
             ],
         );
-        assert_eq!((subject.as_str(), k), ("afkd.conf", 2));
-        // Root clean, one include broken ⇒ subject is that include, k == 1.
-        let (subject, k) =
-            verdict_subject("afkd.conf", &[err_finding("child.conf", triggerless("t"))]);
-        assert_eq!((subject.as_str(), k), ("child.conf", 1));
+        assert_eq!((subject.as_str(), k), ("daemon.afk", 2));
+        // Root clean, one other file broken ⇒ subject is that file, k == 1.
+        let (subject, k) = verdict_subject(
+            "daemon.afk",
+            &[err_finding("pkg/child.afk", triggerless("t"))],
+        );
+        assert_eq!((subject.as_str(), k), ("pkg/child.afk", 1));
     }
 
     #[test]
     fn every_field_of_a_card_survives_the_round_trip() {
-        // Field-level fidelity over the shared adversarial fixture: an `include`d fault (so a
-        // trail and a two-file subject cross), a row with no `→ fix`, and a wide/unicode
+        // Field-level fidelity over the shared adversarial fixture: a fault in a second file
+        // (so a two-file subject crosses), a row with no `→ fix`, and a wide/unicode
         // location. The e2e compares rendered bytes; the wire's own
         // losses are pinned here.
         let card = validation_fixture();

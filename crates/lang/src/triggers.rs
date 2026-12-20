@@ -219,7 +219,7 @@ const WEBHOOK_SECRET: &str = "id";
 /// Returns a [`SettingsError`] when the secret is missing or empty, or when `listen` is not
 /// a `host:port` address.
 pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, SettingsError> {
-    let written = crate::lower::v2_trigger_key("webhook", WEBHOOK_SECRET);
+    let written = crate::lower::written_trigger_key("webhook", WEBHOOK_SECRET);
     let id = settings
         .scalar(WEBHOOK_SECRET)
         .map_err(|_| {
@@ -246,7 +246,7 @@ pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, Settings
 /// request runs. The checker raises the same text at the secret's span, so a checked config
 /// stops there before [`webhook_config`] sees it.
 pub(crate) fn empty_webhook_secret(line: usize) -> SettingsError {
-    let written = crate::lower::v2_trigger_key("webhook", WEBHOOK_SECRET);
+    let written = crate::lower::written_trigger_key("webhook", WEBHOOK_SECRET);
     bad(
         written,
         line,

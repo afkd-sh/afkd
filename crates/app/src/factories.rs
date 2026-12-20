@@ -964,7 +964,7 @@ mod tests {
         ProviderRegistry::with_plugins(plugins)
     }
 
-    /// A v2 config's companion or provider, `install` with the file values `settings`.
+    /// A config's companion or provider, `install` with the file values `settings`.
     fn plugin_config(install: &str, settings: &[(&str, SettingValue)]) -> PluginConfig {
         PluginConfig {
             install: install.into(),
@@ -975,13 +975,13 @@ mod tests {
         }
     }
 
-    /// A v2 config runs every installed companion by its install name, its `hello`
+    /// A config runs every installed companion by its install name, its `hello`
     /// settings typed by the manifest's `[config]` schema: the file's values as a proto 2
     /// action's arguments cross, and each unwritten key's default. The file is rich — a
     /// two-item list, a map, a unicode/wide string, an enum word, a bool and a duration —
     /// the shapes the JSON table maps.
     #[test]
-    fn companion_specs_runs_every_v2_companion_with_typed_settings() {
+    fn companion_specs_runs_every_companion_with_typed_settings() {
         use afkd_lang::{Entries, Value};
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path();
@@ -1299,7 +1299,7 @@ mod tests {
     }
 
     #[test]
-    fn build_worker_router_runs_a_v2_plugin_agent_with_typed_settings() {
+    fn build_worker_router_runs_a_plugin_agent_with_typed_settings() {
         // A proto 2 worker kind is routed by `<install>.<kind>`, as the lowered agent names
         // it, and its agent's settings reach the plugin typed as the manifest declares them
         // (the companion test holds the whole type table): a wide-glyph string as itself, an
@@ -1358,7 +1358,7 @@ mod tests {
         let groups = ChildProcessGroups::new();
         let imports = ProviderSettings::new(BTreeMap::new());
         let (router, _reqs) = build_worker_router(&providers, &[reviewer], &groups, &imports)
-            .unwrap_or_else(|e| panic!("a v2 plugin agent routes: {e:?}"));
+            .unwrap_or_else(|e| panic!("a plugin agent routes: {e:?}"));
 
         let task = WorkerTask::new("reviewer", "@acme/echoer.echoer", "review", tmp.path());
         assert_eq!(

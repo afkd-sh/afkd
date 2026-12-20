@@ -468,7 +468,7 @@ mod tests {
 
     fn five() -> DashboardModel {
         DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("deploy_stage", "interval 30s", false),
@@ -1122,7 +1122,7 @@ i/Esc back  ? help  q quit",
         let started = entered + Duration::from_mins(113);
         let mut cards = vec![CardModel::seed("noodles_dev", "interval 30s", false)];
         cards[0].state_entered_at = Some(entered);
-        let mut attach = DashboardModel::seed("afkd.conf", started, cards);
+        let mut attach = DashboardModel::seed("daemon.afk", started, cards);
         attach.started_tod = 20 * 60;
         open_info(&mut attach);
         for (badge, state) in [

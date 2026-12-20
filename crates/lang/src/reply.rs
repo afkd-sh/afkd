@@ -675,7 +675,7 @@ go :: proc() {
   _ = ask counter[map[str, int]]("tally")
 }
 "#;
-        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let config = crate::testload::config(&[("daemon.afk", src)]);
         let replies = asked(&config, "go");
         let reply = |name: &str| match (name, replies.as_slice()) {
             ("counter", [counter, _]) => counter.clone(),
@@ -760,7 +760,7 @@ go :: proc() {
   _ = ask finder[list[Bad_File]](\"find\")
 }
 ";
-        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let config = crate::testload::config(&[("daemon.afk", src)]);
         let replies = asked(&config, "go");
         let [reply] = replies.as_slice() else {
             panic!("finder's reply shape: {replies:?}");
@@ -883,7 +883,7 @@ go :: proc() {
   _ = ask finder[Findings](\"find\")
 }
 ";
-        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let config = crate::testload::config(&[("daemon.afk", src)]);
         let replies = asked(&config, "go");
         let [reply] = replies.as_slice() else {
             panic!("finder's reply shape: {replies:?}");
@@ -986,7 +986,7 @@ go :: proc() {
   _ = ask finder[Labels[Finding]](\"find\")
 }
 ";
-        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let config = crate::testload::config(&[("daemon.afk", src)]);
         let replies = asked(&config, "go");
         let [reply] = replies.as_slice() else {
             panic!("finder's reply shape: {replies:?}");
@@ -1054,7 +1054,7 @@ go :: proc() {
   _ = ask builder[Build](\"build\")
 }
 ";
-        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let config = crate::testload::config(&[("daemon.afk", src)]);
         let replies = asked(&config, "go");
         let reply = |name: &str| match (name, replies.as_slice()) {
             ("reviewer", [reviewer, _]) => reviewer.clone(),
@@ -1159,7 +1159,7 @@ go :: proc() {
   _ = ask asker[Mood](\"mood\")
 }
 ";
-        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let config = crate::testload::config(&[("daemon.afk", src)]);
         let replies = asked(&config, "go");
         let value = |name: &str| {
             let reply = match (name, replies.as_slice()) {
@@ -1225,7 +1225,7 @@ go :: proc() {
   _ = ask asker[map[time.Weekday, int]](\"by day\")
 }
 ";
-        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let config = crate::testload::config(&[("daemon.afk", src)]);
         let replies = asked(&config, "go");
         let value = |name: &str| {
             let reply = match (name, replies.as_slice()) {
@@ -1282,7 +1282,7 @@ go :: proc() {
   _ = ask parser[map[str, Expr]](\"parse\")
 }
 ";
-        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let config = crate::testload::config(&[("daemon.afk", src)]);
         let replies = asked(&config, "go");
         let [reply] = replies.as_slice() else {
             panic!("parser's reply shape: {replies:?}");

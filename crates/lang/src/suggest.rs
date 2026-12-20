@@ -1,13 +1,13 @@
 //! "Did you mean …?" for unknown names: the crate's one suggestion helper, which the
 //! root re-exports as `nearest_keyword` for the wiring layer's kinds, keys and names.
 //!
-//! v2 names have no `::` segments, so the distance is the flat optimal string alignment
+//! Names have no `::` segments, so the distance is the flat optimal string alignment
 //! one, Levenshtein's with a swap of two adjacent characters as one edit, since `ko` for
 //! `ok` is as common a slip as any. One rule goes in front of it: a candidate that differs
 //! only in case wins outright, since §2.4 makes `repo` for `REPO` the likeliest slip of all.
 //!
 //! Beside it sit the habits other languages leave: `null` and `None`, `True` and `yes`,
-//! each with the hint naming its v2 form, and the short quote of source a hint echoes.
+//! each with the hint naming its afk form, and the short quote of source a hint echoes.
 
 use crate::ast;
 
@@ -70,7 +70,7 @@ pub fn find_name<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
     .or_else(|| nearest(input, candidates))
 }
 
-/// The hint for a word another language uses for "no value": v2 spells it `nil`.
+/// The hint for a word another language uses for "no value": afk spells it `nil`.
 pub(crate) const NO_NULL: &str = "afkd spells \"no value\" nil, and only a T? holds it";
 
 /// Whether `word` is another language's spelling of "no value".
@@ -218,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn habit_words_get_their_v2_spelling() {
+    fn habit_words_get_their_afk_spelling() {
         assert_eq!(
             habit_hint("True").as_deref(),
             Some("did you mean \"true\"?")

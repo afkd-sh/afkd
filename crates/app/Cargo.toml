@@ -16,7 +16,7 @@ workspace = true
 
 [dependencies]
 # The afk language (ADR-0083): the app implements its plugin `Schemas` seam, hands it the
-# installed plugins and drives the load through `afkd_lang::load_v2`.
+# installed plugins and drives the load through `afkd_lang::load_config`.
 afkd-lang.workspace = true
 afkd-engine.workspace = true
 afkd-sandbox.workspace = true

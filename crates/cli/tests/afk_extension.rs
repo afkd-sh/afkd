@@ -1,5 +1,5 @@
 //! The extension contract: **every file of the afk language ends in `.afk`, and no text names
-//! one by the extension it had before** (reference §1.1, lang-v2 decision 232).
+//! one by the extension it had before** (reference §1.1, lang-design decision 232).
 //!
 //! The language's files carry its own name, not the daemon's, and a stray spelling of the
 //! retired extension is a file the loader never reads or a doc that tells a reader to write

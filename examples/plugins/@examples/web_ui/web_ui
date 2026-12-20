@@ -2,9 +2,8 @@
 """@examples/web_ui — an afkd companion that serves the service board as a page.
 
 The daemon starts this program, hands it the control socket it already bound and the
-settings its `plugins/@examples/web_ui.afk` file carries (or, under a v1 config, its
-`plugin @examples/web_ui { … }` block), and from there this is an ordinary control-wire
-client: it folds the daemon's frames into a model and serves that
+settings its `plugins/@examples/web_ui.afk` file carries, and from there this is an
+ordinary control-wire client: it folds the daemon's frames into a model and serves that
 model on 127.0.0.1 — as a page, as JSON, and as an event stream — posting the operator's
 clicks back as `command` frames.
 
@@ -64,18 +63,13 @@ def die(sentence):
 def setting_int(settings, key, default, low, high):
     """One setting as an integer, or a named fault.
 
-    Every value arrives as a **string**: afkd lowers a scalar to a JSON string and a bare
-    key with no value to `true`, and omits an unwritten key entirely. So the coercion and
-    the default live in one place, and `port` written as a word is a sentence rather than
-    a traceback four frames later.
+    A setting arrives typed by the manifest's declaration, an `int` as a JSON number. An
+    unwritten key is left out and takes `default`. Anything else, a `bool` or a string
+    included, is a one-sentence fault rather than a traceback four frames later.
     """
-    raw = settings.get(key, default)
-    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
-        die("@examples/web_ui: setting `%s` must be an integer, not %r" % (key, raw))
-    try:
-        value = int(raw)
-    except ValueError:
-        die("@examples/web_ui: setting `%s` must be an integer, not %r" % (key, raw))
+    value = settings.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        die("@examples/web_ui: setting `%s` must be an integer, not %r" % (key, value))
     if not low <= value <= high:
         die("@examples/web_ui: setting `%s` must be between %d and %d, not %d"
             % (key, low, high, value))

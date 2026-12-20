@@ -3359,7 +3359,7 @@ pub(crate) mod testkit {
     /// what it needs.
     pub(crate) fn grouped_board() -> DashboardModel {
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("afkd.builder", "manual", false),
@@ -3432,7 +3432,7 @@ pub(crate) mod testkit {
         m
     }
 
-    /// Seven services under a **v2** config (reference §12.7), where every identity is
+    /// Seven services under a config (reference §12.7), where every identity is
     /// `package.name` and the package is its group. Adversarial where a `.` split would go
     /// wrong: a pool's copies `selfdev.develop.0`/`.1` (§10.6 — two dots, the last one part of
     /// the leaf), a wide-unicode leaf `harbour.夜間_backup`, a main-package service `nightly`
@@ -3480,7 +3480,7 @@ pub(crate) mod testkit {
     /// `backup.夜間`.
     pub(crate) fn ambiguous_leaves() -> DashboardModel {
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("lunchbox.refine", "manual", false),
@@ -3527,7 +3527,7 @@ pub(crate) mod testkit {
             card
         })
         .collect();
-        DashboardModel::seed("root.conf", Instant::now(), cards)
+        DashboardModel::seed("daemon.afk", Instant::now(), cards)
     }
 
     /// The **queue-lane** fixture, shared by the row flatten here, the `layout` band/footer
@@ -3581,7 +3581,7 @@ pub(crate) mod testkit {
             card
         })
         .collect();
-        let mut m = DashboardModel::seed("root.conf", Instant::now(), cards);
+        let mut m = DashboardModel::seed("daemon.afk", Instant::now(), cards);
         set_lane(&mut m, "wide", 12, 0, 0);
         set_lane(&mut m, "ops.gpu", 3, 2, 1);
         set_lane(&mut m, "ops.io", 1, 0, 0);
@@ -3634,7 +3634,7 @@ mod tests {
 
     fn model() -> DashboardModel {
         DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("svc", "interval 30s", false)],
         )
@@ -3772,7 +3772,7 @@ mod tests {
             m
         }
         fn empty() -> DashboardModel {
-            DashboardModel::seed("afkd.conf", Instant::now(), vec![])
+            DashboardModel::seed("daemon.afk", Instant::now(), vec![])
         }
         fn on_a_header() -> DashboardModel {
             let mut m = grouped();
@@ -4620,7 +4620,7 @@ mod tests {
     #[test]
     fn agent_finished_adds_only_confirmed_usage_onto_the_baseline() {
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("a", "interval 30s", false),
@@ -4690,7 +4690,7 @@ mod tests {
         seeded.tokens_total = 500;
         seeded.cost_total = 0.25;
         seeded.turns_total = 4;
-        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![seeded]);
+        let mut m = DashboardModel::seed("daemon.afk", Instant::now(), vec![seeded]);
         m.apply(
             ServiceEvent::AgentFinished {
                 service: "svc".into(),
@@ -5352,7 +5352,7 @@ mod tests {
         // must not care which one wrote the name.
         let lane = "ops.媒体-gpu";
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             ["render", "encode", "thumbs", "mailer", "solo"]
                 .map(|n| CardModel::seed(n, "manual", false))
@@ -5453,7 +5453,7 @@ mod tests {
     fn same_carried_duration_yields_same_busy_total_regardless_of_arrival_gap() {
         // The fold is over the carried duration, not a subtraction of arrival instants.
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("prompt", "manual", false),
@@ -5695,7 +5695,7 @@ mod tests {
 
     fn five() -> DashboardModel {
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("deploy_stage", "manual", false),
@@ -5705,14 +5705,14 @@ mod tests {
                 CardModel::seed("rebuild_docs", "fswatch·docs/", false),
             ],
         );
-        // Stamp a real group so the seed renders as one `📜 afkd.conf` header over its five
+        // Stamp a real group so the seed renders as one `📦 main` header over its five
         // members (the shape the selection/filter suite indexes over). A bare
         // `CardModel::seed` leaves `group` empty, which now means the top level (`group
         // none`) — a top-level row has no header, so leaving it empty would drop the row-0
         // header this suite's index math assumes. Production cards always carry a group; an
         // unstamped seed is a test artifact.
         for card in &mut m.cards {
-            card.group = "afkd.conf".to_owned();
+            card.group = "main".to_owned();
         }
         // Flip to the grouped board this suite indexes over (the boot default is flat,
         // ADR-0066); the post-`seed` group stamp leaves the collapse set empty, so
@@ -5720,17 +5720,17 @@ mod tests {
         // lands on the flat board's first *service* instead — proven by
         // `boot_renders_flat_with_the_cursor_on_the_first_service`, not here.
         m.apply_intent(UiIntent::ViewToggle);
-        m.ui.set_collapsed("afkd.conf".to_owned(), false);
+        m.ui.set_collapsed("main".to_owned(), false);
         m.select_index(1);
         m
     }
 
     /// Three services across two groups, seeded **out** of group order — `s1`/`s2` in
-    /// `web.conf`, `s3` in `workers.conf`, config order `s1, s3, s2` — so the bucketing's
+    /// `web`, `s3` in `workers`, config order `s1, s3, s2` — so the bucketing's
     /// first-member ordering is actually exercised (ADR-0066).
     fn grouped() -> DashboardModel {
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("s1", "manual", false),
@@ -5738,17 +5738,17 @@ mod tests {
                 CardModel::seed("s2", "manual", false),
             ],
         );
-        m.cards[0].group = "web.conf".to_owned();
-        m.cards[1].group = "workers.conf".to_owned();
-        m.cards[2].group = "web.conf".to_owned();
+        m.cards[0].group = "web".to_owned();
+        m.cards[1].group = "workers".to_owned();
+        m.cards[2].group = "web".to_owned();
         // The board boots **flat** (ADR-0066) and this suite is about the grouped
         // bucketing, so flip it. The groups were stamped after `seed`, so `seed_expanded_groups`
         // saw none of them and the collapse set is empty; the suite reads members and drives
         // explicit collapses from an expanded start, so expand both here. Collapse-default
         // behaviour is covered by its own fresh seeds.
         m.apply_intent(UiIntent::ViewToggle);
-        m.ui.set_collapsed("web.conf".to_owned(), false);
-        m.ui.set_collapsed("workers.conf".to_owned(), false);
+        m.ui.set_collapsed("web".to_owned(), false);
+        m.ui.set_collapsed("workers".to_owned(), false);
         m.select_initial();
         m
     }
@@ -5765,7 +5765,7 @@ mod tests {
         let mut loose = grouped();
         loose.cards.push(CardModel::seed("loose", "manual", false));
         let mut between = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             ["ops.a", "loose", "ops.b", "web.c"]
                 .map(|name| CardModel::seed(name, "manual", false))
@@ -5783,10 +5783,10 @@ mod tests {
                 "two groups",
                 grouped(),
                 vec![
-                    "G web.conf d0 (2) last",
+                    "G web d0 (2) last",
                     "S s1 d1",
                     "S s2 d1 last",
-                    "G workers.conf d0 (1) last",
+                    "G workers d0 (1) last",
                     "S s3 d1 last",
                 ],
             ),
@@ -5794,10 +5794,10 @@ mod tests {
                 "a top-level card",
                 loose,
                 vec![
-                    "G web.conf d0 (2) last",
+                    "G web d0 (2) last",
                     "S s1 d1",
                     "S s2 d1 last",
-                    "G workers.conf d0 (1) last",
+                    "G workers d0 (1) last",
                     "S s3 d1 last",
                     "S loose d0 last",
                 ],
@@ -5928,14 +5928,14 @@ mod tests {
         // Collapsing a selected group drops its service rows but keeps its own row
         // (now marked collapsed); toggling again restores the members.
         let mut m = grouped();
-        m.apply_intent(UiIntent::SelectFirst); // the web.conf header
+        m.apply_intent(UiIntent::SelectFirst); // the web header
         m.apply_intent(UiIntent::ToggleCollapse);
         let rows = m.visible_rows();
         assert!(
             matches!(
                 rows.first(),
                 Some(VisibleRow::Group {
-                    name: "web.conf",
+                    name: "web",
                     collapsed: true,
                     ..
                 })
@@ -5945,10 +5945,10 @@ mod tests {
         assert!(
             !rows
                 .iter()
-                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.group == "web.conf")),
-            "web.conf's members are hidden",
+                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.group == "web")),
+            "web's members are hidden",
         );
-        // workers.conf is untouched — its member is still visible.
+        // workers is untouched — its member is still visible.
         assert!(rows
             .iter()
             .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s3")));
@@ -5991,23 +5991,23 @@ mod tests {
                 "service s1 ",
                 &[GroupCollapseAll],
                 vec![
-                    "G web.conf d0 (2) collapsed last",
-                    "G workers.conf d0 (1) collapsed last",
+                    "G web d0 (2) collapsed last",
+                    "G workers d0 (1) collapsed last",
                 ],
-                "G web.conf d0 (2) collapsed last",
+                "G web d0 (2) collapsed last",
             ),
             (
                 "H then L under a header",
-                "group workers.conf ",
+                "group workers ",
                 &[GroupCollapseAll, GroupExpandAll],
                 vec![
-                    "G web.conf d0 (2) last",
+                    "G web d0 (2) last",
                     "S s1 d1",
                     "S s2 d1 last",
-                    "G workers.conf d0 (1) last",
+                    "G workers d0 (1) last",
                     "S s3 d1 last",
                 ],
-                "G workers.conf d0 (1) last",
+                "G workers d0 (1) last",
             ),
         ];
         for (case, resting, folds, rows, cursor) in cases {
@@ -6079,17 +6079,17 @@ mod tests {
 
         // A crashed member turns `any_crashed`; an all-healthy group does not. The
         // rollup filters by group (not row visibility), so the crash survives a collapse.
-        let mut m = grouped(); // s1/s2 in web.conf, s3 in workers.conf
+        let mut m = grouped(); // s1/s2 in web, s3 in workers
         m.cards[0].badge = Badge::Crashed; // s1
         m.cards[2].badge = Badge::Idle; // s2
-        m.cards[1].badge = Badge::Busy; // s3 (workers.conf)
-        assert!(m.group_rollup("web.conf").any_crashed);
-        assert!(!m.group_rollup("workers.conf").any_crashed);
-        // Collapsing web.conf hides its member rows but does not change the rollup.
-        m.apply_intent(UiIntent::SelectFirst); // web.conf header
+        m.cards[1].badge = Badge::Busy; // s3 (workers)
+        assert!(m.group_rollup("web").any_crashed);
+        assert!(!m.group_rollup("workers").any_crashed);
+        // Collapsing web hides its member rows but does not change the rollup.
+        m.apply_intent(UiIntent::SelectFirst); // web header
         m.apply_intent(UiIntent::ToggleCollapse);
         assert!(
-            m.group_rollup("web.conf").any_crashed,
+            m.group_rollup("web").any_crashed,
             "a crash survives a collapse",
         );
 
@@ -6098,7 +6098,7 @@ mod tests {
         // Three members active at t0 < t1 < t2 ⇒ the rollup is t2; an empty group is `None`.
         let mut m = grouped();
         for c in &mut m.cards {
-            c.group = "lunchbox.conf".to_owned();
+            c.group = "lunchbox".to_owned();
         }
         let t0 = Instant::now();
         let t1 = t0 + Duration::from_secs(30);
@@ -6106,20 +6106,20 @@ mod tests {
         m.cards[0].last_activity_at = Some(t1);
         m.cards[1].last_activity_at = Some(t2); // the newest
         m.cards[2].last_activity_at = Some(t0);
-        assert_eq!(m.group_rollup("lunchbox.conf").latest_activity, Some(t2));
+        assert_eq!(m.group_rollup("lunchbox").latest_activity, Some(t2));
         // A group with no ever-active member folds to `None` (blank cell).
-        assert_eq!(m.group_rollup("absent.conf").latest_activity, None);
+        assert_eq!(m.group_rollup("absent").latest_activity, None);
 
         // `oldest_in_flight_since` is the EARLIEST member start (the longest-running,
         // = the min instant, not the max), and `None` when nothing is in flight.
-        let mut m = grouped(); // s1/s2 in web.conf
+        let mut m = grouped(); // s1/s2 in web
         let t0 = Instant::now();
         let t1 = t0 + Duration::from_secs(30);
         m.cards[0].in_flight_since = Some(t1); // s1 started later
         m.cards[2].in_flight_since = Some(t0); // s2 started earlier (longest-running)
-        assert_eq!(m.group_rollup("web.conf").oldest_in_flight_since, Some(t0));
-        // workers.conf has no in-flight member.
-        assert_eq!(m.group_rollup("workers.conf").oldest_in_flight_since, None);
+        assert_eq!(m.group_rollup("web").oldest_in_flight_since, Some(t0));
+        // workers has no in-flight member.
+        assert_eq!(m.group_rollup("workers").oldest_in_flight_since, None);
     }
 
     #[test]
@@ -6127,7 +6127,7 @@ mod tests {
         // ADR-0066: a top-level row has no parent group to fold — `enter`/`h`/`←`
         // on it are no-ops and never touch the collapse set (nor fold the group above it).
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("a", "manual", false),
@@ -6165,7 +6165,7 @@ mod tests {
         let mut m = grouped(); // [G web, s1, s2, G workers, s3]
         m.apply_intent(UiIntent::SelectFirst);
         assert_eq!(m.selected_index(), 0);
-        assert!(m.selected_card().is_none(), "row 0 is the web.conf header");
+        assert!(m.selected_card().is_none(), "row 0 is the web header");
         m.apply_intent(UiIntent::SelectDown);
         assert_eq!(m.selected_card().unwrap().name, "s1");
 
@@ -6178,11 +6178,7 @@ mod tests {
             .iter()
             .map(|c| c.name.as_str())
             .collect();
-        assert_eq!(
-            names,
-            ["s1", "s2"],
-            "the web.conf header targets both members"
-        );
+        assert_eq!(names, ["s1", "s2"], "the web header targets both members");
         m.apply_intent(UiIntent::SelectDown); // onto s1, a service row
         let names: Vec<&str> = m
             .selected_targets()
@@ -6190,7 +6186,7 @@ mod tests {
             .map(|c| c.name.as_str())
             .collect();
         assert_eq!(names, ["s1"], "a service row targets just its card");
-        let empty = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
+        let empty = DashboardModel::seed("daemon.afk", Instant::now(), vec![]);
         assert!(empty.selected_targets().is_empty());
 
         // A group operator key on a header fans out over every member — whether the group
@@ -6274,7 +6270,7 @@ mod tests {
     /// peeks it.
     fn peekable() -> DashboardModel {
         DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("svc", "manual", false)],
         )
@@ -6454,10 +6450,7 @@ mod tests {
                 m.refresh_peek();
             }),
         ];
-        for (resting, label) in [
-            ("service s2 ", "s2"),
-            ("group workers.conf ", "[workers.conf]"),
-        ] {
+        for (resting, label) in [("service s2 ", "s2"), ("group workers ", "[workers]")] {
             let mut m = grouped();
             select_row(&mut m, resting);
             let mut rows = vec![m.selected_index()];
@@ -6470,7 +6463,7 @@ mod tests {
                 rows.windows(2).all(|w| w[0] != w[1]),
                 "{label}: every edge moved its row: {rows:?}"
             );
-            if label == "[workers.conf]" {
+            if label == "[workers]" {
                 let targets: Vec<&str> = m
                     .selected_targets()
                     .iter()
@@ -6603,11 +6596,11 @@ mod tests {
     #[test]
     fn directional_folds_act_on_each_row_kind() {
         // AC: `h` on a service row folds its parent group and moves the selection onto the
-        // group row. Select s1 (web.conf's first member), collapse → web.conf is hidden and
-        // the selection now sits on the web.conf group header (`selected_card()` is `None`).
+        // group row. Select s1 (web's first member), collapse → web is hidden and
+        // the selection now sits on the web group header (`selected_card()` is `None`).
         let mut m = grouped();
         m.apply_intent(UiIntent::SelectFirst);
-        m.apply_intent(UiIntent::SelectDown); // s1, a service row under web.conf
+        m.apply_intent(UiIntent::SelectDown); // s1, a service row under web
         assert_eq!(m.selected_card().unwrap().name, "s1");
         m.apply_intent(UiIntent::GroupCollapse);
         assert!(
@@ -6619,57 +6612,51 @@ mod tests {
             matches!(
                 rows.get(m.selected_index()),
                 Some(VisibleRow::Group {
-                    name: "web.conf",
+                    name: "web",
                     collapsed: true,
                     ..
                 })
             ),
-            "selection sits on the collapsed web.conf header",
+            "selection sits on the collapsed web header",
         );
         assert!(
             !rows
                 .iter()
-                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.group == "web.conf")),
-            "web.conf's members are hidden",
+                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.group == "web")),
+            "web's members are hidden",
         );
 
         // Decision-3: `l` on a service row is not a silent no-op — it moves the selection to
         // the (already-expanded) parent header and leaves it expanded.
         let mut m = grouped();
         m.apply_intent(UiIntent::SelectFirst);
-        m.apply_intent(UiIntent::SelectDown); // s1, a service row under web.conf
+        m.apply_intent(UiIntent::SelectDown); // s1, a service row under web
         m.apply_intent(UiIntent::GroupExpand);
         assert!(m.selected_card().is_none(), "selection is on the header");
         assert!(
             matches!(
                 m.visible_rows().get(m.selected_index()),
                 Some(VisibleRow::Group {
-                    name: "web.conf",
+                    name: "web",
                     collapsed: false,
                     ..
                 })
             ),
-            "web.conf stays expanded, the selection now on its header",
+            "web stays expanded, the selection now on its header",
         );
 
         // AC: `h`/`←` collapse and `l`/`→` expand a selected group row, each idempotent on
         // repeat (unlike the enter/space toggle).
         let mut m = grouped();
-        m.apply_intent(UiIntent::SelectFirst); // web.conf header
+        m.apply_intent(UiIntent::SelectFirst); // web header
         m.apply_intent(UiIntent::GroupCollapse);
-        assert!(m.ui.is_collapsed("web.conf"), "collapsed");
+        assert!(m.ui.is_collapsed("web"), "collapsed");
         m.apply_intent(UiIntent::GroupCollapse);
-        assert!(
-            m.ui.is_collapsed("web.conf"),
-            "still collapsed (idempotent)"
-        );
+        assert!(m.ui.is_collapsed("web"), "still collapsed (idempotent)");
         m.apply_intent(UiIntent::GroupExpand);
-        assert!(!m.ui.is_collapsed("web.conf"), "expanded");
+        assert!(!m.ui.is_collapsed("web"), "expanded");
         m.apply_intent(UiIntent::GroupExpand);
-        assert!(
-            !m.ui.is_collapsed("web.conf"),
-            "still expanded (idempotent)"
-        );
+        assert!(!m.ui.is_collapsed("web"), "still expanded (idempotent)");
     }
 
     #[test]
@@ -6693,9 +6680,9 @@ mod tests {
         // the cursor, so the stored row hint is stale when the needle lands.
         let mut m = grouped();
         grow_peek(&mut m, "s1");
-        m.select_index(m.visible_rows().len() - 1); // s3, under workers.conf
+        m.select_index(m.visible_rows().len() - 1); // s3, under workers
         assert_eq!(m.selected_card().unwrap().name, "s3");
-        type_needle(&mut m, "web"); // s3 vanishes; web.conf + s1 + its peek + s2 remain
+        type_needle(&mut m, "web"); // s3 vanishes; web + s1 + its peek + s2 remain
         selectable(&m);
         assert_eq!(
             m.selected_card().map(|c| c.name.clone()),
@@ -6713,10 +6700,7 @@ mod tests {
         assert!(
             matches!(
                 m.visible_rows()[m.selected_index()],
-                VisibleRow::Group {
-                    name: "web.conf",
-                    ..
-                }
+                VisibleRow::Group { name: "web", .. }
             ),
             "a hidden member resolves onto its group header"
         );
@@ -6751,7 +6735,7 @@ mod tests {
             matches!(
                 m.visible_rows()[m.selected_index()],
                 VisibleRow::Group {
-                    name: "workers.conf",
+                    name: "workers",
                     ..
                 }
             ),
@@ -6783,15 +6767,15 @@ mod tests {
         // that can actually shift them: after the cursor is placed, a peek block **grows
         // on the first service**, pushing every row below it down.
         let mut m = grouped();
-        m.select_index(3); // the trailing `workers.conf` header
+        m.select_index(3); // the trailing `workers` header
         m.apply_intent(UiIntent::ToggleCollapse); // collapse it, hiding `s3`
         assert_eq!(
             shape(&m.visible_rows()),
             [
-                "G web.conf d0 (2) last",
+                "G web d0 (2) last",
                 "S s1 d1",
                 "S s2 d1 last",
-                "G workers.conf d0 (1) collapsed last"
+                "G workers d0 (1) collapsed last"
             ],
             "the fixture is a header, its two members, then a collapsed group"
         );
@@ -6834,7 +6818,7 @@ mod tests {
     /// lands on the leading header.
     fn collapsed_grouped() -> DashboardModel {
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("s1", "manual", false),
@@ -6842,9 +6826,9 @@ mod tests {
                 CardModel::seed("s3", "manual", false),
             ],
         );
-        m.cards[0].group = "web.conf".to_owned();
-        m.cards[1].group = "web.conf".to_owned();
-        m.cards[2].group = "workers.conf".to_owned();
+        m.cards[0].group = "web".to_owned();
+        m.cards[1].group = "web".to_owned();
+        m.cards[2].group = "workers".to_owned();
         m.apply_intent(UiIntent::ViewToggle);
         m.select_initial();
         m
@@ -6982,7 +6966,7 @@ mod tests {
         // state a fixture or an `H` produces.) There is no synthetic ungrouped bucket: an
         // un-namespaced service is a visible top-level row.
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("s1", "manual", false),
@@ -6991,10 +6975,10 @@ mod tests {
                 CardModel::seed("s3", "manual", false),
             ],
         );
-        m.cards[0].group = "web.conf".to_owned();
-        m.cards[1].group = "web.conf".to_owned();
+        m.cards[0].group = "web".to_owned();
+        m.cards[1].group = "web".to_owned();
         m.cards[2].group = String::new(); // empty group — a top-level row
-        m.cards[3].group = "workers.conf".to_owned();
+        m.cards[3].group = "workers".to_owned();
         // Grouped view over a post-`seed` group stamp: the collapse set is empty, which is the
         // all-collapsed state this test is about.
         m.apply_intent(UiIntent::ViewToggle);
@@ -7002,11 +6986,11 @@ mod tests {
         let rows = m.visible_rows();
         match rows.as_slice() {
             [VisibleRow::Group {
-                name: "web.conf",
+                name: "web",
                 collapsed: true,
                 ..
             }, VisibleRow::Service { card, depth: 0, .. }, VisibleRow::Group {
-                name: "workers.conf",
+                name: "workers",
                 collapsed: true,
                 ..
             }] => assert_eq!(card.name, "loose"),
@@ -7030,7 +7014,7 @@ mod tests {
         );
         // The header is actionable — a group hotkey expands it and its members appear.
         m.apply_intent(UiIntent::ToggleCollapse);
-        assert!(!m.ui.is_collapsed("web.conf"), "the header expanded");
+        assert!(!m.ui.is_collapsed("web"), "the header expanded");
         assert!(
             m.visible_rows()
                 .iter()
@@ -7043,10 +7027,10 @@ mod tests {
     fn a_reload_keeps_the_fold_and_lands_new_groups_collapsed() {
         // Within-session: a group the user expanded stays expanded across a reload
         // fold (an `Added`, not a reconnect reseed — a reseed builds a fresh `UiState`, whose
-        // fold is restored separately by `restore_view_state`). Expand web.conf, fold a new
-        // service in a new group, and assert web.conf is still expanded with its member visible.
+        // fold is restored separately by `restore_view_state`). Expand web, fold a new
+        // service in a new group, and assert web is still expanded with its member visible.
         let mut m = collapsed_grouped();
-        m.apply_intent(UiIntent::SelectFirst); // web.conf header
+        m.apply_intent(UiIntent::SelectFirst); // web header
         m.apply_intent(UiIntent::ToggleCollapse); // expand it
         assert!(m
             .visible_rows()
@@ -7057,32 +7041,29 @@ mod tests {
                 service: "s4".into(),
                 spec: ServiceSpec {
                     trigger_label: "manual".into(),
-                    group: "new.conf".into(),
+                    group: "new".into(),
                     ..ServiceSpec::default()
                 },
             },
             Instant::now(),
         );
-        assert!(
-            !m.ui.is_collapsed("web.conf"),
-            "the expand survived the fold"
-        );
+        assert!(!m.ui.is_collapsed("web"), "the expand survived the fold");
         assert!(
             m.visible_rows()
                 .iter()
                 .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s1")),
-            "web.conf's member is still visible",
+            "web's member is still visible",
         );
 
         // A reload that adds a service in a brand-new group leaves that group
         // collapsed — it is simply absent from the expanded set, so no fold-time handling
         // is needed.
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("s1", "manual", false)],
         );
-        m.cards[0].group = "web.conf".to_owned();
+        m.cards[0].group = "web".to_owned();
         // Grouped view (the boot default is flat — ADR-0066); reload adds no
         // expansion, which is the point.
         m.apply_intent(UiIntent::ViewToggle);
@@ -7092,7 +7073,7 @@ mod tests {
                 service: "s2".into(),
                 spec: ServiceSpec {
                     trigger_label: "manual".into(),
-                    group: "new.conf".into(),
+                    group: "new".into(),
                     ..ServiceSpec::default()
                 },
             },
@@ -7103,7 +7084,7 @@ mod tests {
             rows.iter().any(|r| matches!(
                 r,
                 VisibleRow::Group {
-                    name: "new.conf",
+                    name: "new",
                     collapsed: true,
                     ..
                 }
@@ -7137,7 +7118,7 @@ mod tests {
             ("loose", ""),
         ];
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             names
                 .iter()
@@ -7367,7 +7348,7 @@ mod tests {
         let with_ghosts = ViewState {
             expanded: vec![
                 "infra".into(),
-                "deleted.conf".into(),
+                "deleted".into(),
                 "研究 · агенты 🧪.gone".into(),
                 "x".repeat(4096),
             ],
@@ -7524,7 +7505,7 @@ mod tests {
         // needle keeps matching case-insensitively across both. Pinned against a PascalCase
         // fixture so the fold cannot quietly reach the display.
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("Afkd.Develop", "manual", false),
@@ -7605,7 +7586,7 @@ mod tests {
     /// are expanded, so a member's position is visible in [`DashboardModel::visible_rows`].
     fn pre_reload_dashboard() -> DashboardModel {
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("afkd.selfdev", "interval 30s", false),
@@ -8006,38 +7987,38 @@ mod tests {
             m.apply_intent(UiIntent::ViewToggle);
             m
         }
-        let workers = ["G workers.conf d0 (1) last", "S s3 d1 last"];
+        let workers = ["G workers d0 (1) last", "S s3 d1 last"];
         let cases: Vec<Case> = vec![
             (
                 "a group name",
                 grouped,
                 typed("web"),
-                vec!["G web.conf d0 (2) last", "S s1 d1", "S s2 d1 last"],
+                vec!["G web d0 (2) last", "S s1 d1", "S s2 d1 last"],
             ),
             ("a service name", grouped, typed("s3"), workers.to_vec()),
             (
                 "inside a folded group",
                 folded,
                 typed("s1"),
-                vec!["G web.conf d0 (1) last", "S s1 d1 last"],
+                vec!["G web d0 (1) last", "S s1 d1 last"],
             ),
             (
                 "cleared",
                 folded,
                 [typed("s1"), vec![UiIntent::FilterClear]].concat(),
-                [&["G web.conf d0 (2) collapsed last"][..], &workers].concat(),
+                [&["G web d0 (2) collapsed last"][..], &workers].concat(),
             ),
             (
                 "an empty needle",
                 folded,
                 typed(""),
-                [&["G web.conf d0 (2) collapsed last"][..], &workers].concat(),
+                [&["G web d0 (2) collapsed last"][..], &workers].concat(),
             ),
             (
                 "matching twice",
                 webby,
                 typed("web"),
-                vec!["G web.conf d0 (2) last", "S webby d1", "S s2 d1 last"],
+                vec!["G web d0 (2) last", "S webby d1", "S s2 d1 last"],
             ),
             ("nothing", grouped, typed("zzz"), vec![]),
             (
@@ -8049,13 +8030,13 @@ mod tests {
         ];
         for (case, fixture, keys, want) in cases {
             let mut m = fixture();
-            let folds_before = m.ui.is_collapsed("web.conf");
+            let folds_before = m.ui.is_collapsed("web");
             for key in keys {
                 m.apply_intent(key);
             }
             assert_eq!(shape(&m.visible_rows()), want, "{case}");
             assert_eq!(
-                m.ui.is_collapsed("web.conf"),
+                m.ui.is_collapsed("web"),
                 folds_before,
                 "{case}: the fold is kept"
             );
@@ -8098,7 +8079,7 @@ mod tests {
             ("internal.deploy", "internal", Badge::Stopped),
         ];
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             cards
                 .iter()
@@ -9233,7 +9214,7 @@ mod tests {
     /// `at` so the timing anchors are known.
     fn no_op_model(at: Instant) -> DashboardModel {
         DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             at,
             vec![CardModel::seed("lunchbox.develop", "interval 30s", false)],
         )
@@ -9526,7 +9507,7 @@ mod tests {
         let mut back_dated = CardModel::seed("drained", "interval 30s", false);
         back_dated.state_entered_at = Some(entered);
         let m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             started,
             vec![CardModel::seed("plain", "interval 30s", false), back_dated],
         );
@@ -9550,7 +9531,7 @@ mod tests {
         let started = Instant::now();
         let mut back_dated = CardModel::seed("svc", "interval 30s", false);
         back_dated.state_entered_at = Some(started.checked_sub(Duration::from_mins(113)).unwrap());
-        let mut m = DashboardModel::seed("afkd.conf", started, vec![back_dated]);
+        let mut m = DashboardModel::seed("daemon.afk", started, vec![back_dated]);
         m.apply(
             ServiceEvent::Crashed {
                 service: "svc".into(),

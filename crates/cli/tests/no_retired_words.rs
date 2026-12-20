@@ -1,7 +1,7 @@
-//! The vocabulary contract: **the text a user reads spells none of the words the v2
-//! language retired.**
+//! The vocabulary contract: **the text a user reads spells none of the words the language
+//! retired.**
 //!
-//! `docs/glossary.md` keeps one word per concept and retires the v1 spelling of
+//! `docs/glossary.md` keeps one word per concept and retires the old spelling of
 //! each: a run is not a "fire", a proc is not a `workflow`, a service's lifecycle slots
 //! are `on_start` and `on_stop`, not `init { }` and `cleanup { }` bodies, a package
 //! is joined by `import`, not `include "…"`, and a lane's size is its capacity, not its
@@ -24,15 +24,15 @@
 //! - **History**: `docs/adr/` and the internal `docs/` notes.
 //! - **A table's `Retires` column** (the glossary's), which names the retired
 //!   words on purpose. The rest of its row is read.
-//! - **Words the glossary retires that still mean something else.** `namespace` had no v1
-//!   keyword and today names the std namespace, a pid namespace or a plugin's. `thread`
-//!   is an OS thread, a plugin's wire field or a comment thread, and its v1 spelling
-//!   `@{run:thread}` is still the runtime's session-key template. `stamp` was never a
-//!   v1 spelling; today it is a time stamp. Bare `init` and `cleanup` ([`SLOT_WORDS`])
+//! - **Words the glossary retires that still mean something else.** `namespace` had no
+//!   old keyword and today names the std namespace, a pid namespace or a plugin's. `thread`
+//!   is an OS thread, a plugin's wire field or a comment thread, and its old spelling
+//!   `@{run:thread}` is still the runtime's session-key template. `stamp` was never an
+//!   old spelling; today it is a time stamp. Bare `init` and `cleanup` ([`SLOT_WORDS`])
 //!   are refused only where neither has another sense, the crates' literals and
 //!   `docs/cli.md`: elsewhere the reference's grammar names a field initializer `init`
-//!   and a config runs `./scripts/cleanup.sh`, so there only their v1 code shape
-//!   ([`V1_FORMS`]) is gated.
+//!   and a config runs `./scripts/cleanup.sh`, so there only their old code shape
+//!   ([`OLD_FORMS`]) is gated.
 //!
 //! The match is a case-insensitive **whole word**, as `\b` reads one: a word joined to
 //! a hyphen or a dot counts (`force-fire`), one inside a longer identifier does not
@@ -98,6 +98,12 @@
 //! So is the name DSL, more widely: afk is a language, and no tracked file calls it a DSL,
 //! comments and Rust code included, outside the historical record ([`DSL_EXEMPT`]). A word
 //! inside a longer identifier is not the word, as above.
+//!
+//! So is a version of the language: the language is called 1, and what came before it is
+//! the language before 1, so no page, `.afk` file or Rust comment, and no string literal
+//! outside test code, writes `v1` or `v2` as a word of its own ([`version_words`]), outside
+//! the historical record ([`VERSION_EXEMPT`]). A version of something else (`cgroup v2`),
+//! and a name that holds one (`load_v2`, `api/v2/latest`, a quoted `"v2"`), is not the word.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -117,17 +123,17 @@ const RETIRED_WORDS: &[&str] = &[
     "firing",       // the same
     "workflow",     // §1.4 proc: workflow
     "workflows",    // the same
-    "run_workflow", // §1.4 proc: the v1 step that ran one
-    "afkd_trigger", // §1.4 run (verb): the v1 step that ran another service
+    "run_workflow", // §1.4 proc: the old step that ran one
+    "afkd_trigger", // §1.4 run (verb): the old step that ran another service
     "parallelism",  // §1.4 lane, capacity: a lane's size
 ];
 
-/// The v1 code shapes of words that still mean something else, each matched with a
+/// The old code shapes of words that still mean something else, each matched with a
 /// word boundary before it. Each ends in `"` or `{`, so none needs a boundary after.
-const V1_FORMS: &[&str] = &[
-    "include \"", // §1.4 package: the v1 include statement
-    "init {",     // §1.4 on_start: the v1 init body
-    "cleanup {",  // §1.4 on_stop: the v1 cleanup body
+const OLD_FORMS: &[&str] = &[
+    "include \"", // §1.4 package: the old include statement
+    "init {",     // §1.4 on_start: the old init body
+    "cleanup {",  // §1.4 on_stop: the old cleanup body
 ];
 
 /// The lifecycle slots §1.4 renamed (`on_start`, `on_stop`), matched whole only on the
@@ -165,13 +171,13 @@ const PAGES: &[&str] = &[
     SPEC,
 ];
 
-/// The v2 spec, read outside its [`SPEC_EXEMPT_SECTIONS`].
-const SPEC: &str = "docs/lang-v2.md";
+/// The spec, read outside its [`SPEC_EXEMPT_SECTIONS`].
+const SPEC: &str = "docs/lang-design.md";
 
 /// The spec's sections that name retired words on purpose, each with its subsections.
 const SPEC_EXEMPT_SECTIONS: &[&str] = &[
     "1.4", // the vocabulary, whose table maps each retired word to its term
-    "20",  // the migration guide, which maps each v1 construct to its v2 spelling
+    "20",  // the migration guide, which maps each old construct to its spelling now
     "21",  // the implementation checklist, which lists the renames and this gate's words
     "22",  // the decisions, which record why each word was retired
 ];
@@ -190,7 +196,7 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
         "inits       = init { ',' init } [ ',' ]",
     ),
     // The `cleanup` field of an `afkd.Scope` (§14.6), the proc a config's own withable runs
-    // after its block, not v1's `cleanup` hook.
+    // after its block, not the old `cleanup` hook.
     (
         "crates/engine/src/eval/scope.rs",
         "the scope's cleanup failed too: {}",
@@ -254,7 +260,10 @@ const GONE_PACKAGE_LINES: &[(&str, &str)] = &[
         "docs/language/reference.md",
         "- `unknown name \"strconv\"`, for `strconv.parse_int`",
     ),
-    ("docs/lang-v2.md", "- `std:strconv` is no package (22.70)."),
+    (
+        "docs/lang-design.md",
+        "- `std:strconv` is no package (22.70).",
+    ),
 ];
 
 /// The retired tool settings, matched whole: an agent's own tools are what `allow` gives
@@ -286,7 +295,7 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
         "- `claude.agent has no parameter \"allowed_tools\"`, given a list of strings.",
     ),
     (
-        "docs/lang-v2.md",
+        "docs/lang-design.md",
         "- **The retired names.** `allowed_tools` and `disallowed_tools` are no parameters of \
          an agent, and `tools` takes procs (9.8).",
     ),
@@ -295,7 +304,7 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
         "`allowed_tools \"Read\"` and `disallowed_tools \"Read\"` hint `write allow \"Read\"`",
     ),
     (
-        "docs/lang-v2.md",
+        "docs/lang-design.md",
         "`allowed_tools \"Read\"` hints `write allow \"Read\"`",
     ),
     (
@@ -449,10 +458,10 @@ fn whole(scanned: &str, words: &[&'static str]) -> Vec<&'static str> {
 }
 
 /// The retired spellings `line` holds, each once, in [`RETIRED_WORDS`] then
-/// [`V1_FORMS`] order.
+/// [`OLD_FORMS`] order.
 fn retired(line: &str) -> Vec<&'static str> {
     let scanned = scanned(line);
-    let forms = V1_FORMS.iter().filter(|form| {
+    let forms = OLD_FORMS.iter().filter(|form| {
         scanned
             .match_indices(**form)
             .any(|(at, _)| starts_word(&scanned, at))
@@ -985,7 +994,7 @@ fn no_retired_word_in_user_facing_text() {
     }
     assert!(
         hit_lines.is_empty(),
-        "retired v1 words in user-facing text (docs/glossary.md):\n{}\n\nReword each one \
+        "retired words in user-facing text (docs/glossary.md):\n{}\n\nReword each one \
          in the glossary's terms: a run, not a fire; a proc, not a workflow; `on_start`/`on_stop`, \
          not init/cleanup; `import`, not include. If a line uses the word in another \
          sense, add it to ALLOWED_LINES in crates/cli/tests/no_retired_words.rs with a \
@@ -2426,7 +2435,7 @@ fn afkd_fire_added_to_a_doc_is_found() {
         "README.md",
         "llms.txt",
         "examples/README.md",
-        "docs/lang-v2.md",
+        "docs/lang-design.md",
     ] {
         assert_eq!(
             hits(path, &page),
@@ -2459,7 +2468,7 @@ fn afkd_fire_added_to_a_doc_is_found() {
 
 #[test]
 fn every_retired_spelling_is_found_whole_in_any_case() {
-    for spelling in RETIRED_WORDS.iter().chain(V1_FORMS) {
+    for spelling in RETIRED_WORDS.iter().chain(OLD_FORMS) {
         let title = spelling[..1].to_ascii_uppercase() + &spelling[1..];
         let upper = spelling.to_ascii_uppercase();
         let text = format!(
@@ -2499,7 +2508,7 @@ fn every_retired_spelling_is_found_whole_in_any_case() {
 }
 
 #[test]
-fn v1_forms_are_code_shaped() {
+fn old_forms_are_code_shaped() {
     for (line, spelling) in [
         ("include \"shared.afk\"", "include \""),
         ("  init { $ make setup }", "init {"),
@@ -2508,7 +2517,7 @@ fn v1_forms_are_code_shaped() {
     ] {
         assert_eq!(retired(line), [spelling], "{line}");
     }
-    // English, and the v2 slots, are not the v1 forms.
+    // English, and the slots now, are not the old forms.
     for line in [
         "include the file in your config",
         "on_start proc() {",
@@ -2543,7 +2552,7 @@ fn a_bare_slot_word_is_found_in_a_crate_literal_and_the_cli_page() {
     ] {
         assert!(hits("crates/app/src/x.rs", source).is_empty(), "{source}");
     }
-    // Whole words in any case; the v2 slots and longer identifiers are not the words.
+    // Whole words in any case; the slots now and longer identifiers are not the words.
     assert_eq!(
         slot_words("INIT FAULTED, Cleanup next"),
         ["init", "cleanup"]
@@ -2593,7 +2602,7 @@ fn a_fixed_form_is_not_a_mention_but_a_bare_word_beside_it_is() {
 
 #[test]
 fn the_spec_names_retired_words_only_in_its_exempt_sections() {
-    let spec = "# afk language v2\n\
+    let spec = "# afk language\n\
                 \n\
                 ## 1. Overview\n\
                 ### 1.3 Conventions\n\
@@ -2808,7 +2817,7 @@ fn only_the_manual_afk_files_and_crate_sources_are_scanned() {
         ("docs/glossary.md", Some(Surface::Page)),
         ("llms.txt", Some(Surface::Page)),
         ("README.md", Some(Surface::Page)),
-        ("docs/lang-v2.md", Some(Surface::Page)),
+        ("docs/lang-design.md", Some(Surface::Page)),
         ("examples/README.md", Some(Surface::Page)),
         (
             "examples/plugins/@examples/web_ui/README.md",
@@ -3685,6 +3694,166 @@ fn dsl_is_found_whole_in_any_case_and_never_inside_a_name() {
     );
 }
 
+/// The names of the language's versions, which no text a person reads uses: the language is
+/// called 1, and what came before it, the language before 1.
+const LANGUAGE_VERSIONS: [&str; 2] = ["v1", "v2"];
+
+/// The tracked paths the version sweep does not read: the historical record, which keeps
+/// what was true when it was written, and this file, which spells the words to forbid them.
+const VERSION_EXEMPT: &[&str] = &["docs/adr/", "crates/cli/tests/no_retired_words.rs"];
+
+/// The [`LANGUAGE_VERSIONS`] `line` writes as a word of their own, in any case. A token is
+/// read between whitespace, less one opening `(`, then any closing `.,;:!?)` and a `'s`, so
+/// `(v2)`, `V2.` and `v2's` are the word while `` `v2` ``, `"v2"`, `v2.1`, `load_v2` and
+/// `api/v2/latest` are not. The version of the cgroup hierarchy, `cgroup v2`, is the
+/// kernel's own name and is not the word either.
+fn version_words(line: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut previous = String::new();
+    for token in line.split_whitespace() {
+        let word = token.strip_prefix('(').unwrap_or(token);
+        let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
+        let word = word.strip_suffix("'s").unwrap_or(word);
+        if LANGUAGE_VERSIONS.contains(&word.to_lowercase().as_str()) && previous != "cgroup" {
+            found.push(word.to_owned());
+        }
+        previous = token.trim_start_matches('(').to_lowercase();
+    }
+    found
+}
+
+/// How the version sweep reads a tracked file.
+#[derive(Clone, Copy)]
+enum VersionRead {
+    /// A page (`.md` or `llms.txt`), read whole.
+    Page,
+    /// An `.afk` file, read whole.
+    Config,
+    /// A Rust source, read by its comment part only, since its code names the plugin
+    /// protocol's `PROTO_V2` and other identifiers that hold the word.
+    Comments,
+}
+
+/// How the sweep reads the file at `path`, or `None` for a file it skips.
+fn version_read(path: &str) -> Option<VersionRead> {
+    match Path::new(path).extension().and_then(|ext| ext.to_str()) {
+        Some("md") => Some(VersionRead::Page),
+        Some("afk") => Some(VersionRead::Config),
+        Some("rs") => Some(VersionRead::Comments),
+        _ if path == "llms.txt" => Some(VersionRead::Page),
+        _ => None,
+    }
+}
+
+/// The lines of the file at `path` that write a version of the language, as `(line, trimmed
+/// text)`, read as [`version_read`] says. A file the sweep skips has none.
+fn version_lines(path: &str, text: &str) -> Vec<(usize, String)> {
+    let Some(how) = version_read(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let read = match how {
+                VersionRead::Page | VersionRead::Config => Some(line),
+                VersionRead::Comments => crate::no_card_names_in_comments::comment_part(line),
+            };
+            read.map(|read| (index + 1, read))
+        })
+        .filter(|(_, line)| !version_words(line).is_empty())
+        .map(|(number, line)| (number, line.trim().to_owned()))
+        .collect()
+}
+
+#[test]
+fn no_text_names_a_version_of_the_language() {
+    let root = Path::new(REPO_ROOT);
+    let exempt = |path: &str| VERSION_EXEMPT.iter().any(|skip| path.starts_with(skip));
+    let files = tracked();
+    let (mut pages, mut configs, mut sources_read) = (0, 0, 0);
+    let mut found = Vec::new();
+    for path in files.iter().filter(|path| !exempt(path)) {
+        let Some(how) = version_read(path) else {
+            continue;
+        };
+        let text = match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        match how {
+            VersionRead::Page => pages += 1,
+            VersionRead::Config => configs += 1,
+            VersionRead::Comments => sources_read += 1,
+        }
+        for (line, text) in version_lines(path, &text) {
+            found.push(format!("{path}:{line}: {text}"));
+        }
+    }
+    assert!(
+        pages > 50 && configs > 500 && sources_read > 150,
+        "only {pages} pages, {configs} .afk files and {sources_read} Rust files read — the \
+         walk is not reaching the tree"
+    );
+    // The literals outside test code are what the CLI prints.
+    for (path, line, text) in sources().literals {
+        if !version_words(&text).is_empty() {
+            found.push(format!("{path}:{line}: {}", text.trim()));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the language is called 1, and what came before it the language before 1: never v1 \
+         or v2; the historical record under docs/adr/ is exempt:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_language_version_is_found_whole_and_cgroup_v2_is_not() {
+    for line in [
+        "the language v2.",
+        "a v1 config",
+        "(v2) syntax",
+        "v2's checker",
+        "V2 rules",
+        "in v1!",
+        "日本語 v2 ✓",
+    ] {
+        assert!(!version_words(line).is_empty(), "{line:?} names a version");
+    }
+    for line in [
+        "cgroup v2 hierarchy",
+        "(cgroup v1)",
+        "\"v2 日本\"",
+        "`v2` is a name",
+        "api.example.com/v2/latest",
+        "blog-v2",
+        "v2.1.168",
+        "load_v2",
+        "DeployTargetV2",
+        "",
+    ] {
+        assert!(version_words(line).is_empty(), "{line:?} is no version");
+    }
+    assert_eq!(
+        version_words("v1 and V2, then v1."),
+        ["v1", "V2", "v1"],
+        "each is reported where it is written"
+    );
+    assert_eq!(
+        version_lines("a.rs", "let v2 = 1; // not v1\nlet w = 2;\n"),
+        [(1, "// not v1".to_owned())],
+        "a Rust source is read by its comments"
+    );
+    assert_eq!(
+        version_lines("a.toml", "v1 v2"),
+        [] as [(usize, String); 0],
+        "only pages, `.afk` files and Rust comments are read"
+    );
+}
+
 /// The two Javadoc tags a proc's `///` lines took before they took a `Parameters:` block and a
 /// `Returns` paragraph (§1.2): a line that writes one is plain text now, so nothing writes them.
 const RETIRED_TAGS: &[&str] = &["@param", "@return"];
@@ -3737,7 +3906,7 @@ fn no_param_or_return_tag_anywhere() {
         read.len()
     );
     for path in [
-        "docs/lang-v2.md",
+        "docs/lang-design.md",
         "docs/language/reference.md",
         "llms.txt",
         "crates/lang/src/doc.rs",

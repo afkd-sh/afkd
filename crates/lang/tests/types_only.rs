@@ -11,8 +11,8 @@ use std::path::Path;
 use afkd_lang::consts::Zone;
 use afkd_lang::fence::{check_types, Plugins, ENTRY_FILE};
 use afkd_lang::{
-    check, load_from, load_v2_from, resolve, CheckOptions, Evaluation, LoadOptions, ResolveOptions,
-    Severity, Tree, V2Options,
+    check, load_config_from, load_from, resolve, CheckOptions, ConfigOptions, Evaluation,
+    LoadOptions, ResolveOptions, Severity, Tree,
 };
 
 use crate::support::{self, TestSchemas};
@@ -170,10 +170,10 @@ fn a_machines_load_still_fails_at_the_fallback() {
     let files = tree(TREE);
     let env = |_: &str| None;
     let schemas = TestSchemas::new();
-    let outcome = load_v2_from(
+    let outcome = load_config_from(
         Tree::Memory(&files),
         Path::new(ENTRY_FILE),
-        &V2Options {
+        &ConfigOptions {
             installed: &[],
             schemas: &schemas,
             env: &env,

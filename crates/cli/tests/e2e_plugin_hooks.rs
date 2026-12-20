@@ -1,5 +1,5 @@
 //! End-to-end trigger hooks (reference §11.9, ADR-0083): the real `afkd` binary on a
-//! v2 config whose `service(kanban)` fills the four hook slots of a proto 2 plugin's main
+//! config whose `service(kanban)` fills the four hook slots of a proto 2 plugin's main
 //! trigger kind, driven by a headless daemon over the real plugin wire.
 //!
 //! The plugin, `@acme/kanban`, is a shell script that records every request line it is sent
@@ -159,7 +159,7 @@ const HELLO: &str =
 /// until the test touches `go2`, so a test can land a stop between two attempts.
 const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify","attempt_failed"],"values":{"me":"afkd-bot ✓"}}"#;
 
-/// The v2 config: `develop` fills all four hooks, or the three post-run ones when
+/// The config: `develop` fills all four hooks, or the three post-run ones when
 /// `on_claim` is false, each naming the parameters its kind passes (reference §10.3) and
 /// passing the card it is handed to each action. `on_run` records the unit it ran for,
 /// from the unit's environment and from the item it is passed, into `ran.txt` and fails
@@ -426,7 +426,7 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
     assert_eq!(
         code,
         Some(0),
-        "the v2 config with its hooks loads:\n{out}{err}"
+        "the config with its hooks loads:\n{out}{err}"
     );
 
     let daemon = run_observing(dir, "done.marker");

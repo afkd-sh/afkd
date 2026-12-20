@@ -1031,7 +1031,7 @@ mod tests {
         assert!(!process_groups.keeps_detached_alive("bot"));
     }
 
-    // ---- `run_shell`: v2's `sh(...)` (reference §14.2) ----
+    // ---- `run_shell`: the `sh(...)` call (reference §14.2) ----
 
     fn sh(cmd: &str) -> ShellRequest {
         ShellRequest {

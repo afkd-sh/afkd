@@ -1,4 +1,4 @@
-//! End-to-end plugin withables (reference §13.8): the real `afkd` binary on a v2 config where
+//! End-to-end plugin withables (reference §13.8): the real `afkd` binary on a config where
 //! a service of a proto 2 plugin's own trigger kind opens the plugin's `lock` around its
 //! `on_run`'s action, and an interval service opens its `hold` around one of its own.
 //!
@@ -133,7 +133,7 @@ done
     )
 }
 
-/// The v2 config: `develop`, a service of the plugin's own kind, opens `lock` over the card
+/// The config: `develop`, a service of the plugin's own kind, opens `lock` over the card
 /// it is handed around a `note`; `digest`, an interval service, opens `hold` around a
 /// `note` of its own, once, behind a sentinel.
 fn config(home: &Path) -> String {

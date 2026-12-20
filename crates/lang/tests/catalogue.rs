@@ -304,7 +304,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "lexer/hash_comment",
             "does not start a comment",
-            "# a v1 comment\nX :: 1\n",
+            "# an old comment\nX :: 1\n",
         ),
         main_case(
             "lexer/unterminated_block_comment",

@@ -13,7 +13,7 @@
 //! over [`LANGUAGE_PAGES`], and property 4 `llms.txt`-only for the reason given:
 //!
 //! 1. **Every ```` ```conf ```` and ```` ```afk ```` block in [`SNIPPET_PAGES`] is config
-//!    language v2 that `afk validate` accepts**, and each block declares its own shape
+//!    language that `afk validate` accepts**, and each block declares its own shape
 //!    in-band. The two tags are read alike; the language pages write `afk`. A fence
 //!    with no comment above it is a **complete** file, validated byte-for-byte as the
 //!    entry file `daemon.afk`, so it carries its own imports, and no `package` line:
@@ -81,7 +81,7 @@
 //! `secret` as a literal other than [`PLACEHOLDER`]: each reads it so that an unset variable
 //! fails the load, naming it.
 //!
-//! The inventory is read **live** off the v2 schemas in `afkd_lang::schema`, so a key a
+//! The inventory is read **live** off the schemas in `afkd_lang::schema`, so a key a
 //! schema gains reddens here until both manuals name it. What the schemas do not hold is
 //! listed by hand, each row naming its source: the language pages' §2.5 reserved words, each
 //! held to `afkd_lang::is_reserved_word` so a stale row reddens, and primitive type words.
@@ -200,10 +200,10 @@ const IDIOMS_MD: &str = include_str!(concat!(
     "/../../docs/language/idioms.md"
 ));
 
-/// The language spec, read at compile time.
-const LANG_V2_MD: &str = include_str!(concat!(
+/// The design record the language was built from, read at compile time.
+const RECORD_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../docs/lang-v2.md"
+    "/../../docs/lang-design.md"
 ));
 
 /// The published pages that put words in an operator's shell. Every command word and
@@ -312,7 +312,7 @@ const MIN_CONF_SNIPPETS: usize = 15;
 /// passing on an empty set. All are shipped to a reader: `llms.txt` wholesale, `README.md` as
 /// the repository's front door, and the rest onto afkd.sh, which publishes the manual pages, so
 /// a snippet that does not load is on the public manual. Every fence is checked with
-/// [`seed_v2_plugins`]' plugins installed.
+/// [`seed_plugins`]' plugins installed.
 const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
     ("docs/configuration.md", CONFIGURATION_MD, 29),
@@ -364,7 +364,7 @@ const WEB_UI_MANIFEST: &str = include_str!(concat!(
 /// to its install dir and each skill it ships planted under its `skills/`. Nothing is
 /// executed — `validate` reads a manifest and never runs the plugin — so no executable is
 /// planted beside any of them.
-fn seed_v2_plugins(home: &Path) {
+fn seed_plugins(home: &Path) {
     let plugins = config_dir(home).join("plugins");
     let stand_ins = stand_ins(PLUGINS_MD, WEB_UI_MANIFEST).unwrap_or_else(|err| panic!("{err}"));
     for stand_in in stand_ins {
@@ -393,7 +393,7 @@ fn words(words: &[&str]) -> BTreeSet<String> {
 /// settings of its definitions, and its trigger and agent kinds.
 /// **Every** manual in [`MANUALS`] must name every one of them in a backtick span.
 ///
-/// Most rows are read live off the v2 schemas, so the inventory moves with them. Rows are a
+/// Most rows are read live off the schemas, so the inventory moves with them. Rows are a
 /// **union**, so a word that is a key in two places (`timeout`, `jail`, `at`) is one
 /// requirement, and a word that is both a key and a value (`host`) is harmless.
 fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
@@ -1033,12 +1033,12 @@ fn snippet_failure(at: &str, shape: Shape, block: &str, text: &str, output: &str
 }
 
 /// Writes `files` (config-dir-relative path, text) under a fresh `$HOME` with
-/// [`seed_v2_plugins`]' plugins installed, and runs `afk validate` there in the docs' check
+/// [`seed_plugins`]' plugins installed, and runs `afk validate` there in the docs' check
 /// environment ([`doc_secret_env`]), as [`fence::check`] reads it: whether it exited 0, and
 /// everything it printed. Exit 0 is the criterion; warnings are tolerated.
 fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
     let home = tempfile::TempDir::new().expect("tempdir");
-    seed_v2_plugins(home.path());
+    seed_plugins(home.path());
     for (path, text) in files {
         let path = config_dir(home.path()).join(path);
         std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the file's dir");
@@ -1531,7 +1531,7 @@ fn every_conf_snippet_passes_afkd_validate() {
     );
 }
 
-/// The plugins [`seed_v2_plugins`] installs, as [`fence::check`] takes them in process.
+/// The plugins [`seed_plugins`] installs, as [`fence::check`] takes them in process.
 fn in_process_plugins() -> fence::Plugins {
     let stand_ins = stand_ins(PLUGINS_MD, WEB_UI_MANIFEST).unwrap_or_else(|err| panic!("{err}"));
     fence::Plugins::new(&stand_ins, afkd_app::agents()).unwrap_or_else(|err| panic!("{err}"))
@@ -1787,7 +1787,7 @@ fn no_manual_reads_a_reply_s_text() {
         ("docs/language/overview.md", OVERVIEW_MD),
         ("docs/plugins.md", PLUGINS_MD),
         ("docs/cli.md", CLI_MD),
-        ("docs/lang-v2.md", LANG_V2_MD),
+        ("docs/lang-design.md", RECORD_MD),
     ];
     let mut found = Vec::new();
     for (page, doc) in pages {
@@ -1933,9 +1933,9 @@ fn declares_an_agent_by_call(line: &str) -> bool {
 #[test]
 fn no_doc_or_afk_file_declares_an_agent_by_call() {
     // An agent declared with `::` is its block, `name :: agent(claude) { … }`, at the top level
-    // and in a proc's block alike (reference §5.4, §7.1, lang-v2 decision 279): no page, manual
+    // and in a proc's block alike (reference §5.4, §7.1, lang-design decision 279): no page, manual
     // or config file in the tree, untracked ones included, declares one by its call; the call
-    // is for a `:=` local. A text scan, so lang-v2's bare fences and a file no fence test
+    // is for a `:=` local. A text scan, so lang-design's bare fences and a file no fence test
     // parses are read too. A conformance line that pins an error is the error's case. The one
     // directory exempt by path declares constants by calls on a package's and a plugin's
     // leaves, which make no agent (§7.1, "Making an agent").
@@ -2002,7 +2002,7 @@ fn no_doc_or_afk_file_declares_an_agent_by_call() {
     assert!(
         calls.is_empty(),
         "{} agent(s) declared with :: and made by a call: write name :: agent(<kind>) {{ … }} \
-         (reference §5.4, §7.1, lang-v2 decision 279), or a := local for a call:\n{}",
+         (reference §5.4, §7.1, lang-design decision 279), or a := local for a call:\n{}",
         calls.len(),
         calls.join("\n")
     );
@@ -2057,7 +2057,7 @@ fn no_page_says_a_vendors_vocabulary_lives_in_an_agent_calls_arguments() {
     // local is made by a `<kind>.agent(…)` call: a vendor's vocabulary lives in an agent's
     // settings, which a call's named arguments are one way to write. No page of `docs/` and
     // not `llms.txt` puts it in a call's arguments alone; the design records and the
-    // lang-v2 spec keep the history they describe.
+    // lang-design spec keep the history they describe.
     fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
         let entries =
             std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
@@ -2071,7 +2071,7 @@ fn no_page_says_a_vendors_vocabulary_lives_in_an_agent_calls_arguments() {
                 if name != "adr" {
                     walk(&path, into);
                 }
-            } else if path.extension().is_some_and(|ext| ext == "md") && name != "lang-v2.md" {
+            } else if path.extension().is_some_and(|ext| ext == "md") && name != "lang-design.md" {
                 into.push(path);
             }
         }
@@ -3363,7 +3363,7 @@ fn the_fence_scanner_refuses_every_malformed_page() {
             "<!-- validate: frobnicate -->",
             "unknown validate directive",
         ),
-        // The v1 shapes are gone with v1.
+        // The shapes of the language before 1 are gone with it.
         ("<!-- validate: sketch -->", "unknown validate directive"),
         ("<!-- validate: trigger -->", "unknown validate directive"),
         ("<!-- validate: -->", "no shape and no `each`"),
@@ -3620,10 +3620,10 @@ limit :: 2
 
 #[test]
 fn file_fences_form_one_tree() {
-    // Decision 5 of the v2 port: a tree is several fences validated as one load, so which
-    // fences make a tree has to be exact — a file that silently joined the wrong tree would
-    // validate a config the page never shows. The fences that join no tree are refused in
-    // `the_fence_scanner_refuses_every_malformed_page`.
+    // Decision 5 of the manuals' port to the afk language: a tree is several fences validated
+    // as one load, so which fences make a tree has to be exact — a file that silently joined
+    // the wrong tree would validate a config the page never shows. The fences that join no
+    // tree are refused in `the_fence_scanner_refuses_every_malformed_page`.
     let snippets = conf_snippets("tree.md", TREE_PAGE).expect("the page scans");
     let units = validation_units("tree.md", snippets).expect("the page groups");
     let shape: Vec<Vec<(usize, &str)>> = units
@@ -3826,7 +3826,7 @@ fn every_parser_key_is_documented() {
     for live in ["capacity", "keep_runs", "secret", "on_run", "max_attempts"] {
         assert!(
             all.contains(&live.to_owned()),
-            "the inventory lost `{live}` — it is no longer reading the v2 schemas"
+            "the inventory lost `{live}` — it is no longer reading the schemas"
         );
     }
     let missing = unnamed_words(MANUALS, &rows);
@@ -3861,18 +3861,18 @@ fn every_language_word_is_named_by_the_reference_and_the_guide() {
 }
 
 /// Reference §1.6's bullet on what a reserved word may not be declared as names every
-/// declaration lang-v2 §2.5 names, and lists `field` exactly when the spec does.
+/// declaration lang-design §2.5 names, and lists `field` exactly when the spec does.
 #[test]
 fn the_reference_reserves_words_for_the_declarations_the_spec_names() {
     const SPEC_OPENING: &str = "None of these may be declared as ";
     const BULLET_OPENING: &str = "- No reserved word may be declared:";
-    let spec = doc_section(LANG_V2_MD, "### 2.5 Reserved words");
+    let spec = doc_section(RECORD_MD, "### 2.5 Reserved words");
     let sentence = spec
         .lines()
         .find_map(|line| line.strip_prefix(SPEC_OPENING))
         .and_then(|rest| rest.split_once(", or name a package directory"))
         .map(|(declarations, _)| declarations)
-        .expect("lang-v2 §2.5 has no `None of these may be declared as …` sentence");
+        .expect("lang-design §2.5 has no `None of these may be declared as …` sentence");
     let declarations: Vec<&str> = sentence
         .split(", ")
         .flat_map(|part| part.split(" or "))
@@ -3880,7 +3880,7 @@ fn the_reference_reserves_words_for_the_declarations_the_spec_names() {
         .collect();
     assert!(
         declarations.len() > 1,
-        "lang-v2 §2.5's sentence names no declarations this test can read: {sentence:?}"
+        "lang-design §2.5's sentence names no declarations this test can read: {sentence:?}"
     );
     let reference = doc_section(REFERENCE_MD, "### 1.6 Reserved words");
     let bullet = reference
@@ -3890,7 +3890,7 @@ fn the_reference_reserves_words_for_the_declarations_the_spec_names() {
     assert_eq!(
         bullet.contains("field"),
         sentence.contains("field"),
-        "reference §1.6 and lang-v2 §2.5 disagree on whether a reserved word may be a \
+        "reference §1.6 and lang-design §2.5 disagree on whether a reserved word may be a \
          field — bring the two into line:\n  reference: {bullet}\n  spec: {sentence}"
     );
     let missing: Vec<&str> = declarations
@@ -3900,7 +3900,7 @@ fn the_reference_reserves_words_for_the_declarations_the_spec_names() {
         .collect();
     assert!(
         missing.is_empty(),
-        "reference §1.6 never names {missing:?}, which lang-v2 §2.5 says a reserved word \
+        "reference §1.6 never names {missing:?}, which lang-design §2.5 says a reserved word \
          may not be declared as:\n  reference: {bullet}"
     );
 }
@@ -3933,7 +3933,7 @@ fn the_manuals_send_the_reader_to_the_language_reference_and_guide() {
 fn every_documented_key_exists_in_the_parser() {
     // Doc → language, over both manuals. Closes the universe over each doc: this
     // is the test that catches a key living only in a table (`auto_start` for
-    // `autostart`, a v1 `persist_runs` left behind), which no snippet contains and the
+    // `autostart`, an old `persist_runs` left behind), which no snippet contains and the
     // inventory cannot see.
     let mut known = inventory();
     known.extend(language_words());
@@ -3956,18 +3956,18 @@ fn every_documented_key_exists_in_the_parser() {
     );
 }
 
-/// The v1 spellings no line of either manual may carry, prose included: the retired step
-/// and the retired interpolation have no v2 meaning at all.
-const V1_ANYWHERE: &[&str] = &["run_cmd", "@{"];
+/// The spellings of the language before 1 that no line of either manual may carry, prose
+/// included: the retired step and the retired interpolation have no meaning now at all.
+const OLD_ANYWHERE: &[&str] = &["run_cmd", "@{"];
 
-/// The v1 keywords no manual may write **as code** — in a `conf` fence or a backtick span.
+/// The old keywords no manual may write **as code** — in a `conf` fence or a backtick span.
 /// They are ordinary English words too ("include", "workflow"), which prose may still use.
-const V1_CODE_WORDS: &[&str] = &["workflow", "include", "const"];
+const OLD_CODE_WORDS: &[&str] = &["workflow", "include", "const"];
 
-/// Every v1 spelling `doc` carries, as `(1-based line, needle)`: a [`V1_ANYWHERE`] needle
-/// on any line, and a [`V1_CODE_WORDS`] word, whole, on a `conf` fence line or inside a
+/// Every old spelling `doc` carries, as `(1-based line, needle)`: a [`OLD_ANYWHERE`] needle
+/// on any line, and a [`OLD_CODE_WORDS`] word, whole, on a `conf` fence line or inside a
 /// prose backtick span.
-fn v1_spellings(doc: &str) -> Vec<(usize, &'static str)> {
+fn old_spellings(doc: &str) -> Vec<(usize, &'static str)> {
     let whole_word = |text: &str, word: &str| {
         text.match_indices(word).any(|(at, _)| {
             let before = text[..at].chars().next_back();
@@ -3981,7 +3981,7 @@ fn v1_spellings(doc: &str) -> Vec<(usize, &'static str)> {
     for (idx, line) in doc.lines().enumerate() {
         let trimmed = line.trim();
         hits.extend(
-            V1_ANYWHERE
+            OLD_ANYWHERE
                 .iter()
                 .filter(|needle| line.contains(**needle))
                 .map(|needle| (idx + 1, *needle)),
@@ -3998,7 +3998,7 @@ fn v1_spellings(doc: &str) -> Vec<(usize, &'static str)> {
             Some(_) => Vec::new(),
             None => inline_code_spans(line),
         };
-        for word in V1_CODE_WORDS {
+        for word in OLD_CODE_WORDS {
             if code.iter().any(|text| whole_word(text, word)) {
                 hits.push((idx + 1, *word));
             }
@@ -4008,17 +4008,17 @@ fn v1_spellings(doc: &str) -> Vec<(usize, &'static str)> {
 }
 
 #[test]
-fn neither_manual_spells_v1_syntax() {
-    // Both manuals document v2 and nothing else. The snippet gate already
-    // refuses a v1 fence the binary would not load, but prose and tables are not loaded,
-    // so a v1 step or keyword left in a sentence would teach a reader — and a model — the
+fn neither_manual_spells_the_old_syntax() {
+    // Both manuals document the language and nothing older. The snippet gate already
+    // refuses a fence the binary would not load, but prose and tables are not loaded,
+    // so an old step or keyword left in a sentence would teach a reader — and a model — the
     // language afkd does not load.
     let mut offenders = Vec::new();
     for (name, doc) in MANUALS {
-        for (line, needle) in v1_spellings(doc) {
+        for (line, needle) in old_spellings(doc) {
             offenders.push(format!("{name}:{line}: `{needle}`"));
         }
-        // …and every fence is a v2 file or fragment, with no `package` line: a file's
+        // …and every fence is a file or fragment, with no `package` line: a file's
         // directory names its package.
         for snippet in conf_snippets(name, doc).unwrap_or_else(|err| panic!("{err}")) {
             if snippet.body.lines().any(is_package_line) {
@@ -4031,7 +4031,7 @@ fn neither_manual_spells_v1_syntax() {
     }
     assert!(
         offenders.is_empty(),
-        "a manual still spells config language v1:\n  {}",
+        "a manual still spells the language before 1:\n  {}",
         offenders.join("\n  ")
     );
 
@@ -4048,19 +4048,19 @@ fn neither_manual_spells_v1_syntax() {
                   workflow w { }\n\
                   ```\n";
     assert_eq!(
-        v1_spellings(sample),
+        old_spellings(sample),
         [(1, "run_cmd"), (2, "@{"), (4, "include"), (6, "const"),]
     );
     let conf_workflow = "```conf\nworkflow w { }\n```\n";
-    assert_eq!(v1_spellings(conf_workflow), [(2, "workflow")]);
+    assert_eq!(old_spellings(conf_workflow), [(2, "workflow")]);
 }
 
-/// Every v1 service-identity or lane word in `doc`'s prose, as `(1-based line, word)`: a
+/// Every old service-identity or lane word in `doc`'s prose, as `(1-based line, word)`: a
 /// whole-word `parallelism` in any case, and each `::`-qualified name — a `::` with an
 /// identifier character directly on both sides — as its whole token (`docs::build`,
 /// `a::b::c`). A declaration `name :: service` spaces its `::`, and a bare `` `::` ``
 /// names the operator, so neither is a hit. Fences are skipped.
-fn v1_service_words(doc: &str) -> Vec<(usize, String)> {
+fn old_service_words(doc: &str) -> Vec<(usize, String)> {
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut hits = Vec::new();
     for (line, text) in prose_lines(doc) {
@@ -4099,19 +4099,20 @@ fn v1_service_words(doc: &str) -> Vec<(usize, String)> {
 }
 
 #[test]
-fn concepts_names_no_v1_service_identity_or_lane_parallelism() {
-    // The concepts page is where a reader first learns what a service *is*. v1 taught
-    // `::`-namespaced names and a lane's `parallelism`; v2 has `<package>.<name>`
-    // identities, a package being a directory, and a lane sized by `capacity`. The `::`
-    // name holds no retired-word gate of its own, so this one keeps it off the page, and
-    // keeps `parallelism` off it beside `no_retired_words.rs`, which reads every page.
-    let offenders: Vec<String> = v1_service_words(CONCEPTS_MD)
+fn concepts_names_no_old_service_identity_or_lane_parallelism() {
+    // The concepts page is where a reader first learns what a service *is*. The language
+    // before 1 taught `::`-namespaced names and a lane's `parallelism`; the language has
+    // `<package>.<name>` identities, a package being a directory, and a lane sized by
+    // `capacity`. The `::` name holds no retired-word gate of its own, so this one keeps it off
+    // the page, and keeps `parallelism` off it beside `no_retired_words.rs`, which reads every
+    // page.
+    let offenders: Vec<String> = old_service_words(CONCEPTS_MD)
         .into_iter()
         .map(|(line, word)| format!("docs/concepts.md:{line}: {word}"))
         .collect();
     assert!(
         offenders.is_empty(),
-        "docs/concepts.md still teaches a v1 service name or lane size. A v2 identity is \
+        "docs/concepts.md still teaches an old service name or lane size. An identity is \
          `<package>.<name>` and a lane's size is `capacity`:\n  {}",
         offenders.join("\n  ")
     );
@@ -4128,7 +4129,7 @@ fn concepts_names_no_v1_service_identity_or_lane_parallelism() {
                   ```\n\
                   Last, x::y.\n";
     assert_eq!(
-        v1_service_words(sample),
+        old_service_words(sample),
         [
             (1, "docs::build".to_owned()),
             (1, "Docs::Build".to_owned()),
@@ -4250,7 +4251,7 @@ fn no_page_calls_the_language_a_config_language() {
     // Non-vacuity: each phrase is found in any casing, a link target is not prose, and the
     // narrow "config" is left alone.
     let sample = "afkd is configured in its own Small Config language.\n\
-                  See [Config language v2](lang-v2.md).\n\
+                  See [Config language v2](lang-design.md).\n\
                   One row per config-language surface.\n\
                   Written in [the afk language](adr/0083-config-language-v2.md).\n\
                   Your config is a tree of packages; `afk validate` checks a config.\n\
@@ -4269,7 +4270,7 @@ fn no_page_calls_the_language_a_config_language() {
 }
 
 /// The lines that write `string` in a type's shape on purpose, as `(repo-relative path,
-/// fragment of the line)`. A fragment, not a line number: the reference and lang-v2 change
+/// fragment of the line)`. A fragment, not a line number: the reference and lang-design change
 /// in nearly every issue, and a text key still pins one line.
 const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
     // The word, named by the error that refuses it and by the rule that frees it.
@@ -4282,12 +4283,12 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
         "nor is `string`, which is free",
     ),
     ("docs/language/reference.md", "as in `proc(name: string)`"),
-    ("docs/lang-v2.md", "and `string` is a plain name"),
+    ("docs/lang-design.md", "and `string` is a plain name"),
     (
-        "docs/lang-v2.md",
+        "docs/lang-design.md",
         "`string` where a type is written is an error",
     ),
-    ("docs/lang-v2.md", "keep `string`; take both"),
+    ("docs/lang-design.md", "keep `string`; take both"),
     // A manifest's refused types, and the message that refuses them.
     (
         "docs/language/reference.md",
@@ -4298,7 +4299,7 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
         "with type `string`; a type is",
     ),
     (
-        "docs/lang-v2.md",
+        "docs/lang-design.md",
         "a field `string`, `list[string]` or `map[str, string]` is refused",
     ),
     ("docs/plugins.md", "A field typed `string`,"),
@@ -4374,7 +4375,7 @@ fn swept_docs() -> Vec<(String, String)> {
 
 #[test]
 fn no_doc_writes_string_as_a_type() {
-    // The text type is `str` (lang-v2 22.68), and `string` where a type is written is a load
+    // The text type is `str` (lang-design 22.68), and `string` where a type is written is a load
     // error. A page that still writes `list[string]` or `` `string` `` teaches a reader, or a
     // model handed `llms.txt`, a config afkd refuses. English "a string" and JSON's
     // `"type": "string"` are not in these shapes.
@@ -4397,7 +4398,7 @@ fn no_doc_writes_string_as_a_type() {
     }
     assert!(
         offenders.is_empty(),
-        "a doc still writes string as a type; the text type is str (lang-v2 22.68):\n  {}",
+        "a doc still writes string as a type; the text type is str (lang-design 22.68):\n  {}",
         offenders.join("\n  ")
     );
     for (entry, (path, fragment)) in STRING_TYPE_ALLOWED.iter().enumerate() {
@@ -4408,7 +4409,7 @@ fn no_doc_writes_string_as_a_type() {
     }
     assert!(
         docs.iter().any(|(path, _)| path == "llms.txt")
-            && docs.iter().any(|(path, _)| path == "docs/lang-v2.md"),
+            && docs.iter().any(|(path, _)| path == "docs/lang-design.md"),
         "the sweep must reach llms.txt and the docs"
     );
 
@@ -4532,7 +4533,7 @@ fn every_page_says_allow_bounds_mcp_tools_too() {
     // tools, and a bullet names the wildcard, the strict launch and the `deny` that wins.
     for (doc, heading) in [
         (REFERENCE_MD, "### 7.2 Agent settings"),
-        (LANG_V2_MD, "### 9.1 Settings"),
+        (RECORD_MD, "### 9.1 Settings"),
     ] {
         let text = doc_section(doc, heading);
         let line_with = |start: &str| {
@@ -4768,7 +4769,7 @@ fn reader_configs() -> Vec<(String, String)> {
     }
     for must in [
         "llms.txt",
-        "docs/lang-v2.md",
+        "docs/lang-design.md",
         "crates/app/assets/default-config.afk",
     ] {
         assert!(
@@ -6866,10 +6867,11 @@ fn no_home_anchored_dot_afkd_literal_survives_outside_the_record() {
 }
 
 #[test]
-fn no_v2_file_is_spelled_conf() {
-    // Reference §1.1: every file in the v2 language ends in `.afk`, and the loader reads no
-    // other. A v2 fixture, example or asset left spelled `.conf` would be scanned by
-    // nothing, so each `.conf` in the tree is v1: no line opens a v2 declaration.
+fn no_afk_file_is_spelled_conf() {
+    // Reference §1.1: every file in the language ends in `.afk`, and the loader reads no
+    // other. A fixture, example or asset left spelled `.conf` would be scanned by
+    // nothing, so each `.conf` in the tree is of the language before 1: no line opens a
+    // declaration.
     let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
     let mut hits = Vec::new();
     for path in sweepable_tree(&root) {
@@ -6881,30 +6883,30 @@ fn no_v2_file_is_spelled_conf() {
         };
         let rel = path.strip_prefix(&root).unwrap_or(&path).display();
         for (n, line) in text.lines().enumerate() {
-            if is_v2_decl_line(line) {
+            if is_decl_line(line) {
                 hits.push(format!("{rel}:{}: {line}", n + 1));
             }
         }
     }
     assert!(
         hits.is_empty(),
-        "a v2 file is spelled `.conf`; rename it to `.afk`:\n{}",
+        "a file of the language is spelled `.conf`; rename it to `.afk`:\n{}",
         hits.join("\n")
     );
     assert!(is_package_line("  package main"));
     assert!(is_package_line("package 媒体"));
     assert!(!is_package_line("# package main is a comment"));
     assert!(!is_package_line("packages 3"));
-    assert!(is_v2_decl_line("REPO :: 1"));
-    assert!(!is_v2_decl_line("listen [::]:80;"));
-    assert!(!is_v2_decl_line("service a {"));
-    assert!(!is_v2_decl_line("service A::B {"));
-    assert!(!is_v2_decl_line("# x :: y"));
+    assert!(is_decl_line("REPO :: 1"));
+    assert!(!is_decl_line("listen [::]:80;"));
+    assert!(!is_decl_line("service a {"));
+    assert!(!is_decl_line("service A::B {"));
+    assert!(!is_decl_line("# x :: y"));
 }
 
-/// Whether `line` opens a v2 declaration, `name ::`, which v1 never writes: its `A::B`
-/// names sit inside `service A::B {`.
-fn is_v2_decl_line(line: &str) -> bool {
+/// Whether `line` opens a declaration, `name ::`, which the language before 1 never wrote:
+/// its `A::B` names sit inside `service A::B {`.
+fn is_decl_line(line: &str) -> bool {
     let line = line.trim_start();
     if !line.starts_with(|c: char| c.is_alphabetic() || c == '_') {
         return false;
@@ -6915,7 +6917,7 @@ fn is_v2_decl_line(line: &str) -> bool {
     line[name_end..].trim_start().starts_with("::")
 }
 
-/// Whether `line` is a v2 `package` declaration: the word `package`, then a name.
+/// Whether `line` is a `package` declaration: the word `package`, then a name.
 fn is_package_line(line: &str) -> bool {
     line.trim_start()
         .strip_prefix("package ")

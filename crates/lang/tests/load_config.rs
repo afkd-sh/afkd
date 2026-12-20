@@ -1,4 +1,4 @@
-//! `load_v2`: a v2 tree loaded into the collecting load's outcome, each
+//! `load_config`: a tree loaded into the collecting load's outcome, each
 //! diagnostic carried rendered in the §16.2 shape — the load's and the checker's, and a
 //! lowering error too — and the files it read listed `main` first, with every plugin import
 //! they write. An entry that is missing or not named `.afk` is refused before anything
@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use afkd_lang::{
-    load_v2, load_v2_from, AgentDecl, ConfigError, ImportEdge, Lint, LintFinding, LoadOutcome,
-    PluginSchema, Schemas, Span, Tests, Tree, V2Options, WantEdit,
+    load_config, load_config_from, AgentDecl, ConfigError, ConfigOptions, ImportEdge, Lint,
+    LintFinding, LoadOutcome, PluginSchema, Schemas, Span, Tests, Tree, WantEdit,
 };
 
 use crate::support;
@@ -57,9 +57,9 @@ fn load_entry_as(
         fs::write(path, text).expect("write a config file");
     }
     let env = |_: &str| None;
-    let outcome = load_v2(
+    let outcome = load_config(
         &dir.path().join(entry),
-        &V2Options {
+        &ConfigOptions {
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
@@ -79,10 +79,10 @@ fn load_memory(files: &[(&str, &str)], entry: &str) -> LoadOutcome {
         .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
         .collect();
     let env = |_: &str| None;
-    load_v2_from(
+    load_config_from(
         Tree::Memory(&files),
         Path::new(entry),
-        &V2Options {
+        &ConfigOptions {
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
@@ -262,7 +262,7 @@ fn every_error_comes_back_in_file_order() {
         ]
     );
     let ConfigError::Lang { rendered, .. } = &outcome.errors[1].error else {
-        panic!("a v2 fault: {:?}", outcome.errors[1])
+        panic!("an unexpected fault: {:?}", outcome.errors[1])
     };
     assert!(
         rendered.starts_with("tools/tools.afk:4:3: error: unknown setting \"evrey\""),
@@ -329,9 +329,9 @@ fn a_loaded_config_lists_each_imported_plugin_once_sorted() {
         support::provider(dir.path(), "@acme/bare"),
     ];
     let env = |_: &str| None;
-    let outcome = load_v2(
+    let outcome = load_config(
         &dir.path().join("daemon.afk"),
-        &V2Options {
+        &ConfigOptions {
             installed: &installed,
             schemas: &NoPlugins,
             env: &env,
@@ -361,7 +361,7 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     };
     assert_eq!(finding.file, dir.path().join("daemon.afk"));
     let ConfigError::Lang { rendered, line, .. } = &finding.error else {
-        panic!("a v2 fault: {finding:?}")
+        panic!("an unexpected fault: {finding:?}")
     };
     assert_eq!(*line, 4);
     assert_eq!(
@@ -397,12 +397,12 @@ fn a_lowering_error_names_a_renamed_key_as_written() {
 }
 
 /// An entry whose name does not end in `.afk` is refused by name before it is read
-/// (§2.1): a v1 `afkd.conf` is, and so is a `.conf` holding valid v2 text, with the
-/// unicode it would have rendered.
+/// (§2.1): an `afkd.conf` of the language before 1 is, and so is a `.conf` holding valid
+/// text, with the unicode it would have rendered.
 #[test]
 fn an_entry_not_named_afkd_is_refused_before_it_is_read() {
-    const V1: &str = "# 監視 — the old language\nservice hello {\n  trigger interval { every 1m }\n  run { run_cmd \"echo 日本\" }\n}\n";
-    for (name, text) in [("afkd.conf", V1), ("daemon.conf", MAIN), ("daemon", MAIN)] {
+    const OLD: &str = "# 監視 — the old language\nservice hello {\n  trigger interval { every 1m }\n  run { run_cmd \"echo 日本\" }\n}\n";
+    for (name, text) in [("afkd.conf", OLD), ("daemon.conf", MAIN), ("daemon", MAIN)] {
         let (dir, outcome) = load_entry(&[(name, text), ("tools/tools.afk", TOOLS)], name);
         match refused(outcome) {
             ConfigError::NotAfkFile { path } => assert_eq!(path, dir.path().join(name)),
@@ -411,8 +411,8 @@ fn an_entry_not_named_afkd_is_refused_before_it_is_read() {
     }
 }
 
-/// A missing entry is the one [`ConfigError::ReadMainConfig`], even where a v1
-/// `afkd.conf` sits beside it: nothing else is read in its place.
+/// A missing entry is the one [`ConfigError::ReadMainConfig`], even where an
+/// old `afkd.conf` sits beside it: nothing else is read in its place.
 #[test]
 fn a_missing_entry_is_read_main_config() {
     for files in [
@@ -450,7 +450,7 @@ fn headlines(outcome: &LoadOutcome) -> (Vec<String>, Vec<String>) {
             ConfigError::Lang { rendered, .. } => {
                 message(rendered.lines().next().unwrap_or_default(), "error")
             }
-            other => panic!("a v2 fault: {other:?}"),
+            other => panic!("an unexpected fault: {other:?}"),
         })
         .collect();
     let warnings = outcome
@@ -808,7 +808,7 @@ fn a_files_main_is_named_only_in_its_own_file() {
             "{file}"
         );
         let ConfigError::Lang { rendered, .. } = &outcome.errors[0].error else {
-            panic!("a v2 fault");
+            panic!("an unexpected fault");
         };
         assert!(
             rendered.starts_with(&format!("{file}: error: ")),
@@ -841,7 +841,7 @@ fn one_error(files: &[(&str, &str)], file: &str, headline: &str) {
     let (_, outcome) = load(&files);
     assert_eq!(headlines(&outcome).0, [headline], "{names:?}");
     let ConfigError::Lang { rendered, .. } = &outcome.errors[0].error else {
-        panic!("a v2 fault");
+        panic!("an unexpected fault");
     };
     assert!(
         rendered.starts_with(&format!("{file}:")),
@@ -931,7 +931,7 @@ fn a_tree_held_in_memory_never_reads_the_disk() {
         "{missing:?}"
     );
     // This crate's own fixture is on disk beside the test, and still not read.
-    let fixture = "tests/fixtures/wide_v2.afk";
+    let fixture = "tests/fixtures/wide.afk";
     assert!(Path::new(fixture).is_file(), "the fixture is on disk");
     assert!(matches!(
         refused(load_memory(&[], fixture)),
@@ -1058,9 +1058,9 @@ fn write_tree(files: &[(&str, &str)]) -> tempfile::TempDir {
 /// `dir`'s `daemon.afk` loaded as `tests` says (§3.8).
 fn load_in(dir: &tempfile::TempDir, tests: Tests<'_>) -> LoadOutcome {
     let env = |_: &str| None;
-    load_v2(
+    load_config(
         &dir.path().join("daemon.afk"),
-        &V2Options {
+        &ConfigOptions {
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
@@ -1223,7 +1223,7 @@ fn docs_of(files: &[(&str, &str)], entry: &str) -> Option<Vec<afkd_lang::Package
     afkd_lang::load_docs_from(
         Tree::Memory(&files),
         Path::new(entry),
-        &V2Options {
+        &ConfigOptions {
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
@@ -1403,7 +1403,7 @@ fn a_secret_field_of_a_plugin_struct_constant_is_shown_as_stars() {
     let docs = afkd_lang::load_docs_from(
         Tree::Memory(&files),
         Path::new("daemon.afk"),
-        &V2Options {
+        &ConfigOptions {
             installed: &installed,
             schemas: &schemas,
             env: &env,

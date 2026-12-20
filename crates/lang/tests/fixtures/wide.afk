@@ -1,4 +1,4 @@
-// The declarative surface the lowering maps: `tests/lower_v2.rs` lowers this and checks
+// The declarative surface the lowering maps: `tests/lower_program.rs` lowers this and checks
 // each construct landed in the model under the names the lowering gives it.
 
 import "afkd"

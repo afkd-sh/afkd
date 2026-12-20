@@ -2133,7 +2133,7 @@ mod tests {
         );
     }
 
-    // ---- v2 code, from source to a real `/bin/sh` (reference §4.10, §14.2) ----
+    // ---- code, from source to a real `/bin/sh` (reference §4.10, §14.2) ----
 
     /// No plugin is installed, so none has a schema; the agent kinds are claude's and codex's.
     struct NoPlugins;
@@ -2149,13 +2149,13 @@ mod tests {
         }
     }
 
-    /// A runner over service `site` of the v2 `daemon.afk` `src`, run in `work`.
-    fn v2_runner(work: &TempDir, src: &str) -> ServiceRunner {
-        site_runner(work, &v2_config(src))
+    /// A runner over service `site` of the `daemon.afk` `src`, run in `work`.
+    fn code_runner(work: &TempDir, src: &str) -> ServiceRunner {
+        site_runner(work, &code_config(src))
     }
 
-    /// The v2 `daemon.afk` `src`: loaded, checked, built and lowered for real.
-    fn v2_config(src: &str) -> afkd_lang::Config {
+    /// The `daemon.afk` `src`: loaded, checked, built and lowered for real.
+    fn code_config(src: &str) -> afkd_lang::Config {
         let conf = TempDir::new().unwrap();
         std::fs::write(conf.path().join("daemon.afk"), src).unwrap();
         let env = |_: &str| None;
@@ -2213,7 +2213,7 @@ mod tests {
 
     /// `daemon.afk` whose service `site` runs `body` on each run, with the std imports
     /// `body` uses on its first line.
-    fn v2_site(body: &str) -> String {
+    fn code_site(body: &str) -> String {
         let mut imports = vec!["afkd", "svc:manual"];
         for (path, uses) in [
             ("std:env", ["env."].as_slice()),
@@ -2235,12 +2235,12 @@ mod tests {
         )
     }
 
-    /// What one run of a v2 `site` running `body` left behind: how it ended, its run
+    /// What one run of a `site` running `body` left behind: how it ended, its run
     /// dir's `trace.jsonl` (`None` when it wrote none) and `run.log`, and the lines the
     /// console saw. Wired as the daemon wires a service: one tee to the console and the
     /// run's `run.log` INSIDE its run dir, the run's trace through the per-run
     /// `trace.jsonl` sink beside it.
-    fn v2_recorded(body: &str) -> (Signal, Option<String>, String, Vec<String>) {
+    fn code_recorded(body: &str) -> (Signal, Option<String>, String, Vec<String>) {
         use afkd_engine::log::{LogSink, RunFileTee};
 
         let work = TempDir::new().unwrap();
@@ -2251,7 +2251,7 @@ mod tests {
         ));
         let sink = Arc::clone(&tee) as Arc<dyn LogSink>;
         let trace_sink = Arc::new(JsonlTraceSink::new());
-        let runner = v2_runner(&work, &v2_site(body))
+        let runner = code_runner(&work, &code_site(body))
             .with_naming_clock(fixed_clock())
             .with_sink(Arc::clone(&sink))
             .with_narration(Some(narration(
@@ -2300,7 +2300,7 @@ mod tests {
         // `parked` and the facts come back parked, the verdict taken once and given the run's
         // own facts. Run with no verdict to take (`run_once_facts`, or the `init`/`cleanup`
         // entry `run_body`), the same body ends `failed` and nothing is asked.
-        let body = v2_site("$ echo before\nfail(\"parked: waiting for an answer\")");
+        let body = code_site("$ echo before\nfail(\"parked: waiting for an answer\")");
         let ended_line = |work: &TempDir| {
             let trace = std::fs::read_to_string(
                 work.path()
@@ -2312,7 +2312,7 @@ mod tests {
         };
         let rig = |work: &TempDir| {
             let trace_sink = Arc::new(JsonlTraceSink::new());
-            let runner = v2_runner(work, &body)
+            let runner = code_runner(work, &body)
                 .with_naming_clock(fixed_clock())
                 .with_trace_sink(Some(Arc::clone(&trace_sink)));
             let handle = afkd_engine::trace::TraceHandle::new(
@@ -2359,7 +2359,7 @@ mod tests {
         // `run_body` takes no verdict, so no hook can be called through it.
         let work = TempDir::new().unwrap();
         let (runner, handle) = rig(&work);
-        let config = v2_config(&body);
+        let config = code_config(&body);
         let site = config.services.iter().find(|s| s.name == "site").unwrap();
         let signal = runner.run_body(
             &base_in(&work).with_trace(handle),
@@ -2370,7 +2370,7 @@ mod tests {
     }
 
     #[test]
-    fn a_v2_runs_disk_record_matches_how_it_ended() {
+    fn a_runs_disk_record_matches_how_it_ended() {
         // (body, how the fault's reason ends — `None` for a clean run, what the trace
         // holds — `None` for none at all — and what `run.log` holds). The runner brackets
         // a run with its beginning and its end — the outcome, the wall time — around its
@@ -2421,7 +2421,7 @@ mod tests {
             ),
         ];
         for (body, fault, traced, logged) in cases {
-            let (signal, trace, log, console) = v2_recorded(body);
+            let (signal, trace, log, console) = code_recorded(body);
             match fault {
                 Some(suffix) => {
                     let Signal::Fault(reason) = &signal else {
@@ -2480,7 +2480,7 @@ mod tests {
         // A script's run is rooted at `main`; a service's slot at its key, with the unit the
         // run claimed in parentheses when it claimed one, as a plugin trigger's run does.
         let script = TempDir::new().unwrap();
-        let config = v2_config("main :: proc() {\n  $ echo 日本\n}\n");
+        let config = code_config("main :: proc() {\n  $ echo 日本\n}\n");
         let trace_sink = Arc::new(JsonlTraceSink::new());
         let runner = ServiceRunner::new(
             Arc::new(RecordingWorker::new()),
@@ -2514,7 +2514,7 @@ mod tests {
 
         // A claimed run: its trigger prepared its dir and armed its trace file.
         let dir = TempDir::new().unwrap();
-        let config = v2_config(&v2_site("$ echo claimed"));
+        let config = code_config(&code_site("$ echo claimed"));
         let site = config.services.iter().find(|s| s.name == "site").unwrap();
         let trace_sink = Arc::new(JsonlTraceSink::new());
         let runner = ServiceRunner::new(
@@ -2739,7 +2739,7 @@ mod tests {
         use afkd_engine::control::{control_channel, ControlHandle, Roster};
         use afkd_engine::testutil::{RecordingReporter, RecordingSink};
 
-        let config = v2_config(&resetting_site(2));
+        let config = code_config(&resetting_site(2));
         let queues = QueueRegistry::new();
         let wired = |work: &TempDir, narrated: &Arc<RecordingSink>, trace: &Arc<_>| {
             let sink = Arc::clone(narrated) as Arc<dyn afkd_engine::log::LogSink>;
@@ -2846,7 +2846,7 @@ mod tests {
 
         // A reload that only edits the capacity keeps this runner; its next run restores the
         // reload's capacity, not the one it was built under.
-        queues.apply_capacity(&v2_config(&resetting_site(3)).queues);
+        queues.apply_capacity(&code_config(&resetting_site(3)).queues);
         let requested_before = requests(&rec).len();
         assert_eq!(
             runner.run_once(&based(&work, &trace, &rec)),
@@ -2875,7 +2875,7 @@ mod tests {
   }
 }
 $ touch never"#;
-        let runner = v2_runner(&work, &v2_site(body));
+        let runner = code_runner(&work, &code_site(body));
         let started = std::time::Instant::now();
         let signal = runner.run_once(&base_in(&work));
         assert!(
@@ -2954,7 +2954,7 @@ $ touch never"#;
         use afkd_engine::queue::Lane;
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        let config = v2_config(&lane_site(true));
+        let config = code_config(&lane_site(true));
         let queues = QueueRegistry::new();
         queues.apply_capacity(&config.queues);
         let slot = queues.slot("heavy");
@@ -3009,7 +3009,7 @@ $ touch never"#;
     fn the_lane_wait_is_inside_the_runs_span() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        let config = v2_config(&lane_site(false));
+        let config = code_config(&lane_site(false));
         let queues = QueueRegistry::new();
         queues.apply_capacity(&config.queues);
         let slot = queues.slot("heavy");

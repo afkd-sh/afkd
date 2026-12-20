@@ -1,4 +1,4 @@
-//! The v2 syntax tree (reference §2-§6, §12): purely syntactic, every node
+//! The syntax tree (reference §2-§6, §12): purely syntactic, every node
 //! keeping the byte [`Span`] it was parsed from. Where the parser met an error the node is
 //! still built, with [`ExprKind::Error`] standing in, and the comments and blank lines
 //! between nodes ride as [`Trivia`] for the printer.

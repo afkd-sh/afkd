@@ -1,5 +1,5 @@
-//! Loading a v2 tree into the one [`LoadOutcome`] every surface renders.
-//! [`load_v2`] runs the pipeline over the entry file and lowers the result, every finding
+//! Loading a config tree into the one [`LoadOutcome`] every surface renders.
+//! [`load_config`] runs the pipeline over the entry file and lowers the result, every finding
 //! carrying its §16.2 rendering, since the source text is gone once the load returns.
 //! Load, resolve and check report together; build and lowering run only over a clean
 //! program, so a construct the model cannot hold is reported only once nothing else is
@@ -26,8 +26,8 @@ use crate::{
 /// The extension every config file ends in (reference §1.1).
 const AFK_EXT: &str = "afk";
 
-/// What [`load_v2`] needs besides the entry file.
-pub struct V2Options<'a> {
+/// What [`load_config`] needs besides the entry file.
+pub struct ConfigOptions<'a> {
     /// The installed plugins, for plugin imports.
     pub installed: &'a [InstalledPlugin],
     /// The plugins' schemas and the skills that resolve.
@@ -48,9 +48,9 @@ pub struct V2Options<'a> {
     pub tests: Tests<'a>,
 }
 
-impl std::fmt::Debug for V2Options<'_> {
+impl std::fmt::Debug for ConfigOptions<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("V2Options")
+        f.debug_struct("ConfigOptions")
             .field("installed", &self.installed)
             .field("by_hand", &self.by_hand)
             .field("tests", &self.tests)
@@ -58,7 +58,7 @@ impl std::fmt::Debug for V2Options<'_> {
     }
 }
 
-/// Loads the v2 tree whose entry file is `entry` into the collecting load's outcome: the
+/// Loads the config tree whose entry file is `entry` into the collecting load's outcome: the
 /// lowered config when nothing is wrong, and every error and warning as a [`Finding`] or
 /// [`LintFinding`] rendered in the §18.1 shape. `files` lists the loaded packages' files,
 /// `main`'s first (the entry file leading), then the other packages by name, and `imports`
@@ -69,10 +69,10 @@ impl std::fmt::Debug for V2Options<'_> {
 /// [`ConfigError::NotAfkFile`]. Either is the load's one finding, with `stopped_early`
 /// set.
 ///
-/// It reads the disk; [`load_v2_from`] reads another [`Tree`].
+/// It reads the disk; [`load_config_from`] reads another [`Tree`].
 ///
 /// ```
-/// use afkd_lang::{load_v2, AgentDecl, PluginSchema, Schemas, Tests, V2Options};
+/// use afkd_lang::{load_config, AgentDecl, ConfigOptions, PluginSchema, Schemas, Tests};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// struct NoPlugins;
@@ -100,7 +100,7 @@ impl std::fmt::Debug for V2Options<'_> {
 /// "#)?;
 /// let env = |_: &str| None;
 /// let hostname = || "build-01".to_owned();
-/// let opts = V2Options {
+/// let opts = ConfigOptions {
 ///     installed: &[],
 ///     schemas: &NoPlugins,
 ///     env: &env,
@@ -109,23 +109,23 @@ impl std::fmt::Debug for V2Options<'_> {
 ///     by_hand: false,
 ///     tests: Tests::Skip,
 /// };
-/// let outcome = load_v2(&entry, &opts);
+/// let outcome = load_config(&entry, &opts);
 /// assert!(outcome.errors.is_empty());
 /// assert_eq!(outcome.config.map(|c| c.services.len()), Some(1));
 /// # Ok(())
 /// # }
 /// ```
 #[must_use]
-pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
-    load_v2_from(Tree::Disk, entry, opts)
+pub fn load_config(entry: &Path, opts: &ConfigOptions<'_>) -> LoadOutcome {
+    load_config_from(Tree::Disk, entry, opts)
 }
 
-/// Loads the v2 tree whose entry file is `entry` as [`load_v2`] does, reading every file
+/// Loads the config tree whose entry file is `entry` as [`load_config`] does, reading every file
 /// and directory from `files`. A [`Tree::Memory`] load reads nothing of the config from the
 /// disk: its entry is a key of the map, such as `daemon.afk`, and its packages are the map's
 /// directories. An installed conf pack whose directory is absolute is read from the disk.
 #[must_use]
-pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
+pub fn load_config_from(files: Tree<'_>, entry: &Path, opts: &ConfigOptions<'_>) -> LoadOutcome {
     let refusal = if !files.is_file(entry) {
         Some(ConfigError::ReadMainConfig {
             path: entry.to_path_buf(),
@@ -221,7 +221,7 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
 }
 
 /// The options of the load, resolve and check stages every load of a config runs, for `opts`.
-fn stages<'a>(opts: &V2Options<'a>) -> (LoadOptions<'a>, ResolveOptions<'a>, CheckOptions<'a>) {
+fn stages<'a>(opts: &ConfigOptions<'a>) -> (LoadOptions<'a>, ResolveOptions<'a>, CheckOptions<'a>) {
     let load = LoadOptions {
         installed: opts.installed,
         by_hand: opts.by_hand,
@@ -248,13 +248,13 @@ fn stages<'a>(opts: &V2Options<'a>) -> (LoadOptions<'a>, ResolveOptions<'a>, Che
 
 /// What `afk doc` shows of the config whose entry file is `entry`, read from `files`: each
 /// package's declarations, `main` first, with the types and values the checker and the resolver
-/// found. It loads, resolves and checks as [`load_v2_from`] does and keeps what a config with
+/// found. It loads, resolves and checks as [`load_config_from`] does and keeps what a config with
 /// errors still names. `None` for an `entry` that is not a `.afk` file.
 #[must_use]
 pub fn load_docs_from(
     files: Tree<'_>,
     entry: &Path,
-    opts: &V2Options<'_>,
+    opts: &ConfigOptions<'_>,
 ) -> Option<Vec<PackageDoc>> {
     if !files.is_file(entry) || entry.extension() != Some(OsStr::new(AFK_EXT)) {
         return None;

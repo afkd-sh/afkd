@@ -18,7 +18,7 @@ testutil = ["dep:tempfile"]
 
 [dependencies]
 # The afk language (ADR-0083): the plugin host answers its plugin `Schemas` seam from the
-# installed manifests and drives the config load through `afkd_lang::load_v2`.
+# installed manifests and drives the config load through `afkd_lang::load_config`.
 afkd-lang.workspace = true
 afkd-engine.workspace = true
 # The stack a jailed body's request runs under is composed against the daemon's own record

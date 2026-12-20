@@ -1,4 +1,4 @@
-//! Small v2 programs, loaded, checked, built and lowered for real, then run through
+//! Small programs, loaded, checked, built and lowered for real, then run through
 //! the interpreter's code entry over the test doubles: what a run's output cannot
 //! show. What a statement, a proc call, a `$` line, `sh`, `parallel`, a `with` scope or a
 //! §7.9 rule prints and how it fails is the conformance suite's run cases

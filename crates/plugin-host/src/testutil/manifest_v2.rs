@@ -181,7 +181,7 @@ name = "lock"
 "#;
 
 /// A realistic proto 2 provider manifest declaring `name`: [`KANBAN`]'s tables under
-/// a provider header, shared by the tests of discovery, install and the v2 config load so
+/// a provider header, shared by the tests of discovery, install and the config load so
 /// they all read the one plugin.
 #[must_use]
 pub fn kanban_fixture(name: &str) -> String {

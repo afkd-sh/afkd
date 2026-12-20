@@ -1,5 +1,5 @@
 #!/usr/bin/env afk
-// The v2 e2e's entry file (e2e_lang_v2.rs). `main` holds one bare manual service, which
+// The language e2e's entry file (e2e_language.rs). `main` holds one bare manual service, which
 // the dashboard renders top-level, and imports `tools`, whose interval service does the
 // observable work.
 

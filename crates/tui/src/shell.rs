@@ -3524,7 +3524,7 @@ mod tests {
             c.badge = badge;
             c
         });
-        let m = DashboardModel::seed("afkd.conf", Instant::now(), cards.collect());
+        let m = DashboardModel::seed("daemon.afk", Instant::now(), cards.collect());
         // The cursor's row would lift a stopped badge; it rests on busy, which is
         // selection-blind and bold either way.
         assert_eq!(m.selected_card().map(|c| c.badge), Some(Badge::Busy));
@@ -3621,7 +3621,7 @@ mod tests {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
-            "lunchbox-promo.conf",
+            "lunchbox-promo",
             Instant::now(),
             vec![
                 CardModel::seed("stäubchen-north", "webhook", false),
@@ -4104,7 +4104,7 @@ mod tests {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
-            "lunchbox.conf",
+            "lunchbox",
             Instant::now(),
             vec![CardModel::seed(
                 "lunchbox.stäubchen-north",
@@ -4603,13 +4603,13 @@ mod tests {
 
     #[test]
     fn the_tree_paints_a_group_header_and_indented_members() {
-        // Observed on a real `TestBackend`: a file-derived group header (📜 + name, and nothing
+        // Observed on a real `TestBackend`: a package's group header (📦 + name, and nothing
         // after it) is drawn, and its two members sit beneath it with `├─`/`└─` connectors
         // (ADR-0066). The whole-buffer scan proves the tree actually renders, not just that
         // the neutral `Row`s carry the right strings.
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("deploy", "manual", false),
@@ -4617,7 +4617,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "web.conf".to_owned();
+            card.group = "web".to_owned();
             // Park the members: a bare seed is `Badge::Starting`, which renders the filled
             // executing diamond ◆; this test pins the outline ◇, so hold them armed/idle.
             card.badge = Badge::Idle;
@@ -4625,33 +4625,33 @@ mod tests {
         // The board boots flat (ADR-0066) and this test renders the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty.
         m.apply_intent(UiIntent::ViewToggle);
-        m.select_initial(); // row 0 — the web.conf header
+        m.select_initial(); // row 0 — the web header
         m.apply_intent(UiIntent::ToggleCollapse); // expand it
         let (w, h) = (120u16, 12u16);
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
-        // The `📜` occupies two cells; `TestBackend` paints its continuation cell as a space,
+        // The `📦` occupies two cells; `TestBackend` paints its continuation cell as a space,
         // so scan the icon and name separately rather than pinning the exact gap.
         assert!(
-            whole.contains("📜"),
-            "the scroll icon is painted: {whole:?}"
+            whole.contains("📦"),
+            "the package icon is painted: {whole:?}"
         );
-        // The collapse chevron leads the Service cell, in front of the scroll icon (no `#`
-        // column holds it) — `⊟ 📜`.
+        // The collapse chevron leads the Service cell, in front of the package icon (no `#`
+        // column holds it) — `⊟ 📦`.
         assert!(
-            whole.contains("⊟ 📜"),
-            "the chevron leads the scroll icon: {whole:?}"
+            whole.contains("⊟ 📦"),
+            "the chevron leads the package icon: {whole:?}"
         );
         assert!(
-            whole.contains("web.conf"),
+            whole.contains("web"),
             "the group name is painted: {whole:?}",
         );
         // No count rides the name, parenthesized or worded: the name ends the Service
         // cell, so only padding follows it. Since the footer names no selection the
         // header row is the one place the buffer paints the name at all, so the loop is a
         // single-site check — kept as a loop so a second painting site would be covered too.
-        for (at, _) in whole.match_indices("web.conf") {
-            let tail = whole[at + "web.conf".len()..].trim_start();
+        for (at, _) in whole.match_indices("web") {
+            let tail = whole[at + "web".len()..].trim_start();
             assert!(
                 !tail.starts_with('('),
                 "a parenthesized count is painted after the name: {whole:?}",
@@ -4691,7 +4691,7 @@ mod tests {
             c
         };
         DashboardModel::seed(
-            "lunchbox.conf",
+            "lunchbox",
             Instant::now(),
             vec![
                 card("lunchbox.digest", "lunchbox", false),
@@ -4846,7 +4846,7 @@ mod tests {
     /// continuation cell, so the rendered row spells `…_監 視` and never the name itself.
     const STOPPED_MEMBER_HEAD: &str = "harbour_grooming_";
 
-    /// The board the stopped-row weight tests render: a `harbour.conf` group holding an Idle
+    /// The board the stopped-row weight tests render: a `harbour` group holding an Idle
     /// `harbour_dev` and a Stopped `harbour_grooming_監視`, expanded, cursor left on the group
     /// header (row 0) so **both** members render unselected.
     ///
@@ -4863,15 +4863,15 @@ mod tests {
         idle.badge = Badge::Idle;
         let mut stopped = CardModel::seed(STOPPED_MEMBER, STOPPED_MEMBER_TRIGGER, false);
         stopped.badge = Badge::Stopped;
-        let mut m = DashboardModel::seed("root.conf", Instant::now(), vec![idle, stopped]);
+        let mut m = DashboardModel::seed("daemon.afk", Instant::now(), vec![idle, stopped]);
         for card in &mut m.cards {
-            card.group = "harbour.conf".to_owned();
+            card.group = "harbour".to_owned();
             card.last_activity_at = Some(m.started);
         }
         // The board boots flat (ADR-0066) and these tests render the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty.
         m.apply_intent(UiIntent::ViewToggle);
-        m.select_initial(); // row 0 — the harbour.conf header
+        m.select_initial(); // row 0 — the harbour header
         m.apply_intent(UiIntent::ToggleCollapse); // expand it
         m
     }
@@ -5121,9 +5121,9 @@ mod tests {
         // overflow past the column).
         use crate::layout::list_view;
         use crate::model::{CardModel, DashboardModel};
-        let long = "a_very_long_group_name_that_would_blow_the_service_column_wide_open.conf";
+        let long = "a_very_long_group_name_that_would_blow_the_service_column_wide_open";
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("m1", "manual", false),
@@ -5141,11 +5141,11 @@ mod tests {
         m.apply_intent(UiIntent::ToggleCollapse); // expand it
         let now = m.started;
 
-        // The header cell reads `⊟ 📜 <long>.conf`; the content-fit width folds it, so the
+        // The header cell reads `⊟ 📦 <long>`; the content-fit width folds it, so the
         // measured width reserves the whole cell.
         let view = list_view(&m, now, stock());
         let header = &view.rows[0];
-        assert_eq!(header.service, format!("⊟ 📜 {long}"));
+        assert_eq!(header.service, format!("⊟ 📦 {long}"));
         assert!(
             view.service_content_width >= service_cell_content_width(header),
             "the content-fit width ({}) measures the header ({})",
@@ -5166,7 +5166,7 @@ mod tests {
         // The chevron+icon prefix survives truncation — asserted on the **header row**, at the
         // narrowest width whose Service column can hold the prefix at all (at 24 the shed has
         // bottomed out at `Service`+`State`, whose reserve alone exceeds the terminal, so the
-        // column is squeezed below its `SERVICE_COL_MIN` floor — thinner than `⊟ 📜` itself).
+        // column is squeezed below its `SERVICE_COL_MIN` floor — thinner than `⊟ 📦` itself).
         // Row-scoped deliberately: the assertion is about what survives the *column* squeeze,
         // so a whole-buffer needle would prove nothing about the row.
         let (w, h) = (32u16, 8u16);
@@ -5177,7 +5177,7 @@ mod tests {
             .find(|t| t.starts_with('⊟'))
             .expect("the group header row renders");
         assert!(
-            header_row.starts_with("⊟ 📜"),
+            header_row.starts_with("⊟ 📦"),
             "the chevron+icon prefix survives truncation: {header_row:?}",
         );
         assert!(
@@ -5397,7 +5397,7 @@ mod tests {
         // member leaves State blank. Observed on a real `TestBackend`.
         use crate::model::{Badge, CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("deploy", "manual", false),
@@ -5405,10 +5405,10 @@ mod tests {
                 CardModel::seed("infra_job", "manual", false),
             ],
         );
-        m.cards[0].group = "lunchbox.conf".to_owned();
-        m.cards[1].group = "lunchbox.conf".to_owned();
-        m.cards[2].group = "infra.conf".to_owned();
-        // A crashed member of lunchbox.conf; the group is collapsed by default (ADR-0066),
+        m.cards[0].group = "lunchbox".to_owned();
+        m.cards[1].group = "lunchbox".to_owned();
+        m.cards[2].group = "infra".to_owned();
+        // A crashed member of lunchbox; the group is collapsed by default (ADR-0066),
         // so the crash must ride the header alone.
         m.cards[1].badge = Badge::Crashed;
 
@@ -5421,7 +5421,7 @@ mod tests {
             "the collapsed group paints the crash badge: {whole:?}",
         );
         // Exactly one `✕` on screen: the collapsed group header's (its crashed member is
-        // hidden), and the healthy `infra.conf` header's State cell is blank.
+        // hidden), and the healthy `infra` header's State cell is blank.
         assert_eq!(
             whole.matches('✕').count(),
             1,
@@ -5451,7 +5451,7 @@ mod tests {
         // selected, bold = it's a group) with no ambiguity.
         use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("deploy_lunchbox", "manual", false),
@@ -5459,7 +5459,7 @@ mod tests {
             ],
         );
         for c in &mut m.cards {
-            c.group = "lunchbox.conf".to_owned();
+            c.group = "lunchbox".to_owned();
             c.badge = Badge::Idle;
         }
         // The board boots flat (ADR-0066) and this test renders the grouped tree, so
@@ -5467,7 +5467,7 @@ mod tests {
         // the header, then step the cursor down onto the first member so the group header itself
         // is *not* the selected row.
         m.apply_intent(UiIntent::ViewToggle);
-        m.select_initial(); // row 0 — the lunchbox.conf header
+        m.select_initial(); // row 0 — the lunchbox header
         m.apply_intent(UiIntent::ToggleCollapse);
         m.apply_intent(UiIntent::SelectDown); // onto deploy_lunchbox, a member row
         let (w, h) = (120u16, 12u16);
@@ -5475,7 +5475,7 @@ mod tests {
             let terminal = render_list_buf(&m, w, h, palette);
             let buf = terminal.backend().buffer();
             let gy = (0..h)
-                .find(|&y| row_text(buf, y, w).contains("lunchbox.conf"))
+                .find(|&y| row_text(buf, y, w).contains("lunchbox"))
                 .expect("the group header row renders");
             let gx = text_col(buf, gy, w, "lunchbox").expect("the group name on its row");
             assert!(
@@ -5495,11 +5495,11 @@ mod tests {
                 "an unselected service row name keeps its base weight, not bold (palette={palette:?})",
             );
         }
-        m.apply_intent(UiIntent::SelectUp); // back onto the lunchbox.conf header
+        m.apply_intent(UiIntent::SelectUp); // back onto the lunchbox header
         let terminal = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let gy = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("lunchbox.conf"))
+            .find(|&y| row_text(buf, y, w).contains("lunchbox"))
             .expect("the group header row renders");
         let gx = text_col(buf, gy, w, "lunchbox").expect("the group name on its row");
         assert!(
@@ -5628,7 +5628,7 @@ mod tests {
         // drain worth watching), the whole badge Yellow, distinct from a Busy cyan.
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("svc", "manual", false),
@@ -5695,7 +5695,7 @@ mod tests {
         use crate::model::{CardModel, DashboardModel};
         fn model() -> DashboardModel {
             let mut m = DashboardModel::seed(
-                "lunchbox-promo.conf",
+                "lunchbox-promo",
                 Instant::now(),
                 vec![
                     CardModel::seed("stäubchen-north", "webhook", false),
@@ -6058,7 +6058,7 @@ mod tests {
         use crate::model::{CardModel, DashboardModel};
         const YEAR_ISH: u64 = 365 * 86_400 + 23 * 3600;
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("secs", "Every 30s", false),
@@ -6260,7 +6260,7 @@ mod tests {
         use crate::model::{CardModel, DashboardModel};
         let h = 24u16;
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("lunchbox.deploy", "interval·1h", false)],
         );
@@ -6475,7 +6475,7 @@ mod tests {
         use crate::model::{CardModel, DashboardModel, UiIntent};
         let (w, h) = (stretch_floor() - 1, 24u16);
         let mut group = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("short", "manual", false),
@@ -6488,7 +6488,7 @@ mod tests {
             ],
         );
         for card in &mut group.cards {
-            card.group = "root.conf".to_owned();
+            card.group = "main".to_owned();
         }
         // The board boots flat (ADR-0066), where there is nothing to fold; the tree
         // lands collapsed, so expanding it brings the long members on screen.
@@ -6498,7 +6498,7 @@ mod tests {
         expanded.apply_intent(UiIntent::ToggleCollapse);
         let lens_board = |grouped: bool| {
             let mut m = DashboardModel::seed(
-                "root.conf",
+                "daemon.afk",
                 Instant::now(),
                 vec![
                     CardModel::seed("lunchbox.vakt", "Manual", false),
@@ -6580,7 +6580,7 @@ mod tests {
         use crate::model::{CardModel, DashboardModel, UiIntent};
         let w = stretch_floor() - 1;
         let flat = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("db", "manual", false),
@@ -6589,7 +6589,7 @@ mod tests {
             ],
         );
         let mut grouped = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("lunchbox_report_gen", "manual", false),
@@ -6597,7 +6597,7 @@ mod tests {
             ],
         );
         for c in &mut grouped.cards {
-            c.group = "lunchbox.conf".to_owned();
+            c.group = "lunchbox".to_owned();
             c.badge = Badge::Idle;
         }
         grouped.select_initial();
@@ -6654,7 +6654,7 @@ mod tests {
         const WIDE: &str = "reports_📈_début_för_långa_宽字符";
         let (w, h) = (160u16, 20u16);
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("vakt", "Manual", false),
@@ -6737,7 +6737,7 @@ mod tests {
         const CADENCE: &str = "Every 100ms~1500ms";
         let now = Instant::now();
         let m = DashboardModel::seed(
-            "jitter.conf",
+            "jitter",
             now,
             vec![
                 CardModel::seed("weather.keep_alive", CADENCE, false),
@@ -7276,7 +7276,7 @@ mod tests {
         // the bar. Badges set directly, as the group-crash render test does.
         fn model() -> DashboardModel {
             let mut m = DashboardModel::seed(
-                "afkd.conf",
+                "daemon.afk",
                 Instant::now(),
                 vec![
                     CardModel::seed("calm", "manual", false),
@@ -7435,7 +7435,7 @@ mod tests {
     fn one_service_model() -> DashboardModel {
         use crate::model::{CardModel, DashboardModel};
         DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("svc", "manual", false)],
         )
@@ -7445,7 +7445,7 @@ mod tests {
     fn multi_service_model() -> DashboardModel {
         use crate::model::{CardModel, DashboardModel};
         DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("alpha", "manual", false),
@@ -7477,7 +7477,7 @@ mod tests {
         use ratatui::backend::TestBackend;
         let (width, height) = (78u16, 24u16);
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("noodles_dev", "kanban", false)],
         );
@@ -7575,7 +7575,7 @@ mod tests {
         let (w, h) = (78u16, 24u16);
         let modal = |verb: ConfirmVerb| {
             let mut m = DashboardModel::seed(
-                "afkd.conf",
+                "daemon.afk",
                 Instant::now(),
                 vec![CardModel::seed("noodles_dev", "kanban", false)],
             );
@@ -7634,7 +7634,7 @@ mod tests {
             (ConfirmVerb::Stop { skipped: 2 }, "Stop 4 services?"),
             (ConfirmVerb::Restart { skipped: 2 }, "Restart 4 services?"),
         ] {
-            let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded.clone());
+            let mut m = DashboardModel::seed("daemon.afk", Instant::now(), seeded.clone());
             m.request_confirm(verb.clone(), targets.clone());
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
@@ -7799,7 +7799,7 @@ mod tests {
                 .unwrap();
             popup_probe(terminal.backend().buffer(), w, h)
         };
-        let base = || DashboardModel::seed("afkd.conf", Instant::now(), seeded.clone());
+        let base = || DashboardModel::seed("daemon.afk", Instant::now(), seeded.clone());
         let mut out = Vec::new();
 
         let mut disconnected = base();
@@ -7891,7 +7891,7 @@ mod tests {
             .iter()
             .map(|n| CardModel::seed(n, "kanban", false))
             .collect();
-        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
+        let mut m = DashboardModel::seed("daemon.afk", Instant::now(), cards);
         m.request_confirm(ConfirmVerb::Run { skipped: 3 }, names.clone());
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
@@ -7979,7 +7979,7 @@ mod tests {
             ConfirmVerb::Stop { skipped: 2 },
             ConfirmVerb::Restart { skipped: 2 },
         ] {
-            let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded.clone());
+            let mut m = DashboardModel::seed("daemon.afk", Instant::now(), seeded.clone());
             m.request_confirm(verb.clone(), targets.clone());
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
@@ -8025,7 +8025,7 @@ mod tests {
             c
         };
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 card("watch.監視サービス", "watch", Badge::Busy),
@@ -8242,7 +8242,7 @@ mod tests {
             c
         };
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 card("watch.監視サービス", "watch", Badge::Busy),
@@ -8572,7 +8572,7 @@ mod tests {
             card("crab-lint", "Manual", Badge::Idle),
             on_lane(card("shipping-sync", "Every 1m", Badge::Idle), "ops.io", 1),
         ];
-        let mut m = DashboardModel::seed("afkd.conf", now, cards);
+        let mut m = DashboardModel::seed("daemon.afk", now, cards);
         testkit::set_lane(&mut m, "ops.gpu", 3, 2, 1);
         testkit::set_lane(&mut m, "ops.io", 1, 0, 0);
         m.set_list_content_width(110);
@@ -8662,7 +8662,7 @@ mod tests {
                 c
             };
             let cards = vec![card("alpha-off"), card("bravo-off"), card("charlie-off")];
-            DashboardModel::seed("afkd.conf", Instant::now(), cards)
+            DashboardModel::seed("daemon.afk", Instant::now(), cards)
         };
         let down_cells = |board: &DashboardModel| {
             let terminal = render_list_buf(board, width, height, Palette::Night);
@@ -9764,7 +9764,7 @@ mod tests {
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("deploy", "manual", false),
@@ -9772,7 +9772,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "web.conf".to_owned();
+            card.group = "web".to_owned();
             card.badge = Badge::Idle; // hold the outline ◇ (the one-cell parked mark)
         }
         // Give the last member (`nightly`, drawn with the `└─` connector) an activity node.
@@ -9797,7 +9797,7 @@ mod tests {
                 },
             },
         );
-        // Row 0 is the `web.conf` header; expand it, then peek the last member (select its row
+        // Row 0 is the `web` header; expand it, then peek the last member (select its row
         // and toggle).
         m.select_initial();
         m.apply_intent(UiIntent::ToggleCollapse);
@@ -9850,7 +9850,7 @@ mod tests {
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("svc", "manual", false)],
         );
@@ -10089,7 +10089,7 @@ mod tests {
         }
     }
 
-    /// A grouped board of two `web.conf` members, `first` and `nightly`, rendered as the tree
+    /// A grouped board of two `web` members, `first` and `nightly`, rendered as the tree
     /// with `first` — a **non-last** member, drawn with a `├─` connector so a `│` group guide
     /// continues down its peek rows — selected and peeked. `label` is the activity node it
     /// peeks; `None` leaves it no trace, so the peek is the `empty` placeholder.
@@ -10097,7 +10097,7 @@ mod tests {
         use crate::model::{CardModel, UiIntent};
         use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
         let mut m = DashboardModel::seed(
-            "root.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed(first, "manual", false),
@@ -10105,7 +10105,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "web.conf".to_owned();
+            card.group = "web".to_owned();
             card.badge = Badge::Idle;
         }
         if let Some(label) = label {
@@ -10127,7 +10127,7 @@ mod tests {
         // The board boots flat (ADR-0066), so flip it to the tree; the group stamps
         // land after `seed`, so the collapse set is empty.
         m.apply_intent(UiIntent::ViewToggle);
-        m.select_initial(); // row 0 — the `web.conf` header
+        m.select_initial(); // row 0 — the `web` header
         m.apply_intent(UiIntent::ToggleCollapse); // expand the group
         while m.selected_card().map(|c| c.name.as_str()) != Some(first) {
             m.apply_intent(UiIntent::SelectDown);
@@ -10260,7 +10260,7 @@ mod tests {
             millis: 0,
         };
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("svc", "manual", false)],
         );
@@ -10362,7 +10362,7 @@ mod tests {
         use crate::model::{CardModel, DashboardModel, UiIntent};
         use afkd_engine::trace::{NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode};
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("svc", "manual", false)],
         );
@@ -10898,7 +10898,7 @@ mod tests {
             ),
         ];
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             rows.iter()
                 .map(|r| CardModel::seed(r.0, "kanban", false))
@@ -11597,7 +11597,7 @@ mod tests {
 
         // Fold the drained lines into the model's log, then open and render the view.
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed("svc", "manual", false)],
         );
@@ -11654,7 +11654,7 @@ mod tests {
         // `xfer` is an idle neighbour whose silence age ticks in the `Instant` domain too: the
         // busy `worker`'s own age reads `now` while its command is open.
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("worker", "manual", false), // empty group ⇒ top-level row
@@ -11825,7 +11825,7 @@ mod tests {
             "charlie",
         ];
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed(names[0], "manual", false),
@@ -12042,7 +12042,7 @@ mod tests {
     fn status_line_model() -> DashboardModel {
         use crate::model::CardModel;
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 CardModel::seed("lunchbox.デプロイ", "manual", false),
@@ -12496,7 +12496,7 @@ mod tests {
             c
         };
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![
                 card("autochill.develop", Badge::Queued),

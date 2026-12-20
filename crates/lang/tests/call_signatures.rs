@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use afkd_lang::{
-    load_docs_from, load_v2_from, plugin_packages, AgentDecl, ConfigError, InstalledPlugin,
-    LoadOutcome, PackageDoc, PluginSchema, PluginShape, Schemas, Tests, Tree, V2Options,
+    load_config_from, load_docs_from, plugin_packages, AgentDecl, ConfigError, ConfigOptions,
+    InstalledPlugin, LoadOutcome, PackageDoc, PluginSchema, PluginShape, Schemas, Tests, Tree,
 };
 
 use crate::support;
@@ -62,7 +62,7 @@ fn load_both(
         .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
         .collect();
     let env = |_: &str| None;
-    let opts = V2Options {
+    let opts = ConfigOptions {
         installed,
         schemas,
         env: &env,
@@ -72,7 +72,7 @@ fn load_both(
         tests,
     };
     let entry = Path::new("daemon.afk");
-    let outcome = load_v2_from(Tree::Memory(&files), entry, &opts);
+    let outcome = load_config_from(Tree::Memory(&files), entry, &opts);
     let mut docs = load_docs_from(Tree::Memory(&files), entry, &opts).expect("a .afk entry");
     docs.extend(plugin_packages(&schemas.0));
     (outcome, docs)

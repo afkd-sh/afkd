@@ -10,7 +10,7 @@
 //! standing proof).
 //!
 //! The **worker protocol** leg (ADR-0082 §5) does run a headless supervisor, because that
-//! is the only place the whole chain is observable: a v2 `agent(<plugin>.<kind>)` sent a
+//! is the only place the whole chain is observable: an `agent(<plugin>.<kind>)` sent a
 //! prompt from a service, and its reply read back in the slot.
 //!
 //! Each positive assertion carries its own **negative control** in the same test: the
@@ -366,8 +366,8 @@ main = true
 "#;
 
 #[test]
-fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
-    // At the surface: a proto 2 plugin's worker kind is loaded, sent a prompt from a v2 service,
+fn a_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
+    // At the surface: a proto 2 plugin's worker kind is loaded, sent a prompt from a service,
     // and its reply's `text` and manifest-declared fields are read in the slot — a multi-line,
     // wide-glyph `text`, a declared string and int, a declared list the plugin left out (its zero),
     // and an undeclared member ignored; and a read of a field the manifest does not declare is

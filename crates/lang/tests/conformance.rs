@@ -89,7 +89,7 @@
 //! its spec line; a skipped case counts. [`EXEMPT`] excuses one side or both of a section
 //! no case can hold, each with why, and an entry that excuses nothing is reported too.
 //!
-//! The gate also numbers the record's §22, `docs/lang-v2.md`, the decision ledger, once
+//! The gate also numbers the record's §22, `docs/lang-design.md`, the decision ledger, once
 //! each: its subsections run `22.1`, `22.2`, … in written order, and its table rows number
 //! the decisions from 1 to the highest, each on exactly one row, in any order. Two issues
 //! that land in parallel and both take the next free number then go red, not silently
@@ -133,7 +133,7 @@ use afkd_lang::{PluginShape, Severity};
 
 use crate::conformance_cases::{
     case, cases, check_case, header, installed, markers, own_plugin, shared, skipped,
-    spec_sections, verdict, Case, Kind, Section, LANG_V2, REFERENCE, ROOT, SHOWN_ROOT,
+    spec_sections, verdict, Case, Kind, Section, RECORD, REFERENCE, ROOT, SHOWN_ROOT,
 };
 
 /// The side of the gate an [`EXEMPT`] entry excuses.
@@ -339,7 +339,10 @@ fn ledger_faults(text: &str) -> Vec<String> {
             } else {
                 format!("the subsection after §22.{above} is §22.{}", above + 1)
             };
-            faults.push(format!("docs/lang-v2.md §22.{n} {}: {want}", section.title));
+            faults.push(format!(
+                "docs/lang-design.md §22.{n} {}: {want}",
+                section.title
+            ));
         }
         above = n;
     }
@@ -362,11 +365,11 @@ fn ledger_faults(text: &str) -> Vec<String> {
     for n in 1..=highest {
         match rows.get(&n).copied().unwrap_or(0) {
             0 => faults.push(format!(
-                "docs/lang-v2.md §22: no row numbers decision {n}, below the highest, {highest}"
+                "docs/lang-design.md §22: no row numbers decision {n}, below the highest, {highest}"
             )),
             1 => {}
             count => faults.push(format!(
-                "docs/lang-v2.md §22: {count} rows number decision {n}"
+                "docs/lang-design.md §22: {count} rows number decision {n}"
             )),
         }
     }
@@ -1151,10 +1154,10 @@ fn the_gate_holds_the_references_language_sections() {
 
 #[test]
 fn the_ledger_numbers_each_subsection_and_decision_once() {
-    let faults = ledger_faults(LANG_V2);
+    let faults = ledger_faults(RECORD);
     assert!(
         faults.is_empty(),
-        "{} numbering fault(s) in docs/lang-v2.md §22:\n{}",
+        "{} numbering fault(s) in docs/lang-design.md §22:\n{}",
         faults.len(),
         faults.join("\n")
     );
@@ -1193,11 +1196,11 @@ fn a_repeated_or_skipped_ledger_number_is_reported() {
     assert_eq!(
         ledger_faults(spec),
         [
-            "docs/lang-v2.md §22.2 C: the subsection after §22.2 is §22.3",
-            "docs/lang-v2.md §22.4 D: the subsection after §22.2 is §22.3",
-            "docs/lang-v2.md §22: 2 rows number decision 2",
-            "docs/lang-v2.md §22: no row numbers decision 3, below the highest, 5",
-            "docs/lang-v2.md §22: no row numbers decision 4, below the highest, 5",
+            "docs/lang-design.md §22.2 C: the subsection after §22.2 is §22.3",
+            "docs/lang-design.md §22.4 D: the subsection after §22.2 is §22.3",
+            "docs/lang-design.md §22: 2 rows number decision 2",
+            "docs/lang-design.md §22: no row numbers decision 3, below the highest, 5",
+            "docs/lang-design.md §22: no row numbers decision 4, below the highest, 5",
         ]
     );
     // Rows sit in any order: only their numbers are held.
@@ -1214,7 +1217,7 @@ fn a_repeated_or_skipped_ledger_number_is_reported() {
     assert_eq!(ledger_faults(sorted_by_topic), Vec::<String>::new());
     assert_eq!(
         ledger_faults("## 22. Decisions\n### 22.2 B\n| 1 | b |\n"),
-        ["docs/lang-v2.md §22.2 B: §22's first subsection is §22.1"]
+        ["docs/lang-design.md §22.2 B: §22's first subsection is §22.1"]
     );
 }
 

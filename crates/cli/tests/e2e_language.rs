@@ -1,12 +1,12 @@
-//! End-to-end config language v2 (ADR-0083): the real `afkd` binary
-//! on a v2 package tree, `tests/fixtures/v2/`, seeded as a temp home's config directory.
+//! The afk language end to end (ADR-0083): the real `afkd` binary
+//! on a package tree, `tests/fixtures/tree/`, seeded as a temp home's config directory.
 //!
 //! The tree is two packages, and no file has a `package` line: each directory names its
 //! package. `main`'s entry file, `daemon.afk` (a `#!` line and `//` comments above its import:
-//! a `#!` line still opens a v2 file), imports `tools`, whose interval service `tools.beat`
-//! calls a proc with a unicode, spaced and quoted argument, reads the `run` its slot is
-//! passed, branches on an `sh` result both ways across two runs, and runs a command under a
-//! `with env.vars` overlay.
+//! a `#!` line still opens a file), imports `tools`, whose interval service `tools.beat` calls
+//! a proc with a unicode, spaced and quoted argument, reads the `run` its slot is passed,
+//! branches on an `sh` result both ways across two runs, and runs a command under a `with
+//! env.vars` overlay.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ const BUDGET: Duration = Duration::from_secs(10);
 
 /// The fixture tree, as checked in.
 fn fixture_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tree")
 }
 
 /// A fresh home whose config directory is a copy of the fixture tree.
@@ -60,7 +60,7 @@ fn beat_logs(home: &Path) -> String {
 }
 
 #[test]
-fn a_v2_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
+fn a_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
     let home = home_with_tree();
     let out = run_observing(home.path(), DONE);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -134,7 +134,7 @@ fn a_v2_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
         "the `$` line runs inside the proc"
     );
     assert!(
-        opened("cmd", "test -f v2.flag").is_some(),
+        opened("cmd", "test -f first_run.flag").is_some(),
         "the `$` probe is traced:\n{traces}"
     );
     assert!(
@@ -211,7 +211,7 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
     let daemon = spawn_headless(home.path(), &[]);
     assert!(
         wait_for(&home.path().join(DONE), BUDGET),
-        "the v2 service never finished a run"
+        "the service never finished a run"
     );
     let links = 10_000;
     edit(home.path(), "daemon.afk", |s| {
@@ -333,7 +333,7 @@ fn a_service_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
     let daemon = spawn_headless(home.path(), &[]);
     assert!(
         wait_for(&home.path().join(DONE), BUDGET),
-        "the v2 service never finished a run"
+        "the service never finished a run"
     );
     edit(home.path(), "daemon.afk", |s| {
         let s = s.replacen(
@@ -438,7 +438,7 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
     let daemon = spawn_headless_capped(home.path(), &[], DAEMON_SPACE);
     assert!(
         wait_for(&home.path().join(DONE), BUDGET),
-        "the v2 service never finished a run"
+        "the service never finished a run"
     );
     edit(home.path(), "daemon.afk", |s| {
         let line = format!("{}1{}\n", "{ a: ".repeat(100), " }".repeat(100));
@@ -558,7 +558,7 @@ fn two_packages_ending_alike_run_under_their_whole_paths() {
     // service runs under its own path, in a run directory and on a branch of its own, and a
     // root package beside them keeps its one segment.
     if !git_available() {
-        eprintln!("SKIP e2e_lang_v2: `git` not found on PATH (the lang and system unit tests remain the proof).");
+        eprintln!("SKIP e2e_language: `git` not found on PATH (the lang and system unit tests remain the proof).");
         return;
     }
     let home = dir_with_config(

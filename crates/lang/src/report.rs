@@ -131,7 +131,7 @@ pub struct TestFailure {
     pub line: usize,
 }
 
-/// One plugin `import` a v2 load read, located at the file it is **written in** — the seam
+/// One plugin `import` a load read, located at the file it is **written in** — the seam
 /// a caller asking "does any file of this config still import that plugin?" reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportEdge {

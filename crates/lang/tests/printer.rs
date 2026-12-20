@@ -1,4 +1,4 @@
-//! The canonical printer (`afkd_lang::format`, `afk fmt`): every v2 file
+//! The canonical printer (`afkd_lang::format`, `afk fmt`): every `.afk` file
 //! in the repo prints to a fixed point that reparses to the same tree, and a
 //! before/after golden for each rule of the style.
 
@@ -10,7 +10,7 @@ use afkd_lang::{
     Severity, SourceFile,
 };
 
-use crate::support::{self, config_dir, tree, typecheck, v2_files};
+use crate::support::{self, afk_files, config_dir, tree, typecheck};
 
 /// The main file of a tree whose package `apps` holds the files under test.
 const MAIN: (&str, &str) = ("daemon.afk", "\nimport \"apps\"\n");
@@ -56,19 +56,19 @@ fn assert_settings_format(before: &str, after: &str) {
 // --- Every file in the repo ----------------------------------------------------------
 
 #[test]
-fn every_v2_file_prints_to_a_fixed_point_and_reparses_equal() {
+fn every_afk_file_prints_to_a_fixed_point_and_reparses_equal() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let name = |path: &Path| {
         let rel = path.strip_prefix(&root).unwrap();
         rel.to_string_lossy().replace('\\', "/")
     };
     let mut files = Vec::new();
-    v2_files(&root, &mut files);
+    afk_files(&root, &mut files);
     let found: Vec<String> = files.iter().map(|path| name(path)).collect();
     for expected in [
         "crates/app/assets/default-config.afk",
         "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afk",
-        "crates/cli/tests/fixtures/v2/tools/tools.afk",
+        "crates/cli/tests/fixtures/tree/tools/tools.afk",
     ] {
         assert!(
             found.iter().any(|f| f == expected),
@@ -87,13 +87,13 @@ fn every_v2_file_prints_to_a_fixed_point_and_reparses_equal() {
     }
 }
 
-/// The repo keeps itself formatted: every v2 file is already what `afk fmt` would write, so a
+/// The repo keeps itself formatted: every `.afk` file is already what `afk fmt` would write, so a
 /// file edited out of style fails here rather than drifting until the next sweep.
 #[test]
-fn every_v2_file_in_the_repo_is_formatted() {
+fn every_afk_file_in_the_repo_is_formatted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut packages = Vec::new();
-    v2_files(&root, &mut packages);
+    afk_files(&root, &mut packages);
     assert!(packages.len() > 50, "the walk found the repo's files");
     let unformatted: Vec<String> = packages
         .iter()
@@ -141,7 +141,7 @@ fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
     // Each fenced block of the spec, each `afk` one of a manual, and each `afk` or `conf` one
     // of the pages that show configs, with the line of the page it starts on.
     for page in [
-        "docs/lang-v2.md",
+        "docs/lang-design.md",
         "docs/cli.md",
         "docs/language/guide.md",
         "docs/language/overview.md",
@@ -156,11 +156,11 @@ fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
     ] {
         let text = fs::read_to_string(root.join(page)).unwrap();
         let shows_configs = !page.starts_with("docs/language/")
-            && !matches!(page, "docs/lang-v2.md" | "docs/cli.md");
+            && !matches!(page, "docs/lang-design.md" | "docs/cli.md");
         let opens = |line: &str| {
             let info = line.trim_start().strip_prefix("```");
             info.is_some_and(|info| {
-                page == "docs/lang-v2.md" || info == "afk" || (shows_configs && info == "conf")
+                page == "docs/lang-design.md" || info == "afk" || (shows_configs && info == "conf")
             })
         };
         let mut fence: Option<(usize, String)> = None;
@@ -3244,7 +3244,7 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
 #[test]
 fn sh_inside_an_expression_stays_a_call() {
     let before = r#"probe :: proc() -> int {
-  match sh("test -f v2.flag") {
+  match sh("test -f first_run.flag") {
     Ok(_) => {
       report(sh("git status --porcelain"))
     }
@@ -3260,7 +3260,7 @@ fn sh_inside_an_expression_stays_a_call() {
 "#;
     // The `sh` calls stay calls; the `ok` around them is a step.
     let canonical = r#"probe :: proc() -> int {
-  match sh("test -f v2.flag") {
+  match sh("test -f first_run.flag") {
     Ok(_) => {
       report(sh("git status --porcelain"))
     }

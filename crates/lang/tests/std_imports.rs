@@ -609,7 +609,7 @@ const SPEC_EXAMPLES: [&str; 21] = [
 
 #[test]
 fn the_spec_s_std_examples_are_conformance_cases() {
-    let spec = include_str!("../../../docs/lang-v2.md");
+    let spec = include_str!("../../../docs/lang-design.md");
     for case in SPEC_EXAMPLES {
         let body: String = case.lines().skip(2).fold(String::new(), |mut out, line| {
             let _ = writeln!(out, "{line}");
@@ -647,11 +647,11 @@ fn fn_offers_compose_and_partial_alone() {
 fn the_spec_s_library_paragraph_names_every_std_package() {
     // §14 opens with one paragraph that names each package of `afkd` and `std` with its
     // import, so a package the collection gains reddens it until the paragraph names it.
-    let spec = include_str!("../../../docs/lang-v2.md");
+    let spec = include_str!("../../../docs/lang-design.md");
     let paragraph = spec
         .split_once("## 14. Standard library\n\n")
         .and_then(|(_, rest)| rest.split("\n\n").next())
-        .expect("lang-v2.md has a §14");
+        .expect("lang-design.md has a §14");
     assert!(
         paragraph.starts_with("The prelude is unqualified"),
         "{paragraph}"
@@ -667,7 +667,7 @@ fn the_spec_s_library_paragraph_names_every_std_package() {
         .collect();
     assert!(
         missing.is_empty(),
-        "lang-v2 §14's opening paragraph does not name {missing:?}"
+        "lang-design §14's opening paragraph does not name {missing:?}"
     );
 }
 

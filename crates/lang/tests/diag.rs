@@ -1,5 +1,5 @@
 //! The reference §16.2 diagnostic shape: the text form, byte for byte against the
-//! example of lang-v2 §18.1, and the JSON form read back against the text form of the
+//! example of lang-design §18.1, and the JSON form read back against the text form of the
 //! same diagnostic.
 
 use afkd_lang::{lex, Diagnostic, Lint, SourceFile, Span};
@@ -7,13 +7,13 @@ use afkd_lang::{lex, Diagnostic, Lint, SourceFile, Span};
 use crate::support::PATH;
 
 /// The spec, for its §18.1 example.
-const SPEC: &str = include_str!("../../../docs/lang-v2.md");
+const SPEC: &str = include_str!("../../../docs/lang-design.md");
 
 /// The first fenced block after `### 18.1`, without its fences.
 fn spec_example() -> &'static str {
     let section = SPEC
         .split_once("### 18.1 Error shape")
-        .expect("lang-v2.md has a §18.1")
+        .expect("lang-design.md has a §18.1")
         .1;
     let block = section
         .split_once("```\n")

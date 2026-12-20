@@ -1,5 +1,5 @@
 //! The spec's two worked examples parse without an error: its selfdev package tree
-//! and the v2 half of its before-and-after pair, copied under `fixtures/` with the
+//! and its roadmap program, copied under `fixtures/` with the
 //! tracker plugin named `kanban` and no `package` lines, since each file's directory names
 //! its package. This file checks both, and `ir.rs` builds them.
 
@@ -18,7 +18,7 @@ use crate::support::{self, assert_typecheck, config_dir, provider};
 const MAIN: &str = include_str!("fixtures/selfdev/daemon.afk");
 const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afk");
 const SELFDEV: &str = include_str!("fixtures/selfdev/selfdev/selfdev.afk");
-const BEFORE_AFTER: &str = include_str!("fixtures/before_after.afk");
+const ROADMAP: &str = include_str!("fixtures/roadmap.afk");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -363,8 +363,8 @@ fn the_complete_example_reads_as_written() {
 }
 
 #[test]
-fn the_before_and_after_example_parses_clean() {
-    let parsed = parse_clean(BEFORE_AFTER);
+fn the_roadmap_example_parses_clean() {
+    let parsed = parse_clean(ROADMAP);
     assert_eq!(
         outline(&parsed),
         [
@@ -413,7 +413,7 @@ fn the_before_and_after_example_parses_clean() {
         .unwrap();
     assert!(matches!(&on_run.value, SettingValue::Slot(slot) if slot.params.len() == 1));
     assert_eq!(
-        excerpt(BEFORE_AFTER, "task"),
+        excerpt(ROADMAP, "task"),
         r##"task :: proc(run: afkd.Run)
   for _ in 0..<3
     match (ask builder("Implement the next item in TODO.md."))
@@ -436,8 +436,8 @@ fn the_before_and_after_example_parses_clean() {
 }
 
 #[test]
-fn the_before_and_after_example_type_checks_clean() {
-    let dir = config_dir(&[("daemon.afk", BEFORE_AFTER)]);
+fn the_roadmap_example_type_checks_clean() {
+    let dir = config_dir(&[("daemon.afk", ROADMAP)]);
     assert_typecheck(dir.path(), &[], &[], "");
 }
 

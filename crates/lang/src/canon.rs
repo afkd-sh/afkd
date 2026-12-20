@@ -80,7 +80,7 @@ mod tests {
         )
     }
 
-    /// A lowered v2 config of one service and one agent, whose trigger is then set to
+    /// A lowered config of one service and one agent, whose trigger is then set to
     /// `kind` with `settings` and whose agent to `worker_kind` with `worker`. The trees
     /// are set by hand because the lowering already spells a duration in its largest
     /// whole unit, so text never hands canonicalization two spellings of one value.
@@ -90,7 +90,7 @@ mod tests {
         worker_kind: &str,
         worker: &[(&str, &str)],
     ) -> Config {
-        let mut cfg = testload::v2(&[(
+        let mut cfg = testload::config(&[(
             "daemon.afk",
             "import \"afkd\"\nimport \"svc:manual\"\nimport \"ai:claude\"\n\ncoder :: agent(claude)\n\na :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo x\n  }\n}\n",
         )]);

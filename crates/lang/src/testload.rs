@@ -1,10 +1,10 @@
-//! The crate's own tests load a config the way the app does: a v2 tree written to disk
-//! and read through [`load_v2`], with no plugin installed, every skill resolving and claude's
-//! and codex's agent kinds declared.
+//! The crate's own tests load a config the way the app does: a tree written to disk
+//! and read through [`load_config`], with no plugin installed, every skill resolving and
+//! claude's and codex's agent kinds declared.
 
 use std::fs;
 
-use crate::loader::{load_v2, V2Options};
+use crate::loader::{load_config, ConfigOptions};
 use crate::model::Config;
 use crate::{AgentDecl, PluginSchema, Schemas};
 
@@ -27,7 +27,7 @@ impl Schemas for NoPlugins {
 
 /// `files` written under a fresh directory and loaded from its `daemon.afk`, which
 /// must load clean: a fault panics with every finding's text.
-pub(crate) fn v2(files: &[(&str, &str)]) -> Config {
+pub(crate) fn config(files: &[(&str, &str)]) -> Config {
     let dir = tempfile::tempdir().expect("a temp dir");
     for (rel, text) in files {
         let path = dir.path().join(rel);
@@ -35,9 +35,9 @@ pub(crate) fn v2(files: &[(&str, &str)]) -> Config {
         fs::write(path, text).expect("write a config file");
     }
     let env = |_: &str| None;
-    let outcome = load_v2(
+    let outcome = load_config(
         &dir.path().join("daemon.afk"),
-        &V2Options {
+        &ConfigOptions {
             installed: &[],
             schemas: &NoPlugins,
             env: &env,

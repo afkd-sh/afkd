@@ -234,7 +234,7 @@ mod tests {
 
     fn model_with_log(name: &str, lines: usize) -> DashboardModel {
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed(name, "manual", false)],
         );
@@ -248,7 +248,7 @@ mod tests {
     /// cheap to trigger in the frozen-anchor tests.
     fn model_with_small_ring(name: &str, cap: usize) -> DashboardModel {
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "daemon.afk",
             Instant::now(),
             vec![CardModel::seed(name, "manual", false)],
         );

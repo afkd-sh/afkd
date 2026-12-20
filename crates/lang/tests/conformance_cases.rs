@@ -55,7 +55,7 @@ pub(crate) const ADVERSARIAL: &str = "adversarial";
 pub(crate) const REFERENCE: &str = include_str!("../../../docs/language/reference.md");
 
 /// The design record, whose §22 ledger of decisions the ledger check numbers.
-pub(crate) const LANG_V2: &str = include_str!("../../../docs/lang-v2.md");
+pub(crate) const RECORD: &str = include_str!("../../../docs/lang-design.md");
 pub(crate) const PLUGINS_MD: &str = include_str!("../../../docs/plugins.md");
 pub(crate) const WEB_UI_MANIFEST: &str =
     include_str!("../../../examples/plugins/@examples/web_ui/afkd-plugin.toml");

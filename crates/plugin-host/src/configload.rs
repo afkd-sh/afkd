@@ -1,4 +1,4 @@
-//! The one place afkd loads a config: the entry file through [`afkd_lang::load_v2_from`]
+//! The one place afkd loads a config: the entry file through [`afkd_lang::load_config_from`]
 //! against the installed plugins, for daemon start, reload, `validate`, `doctor` and the
 //! install verbs, and a configuration's files held in memory. It sits with the plugins it reads,
 //! so the install verbs load the operator's config the way the daemon does.
@@ -286,7 +286,7 @@ fn collect(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> LoadOutcome {
     with_options(plugins, agents, reading, env, |opts| {
-        afkd_lang::load_v2_from(files, path, opts)
+        afkd_lang::load_config_from(files, path, opts)
     })
 }
 
@@ -316,7 +316,7 @@ fn with_options<R>(
     agents: &'static [AgentDecl],
     reading: Reading<'_>,
     env: &dyn Fn(&str) -> Option<String>,
-    then: impl FnOnce(&afkd_lang::V2Options<'_>) -> R,
+    then: impl FnOnce(&afkd_lang::ConfigOptions<'_>) -> R,
 ) -> R {
     let installed = plugins.lang_installed();
     let schemas = LangSchemas {
@@ -325,7 +325,7 @@ fn with_options<R>(
         plugin_skills: plugins.skill_names(),
         time_zones: Some(afkd_system::wallclock::zone_names()).filter(|names| !names.is_empty()),
     };
-    then(&afkd_lang::V2Options {
+    then(&afkd_lang::ConfigOptions {
         installed: &installed,
         schemas: &schemas,
         env,
@@ -372,26 +372,26 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::testutil::{agents, installed_tree, write_tree, V2_MAIN};
+    use crate::testutil::{agents, installed_tree, write_tree, DAEMON_AFK};
 
-    /// The e2e's v2 tree: `main` importing `tools`.
+    /// The e2e's tree: `main` importing `tools`.
     fn fixture_entry() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afk")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/tree/daemon.afk")
     }
 
-    /// An entry that is not a `.afk` file — a v1 `afkd.conf`, or a `.conf` holding v2
-    /// text, since the rule is the name — is refused by both loads with one
+    /// An entry that is not a `.afk` file — an `afkd.conf` of the language before 1, or a
+    /// `.conf` holding valid text, since the rule is the name — is refused by both loads with one
     /// [`ConfigError::NotAfkFile`], before anything is read. A missing entry is one
     /// [`ConfigError::ReadMainConfig`] naming it, whatever its name, and an `afkd.conf`
     /// beside a missing `daemon.afk` is not read in its place.
     #[test]
     fn an_entry_that_is_missing_or_not_an_afk_file_is_one_error() {
-        const V1: &str = "# 監視 — the old language\nservice hello {\n  trigger interval { every 1m }\n  run { run_cmd \"echo 日本\" }\n}\n";
+        const OLD: &str = "# 監視 — the old language\nservice hello {\n  trigger interval { every 1m }\n  run { run_cmd \"echo 日本\" }\n}\n";
         let plugins = Plugins::default();
-        let (dir, _) = write_tree(&[("afkd.conf", V1), ("v2.conf", V2_MAIN)]);
+        let (dir, _) = write_tree(&[("afkd.conf", OLD), ("main.conf", DAEMON_AFK)]);
         for (name, not_afk) in [
             ("afkd.conf", true),
-            ("v2.conf", true),
+            ("main.conf", true),
             ("daemon.afk", false),
             ("absent.conf", false),
         ] {
@@ -435,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_and_collecting_agree_on_a_v2_tree() {
+    fn strict_and_collecting_agree_on_a_tree() {
         let plugins = Plugins::default();
         let outcome = collecting(&fixture_entry(), &plugins, agents());
         let config = strict(&fixture_entry(), &plugins, agents()).expect("the tree loads");
@@ -500,7 +500,7 @@ mod tests {
     /// then the config's own packages, `main` first.
     #[test]
     fn doc_packages_are_the_std_then_the_plugins_then_the_configs_own() {
-        let main = V2_MAIN.replace(
+        let main = DAEMON_AFK.replace(
             "import \"svc:manual\"\n",
             "import \"svc:manual\"\nimport \"tools\"\n",
         );
@@ -686,7 +686,7 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(
-            missing_plugins(&tree(&[("daemon.afk", V2_MAIN)]), &plugins, agents()),
+            missing_plugins(&tree(&[("daemon.afk", DAEMON_AFK)]), &plugins, agents()),
             Vec::<String>::new()
         );
     }
@@ -732,7 +732,7 @@ mod tests {
         );
     }
 
-    /// Every v2 diagnostic a collecting load of `entry` raised, errors then lint findings, in
+    /// Every diagnostic a collecting load of `entry` raised, errors then lint findings, in
     /// the §18.1 text form.
     fn rendered(entry: &Path, plugins: &Plugins) -> String {
         let outcome = collecting(entry, plugins, agents());
@@ -745,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn a_proto_2_manifest_types_a_v2_config() {
+    fn a_proto_2_manifest_types_a_config() {
         // Each schema-driven check the manifest drives, over the real discovery path: an
         // unknown key with its near miss, an enum word outside `values`, a missing required
         // key, a jitter range on a key that takes none, a hook the manifest runs before the
@@ -899,9 +899,9 @@ reviews :: service(kanban.pr) {
         assert_eq!(headlines, Vec::<&str>::new(), "{rendered}");
     }
 
-    /// `V2_MAIN` with a test block that calls `sh`, and a `_test.afk` that does not parse.
+    /// `DAEMON_AFK` with a test block that calls `sh`, and a `_test.afk` that does not parse.
     fn tested_tree(test_block: &str, test_file: &str) -> (tempfile::TempDir, PathBuf) {
-        let main = format!("{V2_MAIN}\n{test_block}");
+        let main = format!("{DAEMON_AFK}\n{test_block}");
         write_tree(&[
             ("daemon.afk", main.as_str()),
             ("daemon_test.afk", test_file),

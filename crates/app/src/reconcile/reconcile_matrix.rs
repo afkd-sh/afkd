@@ -12,7 +12,7 @@
 //! - a **false negative** (an edited sandbox policy marks nothing) silently changes a
 //!   service's confinement at the next restart.
 //!
-//! This module holds the matrix's dependency axes over v2 code: a semantic edit to a
+//! This module holds the matrix's dependency axes over code: a semantic edit to a
 //! dependency a service's code *reaches* drifts it (Axis 3), an edit to one it does not
 //! reach does not (Axis 4), and a comment or layout edit drifts nothing. Every row goes
 //! through [`drift_between`], which asserts the run-state product `stale == changed ∩
@@ -121,14 +121,14 @@ fn names(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
 }
 
-// --- Axes 3 + 4 on v2: code reaches agents, sandboxes and procs -------------
+// --- Axes 3 + 4: code reaches agents, sandboxes and procs -------------
 
 /// The Axis 3/4 fixture, where a service reaches its agents,
 /// sandboxes and procs only through its code. `reacher` reaches `aa` and `sa` through
 /// the proc `wa`, `al` through a local and `ap` as an argument to `consult`; `bystander`
 /// reaches `sb` by its `jail` key, `ab` by a send and `wb` by a call; nothing reaches
 /// `au`.
-const A3_V2: &str = r#"import "afkd"; import "svc:manual"; import "ai:claude"
+const A3: &str = r#"import "afkd"; import "svc:manual"; import "ai:claude"
 
 sa :: jail { network [] }
 sb :: jail { network "*:443" }
@@ -172,18 +172,18 @@ bystander :: service(manual) {
 }
 "#;
 
-/// [`drift_between`] over the v2 programs `old` and `new`, loaded from one dir as a
+/// [`drift_between`] over the programs `old` and `new`, loaded from one dir as a
 /// reload reads them.
-fn drift_v2(old: &str, new: &str) -> Vec<String> {
+fn drift_of_programs(old: &str, new: &str) -> Vec<String> {
     let (old, new) = reload_src(old, new);
     drift_between(&old, &new)
 }
 
-/// Asserts `edit` drifts exactly `expected`, from the v2 program `src`.
+/// Asserts `edit` drifts exactly `expected`, from the program `src`.
 fn drifts(src: &str, edit: &str, replacement: &str, expected: &[&str]) {
     assert!(src.contains(edit), "fixture no longer contains `{edit}`");
     assert_eq!(
-        drift_v2(src, &src.replace(edit, replacement)),
+        drift_of_programs(src, &src.replace(edit, replacement)),
         names(expected),
         "editing `{edit}` must drift exactly {expected:?}"
     );
@@ -250,8 +250,8 @@ other :: service(manual) {
 "#;
 
 #[test]
-fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
-    // One row per reach edge. In [`A3_V2`]: an agent reached only through a called proc
+fn an_edit_drifts_exactly_the_services_whose_code_reaches_it() {
+    // One row per reach edge. In [`A3`]: an agent reached only through a called proc
     // (`aa`'s timeout doubled), one sent to by a service's own slot, one held in a local and
     // one passed as an argument; a sandbox entered by a `jailed` block inside a called proc
     // and one named by the `jail` key; a proc a service calls, directly or as `consult`. Then a
@@ -265,19 +265,19 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
     };
     let rows: Vec<(&str, (String, String), &[&str])> = vec![
         (
-            A3_V2,
+            A3,
             (
                 "aa :: agent(claude) { timeout 1h; model \"opus\" }".into(),
                 "aa :: agent(claude) { timeout 2h; model \"opus\" }".into(),
             ),
             &["reacher"],
         ),
-        (A3_V2, model("ab", "sonnet", "haiku"), &["bystander"]),
-        (A3_V2, model("al", "sonnet", "haiku"), &["reacher"]),
-        (A3_V2, model("ap", "sonnet", "haiku"), &["reacher"]),
-        (A3_V2, model("au", "sonnet", "haiku"), &[]),
+        (A3, model("ab", "sonnet", "haiku"), &["bystander"]),
+        (A3, model("al", "sonnet", "haiku"), &["reacher"]),
+        (A3, model("ap", "sonnet", "haiku"), &["reacher"]),
+        (A3, model("au", "sonnet", "haiku"), &[]),
         (
-            A3_V2,
+            A3,
             (
                 "sa :: jail { network [] }".into(),
                 "sa :: jail { network \"localhost:*\" }".into(),
@@ -285,7 +285,7 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
             &["reacher"],
         ),
         (
-            A3_V2,
+            A3,
             (
                 "sb :: jail { network \"*:443\" }".into(),
                 "sb :: jail { network [] }".into(),
@@ -293,7 +293,7 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
             &["bystander"],
         ),
         (
-            A3_V2,
+            A3,
             (
                 "    _ = ask aa(\"review the diff — 日本語のコメントも\")\n".into(),
                 "    _ = ask aa(\"review the diff — 日本語のコメントも\")\n    $ echo more\n"
@@ -302,12 +302,12 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
             &["reacher"],
         ),
         (
-            A3_V2,
+            A3,
             ("  $ echo b\n".into(), "  $ echo changed\n".into()),
             &["bystander"],
         ),
         (
-            A3_V2,
+            A3,
             (
                 "  _ = ask a(\"plan the next step\")\n".into(),
                 "  _ = ask a(\"plan the next two steps\")\n".into(),
@@ -379,7 +379,7 @@ deployer :: service(manual) {
 "#;
 
 #[test]
-fn a_v2_edit_to_a_proc_a_slot_names_drifts_every_service_naming_it() {
+fn an_edit_to_a_proc_a_slot_names_drifts_every_service_naming_it() {
     // A slot written as a proc's name holds that proc's code, so an edit to its body, or
     // to an agent it reaches, drifts every service that names it and no other; a comment
     // inside it drifts nothing. A struct constant's proc field written as a proc's name is
@@ -413,7 +413,7 @@ fn a_v2_edit_to_a_proc_a_slot_names_drifts_every_service_naming_it() {
 }
 
 #[test]
-fn a_v2_proc_cycle_terminates_and_still_drifts() {
+fn a_proc_cycle_terminates_and_still_drifts() {
     // A proc may call itself, directly and through others (§8.2): the walk of what a service
     // reaches takes each proc once, so `q`'s calls of `p` and of itself end it.
     let src = r#"import "afkd"; import "svc:manual"; import "ai:claude"
@@ -452,8 +452,8 @@ reacher :: service(manual) {
 }
 
 #[test]
-fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
-    let edited = A3_V2
+fn a_comment_or_layout_edit_to_a_reached_definition_drifts_nothing() {
+    let edited = A3
         .replace(
             "  jailed sa {\n",
             "  // confine the review to the repo\n\n  jailed sa {\n",
@@ -462,8 +462,8 @@ fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
             "aa :: agent(claude) { timeout 1h; model \"opus\" }",
             "// the reviewer, at most an hour a turn\naa :: agent(claude) {\n  timeout 1h\n\n  model   \"opus\"\n}\n",
         );
-    assert_ne!(A3_V2, edited, "the fixture does not actually differ");
-    let (old, new) = reload_src(A3_V2, &edited);
+    assert_ne!(A3, edited, "the fixture does not actually differ");
+    let (old, new) = reload_src(A3, &edited);
     assert!(
         behaves_the_same(&old, &new),
         "a comment or layout edit changed the config's meaning"
@@ -475,7 +475,7 @@ fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
     );
     // The control: a real edit to the same agent drifts its service.
     drifts(
-        A3_V2,
+        A3,
         "aa :: agent(claude) { timeout 1h; model \"opus\" }",
         "aa :: agent(claude) { timeout 2h; model \"opus\" }",
         &["reacher"],

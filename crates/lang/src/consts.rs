@@ -247,7 +247,7 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
     Ok(())
 }
 
-/// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
+/// The source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
 /// `Repo{ branch: "main", path: "/srv" }`, `Failed("red", 101)`, a std error as a struct of
 /// its fields, `Error{ message: "not a number" }`, a proc by its identity, `lint`, and a
 /// bound one as its `fn.partial`, `fn.partial(comment, text="hi")`.

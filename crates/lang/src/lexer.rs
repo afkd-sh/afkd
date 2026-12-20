@@ -1,4 +1,4 @@
-//! The v2 lexer (reference §1, §4.10). [`lex`] turns one file's text into
+//! The lexer (reference §1, §4.10). [`lex`] turns one file's text into
 //! [`Token`]s with byte [`Span`]s and collects every lexical error rather than stopping
 //! at the first. A malformed literal still yields one [`TokenKind::Invalid`], so the
 //! parser sees one operand where the user wrote one and nothing cascades. Comments become
@@ -22,7 +22,7 @@ pub struct Token {
     pub span: Span,
 }
 
-/// The kinds of token v2 has.
+/// The kinds of token the language has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
     /// `[A-Za-z_][A-Za-z0-9_]*` that is not a keyword.

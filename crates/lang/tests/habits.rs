@@ -1,6 +1,6 @@
 //! Habits from other languages (reference §16.3): a keyword, a literal or a statement
 //! written the way Go, Python, JavaScript, Ruby or a shell would, each reported once
-//! with a hint writing its v2 form. Each habit's report is a case in
+//! with a hint writing its afk form. Each habit's report is a case in
 //! `conformance/diagnostics/`; this test pins what a marker cannot say: a habit word's
 //! hint is one, and the same in code, in a setting and as a bare-word argument.
 

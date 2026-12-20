@@ -1,4 +1,4 @@
-//! The real-world config **contract corpus**, in config language v2.
+//! The real-world config **contract corpus**, in the afk language.
 //!
 //! A directory of hand-written cases under `tests/fixtures/`, each a self-contained,
 //! realistic package tree whose entry is `<case>/daemon.afk`, walked by two
@@ -9,7 +9,7 @@
 //! whose message and span the case pins.
 //!
 //! The expectation for each case is baked into its `daemon.afk` as a small block of
-//! `//@ key: value` comment lines at the top — v2 `//` comments the lexer ignores, so
+//! `//@ key: value` comment lines at the top — `//` comments the lexer ignores, so
 //! every case is a real config reusable verbatim. **Adding a case is just adding a
 //! directory**: the header is the case, no new Rust is needed.
 //!

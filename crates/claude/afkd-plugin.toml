@@ -17,9 +17,9 @@ rules = true
 bypass = { setting = "permission_mode", word = "Bypass_Permissions" }
 tools = true
 
-# The claude CLI's spelling of each word of `effort` and `permission_mode`, which v2 writes
-# in Ada_Case: the CLI takes `high` and `bypassPermissions`. No other claude key takes these
-# words.
+# The claude CLI's spelling of each word of `effort` and `permission_mode`, which a config
+# writes in Ada_Case: the CLI takes `high` and `bypassPermissions`. No other claude key takes
+# these words.
 [agent.words]
 Low = "low"
 Medium = "medium"

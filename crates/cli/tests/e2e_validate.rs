@@ -126,7 +126,7 @@ fn every_shipped_example_passes_the_real_validate_binary() {
     files.sort();
     let relative = |p: &Path| p.strip_prefix(&root).unwrap_or(p).display().to_string();
 
-    // Only config and the README live here: a leftover v1 `.conf` is a failure, not
+    // Only config and the README live here: a leftover `.conf` is a failure, not
     // something the walk skips.
     let strays: Vec<String> = files
         .iter()
@@ -1482,7 +1482,7 @@ fn a_hook_afkd_runs_at_no_moment_cites_the_reference() {
         ),
         "{stderr}"
     );
-    assert!(!stderr.contains("lang-v2"), "{stderr}");
+    assert!(!stderr.contains("lang-design"), "{stderr}");
 }
 
 #[test]

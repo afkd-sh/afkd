@@ -8,7 +8,7 @@
 //!    marker (a spawn *success* that classifies `NoReply`) is respawned once under the
 //!    same id in `--session-id` create mode, yielding `Finished` — proving the miss
 //!    detection, the respawn, and the stable id across both.
-//! 2. **session values** — a task sent on a v2 session value (reference §7.5) carries its
+//! 2. **session values** — a task sent on a session value (reference §7.5) carries its
 //!    key, which an agent with no `session` setting folds into the id as a setting key
 //!    is: its first send mints the conversation, a later one resumes it, another key is
 //!    another conversation, and each outcome names the id that round-tripped through
@@ -280,7 +280,7 @@ exit 0"#,
     };
     let chat = session_id(Some("svc"), "bot", "run1/session-1");
     let notes = session_id(Some("svc"), "bot", "notes — メモ ✓");
-    // Each outcome names the conversation it ran in — a v2 `reply`'s `session`.
+    // Each outcome names the conversation it ran in — a `reply`'s `session`.
     for (task, id) in [
         (sent_on("run1", "run1/session-1"), &chat),
         (sent_on("run1", "run1/session-1"), &chat),

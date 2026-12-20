@@ -1,4 +1,4 @@
-//! What `inspect` writes of a value (§3.8): [`Value`]'s v2 source form on one line, with two
+//! What `inspect` writes of a value (§3.8): [`Value`]'s source form on one line, with two
 //! changes. A member that carries no values is written `Name`, and a struct the
 //! configuration declares lists its fields in declaration order, under the name the test's
 //! package writes it: bare in its own package, `pkg.Name` in any other.

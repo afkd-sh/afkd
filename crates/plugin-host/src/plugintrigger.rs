@@ -2987,7 +2987,7 @@ main = true
             plugin.tmp.path().join("tmp")
         }
 
-        /// Arms `plugin` as a v2 service filling `hooks`, against `journal` (ADR-0059).
+        /// Arms `plugin` as a service filling `hooks`, against `journal` (ADR-0059).
         fn hooked(
             plugin: &Plugin,
             hooks: &[(String, Body)],

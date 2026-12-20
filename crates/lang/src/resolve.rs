@@ -2033,7 +2033,7 @@ impl<'p> Resolver<'p, '_> {
     /// Reports `name`, read at `span` of `file`, as undefined, with the best hint:
     /// the plugin or package import it lacks, else the one std function named like
     /// `member`, the member read off it, or like a bare `name` that is no primitive type,
-    /// else the v2 spelling of another language's boolean or null, else the nearest
+    /// else the afk spelling of another language's boolean or null, else the nearest
     /// visible name. A bare `sleep` is not unknown: its error writes `time.sleep` in its
     /// place (§14.8). `locals` are the visible locals, innermost first, all in `file`.
     pub(crate) fn undefined(

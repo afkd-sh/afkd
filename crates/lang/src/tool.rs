@@ -109,7 +109,7 @@ mod tests {
 
     /// The tools of agent `name` in the config `src` loads.
     fn tools(src: &str, name: &str) -> Vec<super::Tool> {
-        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let config = crate::testload::config(&[("daemon.afk", src)]);
         let agent = config.agents.iter().find(|a| a.name == name);
         agent.expect("the agent").tools.clone()
     }
@@ -482,7 +482,7 @@ held :: agent(codex) { tools SAY_HELLO, kit.LABEL_BUILD }
 chained :: agent(codex) { tools KEPT }
 "#;
         let files = [("daemon.afk", src), ("kit/kit.afk", kit)];
-        let config = crate::testload::v2(&files);
+        let config = crate::testload::config(&files);
         let tools = |name: &str| {
             let agent = config.agents.iter().find(|a| a.name == name);
             agent.expect("the agent").tools.clone()

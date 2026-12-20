@@ -1,4 +1,4 @@
-//! A checked v2 program lowered onto the runtime model (ADR-0083 step 11):
+//! A checked program lowered onto the runtime model (ADR-0083 step 11):
 //! its declarative half lands in the model's fields under the names the lowering gives it, and its
 //! code lands whole in the slots it was written in.
 
@@ -23,9 +23,9 @@ use afkd_lang::{
 
 use crate::support;
 
-/// §20.5's v2 half, the fixture `tests/fixtures.rs` type-checks: one copy of it.
-const BEFORE_AFTER_V2: &str = include_str!("fixtures/before_after.afk");
-const WIDE_V2: &str = include_str!("fixtures/wide_v2.afk");
+/// §20.5's program, the fixture `tests/fixtures.rs` type-checks: one copy of it.
+const ROADMAP: &str = include_str!("fixtures/roadmap.afk");
+const WIDE: &str = include_str!("fixtures/wide.afk");
 
 /// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind
 /// `card` claims a `kanban.Card`, with a worker kind `fast` and the actions
@@ -175,7 +175,7 @@ fn installed(dir: &Path) -> Vec<InstalledPlugin> {
 }
 
 /// `src` as a `daemon.afk`, lowered by [`lower_dir`].
-fn try_v2(src: &str, vars: &[(&str, &str)]) -> Result<Config, String> {
+fn try_lower_src(src: &str, vars: &[(&str, &str)]) -> Result<Config, String> {
     let dir = tempfile::tempdir().expect("a temp dir");
     fs::write(dir.path().join("daemon.afk"), src).expect("write daemon.afk");
     lower_dir(dir.path(), vars)
@@ -250,8 +250,8 @@ fn lower_on(
 }
 
 #[track_caller]
-fn v2(src: &str, vars: &[(&str, &str)]) -> Config {
-    try_v2(src, vars).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
+fn lower_src(src: &str, vars: &[(&str, &str)]) -> Config {
+    try_lower_src(src, vars).unwrap_or_else(|errors| panic!("the program did not lower:\n{errors}"))
 }
 
 /// The declarative half of `config`, span-blind: its code (every workflow's statements
@@ -533,8 +533,8 @@ site :: service(manual) {
 }
 
 #[test]
-fn the_before_after_program_lowers() {
-    let after = v2(BEFORE_AFTER_V2, &[]);
+fn the_roadmap_program_lowers() {
+    let after = lower_src(ROADMAP, &[]);
 
     // The declarative half: the constant reached the sandbox, which binds the run's
     // scratch dir after what was written (§10.1), and the agents' vendor keys are the
@@ -600,7 +600,7 @@ fn the_before_after_program_lowers() {
 
 #[test]
 fn a_wide_program_lowers() {
-    let after = v2(WIDE_V2, &[]);
+    let after = lower_src(WIDE, &[]);
 
     // The cosmetic field, unstripped: an explicit description, and the empty one of a
     // service that writes none.
@@ -704,7 +704,7 @@ fn a_wide_program_lowers() {
 
 #[test]
 fn a_quoted_none_password_lowers_to_the_literal() {
-    let after = v2(
+    let after = lower_src(
         "\n\ndaemon {\n  listen   \"127.0.0.1:8787\"\n  password \"none\"\n}\n",
         &[],
     );
@@ -720,7 +720,7 @@ fn password_is_open_only_for_the_literal_nil() {
         let src = format!(
             "import \"std:env\"\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
         );
-        v2(&src, vars).bind.expect("a bind")
+        lower_src(&src, vars).bind.expect("a bind")
     };
     for written in ["nil", "(nil)"] {
         let open = bind(written, &[]);
@@ -760,8 +760,8 @@ fn package_identities_name_the_model() {
         "apps/develop.afk",
         "import \"afkd\"; import \"svc:manual\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
-    let config =
-        lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
+    let config = lower_dir(dir.path(), &[])
+        .unwrap_or_else(|errors| panic!("the program did not lower:\n{errors}"));
     let develop = &config.services[0];
     assert_eq!(develop.name, "apps.develop");
     assert_eq!(develop.group, "apps");
@@ -826,8 +826,8 @@ site :: service(interval) {
 }
 "#,
     );
-    let config =
-        lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
+    let config = lower_dir(dir.path(), &[])
+        .unwrap_or_else(|errors| panic!("the program did not lower:\n{errors}"));
     let agents: Vec<(&str, &str)> = config
         .agents
         .iter()
@@ -855,7 +855,7 @@ site :: service(interval) {
 
 #[test]
 fn a_plugin_kind_lowers_to_its_install_and_manifest_name() {
-    let config = v2(
+    let config = lower_src(
         r#"import "afkd"
 
 import "@test/kanban"
@@ -996,7 +996,7 @@ fn an_agent_a_call_makes_lowers_to_the_model_its_arguments_write() {
     // §9.1, §9.2: each argument is the setting its name is, a member the word it names and a
     // list its items, a constant's value read at load; the agent holds no reply type, a call
     // names its own. The model is written out by hand.
-    let config = v2(
+    let config = lower_src(
         r#"import "ai:claude"
 
 GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
@@ -1072,8 +1072,8 @@ fn a_jitter_range_lowers_the_same_with_or_without_spaces() {
             "import \"afkd\"; import \"svc:interval\"\n\nbrownout :: service(interval) {{\n  every {every}\n  on_run proc(run: afkd.Run) {{\n    $ echo \"降格 — #{{run.id}}\"\n  }}\n}}\n"
         )
     };
-    let tilde = v2(&src("4m~7m"), &[]);
-    let spaced = v2(&src("4m ~ 7m"), &[]);
+    let tilde = lower_src(&src("4m~7m"), &[]);
+    let spaced = lower_src(&src("4m ~ 7m"), &[]);
     for config in [&tilde, &spaced] {
         assert_eq!(
             config.services[0].trigger.settings.opt_scalar("every"),
@@ -1091,7 +1091,7 @@ fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
         let src = format!(
             "import \"afkd\"; import \"svc:interval\"\n\nnightly :: service(interval) {{\n  every 1h\n{keep_runs}  on_run proc(run: afkd.Run) {{\n    $ echo \"夜間 — #{{run.id}}\"\n  }}\n}}\n"
         );
-        v2(&src, &[]).services[0].persist_runs
+        lower_src(&src, &[]).services[0].persist_runs
     };
     assert!(!persists(""), "no keep_runs keeps only failed runs");
     assert!(
@@ -1148,7 +1148,7 @@ fn each_instances_form_lowers_to_its_copies() {
         ),
     ]
     .join("\n");
-    let config = v2(&src, &[]);
+    let config = lower_src(&src, &[]);
     let copies: Vec<_> = config
         .services
         .iter()
@@ -1210,7 +1210,7 @@ fn each_instances_form_lowers_to_its_copies() {
 
 #[test]
 fn trigger_hook_slots_lower_to_the_services_hooks() {
-    let config = v2(
+    let config = lower_src(
         r#"import "afkd"; import "std:duration"
 
 import "@test/kanban"
@@ -1282,7 +1282,7 @@ groom :: service(kanban) {
 
 #[test]
 fn an_interval_services_on_fail_lowers_to_a_hook_passed_the_run_and_the_outcome() {
-    let config = v2(
+    let config = lower_src(
         r##"import "afkd"; import "svc:interval"
 
 nightly :: service(interval) {
@@ -1321,7 +1321,7 @@ fn an_empty_slot_lowers_to_no_code() {
     // downstream mints or sandboxes a run for it; a comment is not a statement. A hook
     // keeps its place with no code, and the slot with code beside them and an empty
     // proc, which a call needs, keep their code.
-    let config = v2(
+    let config = lower_src(
         r#"import "afkd"
 
 import "@test/kanban"
@@ -1362,7 +1362,7 @@ groom :: service(kanban) {
 
 #[test]
 fn a_hook_slot_afkd_runs_at_no_moment_is_an_error() {
-    let errors = try_v2(
+    let errors = try_lower_src(
         r#"import "afkd"
 
 import "@test/kanban"
@@ -1391,7 +1391,7 @@ groom :: service(kanban) {
 fn text_the_late_binder_would_misread_is_an_error() {
     // An operator over `run.*` would be one too, but the checker admits none in a
     // setting: `lower.rs`'s unit tests hold that half over hand-built IR.
-    let errors = try_v2(
+    let errors = try_lower_src(
         r#"import "afkd"; import "svc:manual"
 
 odd :: service(manual) {
@@ -1411,26 +1411,26 @@ odd :: service(manual) {
 }
 
 #[test]
-fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
+fn a_comment_or_reflow_in_code_does_not_restart_a_service() {
     let body = "import \"afkd\"; import \"std:fs\"; import \"svc:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make all\n    _ = fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
-    let base = v2(body, &[]);
-    let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
+    let base = lower_src(body, &[]);
+    let commented = lower_src(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");
     assert!(semantically_eq(&base, &commented));
 
-    let edited = v2(&body.replace("make all", "make check"), &[]);
+    let edited = lower_src(&body.replace("make all", "make check"), &[]);
     assert!(!semantically_eq(&base, &edited));
 }
 
 #[test]
 fn a_comment_or_reflow_inside_a_value_branch_does_not_restart_a_service() {
     let body = "import \"afkd\"; import \"std:fs\"; import \"svc:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    word := if fs.exists(\"Makefile\") {\n      $ make all\n      \"built — 日本\"\n    } else {\n      \"skipped\"\n    }\n    $ echo #{word}\n  }\n}\n";
-    let base = v2(body, &[]);
-    let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
+    let base = lower_src(body, &[]);
+    let commented = lower_src(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");
     assert!(semantically_eq(&base, &commented));
 
-    let edited = v2(&body.replace("make all", "make check"), &[]);
+    let edited = lower_src(&body.replace("make all", "make check"), &[]);
     assert!(!semantically_eq(&base, &edited));
 }
 
@@ -1454,7 +1454,7 @@ fn with_companions(webui: &str) -> Config {
         &installed,
         &[("WEBUI_TITLE", "監視サービス — afkd")],
     )
-    .unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
+    .unwrap_or_else(|errors| panic!("the program did not lower:\n{errors}"))
 }
 
 /// A config tree whose `plugins/@acme/tracker.afk` is `tracker`, lowered with the
@@ -1476,7 +1476,7 @@ fn with_provider(tracker: &str) -> Config {
         &installed,
         &[("TRACKER_TOKEN", "tok \"q\" — トークン")],
     )
-    .unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
+    .unwrap_or_else(|errors| panic!("the program did not lower:\n{errors}"))
 }
 
 #[test]
@@ -1575,7 +1575,7 @@ fn every_installed_companion_lowers_with_its_file_by_value() {
 fn a_scripts_main_lowers_as_a_run_slot() {
     // §3.7: `main` stays a workflow like any proc, and is also the run's slot, whose
     // parameter, when it declares one, the run fills with the arguments, and never the run.
-    let no_args = v2("main :: proc() {\n  $ echo 日本\n}\n", &[]);
+    let no_args = lower_src("main :: proc() {\n  $ echo 日本\n}\n", &[]);
     let main = code(no_args.main.as_ref());
     assert!(
         main.slot_params.is_empty(),
@@ -1587,13 +1587,13 @@ fn a_scripts_main_lowers_as_a_run_slot() {
     assert_eq!(main.body.stmts.len(), 1);
     assert_eq!(no_args.workflows[0].name, "main~daemon");
 
-    let with_args = v2("main :: proc(words: list[str]) {\n}\n", &[]);
+    let with_args = lower_src("main :: proc(words: list[str]) {\n}\n", &[]);
     let main = code(with_args.main.as_ref());
     assert_eq!(main.slot_params, [Some("words".into())]);
     assert!(!main.passed_run);
 
     // A daemon config has no `main` slot, even beside a proc of another name.
-    let config = v2(
+    let config = lower_src(
         "import \"afkd\"; import \"svc:manual\"\n\nhelper :: proc(args: list[str]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper([\"a\"])\n  }\n}\n",
         &[],
     );

@@ -8,7 +8,7 @@
 //! three places only: the [`package`] loader's [`Tree::Disk`] (a browser uses
 //! [`Tree::Memory`]), the process environment `env.get(name)` reads by default
 //! ([`ResolveOptions::new`], [`CheckOptions::new`]), which a browser's caller replaces, and
-//! the [`load_v2`] loader, compiled out of the wasm build. The check of a literal `re` pattern
+//! the [`load_config`] loader, compiled out of the wasm build. The check of a literal `re` pattern
 //! compiles it natively and only parses it in the wasm build ([`re`]).
 //!
 //! ```
@@ -68,8 +68,8 @@ pub use lexer::{
     is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,
 };
 #[cfg(not(target_family = "wasm"))]
-pub use loader::{load_docs_from, load_v2, load_v2_from, V2Options};
-pub use lower::{agent_for_call, lower, lower_agent, v2_trigger_key, LowerError};
+pub use loader::{load_config, load_config_from, load_docs_from, ConfigOptions};
+pub use lower::{agent_for_call, lower, lower_agent, written_trigger_key, LowerError};
 pub use model::{
     each_copies, instance_base, instance_family, instance_name, instance_split, machine_copies,
     Agent, BindSetting, Config, Copies, EnvBinding, Instances, LifecycleAction, MachinePattern,

@@ -17,7 +17,7 @@
 //! thing under test removed still fails — which is the house rule for a claim about an
 //! absence.
 //!
-//! The plugins are proto 2 and the configs v2 (reference §13): a config imports what it uses,
+//! The plugins are proto 2 (reference §13): a config imports what it uses,
 //! and the in-use refusals read what it uses — a service on a plugin's trigger kind, and a
 //! file that imports a plugin, whatever its shape.
 
@@ -650,7 +650,7 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
         "{out}"
     );
     // Installing is what runs it (reference §13.1), so the hint points at its settings file
-    // (§13.9) rather than at a `plugin` block, which a v2 config has none of.
+    // (§13.9) rather than at a `plugin` block, which a config has none of.
     assert!(
         out.contains(
             "\n  → the daemon runs it from its next start or reload, configured by \

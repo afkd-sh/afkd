@@ -441,8 +441,8 @@ said :: proc(r: result[nil, str]) -> str {
 }
 
 #[test]
-fn the_before_after_task_is_a_resolved_statement_tree() {
-    let program = ir_of(include_str!("fixtures/before_after.afk"), &[]);
+fn the_roadmap_task_is_a_resolved_statement_tree() {
+    let program = ir_of(include_str!("fixtures/roadmap.afk"), &[]);
     let [task] = program.procs.as_slice() else {
         panic!("one proc: {:?}", program.procs);
     };

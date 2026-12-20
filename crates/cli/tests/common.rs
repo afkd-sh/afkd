@@ -346,7 +346,7 @@ pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
 /// A home whose `daemon.afk` imports each package in `packages` and then holds `main`
 /// verbatim (which may open with its own plugin imports), with each package written to
 /// `<pkg>/<pkg>.afk`, its directory naming it — the shape every dashboard group takes, since a
-/// v2 group is its package (reference §12.7).
+/// group is its package (reference §12.7).
 pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
     let dir = dir_with_config("");
     write_tree(dir.path(), main, packages);
@@ -1898,7 +1898,7 @@ source = "https://github.com/example/afkd-notes"
 ///
 /// Real config, not a placeholder: an agent and a service that sends to it, each in its
 /// own file, so a file that is placed but never loaded fails rather than passing
-/// vacuously. v2 identifiers are ASCII, so the multi-byte text rides in the strings.
+/// vacuously. Identifiers are ASCII, so the multi-byte text rides in the strings.
 pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     (
         "agents.afk",

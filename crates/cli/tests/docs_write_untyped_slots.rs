@@ -28,7 +28,7 @@ const ROOT_FILES: &[&str] = &[
 ];
 
 /// The spec, whose decision ledger is skipped.
-const SPEC: &str = "docs/lang-v2.md";
+const SPEC: &str = "docs/lang-design.md";
 
 /// The heading the spec's decision ledger opens on; it runs to the next `## ` heading.
 const SPEC_LEDGER: &str = "## 22. Decisions made in this spec";
@@ -37,7 +37,10 @@ const SPEC_LEDGER: &str = "## 22. Decisions made in this spec";
 /// only, and must still be there.
 const TYPED_ON_PURPOSE: &[(&str, &str)] = &[
     // The spec's rule that a written type must be the kind's, shown with one.
-    ("docs/lang-v2.md", "on_run proc(run, changes: list[str])"),
+    (
+        "docs/lang-design.md",
+        "on_run proc(run, changes: list[str])",
+    ),
     // The reference's rendered error for a written type other than the kind's.
     (
         "docs/language/reference.md",

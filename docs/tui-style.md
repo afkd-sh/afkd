@@ -180,8 +180,8 @@ Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
 
 Coherent single-sourced families: the Badge state glyphs (`Badge::glyph`), the
 kind glyphs, the status (ST) glyphs, the `◇`/`◆`/`▫` row marks
-(`layout::Mark`, resolved by `layout::card_mark`), the 📦/📜 group icons
-(`layout::group_icon`) and the queue lane's `≡` lead (`layout::QUEUE_LANE_GLYPH`) —
+(`layout::Mark`, resolved by `layout::card_mark`), the 📦 group icon
+(`layout::group_row_label`) and the queue lane's `≡` lead (`layout::QUEUE_LANE_GLYPH`) —
 every identity cell on the list is one of them,
 a glyph and **one** space before the name — the eighths ladder `▁▂▃▄▅▆▇█`
 (`layout::TREND_LADDER`) every host-load trend lane draws on, and the `!`/`*`
@@ -666,7 +666,7 @@ On a **narrow** terminal the list sheds whole columns **static configuration
 first, live clocks last** — `Trigger`, then `Next Run`, then `Last Activity`
 (`shell::visible_columns`) — so the columns that survive keep their full named
 width instead of every `Constraint::Length` being crushed together. `Trigger`
-goes first because it is the cadence the `.conf` already states, it does not
+goes first because it is the cadence the config already states, it does not
 change while afkd is up, and it is the widest reserve of the three, so dropping it
 buys the most width per column shed; the two that outlive it are the live signals
 the dashboard is open for. Shedding any of them stays non-lossy — all three are

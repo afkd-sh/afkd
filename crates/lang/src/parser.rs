@@ -1,4 +1,4 @@
-//! The v2 parser (reference §2-§6, §12). [`parse`] lexes one file and
+//! The parser (reference §2-§6, §12). [`parse`] lexes one file and
 //! parses it into a [`File`], reporting every syntax error rather than stopping at the
 //! first (§16.2): on an error it skips to the next terminator or closing brace, and the
 //! nodes around the error are still built, with [`ExprKind::Error`] where a value could
@@ -3717,7 +3717,7 @@ impl<'s> Parser<'s> {
     }
 
     /// Reports the word at `span`, another language's keyword, with `hint` writing its
-    /// v2 form.
+    /// form in afk.
     fn foreign_keyword(&mut self, span: Span, hint: String) {
         let word = &self.src[span.start..span.end];
         self.diags

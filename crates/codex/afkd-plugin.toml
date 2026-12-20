@@ -15,7 +15,7 @@ reply = true
 spend = ["turns", "duration"]
 tools = true
 
-# The codex CLI's spelling of each word of `effort`, which v2 writes in Ada_Case: the CLI
+# The codex CLI's spelling of each word of `effort`, which a config writes in Ada_Case: the CLI
 # takes `high`.
 [agent.words]
 Minimal = "minimal"
