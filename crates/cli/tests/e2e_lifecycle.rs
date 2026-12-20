@@ -3,8 +3,8 @@
 //! waiting `afkd.stop` orders the target's `on_stop` (a whole instance family's, for a
 //! base name) before the driver's next statement, one without `wait=true` returns before it,
 //! and a timed-out wait faults the run while the daemon drains clean; and a service with no
-//! `keep_runs` keeps only its failed run, which a restarted daemon does not count as the
-//! service's runs.
+//! `keep_runs` keeps only its failed run, yet a restarted daemon still reads the run counts
+//! and last activity it had live.
 //!
 //! These use the sentinel-guard + `wait_or_kill` idioms documented in `common`,
 //! so assertions are invariant to how many times the interval runs.
@@ -577,15 +577,16 @@ fn snapshot_history(home: &std::path::Path, service: &str) -> (u64, u64, u64, u6
     )
 }
 
-/// Driven through the real binary across a restart: a service with no `keep_runs` keeps only
-/// its failed runs, so its run dirs are not its history, and a restarted daemon does not read
-/// them as one. `flaky` fails its first manual run and runs clean three times; `keeper` does the
-/// same under `keep_runs Always`. Both read 4 runs and 1 failure live. After a graceful drain
-/// `flaky` has its one failed dir on disk, and the restarted daemon's attach snapshot counts it
-/// as no run at all, where folding it would read 1 run and 1 failure: every run a fault.
-/// `keeper`'s kept dirs are all its runs, so it boots with the same 4 and 1 it had.
+/// Driven through the real binary across a restart: a restarted daemon keeps each service's run
+/// counts and last activity. `flaky`, with no `keep_runs`, keeps only its failed runs, so its
+/// dirs are not its history; `keeper`, under `keep_runs Always`, keeps every run. Each fails its
+/// first manual run and runs clean three times, reading 4 runs and 1 failure live. After a
+/// graceful drain `flaky` has its one failed dir on disk, yet the restarted daemon's attach
+/// snapshot reads the four counters it had live, from its tally, and dates its last activity:
+/// folding that dir would read 1 run and 1 failure. `keeper`'s kept dirs are all its runs, so it
+/// boots with the same 4 and 1 off its dirs alone, and its tally's 4 runs are not added on.
 #[test]
-fn a_restarted_daemon_does_not_count_kept_failures_as_every_run() {
+fn a_restarted_daemon_keeps_each_services_run_counts() {
     let dir = dir_with_config(
         r#"import "afkd"; import "svc:manual"
 
@@ -649,6 +650,8 @@ keeper :: service(manual) {
     wait_until("the daemon never loaded", &|| {
         socket_path(home).exists() && log().contains("loaded:")
     });
+    // Each service's counters as the live daemon read them, in `flaky`, `keeper` order.
+    let mut live_readings = Vec::new();
     for service in ["flaky", "keeper"] {
         for n in 1..=4 {
             let out = run_subcommand_args(home, &["run", service]);
@@ -663,13 +666,17 @@ keeper :: service(manual) {
                 snapshot_history(home, service).0 == n
             });
         }
-        let (runs, failures, ..) = snapshot_history(home, service);
+        let live = snapshot_history(home, service);
         assert_eq!(
-            (runs, failures),
+            (live.0, live.1),
             (4, 1),
             "{service} ran 4 times live and failed once"
         );
+        live_readings.push(live);
     }
+    let [flaky_live, _] = live_readings[..] else {
+        unreachable!("one reading per service");
+    };
     drain(daemon);
 
     let entries = |path: &std::path::Path| -> Vec<std::ffi::OsString> {
@@ -693,16 +700,24 @@ keeper :: service(manual) {
     let flaky = snapshot_history(home, "flaky");
     let keeper = snapshot_history(home, "keeper");
     drain(daemon);
+    let (runs, failures, run_time, ok_run_time, last_activity) = flaky;
     assert_eq!(
-        flaky,
-        (0, 0, 0, 0, None),
-        "a restarted daemon does not count flaky's kept failure as its every run"
+        (runs, failures, run_time, ok_run_time),
+        (flaky_live.0, flaky_live.1, flaky_live.2, flaky_live.3),
+        "a restarted daemon boots flaky with the four counters it had, from its tally, not its \
+         one kept failure"
+    );
+    assert_eq!((runs, failures), (4, 1), "flaky ran 4 times, failing once");
+    assert!(
+        ok_run_time <= run_time && last_activity.is_some(),
+        "flaky's seeded times and activity: {flaky:?}"
     );
     let (runs, failures, run_time, ok_run_time, last_activity) = keeper;
     assert_eq!(
         (runs, failures),
         (4, 1),
-        "a keep_runs Always service boots with the counts folded from all its runs"
+        "a keep_runs Always service boots off its dirs alone, so the 4 runs its tally also \
+         recorded are not counted again (8, 2)"
     );
     assert!(
         ok_run_time <= run_time && last_activity.is_some(),

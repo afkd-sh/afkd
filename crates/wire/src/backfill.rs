@@ -8,9 +8,12 @@
 //! this same read and serves it as backfill frames ([`served_backfill_lines`]); only who reads
 //! the file differs, so the reads sit here, below both, and the client's fold is
 //! `afkd_client::backfill`. The daemon's two boot seeds live here as well, so the daemon and a
-//! client share one definition of a run ([`is_run_node`]). Best-effort throughout. Every reader
-//! reads a service's runs off its [`RunBases`]: the kept `<state dir>/runs`, and the live
-//! `<temp>/afkd/runs` a run that keeps no dir of its own runs under until it ends.
+//! client share one definition of a run ([`is_run_node`]). Each service's seeds have one
+//! source: a `keep_runs Always` service's kept dirs, which are its whole history, and any other
+//! service's [`RunTally`] entry, the durable count the daemon keeps, since its kept dirs hold
+//! only its failures. Best-effort throughout. Every reader reads a service's runs off its
+//! [`RunBases`]: the kept `<state dir>/runs`, and the live `<temp>/afkd/runs` a run that keeps
+//! no dir of its own runs under until it ends.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,6 +25,7 @@ use afkd_engine::logtext::sanitize_log_line;
 use afkd_engine::step::RunVerdict;
 use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent};
 use afkd_tui::{LOG_RING_CAPACITY, TRACE_TREE_CAPACITY};
+use serde::{Deserialize, Serialize};
 
 use crate::convert::{stamp_to_wire, trace_event_to_wire};
 use crate::logfile;
@@ -415,10 +419,11 @@ fn child_dirs(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// One service's run history off its run dirs: the four counters the attach snapshot carries.
-/// Counters, not an average, so post-attach runs land on top; the verdict halves never exceed
-/// the totals, so the client's derivations cannot underflow.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// One service's run counts: the four counters the attach snapshot carries. Counters, not an
+/// average, so post-attach runs land on top; the verdict halves never exceed the totals, so
+/// the client's derivations cannot underflow. Persistable, since the daemon's [`RunTally`]
+/// keeps it across a restart.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunHistory {
     /// Completed runs on record, both verdicts.
     pub runs_total: u64,
@@ -430,17 +435,48 @@ pub struct RunHistory {
     pub ok_run_time_total_ms: u64,
 }
 
-/// The daemon's run corpus as its two boot seeds read it: its [`RunBases`], and the services
-/// whose kept run dirs are every run they made. A `keep_runs Always` service keeps them all. A
-/// `keep_runs On_Fail` service keeps only its failures, so its kept dirs seed nothing: they
-/// would count every run as a fault and date its last activity to its last failure. A run any
-/// service still has in flight on the live base is its newest activity all the same.
+impl RunHistory {
+    /// Counts one completed run: the one definition of how a run counts, shared by the fold of
+    /// run dirs and the daemon's tally. A parked run is no failure, nor is a stopped one: the
+    /// live edge reports both as `RunOk`, so callers pass `failed = false` for them.
+    pub fn add_run(&mut self, failed: bool, elapsed_ms: u64) {
+        self.runs_total += 1;
+        self.run_time_total_ms += elapsed_ms;
+        if failed {
+            self.run_failures_total += 1;
+        } else {
+            self.ok_run_time_total_ms += elapsed_ms;
+        }
+    }
+}
+
+/// One service's durable tally: its [`RunHistory`] and when its last run ended. The daemon
+/// records it at the end of every run, whatever the service's `keep_runs`, and a restarted
+/// daemon seeds a service that does not keep every run from it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunTally {
+    /// The service's run counts, flattened into the entry.
+    #[serde(flatten)]
+    pub history: RunHistory,
+    /// Epoch milliseconds at which the service's last run ended.
+    pub last_activity_ms: u64,
+}
+
+/// The daemon's run corpus as its two boot seeds read it: its [`RunBases`], the services whose
+/// kept run dirs are every run they made, and the tally read at boot. Each service has one
+/// source. A `keep_runs Always` service keeps every run, so its kept dirs are its whole history
+/// and its tally entry is never read, so no run counts twice. Any other service keeps only its
+/// failures, which would count every run as a fault and date its last activity to its last
+/// failure, so it seeds from its tally entry instead. A run any service still has in flight on
+/// the live base is its newest activity all the same.
 #[derive(Debug, Clone, Default)]
 pub struct RunCorpus {
     /// The daemon's kept and live bases.
     pub bases: RunBases,
     /// The registry names of the services under `keep_runs Always`.
     pub keeps_every_run: HashSet<String>,
+    /// The tally the previous daemons left, by registry name, read once at boot.
+    pub tallies: HashMap<String, RunTally>,
 }
 
 impl RunCorpus {
@@ -464,6 +500,20 @@ impl RunCorpus {
         runs
     }
 
+    /// The age of `name`'s last run by its tally, or `None` for a service that keeps every
+    /// run, whose dirs date it, or one with no entry. A stamp in the future saturates to zero,
+    /// as [`recorded_activity_age`] does.
+    #[must_use]
+    pub fn tallied_activity_age(&self, name: &str) -> Option<Duration> {
+        if self.keeps_every_run.contains(name) {
+            return None;
+        }
+        let tally = self.tallies.get(name)?;
+        Some(Duration::from_millis(
+            crate::status::now_ms().saturating_sub(tally.last_activity_ms),
+        ))
+    }
+
     /// `name`'s dirs under both bases. The registry name and the run dir are one identity,
     /// through `name_segment`.
     fn service_runs(&self, name: &str) -> ServiceRuns {
@@ -471,33 +521,31 @@ impl RunCorpus {
     }
 }
 
-/// Folds each seeded service's whole run history on disk into a [`RunHistory`]: the daemon's
-/// boot seed for the snapshot's counters, so a client's first frame knows how long a run
-/// usually takes. Read once, before anything arms, so it cannot double count with the live
-/// fold, and outside the registry lock. A non-empty `init` counts as a run here, the cost of
-/// one definition of a run across both readers: it pulls `Avg run time` down for a service
-/// that re-runs its `init` on every reload. A service with no history gets no key, and so does
-/// one that keeps only its failures, since its failures alone are not its history.
+/// Seeds each service's [`RunHistory`], the daemon's boot seed for the snapshot's counters, so a
+/// client's first frame knows how long a run usually takes. One source per service: a service
+/// that keeps every run folds its whole run history off its kept dirs, and any other takes its
+/// tally entry's counts, since its dirs hold only its failures. Read once, before anything
+/// arms, so it cannot double count with the live fold, and outside the registry lock. A
+/// non-empty `init` counts as a run in the fold, the cost of one definition of a run across
+/// both readers: it pulls `Avg run time` down for a service that re-runs its `init` on every
+/// reload. A service with no runs on record gets no key.
 #[must_use]
 pub fn run_history_seed(corpus: &RunCorpus, seed: &[ServiceState]) -> HashMap<String, RunHistory> {
     seed.iter()
         .filter_map(|s| {
-            let service_runs = corpus.history_runs(&s.name)?;
-            let mut history = RunHistory::default();
-            for dir in recent_run_dirs(&service_runs, usize::MAX) {
-                let Some((verdict, elapsed_ms)) = run_verdict(&dir) else {
-                    continue;
-                };
-                history.runs_total += 1;
-                history.run_time_total_ms += elapsed_ms;
-                // A parked run is no failure, nor is a stopped one: the live edge reports
-                // both as `RunOk`.
-                if verdict == RunVerdict::Failed {
-                    history.run_failures_total += 1;
-                } else {
-                    history.ok_run_time_total_ms += elapsed_ms;
+            let history = match corpus.history_runs(&s.name) {
+                Some(service_runs) => {
+                    let mut history = RunHistory::default();
+                    for dir in recent_run_dirs(&service_runs, usize::MAX) {
+                        let Some((verdict, elapsed_ms)) = run_verdict(&dir) else {
+                            continue;
+                        };
+                        history.add_run(verdict == RunVerdict::Failed, elapsed_ms);
+                    }
+                    history
                 }
-            }
+                None => corpus.tallies.get(&s.name)?.history,
+            };
             // No key rather than a fabricated "0 runs" entry.
             (history.runs_total > 0).then(|| (s.name.clone(), history))
         })
@@ -868,6 +916,22 @@ mod tests {
         RunCorpus {
             bases: RunBases::kept(base),
             keeps_every_run: names.iter().map(|name| (*name).to_owned()).collect(),
+            tallies: HashMap::new(),
+        }
+    }
+
+    /// Plants two kept failed bracketed runs for each of `services` under `scratch`.
+    fn write_two_failed_runs(scratch: &Path, services: &[&str]) {
+        for service in services {
+            for (run, elapsed_ms) in [("261030-081502-m", 61_250), ("261030-091744-m", 4_020)] {
+                write_bracketed_run(
+                    scratch,
+                    service,
+                    run,
+                    &crate::testutil::run_history_events(NodeStatus::Failed, elapsed_ms),
+                    Some((RunVerdict::Failed, elapsed_ms)),
+                );
+            }
         }
     }
 
@@ -953,22 +1017,12 @@ mod tests {
     fn run_history_seed_skips_a_service_that_keeps_only_its_failures() {
         // A `keep_runs On_Fail` service keeps its failed runs and deletes its clean ones, so
         // its dirs are its failures, not its history: folded, a service that ran 200 times and
-        // failed twice would boot as 2 runs and 2 failures. It gets no key, and the wire reads
-        // zeros, as for a service that has not run. `keeper`, under `keep_runs Always`, holds
-        // the very same two dirs and folds them, so the missing key is the policy's and not an
-        // unreadable fixture's.
+        // failed twice would boot as 2 runs and 2 failures. With no tally entry it gets no key,
+        // and the wire reads zeros, as for a service that has not run. `keeper`, under
+        // `keep_runs Always`, holds the very same two dirs and folds them, so the missing key
+        // is the policy's and not an unreadable fixture's.
         let scratch = tempfile::tempdir().expect("tempdir");
-        for service in ["lunchbox.flaky", "keeper"] {
-            for (run, elapsed_ms) in [("261030-081502-m", 61_250), ("261030-091744-m", 4_020)] {
-                write_bracketed_run(
-                    scratch.path(),
-                    service,
-                    run,
-                    &crate::testutil::run_history_events(NodeStatus::Failed, elapsed_ms),
-                    Some((RunVerdict::Failed, elapsed_ms)),
-                );
-            }
-        }
+        write_two_failed_runs(scratch.path(), &["lunchbox.flaky", "keeper"]);
         let seed = [
             service_state("lunchbox.flaky", 0),
             service_state("keeper", 0),
@@ -989,6 +1043,90 @@ mod tests {
             }),
             "a keep_runs Always service folds every dir it kept",
         );
+    }
+
+    #[test]
+    fn run_history_seed_reads_the_tally_of_a_service_that_keeps_only_its_failures() {
+        // `lunchbox.flaky` kept two failed runs of the 200 it made: its tally is its history,
+        // read exactly, and its dirs are not folded on top.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        write_two_failed_runs(scratch.path(), &["lunchbox.flaky"]);
+        let tally = RunHistory {
+            runs_total: 200,
+            run_failures_total: 2,
+            run_time_total_ms: 9_000_000,
+            ok_run_time_total_ms: 8_900_000,
+        };
+        let corpus = RunCorpus {
+            tallies: HashMap::from([(
+                "lunchbox.flaky".to_owned(),
+                RunTally {
+                    history: tally,
+                    last_activity_ms: 1,
+                },
+            )]),
+            ..corpus(scratch.path().join(RUNS_LEAF), &[])
+        };
+
+        let history = run_history_seed(&corpus, &[service_state("lunchbox.flaky", 0)]);
+        assert_eq!(history.get("lunchbox.flaky"), Some(&tally));
+    }
+
+    #[test]
+    fn run_history_seed_reads_a_service_that_keeps_every_run_off_its_dirs_alone() {
+        // `keeper` keeps every run, so its two dirs are its history and its tally entry of 7
+        // runs, recorded all the same, is not read: no run counts twice.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        write_two_failed_runs(scratch.path(), &["keeper"]);
+        let corpus = RunCorpus {
+            tallies: HashMap::from([(
+                "keeper".to_owned(),
+                RunTally {
+                    history: RunHistory {
+                        runs_total: 7,
+                        ..RunHistory::default()
+                    },
+                    last_activity_ms: 1,
+                },
+            )]),
+            ..corpus(scratch.path().join(RUNS_LEAF), &["keeper"])
+        };
+
+        let history = run_history_seed(&corpus, &[service_state("keeper", 0)]);
+        assert_eq!(
+            history.get("keeper"),
+            Some(&RunHistory {
+                runs_total: 2,
+                run_failures_total: 2,
+                run_time_total_ms: 61_250 + 4_020,
+                ok_run_time_total_ms: 0,
+            }),
+        );
+    }
+
+    #[test]
+    fn tallied_activity_age_dates_only_a_service_whose_dirs_are_not_its_history() {
+        let stamped_90s_ago = RunTally {
+            last_activity_ms: crate::status::now_ms() - 90_000,
+            ..RunTally::default()
+        };
+        let corpus = RunCorpus {
+            tallies: HashMap::from([
+                ("lunchbox.flaky".to_owned(), stamped_90s_ago),
+                ("keeper".to_owned(), stamped_90s_ago),
+            ]),
+            ..corpus(PathBuf::from("/nonexistent"), &["keeper"])
+        };
+
+        let age = corpus
+            .tallied_activity_age("lunchbox.flaky")
+            .expect("a tallied on_fail service has an age");
+        assert!(
+            (Duration::from_secs(90)..Duration::from_secs(100)).contains(&age),
+            "{age:?}"
+        );
+        assert_eq!(corpus.tallied_activity_age("keeper"), None);
+        assert_eq!(corpus.tallied_activity_age("デプロイ"), None);
     }
 
     #[test]

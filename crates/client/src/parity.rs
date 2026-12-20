@@ -1363,6 +1363,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
     // carrying the adversarial shape: an ok run, a failed run, a dir killed mid-run (an open
     // root), a lone `sandbox` lifecycle wrapper, and an abandoned trace-less arming dir that is
     // the newest by mtime — all under a packaged `pkg.name` service.
+    use std::collections::HashMap;
     use std::time::Duration;
 
     const SERVICE: &str = "lunchbox.develop";
@@ -1411,6 +1412,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
     let corpus = afkd_wire::backfill::RunCorpus {
         bases: RunBases::kept(runs_base),
         keeps_every_run: HashSet::from([SERVICE.to_owned()]),
+        tallies: HashMap::new(),
     };
     let folded = afkd_wire::backfill::run_history_seed(&corpus, &seed)
         .remove(SERVICE)

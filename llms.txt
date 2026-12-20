@@ -250,7 +250,8 @@ independently:
 config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        daemon.afk and the packages it
                                                           imports, skills/, plugins/
 state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.json, claims.json,
-                                                          due.json, codex-sessions.json,
+                                                          due.json, tally.json,
+                                                          codex-sessions.json,
                                                           codex-rollouts/, daemon.log[.old],
                                                           plugin-state/@scope/name/,
                                                           runs/<identity>/<run id>/…
@@ -919,10 +920,11 @@ transcripts included, so a clean run leaves nothing on disk while a failure stil
 where you look. `keep_runs Always` runs every run under `runs/<identity>/<run id>/` and
 keeps it. `afk runs`, `afk trace` and the tree `afk top` fills in on attach read a run
 in flight from `$TMPDIR/afkd/runs/` as well as the kept runs; a remote `afk runs` or
-`afk top` reads the daemon's `$TMPDIR`, a local one its own. A restarted daemon seeds
-`afk top`'s run counts and last activity from the kept runs only under `Always`; an
-`On_Fail` service starts them afresh, and a run of any service still in
-`$TMPDIR/afkd/runs/` dates its last activity. On a tracker each attempt is its own run.
+`afk top` reads the daemon's `$TMPDIR`, a local one its own. A restarted daemon carries
+each service's run counts and last activity across the restart: under `Always` they come
+from its kept runs, and under `On_Fail` from the tally the daemon keeps in `tally.json` in
+the state dir; a run still in `$TMPDIR/afkd/runs/` still dates its last activity. On a
+tracker each attempt is its own run.
 
 |                 | `Always`                    | `On_Fail` (default)                      |
 |-----------------|-----------------------------|------------------------------------------|

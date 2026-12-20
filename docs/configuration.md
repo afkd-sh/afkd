@@ -16,13 +16,13 @@ afkd keeps its files in two XDG base directories (ADR-0075): the **config** dire
 (`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `daemon.afk`, the packages it
 imports, your `skills/` and the installed `plugins/`; the **state** directory
 (`$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd`) holds the run lock, the control socket,
-`status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `codex-rollouts/`, the
-daemon log, each installed plugin's own directory in `plugin-state/` and the run corpus in
-`runs/` — a transcript history, which is what the XDG spec files under state. The
-`daemon` block's `runs_dir` puts the corpus somewhere else on its own. Setting `$AFKD_HOME`
-to an absolute path collapses both into that one directory, used verbatim — it names afkd's
-own directory, not a `$HOME` stand-in — and wins over both `$XDG_*` and `$HOME`. A relative
-or blank value of any of them counts as unset.
+`status.json`, `claims.json`, `due.json`, `tally.json`, `codex-sessions.json`,
+`codex-rollouts/`, the daemon log, each installed plugin's own directory in `plugin-state/`
+and the run corpus in `runs/` — a transcript history, which is what the XDG spec files
+under state. The `daemon` block's `runs_dir` puts the corpus somewhere else on its own.
+Setting `$AFKD_HOME` to an absolute path collapses both into that one directory, used
+verbatim — it names afkd's own directory, not a `$HOME` stand-in — and wins over both
+`$XDG_*` and `$HOME`. A relative or blank value of any of them counts as unset.
 
 A file may begin with a `#!/usr/bin/env afk` line, which the language ignores on
 a file's very first line. A script is run by the afk command, so with the executable bit set
@@ -900,11 +900,11 @@ in flight from `$TMPDIR/afkd/runs/` as well as the kept runs. A remote `afk runs
 `afk top` reads the daemon's own `$TMPDIR`. A local one reads its own, so run it with the
 daemon's.
 
-A restarted daemon seeds a service's `Runs`, `Failures`, `Avg run time` and `Last activity`
-on `afk top`'s info page from its kept runs only under `Always`, where they are every run
-it made. An `On_Fail` service's kept runs are only its failures, so it starts those counts
-afresh at each daemon start. Under either, a run still in `$TMPDIR/afkd/runs/` dates the
-service's `Last activity`.
+A restarted daemon carries each service's `Runs`, `Failures`, `Avg run time` and
+`Last activity` on `afk top`'s info page across the restart. Under `Always` they come from
+its kept runs, which are every run it made. Under `On_Fail` the kept runs are only its
+failures, so they come from the tally the daemon keeps in `tally.json` in the state
+directory. A run still in `$TMPDIR/afkd/runs/` still dates the service's `Last activity`.
 
 ### `instances`
 

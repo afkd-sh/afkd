@@ -144,6 +144,8 @@ mod claims;
 
 mod due;
 
+mod tally;
+
 mod host;
 
 mod script;
@@ -3641,11 +3643,12 @@ mod tests {
         // all there is no directory — never a relative tree dropped into the CWD.
         //
         // Per row: the default config is `<config dir>/daemon.afk`, or the structured
-        // `HomeUnset` fault the CLI renders through the config banner; and all seven
+        // `HomeUnset` fault the CLI renders through the config banner; and all eight
         // per-daemon state files resolve under the state directory and nowhere else, the run
-        // corpus moving **with** them. Three of the leaves (`claims.json`,
-        // `codex-sessions.json`, `due.json`) are only materialised by a real unit claim,
-        // codex conversation or `run_missed` timer, so this is where their placement is pinned.
+        // corpus moving **with** them. Four of the leaves (`claims.json`,
+        // `codex-sessions.json`, `due.json`, `tally.json`) are only materialised by a real unit
+        // claim, codex conversation, `run_missed` timer or completed run, so this is where
+        // their placement is pinned.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let cfg = load_src(&named_service_src("alpha", "manual", ""));
         let home_config = "/home/tester/.config/afkd";
@@ -3716,6 +3719,7 @@ mod tests {
                     state_path(paths::CLAIM_JOURNAL_FILENAME).ok(),
                 ),
                 ("due.json", state_path(paths::DUE_JOURNAL_FILENAME).ok()),
+                ("tally.json", state_path(paths::RUN_TALLY_FILENAME).ok()),
                 (
                     "codex-sessions.json",
                     state_path(paths::CODEX_SESSIONS_FILENAME).ok(),

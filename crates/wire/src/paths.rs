@@ -122,6 +122,10 @@ pub const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 /// The due-journal filename.
 pub const DUE_JOURNAL_FILENAME: &str = "due.json";
 
+/// The run-tally filename: each service's durable run counts and last activity, which a
+/// restarted daemon seeds a service that does not keep every run from.
+pub const RUN_TALLY_FILENAME: &str = "tally.json";
+
 /// The credential-file filename: the organization this machine is joined to, and the
 /// credential it joined with. Absent while the machine runs its own files.
 pub const CLOUD_FILENAME: &str = "cloud.json";

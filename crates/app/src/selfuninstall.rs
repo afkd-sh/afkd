@@ -40,12 +40,13 @@ const RUN_BRANCH_PREFIX: &str = "afkd/run/";
 const WORKTREE_NAMESPACE: [&str; 2] = [".afkd", "worktrees"];
 
 /// The state files of item 2; the lock and socket are runtime, item 5's.
-const STATE_FILES: [&str; 6] = [
+const STATE_FILES: [&str; 7] = [
     paths::DAEMON_LOG_FILENAME,
     paths::DAEMON_LOG_OLD_FILENAME,
     paths::STATUS_FILENAME,
     paths::CLAIM_JOURNAL_FILENAME,
     paths::DUE_JOURNAL_FILENAME,
+    paths::RUN_TALLY_FILENAME,
     paths::CODEX_SESSIONS_FILENAME,
 ];
 

@@ -55,6 +55,7 @@ use crate::host::SocketHost;
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
 use crate::runtimes::DaemonRunTimes;
 use crate::status::{StatusHandle, PARKED_STATE};
+use crate::tally::FileRunTally;
 use crate::{
     build_first, build_reload_config, joined_confiner, sandbox_registry, select_confiner,
     uses_in_sandbox, DaemonLog, FirstBuild, InstanceLock, LogFormat, ReloadBuild, DAILY_KIND,
@@ -218,6 +219,12 @@ pub fn run_headless(
         crate::set_due_journal(Arc::new(crate::FileDueJournal::load(path, &owners)));
     }
 
+    // The run tally, read once here for the boot seeds. Nothing prunes it: a service the config
+    // no longer names leaves its entry for a return.
+    let run_tally = afkd_wire::paths::state_path(afkd_wire::paths::RUN_TALLY_FILENAME)
+        .ok()
+        .map(|path| Arc::new(FileRunTally::load(path)));
+
     // The reporter tracks the running set for reload reconciliation, and drains on `afkd_quit`.
     let reporter = Arc::new(HeadlessReporter::new(
         Arc::clone(&inbox),
@@ -225,6 +232,10 @@ pub fn run_headless(
         Arc::clone(&daemon),
         dialer,
     ));
+    // The base reporter sees every completed run, bound socket or not, so it records the tally.
+    if let Some(tally) = &run_tally {
+        reporter.set_tally(Arc::clone(tally));
+    }
 
     // Minted before the services build, so the control socket can start first and wrap the
     // reporter `build_first` gets.
@@ -280,8 +291,8 @@ pub fn run_headless(
     // kept one. A `runs_dir` relocation degrades all of them alike, as the local client's own
     // backfill does.
     let run_bases = RunBases::from_env();
-    // Seed history only from the dirs that are a service's whole history: `On_Fail` keeps
-    // failures.
+    // One source per service: a `keep_runs Always` service seeds from its kept dirs, its whole
+    // history, and every other from its tally, since `On_Fail` keeps only its failures.
     let runs = RunCorpus {
         bases: run_bases.clone(),
         keeps_every_run: config
@@ -290,6 +301,9 @@ pub fn run_headless(
             .filter(|svc| svc.persist_runs)
             .map(|svc| svc.name.clone())
             .collect(),
+        tallies: run_tally
+            .as_ref()
+            .map_or_else(HashMap::new, |tally| tally.snapshot()),
     };
     let (observer, socket_host) = match afkd_wire::paths::socket_path()
         .map_err(io::Error::other)
@@ -2115,6 +2129,9 @@ pub(crate) struct HeadlessReporter {
     listener: Arc<SignalListener>,
     /// The status snapshot, once the service list is known; unset without a home.
     status: OnceLock<Arc<StatusHandle>>,
+    /// The durable run tally, which every completed run lands in whether or not the control
+    /// socket bound; unset without a home.
+    tally: OnceLock<Arc<FileRunTally>>,
     /// The live queue lanes, once the boot build minted them, for an `afkd_queue` step. Here
     /// rather than only on the host, since the step must work on a socket-less daemon.
     lanes: OnceLock<Arc<QueueRegistry>>,
@@ -2140,6 +2157,7 @@ impl HeadlessReporter {
             inbox,
             listener,
             status: OnceLock::new(),
+            tally: OnceLock::new(),
             lanes: OnceLock::new(),
             daemon,
             quitting: AtomicBool::new(false),
@@ -2163,6 +2181,19 @@ impl HeadlessReporter {
     /// Attaches the status snapshot (idempotent).
     pub(crate) fn set_status(&self, status: Arc<StatusHandle>) {
         let _ = self.status.set(status);
+    }
+
+    /// Attaches the run tally (idempotent).
+    pub(crate) fn set_tally(&self, tally: Arc<FileRunTally>) {
+        let _ = self.tally.set(tally);
+    }
+
+    /// Records one completed run of `service` in the run tally, if there is one. A parked or
+    /// stopped run is no failure, as the host's live fold counts it.
+    fn tally_run(&self, service: &str, failed: bool, elapsed: Duration) {
+        if let Some(tally) = self.tally.get() {
+            tally.record(service, failed, elapsed.as_millis() as u64);
+        }
     }
 
     /// Says what a joined daemon's link and configuration are in the status snapshot, `None`
@@ -2309,24 +2340,28 @@ impl Reporter for HeadlessReporter {
     }
 
     fn run_ok(&self, service: &str, elapsed: Duration) {
+        self.tally_run(service, false, elapsed);
         if let Some(status) = self.status.get() {
             status.run_ok(service, elapsed.as_millis() as u64);
         }
     }
 
     fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+        self.tally_run(service, true, elapsed);
         if let Some(status) = self.status.get() {
             status.run_failed(service, reason, elapsed.as_millis() as u64);
         }
     }
 
     fn run_parked(&self, service: &str, elapsed: Duration) {
+        self.tally_run(service, false, elapsed);
         if let Some(status) = self.status.get() {
             status.run_parked(service, elapsed.as_millis() as u64);
         }
     }
 
     fn run_stopped(&self, service: &str, elapsed: Duration) {
+        self.tally_run(service, false, elapsed);
         if let Some(status) = self.status.get() {
             status.run_stopped(service, elapsed.as_millis() as u64);
         }
@@ -5393,6 +5428,44 @@ mod tests {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    #[test]
+    fn a_socketless_daemon_tallies_every_completed_run() {
+        // The base reporter alone, with no `SocketHost`: a daemon whose control socket did not
+        // bind still records each completed run, a parked and a stopped one as no failure.
+        let home = tempfile::TempDir::new().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            LogFormat::Console,
+            Arc::new(SystemLogClock::new()),
+        ));
+        let reporter = HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            daemon,
+            Arc::new(NoDialer),
+        );
+        let path = home.path().join(afkd_wire::paths::RUN_TALLY_FILENAME);
+        reporter.set_tally(Arc::new(FileRunTally::load(path.clone())));
+
+        let before = afkd_wire::status::now_ms();
+        reporter.run_ok("lunchbox.flaky", Duration::from_millis(100));
+        reporter.run_failed("lunchbox.flaky", "exit 1", Duration::from_millis(200));
+        reporter.run_parked("lunchbox.flaky", Duration::from_millis(300));
+        reporter.run_stopped("lunchbox.flaky", Duration::from_millis(400));
+
+        let tally = FileRunTally::load(path).snapshot()["lunchbox.flaky"];
+        assert_eq!(
+            tally.history,
+            afkd_wire::backfill::RunHistory {
+                runs_total: 4,
+                run_failures_total: 1,
+                run_time_total_ms: 1_000,
+                ok_run_time_total_ms: 800,
+            }
+        );
+        assert!(tally.last_activity_ms >= before, "{tally:?}");
     }
 
     #[test]

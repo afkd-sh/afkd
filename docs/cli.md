@@ -2586,7 +2586,7 @@ afkd splits its files across two XDG base directories:
 | Family | Directory | Holds |
 |---|---|---|
 | **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `daemon.afk` and its packages, your own `skills/`, and any installed `plugins/`, each plugin's settings beside it as `plugins/@scope/name.afk` |
-| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `codex-rollouts/`, `daemon.log`, the credential of a machine joined to an organization, `cloud.json`, the run corpus under `runs/<service>/<run>/`, a configuration's under `runs/<configuration>/`, and each installed plugin's own directory under `plugin-state/@scope/name/` |
+| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `tally.json`, `codex-sessions.json`, `codex-rollouts/`, `daemon.log`, the credential of a machine joined to an organization, `cloud.json`, the run corpus under `runs/<service>/<run>/`, a configuration's under `runs/<configuration>/`, and each installed plugin's own directory under `plugin-state/@scope/name/` |
 
 The run corpus is transcript history, which is what the XDG spec files under
 state. To put it on another disk on its own, point

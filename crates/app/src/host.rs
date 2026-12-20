@@ -261,8 +261,8 @@ struct Inner {
     /// When each service last emitted output from a run: the only source of the activity
     /// column on either transport. Stamped only while [`run_started_at`](Self::run_started_at)
     /// holds the service, so boot narration and `init`/`cleanup` never re-anchor it. Boot-seeded
-    /// from the run dirs ([`boot_activity_seed`]), and pruned with its name, so a pool copy
-    /// re-minted onto a reused index starts blank.
+    /// from the run dirs and the run tally ([`boot_activity_seed`]), and pruned with its name,
+    /// so a pool copy re-minted onto a reused index starts blank.
     last_activity_at: HashMap<String, Instant>,
     /// When each service entered its current coarse state, stamped on a real change only,
     /// so a late attach reads the true dwell.
@@ -348,11 +348,13 @@ fn stamp_capacity(lanes: Option<&Arc<QueueRegistry>>, state: &mut ServiceState) 
 type Shared = Arc<Mutex<Inner>>;
 
 /// The boot seed for [`Inner::last_activity_at`]: each service's last real run's last
-/// write, kept or in flight, re-anchored on the daemon's clock, so a restart does not blank
-/// the column. Uses the backfill's own readers, so local and remote agree on which dir
-/// counts. Called before `Inner` is built, outside the lock. Best-effort: no run means no key.
-/// A service that keeps only its failures is read off its live dir alone, since its newest
-/// kept dir is its newest failure, not its newest run.
+/// write, re-anchored on the daemon's clock, so a restart does not blank the column. Uses the
+/// backfill's own readers, so local and remote agree on which dir counts. Called before `Inner`
+/// is built, outside the lock. Best-effort: no run means no key. A service that keeps every run
+/// is dated off its newest kept or live dir alone, its tally never read, so one source dates
+/// it. Any other service keeps only its failures, whose newest kept dir is its newest failure,
+/// not its newest run, so it takes the newer of its tally's last activity and a run still in
+/// its live dir.
 fn boot_activity_seed(
     corpus: &RunCorpus,
     seed: &[ServiceState],
@@ -360,8 +362,13 @@ fn boot_activity_seed(
 ) -> HashMap<String, Instant> {
     seed.iter()
         .filter_map(|s| {
-            let run_dir = backfill::newest_recorded_run_dir(&corpus.activity_runs(&s.name))?;
-            let age = backfill::recorded_activity_age(&run_dir)?;
+            let recorded = backfill::newest_recorded_run_dir(&corpus.activity_runs(&s.name))
+                .and_then(|run_dir| backfill::recorded_activity_age(&run_dir));
+            // The smaller age is the newer activity.
+            let age = match (recorded, corpus.tallied_activity_age(&s.name)) {
+                (Some(recorded), Some(tallied)) => recorded.min(tallied),
+                (recorded, tallied) => recorded.or(tallied)?,
+            };
             Some((s.name.clone(), boot.checked_sub(age).unwrap_or(boot)))
         })
         .collect()
@@ -436,7 +443,7 @@ impl SocketHost {
     /// is safe because `run_headless` already holds the run-lock. A `tcp` bind failure degrades
     /// to socket-only with a warning, never failing the run. `runs` is read once here to
     /// boot-seed the activity and run-history columns, and its bases then serve TCP backfills
-    /// and run queries.
+    /// and run queries; its tally seeds the services that do not keep every run.
     pub(crate) fn start(
         socket_path: &Path,
         control: &ControlSender,
@@ -2543,6 +2550,7 @@ mod tests {
         RunCorpus {
             bases,
             keeps_every_run: names.iter().map(|name| (*name).to_owned()).collect(),
+            tallies: HashMap::new(),
         }
     }
 
@@ -5335,6 +5343,93 @@ mod tests {
         assert!(
             age <= Duration::from_secs(40),
             "web reads the newer of its kept and live runs: {age:?}"
+        );
+    }
+
+    #[test]
+    fn a_tally_seeds_the_counters_and_last_activity_of_a_service_that_keeps_only_its_failures() {
+        // `lunchbox.flaky`, under `keep_runs On_Fail`, ran 200 times and failed twice, and its
+        // newest kept dir is a failure newer than its last run's end. Its dirs date and count
+        // nothing; the tally the daemon left does, so a restart does not blank its card.
+        let home = tempfile::tempdir().unwrap();
+        let tally_path = home.path().join(afkd_wire::paths::RUN_TALLY_FILENAME);
+        let last_activity_ms = afkd_wire::status::now_ms() - 90_000;
+        fs::write(
+            &tally_path,
+            format!(
+                r#"{{"lunchbox.flaky": {{"runs_total": 200, "run_failures_total": 2,
+                    "run_time_total_ms": 9000000, "ok_run_time_total_ms": 8900000,
+                    "last_activity_ms": {last_activity_ms}}}}}"#
+            ),
+        )
+        .unwrap();
+        plant_aged_run(home.path(), "lunchbox.flaky", "260722-195851-m", 2_000, 10);
+        let corpus = RunCorpus {
+            tallies: crate::tally::FileRunTally::load(tally_path).snapshot(),
+            ..keeping_every_run(
+                RunBases::kept(home.path().join(afkd_wire::paths::RUNS_LEAF)),
+                &[],
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host = SocketHost::start(
+            &path,
+            &sender,
+            &Triggers::inert(),
+            &[service_state_seed("lunchbox.flaky")],
+            None,
+            corpus,
+            None,
+        )
+        .unwrap();
+
+        let flaky = snapshot_service(&path, "lunchbox.flaky");
+        assert_eq!(
+            (
+                flaky.runs_total,
+                flaky.run_failures_total,
+                flaky.run_time_total_ms,
+                flaky.ok_run_time_total_ms,
+            ),
+            (200, 2, 9_000_000, 8_900_000),
+        );
+        let activity = flaky.last_activity_ms.expect("the tally dates the service");
+        assert!(
+            (85_000..=120_000).contains(&activity),
+            "the tally's ~90s, not the newer failure's ~10s: {activity}"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn the_boot_seed_dates_a_keep_runs_always_service_off_its_dirs_alone() {
+        // `web` keeps every run, so its dirs are its whole history and date it; its tally entry,
+        // stamped 10s ago, is recorded all the same and must not be read, or the 90s-old run
+        // would read as newer than it is.
+        let home = tempfile::tempdir().unwrap();
+        plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
+        let corpus = RunCorpus {
+            tallies: HashMap::from([(
+                "web".to_owned(),
+                backfill::RunTally {
+                    last_activity_ms: afkd_wire::status::now_ms() - 10_000,
+                    ..Default::default()
+                },
+            )]),
+            ..keeping_every_run(
+                RunBases::kept(home.path().join(afkd_wire::paths::RUNS_LEAF)),
+                &["web"],
+            )
+        };
+        let boot = Instant::now();
+
+        let seed = boot_activity_seed(&corpus, &seed_states(&["web"]), boot);
+        let age = seeded_age(&seed, boot, "web");
+        assert!(
+            (Duration::from_secs(85)..=Duration::from_secs(120)).contains(&age),
+            "web reads its run's ~90s, not its tally's ~10s: {age:?}"
         );
     }
 
