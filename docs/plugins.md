@@ -118,8 +118,7 @@ refused, and a `conf-pack` *with* one is refused too, because a conf pack's whol
 is config files and there is nothing to run.
 
 There is no `build` key: afkd never builds a plugin, so what you publish is what runs. A
-manifest that still declares one is refused by `afk install` and `afk update`; one an
-older afkd already placed keeps loading until it is updated.
+`build` line is an unknown key like any other, tolerated and never run.
 
 Unknown top-level keys are tolerated, so a newer plugin's extra field is not a fault on an
 older afkd. `proto` is the one version gate: a manifest whose `proto` this afkd does not
@@ -2540,18 +2539,14 @@ inside your tree is yours and is carried).
 **Nothing is built on the operator's host.** What is in the source is what is placed, so
 publish a release holding only what your plugin runs: the manifest, the executable, its
 skills and the files it reads — no sources, tests, fixtures or build output. A compiled
-plugin is built by you, once per platform, and published finished (below). A manifest that
-declares `build` is refused, by `install` and `update` alike.
+plugin is built by you, once per platform, and published finished (below).
 
 The `source` you were installed from is **rewritten into the placed manifest** — a URL
 verbatim, a local path made absolute, and for a named install the URL your index entry
 resolved to. That recorded value is exactly what `afk update` re-fetches later: it never
 goes back to the index, so an update re-fetches the same URL or the same path and places
-what it finds there. The one exception is a plugin an older afkd installed as source from a
-tarball URL, whose manifest still declares `build`: its name is looked up once, and the
-answer is taken only inside that URL's own release directory.
-Placement is one `rename(2)`, so an interrupted install leaves either the previous plugin
-or nothing.
+what it finds there. Placement is one `rename(2)`, so an interrupted install leaves either
+the previous plugin or nothing.
 
 Two consequences for how you version:
 

@@ -1374,12 +1374,7 @@ is down never reads as "no such plugin".
 the placed manifest — for a name-installed plugin, the URL the index resolved to at
 install time. So an entry edited afterwards cannot re-point a plugin a daemon is already
 running, and an index outage cannot break an update. If a plugin moves to a new home,
-`afk uninstall` it and install it by name again. There is one bounded exception, for a
-plugin an older afkd installed as source from a tarball URL — its placed manifest still
-declares `build`. `update` looks its name up once, and takes the answer only if it names
-an archive in that recorded URL's own release directory (the same scheme, host and path up
-to the last `/`: for a GitHub release, the same tag); anything else, and the recorded
-source is used. A plugin installed from a git URL or a path is never looked up at all.
+`afk uninstall` it and install it by name again.
 
 **It never upgrades.** A plugin already installed under that name is refused, names
 `update`, and exits `1`. A plugin can be a running service's trigger provider, and a
@@ -1398,9 +1393,6 @@ placed:
 ```text
 afk install: `@afkd/trello` publishes no archive for aarch64-macos, this host's platform (GET https://github.com/afkd-sh/afkd-plugins/releases/download/trello/afkd-trello-aarch64-macos.tar.gz answered HTTP 404); nothing was placed
 ```
-
-A manifest that still declares a `build` line is refused rather than run, by `install` and
-`update` alike.
 
 **Nothing is half-placed.** The fetch lands in a staging directory, is validated
 there, and reaches your plugins root by a single rename. A fetch that fails and a
@@ -1497,15 +1489,12 @@ On a terminal it shows the same progress as
 by the plugin it is for, so a sweep reads plugin by plugin.
 
 Each plugin advances from **its own recorded source** — the path or URL in its placed
-manifest — and never from the index, whether it was installed by name or by URL. There are
-two exceptions. One is a plugin an older afkd installed as source from a tarball URL, whose
-manifest still declares `build`: its name is looked up once, the answer is taken only inside
-that URL's own release directory, and it then lands its finished release instead of
-building. See [`afk install`](#afk-install-source--fetch-a-plugin-and-place-it) for why,
-and for what to do when a plugin moves. The other is a plugin whose manifest cannot be read
-at all, which goes through the index by name only when you type that name, as
-`afk update NAME`; a bare `afk update` never asks the index for it, as the paragraph on
-a plugin whose manifest does not load describes below.
+manifest — and never from the index, whether it was installed by name or by URL. The one
+exception is a plugin whose manifest cannot be read at all, which goes through the index
+by name only when you type that name, as `afk update NAME`; a bare `afk update` never asks
+the index for it, as the paragraph on a plugin whose manifest does not load describes
+below. See [`afk install`](#afk-install-source--fetch-a-plugin-and-place-it) for what to
+do when a plugin moves.
 
 Whether there is anything to advance is decided on the version the fetched manifest
 declares. A local checkout you edited without bumping its version is therefore a
@@ -1521,9 +1510,8 @@ and nothing is placed. A running daemon keeps the kinds it loaded with your conf
 run [`afk reload`](#afk-reload--re-read-a-daemons-config) after an update to load your
 config against the new version. In the sweep a refusal applies to **that plugin alone**:
 it is skipped and named, every other plugin still advances, and the sweep exits `1`. A
-plugin that fails — an unreachable source, a manifest afkd cannot believe, one that still
-declares `build` — is likewise left exactly as it was while the sweep goes on, and also
-exits `1`:
+plugin that fails — an unreachable source or a manifest afkd cannot believe — is likewise
+left exactly as it was while the sweep goes on, and also exits `1`:
 
 ```text
 afk update: @local/linear: refused — trigger linear is held by service cards, and 0.4.0 breaks the config: daemon.afk:15:3: error: unknown setting "team" for service(linear)

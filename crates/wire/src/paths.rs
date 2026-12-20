@@ -55,10 +55,6 @@ impl std::fmt::Display for Family {
 /// (reference §12.2).
 pub const ENTRY_FILENAME: &str = "daemon.afk";
 
-/// The v1 entry file, never read. While one is present the first-run seed writes nothing, so
-/// an unmigrated home fails naming [`ENTRY_FILENAME`] rather than running a starter config.
-pub const RETIRED_ENTRY_FILENAME: &str = "afkd.conf";
-
 /// No anchor is set to resolve one of afkd's directories: a hard fault rather than a silent
 /// relative path. `pub`, so the CLI renders it on the config banner.
 #[derive(Debug, thiserror::Error)]

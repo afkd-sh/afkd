@@ -5,18 +5,16 @@
 //! updates; no config key, and no reload of a daemon on its own files, calls here. Placement is
 //! atomic: every fetch lands in a staging directory, is validated there, and arrives by one
 //! `rename(2)`; any early return, a panic included, drops [`StagingDir`] and clears it. A plugin
-//! arrives finished, holding only what it runs, and nothing on this host compiles it: a manifest
-//! declaring `build` is refused. Installing places a stranger's executable, and nothing but the
-//! operator typing the source, or joining an organization whose members write the imports, stands
-//! in the way. A bare name resolves through the index first, once, and never for `uninstall`;
-//! `update` uses the recorded source, save the one bounded lookup that moves a plugin an older afkd
-//! installed as source onto its finished release ([`legacy_source`]). An unscoped plugin installs
-//! under `@local`. `update` refuses a held plugin only when the config would not load against its
-//! new version, a joined daemon's when it adds a load error to a configuration importing it, and
-//! never touches a plugin's state directory; `uninstall` refuses while a service holds one of the
-//! plugin's kinds, and otherwise takes its state directory with it. A joined daemon's install marks
-//! the plugin as installed for its organization's configurations ([`INSTALLED_FOR_FILENAME`]), and
-//! `update` keeps the mark.
+//! arrives finished, holding only what it runs, and nothing on this host compiles it. Installing
+//! places a stranger's executable, and nothing but the operator typing the source, or joining an
+//! organization whose members write the imports, stands in the way. A bare name resolves through
+//! the index first, once, and never for `uninstall`; `update` uses the recorded source. An
+//! unscoped plugin installs under `@local`. `update` refuses a held plugin only when the config
+//! would not load against its new version, a joined daemon's when it adds a load error to a
+//! configuration importing it, and never touches a plugin's state directory; `uninstall` refuses
+//! while a service holds one of the plugin's kinds, and otherwise takes its state directory with
+//! it. A joined daemon's install marks the plugin as installed for its organization's
+//! configurations ([`INSTALLED_FOR_FILENAME`]), and `update` keeps the mark.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -697,10 +695,10 @@ fn advance(
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<UpdateOutcome, PluginVerbError> {
-    let resolved = legacy_source(entry, PluginSource::classify(&entry.source), progress)?;
-    let recorded = resolved.recorded()?;
+    let source = PluginSource::classify(&entry.source);
+    let recorded = source.recorded()?;
     let stage = StagingDir::new(config_dir)?;
-    let (root, facts) = fetch_and_peek(&resolved, &entry.name, &stage, groups, progress)?;
+    let (root, facts) = fetch_and_peek(&source, &entry.name, &stage, groups, progress)?;
 
     // A source that has renamed itself is a different plugin: placing it would write under a
     // name nobody asked about. Checked before the version, so a rename is never a no-op.
@@ -941,56 +939,6 @@ pub fn installed_for(organization: &str) -> Vec<String> {
     config_dir().map_or_else(Vec::new, |dir| {
         marked_under(&dir.join(PLUGINS_SUBDIR_LEAF), organization)
     })
-}
-
-/// The source `update` fetches for `entry`: `recorded`, unless an older afkd installed it as
-/// source from a tarball URL. Such a plugin's manifest still declares `build`, and its archive
-/// may since have become one per platform at another name, so the index is asked once and its
-/// answer taken only inside the recorded URL's own release directory. Anything else, the
-/// index not listing the name included, keeps the recorded source, which the fetched
-/// manifest's own `build` refusal then judges. A git URL or path is never looked up: the
-/// index must not hand a private plugin to whoever later publishes its name.
-fn legacy_source(
-    entry: &InstalledPlugin,
-    recorded: PluginSource,
-    progress: &dyn Fn(InstallProgress),
-) -> Result<PluginSource, PluginVerbError> {
-    let url = match &recorded {
-        PluginSource::Tarball(url) if entry.declares_build => url,
-        _ => return Ok(recorded),
-    };
-    let index = index_url();
-    progress(InstallProgress::Resolving {
-        name: entry.name.clone(),
-        index: index.clone(),
-    });
-    let listed = match resolve(&index, &entry.name) {
-        Ok(listed) => listed,
-        Err(IndexFault::NoSuchPlugin { .. }) => return Ok(recorded),
-        Err(fault) => return Err(fault.into()),
-    };
-    Ok(match PluginSource::classify(&listed) {
-        moved @ PluginSource::Tarball(_) if same_release_directory(url, &listed) => moved,
-        _ => recorded,
-    })
-}
-
-/// Whether `listed` names an asset in the same directory as `recorded`: everything up to the
-/// last `/`, scheme, host and path, byte-equal. For a forge release that is the same tag of
-/// the same repository, a publisher the operator already trusted, so an edited index entry
-/// can rename the asset but never re-point the plugin at another host, repository or tag. A
-/// `?` or `#` could fake a directory inside a query, so either refuses outright.
-fn same_release_directory(recorded: &str, listed: &str) -> bool {
-    if [recorded, listed]
-        .iter()
-        .any(|url| url.contains(['?', '#']))
-    {
-        return false;
-    }
-    match (recorded.rsplit_once('/'), listed.rsplit_once('/')) {
-        (Some((ours, _)), Some((theirs, _))) => ours == theirs,
-        _ => false,
-    }
 }
 
 impl From<FetchFault> for PluginVerbError {
@@ -1624,19 +1572,18 @@ mod tests {
     /// A realistic provider manifest, written the way a real out-of-tree plugin ships one:
     /// comments, a key order nothing sorts, an unknown top-level field the schema
     /// deliberately tolerates, a duration-typed setting, and a worker kind beside the
-    /// trigger. `build` and `shape` are parameters because the cases below turn exactly
-    /// those two.
-    fn linear_manifest(version: &str, build: Option<&str>, shape: &str) -> String {
-        format!(
+    /// trigger.
+    fn linear_manifest() -> String {
+        String::from(
             r#"# afkd-linear — the Linear board as a trigger.
 name = "linear"
-version = "{version}"
+version = "0.3.1"
 proto = 2
-shape = "{shape}"
+shape = "provider"
 # Rewritten by `afk install` to whatever it actually resolved:
 source = "https://github.com/example/afkd-linear"
 exec = "afkd-linear"
-{build_line}
+
 # A field this afkd does not know. Tolerated on purpose (ADR-0082 §6).
 homepage = "https://example.com/afkd-linear"
 
@@ -1665,7 +1612,7 @@ main = true
 
   [[kind.slot]]
   name = "on_run"
-  param = [ {{ name = "run", type = "afkd.Run" }} ]
+  param = [ { name = "run", type = "afkd.Run" } ]
 
 [[kind]]
 name = "bot"
@@ -1675,10 +1622,6 @@ role = "worker"
   name = "model"
   type = "str"
 "#,
-            build_line = match build {
-                Some(line) => format!("build = \"{line}\"\n"),
-                None => String::new(),
-            }
         )
     }
 
@@ -1818,8 +1761,7 @@ role = "worker"
         // `manifest_v2`'s rows); an `exec` that climbs out of the plugin's directory, which
         // discovery tolerates because it never runs anything, but install *places* the tree
         // and the daemon would then run a file the plugin does not own; a name that becomes a
-        // path escape under the plugins root; and a manifest still declaring `build`, whose
-        // line must never run here (its `touch` would leave the marker).
+        // path escape under the plugins root.
         let proto_1 = "# afkd-linear, before manifest v2.\n\
                        name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
                        source = \"https://github.com/example/afkd-linear\"\n\
@@ -1829,9 +1771,7 @@ role = "worker"
                        required = [\"api_key\", \"team\"]\n\
                        \n[[trigger.block]]\npath = \"on_done\"\n\
                        settings = [\"add_label\", \"comment\"]\nrepeatable = [\"add_label\"]\n";
-        let linear = || linear_manifest("0.3.1", None, "provider");
-        let marker = tempfile::tempdir().expect("marker dir");
-        let ran = marker.path().join("the build ran");
+        let linear = linear_manifest;
         let protocol = |proto: u32| {
             format!("declares plugin protocol {proto}; this afkd requires manifest v2 (proto = 2)")
         };
@@ -1895,17 +1835,6 @@ role = "worker"
                 linear().replacen("name = \"linear\"", "name = \"../escape\"", 1),
                 "cannot be a plugin's path under the plugins root".into(),
             ),
-            (
-                "a manifest declaring build",
-                linear_manifest(
-                    "0.3.1",
-                    Some(&format!("touch '{}'", ran.display())),
-                    "provider",
-                ),
-                "declares `build`, but afkd never builds a plugin: publish the finished tree, \
-                 holding only what it runs, and drop the line"
-                    .into(),
-            ),
         ];
         for escape in ["../../../usr/bin/id", "/usr/bin/id", "nested/../../escape"] {
             rows.push((
@@ -1931,7 +1860,6 @@ role = "worker"
             assert!(!cleared(stage).exists(), "{label}: staging is cleared");
             assert!(!plugins_root.exists(), "{label}: nothing is placed");
         }
-        assert!(!ran.exists(), "a declared build never runs");
 
         // The negative control: an `exec` one directory DOWN is ordinary and installs.
         let root = tempfile::tempdir().expect("tempdir");
@@ -1959,11 +1887,7 @@ role = "worker"
             ),
         ] {
             let root = tempfile::tempdir().expect("tempdir");
-            let fixture = plant_source(
-                root.path(),
-                "checkout",
-                &linear_manifest("0.3.1", None, "provider"),
-            );
+            let fixture = plant_source(root.path(), "checkout", &linear_manifest());
             if let Some(text) = ships {
                 fs::write(fixture.join(INSTALLED_FOR_FILENAME), text).expect("ship a mark");
             }
@@ -2376,7 +2300,6 @@ standup :: service(manual) {
                 exec: Some(PathBuf::from("/srv/plugins/linear/afkd-linear")),
                 dir: PathBuf::from("/srv/plugins/linear"),
                 schema: afkd_lang::PluginSchema::default(),
-                declares_build: false,
                 state_dir: None,
             },
             InstalledPlugin {
@@ -2390,7 +2313,6 @@ standup :: service(manual) {
                 exec: Some(PathBuf::from("/srv/plugins/notify/notify")),
                 dir: PathBuf::from("/srv/plugins/notify"),
                 schema: afkd_lang::PluginSchema::default(),
-                declares_build: false,
                 state_dir: None,
             },
         ];
@@ -2651,11 +2573,7 @@ standup :: service(manual) {
     fn update_finds_a_refused_manifest_and_a_bare_directory_by_name_and_hints_a_typo() {
         let root = tempfile::tempdir().expect("tempdir");
         let plugins_root = root.path().join("plugins");
-        plant_source(
-            &plugins_root,
-            "linear",
-            &linear_manifest("0.3.1", None, "provider"),
-        );
+        plant_source(&plugins_root, "linear", &linear_manifest());
         plant_source(
             &plugins_root,
             "kanban",
@@ -3131,52 +3049,6 @@ standup :: service(manual) {
         );
         assert_eq!(placed_version(root.path(), name), "0.1.0");
         assert!(!root.path().join("config").join(STAGING_LEAF).exists());
-    }
-
-    #[test]
-    fn the_index_may_move_a_legacy_plugin_only_within_its_release_directory() {
-        // The bound on `update`'s one index lookup: the listed archive must sit in the very
-        // directory the operator's recorded URL does, or the index could re-point a plugin
-        // installed from one publisher at anyone's.
-        let recorded = "https://github.com/acme/afkd-plugins/releases/download/linear/\
-                        afkd-linear.tar.gz";
-        let accepted = [
-            "https://github.com/acme/afkd-plugins/releases/download/linear/\
-             afkd-linear-{platform}.tar.gz",
-            // Another asset name in the same tag, unicode and all, is still that tag.
-            "https://github.com/acme/afkd-plugins/releases/download/linear/リニア.tar.gz",
-        ];
-        for listed in accepted {
-            assert!(same_release_directory(recorded, listed), "{listed}");
-        }
-        let refused = [
-            // Another tag of the same repository.
-            "https://github.com/acme/afkd-plugins/releases/download/evil/\
-             afkd-linear-{platform}.tar.gz",
-            // Another repository on the same host.
-            "https://github.com/mallory/afkd-plugins/releases/download/linear/\
-             afkd-linear-{platform}.tar.gz",
-            // Another host, and a host that merely begins with the trusted one.
-            "https://evil.example/acme/afkd-plugins/releases/download/linear/x.tar.gz",
-            "https://github.com.evil/acme/afkd-plugins/releases/download/linear/x.tar.gz",
-            // The same path over another scheme, and with a different case.
-            "http://github.com/acme/afkd-plugins/releases/download/linear/x.tar.gz",
-            "https://GitHub.com/acme/afkd-plugins/releases/download/linear/x.tar.gz",
-            // A deeper directory under the trusted one is not that directory.
-            "https://github.com/acme/afkd-plugins/releases/download/linear/sub/x.tar.gz",
-            // A query or fragment spelling the trusted directory after its own.
-            "https://evil.example/x.tar.gz?x=/acme/afkd-plugins/releases/download/linear/",
-            "https://github.com/acme/afkd-plugins/releases/download/linear/x.tar.gz#frag",
-            // No directory at all.
-            "afkd-linear-{platform}.tar.gz",
-            "",
-        ];
-        for listed in refused {
-            assert!(!same_release_directory(recorded, listed), "{listed:?}");
-        }
-        // A recorded URL with a query trusts nothing, even its own spelling.
-        let queried = "https://plugins.internal/get?name=linear.tar.gz";
-        assert!(!same_release_directory(queried, queried));
     }
 
     #[test]

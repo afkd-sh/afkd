@@ -720,21 +720,23 @@ fn a_failed_update_leaves_the_previous_plugin_in_place() {
     let placed = plugins_root(dir.path()).join("@local/linear");
     let before = std::fs::read(placed.join("afkd-plugin.toml")).expect("read");
 
-    // The source bumps its version and declares a `build`, which is refused: the update
-    // gets past the fetch and the version check before it aborts, and the line never runs.
-    let ran = dir.path().join("the build ran");
+    // The source bumps its version and declares an `exec` that climbs out of the plugin's
+    // directory, which is refused: the update gets past the fetch and the version check
+    // before it aborts.
     edit_source(
         &source,
-        &with_build(
-            &plugin_manifest("linear", "0.4.0"),
-            &format!("touch {}", ran.display()),
-        ),
+        &plugin_manifest("linear", "0.4.0")
+            .replace("exec = \"afkd-linear\"", "exec = \"../escape\""),
     );
 
     let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
     assert_eq!(code, Some(1), "{out}{err}");
-    assert!(err.contains(BUILD_REFUSAL), "{err}");
-    assert!(!ran.exists(), "the declared build never ran");
+    assert!(
+        err.contains(
+            "declares exec `../escape`, which resolves outside the plugin's own directory"
+        ),
+        "{err}"
+    );
     assert_eq!(
         std::fs::read(placed.join("afkd-plugin.toml")).expect("re-read"),
         before,
@@ -1096,14 +1098,6 @@ fn usage_and_exit_codes_follow_the_documented_table() {
 // stderr on a PTY (`run_with_stderr_on_pty`) and read the final screen; the piped leg is
 // the rest of this suite, byte-for-byte unchanged, plus the one test that says so outright.
 
-/// `manifest_body` with the retired `build` line declared, as an older plugin's still is.
-fn with_build(manifest_body: &str, line: &str) -> String {
-    manifest_body.replace(
-        "exec = \"afkd-linear\"",
-        &format!("exec = \"afkd-linear\"\nbuild = \"{line}\""),
-    )
-}
-
 /// The screen's rows, trailing blanks trimmed.
 fn rows(screen: &str) -> Vec<&str> {
     screen.lines().map(str::trim_end).collect()
@@ -1183,10 +1177,6 @@ fn a_piped_install_writes_nothing_to_stderr() {
 // publishes an archive per platform behind one `{platform}` URL. These drive the real binary
 // against a [`ReleaseHost`], which serves the index and the release assets from one loopback
 // port and counts every request by path, so a test can say which address was never asked.
-
-/// The `build` refusal, as install and update word it.
-const BUILD_REFUSAL: &str = "declares `build`, but afkd never builds a plugin: publish the \
-                             finished tree, holding only what it runs, and drop the line";
 
 /// Where a [`ReleaseHost`] serves the index.
 const INDEX_PATH: &str = "/plugins.json";
@@ -1319,7 +1309,7 @@ const FINISHED_TREE: [&str; 5] = [
 ];
 
 /// Packs a finished release of plugin `name` at `version` the way the release workflows do:
-/// one `afkd-linear/` holding the manifest (no `build`), the `+x` binary it names and
+/// one `afkd-linear/` holding the manifest, the `+x` binary it names and
 /// `skills/linear/SKILL.md`. Needs [`tar_available`].
 fn finished_release(root: &Path, name: &str, version: &str) -> Vec<u8> {
     let pack = root.join(format!("pack-{}-{version}", name.replace('/', "_")));
@@ -1358,48 +1348,6 @@ fn tree_of(dir: &Path) -> Vec<String> {
     walk(dir, dir, &mut out);
     out.sort();
     out
-}
-
-/// Places plugin `name` as an older afkd left it after building from source: the manifest
-/// at `version` still declaring `build = "touch <ran>"` with `source` at `recorded`, and
-/// beside it the crate and its `target/`, the exec under it.
-fn plant_legacy(home: &Path, name: &str, version: &str, recorded: &str, ran: &Path) -> PathBuf {
-    let placed = plugins_root(home).join(name);
-    std::fs::create_dir_all(placed.join("src")).expect("mk src");
-    std::fs::create_dir_all(placed.join("target/release")).expect("mk target");
-    let manifest = plugin_manifest(name, version)
-        .replace(
-            "source = \"https://github.com/example/afkd-linear\"",
-            &format!("source = \"{recorded}\""),
-        )
-        .replace(
-            "exec = \"afkd-linear\"",
-            &format!(
-                "build = \"touch {}\"\nexec = \"target/release/afkd-linear\"",
-                ran.display()
-            ),
-        );
-    std::fs::write(placed.join("afkd-plugin.toml"), manifest).expect("write manifest");
-    std::fs::write(
-        placed.join("Cargo.toml"),
-        "[package]\nname = \"afkd-linear\"\n",
-    )
-    .expect("write Cargo.toml");
-    std::fs::write(placed.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
-    let exec = placed.join("target/release/afkd-linear");
-    write_executable(&exec, "#!/bin/sh\nexec cat\n");
-    placed
-}
-
-/// The `source` a placed plugin records, read off its manifest.
-fn placed_source(home: &Path, name: &str) -> String {
-    let manifest = std::fs::read_to_string(manifest_path(home, name)).expect("read manifest");
-    manifest
-        .lines()
-        .find_map(|line| line.strip_prefix("source = \""))
-        .and_then(|rest| rest.strip_suffix('"'))
-        .expect("a source line")
-        .to_owned()
 }
 
 /// A directory to stand for `PATH` with nothing on it: no `cargo`, no `rustc`, no `sh`.
@@ -1512,26 +1460,6 @@ fn a_platform_with_no_archive_is_refused_and_places_nothing() {
 }
 
 #[test]
-fn installing_a_manifest_that_declares_build_is_refused() {
-    // The install half through the CLI: a source whose manifest still declares
-    // `build` is refused with the sentence saying why, the line never runs, and nothing is
-    // placed.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
-    let ran = dir.path().join("the build ran");
-    plant_source(
-        dir.path(),
-        "linear",
-        &with_build(&manifest(), &format!("touch {}", ran.display())),
-    );
-    let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
-    assert_eq!(code, Some(1), "{out}{err}");
-    assert!(err.contains(BUILD_REFUSAL), "{err}");
-    assert!(!ran.exists(), "the declared build never ran");
-    assert!(!plugins_root(dir.path()).exists(), "nothing is placed");
-    assert!(!staging_root(dir.path()).exists());
-}
-
-#[test]
 fn installs_a_plugin_whose_handle_type_is_cased_as_a_type() {
     // A handle type only has to start with a capital and hold a small letter (reference
     // §1.5): `Http_request` is neither `Ada_Case` nor `PascalCase`, and installs, and a config
@@ -1580,178 +1508,23 @@ fn installs_a_plugin_whose_handle_type_is_cased_as_a_type() {
 }
 
 #[test]
-fn updating_a_plugin_installed_as_source_lands_the_finished_release() {
-    // An older afkd built this plugin from a source tarball, whose address is gone now
-    // that the release is per platform. It still loads; `update`, with no toolchain on
-    // `PATH`, looks its name up once, finds the template in the same release directory,
-    // and lands the finished archive in place of the whole source tree. From then on it
-    // updates from the recorded template and never asks the index again.
-    if !tar_available() {
-        eprintln!("SKIP: tar is not on PATH");
-        return;
-    }
-    let dir = dir_with_config(NEUTRAL_CONFIG);
-    let host = ReleaseHost::new();
-    let ran = dir.path().join("the build ran");
-    let recorded = host.url("/releases/afkd-linear.tar.gz");
-    plant_legacy(dir.path(), "@acme/linear", "0.3.1", &recorded, &ran);
-    assert_eq!(
-        listed_version(dir.path(), "@acme/linear").as_deref(),
-        Some("0.3.1"),
-        "a placed manifest declaring `build` still loads"
-    );
-
-    let template = host.url("/releases/afkd-linear-{platform}.tar.gz");
-    host.stock_index(&[("@acme/linear", template.clone())]);
-    let asset = format!("/releases/afkd-linear-{}.tar.gz", platform());
-    host.stock(
-        &asset,
-        finished_release(dir.path(), "@acme/linear", "0.4.0"),
-    );
-    let index = host.url(INDEX_PATH);
-    let bare = empty_path(dir.path());
-    let env = [("AFKD_PLUGIN_INDEX_URL", index.as_str()), ("PATH", &bare)];
-
-    let (out, err, code) = run_env(dir.path(), &["update", "@acme/linear"], &env);
-    assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("@acme/linear: 0.3.1 → 0.4.0"), "{out}");
-    assert!(!ran.exists(), "the old `build` line never ran");
-    let placed = plugins_root(dir.path()).join("@acme/linear");
-    assert_eq!(
-        tree_of(&placed),
-        FINISHED_TREE,
-        "the source tree is gone; what lands is exactly the archive"
-    );
-    assert_eq!(placed_source(dir.path(), "@acme/linear"), template);
-    assert_eq!(
-        (
-            host.hits(INDEX_PATH),
-            host.hits("/releases/afkd-linear.tar.gz")
-        ),
-        (1, 0),
-        "one lookup, and the dead address is never asked"
-    );
-
-    host.stock(
-        &asset,
-        finished_release(dir.path(), "@acme/linear", "0.5.0"),
-    );
-    let (out, err, code) = run_env(dir.path(), &["update", "@acme/linear"], &env);
-    assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("@acme/linear: 0.4.0 → 0.5.0"), "{out}");
-    assert_eq!(
-        host.hits(INDEX_PATH),
-        1,
-        "a finished plugin updates from its recorded template alone"
-    );
-}
-
-#[test]
-fn a_legacy_update_never_follows_the_index_out_of_its_release_directory() {
-    // The bound on that one lookup: an index entry pointing anywhere but the recorded URL's
-    // own release directory — another path on the same host, or another host — is ignored,
-    // the decoy is never fetched, and the recorded source is followed. Here its author now
-    // ships finished at the old address, so the update still advances, from there.
-    if !tar_available() {
-        eprintln!("SKIP: tar is not on PATH");
-        return;
-    }
-    let elsewhere = ReleaseHost::new();
-    for decoy_host in ["same", "other"] {
-        let dir = dir_with_config(NEUTRAL_CONFIG);
-        let host = ReleaseHost::new();
-        let ran = dir.path().join("the build ran");
-        let old = "/releases/linear/afkd-linear.tar.gz";
-        let recorded = host.url(old);
-        plant_legacy(dir.path(), "@acme/linear", "0.3.1", &recorded, &ran);
-        host.stock(old, finished_release(dir.path(), "@acme/linear", "0.4.0"));
-
-        let decoy = format!("/decoy/afkd-linear-{}.tar.gz", platform());
-        let decoy_at = match decoy_host {
-            "same" => &host,
-            _ => &elsewhere,
-        };
-        decoy_at.stock(
-            &decoy,
-            finished_release(dir.path(), "@acme/linear", "0.9.0"),
-        );
-        host.stock_index(&[(
-            "@acme/linear",
-            decoy_at.url("/decoy/afkd-linear-{platform}.tar.gz"),
-        )]);
-        let index = host.url(INDEX_PATH);
-        let env = [("AFKD_PLUGIN_INDEX_URL", index.as_str())];
-
-        let (out, err, code) = run_env(dir.path(), &["update", "@acme/linear"], &env);
-        assert_eq!(code, Some(0), "{decoy_host}: {out}{err}");
-        assert!(
-            out.contains("@acme/linear: 0.3.1 → 0.4.0"),
-            "{decoy_host}: {out}"
-        );
-        assert_eq!(placed_source(dir.path(), "@acme/linear"), recorded);
-        assert!(
-            !ran.exists(),
-            "{decoy_host}: the old `build` line never ran"
-        );
-        assert_eq!(host.hits(INDEX_PATH), 1, "{decoy_host}");
-        assert_eq!(
-            host.hits(&decoy),
-            0,
-            "{decoy_host}: the decoy is never fetched"
-        );
-    }
-    assert_eq!(elsewhere.total(), 0, "the other host is never asked");
-}
-
-#[test]
-fn a_legacy_update_from_a_path_or_git_never_touches_the_index() {
-    // The other half of the bound: a plugin an older afkd installed as source from a path
-    // or a git URL is never looked up, however its manifest reads, so the index cannot hand
-    // a private plugin to whoever later publishes its name. Installing from a path or a git
-    // URL asks it nothing either; only a bare name does.
+fn installing_from_a_path_or_git_never_touches_the_index() {
+    // Installing from a path or a git URL asks the index nothing, so it cannot hand a
+    // private plugin to whoever later publishes its name; only a bare name asks it, once.
     if !git_available() || !tar_available() {
         eprintln!("SKIP: git or tar is not on PATH");
         return;
     }
     let dir = dir_with_config(NEUTRAL_CONFIG);
     let host = ReleaseHost::new();
-    let ran = dir.path().join("the build ran");
     host.stock(
         &format!("/decoy/afkd-linear-{}.tar.gz", platform()),
         finished_release(dir.path(), "@acme/pager", "0.9.0"),
     );
     let decoy = host.url("/decoy/afkd-linear-{platform}.tar.gz");
-    host.stock_index(&[
-        ("@acme/linear", decoy.clone()),
-        ("@acme/jira", decoy.clone()),
-        ("@acme/pager", decoy.clone()),
-    ]);
+    host.stock_index(&[("@acme/pager", decoy)]);
     let index = host.url(INDEX_PATH);
     let env = [("AFKD_PLUGIN_INDEX_URL", index.as_str())];
-
-    let linear = plant_source(
-        dir.path(),
-        "linear",
-        &plugin_manifest("@acme/linear", "0.4.0"),
-    );
-    let jira = plant_source(dir.path(), "jira", &plugin_manifest("@acme/jira", "0.4.0"));
-    git_init_repo(&jira);
-    let jira_url = format!("file://{}", jira.display());
-    plant_legacy(
-        dir.path(),
-        "@acme/linear",
-        "0.3.1",
-        &linear.display().to_string(),
-        &ran,
-    );
-    plant_legacy(dir.path(), "@acme/jira", "0.3.1", &jira_url, &ran);
-
-    let (out, err, code) = run_env(dir.path(), &["update"], &env);
-    assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("@acme/linear: 0.3.1 → 0.4.0"), "{out}");
-    assert!(out.contains("@acme/jira: 0.3.1 → 0.4.0"), "{out}");
-    assert!(!ran.exists(), "the old `build` lines never ran");
-    assert_eq!(host.total(), 0, "neither legacy plugin asked the index");
 
     let pager = plant_source(
         dir.path(),

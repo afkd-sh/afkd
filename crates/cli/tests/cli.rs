@@ -1992,9 +1992,8 @@ fn no_path_validate_resolves_the_home_default_config() {
 #[test]
 fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
     // reference §1.1, §12.2: afkd never reads a v1 `afkd.conf`. A home holding only one fails
-    // every load with one error naming `daemon.afk` — `validate` and the daemon run alike,
-    // and the run seeds no starter config in its place — and the file named outright is
-    // refused by its name. Once `daemon.afk` exists it is the entry, and a leftover
+    // `validate` with one error naming `daemon.afk`, and the file named outright is refused
+    // by its name. Once `daemon.afk` exists it is the entry, and a leftover
     // `top.conf` or `plugins/@s/n.conf` is neither read nor named.
     let home = empty_dir();
     let conf_dir = config_dir_in(home.path());
@@ -2008,36 +2007,30 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
     let entry = conf_dir.join("daemon.afk").display().to_string();
     let rows = |stderr: &str| stderr.lines().filter(|l| l.contains('✗')).count();
 
-    // (a) `validate` on the default path, and (c) the daemon run: one row, naming
-    // `daemon.afk`, and a stopped-early verdict.
-    for verb in [Some("validate"), None] {
-        let mut cmd = match verb {
-            Some(verb) => {
-                let mut cmd = cmd_with_home(&home);
-                cmd.arg(verb);
-                cmd
-            }
-            None => daemon_with_home(&home),
-        };
-        let out = cmd.timeout(Duration::from_secs(30)).assert().code(1);
-        let out = out.get_output();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(rows(&stderr), 1, "{verb:?}: one row in:\n{stderr}");
-        assert!(
-            stderr.contains(&format!(
-                "Main config not found: {entry}  → Create it, or pass a path"
-            )),
-            "{verb:?}: {stderr}"
-        );
-        assert!(
-            stdout.contains(&format!(
-                "✗ {entry}: invalid — 1 error (stopped early; fix and re-run)"
-            )),
-            "{verb:?}: {stdout}"
-        );
-        assert!(!stderr.contains("afkd.conf"), "{verb:?}: {stderr}");
-    }
+    // (a) `validate` on the default path: one row, naming `daemon.afk`, and a stopped-early
+    // verdict.
+    let out = cmd_with_home(&home)
+        .arg("validate")
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .code(1);
+    let out = out.get_output();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(rows(&stderr), 1, "one row in:\n{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Main config not found: {entry}  → Create it, or pass a path"
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "✗ {entry}: invalid — 1 error (stopped early; fix and re-run)"
+        )),
+        "{stdout}"
+    );
+    assert!(!stderr.contains("afkd.conf"), "{stderr}");
 
     // (b) The v1 file named outright is refused by its name.
     let out = cmd_with_home(&home)
@@ -2054,12 +2047,6 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
             v1.display()
         )),
         "{stderr}"
-    );
-
-    // (d) Nothing was seeded beside the v1 file.
-    assert!(
-        !conf_dir.join("daemon.afk").exists(),
-        "no starter config was seeded beside afkd.conf"
     );
 
     std::fs::write(

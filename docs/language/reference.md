@@ -5489,7 +5489,7 @@ The directory-name errors are §1.5's and §1.6's.
 - The entry file's directory is the **config root**. It is package `main`, whatever the directory is called, and every other `.afk` file directly in it is a file of main too.
 - `main` cannot be imported, and no other directory is package main.
 - Only package main holds the `daemon { … }` block (§15.1). Anything else it declares, any package may declare.
-- A first run that finds no config at the default path seeds a commented `daemon.afk` there. It never overwrites one, and seeds nothing while an `afkd.conf` sits in the config directory, so that home fails to load naming `daemon.afk`.
+- A first run that finds no `daemon.afk` at the default path seeds a commented one there, and never overwrites one.
 
 **Errors**
 

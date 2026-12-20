@@ -56,10 +56,6 @@ struct Manifest {
     /// for a conf pack.
     #[serde(default)]
     exec: Option<String>,
-    /// Retired: afkd never builds a plugin. Read only to be noticed, at any value type, so a
-    /// manifest an older afkd placed keeps loading while the install verbs refuse a new one.
-    #[serde(default)]
-    build: Option<serde::de::IgnoredAny>,
 }
 
 /// The one field of a manifest `update` still needs from one this afkd refuses.
@@ -173,9 +169,6 @@ pub struct InstalledPlugin {
     pub dir: PathBuf,
     /// What a config's checker reads of it.
     pub schema: afkd_lang::PluginSchema,
-    /// Whether its manifest still carries the retired `build`: an older afkd installed it as
-    /// source, so `update` may look its name up once to reach the finished release.
-    pub(crate) declares_build: bool,
     /// Its state directory, which a companion's `hello` hands over; `None` until stamped, as
     /// a kind's is.
     pub state_dir: Option<PathBuf>,
@@ -388,7 +381,6 @@ impl Plugins {
             exec,
             dir: dir.to_path_buf(),
             schema: read.schema,
-            declares_build: manifest.build.is_some(),
             state_dir: None,
         });
         Ok(())
@@ -660,10 +652,6 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
             manifest.name
         ));
     }
-    // A plugin arrives finished; a line asking this host to compile it is never run.
-    if manifest.build.is_some() {
-        return Err(BUILD_REFUSAL.to_owned());
-    }
     Ok(ManifestFacts {
         name: manifest.name,
         version: manifest.version,
@@ -672,10 +660,6 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
         source_span: manifest.source.span(),
     })
 }
-
-/// The install verbs' refusal of a manifest declaring the retired `build`.
-pub(crate) const BUILD_REFUSAL: &str = "declares `build`, but afkd never builds a plugin: \
-     publish the finished tree, holding only what it runs, and drop the line";
 
 /// The scope an unscoped plugin is installed under.
 const LOCAL_SCOPE: &str = "@local";
@@ -1118,49 +1102,6 @@ exec = "webui"
         assert!(
             plugins.worker("@acme/kanban.card").is_none(),
             "a trigger is no worker"
-        );
-    }
-
-    #[test]
-    fn a_placed_manifest_still_declaring_build_keeps_loading() {
-        // An older afkd installed plugins as source, `build` line and all. The line is
-        // retired, but a daemon must not lose those plugins before they are updated: a
-        // provider and a conf pack carrying one load, at a string or any other value type,
-        // and say they declare it, so `update` knows they were installed as source.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let legacy = linear_manifest().replace(
-            "exec = \"afkd-linear\"\n",
-            "build = \"cargo build --release --locked\"\nexec = \"target/release/afkd-linear\"\n",
-        );
-        plant(tmp.path(), "linear", &legacy);
-        plant(
-            tmp.path(),
-            "notes",
-            &format!("{}build = [\"make\", \"-j8\"]\n", notes_pack_manifest()),
-        );
-        plant(
-            tmp.path(),
-            "media",
-            &linear_manifest().replacen("name = \"linear\"", "name = \"media\"", 1),
-        );
-        let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        let declares = |name: &str| {
-            plugins
-                .installed()
-                .iter()
-                .find(|plugin| plugin.name == name)
-                .unwrap_or_else(|| panic!("{name} is listed"))
-                .declares_build
-        };
-        assert!(declares("linear") && declares("notes"));
-        assert!(!declares("media"), "a finished manifest declares none");
-        assert_eq!(
-            plugins
-                .trigger("@local/linear.linear")
-                .map(|kind| kind.exec.clone()),
-            Some(tmp.path().join("linear/target/release/afkd-linear")),
-            "a legacy provider's kinds still register at its old exec"
         );
     }
 

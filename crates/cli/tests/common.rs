@@ -1878,7 +1878,7 @@ name = "is_stale"
     .to_owned()
 }
 
-/// A realistic **conf-pack** manifest (ADR-0082 §8): no `exec`, no `build`, no kinds —
+/// A realistic **conf-pack** manifest (ADR-0082 §8): no `exec`, no kinds —
 /// the whole payload is the `.afk` files beside it. Shared for the same reason
 /// [`manifest`] is: `e2e_plugins.rs` hand-places it to check the listing tells the three
 /// shapes apart, and `e2e_install.rs` drives `afk install` over it.

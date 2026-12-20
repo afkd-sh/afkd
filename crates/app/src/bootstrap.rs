@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use afkd_wire::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, RETIRED_ENTRY_FILENAME};
+use afkd_wire::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME};
 
-/// The commented config template, compiled in and written verbatim to `daemon.afk` when
-/// neither it nor a retired v1 `afkd.conf` is there.
+/// The commented config template, compiled in and written verbatim to `daemon.afk` when it is
+/// not there.
 pub(crate) const CONFIG_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/default-config.afk"
@@ -44,15 +44,14 @@ pub fn bootstrap_home() -> Result<(), BootstrapError> {
 }
 
 /// The testable core of [`bootstrap_home`], against an explicit config directory: create
-/// that directory only, never the state or data ones, and seed the template iff neither it
-/// nor a v1 config exists, so a home still holding a v1 config fails its load naming
-/// `daemon.afk` rather than running a starter in its place.
+/// that directory only, never the state or data ones, and seed the template iff `daemon.afk`
+/// is absent.
 pub(crate) fn bootstrap_into(config_dir: &Path) -> Result<(), BootstrapError> {
     create_dir_all(config_dir)?;
 
     // Never clobber the user's file.
     let config_path = config_dir.join(ENTRY_FILENAME);
-    if !config_path.exists() && !config_dir.join(RETIRED_ENTRY_FILENAME).exists() {
+    if !config_path.exists() {
         write_file(&config_path, CONFIG_TEMPLATE.as_bytes())?;
     }
     Ok(())
