@@ -15,7 +15,7 @@ use crate::logtext::{is_format_char, sanitize_console_bytes};
 use crate::secret::Mask;
 use crate::step::RunVerdict;
 use crate::sync::lock;
-use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceSink};
+use crate::trace::{OutSize, TraceEvent, TraceSink};
 
 /// Which standard stream a captured line belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,8 +219,8 @@ impl LogSink for JsonSink {
     }
 }
 
-/// Appends `s` to `out` as a JSON string literal, escaping `"`, `\`, C0 controls, `DEL`
-/// and the Unicode format characters, so the engine needs no serializer.
+/// Appends `s` to `out` as a JSON string literal, escaping `"`, `\`, C0 controls, `DEL` and
+/// the Unicode format characters, the last two of which `serde_json` would write raw.
 ///
 /// The render surfaces drop the format characters; a machine stream escapes them
 /// instead, which keeps it lossless and also makes `sanitize_console_bytes(record) ==
@@ -393,7 +393,7 @@ fn render_event(ev: &TraceEvent) -> String {
                 None => out.push_str("null"),
             }
             out.push_str(",\"kind\":\"");
-            out.push_str(node_kind_str(node.kind));
+            out.push_str(node.kind.as_str());
             out.push_str("\",\"label\":");
             push_json_string(&mut out, &node.label);
             out.push_str(",\"detail\":");
@@ -414,7 +414,7 @@ fn render_event(ev: &TraceEvent) -> String {
             out.push_str("{\"ev\":\"closed\",\"id\":");
             out.push_str(&id.to_string());
             out.push_str(",\"status\":\"");
-            out.push_str(node_status_str(*status));
+            out.push_str(status.as_str());
             out.push_str("\",\"elapsed_ms\":");
             out.push_str(&elapsed_ms.to_string());
             out.push_str(",\"out\":");
@@ -450,41 +450,6 @@ fn render_event(ev: &TraceEvent) -> String {
         }
     }
     out
-}
-
-/// The lowercase wire name of a [`NodeKind`], shared by the wire and `trace.jsonl`.
-fn node_kind_str(kind: NodeKind) -> &'static str {
-    match kind {
-        NodeKind::Workflow => "workflow",
-        NodeKind::Agent => "agent",
-        NodeKind::Cmd => "cmd",
-        NodeKind::Tool => "tool",
-        NodeKind::Sandbox => "sandbox",
-        NodeKind::Worktree => "worktree",
-        NodeKind::Queue => "queue",
-        NodeKind::QueueWait => "queue_wait",
-        NodeKind::Unqueue => "unqueue",
-        NodeKind::Guard => "guard",
-        NodeKind::Parallel => "parallel",
-        NodeKind::Repeat => "repeat",
-        NodeKind::Sleep => "sleep",
-        NodeKind::Fs => "fs",
-        NodeKind::Lifecycle => "lifecycle",
-        NodeKind::Http => "http",
-        NodeKind::Call => "call",
-    }
-}
-
-/// The lowercase wire name of a terminal [`NodeStatus`]; `Running` is never emitted at
-/// close.
-fn node_status_str(status: NodeStatus) -> &'static str {
-    match status {
-        NodeStatus::Ok => "ok",
-        NodeStatus::Failed => "failed",
-        NodeStatus::Skipped => "skipped",
-        NodeStatus::Killed => "killed",
-        NodeStatus::Running => "running",
-    }
 }
 
 /// Renders an optional [`OutSize`] as `null` or its tagged object: `{"lines":N}`,
@@ -785,7 +750,7 @@ mod tests {
     use super::*;
     use crate::logclock::StampTime;
     use crate::testutil::RecordingSink;
-    use crate::trace::{TraceHandle, TraceNode};
+    use crate::trace::{NodeKind, NodeStatus, TraceHandle, TraceNode};
     use std::panic::AssertUnwindSafe;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::{AtomicU16, Ordering};

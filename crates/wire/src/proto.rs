@@ -1,7 +1,7 @@
 //! The `afk top` wire protocol: a versioned, newline-delimited JSON codec, pure (no I/O,
-//! no engine coupling) so the engine stays serializer-free and the wire contract is
-//! round-trip-tested in one place (ADR-0060). The socket side is `afkd_app::host`, the
-//! client `afkd_client::top`.
+//! no engine coupling), so its mirror types keep the wire contract apart from the engine's
+//! types and it is round-trip-tested in one place (ADR-0060). The socket side is
+//! `afkd_app::host`, the client `afkd_client::top`.
 //!
 //! Two phases: the [`Handshake`], tagged on `afkd`, and the streaming [`Frame`], tagged on
 //! `type`. Unknown types and tags decode to `Unknown` catch-alls and unknown fields are

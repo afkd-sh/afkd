@@ -1,6 +1,7 @@
 //! The engine↔wire trace mapping, both ways: the daemon maps each engine trace event to its
 //! wire mirror before it frames it, and a client maps the frame back to the engine event its
-//! dashboard folds. The engine stays serializer-free, so the mirror types are [`crate::proto`]'s.
+//! dashboard folds. The mirror types are [`crate::proto`]'s, so the wire contract stays apart
+//! from the engine's types.
 
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{

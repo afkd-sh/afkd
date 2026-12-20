@@ -1,8 +1,10 @@
 //! Offline read-back of a run's tree from its `trace.jsonl`: each line parsed into an engine
 //! [`TraceEvent`] and replayed through [`afkd_engine::narrate::replay`] under the root the
 //! file's `began` record names, so the offline tree is the narration the run wrote and a
-//! truncated file degrades by the narration's own rules. The reader lives here because the
-//! engine is serializer-free; the engine's writer's JSON shape is the read contract.
+//! truncated file degrades by the narration's own rules. The reader lives here beside the run
+//! paths and run listing it resolves ([`crate::paths`], [`crate::runs`]); the engine writer's
+//! JSON shape is the read contract, with node kind and status names read through the engine's
+//! own `FromStr`.
 
 use std::fmt;
 use std::io;
@@ -341,7 +343,7 @@ fn trace_line_to_engine(line: &str) -> Option<TraceEvent> {
             node: TraceNode {
                 id,
                 parent,
-                kind: kind_from_str(&kind),
+                kind: kind.parse().unwrap_or(NodeKind::Cmd),
                 label,
                 detail,
             },
@@ -357,7 +359,7 @@ fn trace_line_to_engine(line: &str) -> Option<TraceEvent> {
             tokens,
         } => TraceEvent::Closed {
             id,
-            status: status_from_str(&status),
+            status: status.parse().unwrap_or(NodeStatus::Failed),
             elapsed_ms,
             out: out.map(out_from_jsonl),
             cost,
@@ -368,42 +370,6 @@ fn trace_line_to_engine(line: &str) -> Option<TraceEvent> {
         JsonlEvent::Said { parent, text } => TraceEvent::Said { parent, text },
         JsonlEvent::Failed { id, error } => TraceEvent::Failed { id, error },
     })
-}
-
-/// The lowercase wire name of a node kind; an unknown one degrades to `Cmd`.
-fn kind_from_str(kind: &str) -> NodeKind {
-    match kind {
-        "workflow" => NodeKind::Workflow,
-        "agent" => NodeKind::Agent,
-        "tool" => NodeKind::Tool,
-        "sandbox" => NodeKind::Sandbox,
-        "worktree" => NodeKind::Worktree,
-        "queue" => NodeKind::Queue,
-        "queue_wait" => NodeKind::QueueWait,
-        "unqueue" => NodeKind::Unqueue,
-        "guard" => NodeKind::Guard,
-        "parallel" => NodeKind::Parallel,
-        "repeat" => NodeKind::Repeat,
-        "sleep" => NodeKind::Sleep,
-        "fs" => NodeKind::Fs,
-        "lifecycle" => NodeKind::Lifecycle,
-        "http" => NodeKind::Http,
-        "call" => NodeKind::Call,
-        // `cmd`, and an unknown kind.
-        _ => NodeKind::Cmd,
-    }
-}
-
-/// The lowercase wire name of a node status; an unknown one degrades to `Failed`.
-fn status_from_str(status: &str) -> NodeStatus {
-    match status {
-        "ok" => NodeStatus::Ok,
-        "skipped" => NodeStatus::Skipped,
-        "killed" => NodeStatus::Killed,
-        "running" => NodeStatus::Running,
-        // `failed`, and an unknown status.
-        _ => NodeStatus::Failed,
-    }
 }
 
 /// Maps a decoded [`JsonlOut`] to the engine's [`OutSize`].

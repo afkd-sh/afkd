@@ -87,6 +87,104 @@ pub enum NodeStatus {
     Running,
 }
 
+/// A name `trace.jsonl` held that is no node kind or status.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown trace node name `{0}`")]
+pub struct ParseNodeNameError(pub String);
+
+impl NodeKind {
+    /// The name the kind is written as in `trace.jsonl` and read back by its `FromStr`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Workflow => "workflow",
+            Self::Agent => "agent",
+            Self::Cmd => "cmd",
+            Self::Tool => "tool",
+            Self::Sandbox => "sandbox",
+            Self::Worktree => "worktree",
+            Self::Queue => "queue",
+            Self::QueueWait => "queue_wait",
+            Self::Unqueue => "unqueue",
+            Self::Guard => "guard",
+            Self::Parallel => "parallel",
+            Self::Repeat => "repeat",
+            Self::Sleep => "sleep",
+            Self::Fs => "fs",
+            Self::Lifecycle => "lifecycle",
+            Self::Http => "http",
+            Self::Call => "call",
+        }
+    }
+}
+
+impl std::str::FromStr for NodeKind {
+    type Err = ParseNodeNameError;
+
+    /// Reads a kind from its [`as_str`](NodeKind::as_str) name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseNodeNameError`] for a name that `as_str` never gives.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "workflow" => Ok(Self::Workflow),
+            "agent" => Ok(Self::Agent),
+            "cmd" => Ok(Self::Cmd),
+            "tool" => Ok(Self::Tool),
+            "sandbox" => Ok(Self::Sandbox),
+            "worktree" => Ok(Self::Worktree),
+            "queue" => Ok(Self::Queue),
+            "queue_wait" => Ok(Self::QueueWait),
+            "unqueue" => Ok(Self::Unqueue),
+            "guard" => Ok(Self::Guard),
+            "parallel" => Ok(Self::Parallel),
+            "repeat" => Ok(Self::Repeat),
+            "sleep" => Ok(Self::Sleep),
+            "fs" => Ok(Self::Fs),
+            "lifecycle" => Ok(Self::Lifecycle),
+            "http" => Ok(Self::Http),
+            "call" => Ok(Self::Call),
+            _ => Err(ParseNodeNameError(s.to_owned())),
+        }
+    }
+}
+
+impl NodeStatus {
+    /// The name the status is written as in `trace.jsonl` and read back by its `FromStr`;
+    /// `Running` is never written at close.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+            Self::Killed => "killed",
+            Self::Running => "running",
+        }
+    }
+}
+
+impl std::str::FromStr for NodeStatus {
+    type Err = ParseNodeNameError;
+
+    /// Reads a status from its [`as_str`](NodeStatus::as_str) name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseNodeNameError`] for a name that `as_str` never gives.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "ok" => Ok(Self::Ok),
+            "failed" => Ok(Self::Failed),
+            "skipped" => Ok(Self::Skipped),
+            "killed" => Ok(Self::Killed),
+            "running" => Ok(Self::Running),
+            _ => Err(ParseNodeNameError(s.to_owned())),
+        }
+    }
+}
+
 /// The size of a node's output, shown in the tree's `OUT` column; `None` for a node with
 /// no output of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,7 +503,102 @@ impl TraceSink for MaskedTrace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use std::sync::Mutex;
+
+    #[test]
+    fn every_node_kind_and_status_name_reads_back_as_itself() {
+        // Name every kind with no wildcard, so a new kind does not build until it is listed
+        // below.
+        let _ = |kind: NodeKind| match kind {
+            NodeKind::Workflow
+            | NodeKind::Agent
+            | NodeKind::Cmd
+            | NodeKind::Tool
+            | NodeKind::Sandbox
+            | NodeKind::Worktree
+            | NodeKind::Queue
+            | NodeKind::QueueWait
+            | NodeKind::Unqueue
+            | NodeKind::Guard
+            | NodeKind::Parallel
+            | NodeKind::Repeat
+            | NodeKind::Sleep
+            | NodeKind::Fs
+            | NodeKind::Lifecycle
+            | NodeKind::Http
+            | NodeKind::Call => {}
+        };
+        let kinds = [
+            NodeKind::Workflow,
+            NodeKind::Agent,
+            NodeKind::Cmd,
+            NodeKind::Tool,
+            NodeKind::Sandbox,
+            NodeKind::Worktree,
+            NodeKind::Queue,
+            NodeKind::QueueWait,
+            NodeKind::Unqueue,
+            NodeKind::Guard,
+            NodeKind::Parallel,
+            NodeKind::Repeat,
+            NodeKind::Sleep,
+            NodeKind::Fs,
+            NodeKind::Lifecycle,
+            NodeKind::Http,
+            NodeKind::Call,
+        ];
+        for kind in kinds {
+            assert_eq!(kind.as_str().parse(), Ok(kind), "{kind:?}");
+        }
+        assert_eq!(
+            kinds
+                .iter()
+                .map(|k| k.as_str())
+                .collect::<BTreeSet<_>>()
+                .len(),
+            kinds.len(),
+            "each kind has its own name"
+        );
+
+        // Name every status with no wildcard, so a new status does not build until it is
+        // listed below.
+        let _ = |status: NodeStatus| match status {
+            NodeStatus::Ok
+            | NodeStatus::Failed
+            | NodeStatus::Skipped
+            | NodeStatus::Killed
+            | NodeStatus::Running => {}
+        };
+        let statuses = [
+            NodeStatus::Ok,
+            NodeStatus::Failed,
+            NodeStatus::Skipped,
+            NodeStatus::Killed,
+            NodeStatus::Running,
+        ];
+        for status in statuses {
+            assert_eq!(status.as_str().parse(), Ok(status), "{status:?}");
+        }
+        assert_eq!(
+            statuses
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<BTreeSet<_>>()
+                .len(),
+            statuses.len(),
+            "each status has its own name"
+        );
+
+        assert_eq!(
+            "quantum".parse::<NodeKind>(),
+            Err(ParseNodeNameError("quantum".to_owned()))
+        );
+        assert_eq!(
+            "".parse::<NodeStatus>(),
+            Err(ParseNodeNameError(String::new()))
+        );
+    }
 
     #[test]
     fn one_event_of_each_variant_round_trips_through_serde_json() {

@@ -2,7 +2,8 @@
 //! daemon always hosts, a broadcasting [`Reporter`] and [`LogSink`] fanning events and
 //! child lines out to every attached client, and a mux funnelling every client's commands
 //! into the one control receiver the supervisor selects on. Here, over the pure
-//! [`afkd_wire::proto`] codec, so the engine stays serializer-free.
+//! [`afkd_wire::proto`] codec, whose mirror types keep the wire contract apart from the
+//! engine's.
 //!
 //! Two transports, one [`handle_connection`]: the per-home `0600` socket trusts its
 //! directory and welcomes with `auth: none`; the optional TCP listener requires a password,
