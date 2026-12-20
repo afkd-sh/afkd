@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.3
+// `with fs.lock(…)` in a directory that is not there cannot open its lock file: the run fails
+// at the `with`.
+import "afkd"; import "svc:manual"; import "std:fs"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    build()
+    $ echo never
+  }
+}
+
+build :: proc() {
+  with fs.lock("gone 日本/build.lock") { }
+}

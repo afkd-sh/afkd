@@ -1,0 +1,18 @@
+// case: run
+// spec: 14.15
+// `math.abs` of the least `int` has no `int` to give, so it fails the run. The least `int` is
+// made inside a proc, so no load error stops it.
+import "afkd"; import "svc:manual"; import "std:math"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    least()
+    $ echo never
+  }
+}
+
+least :: proc() {
+  x := -9_223_372_036_854_775_807 - 1
+  _ = math.abs(x)
+}

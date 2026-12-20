@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.6
+// An `afkd` call with a `timeout` below zero fails the run before it asks any daemon. The
+// name and the duration come from parameters, so no load error stops it.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    stop_for("gone ✓", 0s - 1s)
+    $ echo never
+  }
+}
+
+stop_for :: proc(name: str, t: duration) {
+  _ = afkd.stop(name, wait=true, timeout=t)
+}

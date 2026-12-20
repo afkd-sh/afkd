@@ -1,0 +1,2 @@
+before — 日本 ✓
+fail: daemon.afk:16: time.sleep's duration cannot be negative

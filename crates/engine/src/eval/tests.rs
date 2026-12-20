@@ -9683,6 +9683,24 @@ $ echo #{env.get(empty) ?? "fallback ünï"}"##,
 }
 
 #[test]
+fn env_get_of_a_non_unicode_value_faults() {
+    // A run case reads the real environment and cannot set a value that is not UTF-8
+    // (§14.5). The variable is this test's own, so no other test reads it.
+    use std::os::unix::ffi::OsStringExt;
+    let name = "AFKD_EVAL_NON_UNICODE_2C9E";
+    std::env::set_var(name, std::ffi::OsString::from_vec(vec![b'o', b'k', 0xFF]));
+    let h = Harness::new(&format!("env.get(\"{name}\")\n$ echo never"), "");
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "env.get",
+            &format!("the environment variable {name} is not valid unicode")
+        )
+    );
+    assert_eq!(h.commands.seen(), [] as [String; 0]);
+}
+
+#[test]
 fn time_sleep_waits_on_the_clock() {
     let mut h = Harness::new("time.sleep(90s)\n$ echo woke", "");
     h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);

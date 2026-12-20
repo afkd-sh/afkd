@@ -2755,7 +2755,11 @@ static FUNCTIONS: &[StdFn] = &[
     .giving(
         "A whole number from `from` up to but not including `to`, each as likely as any \
          other.",
-    ),
+    )
+    .faulting(&[
+        "<fn>: to <to> is not above from <from>",
+        "<fn>: the random source failed: <why>",
+    ]),
     fun(
         Some(RND),
         "float",
@@ -2763,7 +2767,8 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Float),
         "a number from `0.0` up to but not including `1.0`",
     )
-    .giving("A number from `0.0` up to but not including `1.0`."),
+    .giving("A number from `0.0` up to but not including `1.0`.")
+    .faulting(&["<fn>: the random source failed: <why>"]),
     fun(
         Some(RND),
         "uuid_v4",
@@ -2771,7 +2776,8 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Str),
         "a random version 4 UUID, lowercase and hyphenated",
     )
-    .giving("A random version 4 UUID, 36 lowercase characters in hyphenated groups."),
+    .giving("A random version 4 UUID, 36 lowercase characters in hyphenated groups.")
+    .faulting(&["<fn>: the random source failed: <why>"]),
     // §14.21
     loads(
         fun(
@@ -3334,6 +3340,26 @@ mod tests {
                 "fs.lock: could not open <path>: <reason>",
                 "stopped while waiting on lock <path>"
             ]
+        );
+    }
+
+    #[test]
+    fn rnd_names_its_faults() {
+        let faults = |name| lookup(Some("rnd"), name).unwrap().fault_messages();
+        assert_eq!(
+            faults("int"),
+            [
+                "rnd.int: to <to> is not above from <from>",
+                "rnd.int: the random source failed: <why>"
+            ]
+        );
+        assert_eq!(
+            faults("float"),
+            ["rnd.float: the random source failed: <why>"]
+        );
+        assert_eq!(
+            faults("uuid_v4"),
+            ["rnd.uuid_v4: the random source failed: <why>"]
         );
     }
 

@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.8
+// `time.add` of a duration that moves the time past the year 9999 fails the run. The time
+// and the duration come from parameters, so no load error stops it.
+import "afkd"; import "svc:manual"; import "std:time"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    later(time.from_unix(253_402_207_200), 1s)
+    $ echo never
+  }
+}
+
+later :: proc(t: time.Time, d: duration) {
+  _ = time.add(t, d)
+}

@@ -1836,8 +1836,9 @@ daemon {
   `nil` written as the value, which binds deliberately unauthenticated, and `afk lint`
   reports it — anyone who can reach the address can attach, and afkd speaks plaintext either way.
   Nothing computed opens the endpoint: a password that is `nil` at load (an unset variable,
-  a constant) is an error naming the variable, and so is a `nil` written into the value, as
-  in `env.get("AFKD_PASSWORD") ?? nil`, whatever the environment holds.
+  a constant) is an error, naming the variable when the password reads one, and so is a
+  `nil` written into the value, as in `env.get("AFKD_PASSWORD") ?? nil`, whatever the
+  environment holds.
 - An empty password is an error, written, held by a constant or read from a variable that is
   set but empty. `password none` is an error whose hint writes `password nil`, and a quoted
   `password "none"` is an ordinary four-letter password.

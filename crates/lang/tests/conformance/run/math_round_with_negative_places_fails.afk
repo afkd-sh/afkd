@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.15
+// `math.round` with `places` below zero fails the run. Places computed at run time are no
+// load error.
+import "afkd"; import "svc:manual"; import "std:math"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    to_places(0 - 1)
+    $ echo never
+  }
+}
+
+to_places :: proc(places: int) {
+  _ = math.round(2.5, places=places)
+}

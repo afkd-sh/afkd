@@ -1,0 +1,2 @@
+before — 日本 ✓
+fail: daemon.afk:16: net.http_get's timeout cannot be negative

@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.17
+// `net.http_get` with a timeout below zero fails the run before any request is sent. A
+// duration computed at run time is no load error.
+import "afkd"; import "svc:manual"; import "std:net"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    get(0s - 1s)
+    $ echo never
+  }
+}
+
+get :: proc(t: duration) {
+  _ = net.http_get("http://127.0.0.1:1/日本", timeout=t)
+}

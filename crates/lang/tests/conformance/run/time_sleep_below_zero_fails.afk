@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.8
+// `time.sleep` of a duration below zero fails the run at its statement. A duration computed
+// at run time is no load error.
+import "afkd"; import "svc:manual"; import "std:time"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    nap(0s - 1s)
+    $ echo never
+  }
+}
+
+nap :: proc(d: duration) {
+  time.sleep(d)
+}

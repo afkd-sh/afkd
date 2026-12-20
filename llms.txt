@@ -1486,11 +1486,11 @@ The daemon's settings are the `daemon` block of `package main`.
 - `listen` without `password` is an error. `password nil`, the literal `nil` written as
   the value, binds deliberately unauthenticated, which `afk lint` reports. Nothing computed
   opens the endpoint: a password that is `nil` at load (an unset variable, a constant) is
-  an error naming the variable, and so is a `nil` written into the value
-  (`env.get("AFKD_PASSWORD") ?? nil`), whatever the environment holds. An empty password
-  is an error, `password none` is an error whose hint writes `password nil`, and a quoted
-  `password "none"` is an ordinary password. afkd speaks plaintext either way. The daemon
-  binds its endpoint once, at startup.
+  an error, naming the variable when the password reads one, and so is a `nil` written into
+  the value (`env.get("AFKD_PASSWORD") ?? nil`), whatever the environment holds. An empty
+  password is an error, `password none` is an error whose hint writes `password nil`, and a
+  quoted `password "none"` is an ordinary password. afkd speaks plaintext either way. The
+  daemon binds its endpoint once, at startup.
 - The port defaults to **8788** on both ends: `listen "0.0.0.0"` binds `0.0.0.0:8788`,
   and `afk @198.51.100.39 top` dials `198.51.100.39:8788`. An IPv6 address takes
   brackets for an explicit port. A client address may be a DNS name (`afk @orion top`),

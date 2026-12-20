@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.6
+// A call that waits on the service whose slot is running would wait on itself: the run fails.
+// The name comes through a parameter, so no load error stops it.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo before — 日本 ✓
+    stop_and_wait(run.service)
+    $ echo never
+  }
+}
+
+stop_and_wait :: proc(name: str) {
+  _ = afkd.stop(name, wait=true)
+}

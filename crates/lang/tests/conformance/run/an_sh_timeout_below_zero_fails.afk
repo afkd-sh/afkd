@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.2
+// An `sh` timeout below zero is no deadline: the run fails at the call, before a shell starts.
+// A duration computed at run time is no load error.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    go(0s - 1s)
+    $ echo never
+  }
+}
+
+go :: proc(t: duration) {
+  _ = sh("true", timeout=t)
+}

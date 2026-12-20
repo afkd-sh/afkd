@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.2
+// An `exec` timeout below zero is no deadline: the run fails at the call, before anything
+// starts. A duration computed at run time is no load error.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    go(0s - 1s)
+    $ echo never
+  }
+}
+
+go :: proc(t: duration) {
+  _ = exec([ "true" ], timeout=t)
+}

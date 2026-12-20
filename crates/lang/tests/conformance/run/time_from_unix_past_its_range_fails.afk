@@ -1,0 +1,17 @@
+// case: run
+// spec: 14.8
+// `time.from_unix` takes seconds from -377705023201 to 253402207200, the years 0000 to 9999:
+// one past the top fails the run. Seconds computed at run time are no load error.
+import "afkd"; import "svc:manual"; import "std:time"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo before — 日本 ✓
+    at(253_402_207_201)
+    $ echo never
+  }
+}
+
+at :: proc(seconds: int) {
+  _ = time.from_unix(seconds)
+}

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.2, 6.7
+// spec: 18.2, 18.4, 6.7
 // A script's main takes no type parameters: it is called once, with nothing to read its
 // types from.
 import "std:io"

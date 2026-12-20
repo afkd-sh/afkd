@@ -1,0 +1,2 @@
+before — 日本 ✓
+fail: daemon.afk:16: afkd.stop cannot wait on the running service

@@ -7730,6 +7730,7 @@ main :: proc() {
 - `rnd.int() cannot run at load: its value is only known at run time`, for a call in a constant, a setting or a parameter's default. Hint: `a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.int in a slot`. A proc called at load that calls one is `roll() cannot run at load: it reaches rnd.int at <file>:<line>`.
 - `unknown name "uuid_v4"`, for a bare `uuid_v4()`. Hint: `uuid_v4 is in std:rnd: rnd.uuid_v4`, with the file's `as` name for `std:rnd`.
 - `rnd is not imported in this file` (§12.5).
+- Fails the run: `rnd.int: to <to> is not above from <from>`, for a `to` at or below `from`; and `rnd.int: the random source failed: <why>`, and the same for `rnd.float` and `rnd.uuid_v4`, for a source that cannot be read.
 
 ### 14.21 `fn`
 
@@ -8194,7 +8195,7 @@ daemon_block = 'daemon' body                                 (§5.3)
 - **One, in main.** A config has at most one `daemon` block, at the top level of a file of package main. It is a settings body, not a declaration, and it stands after the file's imports like a declaration (§12.4).
 - **`listen`** binds one numeric address: a port left out is `8788`, and an IPv6 address takes brackets for an explicit port, `[::1]:9000`. A host name is not resolved: the daemon starts without its TCP endpoint and prints why. The endpoint is bound once, at startup; a reload notices a changed `listen` or `password` and says so, and only a restart of afkd binds the new one.
 - **`listen` needs a `password`.** The one way to bind without one is `password nil`, the literal `nil` written as the value, which opens the endpoint unauthenticated, and which `afk lint` reports (`password-nil`).
-- **Nothing computed opens the endpoint.** A `password` that is `nil` at load, a `str?` constant or an `env.get` of an unset variable, is an error naming the variable, and so is a `nil` written into the value, as in `env.get("AFKD_PASSWORD") ?? nil`, whatever the environment holds.
+- **Nothing computed opens the endpoint.** A `password` that is `nil` at load, a `str?` constant or an `env.get` of an unset variable, is an error, which names the variable when the password reads one and is otherwise `password is nil at load`. So is a `nil` written into the value, as in `env.get("AFKD_PASSWORD") ?? nil`, whatever the environment holds.
 - **An empty password** is an error, written, held by a constant, or read from a variable that is set but empty. `password none` is an error whose hint writes `nil`, and `password "none"` is an ordinary password of four letters.
 - **`runs_dir`** moves every service's runs. After a reload that changes it, a stopped service writes its next run under the new root once it is started, and a running one restarts on it as soon as it has no run in flight, a run in flight finishing under the old root.
 
@@ -8217,7 +8218,9 @@ daemon {
 - `password takes a str or nil, not none`, with the note `password nil binds the TCP endpoint unauthenticated, and a quoted "none" is a literal password`. Hint: `write nil`.
 - `a computed password cannot be nil`, with the note `only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint`. Hint: `set the variable the password reads and drop the ?? nil, or write password nil to bind unauthenticated`.
 - `password is nil: AFKD_PASSWORD is unset`, with the same note. Hint: `set AFKD_PASSWORD, or write password nil to bind unauthenticated`.
-- `password is empty`. Hint: `set a non-empty password, or password nil to bind unauthenticated`.
+- `password is nil at load`, for a `nil` that reads no environment variable, such as a `str?` constant, with the same note. Hint: `set a password, or write password nil to bind unauthenticated`.
+- `password is empty`, for a password written or held empty. Hint: `set a non-empty password, or password nil to bind unauthenticated`.
+- `password is empty: AFKD_PASSWORD is set but empty`, for a variable that is set but empty, with `password is empty`'s hint.
 - `runs_dir takes an absolute path, not "runs"`. Hint: `start it with /; a relative path, "." included, is an error here`.
 - `unknown setting "<key>" for daemon`. Hint: `did you mean "listen"?`, or `its settings are runs_dir, listen or password`.
 - Warning: `password nil binds the TCP endpoint unauthenticated`, with the note `anyone who reaches the listen address controls afkd`. Hint: `restrict listen to a trusted address, or set a password`.
@@ -8553,6 +8556,7 @@ afk ~/Desktop/do_something.afk feature/x     # or ./do_something.afk feature/x
 - `main` takes no run. The run's scratch directory is `$AFKD_SCRATCH_DIR` in every command and agent (§18.3).
 - `args` holds every word after the file's path on the command line, verbatim: flags, `-v` among them, `@` words and empty words included. Only `-v` and `--log-format` may come before the path (§18.3).
 - A script whose `main` takes nothing refuses words after its path, so a mistyped call is not silently ignored. It exits 1 before its first statement with `afk: <file> takes no arguments, given <n>`.
+- `main` takes no type parameters, `main[T] :: proc()`: it is called once, with nothing to read them from.
 - `main` returns nothing. Its parameter takes no default, no `~` and no `mut`: nothing calls `main` with a variable for it to change, and a script changes a copy of `args` in a local, `mut words := args`.
 
 ### 18.3 The run
@@ -8619,6 +8623,8 @@ main :: proc() {
 - `a script cannot declare a queue` and `a script cannot declare a daemon block`, at the queue's name or at `daemon`.
 - `a script's main takes no run`, at `main`, for a `main` with an `afkd.Run` parameter, with the note `the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line`. Hint: `write main :: proc(args: list[str])`, or `write main :: proc()` when the run is its only parameter.
 - `a script's main takes () or (args: list[str])`, at `main`, for any other signature. Hint: `write main :: proc()` for a `main` that declares no parameter, else `write main :: proc(args: list[str])`.
+- `main takes no type parameters`, at the brackets after `main`. Hint: `remove the brackets after main`.
+- `an agent runs unconfined only when the config says so`, at the agent's name in an agent call `main` reaches outside every `jailed` block, with the note `reached from the script's main (kiwi.afk:6)`. Hint: `` put `jailed unconfined { … }`, or another jail, around the call `` (§8.2).
 - `a script cannot name the service <name>, which it skips`, at the name, for code outside the services that names one, when a file with `main` and services runs by hand. Hint: `name it from a service's code, or delete main to make this file a daemon config`.
 - `session=Per_Item needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afk:9), and a script claims nothing`. Hint: `write session=Shared, or make a session with claude.session(…)`, or `write session=Shared` for a plugin kind.
 
