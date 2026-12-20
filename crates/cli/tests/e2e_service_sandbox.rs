@@ -670,6 +670,35 @@ fn wait_idle(home: &std::path::Path, name: &str) {
     }
 }
 
+/// Waits for the daemon log to hold `service NAME: armed` exactly `times` times, the log shown
+/// if it never does. The daemon writes the line only after the service's `on_start` has ended
+/// clean, which makes it the edge that says a restart took effect: the row before it may still be
+/// the old one.
+fn wait_armed(home: &std::path::Path, name: &str, times: usize) {
+    let line = format!("service {name}: armed");
+    let armed = || {
+        std::fs::read_to_string(daemon_log(home))
+            .unwrap_or_default()
+            .matches(&line)
+            .count()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while armed() < times {
+        let said = std::fs::read_to_string(daemon_log(home)).unwrap_or_default();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "`{line}` never reached {times} lines:\n{said}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let said = std::fs::read_to_string(daemon_log(home)).unwrap_or_default();
+    assert_eq!(
+        said.matches(&line).count(),
+        times,
+        "`{line}` was written more than {times} times:\n{said}"
+    );
+}
+
 /// The daemon log holds no `on_start` fault and no `bwrap` line.
 fn assert_no_jail_crash(home: &std::path::Path) {
     let said = std::fs::read_to_string(daemon_log(home)).unwrap_or_default();
@@ -696,6 +725,7 @@ fn a_sandboxed_on_start_runs_where_the_service_has_never_run_and_leaves_no_dir()
     );
 
     wait_idle(home, "hold");
+    wait_armed(home, "hold", 1);
     assert_no_jail_crash(home);
     assert!(
         !runs_root(home).join("hold").exists(),
@@ -709,12 +739,10 @@ fn a_sandboxed_on_start_runs_where_the_service_has_never_run_and_leaves_no_dir()
         "the restart; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // Idle may still be the row of the service before the restart, so it is held through a
-    // settle, not read once.
+    // The restart's `on_start` has ended once the second `armed` line is written. The row is
+    // then waited for, never read once: a poll in flight reads `checking`.
+    wait_armed(home, "hold", 2);
     wait_idle(home, "hold");
-    std::thread::sleep(Duration::from_secs(1));
-    let row = status_row_of(home, "hold");
-    assert!(row.contains("idle"), "{row:?}");
     assert_no_jail_crash(home);
     assert!(
         !runs_root(home).join("hold").exists(),
