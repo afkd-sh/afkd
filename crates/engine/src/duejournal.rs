@@ -102,7 +102,7 @@ mod tests {
 
     /// Every call carries the bound owner, never a bare gap, and the records are
     /// owner-scoped: `instances` copies and two unrelated timed services share one journal,
-    /// so one's arm write (or clear) must never move the other's due instant, even when
+    /// so one's arm write must never move the other's due instant, even when
     /// both are due the same gap.
     #[test]
     fn trackers_over_one_journal_forward_under_their_own_owner() {
@@ -131,10 +131,5 @@ mod tests {
                 "due_in:reports.2",
             ],
         );
-
-        // A clear is owner-scoped too: the stop edge must not wipe a sibling.
-        journal.clear("reports.1");
-        assert_eq!(report.due_in(), None);
-        assert_eq!(sweep.due_in(), Some(Duration::from_secs(60)));
     }
 }

@@ -1183,92 +1183,98 @@ mod tests {
     }
 
     #[test]
-    fn written_scalars_are_afk_literals() {
-        assert_eq!(written(&Val::Int(-7)), "-7");
-        assert_eq!(written(&floats(&[0.5])[0]), "0.5");
-        assert_eq!(written(&Val::Bool(true)), "true");
-        assert_eq!(written(&Val::Nil), "nil");
-        assert_eq!(written(&Val::Duration(90 * 60_000)), "90m");
-        assert_eq!(written(&Val::Duration(1500)), "1500ms");
-        assert_eq!(written(&Val::Str("origin".to_owned())), "\"origin\"");
-    }
-
-    #[test]
-    fn written_strings_escape_what_a_literal_escapes() {
-        let text = |s: &str| written(&Val::Str(s.to_owned()));
-        assert_eq!(text("say \"hi\""), r#""say \"hi\"""#);
-        assert_eq!(text(r"C:\tmp"), r#""C:\\tmp""#);
-        assert_eq!(text("a\nb\tc"), r#""a\nb\tc""#);
-        assert_eq!(text("#{x} # {y}"), "\"##{x} # {y}\"");
-    }
-
-    #[test]
-    fn written_unicode_and_wide_text_are_kept_whole() {
-        let text = |s: &str| written(&Val::Str(s.to_owned()));
-        assert_eq!(text("Zoë — 日本語 ✓ 🔌"), "\"Zoë — 日本語 ✓ 🔌\"");
+    fn written_writes_each_value_as_its_afk_literal() {
+        let text = |s: &str| Val::Str(s.to_owned());
         let wide = "あ".repeat(300);
-        assert_eq!(text(&wide), format!("\"{wide}\""));
-    }
-
-    #[test]
-    fn written_lists_nest_and_elide_the_maps_inside() {
-        assert_eq!(written(&Val::List(Vec::new())), "[ ]");
-        let nested = Val::List(vec![
-            Val::Int(1),
-            Val::List(texts(&["a", "日本"])),
-            Val::List(Vec::new()),
-        ]);
-        assert_eq!(written(&nested), "[ 1, [ \"a\", \"日本\" ], [ ] ]");
         let header = Val::Map(BTreeMap::from([(
             "Authorization".to_owned(),
-            Val::Str("Bearer s3cret".to_owned()),
+            text("Bearer s3cret"),
         )]));
-        let mixed = Val::List(vec![Val::Int(1), header.clone(), Val::Nil]);
-        assert_eq!(written(&mixed), "[ 1, {…}, nil ]");
-        assert_eq!(written(&header), "{…}");
-        assert!(!written(&mixed).contains("s3cret"));
-    }
-
-    #[test]
-    fn written_members_results_and_procs_use_their_written_names() {
-        let member = Val::Member(Box::new(MemberVal {
-            name: "Failed".to_owned(),
-            values: vec![Val::Str("red".to_owned()), Val::Int(101)],
-        }));
-        assert_eq!(written(&member), "Failed(\"red\", 101)");
-        assert_eq!(written(&Val::Ok(Box::new(Val::Int(1)))), "Ok(1)");
-        assert_eq!(
-            written(&Val::Err(Box::new(Val::Str("no".to_owned())))),
-            "Err(\"no\")"
-        );
-        assert_eq!(written(&Val::Proc("add::on_run::ag".to_owned())), "ag");
-        assert_eq!(written(&Val::Proc("shared.tidy".to_owned())), "shared.tidy");
-        assert_eq!(written(&Val::Proc("main~a".to_owned())), "main");
-        let bound = Val::Bound(Box::new(BoundVal {
-            proc: "notify".to_owned(),
-            values: BTreeMap::from([("via".to_owned(), Val::Str("pager".to_owned()))]),
-        }));
-        assert_eq!(written(&bound), "notify");
-        let def = Val::Def(DefRef {
-            kind: afkd_lang::ast::DefKind::Agent,
-            identity: "reviewer".to_owned(),
-        });
-        assert_eq!(written(&def), "reviewer");
-    }
-
-    #[test]
-    fn written_values_that_hold_fields_are_elided() {
-        let error = Val::Error(Box::new(CallError::new("boom".to_owned())));
-        assert_eq!(written(&error), "{…}");
-        let result = Val::Result(Box::new(CallResult {
-            code: 0,
-            stdout: "out".to_owned(),
-            stderr: String::new(),
-            error: None,
-            duration_ms: 1,
-        }));
-        assert_eq!(written(&result), "{…}");
-        assert_eq!(written(&item("@a/b", "Card", "1", "k", "t")), "{…}");
+        let rows: Vec<(Val, String)> = vec![
+            // Scalars are literals.
+            (Val::Int(-7), "-7".to_owned()),
+            (floats(&[0.5])[0].clone(), "0.5".to_owned()),
+            (Val::Bool(true), "true".to_owned()),
+            (Val::Nil, "nil".to_owned()),
+            (Val::Duration(90 * 60_000), "90m".to_owned()),
+            (Val::Duration(1500), "1500ms".to_owned()),
+            (text("origin"), "\"origin\"".to_owned()),
+            // Strings escape what a literal escapes.
+            (text("say \"hi\""), r#""say \"hi\"""#.to_owned()),
+            (text(r"C:\tmp"), r#""C:\\tmp""#.to_owned()),
+            (text("a\nb\tc"), r#""a\nb\tc""#.to_owned()),
+            (text("#{x} # {y}"), "\"##{x} # {y}\"".to_owned()),
+            // Unicode and wide text are kept whole.
+            (
+                text("Zoë — 日本語 ✓ 🔌"),
+                "\"Zoë — 日本語 ✓ 🔌\"".to_owned(),
+            ),
+            (text(&wide), format!("\"{wide}\"")),
+            // Lists nest and elide the maps inside, whose values may be secret.
+            (Val::List(Vec::new()), "[ ]".to_owned()),
+            (
+                Val::List(vec![
+                    Val::Int(1),
+                    Val::List(texts(&["a", "日本"])),
+                    Val::List(Vec::new()),
+                ]),
+                "[ 1, [ \"a\", \"日本\" ], [ ] ]".to_owned(),
+            ),
+            (
+                Val::List(vec![Val::Int(1), header.clone(), Val::Nil]),
+                "[ 1, {…}, nil ]".to_owned(),
+            ),
+            (header, "{…}".to_owned()),
+            // Members, results and procs use their written names.
+            (
+                Val::Member(Box::new(MemberVal {
+                    name: "Failed".to_owned(),
+                    values: vec![text("red"), Val::Int(101)],
+                })),
+                "Failed(\"red\", 101)".to_owned(),
+            ),
+            (Val::Ok(Box::new(Val::Int(1))), "Ok(1)".to_owned()),
+            (Val::Err(Box::new(text("no"))), "Err(\"no\")".to_owned()),
+            (Val::Proc("add::on_run::ag".to_owned()), "ag".to_owned()),
+            (
+                Val::Proc("shared.tidy".to_owned()),
+                "shared.tidy".to_owned(),
+            ),
+            (Val::Proc("main~a".to_owned()), "main".to_owned()),
+            (
+                Val::Bound(Box::new(BoundVal {
+                    proc: "notify".to_owned(),
+                    values: BTreeMap::from([("via".to_owned(), text("pager"))]),
+                })),
+                "notify".to_owned(),
+            ),
+            (
+                Val::Def(DefRef {
+                    kind: afkd_lang::ast::DefKind::Agent,
+                    identity: "reviewer".to_owned(),
+                }),
+                "reviewer".to_owned(),
+            ),
+            // Values that hold fields are elided.
+            (
+                Val::Error(Box::new(CallError::new("boom".to_owned()))),
+                "{…}".to_owned(),
+            ),
+            (
+                Val::Result(Box::new(CallResult {
+                    code: 0,
+                    stdout: "out".to_owned(),
+                    stderr: String::new(),
+                    error: None,
+                    duration_ms: 1,
+                })),
+                "{…}".to_owned(),
+            ),
+            (item("@a/b", "Card", "1", "k", "t"), "{…}".to_owned()),
+        ];
+        for (value, expected) in rows {
+            assert_eq!(written(&value), expected, "{value:?}");
+        }
     }
 
     #[test]

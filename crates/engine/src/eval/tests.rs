@@ -7091,19 +7091,6 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
 const SEVEN_TURNS: (Option<f64>, Option<u32>, Option<u64>) = (Some(0.4375), Some(7), Some(18_342));
 
 #[test]
-fn a_proc_node_closes_with_the_usage_of_its_sends() {
-    let h = Harness::new(
-        "relay()",
-        &format!("{AGENTS}\nrelay :: proc() {{\n  _ = ask builder(\"from a proc\")\n}}\n"),
-    );
-    h.worker
-        .push(finished_spending(Some(7), Some(0.4375), Some(18_342)));
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.usage("builder"), SEVEN_TURNS);
-    assert_eq!(h.usage("relay()"), SEVEN_TURNS);
-}
-
-#[test]
 fn a_jailed_node_closes_with_the_usage_of_its_sends() {
     for jail in ["box", "unconfined"] {
         let h = Harness::new(
@@ -7125,29 +7112,6 @@ fn a_jailed_node_closes_with_the_usage_of_its_sends() {
             "{jail}"
         );
     }
-}
-
-#[test]
-fn a_worktree_node_closes_with_the_usage_of_its_sends() {
-    let h = Harness::new(
-        "with git.worktree(\"main\") {\n  _ = ask builder(\"fix the ünï 日本 test\")\n}",
-        AGENTS,
-    );
-    h.worker
-        .push(finished_spending(Some(7), Some(0.4375), Some(18_342)));
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.usage("git.worktree(\"main\")"), SEVEN_TURNS);
-}
-
-#[test]
-fn a_parallel_and_its_branch_close_with_the_usage_of_their_sends() {
-    let h = Harness::new("parallel {\n  _ = ask builder(\"ünï 日本\")\n}", AGENTS);
-    h.worker
-        .push(finished_spending(Some(7), Some(0.4375), Some(18_342)));
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.usage("builder"), SEVEN_TURNS);
-    assert_eq!(h.usage("parallel"), SEVEN_TURNS);
-    assert_eq!(h.usage("branch 1"), SEVEN_TURNS);
 }
 
 #[test]

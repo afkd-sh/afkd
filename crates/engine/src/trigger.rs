@@ -842,73 +842,75 @@ mod tests {
     }
 
     #[test]
-    fn dst_fall_back_target_runs_once_at_its_real_instant() {
-        // At 02:59:30 CEST the 03:00 target is an hour and 30 s away, since the clock falls
-        // back to 02:00 CET first: capped steps through the repeated hour, and the one run
-        // is the 30 s wait from 02:59:30 CET.
-        let day = (2026, 10, 25);
-        let reads = vec![
-            reading(day, Weekday::Sun, (2, 59, 30), 7200),
-            reading(day, Weekday::Sun, (2, 0, 30), 3600),
-            reading(day, Weekday::Sun, (2, 59, 30), 3600),
-            reading(day, Weekday::Sun, (3, 0, 10), 3600),
-        ];
-        assert_eq!(
-            drive_through(vec![180], fall_back(), reads),
-            (1, secs(&[60, 60, 30, 60, 60])),
-            "03:00 runs once, at 03:00 CET"
-        );
-    }
-
-    #[test]
-    fn dst_spring_forward_target_runs_at_its_real_instant() {
-        // At 01:59:30 CET the clock jumps to 03:00 CEST in 30 s, so 03:00 is a reaching wait.
-        let day = (2027, 3, 28);
-        let reads = vec![
-            reading(day, Weekday::Sun, (1, 59, 30), 3600),
-            reading(day, Weekday::Sun, (3, 0, 10), 7200),
-        ];
-        assert_eq!(
-            drive_through(vec![180], spring_forward(), reads),
-            (1, secs(&[30, 60, 60])),
-            "03:00 runs at 03:00 CEST"
-        );
-    }
-
-    #[test]
-    fn dst_spring_forward_skipped_minute_runs_at_the_change() {
-        // The clock jumps 01:59→03:00, skipping 02:00..03:00. A 02:30 target runs at the day's
-        // first real minute after it, the change, and with 03:00 beside it that one instant
-        // runs once.
-        let day = (2027, 3, 28);
-        let reads = || {
+    fn a_daily_across_a_change_of_offset_runs_once_at_its_real_instant() {
+        let fall_day = (2026, 10, 25);
+        let spring_day = (2027, 3, 28);
+        // The spring-forward reads: at 01:59:30 CET, then 03:00:10 CEST.
+        let spring_reads = || {
             vec![
-                reading(day, Weekday::Sun, (1, 59, 30), 3600),
-                reading(day, Weekday::Sun, (3, 0, 10), 7200),
+                reading(spring_day, Weekday::Sun, (1, 59, 30), 3600),
+                reading(spring_day, Weekday::Sun, (3, 0, 10), 7200),
             ]
         };
-        for targets in [vec![150], vec![150, 180]] {
-            assert_eq!(
-                drive_through(targets.clone(), spring_forward(), reads()),
+        let rows = [
+            (
+                // At 02:59:30 CEST the 03:00 target is an hour and 30 s away, since the clock
+                // falls back to 02:00 CET first: capped steps through the repeated hour, and
+                // the one run is the 30 s wait from 02:59:30 CET.
+                "fall back: 03:00 runs once, at 03:00 CET",
+                vec![180],
+                fall_back(),
+                vec![
+                    reading(fall_day, Weekday::Sun, (2, 59, 30), 7200),
+                    reading(fall_day, Weekday::Sun, (2, 0, 30), 3600),
+                    reading(fall_day, Weekday::Sun, (2, 59, 30), 3600),
+                    reading(fall_day, Weekday::Sun, (3, 0, 10), 3600),
+                ],
+                (1, secs(&[60, 60, 30, 60, 60])),
+            ),
+            (
+                // At 01:59:30 CET the clock jumps to 03:00 CEST in 30 s, so 03:00 is a
+                // reaching wait.
+                "spring forward: 03:00 runs at 03:00 CEST",
+                vec![180],
+                spring_forward(),
+                spring_reads(),
                 (1, secs(&[30, 60, 60])),
-                "{targets:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn dst_fall_back_repeated_minute_runs_on_its_first_occurrence_only() {
-        // The clock reads 02:30 twice. The first runs; at the second 02:29:30 the search has
-        // already passed today's 02:30 and waits in capped steps for tomorrow's.
-        let day = (2026, 10, 25);
-        let reads = vec![
-            reading(day, Weekday::Sun, (2, 29, 30), 7200),
-            reading(day, Weekday::Sun, (2, 29, 30), 3600),
+            ),
+            (
+                // The clock jumps 01:59→03:00, skipping 02:00..03:00. A 02:30 target runs at
+                // the day's first real minute after it, the change.
+                "spring forward: a skipped 02:30 runs at the change",
+                vec![150],
+                spring_forward(),
+                spring_reads(),
+                (1, secs(&[30, 60, 60])),
+            ),
+            (
+                // With 03:00 beside the skipped 02:30, that one instant runs once.
+                "spring forward: a skipped 02:30 beside 03:00 runs once",
+                vec![150, 180],
+                spring_forward(),
+                spring_reads(),
+                (1, secs(&[30, 60, 60])),
+            ),
+            (
+                // The clock reads 02:30 twice. The first runs; at the second 02:29:30 the
+                // search has already passed today's 02:30 and waits in capped steps for
+                // tomorrow's.
+                "fall back: a repeated 02:30 runs on its first occurrence only",
+                vec![150],
+                fall_back(),
+                vec![
+                    reading(fall_day, Weekday::Sun, (2, 29, 30), 7200),
+                    reading(fall_day, Weekday::Sun, (2, 29, 30), 3600),
+                ],
+                (1, secs(&[30, 60, 60])),
+            ),
         ];
-        assert_eq!(
-            drive_through(vec![150], fall_back(), reads),
-            (1, secs(&[30, 60, 60])),
-        );
+        for (label, targets, shift, reads, expected) in rows {
+            assert_eq!(drive_through(targets, shift, reads), expected, "{label}");
+        }
     }
 
     // --- operator forced run (`[t]`) on scheduled triggers -----------------

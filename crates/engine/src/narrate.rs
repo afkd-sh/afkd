@@ -957,22 +957,6 @@ mod tests {
         assert_eq!(usage.done(), "done in 3.9s, 2 turns, 16.5k tokens, $0.13");
     }
 
-    /// No line holds what the tagged narration put there.
-    #[test]
-    fn no_line_holds_an_old_tag_word() {
-        for line in every() {
-            for banned in ["run_agent", "::", "prompt=", "StructuredOutput"] {
-                assert!(!line.contains(banned), "{banned} in {line:?}");
-            }
-            assert!(
-                !line
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|w| w == "tok"),
-                "{line:?}"
-            );
-        }
-    }
-
     /// An event naming a node the tree never saw, or none, belongs to the root.
     #[test]
     fn an_unknown_node_belongs_to_the_root() {

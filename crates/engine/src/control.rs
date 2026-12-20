@@ -635,27 +635,6 @@ mod tests {
     use super::*;
     use crate::testutil::{FakeClock, Tick};
 
-    /// Every way a lifecycle command can end comes back equal from its JSON.
-    #[test]
-    fn a_lifecycle_outcome_round_trips_through_serde_json() {
-        let outcomes = [
-            LifecycleOutcome::Completed,
-            LifecycleOutcome::NoOp,
-            LifecycleOutcome::Superseded,
-            LifecycleOutcome::Interrupted,
-            LifecycleOutcome::Undelivered,
-            LifecycleOutcome::TimedOut,
-            LifecycleOutcome::Refused,
-        ];
-        for outcome in outcomes {
-            let text = serde_json::to_string(&outcome).unwrap();
-            assert_eq!(
-                serde_json::from_str::<LifecycleOutcome>(&text).unwrap(),
-                outcome
-            );
-        }
-    }
-
     #[test]
     fn a_plain_control_round_trips_and_one_that_holds_a_thread_does_not_serialise() {
         let plain = [

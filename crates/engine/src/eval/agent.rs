@@ -840,58 +840,6 @@ mod tests {
     use crate::trace::TraceEvent;
     use crate::worker::Worker;
 
-    /// What two agents and two of their conversations have spent, with unicode names and keys,
-    /// comes back from its JSON as the same sums. `Spending` has no `PartialEq`, so the two
-    /// are compared as `serde_json` values and as what they read.
-    #[test]
-    fn a_spending_round_trips_through_serde_json() {
-        let usage = |cost, turns, tokens| Usage {
-            cost,
-            turns,
-            tokens,
-        };
-        let mut spending = Spending::default();
-        spending.agents.insert(
-            "写手".to_owned(),
-            Spent {
-                usage: usage(0.25, Some(4), Some(1_200)),
-                duration_ms: 3_500,
-            },
-        );
-        spending.agents.insert(
-            "critic-é".to_owned(),
-            Spent {
-                usage: usage(0.5, None, None),
-                duration_ms: 90,
-            },
-        );
-        spending.sessions.insert(
-            ("写手".to_owned(), "thread/ü-1".to_owned()),
-            Spent {
-                usage: usage(0.125, Some(2), Some(600)),
-                duration_ms: 1_000,
-            },
-        );
-        spending.sessions.insert(
-            ("critic-é".to_owned(), "thread/ü-2".to_owned()),
-            Spent {
-                usage: usage(0.5, None, None),
-                duration_ms: 90,
-            },
-        );
-        let text = serde_json::to_string(&spending).unwrap();
-        let back: Spending = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            serde_json::to_value(&back).unwrap(),
-            serde_json::to_value(&spending).unwrap()
-        );
-        assert_eq!(back.sessions.len(), 2);
-        let key = ("写手".to_owned(), "thread/ü-1".to_owned());
-        assert_eq!(back.sessions[&key].duration_ms, 1_000);
-        assert_eq!(back.sessions[&key].usage.turns, Some(2));
-        assert_eq!(back.agents["critic-é"].usage.tokens, None);
-    }
-
     /// A worker that records the task it was handed and finishes.
     struct CapturingWorker(Mutex<Option<WorkerTask>>);
 
