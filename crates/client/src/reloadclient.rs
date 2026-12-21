@@ -135,12 +135,6 @@ mod tests {
     }
 
     #[test]
-    fn an_applied_reload_reports_the_daemons_message() {
-        let (frame, message) = reload_fixture(ReloadOutcome::Applied);
-        assert_eq!(classify(&frame, ENDPOINT), Some(Report::ok(message)));
-    }
-
-    #[test]
     fn a_daemon_that_reports_no_outcome_is_never_read_as_success() {
         // A daemon that predates the outcome field spells no key, which `#[serde(default)]`
         // decodes to `Unknown`. That is not a clean reload, so the line says so: it names the

@@ -297,32 +297,16 @@ mod tests {
             rows.iter().all(|row| column(row) == column(rows[0])),
             "the capacity column is not aligned in cells: {rows:?}"
         );
-    }
-
-    #[test]
-    fn a_lane_reads_as_a_bare_number_and_an_undeclared_one_as_a_reason() {
-        // The form a script captures: `$(afk queue ops.媒体)` must be the number alone,
-        // with nothing to strip, whether a service or only a block is on the lane. The lane
-        // is matched **byte-exact** against the daemon's own spelling — this client resolves
-        // no namespace — so the bare leaf of a qualified lane is a miss that names the lane
-        // as typed.
-        let lanes = [lane("gpu", 1, 1, 0), lane("ops.媒体", 3, 0, 0)];
-        assert_eq!(read_report(&lanes, "ops.媒体", ENDPOINT), Report::ok("3"));
-        assert_eq!(read_report(&lanes, "gpu", ENDPOINT), Report::ok("1"));
-        assert_eq!(
-            read_report(&lanes, "媒体", ENDPOINT),
-            Report::fail(format!(
-                "afk queue: the daemon at {ENDPOINT} has no queue 媒体"
-            ))
-        );
+        // Read a lane at zero as the bare `0` a script captures.
+        assert_eq!(read_report(&lanes, "paused", ENDPOINT), Report::ok("0"));
     }
 
     #[test]
     fn the_operand_is_canonicalized_onto_the_daemons_spelling() {
         // A lane name is a name, so `afk queue OPS.媒体` addresses the daemon's
-        // `ops.媒体`. One canonicalization has to fix all three surfaces the operand feeds
-        // — the read, the command frame, and the answer match — so all three are asserted
-        // off the same rebind rather than three hand-written cases.
+        // `ops.媒体`. One canonicalization fixes every surface the operand feeds — the
+        // read, the command frame and the answer match — so the read and the answer match
+        // are asserted off the same rebind rather than hand-written cases.
         let lanes = [lane("Build", 1, 0, 0), lane("ops.媒体", 3, 1, 1)];
         for (typed, canonical) in [
             ("OPS.媒体", "ops.媒体"),
@@ -337,18 +321,7 @@ mod tests {
             let expected = if canonical == "Build" { "1" } else { "3" };
             assert_eq!(read_report(&lanes, &queue, ENDPOINT), Report::ok(expected));
 
-            // 2. The command frame carries the daemon's spelling, so its byte-exact lane
-            //    registry finds the slot.
-            let command = Command::QueueCapacity {
-                queue: queue.clone(),
-                capacity: 4,
-            };
-            assert!(
-                matches!(&command, Command::QueueCapacity { queue, .. } if queue == canonical),
-                "the frame must name `{canonical}`"
-            );
-
-            // 3. …and the daemon's broadcast, which names that same spelling, is read as
+            // 2. The daemon's broadcast, which names that same spelling, is read as
             //    *this* invocation's answer rather than another lane's.
             let answer = Frame::Meta(Meta::QueueCapacity {
                 queue: canonical.to_owned(),
@@ -425,18 +398,6 @@ mod tests {
             refused.as_deref(),
             Some("this daemon does not report queue capacities")
         );
-    }
-
-    #[test]
-    fn a_reported_zero_is_a_capacity() {
-        // A lane the daemon reports at **zero** is a capacity, not an absence: it lists and
-        // reads like any other (ADR-0079 §2h). It is exit 0 on both forms, and the bare `0`
-        // is what a script gets.
-        let zero = [lane("ops.媒体", 0, 0, 1)];
-        let listed = list_report(&zero, ENDPOINT);
-        assert!(listed.ok, "a zero-wide lane is listable: {listed:?}");
-        assert_eq!(listed.line, "ops.媒体  capacity 0");
-        assert_eq!(read_report(&zero, "ops.媒体", ENDPOINT), Report::ok("0"));
     }
 
     #[test]

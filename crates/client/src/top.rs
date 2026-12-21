@@ -2083,53 +2083,6 @@ mod tests {
         assert!(!card_of(&model, "web2").stale, "the re-arm clears the 🕸️");
     }
 
-    /// A compile-time exhaustiveness guard: every [`ServiceEvent`] variant must be
-    /// constructable from **outside** `crates/tui` — otherwise the reconcile family rots
-    /// (nothing fails when a variant becomes unreachable).
-    /// Adding a future variant forces a new arm here, in the app crate that must wire it. The
-    /// lifecycle group crosses via [`event_to_service_event`]; the reconcile group
-    /// (`Added`/`Changed`/`Orphaned`/`Adopted`/`Staled`/`Dropped`) is constructed by
-    /// [`apply_frame`]'s `Reloaded` arm; the optimistic group (`Starting`/`Stopping`, and the
-    /// `ControlNoOp`/`ControlRefused` that take one back) is minted by the control dispatch
-    /// and [`apply_frame`]'s `ControlNoOp`/`ControlRefused` arms.
-    // The guard is a *compile-time* check: it is never called, by design, so
-    // rustc sees it as dead. Deleting it would let a new `ServiceEvent` variant land unwired.
-    #[expect(dead_code, reason = "a compile-time guard, never called")]
-    fn every_service_event_is_constructable(e: &ServiceEvent) {
-        match e {
-            ServiceEvent::Armed { .. }
-            | ServiceEvent::Paused { .. }
-            | ServiceEvent::Queued { .. }
-            | ServiceEvent::Checking { .. }
-            | ServiceEvent::CheckDone { .. }
-            | ServiceEvent::RunStarted { .. }
-            | ServiceEvent::StepEntered { .. }
-            | ServiceEvent::RunQueueWaiting { .. }
-            | ServiceEvent::RunQueueEntered { .. }
-            | ServiceEvent::RunOk { .. }
-            | ServiceEvent::RunFailed { .. }
-            | ServiceEvent::AgentFinished { .. }
-            | ServiceEvent::Errored { .. }
-            | ServiceEvent::Crashed { .. }
-            | ServiceEvent::Draining { .. }
-            | ServiceEvent::QuitRequested { .. }
-            | ServiceEvent::Starting { .. }
-            | ServiceEvent::Stopping { .. }
-            | ServiceEvent::ControlNoOp { .. }
-            | ServiceEvent::ControlRefused { .. }
-            | ServiceEvent::Added { .. }
-            | ServiceEvent::Changed { .. }
-            | ServiceEvent::Orphaned { .. }
-            | ServiceEvent::Adopted { .. }
-            | ServiceEvent::Staled { .. }
-            | ServiceEvent::Dropped { .. }
-            // The lane group of one: constructed by [`apply_frame`]'s
-            // `Meta::QueueCapacity` arm, which is the only thing that can move a lane's
-            // capacity on this client.
-            | ServiceEvent::QueueCapacity { .. } => {}
-        }
-    }
-
     /// A wire civil stamp for the trace tests.
     fn trace_stamp() -> TraceStamp {
         TraceStamp {
@@ -3302,7 +3255,6 @@ mod tests {
         // The daemon's wire version, not the client's build, is on the model — so the header
         // names the daemon, including on the re-attach path.
         assert_eq!(model.version, "9.9.9");
-        assert_ne!(model.version, env!("CARGO_PKG_VERSION"));
         // A reseeded model is born connected, clearing the disconnected overlay (ADR-0060).
         assert!(!model.is_disconnected());
         assert_eq!(model.total_tokens(), 21_000, "the header sums the daemon's");

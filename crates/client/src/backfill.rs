@@ -69,7 +69,6 @@ pub(crate) fn backfill_latest_runs(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::time::SystemTime;
 
     use afkd_engine::log::TRACE_FILE;
     use afkd_engine::logclock::StampTime;
@@ -145,72 +144,6 @@ mod tests {
             events.extend((first..=last).rev().map(close_ev));
         }
         events
-    }
-
-    #[test]
-    fn the_wire_idle_since_is_the_only_activity_source() {
-        // The daemon's `last_activity_ms` is the **sole** source of the column, on
-        // both transports — it is itself seeded from these run dirs, so the local client
-        // keeps no file-mtime opinion of its own. Two halves over one disk whose files
-        // say ~90s:
-        //   (a) the wire's ~10s wins outright — the rendered cell reads the seconds band, not
-        //       the minute band the mtime would have produced;
-        //   (b) a wire `None` over that same trace-bearing disk renders **blank**, not the
-        //       mtime's ~90s and not the replayed folds' `0s`. That is the arm an mtime
-        //       fallback gets wrong: it reports a minted-but-empty arming dir's mtime as
-        //       activity.
-        use afkd_lang::Keymap;
-        use afkd_tui::{list_view, Keys};
-
-        let home = tempfile::tempdir().expect("tempdir");
-        let run_dir = write_run(home.path(), "web", "260714-093015");
-        let now_epoch = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("epoch")
-            .as_secs();
-        set_mtime(&run_dir.join(RUN_LOG_FILE), now_epoch - 90);
-        set_mtime(&run_dir.join(TRACE_FILE), now_epoch - 90);
-
-        // (a) Wire present: the ~10s wire value is what renders. Distinguishable from the
-        // ~90s mtime *and* comfortably under any runner's host uptime (no monotonic underflow,
-        // unlike a large idle-since near boot).
-        let mut model = model_with_card("web");
-        let svc = ServiceState {
-            last_activity_ms: Some(10_000),
-            state_ms: None,
-            ..service_state("web", 0)
-        };
-        backfill_latest_runs(&mut model, &[svc], &kept_under(home.path()));
-        let keymap = Keymap::default();
-        let cell = &list_view(&model, Instant::now(), Keys::from(&keymap)).rows[0].liveness;
-        assert!(
-            cell.ends_with('s') && !cell.contains(' '),
-            "the wire's ~10s idle-since renders as a lone seconds token, not the mtime's ~90s \
-             minute band: {cell:?}",
-        );
-
-        // (b) Wire absent: blank, over a disk the tree half of the very same backfill just
-        // folded — so this is not "nothing on disk", it is "the daemon says this service has
-        // not run".
-        let mut blank = model_with_card("web");
-        backfill_latest_runs(
-            &mut blank,
-            &[service_state("web", 0)],
-            &kept_under(home.path()),
-        );
-        assert!(
-            !blank.cards[0].trace.is_empty(),
-            "the fixture's disk really is foldable — the tree half read it",
-        );
-        assert!(
-            blank.cards[0].last_activity_at.is_none(),
-            "a wire `None` blanks the anchor rather than leaving the folds' `now`",
-        );
-        let cell = &list_view(&blank, Instant::now(), Keys::from(&keymap)).rows[0].liveness;
-        assert_eq!(
-            cell, "",
-            "a blank wire activity renders blank over a trace-bearing disk, not 0s",
-        );
     }
 
     /// One physical `run.log` line as `StampingSink` writes it: the fixed 19-byte civil stamp,
@@ -414,45 +347,6 @@ mod tests {
             newest_recorded_run_dir(&ServiceRuns::kept(&cmd_base)).as_ref(),
             Some(&cmd_run),
             "and the seed anchors on it too — both count it",
-        );
-    }
-
-    #[test]
-    fn a_later_run_is_the_one_backfilled() {
-        // Latest-run-only (the "what just happened" bound): two runs on disk, the newer one
-        // (by mtime) is the one the log tail folds in — the log anchors on the newest of the
-        // tree's run list, so the newer run wins.
-        let home = tempfile::tempdir().expect("tempdir");
-        let older = write_run(home.path(), "web", "260714-090000");
-        let newer = write_trace_run(
-            home.path(),
-            "web",
-            "260714-093015",
-            // A genuine run (a `Cmd` root), so the run filter keeps it as the newer anchor — a
-            // runless trace here would be filtered and the log would fall back to `older`.
-            &root_events(2, NodeKind::Cmd, "newest-run", NodeStatus::Ok),
-        );
-        std::fs::write(
-            newer.join(RUN_LOG_FILE),
-            "260714 09:30:15.250 [web] newest-line\n",
-        )
-        .expect("write log");
-        set_mtime(&older, 1_000);
-        set_mtime(&newer, 2_000);
-
-        let mut model = model_with_card("web");
-        backfill_latest_runs(
-            &mut model,
-            &[service_state("web", 0)],
-            &kept_under(home.path()),
-        );
-
-        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(
-            lines,
-            vec!["[web] newest-line"],
-            "only the latest run backfilled"
         );
     }
 

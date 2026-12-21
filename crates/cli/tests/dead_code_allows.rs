@@ -1,11 +1,11 @@
 //! The dead-code-allow contract: **every `#[allow(dead_code)]` in the workspace
 //! carries a comment that says why the item is unread.**
 //!
-//! This codebase deliberately keeps some currently-unread code — a compile-time
-//! exhaustiveness guard, a field written but never read back, a shared test module
-//! compiled into test programs that each use only part of it. Each of those is a
-//! *decision*, and a decision nobody wrote down is indistinguishable from an
-//! oversight the next reader has to re-derive with greps.
+//! This codebase may deliberately keep some currently-unread code — a field written
+//! but never read back, a shared test module compiled into test programs that each
+//! use only part of it. Each of those is a *decision*, and a decision nobody wrote
+//! down is indistinguishable from an oversight the next reader has to re-derive with
+//! greps.
 //!
 //! The property is enforced here rather than asserted once in a commit message,
 //! because a commit-message claim rots the moment the next change lands an allow.
@@ -18,8 +18,8 @@
 //! plain `//` line adjacent to the attribute, not the item's `///`/`//!` doc, which
 //! describes the item and would let every documented item pass vacuously. So the
 //! guard demands a line comment immediately above the attribute (blank lines
-//! skipped) or trailing it, and deliberately keeps **no** exception list: the sites
-//! present today all satisfy it, so the list starts — and should stay — empty.
+//! skipped) or trailing it, and deliberately keeps **no** exception list: every
+//! site has to satisfy it, so the list starts — and should stay — empty.
 //!
 //! One shape to know when adding a site: the justification must be the **last**
 //! non-blank line before the attribute. Stacking another attribute (or a `///` doc)
@@ -118,20 +118,16 @@ fn every_dead_code_allow_is_justified() {
         files.len()
     );
 
+    // A tree with no `dead_code` allow at all is a valid tree; that the scan reads every
+    // shape of site is `the_scan_reads_adversarial_sources`'s job.
     let mut offenders = Vec::new();
-    let mut sites = 0usize;
     for path in &files {
         let source = std::fs::read_to_string(path).expect("source is readable");
-        sites += source.lines().filter(|l| is_dead_code_allow(l)).count();
         for found in unjustified_allows(&source) {
             offenders.push(format!("{}:{}: {}", path.display(), found.line, found.text));
         }
     }
 
-    assert!(
-        sites > 0,
-        "no `dead_code` allow found at all — the scan is broken, not the tree"
-    );
     assert!(
         offenders.is_empty(),
         "every `#[allow(dead_code)]` needs an adjacent `//` comment saying why the item is \
@@ -143,7 +139,7 @@ fn every_dead_code_allow_is_justified() {
 
 #[test]
 fn the_scan_reads_adversarial_sources() {
-    // Every shape the tree actually contains, plus the ones that would fool a naive
+    // Every shape a site in the tree may take, plus the ones that would fool a naive
     // "is there a comment above it" check: a blanket inner attribute under a module
     // doc, a combined allow list, indentation, unicode/long justifications, a blank
     // line between the comment and the attribute, a doc-comment-only site, an

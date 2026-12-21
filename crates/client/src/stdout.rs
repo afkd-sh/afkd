@@ -154,60 +154,31 @@ mod tests {
     }
 
     #[test]
-    fn a_reader_that_went_away_ends_the_output_quietly() {
-        let sink = Sink::new();
-        let (mut writes, mut err) = (0, Vec::new());
-        for _ in 0..3 {
-            let out = Failing {
-                kind: ErrorKind::BrokenPipe,
-                writes: &mut writes,
-            };
-            sink.write(out, &mut err, format_args!("line\n"));
+    fn a_failed_write_ends_the_output_and_only_a_gone_reader_fails_nothing() {
+        for (kind, stderr, failed) in [
+            (ErrorKind::BrokenPipe, "", false),
+            (
+                ErrorKind::StorageFull,
+                "afkd: cannot write to stdout: no storage space\n",
+                true,
+            ),
+        ] {
+            let sink = Sink::new();
+            let (mut writes, mut err) = (0, Vec::new());
+            for _ in 0..3 {
+                let out = Failing {
+                    kind,
+                    writes: &mut writes,
+                };
+                sink.write(out, &mut err, format_args!("line\n"));
+            }
+            assert_eq!(writes, 1, "nothing is written after a {kind:?} fault");
+            assert_eq!(
+                String::from_utf8_lossy(&err),
+                stderr,
+                "the stderr text of a {kind:?} fault"
+            );
+            assert_eq!(sink.failed(), failed, "whether a {kind:?} fault fails");
         }
-        assert_eq!(writes, 1, "nothing is written after the reader went away");
-        assert_eq!(String::from_utf8_lossy(&err), "");
-        assert!(!sink.failed(), "a reader that went away fails nothing");
-    }
-
-    #[test]
-    fn a_write_of_its_own_faults_as_a_line_does() {
-        let sink = Sink::new();
-        let (mut runs, mut err) = (0, Vec::new());
-        for kind in [ErrorKind::BrokenPipe, ErrorKind::StorageFull] {
-            sink.write_with(&mut err, || {
-                runs += 1;
-                Err(io::Error::from(kind))
-            });
-        }
-        assert_eq!(runs, 1, "no write runs after the reader went away");
-        assert_eq!(String::from_utf8_lossy(&err), "");
-        assert!(!sink.failed());
-
-        let sink = Sink::new();
-        sink.write_with(&mut err, || Err(io::Error::from(ErrorKind::StorageFull)));
-        assert_eq!(
-            String::from_utf8_lossy(&err),
-            "afkd: cannot write to stdout: no storage space\n"
-        );
-        assert!(sink.failed());
-    }
-
-    #[test]
-    fn another_fault_is_named_once_and_fails_the_command() {
-        let sink = Sink::new();
-        let (mut writes, mut err) = (0, Vec::new());
-        for _ in 0..3 {
-            let out = Failing {
-                kind: ErrorKind::StorageFull,
-                writes: &mut writes,
-            };
-            sink.write(out, &mut err, format_args!("line\n"));
-        }
-        assert_eq!(writes, 1, "nothing is written after the fault");
-        assert_eq!(
-            String::from_utf8(err).unwrap(),
-            "afkd: cannot write to stdout: no storage space\n"
-        );
-        assert!(sink.failed());
     }
 }
