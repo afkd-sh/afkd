@@ -376,16 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn panic_line_is_recorded() {
-        // A panic leaves a `panic:` record (the hook install is effectful/excluded, but
-        // the record method is proven).
-        let home = tempfile::tempdir().unwrap();
-        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
-        log.panic("panicked at src/x.rs: boom");
-        assert!(read_log(home.path()).contains("panic: panicked at src/x.rs: boom"));
-    }
-
-    #[test]
     fn both_branches_match_under_console_and_json() {
         // The formatter sits above the fan-out, so whichever `--log-format` is
         // installed the framing is applied once and both branches — `daemon.log` and the

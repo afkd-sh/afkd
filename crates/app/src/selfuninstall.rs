@@ -2226,24 +2226,79 @@ mod tests {
     }
 
     #[test]
-    fn the_binary_item_names_both_binaries_and_lists_both_paths() {
-        let root = TempDir::new().expect("tempdir");
-        let (bin, layout) = bin_layout(root.path());
+    fn the_binary_item_lists_each_binary_present_and_none_when_neither_is() {
+        /// The label from the bin dir, the names listed, and the bytes.
+        type Expected<'a> = Option<(fn(&Path) -> String, &'a [&'a str], u64)>;
+        // (case, binaries removed, `afkd` re-made as a dangling link, expected item). A
+        // dangling link is a present binary, and `tree_bytes` counts the link itself, whose
+        // size is the length of its target path ("nowhere"), not what it points at.
+        let cases: [(&str, &[&str], bool, Expected<'_>); 4] = [
+            (
+                "both present",
+                &[],
+                false,
+                Some((
+                    |bin| format!("the afk and afkd binaries in {}", bin.display()),
+                    &["afk", "afkd"],
+                    "afk".len() as u64 + "afkd".len() as u64,
+                )),
+            ),
+            (
+                "afkd removed",
+                &["afkd"],
+                false,
+                Some((
+                    |bin| format!("the afk binary {}", bin.join("afk").display()),
+                    &["afk"],
+                    "afk".len() as u64,
+                )),
+            ),
+            (
+                "both removed, afkd a dangling link",
+                &["afk", "afkd"],
+                true,
+                Some((
+                    |bin| format!("the afkd binary {}", bin.join("afkd").display()),
+                    &["afkd"],
+                    "nowhere".len() as u64,
+                )),
+            ),
+            ("both removed", &["afk", "afkd"], false, None),
+        ];
+        for (case, removed, dangling, expected) in cases {
+            let root = TempDir::new().expect("tempdir");
+            let (bin, layout) = bin_layout(root.path());
+            for name in removed {
+                std::fs::remove_file(bin.join(name)).expect("remove binary");
+            }
+            if dangling {
+                symlink("nowhere", bin.join("afkd")).expect("link afkd");
+            }
 
-        let survey = survey_at(layout);
-        let binary = item(&survey, &ItemKind::Binary);
-        assert_eq!(
-            binary.label,
-            format!("the afk and afkd binaries in {}", bin.display())
-        );
-        assert_eq!(
-            binary.details,
-            [
-                bin.join("afk").display().to_string(),
-                bin.join("afkd").display().to_string(),
-            ]
-        );
-        assert_eq!(binary.bytes, "afk".len() as u64 + "afkd".len() as u64);
+            let survey = survey_at(layout);
+            let Some((label, names, bytes)) = expected else {
+                assert!(
+                    survey
+                        .items
+                        .iter()
+                        .all(|item| item.kind != ItemKind::Binary),
+                    "{case}: {:#?}",
+                    survey.items
+                );
+                continue;
+            };
+            let binary = item(&survey, &ItemKind::Binary);
+            assert_eq!(binary.label, label(&bin), "{case}: label");
+            assert_eq!(
+                binary.details,
+                names
+                    .iter()
+                    .map(|name| bin.join(name).display().to_string())
+                    .collect::<Vec<_>>(),
+                "{case}: details"
+            );
+            assert_eq!(binary.bytes, bytes, "{case}: bytes");
+        }
     }
 
     #[test]
@@ -2265,55 +2320,6 @@ mod tests {
         assert!(
             bin.join("afkd-helper").exists(),
             "afkd-helper is not afkd's"
-        );
-    }
-
-    #[test]
-    fn one_binary_present_gives_the_one_binary_label() {
-        let root = TempDir::new().expect("tempdir");
-        let (bin, layout) = bin_layout(root.path());
-        std::fs::remove_file(bin.join("afkd")).expect("remove afkd");
-
-        let survey = survey_at(layout);
-        let binary = item(&survey, &ItemKind::Binary);
-        assert_eq!(
-            binary.label,
-            format!("the afk binary {}", bin.join("afk").display())
-        );
-        assert_eq!(binary.details, [bin.join("afk").display().to_string()]);
-    }
-
-    #[test]
-    fn a_dangling_symlink_counts_as_a_present_binary() {
-        let root = TempDir::new().expect("tempdir");
-        let (bin, layout) = bin_layout(root.path());
-        std::fs::remove_file(bin.join("afk")).expect("remove afk");
-        std::fs::remove_file(bin.join("afkd")).expect("remove afkd");
-        symlink(root.path().join("nowhere"), bin.join("afkd")).expect("link afkd");
-
-        let survey = survey_at(layout);
-        let binary = item(&survey, &ItemKind::Binary);
-        assert_eq!(
-            binary.label,
-            format!("the afkd binary {}", bin.join("afkd").display())
-        );
-    }
-
-    #[test]
-    fn neither_binary_present_gives_no_binary_item() {
-        let root = TempDir::new().expect("tempdir");
-        let (bin, layout) = bin_layout(root.path());
-        std::fs::remove_file(bin.join("afk")).expect("remove afk");
-        std::fs::remove_file(bin.join("afkd")).expect("remove afkd");
-
-        let survey = survey_at(layout);
-        assert!(
-            survey
-                .items
-                .iter()
-                .all(|item| item.kind != ItemKind::Binary),
-            "{:#?}",
-            survey.items
         );
     }
 

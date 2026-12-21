@@ -3466,83 +3466,53 @@ mod tests {
     }
 
     #[test]
-    fn a_parked_run_reaches_the_inner_reporter_parked_and_goes_out_on_the_wire_as_ok() {
-        // The wire has no parked event, so a card never counts a park as a failure: the inner
-        // reporter hears `run_parked`, the client `RunOk`, and the run history counts a run
-        // with no fault.
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let inner = afkd_engine::testutil::RecordingReporter::shared();
-        let observer = host.reporter(
-            Arc::clone(&inner) as Arc<dyn Reporter>,
-            Arc::new(OrphanStash::default()),
-        );
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        let _ = attached_snapshot_entry(&mut client, "web");
+    fn a_parked_or_stopped_run_reaches_the_inner_reporter_as_itself_and_goes_out_on_the_wire_as_ok()
+    {
+        // The wire has no parked or stopped event, so a card never counts either as a
+        // failure: the inner reporter hears `run_parked` or `run_stopped`, the client
+        // `RunOk`, and the run history counts a run with no fault.
+        for row in ["run_parked", "run_stopped"] {
+            let (host, path, _rx, _dir) = started(&["web"]);
+            let inner = afkd_engine::testutil::RecordingReporter::shared();
+            let observer = host.reporter(
+                Arc::clone(&inner) as Arc<dyn Reporter>,
+                Arc::new(OrphanStash::default()),
+            );
+            let mut client = TestClient::connect(&path);
+            client.hello(PROTO_VERSION);
+            let _ = attached_snapshot_entry(&mut client, "web");
 
-        observer.run_started("web");
-        observer.run_parked("web", Duration::from_secs(30));
-        assert_eq!(inner.snapshot(), ["run_started:web", "run_parked:web"]);
-        loop {
-            match client.read::<Frame>() {
-                Frame::Event(Event::RunOk { elapsed_ms, .. }) => {
-                    assert_eq!(elapsed_ms, 30_000);
-                    break;
-                }
-                Frame::Event(Event::RunFailed { .. }) => {
-                    panic!("a parked run went out as a failure")
-                }
-                _ => {}
+            observer.run_started("web");
+            match row {
+                "run_parked" => observer.run_parked("web", Duration::from_secs(30)),
+                _ => observer.run_stopped("web", Duration::from_secs(30)),
             }
-        }
-        let mut late = TestClient::connect(&path);
-        late.hello(PROTO_VERSION);
-        assert_eq!(
-            run_history_of(&attached_snapshot_entry(&mut late, "web")),
-            (1, 0, 30_000, 30_000),
-            "one run, no fault"
-        );
-        drop(host);
-    }
-
-    #[test]
-    fn a_stopped_run_reaches_the_inner_reporter_stopped_and_goes_out_on_the_wire_as_ok() {
-        // The wire has no stopped event, so a card never counts a stop as a failure: the inner
-        // reporter hears `run_stopped`, the client `RunOk`, and the run history counts a run
-        // with no fault.
-        let (host, path, _rx, _dir) = started(&["web"]);
-        let inner = afkd_engine::testutil::RecordingReporter::shared();
-        let observer = host.reporter(
-            Arc::clone(&inner) as Arc<dyn Reporter>,
-            Arc::new(OrphanStash::default()),
-        );
-        let mut client = TestClient::connect(&path);
-        client.hello(PROTO_VERSION);
-        let _ = attached_snapshot_entry(&mut client, "web");
-
-        observer.run_started("web");
-        observer.run_stopped("web", Duration::from_secs(30));
-        assert_eq!(inner.snapshot(), ["run_started:web", "run_stopped:web"]);
-        loop {
-            match client.read::<Frame>() {
-                Frame::Event(Event::RunOk { elapsed_ms, .. }) => {
-                    assert_eq!(elapsed_ms, 30_000);
-                    break;
+            assert_eq!(
+                inner.snapshot(),
+                ["run_started:web".to_owned(), format!("{row}:web")],
+                "{row}: the inner reporter"
+            );
+            loop {
+                match client.read::<Frame>() {
+                    Frame::Event(Event::RunOk { elapsed_ms, .. }) => {
+                        assert_eq!(elapsed_ms, 30_000, "{row}: elapsed");
+                        break;
+                    }
+                    Frame::Event(Event::RunFailed { .. }) => {
+                        panic!("{row}: the run went out as a failure")
+                    }
+                    _ => {}
                 }
-                Frame::Event(Event::RunFailed { .. }) => {
-                    panic!("a stopped run went out as a failure")
-                }
-                _ => {}
             }
+            let mut late = TestClient::connect(&path);
+            late.hello(PROTO_VERSION);
+            assert_eq!(
+                run_history_of(&attached_snapshot_entry(&mut late, "web")),
+                (1, 0, 30_000, 30_000),
+                "{row}: one run, no fault"
+            );
+            drop(host);
         }
-        let mut late = TestClient::connect(&path);
-        late.hello(PROTO_VERSION);
-        assert_eq!(
-            run_history_of(&attached_snapshot_entry(&mut late, "web")),
-            (1, 0, 30_000, 30_000),
-            "one run, no fault"
-        );
-        drop(host);
     }
 
     #[test]

@@ -509,13 +509,6 @@ mod tests {
         handle.agent_finished("s", Some(3), Some(1000), Some(1.25));
 
         let json = std::fs::read_to_string(&path).expect("status written");
-        // Pretty form: ends in a newline, and keys are 2-space indented. The nested
-        // `last_run` object below exercises indent depth >1.
-        assert!(json.ends_with('\n'), "status.json ends with a newline");
-        assert!(
-            json.contains("\n  \""),
-            "status.json is pretty (2-space-indented keys); json=\n{json}"
-        );
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         let svc = &v["services"][0];
         assert_eq!(svc["name"], "s");
@@ -1053,10 +1046,10 @@ mod tests {
     #[test]
     fn the_wire_spelling_is_compact_and_the_disk_one_is_pretty() {
         // The pair, pinned together: one model, two renderings of the *same* value. The
-        // file is pretty and newline-terminated because an operator `cat`s it
-        // (`fold_tracks_runs_failures_and_state` guards that half independently); the wire
-        // form rides inside one framed JSON line, where an indent would be paid per service
-        // and bought nothing. A future edit that "unifies" them reddens here.
+        // file is pretty and newline-terminated because an operator `cat`s it; the wire
+        // form rides inside one framed JSON line, where an indent would be paid per
+        // service and bought nothing. This test asserts both forms, so a future edit that
+        // "unifies" them reddens here.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let handle = StatusHandle::new(
             dir.path().join("status.json"),

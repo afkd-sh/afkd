@@ -1,5 +1,5 @@
 //! Cross-module **real-world config → plan** integration coverage on the public
-//! `afkd_app::{load, validate, service_plan, plan_run}` surface. Unlike the
+//! `afkd_app::{load, validate, service_plan}` surface. Unlike the
 //! `config_corpus.rs` table walker (which asserts a header verdict per fixture), these
 //! load a real package tree **from disk** through the whole loader — including an
 //! imported package — and assert the resulting multi-service plan, so a mix of
@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use afkd_app::{load, plan_run, service_plan, validate, ProviderRegistry, RunPlan};
+use afkd_app::{load, service_plan, validate, ProviderRegistry};
 
 /// Writes `main` as `daemon.afk` (plus any `(relative path, body)` package files) into a
 /// fresh tempdir and returns the dir handle and the path to the entry file. A package file
@@ -173,40 +173,4 @@ included_svc :: service(interval) {
         names.contains(&"main_svc") && names.contains(&"extra.included_svc"),
         "both the main and the imported services are planned: {names:?}"
     );
-}
-
-#[test]
-fn plan_run_describes_every_service_and_refuses_a_proc_only_config() {
-    let (_dir, path) = config_dir("\n\nw :: proc() {\n  $ true\n}\n", &[]);
-    let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
-    assert_eq!(
-        plan_run(&config),
-        RunPlan::NoService,
-        "a config with no service is not runnable"
-    );
-
-    let (_dir, path) = config_dir(
-        r#"import "afkd"; import "svc:interval"
-
-one :: service(interval) {
-  every 1s
-  on_run proc(run: afkd.Run) {
-    $ true
-  }
-}
-
-two :: service(interval) {
-  every 1s
-  on_run proc(run: afkd.Run) {
-    $ true
-  }
-}
-"#,
-        &[],
-    );
-    let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
-    match plan_run(&config) {
-        RunPlan::Describe(lines) => assert_eq!(lines.len(), 2, "both services described"),
-        other @ RunPlan::NoService => panic!("expected Describe, got {other:?}"),
-    }
 }

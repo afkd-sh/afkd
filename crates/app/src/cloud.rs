@@ -2869,52 +2869,49 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_put_back_after_it_stopped_is_the_reloads_own() {
-        let (mut machine, mut daemon) = vega_coming_up();
-        // Its run finished before any settle, and `vega` is no longer live: the reload adds the
-        // copy afresh and arms it itself, and no settle forgets it.
-        daemon.live = live(&["develop/builder.0", "ops/builder"]);
-        daemon.applies = Some(Applied {
-            services: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
-            autostart: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
-            added: names(&["develop/builder.1"]),
-            ..Applied::default()
-        });
-        let whole = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
-        machine.on_event(3, LinkEvent::Assignment(whole), &mut daemon);
-        assert_eq!(
-            daemon.calls(),
-            ["reload configuration develop Some(\"// 監視\\n\"); keep configuration ops"]
-        );
-        assert!(!machine.is_pending());
-        machine.settle(&mut daemon);
-        assert_eq!(daemon.calls(), Vec::<String>::new());
-    }
+    fn a_copy_put_back_after_it_stopped_is_the_reloads_own_armed_or_not() {
+        // Its run finished and `vega` is no longer live: the reload adds the copy afresh. The
+        // live set the machine reads is either without it (its start has not armed it yet) or
+        // with it (its start armed it); either way the copy is the reload's own, and no settle
+        // forgets it or starts a stopped copy again under the operator.
+        for (row, live_at_reload) in [
+            (
+                "its start has not armed it",
+                &["develop/builder.0", "ops/builder"][..],
+            ),
+            (
+                "its start armed it",
+                &["develop/builder.0", "develop/builder.1", "ops/builder"][..],
+            ),
+        ] {
+            let (mut machine, mut daemon) = vega_coming_up();
+            daemon.live = live(live_at_reload);
+            daemon.applies = Some(Applied {
+                services: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
+                autostart: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
+                added: names(&["develop/builder.1"]),
+                ..Applied::default()
+            });
+            let whole = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
+            machine.on_event(3, LinkEvent::Assignment(whole), &mut daemon);
+            assert_eq!(
+                daemon.calls(),
+                ["reload configuration develop Some(\"// 監視\\n\"); keep configuration ops"],
+                "{row}: the reload"
+            );
+            assert!(
+                !machine.is_pending(),
+                "{row}: nothing of the copy is left leaving"
+            );
 
-    #[test]
-    fn a_copy_put_back_after_it_stopped_is_the_reloads_own_once_its_start_armed() {
-        let (mut machine, mut daemon) = vega_coming_up();
-        // As above, but the reload's start has armed the copy by the time the machine reads the
-        // running set: the copy it added afresh is the reload's own, live or not.
-        daemon.live = live(&["develop/builder.0", "develop/builder.1", "ops/builder"]);
-        daemon.applies = Some(Applied {
-            services: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
-            autostart: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
-            added: names(&["develop/builder.1"]),
-            ..Applied::default()
-        });
-        let whole = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
-        machine.on_event(3, LinkEvent::Assignment(whole), &mut daemon);
-        assert_eq!(
-            daemon.calls(),
-            ["reload configuration develop Some(\"// 監視\\n\"); keep configuration ops"]
-        );
-        assert!(!machine.is_pending(), "nothing of the copy is left leaving");
-
-        // An operator stops it: it is not started again under them.
-        daemon.live = live(&["develop/builder.0", "ops/builder"]);
-        machine.settle(&mut daemon);
-        assert_eq!(daemon.calls(), Vec::<String>::new());
+            daemon.live = live(&["develop/builder.0", "ops/builder"]);
+            machine.settle(&mut daemon);
+            assert_eq!(
+                daemon.calls(),
+                Vec::<String>::new(),
+                "{row}: a stop is not started again"
+            );
+        }
     }
 
     #[test]

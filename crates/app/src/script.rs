@@ -494,21 +494,17 @@ mod tests {
     #[test]
     fn read_line_from_strips_one_line_ending_and_reads_no_further() {
         // A lone `\r` inside a line is kept, an empty line is `""`, and a last line with
-        // no newline is a line before the end of input.
-        let mut input = io::Cursor::new("a\r\nb\n\n日本 ✓\rmid\nlast".as_bytes());
+        // no newline is a line before the end of input. A byte that is not UTF-8 reads
+        // as U+FFFD.
+        let mut input =
+            io::Cursor::new(["a\r\nb\n\n日本 ✓\rmid\n".as_bytes(), b"ok\xff\n", b"last"].concat());
         assert_eq!(read_line_from(&mut input).as_deref(), Some("a"));
         assert_eq!(input.position(), 3, "nothing past the line is taken");
-        for want in ["b", "", "日本 ✓\rmid", "last"] {
+        for want in ["b", "", "日本 ✓\rmid", "ok\u{fffd}", "last"] {
             assert_eq!(read_line_from(&mut input).as_deref(), Some(want));
         }
         assert_eq!(read_line_from(&mut input), None);
         assert_eq!(read_line_from(&mut input), None);
-    }
-
-    #[test]
-    fn read_line_from_replaces_bytes_that_are_not_utf8() {
-        let mut input = io::Cursor::new(b"ok\xff\n".as_slice());
-        assert_eq!(read_line_from(&mut input).as_deref(), Some("ok\u{fffd}"));
     }
 
     #[test]

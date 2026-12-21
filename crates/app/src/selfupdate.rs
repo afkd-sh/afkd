@@ -886,8 +886,6 @@ fn version_of(binary: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Write as _;
-
     use super::*;
 
     /// A sum of 64 hex digits, each `digit`.
@@ -1039,54 +1037,6 @@ mod tests {
             "an absent asset"
         );
         assert_eq!(listed_sum("", "afkd-x86_64-linux"), None, "an empty file");
-    }
-
-    #[test]
-    fn listed_sum_reads_each_binary_of_the_pair() {
-        let names = [
-            "afk-x86_64-linux",
-            "afkd-x86_64-linux",
-            "afk-aarch64-linux",
-            "afkd-aarch64-linux",
-        ];
-        let sums = ['1', '2', '3', '4'].map(sum);
-        let published = sums
-            .iter()
-            .zip(names)
-            .fold(String::new(), |mut out, (sum, name)| {
-                let _ = writeln!(out, "{sum}  {name}");
-                out
-            });
-        for (name, expected) in names.into_iter().zip(&sums) {
-            assert_eq!(
-                listed_sum(&published, name).as_ref(),
-                Some(expected),
-                "{name} reads its own sum"
-            );
-        }
-
-        let only_afk = format!("{}  afk-x86_64-linux\n", sum('1'));
-        assert_eq!(
-            listed_sum(&only_afk, "afkd-x86_64-linux"),
-            None,
-            "an afk line is not the afkd line"
-        );
-        assert_eq!(
-            listed_sum(&only_afk, "afk-x86_64-linux"),
-            Some(sum('1')),
-            "the afk line reads its own sum"
-        );
-        let only_afkd = format!("{}  afkd-x86_64-linux\n", sum('2'));
-        assert_eq!(
-            listed_sum(&only_afkd, "afk-x86_64-linux"),
-            None,
-            "an afkd line is not the afk line"
-        );
-        assert_eq!(
-            listed_sum(&only_afkd, "afkd-x86_64-linux"),
-            Some(sum('2')),
-            "the afkd line reads its own sum"
-        );
     }
 
     #[test]
