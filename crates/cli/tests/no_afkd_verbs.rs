@@ -61,10 +61,6 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
         "/// their own: `afkd stop web` is refused as `stop`, whose hint is `afk stop`.",
     ),
     (
-        "crates/cli/src/render.rs",
-        r#"assert!(!text.contains("afkd validate"), "{text}");"#,
-    ),
-    (
         "crates/cli/tests/e2e_two_binaries.rs",
         r#"/// Whether `text` holds `spelling` as a whole word, so `afkd start` is not found in "afkd starts"."#,
     ),

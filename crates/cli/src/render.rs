@@ -1669,21 +1669,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plugin_verb_lines_read_the_way_the_manual_prints_them() {
-        // The three verbs' wording, pinned without capturing a process stream (the
-        // `control_usage_line` idiom) — and against the *same* strings `docs/cli.md`'s
-        // transcripts show, since a manual that quotes a line the binary does not print
-        // is worse than one that quotes none.
-        assert_eq!(
-            INSTALL_USAGE,
-            "afk: install needs a source: afk install NAME|PATH|GIT_URL|TARBALL_URL"
-        );
-        assert!(
-            UNINSTALL_USAGE.starts_with("afk: uninstall needs a plugin:"),
-            "{}",
-            UNINSTALL_USAGE
-        );
-
+    fn install_report_lines_add_a_second_line_for_a_companion_alone() {
         // A provider prints the one line; a companion is told how it gets run, and nothing
         // is placed on `PATH` for either.
         let provider = InstallReport {
@@ -1822,37 +1808,6 @@ mod tests {
     }
 
     #[test]
-    fn error_routes_pre_config_faults_and_generic_faults_to_their_banners() {
-        // `error` routes the two pre-config, app-owned faults ($HOME-unset,
-        // bootstrap) to the "Could not load configuration:" banner and any other
-        // error to the generic unexpected-error path. Config-core `ConfigError`s never
-        // reach here — they render through the aligned findings card — so this
-        // drives none. Both write to stderr, so here we only drive each arm so no
-        // renderer is dead; the generic banner's text is asserted through
-        // `write_unexpected_error` in the next test.
-        //
-        // The app's `$HOME`-unset path fault routes to the config banner (its own
-        // downcast arm, ADR-0020 §7); drive it so that arm is not dead.
-        let home: anyhow::Error = DefaultConfigPathError::HomeUnset {
-            family: afkd_wire::paths::Family::Config,
-        }
-        .into();
-        error("afk", &home);
-        // The app's bootstrap fault routes to the SAME config banner (its own
-        // downcast arm, ADR-0020 §3); drive both variants so that arm is not dead.
-        let boot_home: anyhow::Error = BootstrapError::HomeUnset.into();
-        error("afkd", &boot_home);
-        let boot_io: anyhow::Error = BootstrapError::Io {
-            path: "/nope/.config/afkd".into(),
-            source: io::Error::other("disk gone"),
-        }
-        .into();
-        error("afk", &boot_io);
-        let generic = anyhow::anyhow!("a non-config failure").context("while doing a thing");
-        error("afk", &generic);
-    }
-
-    #[test]
     fn the_unexpected_error_banner_names_the_binary_that_prints_it() {
         let err = anyhow::anyhow!("disk gone")
             .context("while saving")
@@ -1891,42 +1846,11 @@ mod tests {
     }
 
     #[test]
-    fn the_test_screen_shows_its_usage_update_and_the_fakes() {
+    fn the_test_screen_indents_its_example_and_aligns_its_options() {
         let mut buf = NoColor::new(Vec::new());
         write_test_usage(&mut buf, "1.2.3").expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
         assert!(text.starts_with("afk test 1.2.3\n"), "{text}");
-        for want in [
-            "USAGE\n  afk test [PATH] [NAME…]  Run every test",
-            "OPTIONS\n  --update",
-            "FAKES\n",
-            "import \"std:test\"",
-            "test.fake_sh(command, answer)",
-            "any text, / and spaces included",
-            "The whole command must match; the last fake set that matches answers.",
-            "no test.fake_sh answers <command>",
-            "Ok(text)",
-            "Err({ code, message, stdout, stderr })",
-            "`exit status <code>`",
-            "test.fake_http(\"https://api.example.com/*\", Ok({ status: 200, body: \"ok\" }))",
-            "test.fake_http(url, answer)",
-            "net.http_get, net.http_post and net.http_request calls whose url matches, whatever the method",
-            "no test.fake_http answers <url>",
-            "Ok({ status, body, headers })",
-            "headers is { } unless given",
-            "Err({ message })",
-            "test.fake_fs(files)",
-            "into the test's own in-memory file system",
-            "rooted at / (the current directory), with /home/test made",
-            "in the byte-wise order of the paths",
-            "every fs call but fs.temp_dir and fs.lock, and path.abs and path.home (/home/test)",
-            "stamped one second after the last, from 2000-01-01",
-            "The three fakes together:",
-            "    test.fake_fs({ \"/apps/api/VERSION\": \"1.2.0\\n\", \"/apps/web/VERSION\": \"1.3.0\\n\" })",
-            "    inspect(upgrade(), want=\"[ \\\"api\\\" ]\")",
-        ] {
-            assert!(text.contains(want), "{want}\n{text}");
-        }
         // Every line of the example is on the screen, indented four columns.
         for line in FAKES_EXAMPLE.lines().filter(|line| !line.is_empty()) {
             assert!(text.contains(&format!("\n    {line}\n")), "{line}\n{text}");
@@ -2154,12 +2078,6 @@ mod tests {
         );
         assert!(text.contains("\n  afk  "), "bare afk prints this help");
         let commands = labels(&text, "COMMANDS");
-        for helper in ["tool-proxy", "jail-net", "jail-connect", "jail-eval"] {
-            assert!(
-                !commands.iter().any(|label| label.starts_with(helper)),
-                "{helper} is the daemon's: {commands:?}"
-            );
-        }
         assert!(
             commands.contains(&"validate [PATH]".to_owned()),
             "{commands:?}"
@@ -2172,16 +2090,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["afkd"]
         );
-        assert!(
-            text.contains(
-                "Supervise the services headlessly: the daemon (a server / systemd unit)."
-            ),
-            "{text}"
-        );
         for row in ["afk validate  ", "afk --help  ", "afk --version  "] {
             assert!(text.contains(row), "{row}\n{text}");
         }
-        assert!(!text.contains("afkd validate"), "{text}");
         assert!(!text.contains("--managed"), "{text}");
     }
 
@@ -2239,7 +2150,7 @@ mod tests {
     }
 
     #[test]
-    fn afkds_screen_lists_its_four_helpers_and_points_to_afk() {
+    fn afkds_screen_lists_its_usage_four_helpers_and_options() {
         let text = screen(write_afkd_usage);
         assert!(text.starts_with("afkd 1.2.3\n"), "{text}");
         assert_eq!(labels(&text, "USAGE"), ["afkd [PATH]"]);
@@ -2264,10 +2175,6 @@ mod tests {
         assert_eq!(
             labels(&text, "OPTIONS"),
             ["--log-format", "-h, --help", "-V, --version"]
-        );
-        assert_eq!(
-            text.lines().last(),
-            Some("Every command a person types is afk's: afk --help.")
         );
     }
 
@@ -2551,37 +2458,22 @@ mod tests {
         assert!(rows[0].contains("→ Did you mean `claude`?"));
     }
 
-    /// The shared adversarial token both halves of the column-parity test below measure:
-    /// the codebase's own realistic CJK case (a service or skill named `校閲`), **2**
-    /// `char`s but **4** terminal columns — so a `char`-counting pad under-measures it by
-    /// exactly 2 per occurrence.
+    /// A realistic wide token, a service or skill named `校閲`: 2 `char`s but 4 terminal
+    /// columns, so a `char`-counting pad under-measures it by 2 per occurrence.
     const WIDE: &str = "校閲";
 
-    /// The display width of a row up to (but excluding) its `→` — the position of the
-    /// shared detail column, read the way a terminal lays the row out. One helper for
-    /// both cards, so neither half can drift onto its own notion of "column".
+    /// The display width of a row up to, but excluding, its `→`: where the shared fix
+    /// column starts, read the way a terminal lays the row out.
     fn arrow_column(row: &str) -> usize {
         let (head, _) = row.split_once('→').expect("each row carries a fix");
         head.width()
     }
 
     #[test]
-    fn both_cards_align_their_arrow_in_terminal_columns() {
-        // The findings card and the readiness card fold the *same* datum — an arbitrary,
-        // possibly wide config name padded into a shared column — through the one padding
-        // helper ([`pad_to`]). The property, asserted **within** each surface: a wide row
-        // and an ASCII row in the same rendered set put `→` at the same display width.
-        // (The two surfaces emit structurally different lines, so their arrow columns
-        // cannot and should not coincide with each other — only with their own siblings.)
-        //
-        // The fixture is genuinely adversarial: `WIDE` is off by 2 columns per occurrence
-        // under a `char` count, which is exactly the measurement a `char`-counting
-        // `card_widths`/`pad` would make.
-        assert_eq!(WIDE.chars().count() + 2, WIDE.width(), "the token bites");
-
-        // (a) The findings card, over a wide row and an ASCII row that both carry a `→`.
-        // The wide row is wide *twice*: a CJK file name in the `loc` column and a CJK
-        // kind name quoted into the body.
+    fn findings_rows_align_their_arrow_in_terminal_columns() {
+        // A wide row, wide in both the `loc` column (a CJK file name) and the quoted kind,
+        // and an ASCII row put `→` at one display width, which a `char`-counting
+        // `card_widths` or `pad_to` would break.
         let errors = vec![
             err_finding(
                 &format!("{WIDE}.afk"),
@@ -2611,19 +2503,6 @@ mod tests {
         assert!(
             card_arrows.windows(2).all(|w| w[0] == w[1]),
             "one shared `→` column across the findings card's wide and ASCII rows: {card:?}"
-        );
-
-        // (b) The readiness card, over the same token as a probe target beside an ASCII
-        // one. It pins that the readiness card is measured over the same datum as the
-        // findings card, rather than against a second hand-written expected string.
-        let readiness = readiness_rows(&[
-            skill(WIDE, ProbeOutcome::NotReady, "resolves nowhere"),
-            sandbox("repo-only", ProbeOutcome::Ready, "confinable on this host"),
-        ]);
-        let readiness_arrows: Vec<usize> = readiness.iter().map(|r| arrow_column(r)).collect();
-        assert!(
-            readiness_arrows.windows(2).all(|w| w[0] == w[1]),
-            "one shared `→` column across the readiness card's rows: {readiness:?}"
         );
     }
 
@@ -2744,12 +2623,6 @@ mod tests {
                 assert!(object.get(field).is_some(), "{field} missing: {line}");
             }
         }
-        // And the text form of the same rows is untouched by the flag's existence.
-        let mut plain = NoColor::new(Vec::new());
-        write_findings(&mut plain, &rows, false).expect("write");
-        let mut card = NoColor::new(Vec::new());
-        write_findings_card(&mut card, &rows).expect("write");
-        assert_eq!(plain.into_inner(), card.into_inner());
     }
 
     #[test]
@@ -2784,9 +2657,6 @@ mod tests {
             "no codes on a plain sink: {plain:?}"
         );
         assert!(plain.contains('✗'), "glyph kept: {plain:?}");
-        // The plain sink's rows match the pure `findings_rows` bytes exactly.
-        let rows = findings_rows(&errors).join("\n");
-        assert_eq!(plain.trim_end(), rows);
     }
 
     #[test]

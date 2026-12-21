@@ -877,78 +877,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn script_candidate_takes_only_a_leading_path() {
-        // The first word names the file, the shape a `#!` line gives; every later word is
-        // the script's own, verbatim, flags, targets, its own `-v` and an empty word included.
-        let tail = [
-            "a",
-            "--b",
-            "-c",
-            "@x",
-            "",
-            "日本 語",
-            "-v",
-            "--log-format=json",
-        ];
-        let mut typed = vec!["s.afk"];
-        typed.extend(tail);
-        assert_eq!(
-            script_candidate(&words(&typed)),
-            Some(call("s.afk", &tail, false, false))
-        );
-        assert_eq!(
-            script_candidate(&words(&["./validate", "x"])),
-            Some(call("./validate", &["x"], false, false))
-        );
-        // Any other word before the path, or no path, is the routes these words take as typed.
-        for typed in [
-            &[][..],
-            &["--managed", "s.afk", "x"],
-            &["@orion", "s.afk"],
-            &["-", "s.afk"],
-            &["--", "s.afk"],
-            &["-h"],
-        ] {
-            assert_eq!(script_candidate(&words(typed)), None, "{typed:?}");
-        }
-        // A command word is never a file, so `afk validate s.afk` validates it.
-        for word in [
-            "validate",
-            "doctor",
-            "lint",
-            "test",
-            "doc",
-            "status",
-            "top",
-            "plugins",
-            "install",
-            "update",
-            "uninstall",
-            "trace",
-            "start",
-            "stop",
-            "restart",
-            "run",
-            "reload",
-            "runs",
-            "queue",
-            "fmt",
-            "self-uninstall",
-            "self-update",
-            "cloud",
-        ] {
-            assert!(command_word(word).is_some(), "{word}");
-            assert_eq!(script_candidate(&words(&[word, "s.afk"])), None, "{word}");
-        }
-        // The daemon's `tool-proxy` is no word of afk's, so it reads as a file named so.
-        assert!(command_word("tool-proxy").is_none());
-        assert_eq!(
-            script_candidate(&words(&["tool-proxy"])),
-            Some(call("tool-proxy", &[], false, false))
-        );
-    }
-
     fn route(args: &[&str]) -> Route {
         let parser = lexopt::Parser::from_iter(std::iter::once("afk").chain(args.iter().copied()));
         parse_from(parser).unwrap()
@@ -1137,9 +1065,6 @@ mod tests {
         ] {
             assert_eq!(route(argv), want, "{argv:?}");
         }
-        // A reserved word, so a file named `cloud` is spelled `./cloud`.
-        assert_eq!(script_candidate(&words(&["cloud"])), None);
-        assert_eq!(route(&["./cloud"]), daemons("./cloud"));
     }
 
     #[test]
@@ -1747,12 +1672,47 @@ mod tests {
                 ],
                 call("./日本 語.afk", &["", "@x"], true, true),
             ),
+            // The first word names the file, the shape a `#!` line gives; every later word is
+            // the script's own, verbatim, flags, targets, its own `-v` and an empty word included.
+            (
+                &[
+                    "s.afk",
+                    "a",
+                    "--b",
+                    "-c",
+                    "@x",
+                    "",
+                    "日本 語",
+                    "-v",
+                    "--log-format=json",
+                ],
+                call(
+                    "s.afk",
+                    &[
+                        "a",
+                        "--b",
+                        "-c",
+                        "@x",
+                        "",
+                        "日本 語",
+                        "-v",
+                        "--log-format=json",
+                    ],
+                    false,
+                    false,
+                ),
+            ),
+            (
+                &["./validate", "x"],
+                call("./validate", &["x"], false, false),
+            ),
+            (&["tool-proxy"], call("tool-proxy", &[], false, false)),
         ];
         for (argv, want) in rows {
             assert_eq!(script_candidate(&words(argv)), Some(want), "{argv:?}");
         }
-        // Any other word before the path, a repeated option or a format afkd has not got
-        // leaves the words to the parse, which refuses them.
+        // Any other word before the path, no path, a repeated option or a format afkd has
+        // not got leaves the words to the parse, which routes or refuses them as typed.
         for typed in [
             &["-v"][..],
             &["-v", "-v", "s.afk"],
@@ -1770,8 +1730,45 @@ mod tests {
             &["-v=1", "s.afk"],
             &["--verbose=1", "s.afk"],
             &["--log-format=json", "-x", "s.afk"],
+            &[][..],
+            &["--managed", "s.afk", "x"],
+            &["@orion", "s.afk"],
+            &["-", "s.afk"],
+            &["--", "s.afk"],
+            &["-h"],
         ] {
             assert_eq!(script_candidate(&words(typed)), None, "{typed:?}");
         }
+        // A command word is never a file, so `afk validate s.afk` validates it.
+        for word in [
+            "validate",
+            "doctor",
+            "lint",
+            "test",
+            "doc",
+            "status",
+            "top",
+            "plugins",
+            "install",
+            "update",
+            "uninstall",
+            "trace",
+            "start",
+            "stop",
+            "restart",
+            "run",
+            "reload",
+            "runs",
+            "queue",
+            "fmt",
+            "self-uninstall",
+            "self-update",
+            "cloud",
+        ] {
+            assert!(command_word(word).is_some(), "{word}");
+            assert_eq!(script_candidate(&words(&[word, "s.afk"])), None, "{word}");
+        }
+        // The daemon's `tool-proxy` is no word of afk's, so it reads as a file named so.
+        assert!(command_word("tool-proxy").is_none());
     }
 }

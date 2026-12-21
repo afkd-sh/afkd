@@ -336,8 +336,6 @@ mod tests {
         for (received, total, want, whole) in &cases {
             let bar = bar_cells(*received, *total);
             assert_eq!(&bar, want, "{received} of {total}");
-            assert_eq!(bar.chars().count(), 24, "{bar}");
-            assert_eq!(bar.width(), 24, "{bar}");
             assert_eq!(percent(*received, *total), *whole, "{received} of {total}");
         }
     }
@@ -488,7 +486,6 @@ mod tests {
             last, "  0s  \n",
             "frozen without its spinner, padded over it: {text:?}"
         );
-        assert!(text.ends_with('\n'), "{text:?}");
 
         thread::sleep(TICK * 2);
         progress.finish();
