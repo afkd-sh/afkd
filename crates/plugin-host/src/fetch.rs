@@ -908,14 +908,9 @@ mod tests {
             .is_ok_and(|out| out.status.success())
     }
 
-    /// Serves `body` once from a loopback port under `status`, with a `Content-Length`, at a
-    /// `.tar.gz` URL. Returns the URL and the server thread, which hands back the request
-    /// line once the fetch is done.
-    fn serve_tarball(status: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
-        serve_tarball_at("/linear-0.3.1.tar.gz", status, body)
-    }
-
-    /// [`serve_tarball`] at `path`, which may hold the placeholder.
+    /// Serves `body` once from a loopback port under `status`, with a `Content-Length`, at
+    /// `path`, which may hold the placeholder. Returns the URL and the server thread, which
+    /// hands back the request line once the fetch is done.
     fn serve_tarball_at(
         path: &str,
         status: &str,
@@ -947,14 +942,14 @@ mod tests {
     }
 
     #[test]
-    fn a_tarball_fetch_over_a_loopback_server_lands_a_tree_or_names_the_status() {
+    fn a_tarball_fetch_over_a_loopback_server_lands_a_tree() {
         // The whole leg, end to end, without a network: a one-shot loopback server hands
         // back a real `.tar.gz` and the fetch streams it into the stage, stepping through
         // its wrapper directory, reporting the total and then the cumulative bytes. A
         // near-incompressible member (printable noise gzips to ~82%) makes the body ~250 KiB,
         // so the 64 KiB report step is crossed several times rather than the count arriving
-        // in one final event. A refused GET is a named fault and writes nothing. The fetch
-        // goes through no proxy, so an exported `*_PROXY` cannot send it to a host lookup.
+        // in one final event. The fetch goes through no proxy, so an exported `*_PROXY`
+        // cannot send it to a host lookup.
         let mut lcg: u32 = 0x2545_f491;
         let noise: String = (0..300 * 1024)
             .map(|_| {
@@ -973,75 +968,52 @@ mod tests {
         let size = archive.len() as u64;
         assert!(size > 3 * REPORT_STEP, "the body is {size} bytes");
         let groups = ChildProcessGroups::new();
-        for (status, body, lands) in [
-            ("200 OK", archive, true),
-            ("404 Not Found", Vec::new(), false),
-        ] {
-            let (url, server) = serve_tarball(status, body);
-            let root = tempfile::tempdir().expect("tempdir");
-            let stage = root.path().join("work");
-            fs::create_dir_all(&stage).expect("mk stage");
-            let seen = std::cell::RefCell::new(Vec::new());
-            let fetched = fetch_into(
-                &PluginSource::classify(&url),
-                &stage,
-                &groups,
-                None,
-                &|event| {
-                    seen.borrow_mut().push(event);
-                },
-            );
-            let _ = server.join();
-            assert_eq!(fetched.is_ok(), lands, "{status}");
-            match fetched {
-                Ok(landed) => {
-                    assert_eq!(landed, stage.join("linear-0.3.1"), "{status}");
-                    assert!(landed.join("afkd-plugin.toml").is_file());
-                    assert!(landed.join("afkd-linear").is_file());
-                    let seen = seen.into_inner();
-                    assert_eq!(
-                        seen.first(),
-                        Some(&InstallProgress::Downloading {
-                            url: url.clone(),
-                            total: Some(size),
-                        }),
-                        "{seen:?}"
-                    );
-                    let counts: Vec<u64> = seen[1..]
-                        .iter()
-                        .map(|event| match event {
-                            InstallProgress::Downloaded { bytes } => *bytes,
-                            other => panic!("only byte counts follow the header: {other:?}"),
-                        })
-                        .collect();
-                    assert!(
-                        counts.len() >= 3,
-                        "the step throttles, not silences: {counts:?}"
-                    );
-                    assert!(
-                        counts.windows(2).all(|pair| pair[0] < pair[1]),
-                        "{counts:?}"
-                    );
-                    assert_eq!(
-                        counts.last(),
-                        Some(&size),
-                        "the count ends at the body's size"
-                    );
-                }
-                Err(fault) => {
-                    assert!(
-                        matches!(fault, FetchFault::Http { status: 404, .. }),
-                        "{status}: {fault}"
-                    );
-                    assert!(fault.to_string().contains("404"), "{fault}");
-                    assert_eq!(
-                        fs::read_dir(&stage).expect("read stage").count(),
-                        0,
-                        "a refused GET writes nothing"
-                    );
-                }
-            }
-        }
+        let (url, server) = serve_tarball_at("/linear-0.3.1.tar.gz", "200 OK", archive);
+        let stage = tempfile::tempdir().expect("tempdir");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let landed = fetch_into(
+            &PluginSource::classify(&url),
+            stage.path(),
+            &groups,
+            None,
+            &|event| {
+                seen.borrow_mut().push(event);
+            },
+        )
+        .expect("the archive lands");
+        let _ = server.join();
+        assert_eq!(landed, stage.path().join("linear-0.3.1"));
+        assert!(landed.join("afkd-plugin.toml").is_file());
+        assert!(landed.join("afkd-linear").is_file());
+        let seen = seen.into_inner();
+        assert_eq!(
+            seen.first(),
+            Some(&InstallProgress::Downloading {
+                url: url.clone(),
+                total: Some(size),
+            }),
+            "{seen:?}"
+        );
+        let counts: Vec<u64> = seen[1..]
+            .iter()
+            .map(|event| match event {
+                InstallProgress::Downloaded { bytes } => *bytes,
+                other => panic!("only byte counts follow the header: {other:?}"),
+            })
+            .collect();
+        assert!(
+            counts.len() >= 3,
+            "the step throttles, not silences: {counts:?}"
+        );
+        assert!(
+            counts.windows(2).all(|pair| pair[0] < pair[1]),
+            "{counts:?}"
+        );
+        assert_eq!(
+            counts.last(),
+            Some(&size),
+            "the count ends at the body's size"
+        );
     }
 
     #[test]
@@ -1129,7 +1101,10 @@ mod tests {
                         )
                     );
                 }
-                (false, FetchFault::Http { status: 404, url }) => assert_eq!(url, &expanded),
+                (false, FetchFault::Http { status: 404, url }) => {
+                    assert_eq!(url, &expanded);
+                    assert!(fault.to_string().contains("404"), "{fault}");
+                }
                 _ => panic!("{path}: {fault:?}"),
             }
             assert_eq!(fs::read_dir(root.path()).expect("read").count(), 0);

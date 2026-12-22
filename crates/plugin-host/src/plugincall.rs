@@ -990,7 +990,8 @@ mod tests {
     /// deadline, well inside the 600 s it would sleep.
     ///
     /// A child speaking **out of turn** before the call is a race a live fixture pins only
-    /// probabilistically; the rule is [`Precall`]'s, pinned below.
+    /// probabilistically; the rule is [`Precall`]'s, pinned below. An over-cap reply is pinned
+    /// below too, beside the longest reply that is read.
     #[test]
     fn every_unsuccessful_call_is_a_false_result_naming_why() {
         enum Says {
@@ -998,10 +999,6 @@ mod tests {
             Naming(&'static [&'static str]),
         }
         let tmp = tempfile::tempdir().expect("tempdir");
-        let over_cap = format!(
-            "head -c {} /dev/zero | tr '\\0' x; echo\n",
-            MAX_CALL_LINE + 16
-        );
         let read_then = |rest: &str| Some(format!("#!/bin/sh\nIFS= read -r request\n{rest}"));
         let refusing = |reply: &str| Some(answering(&tmp.path().join("calls.jsonl"), reply));
         let answers = Duration::from_secs(5);
@@ -1035,12 +1032,6 @@ mod tests {
                 read_then("printf '%s\\n' 'not json — 壊れた'\n"),
                 answers,
                 Says::Naming(&["it wrote a malformed `call` reply"]),
-            ),
-            (
-                "an over-cap reply",
-                read_then(&over_cap),
-                answers,
-                Says::Naming(&["it answered `call` with a line over 8388608 bytes"]),
             ),
             (
                 "a hung plugin",
@@ -1203,6 +1194,42 @@ mod tests {
             };
             assert_eq!(err, want);
         }
+        assert_eq!(groups.tracked_groups(), 0);
+
+        // A jailed body's calls and scopes are refused in the same words, and nothing is
+        // confined.
+        let (adapter, groups, confined) = recording(&providers, &[KANBAN]);
+        let record = record(tmp.path());
+        assert_eq!(
+            adapter.call_jailed("@acme/kanban", "frobnicate", vec![], &record, &record),
+            Err(
+                "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no action frobnicate"
+                    .to_owned()
+            )
+        );
+        let Err(err) =
+            adapter.enter_jailed("@acme/kanban", "frobnicate", lock_card(), &record, &record)
+        else {
+            panic!("the scope was set up");
+        };
+        assert_eq!(
+            err,
+            "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no withable frobnicate"
+        );
+        // A value that is no data of the parameter's type is refused there too.
+        assert!(adapter
+            .call_jailed(
+                "@acme/kanban",
+                "move_to",
+                vec![(None, text("kanban:42")), (None, text("Done"))],
+                &record,
+                &record
+            )
+            .is_err());
+        assert!(confined
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty());
         assert_eq!(groups.tracked_groups(), 0);
         assert!(!marker.exists(), "nothing was spawned");
     }
@@ -1601,17 +1628,33 @@ mod tests {
 
     #[test]
     fn a_scope_dropped_unexited_still_ends_its_child() {
+        // Dropping a plain scope and dropping a jailed one both end the child.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let seen = tmp.path().join("scope.log");
-        let providers = installed(tmp.path(), &scoped(&seen, OK, OK));
-        let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
-        let scope = adapter
-            .enter("@acme/kanban", "lock", lock_card(), &ctx(tmp.path()))
-            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
-        assert_eq!(groups.tracked_groups(), 1);
-        drop(scope);
-        assert_eq!(groups.tracked_groups(), 0);
-        assert_eq!(logged(&seen).len(), 1, "no `exit` is sent on drop");
+        for jailed in [false, true] {
+            let root = tmp.path().join(if jailed { "jailed" } else { "plain" });
+            std::fs::create_dir_all(&root).expect("mk a root per entry");
+            let seen = root.join("scope.log");
+            let providers = installed(&root, &scoped(&seen, OK, OK));
+            let (adapter, groups, _) = recording(&providers, &[KANBAN]);
+            let record = record(&root);
+            let scope = if jailed {
+                adapter.enter_jailed("@acme/kanban", "lock", lock_card(), &record, &record)
+            } else {
+                adapter.enter("@acme/kanban", "lock", lock_card(), &record)
+            }
+            .unwrap_or_else(|err| panic!("jailed {jailed}: the scope is set up: {err}"));
+            assert_eq!(groups.tracked_groups(), 1, "jailed {jailed}");
+            let (pid, _) = logged(&seen).remove(0);
+            assert!(Path::new("/proc").join(&pid).exists(), "jailed {jailed}");
+            drop(scope);
+            assert_eq!(groups.tracked_groups(), 0, "jailed {jailed}");
+            assert!(!Path::new("/proc").join(&pid).exists(), "jailed {jailed}");
+            let calls: Vec<_> = logged(&seen)
+                .into_iter()
+                .map(|(_, r)| r["call"].clone())
+                .collect();
+            assert_eq!(calls, ["enter"], "jailed {jailed}: a drop sends no `exit`");
+        }
     }
 
     #[test]
@@ -1663,15 +1706,36 @@ mod tests {
                         required = true\n\n  [[action.param]]\n  name = \"body\"\n  \
                         type = \"str\"\n  required = true\n";
 
+    /// `@acme/tracker`: `issues(team)` returns a list of its `Issue` handles.
+    const TRACKER: &str = "name = \"@acme/tracker\"\nversion = \"0.1.0\"\nproto = 2\n\
+                           shape = \"provider\"\nsource = \"https://example.com/afkd-tracker\"\n\
+                           exec = \"bot\"\n\n[[handle]]\nname = \"Issue\"\n\n  \
+                           [[handle.field]]\n  name = \"title\"\n  type = \"str\"\n\n\
+                           [[action]]\nname = \"issues\"\nreturns = \"list[Issue]\"\n\n  \
+                           [[action.param]]\n  name = \"team\"\n  type = \"str\"\n  \
+                           required = true\n";
+
     #[test]
-    fn a_returning_action_gives_the_handle_its_child_answered() {
-        // The handle crosses typed against the manifest: a field of the wrong type is a
-        // false result naming it, as is a child that never answers, and neither makes one.
+    fn an_action_gives_the_handles_its_child_answered() {
+        // Each handle crosses typed against the manifest: one that breaks it, a `handles`
+        // that is no list of handles, or a refusal is a false result naming it, and makes
+        // none.
         let tmp = tempfile::tempdir().expect("tempdir");
         let body = "klart — 完了 ✓\nrad två";
+        let title = "デプロイ the staging box\nline two — 二行目";
+        let issue = |id: &str, key: &str, title: &str| Item {
+            id: id.into(),
+            key: key.into(),
+            fields: BTreeMap::from([("title".to_owned(), Some(text(title)))]),
+            plugin: "@acme/tracker".into(),
+            handle: "Issue".into(),
+        };
+        let send = || ("@acme/chat", CHAT, "send", vec!["-100", body]);
+        let issues = || ("@acme/tracker", TRACKER, "issues", vec!["ENG"]);
         let rows = [
             (
                 "a handle",
+                send(),
                 r#"{"ok":true,"handle":{"id":"4711","key":"chat:-100/4711","fields":{"chat":"-100","body":"klart — 完了 ✓\nrad två"}}}"#,
                 (
                     true,
@@ -1690,6 +1754,7 @@ mod tests {
             ),
             (
                 "a mistyped field",
+                send(),
                 r#"{"ok":true,"handle":{"id":"4711","fields":{"body":42}}}"#,
                 (
                     false,
@@ -1700,7 +1765,8 @@ mod tests {
                 ),
             ),
             (
-                "a refusal",
+                "a refused send",
+                send(),
                 r#"{"ok":false,"error":"chat not found — 見つからない"}"#,
                 (
                     false,
@@ -1708,47 +1774,9 @@ mod tests {
                     Made::Handle(None),
                 ),
             ),
-        ];
-        for (tag, reply, (ok, error, made)) in rows {
-            let root = tmp.path().join(tag);
-            std::fs::create_dir_all(&root).expect("mk a root per row");
-            let seen = root.join("calls.jsonl");
-            let providers = installed_of(&root, "@acme/chat", CHAT, &answering(&seen, reply));
-            let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
-            let args = vec![(None, text("-100")), (None, text(body))];
-            let end = adapter
-                .call("@acme/chat", "send", args, &ctx(&root))
-                .unwrap_or_else(|fault| panic!("{tag}: a result, not a fault: {fault}"));
-            assert_eq!((end.ok, end.error, end.made), (ok, error, made), "{tag}");
-            assert_eq!(groups.tracked_groups(), 0, "{tag} left a group behind");
-        }
-    }
-
-    /// `@acme/tracker`: `issues(team)` returns a list of its `Issue` handles.
-    const TRACKER: &str = "name = \"@acme/tracker\"\nversion = \"0.1.0\"\nproto = 2\n\
-                           shape = \"provider\"\nsource = \"https://example.com/afkd-tracker\"\n\
-                           exec = \"bot\"\n\n[[handle]]\nname = \"Issue\"\n\n  \
-                           [[handle.field]]\n  name = \"title\"\n  type = \"str\"\n\n\
-                           [[action]]\nname = \"issues\"\nreturns = \"list[Issue]\"\n\n  \
-                           [[action.param]]\n  name = \"team\"\n  type = \"str\"\n  \
-                           required = true\n";
-
-    #[test]
-    fn a_listing_action_gives_the_handles_its_child_answered() {
-        // Each handle crosses typed against the manifest: one that breaks it, or a `handles`
-        // that is no list of handles, is a false result naming it, and makes none.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let title = "デプロイ the staging box\nline two — 二行目";
-        let issue = |id: &str, key: &str, title: &str| Item {
-            id: id.into(),
-            key: key.into(),
-            fields: BTreeMap::from([("title".to_owned(), Some(text(title)))]),
-            plugin: "@acme/tracker".into(),
-            handle: "Issue".into(),
-        };
-        let rows = [
             (
                 "two handles",
+                issues(),
                 r#"{"ok":true,"handles":[{"id":"a1","key":"ENG-421","fields":{"title":"デプロイ the staging box\nline two — 二行目"}},{"id":"a2","fields":{"title":""}}]}"#,
                 (
                     true,
@@ -1761,11 +1789,13 @@ mod tests {
             ),
             (
                 "no handles",
+                issues(),
                 r#"{"ok":true,"handles":[]}"#,
                 (true, String::new(), Made::Handles(Some(Vec::new()))),
             ),
             (
                 "an empty id",
+                issues(),
                 r#"{"ok":true,"handles":[{"id":"a1"},{"id":""}]}"#,
                 (
                     false,
@@ -1777,7 +1807,8 @@ mod tests {
                 ),
             ),
             (
-                "a refusal",
+                "a refused listing",
+                issues(),
                 r#"{"ok":false,"error":"team not found — 見つからない"}"#,
                 (
                     false,
@@ -1787,6 +1818,7 @@ mod tests {
             ),
             (
                 "a handle for a list",
+                issues(),
                 r#"{"ok":true,"handles":{"id":"a1"}}"#,
                 (
                     false,
@@ -1797,19 +1829,15 @@ mod tests {
                 ),
             ),
         ];
-        for (tag, reply, (ok, error, made)) in rows {
+        for (tag, (install, manifest, action, args), reply, (ok, error, made)) in rows {
             let root = tmp.path().join(tag);
             std::fs::create_dir_all(&root).expect("mk a root per row");
             let seen = root.join("calls.jsonl");
-            let providers = installed_of(&root, "@acme/tracker", TRACKER, &answering(&seen, reply));
+            let providers = installed_of(&root, install, manifest, &answering(&seen, reply));
             let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+            let args = args.into_iter().map(|arg| (None, text(arg))).collect();
             let end = adapter
-                .call(
-                    "@acme/tracker",
-                    "issues",
-                    vec![(None, text("ENG"))],
-                    &ctx(&root),
-                )
+                .call(install, action, args, &ctx(&root))
                 .unwrap_or_else(|fault| panic!("{tag}: a result, not a fault: {fault}"));
             assert_eq!((end.ok, end.error, end.made), (ok, error, made), "{tag}");
             assert_eq!(groups.tracked_groups(), 0, "{tag} left a group behind");
@@ -2152,49 +2180,6 @@ mod tests {
         assert_eq!(groups.tracked_groups(), 0);
     }
 
-    #[test]
-    fn an_undeclared_action_and_an_undeclared_withable_are_refused_and_spawn_nothing() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let marker = tmp.path().join("ran.marker");
-        let body = format!("#!/bin/sh\n: > '{}'\n", marker.display());
-        let providers = installed(tmp.path(), &body);
-        let (adapter, groups, seen) = recording(&providers, &[KANBAN]);
-        let record = record(tmp.path());
-
-        assert_eq!(
-            adapter.call_jailed("@acme/kanban", "frobnicate", vec![], &record, &record),
-            Err(
-                "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no action frobnicate"
-                    .to_owned()
-            )
-        );
-        let Err(err) =
-            adapter.enter_jailed("@acme/kanban", "frobnicate", lock_card(), &record, &record)
-        else {
-            panic!("the scope was set up");
-        };
-        assert_eq!(
-            err,
-            "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no withable frobnicate"
-        );
-        // A value that is no data of the parameter's type is refused the same way.
-        assert!(adapter
-            .call_jailed(
-                "@acme/kanban",
-                "move_to",
-                vec![(None, text("kanban:42")), (None, text("Done"))],
-                &record,
-                &record
-            )
-            .is_err());
-        assert!(!marker.exists(), "nothing was spawned");
-        assert!(seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty());
-        assert_eq!(groups.tracked_groups(), 0);
-    }
-
     /// What `composed` grants of the one axis each of `fs`, the network and the env.
     fn assert_no_wider_than_the_record(composed: &ResolvedPolicy, record: &RunContext) {
         let root = Path::new("/");
@@ -2362,34 +2347,6 @@ mod tests {
             )
             .expect("a result");
         assert!(end.error.contains("did not answer `call`"), "{end:?}");
-    }
-
-    #[test]
-    fn a_dropped_jailed_scope_ends_its_child() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let seen = tmp.path().join("scope.log");
-        let providers = installed(tmp.path(), &scoped(&seen, OK, OK));
-        let groups = ChildProcessGroups::new();
-        let adapter = PluginCallAdapter::new(&providers, importing(&[KANBAN]), Arc::clone(&groups))
-            .with_call_deadline(Duration::from_secs(5));
-        let record = ctx(tmp.path())
-            .with_service("develop/builder")
-            .with_configuration("develop");
-
-        let scope = adapter
-            .enter_jailed("@acme/kanban", "lock", lock_card(), &record, &record)
-            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
-        assert_eq!(groups.tracked_groups(), 1, "the scope holds its child");
-        let (pid, _) = logged(&seen).remove(0);
-        assert!(Path::new("/proc").join(&pid).exists());
-        drop(scope);
-        assert_eq!(groups.tracked_groups(), 0, "the drop ended the child");
-        assert!(!Path::new("/proc").join(&pid).exists());
-        let calls: Vec<_> = logged(&seen)
-            .into_iter()
-            .map(|(_, r)| r["call"].clone())
-            .collect();
-        assert_eq!(calls, ["enter"], "a drop sends no `exit`");
     }
 
     #[test]

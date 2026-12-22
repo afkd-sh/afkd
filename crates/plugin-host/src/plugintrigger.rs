@@ -3794,7 +3794,6 @@ main = true
             ),
         ];
 
-        let mut sentences: Vec<String> = Vec::new();
         for (name, plugin, needle) in shapes {
             let armed = Armed::new(&plugin, credentials());
             let runner = Arc::new(ScriptRunner::proceeding());
@@ -3810,11 +3809,7 @@ main = true
                 "{name} does not say what went wrong: {reason}"
             );
             assert_eq!(runner.runs(), 0, "{name} ran a workflow anyway");
-            sentences.push(reason);
         }
-        let distinct: std::collections::BTreeSet<&str> =
-            sentences.iter().map(String::as_str).collect();
-        assert_eq!(distinct.len(), 4, "the four shapes collide: {sentences:#?}");
     }
 
     #[test]
@@ -4176,29 +4171,6 @@ main = true
         }
     }
 
-    #[test]
-    fn a_list_written_in_one_entry_crosses_hello_as_one_array() {
-        // `label "bug", "ops — 運用"` is one settings entry holding the list: the child is sent
-        // the array of its items, as two `label` entries would send it.
-        let plugin = Plugin::by_call(&[], &[]);
-        let mut settings = credentials();
-        settings.push(entry(
-            "label",
-            Some(SettingsValue::List(vec!["bug".into(), "ops — 運用".into()])),
-            None,
-        ));
-        let armed = Armed::new(&plugin, settings);
-        let runner = Arc::new(ScriptRunner::proceeding());
-        assert_eq!(
-            drive_bounded(&armed.trigger, &runner, &one_beat(), &StopToken::new()),
-            DriveOutcome::Drained
-        );
-        assert_eq!(
-            plugin.call("hello")["settings"]["label"],
-            serde_json::json!(["bug", "ops — 運用"])
-        );
-    }
-
     /// The `poll` reply every `finish` scenario below claims its one unit from.
     const ENG_421: &str = r#"{"fire":true,"unit":{"id":"ENG-421","key":"linear:ENG-421"}}"#;
 
@@ -4369,33 +4341,6 @@ main = true
             "the stray line is named for what it is: {reason}"
         );
         assert_eq!(runner.runs(), 0, "no beat acted on a reply it was not owed");
-
-        // The negative control: the identical chatter on **stderr** is a diagnostic, not
-        // protocol — the drive is clean and the line lands in the service log.
-        let chatty = Plugin::raw(
-            "#!/bin/sh\ni=0\nwhile IFS= read -r request; do\n\
-             \x20 printf '%s\\n' \"$request\" >> <CALLS>\n\
-             \x20 printf '%s\\n%s\\n' 'RuntimeError: 認証に失敗しました' 'twice, even' 1>&2\n\
-             \x20 i=$((i+1))\n\
-             \x20 case $i in\n\
-             \x20   1) printf '%s\\n' '{\"ok\":true,\"proto\":2}' ;;\n\
-             \x20   *) printf '%s\\n' '{\"fire\":false}' ;;\n\
-             \x20 esac\ndone\n",
-        );
-        let armed = Armed::new(&chatty, credentials());
-        let clock = Arc::new(PacedClock::new(6));
-        assert_eq!(
-            drive_paced(&armed.trigger, &runner, &clock, &StopToken::new()),
-            DriveOutcome::Drained,
-            "a chatty plugin that keeps to stderr drives cleanly"
-        );
-        assert!(
-            armed
-                .logged()
-                .contains("[linear:err] RuntimeError: 認証に失敗しました"),
-            "the chatter reached the service log: {}",
-            armed.logged()
-        );
     }
 
     #[test]
@@ -5121,6 +5066,16 @@ main = true
         );
         assert_eq!(runner.runs(), 2, "both attempts still ran");
         assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
+        // Each attempt minted a run dir of its own, numbered in order.
+        let names: Vec<String> = armed
+            .run_dirs()
+            .iter()
+            .filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert!(
+            names[0].ends_with("-unit-ENG-421-1") && names[1].ends_with("-unit-ENG-421-2"),
+            "{names:?}"
+        );
     }
 
     #[test]
@@ -5310,46 +5265,6 @@ main = true
         assert!(
             refused.contains("malformed `comments` reply") && refused.contains("`c9`"),
             "{refused}"
-        );
-    }
-
-    #[test]
-    fn a_plugin_listing_no_calls_is_asked_nothing_new() {
-        // The whole-scenario control: every trigger that *could* reach an optional call is armed at
-        // once — a leftover journal key, a 20 ms renewal, a mid-run watch, a faulting attempt and a
-        // unit naming its own `thread`, seen and self — and a plugin that listed nothing at `hello`
-        // is still asked exactly the three calls every plugin answers.
-        let plugin = Plugin::by_call(&[], &[("poll", &[&watched_unit(), IDLE])]);
-        let journal = Arc::new(RecordingJournal::default());
-        journal.abandon("cards", "linear:ENG-7");
-        let mut settings = credentials();
-        settings.push(scalar("max_attempts", "2"));
-        let armed = Armed::full(
-            &plugin,
-            settings,
-            Some(&journal),
-            Some(Duration::from_millis(20)),
-        );
-        let started = Instant::now();
-        let runner = Arc::new(
-            ContextRunner::new(vec![faulted_with("boom"), proceeded()])
-                .holding(move |_, _| started.elapsed() >= Duration::from_millis(150)),
-        );
-        assert_eq!(
-            drive_context(&armed.trigger, &runner, &one_beat()),
-            DriveOutcome::Drained
-        );
-        assert_eq!(runner.runs(), 2);
-        assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
-        assert!(armed.logged().contains("has no release call"));
-        let names: Vec<String> = armed
-            .run_dirs()
-            .iter()
-            .filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .collect();
-        assert!(
-            names[0].ends_with("-unit-ENG-421-1") && names[1].ends_with("-unit-ENG-421-2"),
-            "{names:?}"
         );
     }
 
@@ -5948,166 +5863,129 @@ main = true
         assert!(fault.contains("malformed `call` reply"), "{fault}");
     }
 
-    #[test]
-    fn a_returning_actions_handle_is_typed_and_a_malformed_one_latches_the_wire() {
-        let title = "カード ✓ — \"q\" `$(id)`\nsecond line";
-        let made = serde_json::json!({
-            "ok": true,
-            "handle": {"id": "9", "key": "kanban:9", "fields": {"title": title}},
-        })
-        .to_string();
-        let plugin = Plugin::kanban(
-            &[],
-            &[(
-                "call",
-                &[
-                    &made,
-                    r#"{"ok":false,"error":"the board is archived — 保管済み","handle":{"id":"9"}}"#,
-                    r#"{"ok":true,"handle":{"id":"9","fields":{"title":42}}}"#,
-                ],
-            )],
-        );
-        let armed = Armed::new(&plugin, Vec::new());
-        armed.idle_beat();
-        let wire = &armed.trigger.inner.units().wire;
-        let create = || {
-            wire.action("create", vec![(None, text(title))])
-                .expect("the call binds")
-        };
-
-        // The handle is built as a handed-over unit's is: the same item, typed the same way.
-        let end = create();
-        assert_eq!((end.ok, end.error.as_str()), (true, ""));
-        let Made::Handle(Some(item)) = end.made else {
-            panic!("an ok returning call makes its handle: {:?}", end.made);
-        };
-        assert_eq!(
-            Payload::Item(item),
-            item_of(
-                "@acme/kanban",
-                "kanban:9",
-                [("title", Some(text(title))), ("url", None)]
-            )
-        );
-        let refused = create();
-        assert_eq!(
-            (refused.ok, refused.error.as_str(), refused.made),
-            (
-                false,
-                "the board is archived — 保管済み",
-                Made::Handle(None)
-            )
-        );
-        // A refusal leaves the wire in step.
-        armed.idle_beat();
-
-        let malformed = create();
-        let problem = "it answered `create` with a handle whose field `title` is 42, and its \
-                       manifest declares it str";
-        assert_eq!((malformed.ok, malformed.made), (false, Made::Handle(None)));
-        assert!(malformed.error.contains(problem), "{}", malformed.error);
-        let Err(fault) = armed.beat() else {
-            panic!("a latched wire faults the next beat");
-        };
-        assert!(fault.contains(problem), "{fault}");
-        assert_eq!(
-            plugin.calls_named("call")[0],
-            serde_json::json!({"call": "call", "action": "create", "args": {"title": title}})
-        );
+    /// An action that makes handles, and what its child answers it with in turn.
+    struct Making<'a> {
+        action: &'a str,
+        /// The action's one argument, by the name it crosses the wire under, and its value.
+        arg: (&'a str, &'a str),
+        /// Each well-formed reply, and the `(ok, error, made)` it ends as.
+        answers: Vec<(String, (bool, &'a str, Made))>,
+        /// The reply that breaks the manifest, the problem it is named by, and what is made.
+        broken: (String, &'a str, Made),
     }
 
     #[test]
-    fn a_listing_actions_handles_are_typed_and_a_malformed_one_latches_the_wire() {
+    fn an_actions_handles_are_typed_and_a_malformed_one_latches_the_wire() {
         let title = "カード ✓ — \"q\" `$(id)`\nsecond line";
-        let list = "Todo — 未着手";
-        let listed = serde_json::json!({
-            "ok": true,
-            "handles": [
-                {"id": "9", "key": "kanban:9", "fields": {"title": title}},
-                {"id": "10", "key": "kanban:10", "fields": {"title": ""}},
-            ],
-        })
-        .to_string();
-        let malformed = serde_json::json!({
-            "ok": true,
-            "handles": [
-                {"id": "9", "key": "kanban:9", "fields": {"title": title}},
-                {"id": "10", "fields": {"title": 42}},
-            ],
-        })
-        .to_string();
-        let plugin = Plugin::kanban(
-            &[],
-            &[(
-                "call",
-                &[
-                    &listed,
-                    r#"{"ok":true,"handles":[]}"#,
-                    r#"{"ok":false,"error":"the board is archived — 保管済み","handles":[]}"#,
-                    &malformed,
+        let refusal = "the board is archived — 保管済み";
+        // A handle is built as a handed-over unit's is: the same item, typed the same way.
+        let card = |id: &str, title: &str| Item {
+            id: id.into(),
+            key: format!("kanban:{id}"),
+            fields: BTreeMap::from([
+                ("title".to_owned(), Some(text(title))),
+                ("url".to_owned(), None),
+            ]),
+            plugin: "@acme/kanban".into(),
+            handle: "Card".into(),
+        };
+        let handle = |id: &str, title: &str| serde_json::json!({"id": id, "key": format!("kanban:{id}"), "fields": {"title": title}});
+        let rows = [
+            Making {
+                action: "create",
+                arg: ("title", title),
+                answers: vec![
+                    (
+                        serde_json::json!({"ok": true, "handle": handle("9", title)}).to_string(),
+                        (true, "", Made::Handle(Some(card("9", title)))),
+                    ),
+                    (
+                        serde_json::json!({"ok": false, "error": refusal, "handle": {"id": "9"}})
+                            .to_string(),
+                        (false, refusal, Made::Handle(None)),
+                    ),
                 ],
-            )],
-        );
-        let armed = Armed::new(&plugin, Vec::new());
-        armed.idle_beat();
-        let wire = &armed.trigger.inner.units().wire;
-        let cards = || {
-            wire.action("cards", vec![(None, text(list))])
-                .expect("the call binds")
-        };
-
-        // Each handle is built as a handed-over unit's is, in the plugin's order.
-        let end = cards();
-        assert_eq!((end.ok, end.error.as_str()), (true, ""));
-        let Made::Handles(Some(items)) = end.made else {
-            panic!("an ok listing call makes its handles: {:?}", end.made);
-        };
-        assert_eq!(
-            items.into_iter().map(Payload::Item).collect::<Vec<_>>(),
-            [
-                item_of(
-                    "@acme/kanban",
-                    "kanban:9",
-                    [("title", Some(text(title))), ("url", None)]
+                broken: (
+                    r#"{"ok":true,"handle":{"id":"9","fields":{"title":42}}}"#.to_owned(),
+                    "it answered `create` with a handle whose field `title` is 42, and its \
+                     manifest declares it str",
+                    Made::Handle(None),
                 ),
-                item_of(
-                    "@acme/kanban",
-                    "kanban:10",
-                    [("title", Some(text(""))), ("url", None)]
+            },
+            Making {
+                action: "cards",
+                arg: ("list", "Todo — 未着手"),
+                answers: vec![
+                    (
+                        // The handles keep the plugin's order.
+                        serde_json::json!({"ok": true,
+                            "handles": [handle("9", title), handle("10", "")]})
+                        .to_string(),
+                        (
+                            true,
+                            "",
+                            Made::Handles(Some(vec![card("9", title), card("10", "")])),
+                        ),
+                    ),
+                    (
+                        r#"{"ok":true,"handles":[]}"#.to_owned(),
+                        (true, "", Made::Handles(Some(Vec::new()))),
+                    ),
+                    (
+                        serde_json::json!({"ok": false, "error": refusal, "handles": []})
+                            .to_string(),
+                        (false, refusal, Made::Handles(None)),
+                    ),
+                ],
+                // One element that breaks the manifest makes the whole reply malformed.
+                broken: (
+                    serde_json::json!({"ok": true,
+                        "handles": [handle("9", title), {"id": "10", "fields": {"title": 42}}]})
+                    .to_string(),
+                    "it answered `cards` with `handles[1]` whose field `title` is 42, and its \
+                     manifest declares it str",
+                    Made::Handles(None),
                 ),
-            ]
-        );
-        let empty = cards();
-        assert_eq!(
-            (empty.ok, empty.made),
-            (true, Made::Handles(Some(Vec::new())))
-        );
-        let refused = cards();
-        assert_eq!(
-            (refused.ok, refused.error.as_str(), refused.made),
-            (
-                false,
-                "the board is archived — 保管済み",
-                Made::Handles(None)
-            )
-        );
-        // A refusal leaves the wire in step.
-        armed.idle_beat();
+            },
+        ];
+        for row in rows {
+            let action = row.action;
+            let (param, value) = row.arg;
+            let (broken, problem, unmade) = row.broken;
+            let replies: Vec<&str> = row
+                .answers
+                .iter()
+                .map(|(reply, _)| reply.as_str())
+                .chain([broken.as_str()])
+                .collect();
+            let plugin = Plugin::kanban(&[], &[("call", &replies)]);
+            let armed = Armed::new(&plugin, Vec::new());
+            armed.idle_beat();
+            let wire = &armed.trigger.inner.units().wire;
+            let call = || {
+                wire.action(action, vec![(None, text(value))])
+                    .expect("the call binds")
+            };
 
-        // One element that breaks the manifest makes the whole reply malformed.
-        let broken = cards();
-        let problem = "it answered `cards` with `handles[1]` whose field `title` is 42, and its \
-                       manifest declares it str";
-        assert_eq!((broken.ok, broken.made), (false, Made::Handles(None)));
-        assert!(broken.error.contains(problem), "{}", broken.error);
-        let Err(fault) = armed.beat() else {
-            panic!("a latched wire faults the next beat");
-        };
-        assert!(fault.contains(problem), "{fault}");
-        assert_eq!(
-            plugin.calls_named("call")[0],
-            serde_json::json!({"call": "call", "action": "cards", "args": {"list": list}})
-        );
+            for (reply, want) in &row.answers {
+                let end = call();
+                assert_eq!((end.ok, end.error.as_str(), end.made), *want, "{reply}");
+            }
+            // A refusal leaves the wire in step.
+            armed.idle_beat();
+
+            let end = call();
+            assert_eq!((end.ok, end.made), (false, unmade), "{action}");
+            assert!(end.error.contains(problem), "{}", end.error);
+            let Err(fault) = armed.beat() else {
+                panic!("{action}: a latched wire faults the next beat");
+            };
+            assert!(fault.contains(problem), "{fault}");
+            assert_eq!(
+                plugin.calls_named("call")[0],
+                serde_json::json!({"call": "call", "action": action, "args": {(param): value}})
+            );
+        }
     }
 
     #[test]

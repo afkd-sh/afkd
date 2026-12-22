@@ -832,19 +832,7 @@ mod tests {
                     ([A-Za-z_][A-Za-z0-9_]*)"),
             ),
             // Settings get the keyword rule only: afkd's own schemas use `jail`/`env`/
-            // `queue` keys, and a plugin's worker or companion may too.
-            (
-                kind(
-                    "fast",
-                    "worker",
-                    &["jail", "env", "queue"]
-                        .map(|name| setting(name, "type = \"str\""))
-                        .concat(),
-                ),
-                kanban,
-                Provider,
-                ok.clone(),
-            ),
+            // `queue` keys, and a plugin's worker (below) or companion may too.
             (
                 "[config]\n[[config.setting]]\nname = \"env\"\ntype = \"str\"\n".into(),
                 "@acme/web",
@@ -1394,6 +1382,29 @@ mod tests {
                 Provider,
                 no("declares required parameter `card` on action `move_to` after defaulted \
                     parameter `list`; required positionals come first"),
+            ),
+            (
+                action(
+                    "move_to",
+                    &param(
+                        "ttl",
+                        "type = \"duration\"\njitter = true\nnamed_only = true",
+                    ),
+                ),
+                kanban,
+                Provider,
+                no("declares parameter `ttl` on action `move_to` with `jitter`; only a setting \
+                    takes a jitter range"),
+            ),
+            (
+                action(
+                    "move_to",
+                    &(param("list", "type = \"str\"\nrequired = true")
+                        + &param("list", "type = \"int\"\nrequired = true")),
+                ),
+                kanban,
+                Provider,
+                no("declares parameter `list` on action `move_to` twice"),
             ),
             // A `returns` that names no type gets the fault every type a manifest writes gets,
             // listing the handle types it may name.
@@ -2198,45 +2209,6 @@ mod tests {
         ];
         for (rest, expected) in cases {
             assert_eq!(on_card(rest), expected, "{rest}");
-        }
-    }
-
-    #[test]
-    fn parameters_follow_the_proc_order() {
-        let cases = [
-            (
-                param("at", "type = \"str\"\nnamed_only = true")
-                    + &param("list", "type = \"str\"\nrequired = true"),
-                "declares positional parameter `list` on action `move_to` after named-only \
-                 parameter `at`; named-only parameters come last",
-            ),
-            (
-                param("at", "type = \"str\"\ndefault = \"Top\"")
-                    + &param("list", "type = \"str\"\nrequired = true"),
-                "declares required parameter `list` on action `move_to` after defaulted \
-                 parameter `at`; required positionals come first",
-            ),
-            (
-                param("list", "type = \"str\""),
-                "declares positional parameter `list` on action `move_to` with neither \
-                 `required` nor a `default`; only a named-only parameter may be optional",
-            ),
-            (
-                param(
-                    "ttl",
-                    "type = \"duration\"\njitter = true\nnamed_only = true",
-                ),
-                "declares parameter `ttl` on action `move_to` with `jitter`; only a setting \
-                 takes a jitter range",
-            ),
-            (
-                param("list", "type = \"str\"\nrequired = true")
-                    + &param("list", "type = \"int\"\nrequired = true"),
-                "declares parameter `list` on action `move_to` twice",
-            ),
-        ];
-        for (params, expected) in cases {
-            assert_eq!(problem(&action("move_to", &params)), expected, "{params}");
         }
     }
 

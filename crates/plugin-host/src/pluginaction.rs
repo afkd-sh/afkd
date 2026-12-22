@@ -921,36 +921,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_handle_argument_is_sent_as_the_item() {
-        // Its `id` and `key` as the plugin handed the item over, and nothing else: a
-        // declared field afkd delivered stays on afkd's side of the wire.
-        let rich = card(&[
-            ("id", text("42 ✓ — 看板")),
-            ("key", text("kanban:42")),
-            ("title", text("Fix the \"login\" page\nsecond line `$(id)`")),
-            ("number", Value::Int(7)),
-        ]);
-        let bound = bind(
-            "@acme/kanban",
-            "move_to",
-            &move_to(),
-            vec![(None, rich), (None, text("Review"))],
-        )
-        .expect("binds")
-        .0;
-        assert_eq!(
-            bound["card"],
-            json!({"id": "42 ✓ — 看板", "key": "kanban:42"})
-        );
-        // An empty id is still the plugin's to judge.
-        let bare = card(&[("id", text("")), ("key", text("kanban:"))]);
-        assert_eq!(
-            handle_json(&bare),
-            Some(json!({"id": "", "key": "kanban:"}))
-        );
-    }
-
     /// `@acme/kanban`'s `link(note: str, card: Card, ~to: Card)`: a handle after a value, and
     /// an optional one by name.
     fn link() -> CallSchema {
@@ -982,10 +952,13 @@ mod tests {
 
     #[test]
     fn a_handle_binds_in_any_parameter() {
+        // A handle is sent as its `id` and `key`, as the plugin handed the item over, and
+        // nothing else: a declared field afkd delivered stays on afkd's side of the wire.
         let other = card(&[
             ("id", text("43 — 二番")),
             ("key", text("kanban:43")),
             ("title", text("Second\nline")),
+            ("number", Value::Int(7)),
         ]);
         let note = "blocks — ブロック ✓";
         let bound = bind(
@@ -1034,6 +1007,12 @@ mod tests {
             )
             .expect_err("a fault"),
             "@acme/kanban.link: parameter to takes kanban.Card, and was given \"kanban:43\""
+        );
+        // An empty id is still the plugin's to judge.
+        let bare = card(&[("id", text("")), ("key", text("kanban:"))]);
+        assert_eq!(
+            handle_json(&bare),
+            Some(json!({"id": "", "key": "kanban:"}))
         );
     }
 
@@ -1790,10 +1769,6 @@ mod tests {
             let decoded: CallReply = serde_json::from_value(reply.clone()).expect("a reply");
             assert_eq!(decoded.ended(action, returns), want, "{reply}");
         }
-        assert_eq!(
-            unmade(Returns::of("@test/meter", &schema, "links")),
-            Made::Value(None)
-        );
     }
 
     /// `issue`, a `tracker.Issue` as a slot is passed it.

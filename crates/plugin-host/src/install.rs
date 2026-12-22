@@ -1756,12 +1756,11 @@ role = "worker"
         // refusal, clears its staging tree and places nothing. TOML that does not parse; a
         // protocol this build does not speak, proto 1 (the untyped `[[trigger]]` list with its
         // nested `[[trigger.block]]` vocabulary) and a newer one alike, both integers named;
-        // typed tables the manifest reader refuses, a `[[value]]`, a setting typed `string` or
-        // `List` and a `returns` naming a list of an undeclared type (its other refusals are
-        // `manifest_v2`'s rows); an `exec` that climbs out of the plugin's directory, which
-        // discovery tolerates because it never runs anything, but install *places* the tree
-        // and the daemon would then run a file the plugin does not own; a name that becomes a
-        // path escape under the plugins root.
+        // a typed table the manifest reader refuses, a setting typed `string` (its other
+        // refusals are `manifest_v2`'s rows); an `exec` that climbs out of the plugin's
+        // directory, which discovery tolerates because it never runs anything, but install
+        // *places* the tree and the daemon would then run a file the plugin does not own; a
+        // name that becomes a path escape under the plugins root.
         let proto_1 = "# afkd-linear, before plugin protocol 2.\n\
                        name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
                        source = \"https://github.com/example/afkd-linear\"\n\
@@ -1788,15 +1787,6 @@ role = "worker"
                 protocol(3),
             ),
             (
-                "a value table",
-                crate::testutil::manifest_v2::kanban_fixture("@acme/kanban")
-                    + &values(&["me", "bot_ボット"]),
-                "declares `[[value]]` `me`, `bot_ボット`, but plugins expose no values; give \
-                 \"myself\" as an action parameter's `default`, or as an action that takes no \
-                 argument"
-                    .into(),
-            ),
-            (
                 "a setting typed string",
                 linear().replacen(
                     "  name = \"team\"\n  required = true\n  type = \"str\"",
@@ -1805,29 +1795,6 @@ role = "worker"
                 ),
                 "declares setting `team` on kind `linear` with type `string`; a type is int, \
                  float, bool, str, duration, enum, list[T], map[str, T] or T?; write `str`"
-                    .into(),
-            ),
-            (
-                "a setting typed List[str]",
-                linear().replacen(
-                    "  name = \"label\"\n  type = \"list[str]\"",
-                    "  name = \"label\"\n  type = \"List[str]\"",
-                    1,
-                ),
-                "declares setting `label` on kind `linear` with type `List[str]`; a type is int, \
-                 float, bool, str, duration, enum, list[T], map[str, T] or T?; write `list[str]`"
-                    .into(),
-            ),
-            (
-                "a returns naming a list of a type that is not one",
-                crate::testutil::manifest_v2::kanban_fixture("@acme/kanban").replacen(
-                    "[[action]]\nname = \"move_to\"\n",
-                    "[[action]]\nname = \"move_to\"\nreturns = \"list[Crad]\"\n",
-                    1,
-                ),
-                "declares action `move_to` returning type `list[Crad]`; a type is int, float, \
-                 bool, str, duration, time, list[T], map[str, T], T? or a handle type it declares \
-                 (Card, Pull_Request)"
                     .into(),
             ),
             (
@@ -2351,14 +2318,6 @@ standup :: service(manual) {
             dir,
             &edit(crate::testutil::manifest_v2::kanban_fixture(name)),
         )
-    }
-
-    /// `[[value]]` tables for each of `names`, of whatever type.
-    fn values(names: &[&str]) -> String {
-        names.iter().fold(String::new(), |mut out, name| {
-            let _ = writeln!(out, "\n[[value]]\nname = \"{name}\"\ntype = \"str\"");
-            out
-        })
     }
 
     /// Hand-places a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,

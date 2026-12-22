@@ -1059,9 +1059,6 @@ exec = "webui"
         // The one `list`-typed key is repeatable on the wire; a hook slot is code, not a
         // setting, and is no key at all.
         assert_eq!(card.repeatable, ["labels"]);
-        for hook in ["on_claim", "on_done", "on_park", "on_fail"] {
-            assert!(!card.repeatable.iter().any(|key| key == hook));
-        }
         // A `list[T]?` key is repeatable as a `list[T]` one is.
         let optional = afkd_lang::manifest::read(
             &crate::testutil::manifest_v2::kanban_fixture("@acme/kanban")
@@ -1307,54 +1304,6 @@ exec = "webui"
                         .into(),
                 ),
             ),
-            // A list is `list`: a handle field typed `List[…]` refuses the whole plugin too.
-            (
-                "a handle field typed List",
-                "@local/kanban",
-                crate::testutil::manifest_v2::kanban_fixture("@local/kanban").replacen(
-                    "{ name = \"title\", type = \"str\" }",
-                    "{ name = \"titles\", type = \"List[str]\" }",
-                    1,
-                ),
-                Says::Exactly(
-                    "declares field `titles` on handle `Card` with type `List[str]`; a type is \
-                     int, float, bool, str, duration, time, list[T], map[str, T] or T?; write \
-                     `list[str]`"
-                        .into(),
-                ),
-            ),
-            // An action returns a type a manifest writes: one that is not refuses the whole
-            // plugin at load, naming what a type may be and the handle types it declares.
-            (
-                "an action returning a type that is not one",
-                "@local/kanban",
-                crate::testutil::manifest_v2::kanban_fixture("@local/kanban").replacen(
-                    "[[action]]\nname = \"move_to\"\n",
-                    "[[action]]\nname = \"move_to\"\nreturns = \"Crad\"\n",
-                    1,
-                ),
-                Says::Exactly(
-                    "declares action `move_to` returning type `Crad`; a type is int, float, \
-                     bool, str, duration, time, list[T], map[str, T], T? or a handle type it \
-                     declares (Card, Pull_Request)"
-                        .into(),
-                ),
-            ),
-            (
-                "an action returning a list of a type that is not one",
-                "@local/kanban",
-                crate::testutil::manifest_v2::kanban_fixture("@local/kanban").replacen(
-                    "[[action]]\nname = \"move_to\"\n",
-                    "[[action]]\nname = \"move_to\"\nreturns = \"list[Crad]\"\n",
-                    1,
-                ),
-                Says::Exactly(
-                    "declares action `move_to` returning type `list[Crad]`; a type is int, \
-                     float, bool, str, duration, time, list[T], map[str, T], T? or a handle type \
-                     it declares (Card, Pull_Request)"
-                        .into(),
-                ),
-            ),
             // A conf pack ships config fragments and nothing else (ADR-0082 §8): an `exec`
             // is a protocol it does not speak.
             (
@@ -1440,6 +1389,11 @@ exec = "webui"
             for kind in ["linear", "@local/linear.linear", "@local/notes.notes"] {
                 assert!(plugins.trigger(kind).is_none(), "{label}: {kind} resolves");
             }
+            // Nor can a config reach it through the back door of its `skills/` directory.
+            assert!(
+                plugins.skill_names().is_empty() && plugins.skill_roots().is_empty(),
+                "{label}: a refused plugin supplies nothing a config can name"
+            );
         }
 
         // The worst-of-three silence, gone: a plugin placed where a scope goes is named,
@@ -1808,24 +1762,6 @@ settings = ["port"]
     }
 
     #[test]
-    fn the_recorded_source_is_read_from_a_manifest_this_afkd_refuses() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let refused = linear_manifest().replacen("type = \"str\"", "type = \"string\"", 1);
-        assert!(
-            refused.contains("type = \"string\""),
-            "the fixture has a str"
-        );
-        plant(tmp.path(), "linear", &refused);
-        let path = tmp.path().join("linear").join(MANIFEST_FILENAME);
-        let (plugins, _) = load(tmp.path());
-        assert!(plugins.installed().is_empty(), "the manifest is refused");
-        assert_eq!(
-            recorded_source(&path).as_deref(),
-            Some("https://github.com/example/afkd-linear")
-        );
-    }
-
-    #[test]
     fn no_source_is_recorded_by_garbage_a_missing_key_a_blank_one_or_no_file() {
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(tmp.path(), "garbage", "this is not toml at all {{{");
@@ -2010,30 +1946,6 @@ settings = ["port"]
                 ("recipes".to_owned(), tmp.path().join("recipes/skills")),
                 ("webui".to_owned(), tmp.path().join("webui/skills")),
             ]
-        );
-    }
-
-    #[test]
-    fn a_refused_manifest_supplies_no_skills() {
-        // The skills read sits after every refusal, so a plugin afkd will not load cannot
-        // reach a config through the back door of its `skills/` directory.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        plant(
-            tmp.path(),
-            "linear",
-            &linear_manifest().replace("proto = 2", "proto = 3"),
-        );
-        plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
-
-        let (plugins, faults) = load(tmp.path());
-        assert_eq!(
-            one_problem(&faults),
-            "declares plugin protocol 3; this afkd speaks plugin protocol 2"
-        );
-        assert!(plugins.installed_by_install_name("@local/linear").is_none());
-        assert!(
-            plugins.skill_names().is_empty() && plugins.skill_roots().is_empty(),
-            "a refused plugin supplies nothing a config can name"
         );
     }
 

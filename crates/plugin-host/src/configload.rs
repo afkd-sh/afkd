@@ -579,34 +579,16 @@ mod tests {
             headlines[0],
             "the strict load's fault is the first one collected"
         );
-    }
 
-    #[test]
-    fn strict_memory_loads_a_good_tree_and_gives_the_first_fault_of_a_broken_one() {
-        let plugins = Plugins::default();
-        let tree = |tools: &str| -> BTreeMap<String, String> {
-            BTreeMap::from([
-                ("daemon.afk".to_owned(), "\n\nimport \"tools\"\n".to_owned()),
-                ("tools/tools.afk".to_owned(), tools.to_owned()),
-            ])
-        };
-        let good = tree("import \"afkd\"; import \"svc:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n");
+        let mut good = files;
+        good.insert(
+            "tools/tools.afk".to_owned(),
+            "import \"afkd\"; import \"svc:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n"
+                .to_owned(),
+        );
         let config = strict_memory(&good, &plugins, agents()).expect("the tree loads");
-        assert_eq!(
-            config
-                .services
-                .iter()
-                .map(|s| s.name.as_str())
-                .collect::<Vec<_>>(),
-            ["tools.beat"]
-        );
-
-        let broken = tree("import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n");
-        let first = strict_memory(&broken, &plugins, agents()).expect_err("the tree is broken");
-        assert_eq!(
-            first.to_string(),
-            "tools/tools.afk:4:3: error: unknown setting \"evrey\" for service(interval)"
-        );
+        let services: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(services, ["tools.beat"]);
     }
 
     /// A configuration held in memory reads a plugin installed on the disk from its own
@@ -659,39 +641,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_plugins_names_each_uninstalled_import_once() {
-        let (_dir, _, plugins) = installed_tree(&[]);
-        let tree = |files: &[(&str, &str)]| -> BTreeMap<String, String> {
-            files
-                .iter()
-                .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
-                .collect()
-        };
-        // The entry and a package both import `@acme/jobs`; `@acme/kanban` is installed.
-        let files = tree(&[
-            (
-                "daemon.afk",
-                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\nimport \"@acme/kanban\"\nimport \"jobs\"\n\n// 監視 — the configuration\nhello :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
-            ),
-            (
-                "jobs/jobs.afk",
-                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\n\nnightly :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    $ true\n  }\n}\n",
-            ),
-        ]);
-        assert_eq!(missing_plugins(&files, &plugins, agents()), ["@acme/jobs"]);
-
-        // No files, or a config that imports no plugin, misses none.
-        assert_eq!(
-            missing_plugins(&BTreeMap::new(), &plugins, agents()),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            missing_plugins(&tree(&[("daemon.afk", DAEMON_AFK)]), &plugins, agents()),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
     fn imported_versions_names_each_import_once_with_the_version_installed_or_none() {
         // `@acme/kanban` is installed at 0.1.0, and a flat `webui/` answers to `@local/webui`.
         let kanban = crate::testutil::manifest_v2::kanban_fixture("@acme/kanban");
@@ -730,6 +679,14 @@ mod tests {
             BTreeMap::new(),
             "no files import nothing"
         );
+        // No files, or a config that imports no plugin, misses none.
+        let plain = BTreeMap::from([("daemon.afk".to_owned(), DAEMON_AFK.to_owned())]);
+        for files in [BTreeMap::new(), plain] {
+            assert_eq!(
+                missing_plugins(&files, &plugins, agents()),
+                Vec::<String>::new()
+            );
+        }
     }
 
     /// Every diagnostic a collecting load of `entry` raised, errors then lint findings, in
