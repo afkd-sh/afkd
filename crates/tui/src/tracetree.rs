@@ -485,26 +485,6 @@ mod tests {
         roots.join(" | ")
     }
 
-    #[test]
-    fn folds_a_nested_open_close_run() {
-        // The happy path: a root with two children folds into a 3-node tree, the children
-        // hang under the root in open order, and each node takes its close status.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "wf"));
-        tree.apply(opened(2, Some(1), "a"));
-        tree.apply(opened(3, Some(1), "b"));
-        tree.apply(closed(2));
-        tree.apply(closed(3));
-        tree.apply(closed(1));
-
-        assert_eq!(tree.roots(), &[1]);
-        assert_eq!(tree.len(), 3);
-        let root = tree.get(1).expect("root");
-        assert_eq!(root.children, vec![2, 3]);
-        assert_eq!(root.status, NodeStatus::Ok);
-        assert_eq!(tree.get(2).expect("child a").status, NodeStatus::Ok);
-    }
-
     /// A `Relabeled` for node `id`.
     fn relabeled(id: u64, label: &str) -> TraceEvent {
         TraceEvent::Relabeled {

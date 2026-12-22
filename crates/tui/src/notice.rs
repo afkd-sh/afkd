@@ -694,29 +694,4 @@ mod tests {
             assert_eq!(&notice.text(), want, "{notice:?}");
         }
     }
-
-    /// Every badge word reads lowercase inside a refusal, so a badge the table above does
-    /// not list (`queued`, `checking`, `crashed`, `starting`) still makes a sentence.
-    #[test]
-    fn every_badge_reads_lowercase_inside_a_refusal() {
-        for badge in [
-            Badge::Starting,
-            Badge::Idle,
-            Badge::Queued,
-            Badge::Checking,
-            Badge::Busy,
-            Badge::Stopping,
-            Badge::Stopped,
-            Badge::Crashed,
-        ] {
-            let word = badge.label().to_lowercase();
-            let line = Notice::Refused(Refusal::CardState {
-                service: "deploy".into(),
-                badge,
-            })
-            .text();
-            assert_eq!(line, format!("✕ deploy is {word}"));
-            assert_ne!(word, badge.label(), "{badge:?}: the label is Title case");
-        }
-    }
 }

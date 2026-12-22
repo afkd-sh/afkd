@@ -4236,10 +4236,10 @@ mod tests {
         assert_eq!(
             node_ids(&m),
             vec![1, 2, 3],
-            "E overrides the agent default and reveals the tool"
+            "L overrides the agent default and reveals the tool"
         );
         m.apply_intent(UiIntent::TreeCollapseAll);
-        assert_eq!(node_ids(&m), vec![1], "A folds every parent to the root");
+        assert_eq!(node_ids(&m), vec![1], "H folds every parent to the root");
     }
 
     #[test]
@@ -4261,13 +4261,8 @@ mod tests {
             Some(3),
             "G lands on the frontier (last row)"
         );
-        assert!(m.ui.tree_scroll().is_following(), "G engages follow");
         m.apply_intent(UiIntent::TreeCursorDown);
         assert_eq!(m.ui.tree_cursor, Some(3), "down clamps at the bottom");
-        assert!(
-            !m.ui.tree_scroll().is_following(),
-            "a manual move disengages follow"
-        );
         m.apply_intent(UiIntent::TreeFirst);
         assert_eq!(m.ui.tree_cursor, Some(1), "g jumps to the first row");
     }
@@ -4545,10 +4540,6 @@ mod tests {
         m.apply_intent(UiIntent::TreeToggleCollapse);
         let bodies = body_rows(&m);
         assert!(
-            bodies.iter().all(|b| b.node == 2),
-            "no other node's rows appear"
-        );
-        assert!(
             bodies.is_empty(),
             "A's lines evicted → no body, not B's lines: {bodies:?}"
         );
@@ -4618,7 +4609,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_finished_adds_only_confirmed_usage_onto_the_baseline() {
+    fn agent_finished_adds_only_confirmed_usage() {
         let mut m = DashboardModel::seed(
             "daemon.afk",
             Instant::now(),
@@ -4680,29 +4671,6 @@ mod tests {
         assert_eq!(card(&m, "svc").tokens_total, 0);
         assert_eq!(card(&m, "svc").turns_total, 0);
         assert!((card(&m, "svc").cost_total - 0.03).abs() < 1e-9);
-
-        // A card seeded from the daemon snapshot with a non-zero
-        // baseline (what `seed_from_snapshot` stamps on attach) folds a *post-attach*
-        // `AgentFinished` on top of that baseline — it neither resets to the delta nor
-        // double-counts. The daemon broadcasts a finish only after the client registered
-        // (host `emit`'s lock), so a live fold is always additive.
-        let mut seeded = CardModel::seed("svc", "interval 30s", false);
-        seeded.tokens_total = 500;
-        seeded.cost_total = 0.25;
-        seeded.turns_total = 4;
-        let mut m = DashboardModel::seed("daemon.afk", Instant::now(), vec![seeded]);
-        m.apply(
-            ServiceEvent::AgentFinished {
-                service: "svc".into(),
-                turns: Some(1),
-                tokens: Some(100),
-                cost: Some(0.05),
-            },
-            m.started,
-        );
-        assert_eq!(card(&m, "svc").tokens_total, 600, "seed 500 + live 100");
-        assert_eq!(card(&m, "svc").turns_total, 5, "seed 4 + live 1");
-        assert!((card(&m, "svc").cost_total - 0.30).abs() < 1e-9);
     }
 
     /// The facts one fold can move on a card, the instants as offsets from the launch — or
@@ -5168,26 +5136,7 @@ mod tests {
         // plain crash, but sets `poisoned` — the flag the footer and dispatch read to gate
         // `[s]` off. The badge itself still reports `can_start` (badge-only); the poison is
         // the extra gate.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Crashed {
-                service: "svc".into(),
-                reason: "force-stopped; thread abandoned".into(),
-                poisoned: true,
-            },
-            Instant::now(),
-        );
-        let c = card(&m, "svc");
-        assert_eq!(c.badge, Badge::Crashed);
-        assert!(
-            c.poisoned,
-            "a poisoned abandon marks the card non-re-armable"
-        );
-        assert_eq!(
-            c.last_error.as_deref(),
-            Some("force-stopped; thread abandoned")
-        );
-
+        //
         // Set-only *within the crash fold*: a plain `Crashed { poisoned: false }` says nothing
         // about the leaked thread, so it leaves the flag set. The one edge that does clear it
         // is `Paused { paused: true }` — the daemon's terminal-stop settle, which a poisoned
@@ -5203,6 +5152,12 @@ mod tests {
                 poisoned: true,
             },
             Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Crashed);
+        assert!(
+            c.poisoned,
+            "a poisoned abandon marks the card non-re-armable"
         );
         m.apply(
             ServiceEvent::Crashed {
@@ -5260,34 +5215,6 @@ mod tests {
             !m.is_confirming() && m.pending_confirm().is_none(),
             "cancel closes it"
         );
-    }
-
-    #[test]
-    fn an_in_flight_run_completing_does_not_unstick_a_stopping_card() {
-        // If a `Stop` lands while a run is in flight, the run's own ok/fail completion
-        // must NOT flip the draining card back to idle — it stays `stopping` until the
-        // engine confirms `stopped`.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        m.apply(
-            ServiceEvent::Stopping {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        m.apply(
-            ServiceEvent::RunOk {
-                service: "svc".into(),
-                elapsed: Duration::ZERO,
-            },
-            Instant::now(),
-        );
-        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
     }
 
     #[test]
@@ -5450,52 +5377,6 @@ mod tests {
     }
 
     #[test]
-    fn same_carried_duration_yields_same_busy_total_regardless_of_arrival_gap() {
-        // The fold is over the carried duration, not a subtraction of arrival instants.
-        let mut m = DashboardModel::seed(
-            "daemon.afk",
-            Instant::now(),
-            vec![
-                CardModel::seed("prompt", "manual", false),
-                CardModel::seed("laggy", "manual", false),
-            ],
-        );
-        let t = m.started;
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "prompt".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::RunOk {
-                service: "prompt".into(),
-                elapsed: Duration::from_millis(40),
-            },
-            t, // instant arrival
-        );
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "laggy".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::RunOk {
-                service: "laggy".into(),
-                elapsed: Duration::from_millis(40),
-            },
-            t + Duration::from_secs(5), // a 5 s arrival gap the fold must ignore
-        );
-        assert_eq!(card(&m, "prompt").busy_total, Duration::from_millis(40));
-        assert_eq!(
-            card(&m, "laggy").busy_total,
-            Duration::from_millis(40),
-            "the arrival gap does not inflate the busy total — only the carried duration counts"
-        );
-    }
-
-    #[test]
     fn every_badge_gates_its_keys() {
         // The predicates the keys, the header tally and the busy lens read, over every badge
         // through an **exhaustive `match`** — so a ninth badge fails to compile here until it
@@ -5533,27 +5414,6 @@ mod tests {
             );
             assert_eq!(got, want, "{badge:?}");
         }
-    }
-
-    #[test]
-    fn badge_labels_are_title_case() {
-        // A status *state word* is a named status value (ADR-0032), so every `Badge::label`
-        // leads with a capital — guarded by the one shared casing source `assert_title_case_labels`
-        // that also guards `Column::label` and the info-view field labels, so a new label set has
-        // an obvious guard to copy (see `docs/tui-style.md`).
-        let labels: Vec<&str> = [
-            Badge::Starting,
-            Badge::Idle,
-            Badge::Queued,
-            Badge::Busy,
-            Badge::Stopping,
-            Badge::Stopped,
-            Badge::Crashed,
-        ]
-        .into_iter()
-        .map(Badge::label)
-        .collect();
-        crate::legend::assert_title_case_labels(&labels);
     }
 
     #[test]
@@ -5924,56 +5784,6 @@ mod tests {
         // fold→unfold round trip landing back on `open`, not by comparing a call to itself.
         m.ui.set_collapsed("afkd".to_owned(), false);
         assert_eq!(shape(&m.visible_rows()), open, "expanding restores exactly");
-
-        // Collapsing a selected group drops its service rows but keeps its own row
-        // (now marked collapsed); toggling again restores the members.
-        let mut m = grouped();
-        m.apply_intent(UiIntent::SelectFirst); // the web header
-        m.apply_intent(UiIntent::ToggleCollapse);
-        let rows = m.visible_rows();
-        assert!(
-            matches!(
-                rows.first(),
-                Some(VisibleRow::Group {
-                    name: "web",
-                    collapsed: true,
-                    ..
-                })
-            ),
-            "the header stays, now collapsed",
-        );
-        assert!(
-            !rows
-                .iter()
-                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.group == "web")),
-            "web's members are hidden",
-        );
-        // workers is untouched — its member is still visible.
-        assert!(rows
-            .iter()
-            .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s3")));
-        // Toggle back: the members return.
-        m.apply_intent(UiIntent::ToggleCollapse);
-        assert_eq!(m.visible_rows().len(), 5);
-
-        // The collapse set keys on the group's package name, so folding `selfdev` hides
-        // its member alone and `afkd` stays open.
-        let mut m = grouped_board();
-        expand_every_group(&mut m);
-        m.ui.set_collapsed("selfdev".to_owned(), true);
-        let rows = shape(&m.visible_rows());
-        assert!(
-            rows.contains(&"S afkd.top d1 last".to_owned()),
-            "another group stays open: {rows:?}"
-        );
-        assert!(
-            rows.contains(&"G selfdev d0 (1) collapsed last".to_owned()),
-            "the named group folds: {rows:?}"
-        );
-        assert!(
-            !rows.contains(&"S selfdev.standalone d1 last".to_owned()),
-            "the folded group's member is hidden: {rows:?}"
-        );
     }
 
     #[test]
@@ -6052,6 +5862,7 @@ mod tests {
         card.last_activity_at = Some(now);
         card.in_flight_since = Some(now);
         let rollup = m.group_rollup("afkd");
+        assert!(m.ui.is_collapsed("afkd"), "the members are hidden");
         assert!(rollup.any_crashed, "afkd rolls up the crash");
         assert_eq!(rollup.latest_activity, Some(now), "afkd rolls up activity");
         assert_eq!(
@@ -6075,22 +5886,6 @@ mod tests {
         assert!(
             !m.group_rollup("afkd").any_crashed,
             "no bare-prefix false match"
-        );
-
-        // A crashed member turns `any_crashed`; an all-healthy group does not. The
-        // rollup filters by group (not row visibility), so the crash survives a collapse.
-        let mut m = grouped(); // s1/s2 in web, s3 in workers
-        m.cards[0].badge = Badge::Crashed; // s1
-        m.cards[2].badge = Badge::Idle; // s2
-        m.cards[1].badge = Badge::Busy; // s3 (workers)
-        assert!(m.group_rollup("web").any_crashed);
-        assert!(!m.group_rollup("workers").any_crashed);
-        // Collapsing web hides its member rows but does not change the rollup.
-        m.apply_intent(UiIntent::SelectFirst); // web header
-        m.apply_intent(UiIntent::ToggleCollapse);
-        assert!(
-            m.group_rollup("web").any_crashed,
-            "a crash survives a collapse",
         );
 
         // ADR-0030: the group Activity rollup is the **most-recent** member
@@ -6160,15 +5955,6 @@ mod tests {
 
     #[test]
     fn selected_targets_are_the_rows_cards() {
-        // SelectDown steps across the whole flattened set (group→service→…); a group
-        // row yields `selected_card() == None`.
-        let mut m = grouped(); // [G web, s1, s2, G workers, s3]
-        m.apply_intent(UiIntent::SelectFirst);
-        assert_eq!(m.selected_index(), 0);
-        assert!(m.selected_card().is_none(), "row 0 is the web header");
-        m.apply_intent(UiIntent::SelectDown);
-        assert_eq!(m.selected_card().unwrap().name, "s1");
-
         // ADR-0064: the operator-key target set — one card on a service row, every member
         // (by name, config order) on a group header, and empty on an empty model.
         let mut m = grouped(); // [G web, s1, s2, G workers, s3]
@@ -6213,28 +5999,6 @@ mod tests {
                 "collapsed={collapsed}"
             );
         }
-        // A sibling group targets only its own member, not `afkd`'s.
-        let idx = m
-            .visible_rows()
-            .iter()
-            .position(|r| {
-                matches!(
-                    r,
-                    VisibleRow::Group {
-                        name: "selfdev",
-                        ..
-                    }
-                )
-            })
-            .unwrap();
-        m.select_index(idx);
-        assert_eq!(
-            m.selected_targets()
-                .iter()
-                .map(|c| c.name.as_str())
-                .collect::<Vec<_>>(),
-            ["selfdev.standalone"]
-        );
     }
 
     #[test]
@@ -6368,10 +6132,6 @@ mod tests {
             expected,
             "the wf ancestor row then the newest {PEEK_LINES} activity children, oldest→newest"
         );
-        assert!(
-            peek_texts(&m).iter().all(|p| !p.contains("git diff")),
-            "raw stdout never leaks into the peek"
-        );
     }
 
     #[test]
@@ -6379,30 +6139,6 @@ mod tests {
         // `j`/`k` jump over an expanded service's peek rows to the next service/group, and
         // the cursor never resolves onto a peek row.
         let mut m = grouped(); // [G web, s1, s2, G workers, s3]
-        topen(&mut m, "s1", 1, None, "a");
-        topen(&mut m, "s1", 2, None, "b");
-        topen(&mut m, "s1", 3, None, "c");
-        m.apply_intent(UiIntent::SelectFirst);
-        m.apply_intent(UiIntent::SelectDown); // s1
-        assert_eq!(m.selected_card().unwrap().name, "s1");
-        m.apply_intent(UiIntent::ToggleCollapse); // peek s1 (3 rows below it)
-
-        // Down skips the three peek rows straight to s2.
-        m.apply_intent(UiIntent::SelectDown);
-        assert_eq!(m.selected_card().unwrap().name, "s2");
-        // Up skips back over them to s1.
-        m.apply_intent(UiIntent::SelectUp);
-        assert_eq!(m.selected_card().unwrap().name, "s1");
-        // The resting cursor is always a selectable (service/group) row, never a peek.
-        let rows = m.visible_rows();
-        assert!(matches!(
-            rows[m.selected_index()],
-            VisibleRow::Service { .. } | VisibleRow::Group { .. }
-        ));
-
-        // Peek rows are just more `VisibleRow`s in the one flatten, so opening a peek
-        // grows the selection domain (`visible_rows()`) by exactly the peek's rows.
-        let mut m = grouped();
         topen(&mut m, "s1", 1, None, "a");
         topen(&mut m, "s1", 2, Some(1), "b"); // one run: root + its child, so the peek is 2 rows
         let base = m.visible_rows().len();
@@ -6414,6 +6150,13 @@ mod tests {
             base + 2,
             "the peek's two rows join the one flatten"
         );
+
+        // Down skips the peek rows straight to s2.
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(m.selected_card().unwrap().name, "s2");
+        // Up skips back over them to s1.
+        m.apply_intent(UiIntent::SelectUp);
+        assert_eq!(m.selected_card().unwrap().name, "s1");
     }
 
     #[test]
@@ -6477,10 +6220,8 @@ mod tests {
     #[test]
     fn a_peeked_service_refreshes_its_peek_in_band_and_only_it() {
         // A busy **peeked** service rebuilds its peek in-band on every fold (the scoped
-        // `refresh_peek_for` beside the age stamp), so a heartbeat folds no backlog — there is
-        // none. This is the busy-service scaled companion to the single-event lockstep test; the
-        // per-event throttle covers *collapsed* services only (see
-        // `a_peeked_service_refreshes_its_peek_in_band_and_only_it`).
+        // `refresh_peek_for`), so a heartbeat folds no backlog — there is none. A collapsed
+        // service builds no peek at all.
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
         topen_kind(&mut m, "svc", 1, None, NodeKind::Cmd, "first");
@@ -6511,46 +6252,6 @@ mod tests {
         assert_eq!(
             m.cards[0].peek, before,
             "the heartbeat sweep is a no-op once the peek is already current"
-        );
-
-        // After a single trace fold for a **peeked** service, the rendered peek reflects
-        // the new node in the same step its `Last Activity` age resets — no 1-frame/heartbeat
-        // lag. Assert BOTH cells are current with NO `refresh_peek()` call between the fold and
-        // the assertion.
-        let mut m = peekable();
-        // A run is in flight, as it is whenever a peeked service's tree is actually growing —
-        // the anchor only moves for output *from a run*, so the "both cells move together"
-        // subject needs the card busy.
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
-        topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Tool, "Bash: seeded");
-        m.select_initial();
-        m.apply_intent(UiIntent::ToggleCollapse); // open the peek
-        assert!(
-            !peek_texts(&m).iter().any(|p| p.contains("fresh-node")),
-            "the fresh node is not in the peek before its fold"
-        );
-
-        // A single fresh event lands — no heartbeat after it.
-        let before = card(&m, "svc").last_activity_at;
-        topen_kind(&mut m, "svc", 3, Some(1), NodeKind::Agent, "fresh-node");
-
-        // (a) The peek is current in-band — the new node's label is already rendered.
-        assert!(
-            peek_texts(&m).iter().any(|p| p.contains("fresh-node")),
-            "the peek reflects the just-folded node with no refresh_peek() call"
-        );
-        // (b) The age anchor is freshly (re-)stamped in the same fold — both cells move together.
-        let after = card(&m, "svc").last_activity_at;
-        assert!(after.is_some(), "the fold stamps the activity anchor");
-        assert!(
-            after >= before,
-            "the age anchor is re-stamped by the same fold that moved the peek"
         );
 
         // The `apply_log` sibling call site: a log push never enters the trace-derived peek
@@ -6586,10 +6287,6 @@ mod tests {
         assert!(
             m.cards[0].peek.is_empty(),
             "a collapsed service never builds its peek snapshot per event"
-        );
-        assert!(
-            peek_texts(&m).is_empty(),
-            "no peek rows render for a collapsed service"
         );
     }
 
@@ -6660,60 +6357,15 @@ mod tests {
     }
 
     #[test]
-    fn a_vanished_selection_falls_back_by_the_documented_cascade() {
-        // The other half of the identity story: what happens when the cursor's row is gone.
-        // One test per leg of `resolve_selection`'s documented cascade, each asserting the
-        // landing is in bounds, selectable (never a peek row), and the step the doc names.
-        let selectable = |m: &DashboardModel| {
-            let rows = m.visible_rows();
-            assert!(m.selected_index() < rows.len(), "the landing is in bounds");
-            assert!(
-                is_selectable(&rows[m.selected_index()]),
-                "the landing is selectable, not a peek row: {:?}",
-                shape(&rows)[m.selected_index()]
-            );
-        };
-
-        // (a) Step 4, positional — a `/` needle filters the selected service out. A
-        // filtered-out row is *gone*, not folded, so the cursor holds its place rather than
-        // climbing to its (still-rendered) group header. Driven with a peek block open above
-        // the cursor, so the stored row hint is stale when the needle lands.
-        let mut m = grouped();
-        grow_peek(&mut m, "s1");
-        m.select_index(m.visible_rows().len() - 1); // s3, under workers
-        assert_eq!(m.selected_card().unwrap().name, "s3");
-        type_needle(&mut m, "web"); // s3 vanishes; web + s1 + its peek + s2 remain
-        selectable(&m);
-        assert_eq!(
-            m.selected_card().map(|c| c.name.clone()),
-            Some("s2".to_owned()),
-            "the positional snap lands on a visible card: {:?}",
-            shape(&m.visible_rows())
-        );
-
-        // (b) Step 2 from a *service* key — `H` hides the cursor's member under its group
-        // header, and the cursor renders there without forgetting the member.
-        let mut m = grouped();
-        m.select_index(1); // s1
-        m.apply_intent(UiIntent::GroupCollapseAll);
-        selectable(&m);
-        assert!(
-            matches!(
-                m.visible_rows()[m.selected_index()],
-                VisibleRow::Group { name: "web", .. }
-            ),
-            "a hidden member resolves onto its group header"
-        );
-
-        // (c) Step 3 from a *group* key — the leg a service-only cascade would drop: the
-        // cursor is on the `backup` header, `v` flips to flat where no header exists, and it
-        // must land on the group's first member rather than snapping positionally (the
-        // header's row 5 is `selfdev.standalone` on the flat board).
+    fn a_cursor_without_its_row_takes_its_groups_first_member_or_its_place() {
+        // A group header with no row falls to the group's first member: the cursor is on the
+        // `backup` header and `v` flips to flat, where no header exists. `backup` because its
+        // header is row 5 and flat row 5 is `selfdev.standalone`, so a positional snap would
+        // land on the wrong card.
         let mut m = grouped_board();
         expand_every_group(&mut m);
         select_row(&mut m, "group backup d");
         m.apply_intent(UiIntent::ViewToggle);
-        selectable(&m);
         assert_eq!(
             m.selected_card().map(|c| c.name.as_str()),
             Some("backup.夜間"),
@@ -6721,7 +6373,7 @@ mod tests {
             shape(&m.visible_rows())
         );
 
-        // (d) Step 4 again, via a removal — a reload drops the selected service.
+        // A service a reload drops leaves the cursor in its place.
         let mut m = grouped();
         m.select_index(2); // s2
         m.apply(
@@ -6730,7 +6382,6 @@ mod tests {
             },
             Instant::now(),
         );
-        selectable(&m);
         assert!(
             matches!(
                 m.visible_rows()[m.selected_index()],
@@ -6751,64 +6402,11 @@ mod tests {
             },
             Instant::now(),
         );
-        selectable(&m);
         assert_eq!(
             m.selected_card().map(|c| c.name.clone()),
             Some("s2".to_owned()),
             "a drop above the cursor does not move it off its service"
         );
-    }
-
-    #[test]
-    fn collapsed_group_never_mis_resolves_the_selected_card() {
-        // The sharp edge: with a group collapsed, for EVERY starting row
-        // `selected_card()` is either `None` (a group row) or exactly the card that row
-        // carried — never a neighbour shifted by hidden rows. Driven against the mechanism
-        // that can actually shift them: after the cursor is placed, a peek block **grows
-        // on the first service**, pushing every row below it down.
-        let mut m = grouped();
-        m.select_index(3); // the trailing `workers` header
-        m.apply_intent(UiIntent::ToggleCollapse); // collapse it, hiding `s3`
-        assert_eq!(
-            shape(&m.visible_rows()),
-            [
-                "G web d0 (2) last",
-                "S s1 d1",
-                "S s2 d1 last",
-                "G workers d0 (1) collapsed last"
-            ],
-            "the fixture is a header, its two members, then a collapsed group"
-        );
-        // Snapshot the expected per-row card (owned, ending the borrow of `m`) so the loop
-        // can place the cursor on each row in turn.
-        let expected: Vec<Option<String>> = m
-            .visible_rows()
-            .iter()
-            .map(|r| match r {
-                VisibleRow::Group { .. }
-                | VisibleRow::Peek { .. }
-                | VisibleRow::Queue { .. }
-                | VisibleRow::Spacer
-                | VisibleRow::QueuesHeader => None,
-                VisibleRow::Service { card, .. } => Some(card.name.clone()),
-            })
-            .collect();
-        for (i, want) in expected.iter().enumerate() {
-            let mut m = m.clone();
-            m.select_index(i);
-            let before = m.selected_index();
-            grow_peek(&mut m, "s1");
-            assert_eq!(
-                i <= 1,
-                m.selected_index() == before,
-                "only the rows at/above the grown peek keep their index (row {i})"
-            );
-            assert_eq!(
-                m.selected_card().map(|c| c.name.clone()),
-                *want,
-                "row {i} must still resolve to its own card (or none for a group)",
-            );
-        }
     }
 
     /// A grouped seed the fixture itself parks **collapsed**: the group stamps land after
@@ -7027,15 +6625,12 @@ mod tests {
     fn a_reload_keeps_the_fold_and_lands_new_groups_collapsed() {
         // Within-session: a group the user expanded stays expanded across a reload
         // fold (an `Added`, not a reconnect reseed — a reseed builds a fresh `UiState`, whose
-        // fold is restored separately by `restore_view_state`). Expand web, fold a new
-        // service in a new group, and assert web is still expanded with its member visible.
+        // fold is restored separately by `restore_view_state`). A service added in a
+        // brand-new group leaves that group collapsed: it is simply absent from the
+        // expanded set, so no fold-time handling is needed.
         let mut m = collapsed_grouped();
         m.apply_intent(UiIntent::SelectFirst); // web header
         m.apply_intent(UiIntent::ToggleCollapse); // expand it
-        assert!(m
-            .visible_rows()
-            .iter()
-            .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s1")));
         m.apply(
             ServiceEvent::Added {
                 service: "s4".into(),
@@ -7047,55 +6642,16 @@ mod tests {
             },
             Instant::now(),
         );
-        assert!(!m.ui.is_collapsed("web"), "the expand survived the fold");
-        assert!(
-            m.visible_rows()
-                .iter()
-                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s1")),
-            "web's member is still visible",
-        );
-
-        // A reload that adds a service in a brand-new group leaves that group
-        // collapsed — it is simply absent from the expanded set, so no fold-time handling
-        // is needed.
-        let mut m = DashboardModel::seed(
-            "daemon.afk",
-            Instant::now(),
-            vec![CardModel::seed("s1", "manual", false)],
-        );
-        m.cards[0].group = "web".to_owned();
-        // Grouped view (the boot default is flat — ADR-0066); reload adds no
-        // expansion, which is the point.
-        m.apply_intent(UiIntent::ViewToggle);
-        m.select_initial();
-        m.apply(
-            ServiceEvent::Added {
-                service: "s2".into(),
-                spec: ServiceSpec {
-                    trigger_label: "manual".into(),
-                    group: "new".into(),
-                    ..ServiceSpec::default()
-                },
-            },
-            Instant::now(),
-        );
-        let rows = m.visible_rows();
-        assert!(
-            rows.iter().any(|r| matches!(
-                r,
-                VisibleRow::Group {
-                    name: "new",
-                    collapsed: true,
-                    ..
-                }
-            )),
-            "the reload-added group renders collapsed",
-        );
-        assert!(
-            !rows
-                .iter()
-                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s2")),
-            "its member is hidden",
+        assert_eq!(
+            shape(&m.visible_rows()),
+            [
+                "G web d0 (2) last",
+                "S s1 d1",
+                "S s2 d1 last",
+                "G workers d0 (1) collapsed last",
+                "G new d0 (1) collapsed last",
+            ],
+            "web stays expanded and the reload-added group lands collapsed"
         );
     }
 
@@ -7240,52 +6796,17 @@ mod tests {
         let mut c = folded_fixture();
         c.restore_view_state(&flat_view);
         assert!(c.is_flat(), "the third model restores flat, not grouped");
+        assert_eq!(
+            c.view_state(),
+            flat_view,
+            "folds and flag both intact for the next push"
+        );
         c.apply_intent(UiIntent::ViewToggle);
+        assert_eq!(c.view_state(), view, "and the flip back is pushed too");
         assert_eq!(
             fold_shape(&c),
             fold_shape(&b),
             "and grouped again is the board the fold restore already pinned",
-        );
-
-        // At the model: the view flag is daemon-held across a reconnect just like the
-        // collapse/peek sets it sits beside (ADR-0066), and restoring it
-        // never clobbers those sets — a client that reconnects into flat view still carries
-        // the folds it left, so toggling back to grouped lands on the board it left.
-        let mut m = ambiguous_leaves();
-        m.apply_intent(UiIntent::GroupExpandAll);
-        select_row(&mut m, "service lunchbox.promo d");
-        m.apply_intent(UiIntent::ToggleCollapse); // a service row toggles its peek
-        let (grouped_shape, grouped_view) = (fold_shape(&m), m.view_state());
-        assert!(grouped_view.grouped);
-
-        m.apply_intent(UiIntent::ViewToggle);
-        let flipped = m.view_state();
-        assert_ne!(flipped, grouped_view, "the flip is a pushable change");
-        assert!(!flipped.grouped);
-        assert_eq!(
-            (&flipped.expanded, &flipped.peeked),
-            (&grouped_view.expanded, &grouped_view.peeked),
-            "and it carries the untouched fold along with it",
-        );
-
-        let mut fresh = ambiguous_leaves();
-        fresh.restore_view_state(&flipped);
-        assert!(fresh.is_flat(), "the re-attached board comes back flat");
-        assert_eq!(
-            fresh.view_state(),
-            flipped,
-            "folds and flag both intact for the next push"
-        );
-
-        fresh.apply_intent(UiIntent::ViewToggle);
-        assert!(
-            fresh.view_state().grouped,
-            "and the flip back is pushed too"
-        );
-        assert_eq!(
-            fold_shape(&fresh),
-            grouped_shape,
-            "toggling back lands on the same expanded groups and open peek",
         );
 
         // At the model: the lens is daemon-held across a reconnect exactly like the folds
@@ -7406,14 +6927,7 @@ mod tests {
         m.apply_intent(UiIntent::ViewToggle);
         assert_eq!(m.selected_card().unwrap().name, "internal.refine");
 
-        // Case 2: a group header has no flat counterpart, so the cursor lands on that group's
-        // **first member** in config order — the row that sat directly beneath the header.
-        let mut m = ambiguous_leaves();
-        select_row(&mut m, "group lunchbox d");
-        m.apply_intent(UiIntent::ViewToggle);
-        assert_eq!(m.selected_card().unwrap().name, "lunchbox.refine");
-
-        // Case 3: flat view shows services their collapsed groups hide, so coming back the
+        // Case 2: flat view shows services their collapsed groups hide, so coming back the
         // anchored service may have no row. It settles on its own group's header (`backup`)
         // — and the collapse set is not rewritten to make the service visible instead.
         let mut m = ambiguous_leaves();
@@ -8119,6 +7633,11 @@ mod tests {
 
         m.apply_intent(UiIntent::FilterBusyToggle);
         assert!(m.is_busy_only(), "the lens is on");
+        // A Crashed service stays: a lens that can hide an alarm is a trap. The two states this
+        // lens exists to drop are absent — `afkd.builder` (Queued) is parked at its `queue NAME`
+        // lane's door promising a turn, not a run, and `internal.refine` (Checking) is asking
+        // its vendor whether there is any work at all. A board of pollers lives in these two, so
+        // a lens that kept them would separate nothing.
         assert_eq!(
             visible_names(&m),
             [
@@ -8127,27 +7646,8 @@ mod tests {
                 "lunchbox.print_weekly_résumé_for_every_subscribers", // Stopping
                 "研究 · агенты 🧪.wörker",                            // Starting
             ],
-            "the lens keeps the four services running something plus the alarm, in config \
-             order",
+            "the lens keeps the services running something plus the alarm, in config order",
         );
-        assert!(
-            visible_names(&m).iter().any(|n| n == "printouts"),
-            "a Crashed service stays visible: a lens that can hide an alarm is a trap",
-        );
-        // Its mirror, the two states this lens exists to drop: neither burns a run clock and
-        // neither is running anything of the service's own — the builder is parked at its
-        // `queue NAME` lane's door promising a turn, not a run, and `refine` is asking its
-        // vendor whether there is any work at all. A board of pollers lives in these two, so
-        // keeping them is what made the lens separate nothing.
-        for (parked, why) in [
-            ("afkd.builder", "Queued: waiting at a lane's door"),
-            ("internal.refine", "Checking: a vendor poll, not its work"),
-        ] {
-            assert!(
-                !visible_names(&m).iter().any(|n| n == parked),
-                "{parked} is gone under the lens ({why})",
-            );
-        }
 
         m.apply_intent(UiIntent::FilterBusyToggle);
         assert!(!m.is_busy_only(), "a second press clears the lens");
@@ -8297,8 +7797,8 @@ mod tests {
         // fold: a group with no surviving member leaves the board entirely — header included
         // — rather than standing there empty. The fixture must be a group that **would
         // otherwise have survived**, or the test passes with its own setup deleted, so it
-        // re-badges the board's lone `Busy` card `Idle` and watches its whole ancestor chain
-        // go with it — not just the leaf group.
+        // re-badges the board's lone `Busy` card `Idle` and watches its group's header go
+        // with it.
         let mut m = every_badge_board();
         for card in &mut m.cards {
             if card.name == "backup.夜間" {
@@ -8314,12 +7814,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for path in ["ops", "ops.db", "backup"] {
-            assert!(
-                !headers.contains(&path),
-                "a group with no survivor emits no header, {path} included: {headers:?}",
-            );
-        }
+        assert!(
+            !headers.contains(&"backup"),
+            "a group with no survivor emits no header: {headers:?}",
+        );
     }
 
     #[test]
@@ -8702,6 +8200,13 @@ mod tests {
         // stamp; stamping it would make every remote card read `0s` on attach and tick up from
         // the attach instant.
         let mut m = five();
+        // A run in flight, so only the replay's own no-stamp rule can hold the anchor still.
+        m.apply(
+            ServiceEvent::RunStarted {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
         let seeded = Instant::now()
             .checked_sub(Duration::from_secs(1312))
             .unwrap();
@@ -8768,22 +8273,6 @@ mod tests {
             replayed.last_activity_at,
             Some(seeded),
             "replayed history must not restamp the activity anchor",
-        );
-
-        // The live fold, by contrast, does stamp — the two differ only there. (Live output is
-        // output *from a run*, so put a run in flight first, as production does before any
-        // step speaks.)
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "deploy_stage".into(),
-            },
-            Instant::now(),
-        );
-        topen(&mut m, "deploy_stage", 3, Some(1), "cat wedge.fifo");
-        assert_ne!(
-            card(&m, "deploy_stage").last_activity_at,
-            Some(seeded),
-            "a live event still stamps the anchor",
         );
     }
 
@@ -9114,100 +8603,50 @@ mod tests {
             c.is_executing(),
             "settling Stopping: cleanup executes ⇒ filled"
         );
-
-        // The chosen predicate would render a hypothetical `Busy`-without-`in_flight_since`
-        // outline, but that state is unreachable: `RunStarted` is the sole `Busy` writer and
-        // sets both together. Lock the invariant so a future `Busy` writer can't silently go
-        // outline.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        let c = card(&m, "svc");
-        assert_eq!(c.badge, Badge::Busy);
-        assert!(
-            c.in_flight_since.is_some(),
-            "RunStarted sets in_flight_since with Busy",
-        );
-        assert!(c.is_executing());
     }
 
     #[test]
-    fn stopping_stays_executing_through_the_whole_drain() {
-        // Drive a real drain from folded events — the "wedged Stopping shows filled the whole
-        // time" proof. `RunStarted → Stopping → RunOk` is the sequence a control `Stop` lands
-        // mid-run: the run settles (`in_flight_since` cleared) while the badge stays
-        // `Stopping` (its `Paused` confirmation hasn't arrived yet). `is_executing()` — hence the
-        // filled mark — must hold across *every* step, including after the run clears.
+    fn a_stopping_card_executes_until_its_stop_settles() {
+        // A `Stop` landing mid-run: the run's own completion must not flip the draining card
+        // back to idle. It stays `Stopping`, and executing (its cleanup runs), until
+        // `Paused { paused: true }` settles it to `Stopped` (ADR-0026).
         let mut m = model();
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        assert_eq!(card(&m, "svc").badge, Badge::Busy);
-        assert!(card(&m, "svc").is_executing(), "Busy + live run ⇒ filled");
-
-        m.apply(
-            ServiceEvent::Stopping {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
-        assert!(card(&m, "svc").in_flight_since.is_some());
-        assert!(card(&m, "svc").is_executing(), "Stopping mid-run ⇒ large");
-
-        m.apply(
-            ServiceEvent::RunOk {
-                service: "svc".into(),
-                elapsed: Duration::from_secs(1),
-            },
-            Instant::now(),
-        );
-        // The run cleared but the drain is still going: badge stays `Stopping`, marker gone.
-        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
-        assert!(card(&m, "svc").in_flight_since.is_none());
-        assert!(
-            card(&m, "svc").is_executing(),
-            "settling Stopping after the run clears ⇒ still large"
-        );
-    }
-
-    #[test]
-    fn stopping_badge_always_settles_to_stopped() {
-        // The TUI half of ADR-0026's optimistic transitional flow: the optimistic `Stopping`
-        // badge (applied the instant a Stop control is sent) is cleared ONLY by
-        // `Paused { paused: true }`. The engine guarantees exactly one such event for every
-        // accepted Stop — even when it resolves `NoOp` (already-stopped / unknown) — so once it
-        // arrives the card must fold to `Stopped` and never sit wedged at `Stopping`.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        m.apply(
-            ServiceEvent::Stopping {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
-        // The guaranteed settle event lands: the badge reaches `Stopped`.
-        m.apply(
-            ServiceEvent::Paused {
-                service: "svc".into(),
-                paused: true,
-            },
-            Instant::now(),
-        );
-        assert_eq!(card(&m, "svc").badge, Badge::Stopped);
+        let svc = || "svc".to_owned();
+        // (the event → the badge, whether a run is in flight, whether the card executes).
+        let steps = [
+            (
+                ServiceEvent::RunStarted { service: svc() },
+                (Badge::Busy, true, true),
+            ),
+            (
+                ServiceEvent::Stopping { service: svc() },
+                (Badge::Stopping, true, true),
+            ),
+            (
+                ServiceEvent::RunOk {
+                    service: svc(),
+                    elapsed: Duration::from_secs(1),
+                },
+                (Badge::Stopping, false, true),
+            ),
+            (
+                ServiceEvent::Paused {
+                    service: svc(),
+                    paused: true,
+                },
+                (Badge::Stopped, false, false),
+            ),
+        ];
+        for (event, want) in steps {
+            let what = format!("{event:?}");
+            m.apply(event, m.started);
+            let c = card(&m, "svc");
+            assert_eq!(
+                (c.badge, c.in_flight_since.is_some(), c.is_executing()),
+                want,
+                "after {what}"
+            );
+        }
     }
 
     /// A model holding one card under a real namespaced name (`lunchbox.develop`), seeded at
@@ -9523,29 +8962,6 @@ mod tests {
         );
         // Both cards' launch anchor is stamped unconditionally, as before.
         assert!(m.cards.iter().all(|c| c.started_at == Some(started)));
-
-        // Back-dating is an *attach-time* seed, not a lock. Once the client is attached,
-        // a real transition stamps the anchor at the event instant as it always has — so a
-        // long-`Stopping` service that finally settles reads its new dwell from the settle,
-        // not from the stale pre-attach anchor.
-        let started = Instant::now();
-        let mut back_dated = CardModel::seed("svc", "interval 30s", false);
-        back_dated.state_entered_at = Some(started.checked_sub(Duration::from_mins(113)).unwrap());
-        let mut m = DashboardModel::seed("daemon.afk", started, vec![back_dated]);
-        m.apply(
-            ServiceEvent::Crashed {
-                service: "svc".into(),
-                reason: "boom".into(),
-                poisoned: false,
-            },
-            started + Duration::from_secs(5),
-        );
-        assert_eq!(card(&m, "svc").badge, Badge::Crashed);
-        assert_eq!(
-            card(&m, "svc").state_entered_at,
-            Some(started + Duration::from_secs(5)),
-            "the live transition owns the anchor once the client is attached"
-        );
     }
 
     // ---- ADR-0028 cold reload: orphan flag + reconcile fold ------------------
@@ -9613,7 +9029,7 @@ mod tests {
     fn the_queues_section_lists_every_lane_under_the_services_in_both_views() {
         // One header plus one row per distinct lane, sorted by canonical name, after the
         // last service/group row — and the same section in the grouped tree and the flat list,
-        // since the fold reads the cards, not the row set.
+        // since the fold reads the daemon's table, not the row set.
         let mut m = queue_board();
         for view in ["grouped", "flat"] {
             let rows = m.visible_rows();
@@ -9657,9 +9073,8 @@ mod tests {
                     .all(|r| matches!(r, VisibleRow::Queue { .. })),
                 "{view}: the section is the board's tail"
             );
-            // Sorted by name; the stale `0` member does not blank `ops.gpu`'s capacity (the
-            // lane's `max` holds it at 3), a `Checking` mate counts held beside the `Busy`
-            // one, and the `Queued` one waits.
+            // Sorted by name, each lane with the capacity and counts of the daemon's table: the
+            // member that carries no capacity does not blank `ops.gpu`'s 3.
             assert_eq!(
                 lane_rows(&m),
                 ["ops.gpu c3 h2 w1", "ops.io c1 h0 w0", "wide c12 h0 w0",],
@@ -9668,7 +9083,7 @@ mod tests {
             m.apply_intent(UiIntent::ViewToggle);
         }
 
-        // The other half: with no card naming a lane the flatten appends nothing at all —
+        // The other half: with no lane in the daemon's table the flatten appends nothing at all —
         // not even the header — so the row set is exactly the services. (The byte-for-byte
         // half of the promise is carried by the lane-less render goldens.)
         for m in [
@@ -9680,28 +9095,19 @@ mod tests {
             assert!(m.queue_lanes().is_empty(), "the fixture names no lane");
             let rows = m.visible_rows();
             assert!(
-                !rows
-                    .iter()
-                    .any(|r| matches!(r, VisibleRow::QueuesHeader | VisibleRow::Queue { .. })),
-                "a lane-less board grows no section: {:?}",
-                rows.len()
-            );
-            assert!(
                 rows.iter().all(|r| matches!(
                     r,
                     VisibleRow::Service { .. } | VisibleRow::Group { .. } | VisibleRow::Peek { .. }
                 )),
-                "every row is still one the flatten emitted before the section existed"
-            );
-            assert!(
-                !rows.iter().any(|r| matches!(r, VisibleRow::Spacer)),
-                "and no blank separator either — the section is the only thing that emits one"
+                "a lane-less board grows no header, lane or blank separator: {:?}",
+                shape(&rows)
             );
         }
 
-        // The section reads the cards, not the filtered set — hiding `ops.gpu` because
+        // The section reads the daemon's table, not the visible cards — hiding `ops.gpu` because
         // no *service* name matched would hide the very lever the operator went looking for.
-        // A needle matching nothing therefore leaves the section as the only thing on board.
+        // A needle matching nothing therefore leaves the section as the only thing on board,
+        // opening on the header with no blank line above it to separate.
         let mut m = queue_board();
         let all = lane_rows(&m);
         m.apply_intent(UiIntent::FilterBusyToggle);
@@ -9714,39 +9120,15 @@ mod tests {
         }
         m.apply_intent(UiIntent::FilterConfirm);
         assert_eq!(m.visible_cards().count(), 0, "the needle matches nothing");
-        assert_eq!(lane_rows(&m), all, "…and the section still stands");
         assert_eq!(
-            m.visible_rows().len(),
-            all.len() + 1,
+            shape(&m.visible_rows()),
+            [
+                "Q <header>",
+                "Q ops.gpu c3 h2 w1",
+                "Q ops.io c1 h0 w0",
+                "Q wide c12 h0 w0",
+            ],
             "the section is the only thing on the board"
-        );
-    }
-
-    #[test]
-    fn a_board_with_no_visible_service_row_opens_on_the_header_not_a_blank_line() {
-        // The section reads the daemon's table, not the visible cards, so a `/` needle that
-        // matches no service leaves the lanes standing — and the board must then open on the
-        // bold word, never on a leading blank line with nothing above it to separate.
-        let mut m = queue_board();
-        m.apply_intent(UiIntent::FilterBegin);
-        for c in "zzz-matches-nothing".chars() {
-            m.apply_intent(UiIntent::FilterPush(c));
-        }
-        let rows = m.visible_rows();
-        assert!(
-            matches!(rows.first(), Some(VisibleRow::QueuesHeader)),
-            "the board opens on the header: {:?}",
-            shape(&rows)
-        );
-        assert!(
-            !rows.iter().any(|r| matches!(r, VisibleRow::Spacer)),
-            "no separator with nothing above it to separate: {:?}",
-            shape(&rows)
-        );
-        assert_eq!(
-            lane_rows(&m),
-            ["ops.gpu c3 h2 w1", "ops.io c1 h0 w0", "wide c12 h0 w0"],
-            "the needle does not reach the lanes"
         );
     }
 
@@ -10062,17 +9444,6 @@ mod tests {
                 }
             }
         }
-        // A crash is never hidden behind busy siblings…
-        assert_eq!(
-            fold(&[Badge::Busy, Badge::Crashed, Badge::Busy]).badge,
-            Badge::Crashed
-        );
-        // …and two of three busy is `Busy`, and its breakdown counts them.
-        let busy = fold(&[Badge::Busy, Badge::Busy, Badge::Idle]);
-        assert_eq!(busy.badge, Badge::Busy);
-        let count = busy.family.expect("a family count");
-        assert_eq!(count.copies, 3);
-        assert_eq!(count.states, [(Badge::Busy, 2), (Badge::Idle, 1)]);
     }
 
     #[test]

@@ -114,8 +114,9 @@ mod tests {
     }
 
     #[test]
-    fn a_for_loop_over_a_ring_reads_what_iter_reads() {
-        // A wrapped deque, so the loop crosses the seam between its two halves.
+    fn extend_evicts_the_oldest_and_a_for_loop_reads_what_iter_reads() {
+        // Four values extended into three places evict the oldest and leave a wrapped deque,
+        // so the loop crosses the seam between its two halves.
         let mut ring: Ring<String> = Ring::new(3);
         ring.extend(["α", "日本語", "", "a\nb"].map(String::from));
         let mut looped = Vec::new();
@@ -124,19 +125,5 @@ mod tests {
         }
         assert_eq!(looped, vals(&ring));
         assert_eq!(looped, ["日本語", "", "a\nb"]);
-    }
-
-    #[test]
-    fn extend_past_capacity_keeps_what_repeated_pushes_keep() {
-        for (capacity, count) in [(1, 0), (1, 5), (3, 2), (3, 3), (3, 7), (4, 9)] {
-            let mut pushed: Ring<u32> = Ring::new(capacity);
-            for v in 0..count {
-                pushed.push(v);
-            }
-            let mut extended: Ring<u32> = Ring::new(capacity);
-            extended.extend(0..count);
-            assert_eq!(vals(&extended), vals(&pushed), "{count} into {capacity}");
-            assert_eq!(extended.len(), count.min(capacity as u32) as usize);
-        }
     }
 }

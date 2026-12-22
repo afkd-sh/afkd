@@ -4401,6 +4401,9 @@ mod tests {
                 "{badge:?} drifted from its pin"
             );
         }
+        // A status state word is a named status value (ADR-0032), so it leads with a capital
+        // (`docs/tui-style.md`).
+        crate::legend::assert_title_case_labels(&pinned.map(|(badge, ..)| badge.label()));
         // A freshly seeded card reads `Starting` until `service_armed` lands it idle.
         let m = model();
         assert_eq!(
