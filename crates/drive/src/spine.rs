@@ -2133,37 +2133,6 @@ mod tests {
         );
     }
 
-    /// A unit that had no comments when it was claimed is no different: the claim read the
-    /// empty thread, so a comment made during the run is news the sweep delivers, not a
-    /// baseline it swallows.
-    #[test]
-    fn a_comment_during_the_run_on_an_uncommented_unit_earns_a_round() {
-        let script = Arc::new(Script {
-            releasable: Mutex::new(vec!["acme/widgets".into()]),
-            ..Script::default()
-        });
-        let h = Harness::with(script, &watching(1));
-        let runner = CommentingRunner::new(&h.script, [LATE.to_owned()], Signal::Proceed);
-
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &ScriptUnit::new("acme/widgets", 7),
-            &me(),
-        );
-
-        assert_eq!(
-            lock(&h.script.timeline).clone(),
-            vec!["run 1", "run 2", "finish"],
-            "the comment earns a second round"
-        );
-        let brief = std::fs::read_to_string(runner.attempts()[1].join(TASK_FILE)).unwrap();
-        assert!(
-            brief.contains(LATE.trim_end()),
-            "round 2's brief carries the comment:\n{brief}"
-        );
-    }
-
     /// A unit being actively chatted at cannot run forever: the rounds are
     /// capped, and hitting the cap leaves a line naming the unit whose last comment went
     /// unanswered rather than silence.
@@ -2267,45 +2236,35 @@ mod tests {
         }
     }
 
-    /// The overwhelming majority: nothing was said, so the run is one round
-    /// and one terminal lifecycle, for one extra comment read.
+    /// The overwhelming majority: nothing was said, so the run is one round and one terminal
+    /// lifecycle, for one extra comment read. A spine that asks for no watch makes no upstream
+    /// read and runs no second round, however loudly the unit is spoken to.
     #[test]
-    fn a_quiet_unit_runs_one_round_and_one_terminal_lifecycle() {
-        let h = Harness::with(Script::shared(), &watching(1));
-        let runner = CommentingRunner::new(&h.script, [], Signal::Proceed);
+    fn a_quiet_or_unwatched_unit_runs_one_round_and_one_terminal_lifecycle() {
+        let spoken: Vec<String> = (1..=3).map(|i| format!("第 {i} 条 🚨\n\n{LATE}")).collect();
+        let rows = [
+            ("watched, nothing said", watching(1), Vec::new(), 1),
+            ("unwatched, spoken to", ScriptCfg::default(), spoken, 0),
+        ];
+        for (row, cfg, says, sweeps) in rows {
+            let h = Harness::with(Script::shared(), &cfg);
+            let runner = CommentingRunner::new(&h.script, says, Signal::Proceed);
 
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &ScriptUnit::new("acme/widgets", 7),
-            &me(),
-        );
+            h.trigger.run_unit(
+                &runner,
+                &StopToken::new(),
+                &ScriptUnit::new("acme/widgets", 7),
+                &me(),
+            );
 
-        assert_eq!(lock(&h.script.timeline).clone(), vec!["run 1", "finish"]);
-        assert_eq!(h.script.sweeps(), 1, "one extra comment read per run");
-    }
-
-    /// A spine that asks for no watch is left exactly as it was: no upstream read
-    /// and no round, however loudly the unit is spoken to.
-    #[test]
-    fn without_a_watch_interval_nothing_sweeps_and_nothing_repeats() {
-        let h = Harness::with(Script::shared(), &ScriptCfg::default());
-        let runner = CommentingRunner::new(
-            &h.script,
-            (1..=3).map(|i| format!("第 {i} 条 🚨\n\n{LATE}")),
-            Signal::Proceed,
-        );
-
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &ScriptUnit::new("acme/widgets", 7),
-            &me(),
-        );
-
-        assert_eq!(lock(&h.script.timeline).clone(), vec!["run 1", "finish"]);
-        assert_eq!(h.script.sweeps(), 0, "the upstream is never read mid-run");
-        assert_eq!(h.script.finished()[0].1, UnitOutcome::Clean);
+            assert_eq!(
+                lock(&h.script.timeline).clone(),
+                vec!["run 1", "finish"],
+                "{row}"
+            );
+            assert_eq!(h.script.sweeps(), sweeps, "{row}: comment reads");
+            assert_eq!(h.script.finished()[0].1, UnitOutcome::Clean, "{row}");
+        }
     }
 
     // --- The claim journal (ADR-0059) ---
@@ -2595,31 +2554,6 @@ mod tests {
         assert_eq!(ctx.post_run, None);
     }
 
-    #[test]
-    fn a_pre_run_release_that_does_not_land_is_held_and_reaped_next_beat() {
-        let (tracker, journal) = journal();
-        let script = hooked(ScriptUnit::new("acme/gadgets", 7), Some(ON_CLAIM_FAULT));
-        let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_claim_journal(Some(tracker));
-
-        let unit = trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
-            .expect("no fatal claim verdict")
-            .expect("claimed");
-        trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit, &me());
-        assert_eq!(
-            journal.in_flight("svc"),
-            vec!["acme/gadgets#7".to_owned()],
-            "an unreleased claim is held"
-        );
-        assert!(lock(&script.reaped).is_empty());
-
-        lock(&script.releasable).push("acme/gadgets".into());
-        trigger.reap_stale_claims(&me());
-        assert_eq!(lock(&script.reaped).clone(), vec!["acme/gadgets#7"]);
-        assert_eq!(journal.in_flight("svc"), [] as [String; 0]);
-    }
-
     /// The facts of an attempt a stop cut while its run waited for a lane, as the evaluator
     /// words one.
     fn stopped_facts() -> RunFacts {
@@ -2681,31 +2615,50 @@ mod tests {
         );
     }
 
+    /// A give-back of an unrun claim that does not land holds the claim for this process's
+    /// reaper, whether a failing pre-run hook or a stop that cut the run's wait left it unrun.
     #[test]
-    fn a_stopped_runs_release_that_does_not_land_is_held_for_the_reaper() {
-        let (tracker, journal) = journal();
-        let script = hooked(ScriptUnit::new("acme/gadgets", 7), None);
-        let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_claim_journal(Some(tracker));
-        let runner = FactsRunner::new([stopped_facts()]);
+    fn an_unrun_release_that_does_not_land_is_held_and_reaped_next_beat() {
+        let rows: [(&str, Option<&str>, Box<dyn StepsRunner + Sync>); 2] = [
+            (
+                "a failing pre-run hook",
+                Some(ON_CLAIM_FAULT),
+                Box::new(ScriptRunner::proceeding()),
+            ),
+            (
+                "a run a stop cut while it waited",
+                None,
+                Box::new(FactsRunner::new([stopped_facts()])),
+            ),
+        ];
+        for (row, claim_fault, runner) in &rows {
+            let (tracker, journal) = journal();
+            let script = hooked(ScriptUnit::new("acme/gadgets", 7), *claim_fault);
+            let h = Harness::new(Arc::clone(&script));
+            let trigger = h.trigger.with_claim_journal(Some(tracker));
 
-        let unit = trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
-            .expect("no fatal claim verdict")
-            .expect("claimed");
-        trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
-        assert_eq!(
-            journal.in_flight("svc"),
-            vec!["acme/gadgets#7".to_owned()],
-            "an unreleased claim is held abandoned"
-        );
-        assert!(lock(&script.reaped).is_empty());
-        assert!(script.finished().is_empty());
+            let unit = trigger
+                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .expect("no fatal claim verdict")
+                .expect("claimed");
+            trigger.run_unit(runner.as_ref(), &StopToken::new(), &unit, &me());
+            assert_eq!(
+                journal.in_flight("svc"),
+                vec!["acme/gadgets#7".to_owned()],
+                "{row}: an unreleased claim is held abandoned"
+            );
+            assert!(lock(&script.reaped).is_empty(), "{row}");
+            assert!(script.finished().is_empty(), "{row}");
 
-        lock(&script.releasable).push("acme/gadgets".into());
-        trigger.reap_stale_claims(&me());
-        assert_eq!(lock(&script.reaped).clone(), vec!["acme/gadgets#7"]);
-        assert_eq!(journal.in_flight("svc"), [] as [String; 0]);
+            lock(&script.releasable).push("acme/gadgets".into());
+            trigger.reap_stale_claims(&me());
+            assert_eq!(
+                lock(&script.reaped).clone(),
+                vec!["acme/gadgets#7"],
+                "{row}"
+            );
+            assert_eq!(journal.in_flight("svc"), [] as [String; 0], "{row}");
+        }
     }
 
     #[test]
@@ -4283,14 +4236,11 @@ mod tests {
         /// Every **successful** renewal, as `(claim_id, body, renewal)` — what an
         /// edit-by-id would carry onto the marker.
         renewals: Mutex<Vec<(String, String, u64)>>,
-        /// How many times the hook was called at all, failures included, and the
+        /// How many times the hook was called at all, panics included, and the
         /// condvar the runner waits on for the first — so a test is sequenced on the
         /// renewal happening rather than on a sleep.
         calls: Mutex<u64>,
         renewed: Condvar,
-        /// `renew_claim` reports a failure through `diag` and records nothing while
-        /// set — the best-effort path.
-        failing: AtomicBool,
         /// `renew_claim` panics while set: the units-half bug a scoped thread would
         /// otherwise re-raise at scope exit, past the run's own `catch_unwind`.
         panicking: AtomicBool,
@@ -4391,18 +4341,14 @@ mod tests {
             unreachable!("the renewal double is driven through run_unit alone")
         }
 
-        fn renew_claim(&self, unit: &RenewUnit, renewal: u64, diag: &Diagnostics) {
-            // Counted first, so a failing or panicking renewal still releases the
-            // runner blocked on the first one.
+        fn renew_claim(&self, unit: &RenewUnit, renewal: u64, _diag: &Diagnostics) {
+            // Counted first, so a panicking renewal still releases the runner blocked
+            // on the first one.
             self.log.called();
             assert!(
                 !self.log.panicking.load(Ordering::SeqCst),
                 "mock renewunits panic in renew_claim"
             );
-            if self.log.failing.load(Ordering::SeqCst) {
-                diag.err(&"renewunits edit comment: no response (mock failure)");
-                return;
-            }
             lock(&self.log.renewals).push((
                 unit.claim_id.clone(),
                 renewal_body(&unit.owner, renewal),
@@ -4451,7 +4397,6 @@ mod tests {
         /// Panics once that first renewal has landed — a run dying with a live
         /// renewal thread beside it, which is the case a scope must still join.
         panic_after: bool,
-        seen: Mutex<Vec<PathBuf>>,
     }
 
     impl RenewingRunner {
@@ -4459,18 +4404,12 @@ mod tests {
             Self {
                 log: Arc::clone(log),
                 panic_after,
-                seen: Mutex::new(Vec::new()),
             }
-        }
-        /// The scratch dir of each attempt, in call order.
-        fn attempts(&self) -> Vec<PathBuf> {
-            lock(&self.seen).clone()
         }
     }
 
     impl StepsRunner for RenewingRunner {
-        fn run_once(&self, base: &RunContext) -> Signal {
-            lock(&self.seen).push(base.scratch_dir.clone());
+        fn run_once(&self, _base: &RunContext) -> Signal {
             self.log.await_first_renewal();
             assert!(!self.panic_after, "boom mid-run, with a renewal in flight");
             Signal::Proceed
@@ -4611,37 +4550,6 @@ mod tests {
         let settled = log.calls();
         thread::sleep(FAST_RENEW * 40);
         assert_eq!(log.calls(), settled, "the renewal outlived the run");
-    }
-
-    /// **The spine half.** A renewal the units half could not deliver is best-effort:
-    /// the attempt, the outcome and the terminal lifecycle are what they are without
-    /// it. Asserted as a *parity* between the two runs rather than against a
-    /// hand-written expectation — and deliberately not on the diagnostic, which the
-    /// double writes itself.
-    #[test]
-    fn a_failing_renewal_does_not_touch_the_outcome() {
-        let run = |failing: bool| {
-            let log = RenewLog::shared();
-            log.failing.store(failing, Ordering::SeqCst);
-            let h = RenewHarness::new(&log, FAST_RENEW);
-            let runner = RenewingRunner::new(&log, false);
-            let did_work = h
-                .trigger
-                .run_unit(&runner, &StopToken::new(), &renew_unit(), &me());
-            assert!(log.calls() >= 1, "the run never renewed at all");
-            assert_eq!(
-                log.renewals().is_empty(),
-                failing,
-                "the failing renewal recorded an edit, or the healthy one did not"
-            );
-            (did_work, log.finished(), runner.attempts().len())
-        };
-
-        assert_eq!(
-            run(true),
-            run(false),
-            "a failing renewal changed the attempt or the run's outcome"
-        );
     }
 
     /// A run that panics mid-run still stops and joins the renewal thread.

@@ -1072,118 +1072,16 @@ mod tests {
         assert!(!printed.contains("hunter2"), "{printed}");
     }
 
-    /// Round-trips an event frame through the wire and back, asserting equality.
-    fn round_trip_event(ev: Event) {
-        let frame = Frame::Event(ev);
-        let line = to_line(&frame);
-        // A JSONL line must never contain an interior newline.
-        assert!(!line.contains('\n'), "line has interior newline: {line}");
-        let back: Frame = from_line(&line).unwrap();
-        assert_eq!(frame, back);
-    }
-
     #[test]
-    fn every_event_variant_round_trips() {
-        // The 1:1 map with the per-service `Reporter` methods — all carrying variants
-        // round-trip losslessly through `Frame::Event`, proving the vocabulary is
-        // complete and self-consistent on the wire.
-        let events = vec![
-            Event::ServiceArmed {
-                service: "a".into(),
-            },
-            Event::ServicePaused {
-                service: "a".into(),
-                paused: true,
-            },
-            Event::ServiceStopping {
-                service: "a".into(),
-            },
-            // A queue wait, on the namespaced lane the resolver stamps, then the check
-            // window a claim-bearing beat brackets its vendor call with — whose open is
-            // also that wait's close.
-            Event::ServiceQueued {
-                service: "a".into(),
-                queue: "ops.heavy".into(),
-            },
-            Event::ServiceChecking {
-                service: "a".into(),
-            },
-            Event::ServiceCheckDone {
-                service: "a".into(),
-            },
-            Event::RunStarted {
-                service: "a".into(),
-            },
-            Event::StepEntered {
-                service: "a".into(),
-                breadcrumb: "in_worktree".into(),
-            },
-            // A run's `with queue` block waiting mid-run, then taking its place.
-            Event::RunQueueWaiting {
-                service: "a".into(),
-                queue: "ops.heavy".into(),
-            },
-            Event::RunQueueEntered {
-                service: "a".into(),
-            },
-            Event::RunOk {
-                service: "a".into(),
-                elapsed_ms: 29,
-            },
-            Event::RunFailed {
-                service: "a".into(),
-                reason: "boom".into(),
-                elapsed_ms: 7,
-            },
-            Event::AgentFinished {
-                service: "a".into(),
-                turns: Some(3),
-                tokens: Some(20_078),
-                cost: Some(0.05),
-            },
-            Event::ServiceError {
-                service: "a".into(),
-                reason: "board unreachable".into(),
-            },
-            Event::ServiceCrashed {
-                service: "a".into(),
-                reason: "on_start faulted".into(),
-                poisoned: false,
-            },
-            // The poisoned force-abandon rides the same event with `poisoned: true`.
-            Event::ServiceCrashed {
-                service: "a".into(),
-                reason: "force-stopped".into(),
-                poisoned: true,
-            },
-            // The live next-run re-anchor carries the remaining ms (ADR-0070 §2)…
-            Event::ServiceNextRun {
-                service: "a".into(),
-                next_ms: Some(22_000),
-            },
-            // …and a `None` clear omits the key from the wire.
-            Event::ServiceNextRun {
-                service: "a".into(),
-                next_ms: None,
-            },
-        ];
-        // Every per-service `Reporter` method has a carrying wire variant here (the abandon
-        // reuses `ServiceCrashed`, and `service_next_run` carries a live re-anchor);
-        // the daemon-wide drain edge rides `Meta::Quitting`.
-        assert_eq!(events.len(), 18);
-        for ev in events {
-            round_trip_event(ev);
-        }
-    }
-
-    #[test]
-    fn every_additive_variant_spells_its_frozen_tag_and_round_trips() {
-        // Each of these frames is additive, which means two things: the variant spells its
-        // own frozen tag (a peer that does not know it decodes it to its enum's catch-all and
-        // ignores it — the rows of `every_unknown_spelling_decodes_to_its_catch_all`), and
-        // `PROTO_VERSION` does **not** move. The payloads exercise packaged and dotted
-        // names, a namespaced pool copy, a wide CJK group, and a status document that is JSON
-        // *inside* JSON, so the escaping is not cosmetic.
+    fn every_variant_spells_its_frozen_tag_and_round_trips() {
+        // Every `Event` and `Command` variant, and the `Meta` frames below: each spells its
+        // own frozen tag and fields, so the sibling-field shape (`type` + the inner tag +
+        // payload) cannot drift under the nested internal tagging. A peer that does not know
+        // a tag decodes it to its enum's catch-all and ignores it (the rows of
+        // `every_unknown_spelling_decodes_to_its_catch_all`), so adding one does not move
+        // `PROTO_VERSION`. The payloads exercise packaged and dotted names, a namespaced pool
+        // copy, a wide CJK group, and a status document that is JSON *inside* JSON, so the
+        // escaping is not cosmetic.
         let lane = "ops.媒体-gpu";
         let service = "ops.媒体-nightly";
         let busy = "lunchbox.デプロイ";
@@ -1433,6 +1331,166 @@ mod tests {
                 }),
                 format!(r#"{{"type":"event","event":"run_queue_entered","service":"{busy}"}}"#),
             ),
+            (
+                "an armed service",
+                Frame::Event(Event::ServiceArmed {
+                    service: busy.into(),
+                }),
+                format!(r#"{{"type":"event","event":"service_armed","service":"{busy}"}}"#),
+            ),
+            (
+                "a paused service",
+                Frame::Event(Event::ServicePaused {
+                    service: busy.into(),
+                    paused: true,
+                }),
+                format!(r#"{{"type":"event","event":"service_paused","service":"{busy}","paused":true}}"#),
+            ),
+            (
+                "a stopping service",
+                Frame::Event(Event::ServiceStopping {
+                    service: busy.into(),
+                }),
+                format!(r#"{{"type":"event","event":"service_stopping","service":"{busy}"}}"#),
+            ),
+            // The wait for a lane, then the check window a claim-bearing beat brackets its
+            // vendor call with, whose open is also that wait's close.
+            (
+                "a wait for a lane",
+                Frame::Event(Event::ServiceQueued {
+                    service: busy.into(),
+                    queue: lane.into(),
+                }),
+                format!(r#"{{"type":"event","event":"service_queued","service":"{busy}","queue":"{lane}"}}"#),
+            ),
+            (
+                "a check's start",
+                Frame::Event(Event::ServiceChecking {
+                    service: busy.into(),
+                }),
+                format!(r#"{{"type":"event","event":"service_checking","service":"{busy}"}}"#),
+            ),
+            (
+                "a check's end",
+                Frame::Event(Event::ServiceCheckDone {
+                    service: busy.into(),
+                }),
+                format!(r#"{{"type":"event","event":"service_check_done","service":"{busy}"}}"#),
+            ),
+            (
+                "a step entered",
+                Frame::Event(Event::StepEntered {
+                    service: busy.into(),
+                    breadcrumb: "in_worktree".into(),
+                }),
+                format!(r#"{{"type":"event","event":"step_entered","service":"{busy}","breadcrumb":"in_worktree"}}"#),
+            ),
+            (
+                "a run's success",
+                Frame::Event(Event::RunOk {
+                    service: busy.into(),
+                    elapsed_ms: 29,
+                }),
+                format!(r#"{{"type":"event","event":"run_ok","service":"{busy}","elapsed_ms":29}}"#),
+            ),
+            (
+                "an agent's confirmed usage",
+                Frame::Event(Event::AgentFinished {
+                    service: busy.into(),
+                    turns: Some(3),
+                    tokens: Some(20_078),
+                    cost: Some(0.05),
+                }),
+                format!(r#"{{"type":"event","event":"agent_finished","service":"{busy}","turns":3,"tokens":20078,"cost":0.05}}"#),
+            ),
+            (
+                "an agent with no confirmed usage, every optional key omitted",
+                Frame::Event(Event::AgentFinished {
+                    service: busy.into(),
+                    turns: None,
+                    tokens: None,
+                    cost: None,
+                }),
+                format!(r#"{{"type":"event","event":"agent_finished","service":"{busy}"}}"#),
+            ),
+            (
+                "a service's error",
+                Frame::Event(Event::ServiceError {
+                    service: busy.into(),
+                    reason: "board unreachable".into(),
+                }),
+                format!(r#"{{"type":"event","event":"service_error","service":"{busy}","reason":"board unreachable"}}"#),
+            ),
+            (
+                "a crash",
+                Frame::Event(Event::ServiceCrashed {
+                    service: busy.into(),
+                    reason: "on_start faulted".into(),
+                    poisoned: false,
+                }),
+                format!(r#"{{"type":"event","event":"service_crashed","service":"{busy}","reason":"on_start faulted","poisoned":false}}"#),
+            ),
+            // The force-abandon rides the same event.
+            (
+                "a poisoned force-abandon",
+                Frame::Event(Event::ServiceCrashed {
+                    service: busy.into(),
+                    reason: "force-stopped".into(),
+                    poisoned: true,
+                }),
+                format!(r#"{{"type":"event","event":"service_crashed","service":"{busy}","reason":"force-stopped","poisoned":true}}"#),
+            ),
+            (
+                "the next run cleared",
+                Frame::Event(Event::ServiceNextRun {
+                    service: busy.into(),
+                    next_ms: None,
+                }),
+                format!(r#"{{"type":"event","event":"service_next_run","service":"{busy}"}}"#),
+            ),
+            (
+                "the start verb",
+                Frame::Command(Command::Start {
+                    service: service.into(),
+                }),
+                format!(r#"{{"type":"command","command":"start","service":"{service}"}}"#),
+            ),
+            (
+                "the stop verb",
+                Frame::Command(Command::Stop {
+                    service: service.into(),
+                }),
+                format!(r#"{{"type":"command","command":"stop","service":"{service}"}}"#),
+            ),
+            (
+                "the restart verb",
+                Frame::Command(Command::Restart {
+                    service: service.into(),
+                }),
+                format!(r#"{{"type":"command","command":"restart","service":"{service}"}}"#),
+            ),
+            (
+                "the runs query for every service",
+                Frame::Command(Command::Runs { service: None }),
+                r#"{"type":"command","command":"runs"}"#.into(),
+            ),
+            (
+                "the runs query for one service",
+                Frame::Command(Command::Runs {
+                    service: Some(service.into()),
+                }),
+                format!(r#"{{"type":"command","command":"runs","service":"{service}"}}"#),
+            ),
+            (
+                "the doctor query",
+                Frame::Command(Command::Doctor),
+                r#"{"type":"command","command":"doctor"}"#.into(),
+            ),
+            (
+                "the validate query",
+                Frame::Command(Command::Validate),
+                r#"{"type":"command","command":"validate"}"#.into(),
+            ),
         ] {
             let wire = to_line(&frame);
             assert_eq!(wire, pinned, "{label}");
@@ -1467,67 +1525,6 @@ mod tests {
             PROTO_VERSION, 1,
             "an additive frame never bumps the version"
         );
-    }
-
-    #[test]
-    fn event_wire_shape_is_pinned() {
-        // The on-wire spelling of a representative event is locked exactly, so the
-        // sibling-field shape (`type` + `event` + payload, the ADR §3 taxonomy)
-        // cannot drift under the nested internal tagging. All-`None` usage omits every
-        // optional field (skip-if-none).
-        for (event, pinned) in [
-            (
-                Event::RunOk {
-                    service: "x".into(),
-                    elapsed_ms: 29,
-                },
-                r#"{"type":"event","event":"run_ok","service":"x","elapsed_ms":29}"#,
-            ),
-            (
-                Event::AgentFinished {
-                    service: "x".into(),
-                    turns: None,
-                    tokens: None,
-                    cost: None,
-                },
-                r#"{"type":"event","event":"agent_finished","service":"x"}"#,
-            ),
-        ] {
-            assert_eq!(to_line(&Frame::Event(event)), pinned);
-        }
-    }
-
-    #[test]
-    fn every_command_verb_round_trips() {
-        for cmd in [
-            Command::Start {
-                service: "a".into(),
-            },
-            Command::Stop {
-                service: "a".into(),
-            },
-            Command::Restart {
-                service: "a".into(),
-            },
-            Command::Run {
-                service: "a".into(),
-            },
-            Command::Abandon {
-                service: "a".into(),
-            },
-            Command::Reload,
-            Command::Status,
-            Command::Lanes,
-            Command::QueueCapacity {
-                queue: "ops.媒体-gpu".into(),
-                capacity: 3,
-            },
-            Command::Quit,
-        ] {
-            let frame = Frame::Command(cmd.clone());
-            let back: Frame = from_line(&to_line(&frame)).unwrap();
-            assert_eq!(frame, back);
-        }
     }
 
     #[test]

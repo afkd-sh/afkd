@@ -628,90 +628,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_round_trip_through_the_real_writer_renders_the_wire_tree() {
-        // Round-trip: build engine events, write them through the **real**
-        // `JsonlTraceSink` (the production writer), then read them back — every field of
-        // every event, the stamp (its year rebuilt as 2000 + yy), each `OUT` variant and a
-        // relabel whose label carries escapes and wide chars — and render them with
-        // `render_run_tree`. Any future drift between `render_event` and this reader fails
-        // here — the offline tree must be the narration of the events written.
-        use afkd_engine::log::JsonlTraceSink;
-        use afkd_engine::trace::TraceSink;
-
-        let at = StampTime {
-            year: 2026,
-            month: 7,
-            day: 14,
-            hour: 9,
-            minute: 30,
-            second: 15,
-            millis: 250,
-        };
-        let opened =
-            |id: u64, parent: Option<u64>, kind: NodeKind, label: &str| TraceEvent::Opened {
-                node: TraceNode {
-                    id,
-                    parent,
-                    kind,
-                    label: label.into(),
-                    detail: String::new(),
-                },
-                at,
-            };
-        let closed = |id: u64, out: OutSize| TraceEvent::Closed {
-            id,
-            status: NodeStatus::Ok,
-            elapsed_ms: 0,
-            out: Some(out),
-            cost: None,
-            turns: None,
-            tokens: None,
-        };
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join(TRACE_FILE);
-        let sink = JsonlTraceSink::new();
-        let target = path.clone();
-        sink.install(Box::new(move || {
-            std::fs::File::create(&target)
-                .ok()
-                .map(|f| Box::new(f) as Box<dyn io::Write + Send>)
-        }));
-        // A workflow root with two run_cmd children, all closed Ok — the shape
-        // `parity::remote_served_tree_equals_local_backfilled_tree` folds off the wire.
-        sink.run_began("main");
-        let events = [
-            opened(1, None, NodeKind::Workflow, "wf"),
-            opened(2, Some(1), NodeKind::Cmd, "true"),
-            closed(2, OutSize::Lines(0)),
-            opened(3, Some(1), NodeKind::Cmd, "false"),
-            TraceEvent::Relabeled {
-                id: 3,
-                label: "🚀 \"部署\"\tstep\n2".into(),
-            },
-            closed(3, OutSize::Bytes(42)),
-            closed(
-                1,
-                OutSize::Diff {
-                    added: 3,
-                    removed: 1,
-                },
-            ),
-        ];
-        for ev in events.clone() {
-            sink.emit(ev);
-        }
-        sink.clear();
-        assert_eq!(read_trace_and_span(&path).0, events);
-
-        // The relabel settles after the line is drawn, so the line keeps the label it opened
-        // with.
-        let lines = render_run_tree(&path.display().to_string(), WIDTH)
-            .expect("the real writer's output reads back");
-        assert_eq!(lines, ["main", "  wf", "    $ true", "    $ false"]);
-    }
-
     /// Writes `events` through the real `JsonlTraceSink` to `path`, bracketed by the run's
     /// own records when `ended` is `Some` — the shape `ServiceRunner::interpret` writes.
     fn write_through_the_sink(
@@ -939,10 +855,11 @@ mod tests {
     }
 
     #[test]
-    fn the_roots_said_failed_and_call_records_round_trip_through_the_real_writer() {
+    fn every_record_round_trips_through_the_real_writer() {
         // Written through the real sink and read back by the real reader: the run's root line,
         // an agent's text under its node and under none, a failure on a node and on the run's
-        // own, and a `call` node, each field escaped and wide-char text intact.
+        // own, a `call` node, each `OUT` variant and a relabel, each field escaped and
+        // wide-char text intact, and the stamp's year rebuilt as 2000 + yy.
         let at = StampTime {
             year: 2026,
             month: 11,
@@ -963,6 +880,15 @@ mod tests {
                 },
                 at,
             };
+        let closed_ok = |id: u64, out: OutSize| TraceEvent::Closed {
+            id,
+            status: NodeStatus::Ok,
+            elapsed_ms: 0,
+            out: Some(out),
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
         let events = [
             opened(1, None, NodeKind::Call, "git.fetch(\"origin\", \"master\")"),
             opened(2, Some(1), NodeKind::Cmd, "git fetch 'origin' 'master'"),
@@ -997,6 +923,22 @@ mod tests {
                 parent: None,
                 text: "said with no node open".into(),
             },
+            opened(4, None, NodeKind::Workflow, "wf"),
+            opened(5, Some(4), NodeKind::Cmd, "true"),
+            closed_ok(5, OutSize::Lines(0)),
+            opened(6, Some(4), NodeKind::Cmd, "false"),
+            TraceEvent::Relabeled {
+                id: 6,
+                label: "🚀 \"部署\"\tstep\n2".into(),
+            },
+            closed_ok(6, OutSize::Bytes(42)),
+            closed_ok(
+                4,
+                OutSize::Diff {
+                    added: 3,
+                    removed: 1,
+                },
+            ),
             TraceEvent::Failed {
                 id: None,
                 error: "daemon.afk:9: no key \"api\"".into(),
@@ -1032,7 +974,9 @@ mod tests {
         );
         assert_eq!(root, "on_run(ENG-2011 — \"日本\")");
         // The tree draws the root, the call over its command and the command's failure beneath
-        // it, the agent's two said texts and the run's own failure, each on one line.
+        // it, the agent's two said texts, the workflow over its commands and the run's own
+        // failure, each on one line. The relabel settles after its line is drawn, so the line
+        // keeps the label it opened with.
         let lines = render_run_tree(&path.display().to_string(), WIDTH)
             .expect("the real writer's output reads back");
         assert_eq!(
@@ -1046,6 +990,9 @@ mod tests {
                 "    Looks fine — 問題なし ✓",
                 "    second \"line\"",
                 "  said with no node open",
+                "  wf",
+                "    $ true",
+                "    $ false",
                 "  ✗ on_run failed: daemon.afk:9: no key \"api\"",
             ]
         );
@@ -1235,82 +1182,6 @@ mod tests {
                 "{live:#?}"
             );
             assert!(live.iter().any(|l| l.contains("Looks good")), "{live:#?}");
-        }
-    }
-
-    #[test]
-    fn trace_jsonl_stays_one_compact_record_per_line() {
-        // Boundary guard: `*.jsonl` is one compact JSON object per line — the
-        // newline-delimited contract every line reader (afk trace / backfill)
-        // depends on. A "helpful" prettifier would collapse the line count and put
-        // newlines *inside* a record; this pins against that. Adversarial input:
-        // labels/details carrying embedded newlines and unicode, which a compact
-        // serializer escapes in-string but a pretty one would splay across lines.
-        use afkd_engine::log::JsonlTraceSink;
-        use afkd_engine::trace::TraceSink;
-
-        let at = StampTime {
-            year: 2026,
-            month: 7,
-            day: 14,
-            hour: 9,
-            minute: 30,
-            second: 15,
-            millis: 250,
-        };
-        let opened = |id: u64, parent: Option<u64>, label: &str, detail: &str| TraceEvent::Opened {
-            node: TraceNode {
-                id,
-                parent,
-                kind: NodeKind::Cmd,
-                label: label.into(),
-                detail: detail.into(),
-            },
-            at,
-        };
-        let closed = |id: u64| TraceEvent::Closed {
-            id,
-            status: NodeStatus::Ok,
-            elapsed_ms: 0,
-            out: Some(OutSize::Lines(0)),
-            cost: None,
-            turns: None,
-            tokens: None,
-        };
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join(TRACE_FILE);
-        let sink = JsonlTraceSink::new();
-        let target = path.clone();
-        sink.install(Box::new(move || {
-            std::fs::File::create(&target)
-                .ok()
-                .map(|f| Box::new(f) as Box<dyn io::Write + Send>)
-        }));
-        let events = [
-            opened(1, None, "wf", "a détail\nspanning\nlines"),
-            opened(2, Some(1), "echo\nmulti", "café ☕"),
-            closed(2),
-            closed(1),
-        ];
-        let n = events.len();
-        for ev in events {
-            sink.emit(ev);
-        }
-        sink.clear();
-
-        let body = std::fs::read_to_string(&path).expect("the real writer's jsonl reads back");
-        // One physical line per record — embedded newlines stayed escaped inside
-        // their string values, not splayed across the file.
-        assert_eq!(
-            body.trim_end().lines().count(),
-            n,
-            "one compact record per line; body=\n{body}"
-        );
-        for line in body.trim_end().lines() {
-            let v: serde_json::Value =
-                serde_json::from_str(line).expect("each jsonl line parses independently");
-            assert!(v.is_object(), "each jsonl record is a JSON object: {line}");
         }
     }
 

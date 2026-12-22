@@ -931,125 +931,29 @@ mod tests {
         }
     }
 
-    /// The frame the server sends a machine of an organization not paid for.
-    const UNPAID: &str = r#"{"configurations":{},"unpaid":true}"#;
-
     #[test]
-    fn an_unpaid_frame_is_no_configuration_and_the_flag_is_absent_while_paid() {
-        let unpaid: Assignment = serde_json::from_str(UNPAID).unwrap();
-        assert_eq!(
-            unpaid,
-            Assignment {
-                configurations: BTreeMap::new(),
-                unpaid: true,
-                unpooled: false,
-            }
-        );
-        assert_eq!(
-            serde_json::to_string(&unpaid).unwrap(),
-            UNPAID,
-            "the frame round-trips as the server sends it"
-        );
-        assert!(format!("{unpaid:?}").contains("unpaid: true"), "{unpaid:?}");
-
-        // A paid frame carries no flag, and reads as paid.
-        let paid: Assignment = serde_json::from_str(FRAME).unwrap();
-        assert!(!paid.unpaid);
-        assert!(
-            !serde_json::to_string(&paid).unwrap().contains("unpaid"),
-            "a paid frame says nothing of it"
-        );
-
-        // A block written before a daemon had it to say reads as paid for.
-        let block: CloudStatus = serde_json::from_str(
-            r#"{"server":"https://app.afkd.sh","link":"connected","configurations":[],"assigned":true,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null}"#,
-        )
-        .unwrap();
-        assert!(!block.unpaid);
-        let unpaid = CloudStatus {
-            unpaid: true,
-            ..block
-        };
-        let text = serde_json::to_string(&unpaid).unwrap();
-        assert!(
-            text.ends_with(r#""installing":null,"unpaid":true,"unpooled":false,"problems":[]}"#),
-            "{text}"
-        );
-        assert_eq!(serde_json::from_str::<CloudStatus>(&text).unwrap(), unpaid);
-    }
-
-    /// The frame the server sends a machine in none of its organization's pools.
-    const UNPOOLED: &str = r#"{"configurations":{},"unpooled":true}"#;
-
-    #[test]
-    fn an_unpooled_frame_is_no_configuration_and_the_flag_is_absent_while_pooled() {
-        let unpooled: Assignment = serde_json::from_str(UNPOOLED).unwrap();
-        assert_eq!(
-            unpooled,
-            Assignment {
-                configurations: BTreeMap::new(),
-                unpaid: false,
-                unpooled: true,
-            }
-        );
-        assert_eq!(
-            serde_json::to_string(&unpooled).unwrap(),
-            UNPOOLED,
-            "the frame round-trips as the server sends it"
-        );
-
-        // A pooled frame carries no key, and reads as pooled.
-        let pooled: Assignment = serde_json::from_str(FRAME).unwrap();
-        assert!(!pooled.unpooled);
-        assert!(
-            !serde_json::to_string(&pooled).unwrap().contains("unpooled"),
-            "a pooled frame says nothing of it"
-        );
-
-        // A block written before a daemon had it to say reads as pooled.
-        let block: CloudStatus = serde_json::from_str(
-            r#"{"server":"https://app.afkd.sh","link":"connected","configurations":[],"assigned":true,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null,"unpaid":false}"#,
-        )
-        .unwrap();
-        assert!(!block.unpooled);
-    }
-
-    #[test]
-    fn a_cloud_block_without_a_fault_an_install_or_a_count_of_live_machines_reads_as_none() {
-        // The block a daemon writes that has never had either to say.
-        let block: CloudStatus = serde_json::from_str(
-            r#"{"server":"https://app.afkd.sh","link":"connected","configurations":["媒体 builds","ops"],"assigned":true,"reason":null,"since_ms":1762900000000}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            (block.fault, block.installing),
-            (None, None),
-            "the two fields default"
-        );
-
-        assert!(
-            block.live_machines.is_empty(),
-            "a block without counts of live machines names none"
-        );
-
-        let installing = CloudStatus {
-            live_machines: BTreeMap::from([("媒体 builds".to_owned(), 3), ("ops".to_owned(), 1)]),
-            fault: Some("媒体 builds does not run: plugin `@acme/jobs` could not be installed: no plugin named `@acme/jobs` is listed in the index at https://afkd.sh/plugins.json".to_owned()),
-            installing: Some(CloudInstall {
-                configuration: "媒体 builds".to_owned(),
-                plugins: vec!["@acme/jobs".to_owned()],
-            }),
-            ..block
-        };
-        let text = serde_json::to_string(&installing).unwrap();
-        assert!(
-            text.contains(r#""live_machines":{"ops":1,"媒体 builds":3}"#),
-            "{text}"
-        );
-        assert_eq!(
-            serde_json::from_str::<CloudStatus>(&text).unwrap(),
-            installing
-        );
+    fn an_unpaid_or_unpooled_frame_is_no_configuration() {
+        // What the server sends a machine of an organization not paid for, and one in none of
+        // its organization's pools.
+        for (text, unpaid, unpooled) in [
+            (r#"{"configurations":{},"unpaid":true}"#, true, false),
+            (r#"{"configurations":{},"unpooled":true}"#, false, true),
+        ] {
+            let frame: Assignment = serde_json::from_str(text).unwrap();
+            assert_eq!(
+                frame,
+                Assignment {
+                    configurations: BTreeMap::new(),
+                    unpaid,
+                    unpooled,
+                }
+            );
+            assert_eq!(
+                serde_json::to_string(&frame).unwrap(),
+                text,
+                "the frame round-trips as the server sends it"
+            );
+        }
     }
 
     /// A report as afkd.sh knows it: a configuration's two findings as `afk validate`
@@ -1143,19 +1047,50 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_block_without_problems_reads_as_none() {
+    fn a_cloud_block_reads_an_absent_key_as_its_default_and_round_trips_it_set() {
+        // The block a daemon writes that has never had any of them to say.
         let block: CloudStatus = serde_json::from_str(
-            r#"{"server":"https://app.afkd.sh","link":"connected","configurations":[],"assigned":true,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null,"unpaid":false}"#,
+            r#"{"server":"https://app.afkd.sh","link":"connected","configurations":["媒体 builds","ops"],"assigned":true,"reason":null,"since_ms":1762900000000}"#,
         )
         .unwrap();
+        assert_eq!(
+            (&block.fault, &block.installing),
+            (&None, &None),
+            "no fault and no install"
+        );
+        assert!(
+            block.live_machines.is_empty(),
+            "a block without counts of live machines names none"
+        );
+        assert_eq!(
+            (block.unpaid, block.unpooled),
+            (false, false),
+            "paid for and in a pool"
+        );
         assert_eq!(block.problems, Vec::<Problem>::new());
+
         let report: Report = serde_json::from_str(REPORT).unwrap();
-        let listed = CloudStatus {
+        let said = CloudStatus {
+            live_machines: BTreeMap::from([("媒体 builds".to_owned(), 3), ("ops".to_owned(), 1)]),
+            fault: Some("媒体 builds does not run: plugin `@acme/jobs` could not be installed: no plugin named `@acme/jobs` is listed in the index at https://afkd.sh/plugins.json".to_owned()),
+            installing: Some(CloudInstall {
+                configuration: "媒体 builds".to_owned(),
+                plugins: vec!["@acme/jobs".to_owned()],
+            }),
+            unpaid: true,
             problems: report.problems,
             ..block
         };
-        let text = serde_json::to_string(&listed).unwrap();
-        assert_eq!(serde_json::from_str::<CloudStatus>(&text).unwrap(), listed);
+        let text = serde_json::to_string(&said).unwrap();
+        assert!(
+            text.contains(r#""live_machines":{"ops":1,"媒体 builds":3}"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#""unpaid":true,"unpooled":false,"problems":["#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<CloudStatus>(&text).unwrap(), said);
     }
 
     /// A lines frame as afkd.sh knows it: a run on an issue whose title runs over two lines

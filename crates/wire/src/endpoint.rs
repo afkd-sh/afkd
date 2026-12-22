@@ -90,9 +90,16 @@ mod tests {
         // valid IPv6 address, so it is a bare host, not host:port. Degenerate input takes the
         // same rule rather than a special case: there is nothing better to dial or bind, and
         // the bind's error quotes the operator's original `listen`. Pinned so each reading is
-        // deliberate.
+        // deliberate. `resolve_target` dials the same address, and no argument is the local
+        // socket.
+        assert_eq!(resolve_target(None), None);
         for (spelling, want) in every_spelling() {
             let resolved = with_default_port(spelling);
+            assert_eq!(
+                resolve_target(Some(spelling.to_owned())).as_deref(),
+                Some(&*resolved),
+                "for `{spelling}`"
+            );
             assert_eq!(
                 matches!(resolved, Cow::Borrowed(_)),
                 resolved == spelling,
@@ -128,27 +135,6 @@ mod tests {
                     "`{spelling}` dials {cli} from the CLI, but a call refuses it: {why}"
                 ),
             }
-        }
-    }
-
-    #[test]
-    fn resolve_target_normalizes_the_arg() {
-        // No arg ⇒ UDS. The table over `with_default_port` is `endpoint.rs`'s; what is proven
-        // here is that `resolve_target` routes through it.
-        let port = DEFAULT_TOP_PORT;
-        let rows = [
-            (None, None),
-            (Some("arg-host:2"), Some("arg-host:2".to_owned())),
-            (Some("198.51.100.39"), Some(format!("198.51.100.39:{port}"))),
-            (
-                Some("198.51.100.39:9000"),
-                Some("198.51.100.39:9000".into()),
-            ),
-            (Some("::1"), Some(format!("[::1]:{port}"))),
-            (Some("orion"), Some(format!("orion:{port}"))),
-        ];
-        for (arg, addr) in rows {
-            assert_eq!(resolve_target(arg.map(str::to_owned)), addr, "arg {arg:?}");
         }
     }
 }

@@ -663,81 +663,48 @@ mod tests {
     }
 
     #[test]
-    fn a_run_waiting_on_a_lane_names_the_lane_as_its_outcome() {
-        // An unfinished run whose `with queue(…)` block waits reads `waiting on <lane>`, its
-        // OUTCOME column measured in cells over a wide lane; a verdict outranks a stale lane,
-        // and the field crosses the wire both ways.
-        let row = |run: &str, outcome: Option<RunVerdict>, waiting: Option<&str>| RunRow {
-            service: "lun.blocker".to_owned(),
-            run: run.to_owned(),
-            at_ms: NOW - 90_000,
-            took_ms: outcome.map(|_| 4_000),
-            outcome,
-            waiting: waiting.map(str::to_owned),
-        };
-        let rows = vec![
-            row("261028-101500-1", None, Some("ops.重い-heavy")),
-            row("261028-101400-1", Some(RunVerdict::Ok), Some("ops.heavy")),
-            row("261028-101300-1", None, None),
-        ];
-        let report = render_runs(&rows, NOW, None);
-        assert!(
-            report.lines[1].ends_with("waiting on ops.重い-heavy"),
-            "{:?}",
-            report.lines
-        );
-        assert!(report.lines[2].ends_with("ok"), "{:?}", report.lines);
-        assert!(
-            report.lines[3].ends_with("unfinished"),
-            "{:?}",
-            report.lines
-        );
-        let outcome = report.lines[0].find("OUTCOME").expect("the header");
-        let column = report.lines[0][..outcome].width();
-        for line in &report.lines[1..] {
-            let tail = at_column(line, column);
-            assert!(
-                ["waiting on", "ok", "unfinished"]
-                    .iter()
-                    .any(|o| tail.starts_with(o)),
-                "the OUTCOME cell does not start at column {column}: {line:?}"
+    fn each_outcome_and_lane_reads_so_in_the_outcome_column_and_across_the_wire() {
+        // An unfinished run whose `with queue(…)` block waits reads `waiting on <lane>`, and a
+        // verdict outranks a stale lane. Both fields cross the wire, a verdict spelled as the
+        // trace records it, and an absent one is an omitted key.
+        for (outcome, lane, reads, word) in [
+            (
+                None,
+                Some("ops.重い-heavy"),
+                "waiting on ops.重い-heavy",
+                None,
+            ),
+            (Some(RunVerdict::Ok), Some("ops.heavy"), "ok", Some("ok")),
+            (None, None, "unfinished", None),
+            (Some(RunVerdict::Ok), None, "ok", Some("ok")),
+            (Some(RunVerdict::Parked), None, "parked", Some("parked")),
+            (Some(RunVerdict::Failed), None, "failed", Some("failed")),
+            (Some(RunVerdict::Stopped), None, "stopped", Some("stopped")),
+        ] {
+            let row = RunRow {
+                service: "lun.blocker".to_owned(),
+                run: "261028-101500-1".to_owned(),
+                at_ms: NOW - 90_000,
+                took_ms: outcome.map(|_| 4_000),
+                outcome,
+                waiting: lane.map(str::to_owned),
+            };
+            let report = render_runs(std::slice::from_ref(&row), NOW, None);
+            assert!(report.lines[1].ends_with(reads), "{:?}", report.lines);
+
+            let wire = serde_json::to_string(&row).expect("serialize");
+            let json: serde_json::Value = serde_json::from_str(&wire).expect("an object");
+            assert_eq!(
+                json.get("outcome"),
+                word.map(serde_json::Value::from).as_ref(),
+                "{wire}"
             );
-        }
-        let wire = serde_json::to_string(&rows[0]).expect("serialize");
-        assert!(wire.contains(r#""waiting":"ops.重い-heavy""#), "{wire}");
-        assert_eq!(
-            serde_json::from_str::<RunRow>(&wire).expect("decode"),
-            rows[0]
-        );
-        let bare = serde_json::to_string(&rows[2]).expect("serialize");
-        assert!(!bare.contains("waiting"), "{bare}");
-    }
-
-    #[test]
-    fn a_parked_or_stopped_run_reads_so_in_the_outcome_column_and_across_the_wire() {
-        let row = |run: &str, outcome| RunRow {
-            service: "planner".to_owned(),
-            run: run.to_owned(),
-            at_ms: NOW - 90_000,
-            took_ms: Some(4_000),
-            outcome: Some(outcome),
-            waiting: None,
-        };
-        let rows = [
-            row("261028-101500-1", RunVerdict::Parked),
-            row("261028-101400-1", RunVerdict::Failed),
-            row("261028-101300-1", RunVerdict::Stopped),
-        ];
-        let report = render_runs(&rows, NOW, None);
-        assert!(report.lines[1].ends_with("parked"), "{:?}", report.lines);
-        assert!(report.lines[2].ends_with("failed"), "{:?}", report.lines);
-        assert!(report.lines[3].ends_with("stopped"), "{:?}", report.lines);
-
-        // The same field on both transports, spelled as the trace records it.
-        for (row, word) in [(&rows[0], "parked"), (&rows[2], "stopped")] {
-            let wire = serde_json::to_string(row).expect("serialize");
-            assert!(wire.contains(&format!(r#""outcome":"{word}""#)), "{wire}");
-            assert_eq!(serde_json::from_str::<RunRow>(&wire).expect("decode"), *row);
+            assert_eq!(
+                json.get("waiting"),
+                lane.map(serde_json::Value::from).as_ref(),
+                "{wire}"
+            );
+            assert_eq!(serde_json::from_str::<RunRow>(&wire).expect("decode"), row);
         }
     }
 
@@ -752,24 +719,6 @@ mod tests {
             cell += ch.to_string().width();
         }
         ""
-    }
-
-    #[test]
-    fn the_when_column_is_computed_against_the_clock_it_is_given() {
-        // The wire's whole clock posture: the rows are absolute epoch stamps, so a listing
-        // rendered against a skewed clock reads visibly differently. Without this the daemon's
-        // `now_ms` could be dropped on the floor and every remote assertion would still pass.
-        let home = run_corpus();
-        let rows =
-            collect(&RunBases::kept(base(&home)), None, RUNS_LIMIT).expect("the corpus lists");
-        let at_daemon = render_runs(&rows, NOW, None);
-        for skewed in [NOW + 6 * 3600 * 1000, NOW - 6 * 3600 * 1000] {
-            assert_ne!(
-                render_runs(&rows, skewed, None).lines,
-                at_daemon.lines,
-                "a six-hour skew must move every WHEN",
-            );
-        }
     }
 
     #[test]

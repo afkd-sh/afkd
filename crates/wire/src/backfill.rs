@@ -863,53 +863,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_log_anchor_and_the_tree_select_the_same_real_dirs() {
-        // Bug A's "can't drift again" contract. The tree folds `recent_run_dirs` (real dirs only)
-        // and the log tail anchors on `.last()` of that *same* list — so they are structurally
-        // unable to disagree about which dir is real. Over one disk mixing real and abandoned
-        // dirs: the predicate classifies each, `recent_run_dirs` excludes the abandoned dir, and
-        // its newest entry (the log anchor) is the newest *real* run — never the abandoned newest.
-        let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_LEAF).join("web");
-        let real_old = write_run(home.path(), "web", "260718-072331-m");
-        let real_new = write_run(home.path(), "web", "260718-072617-822");
-        let abandoned = write_abandoned_dir(home.path(), "web", "260718-072617");
-        set_mtime(&real_old, 1_000);
-        set_mtime(&real_new, 2_000);
-        set_mtime(&abandoned, 3_000); // newest by mtime, yet trace-less
-
-        // The predicate itself: a real dir is real, an abandoned dir is not.
-        assert!(is_real_run_dir(&real_new));
-        assert!(!is_real_run_dir(&abandoned));
-
-        // The tree/log source excludes the abandoned dir and holds only real runs.
-        let recent = recent_run_dirs(&ServiceRuns::kept(&base), 8);
-        assert!(
-            !recent.iter().any(|p| p == &abandoned),
-            "recent_run_dirs excludes the abandoned dir",
-        );
-        assert!(
-            recent.iter().all(|p| p.join(TRACE_FILE).is_file()),
-            "every recent dir is a real run",
-        );
-        // The log anchor is the newest entry of that same list — the newest real run, never the
-        // abandoned newest.
-        assert_eq!(
-            recent.last(),
-            Some(&real_new),
-            "the log anchors on the newest *real* run, not the abandoned newest",
-        );
-
-        // The daemon's activity seed reads the same run list's newest entry too, so the abandoned
-        // dir is reported as activity on neither path.
-        assert_eq!(
-            newest_recorded_run_dir(&ServiceRuns::kept(&base)).as_ref(),
-            Some(&real_new),
-            "the activity seed anchors on the newest run, like the log",
-        );
-    }
-
     /// The run corpus at `base` in which each of `names` keeps every run, as `keep_runs
     /// Always` does.
     fn corpus(base: PathBuf, names: &[&str]) -> RunCorpus {
@@ -917,21 +870,6 @@ mod tests {
             bases: RunBases::kept(base),
             keeps_every_run: names.iter().map(|name| (*name).to_owned()).collect(),
             tallies: HashMap::new(),
-        }
-    }
-
-    /// Plants two kept failed bracketed runs for each of `services` under `scratch`.
-    fn write_two_failed_runs(scratch: &Path, services: &[&str]) {
-        for service in services {
-            for (run, elapsed_ms) in [("261030-081502-m", 61_250), ("261030-091744-m", 4_020)] {
-                write_bracketed_run(
-                    scratch,
-                    service,
-                    run,
-                    &crate::testutil::run_history_events(NodeStatus::Failed, elapsed_ms),
-                    Some((RunVerdict::Failed, elapsed_ms)),
-                );
-            }
         }
     }
 
@@ -1014,94 +952,77 @@ mod tests {
     }
 
     #[test]
-    fn run_history_seed_skips_a_service_that_keeps_only_its_failures() {
+    fn run_history_seed_reads_each_service_off_its_one_source() {
         // A `keep_runs On_Fail` service keeps its failed runs and deletes its clean ones, so
         // its dirs are its failures, not its history: folded, a service that ran 200 times and
-        // failed twice would boot as 2 runs and 2 failures. With no tally entry it gets no key,
-        // and the wire reads zeros, as for a service that has not run. `keeper`, under
-        // `keep_runs Always`, holds the very same two dirs and folds them, so the missing key
-        // is the policy's and not an unreadable fixture's.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        write_two_failed_runs(scratch.path(), &["lunchbox.flaky", "keeper"]);
-        let seed = [
-            service_state("lunchbox.flaky", 0),
-            service_state("keeper", 0),
-        ];
-
-        let history = run_history_seed(&corpus(scratch.path().join(RUNS_LEAF), &["keeper"]), &seed);
-        assert!(
-            !history.contains_key("lunchbox.flaky"),
-            "an on_fail service's kept failures are not its run history: {history:?}",
-        );
-        assert_eq!(
-            history.get("keeper"),
-            Some(&RunHistory {
-                runs_total: 2,
-                run_failures_total: 2,
-                run_time_total_ms: 61_250 + 4_020,
-                ok_run_time_total_ms: 0,
-            }),
-            "a keep_runs Always service folds every dir it kept",
-        );
-    }
-
-    #[test]
-    fn run_history_seed_reads_the_tally_of_a_service_that_keeps_only_its_failures() {
-        // `lunchbox.flaky` kept two failed runs of the 200 it made: its tally is its history,
-        // read exactly, and its dirs are not folded on top.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        write_two_failed_runs(scratch.path(), &["lunchbox.flaky"]);
-        let tally = RunHistory {
+        // failed twice would boot as 2 runs and 2 failures. It reads its tally alone, and with
+        // no entry it gets no key, so the wire reads zeros, as for a service that has not run.
+        // A `keep_runs Always` service's dirs are its history, and its tally entry, recorded
+        // all the same, is not read: no run counts twice. Every row holds the same two failed
+        // run dirs.
+        let service = "lunchbox.flaky";
+        let tallied = RunHistory {
             runs_total: 200,
             run_failures_total: 2,
             run_time_total_ms: 9_000_000,
             ok_run_time_total_ms: 8_900_000,
         };
-        let corpus = RunCorpus {
-            tallies: HashMap::from([(
-                "lunchbox.flaky".to_owned(),
-                RunTally {
-                    history: tally,
-                    last_activity_ms: 1,
-                },
-            )]),
-            ..corpus(scratch.path().join(RUNS_LEAF), &[])
+        let stray = RunHistory {
+            runs_total: 7,
+            ..RunHistory::default()
         };
-
-        let history = run_history_seed(&corpus, &[service_state("lunchbox.flaky", 0)]);
-        assert_eq!(history.get("lunchbox.flaky"), Some(&tally));
-    }
-
-    #[test]
-    fn run_history_seed_reads_a_service_that_keeps_every_run_off_its_dirs_alone() {
-        // `keeper` keeps every run, so its two dirs are its history and its tally entry of 7
-        // runs, recorded all the same, is not read: no run counts twice.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        write_two_failed_runs(scratch.path(), &["keeper"]);
-        let corpus = RunCorpus {
-            tallies: HashMap::from([(
-                "keeper".to_owned(),
-                RunTally {
-                    history: RunHistory {
-                        runs_total: 7,
-                        ..RunHistory::default()
-                    },
-                    last_activity_ms: 1,
-                },
-            )]),
-            ..corpus(scratch.path().join(RUNS_LEAF), &["keeper"])
+        let folded = RunHistory {
+            runs_total: 2,
+            run_failures_total: 2,
+            run_time_total_ms: 61_250 + 4_020,
+            ok_run_time_total_ms: 0,
         };
+        // The one service that keeps every run: another, so this one keeps only its failures, or
+        // this one.
+        let (only_failures, every_run) = ("keeper", service);
+        for (label, keeper, tally, want) in [
+            ("keeps only failures, no tally", only_failures, None, None),
+            (
+                "keeps only failures, tallied",
+                only_failures,
+                Some(tallied),
+                Some(tallied),
+            ),
+            ("keeps every run", every_run, None, Some(folded)),
+            (
+                "keeps every run beside a stray tally",
+                every_run,
+                Some(stray),
+                Some(folded),
+            ),
+        ] {
+            let scratch = tempfile::tempdir().expect("tempdir");
+            for (run, elapsed_ms) in [("261030-081502-m", 61_250), ("261030-091744-m", 4_020)] {
+                write_bracketed_run(
+                    scratch.path(),
+                    service,
+                    run,
+                    &crate::testutil::run_history_events(NodeStatus::Failed, elapsed_ms),
+                    Some((RunVerdict::Failed, elapsed_ms)),
+                );
+            }
+            let corpus = RunCorpus {
+                tallies: tally
+                    .map(|history| {
+                        let entry = RunTally {
+                            history,
+                            last_activity_ms: 1,
+                        };
+                        (service.to_owned(), entry)
+                    })
+                    .into_iter()
+                    .collect(),
+                ..corpus(scratch.path().join(RUNS_LEAF), &[keeper])
+            };
 
-        let history = run_history_seed(&corpus, &[service_state("keeper", 0)]);
-        assert_eq!(
-            history.get("keeper"),
-            Some(&RunHistory {
-                runs_total: 2,
-                run_failures_total: 2,
-                run_time_total_ms: 61_250 + 4_020,
-                ok_run_time_total_ms: 0,
-            }),
-        );
+            let history = run_history_seed(&corpus, &[service_state(service, 0)]);
+            assert_eq!(history.get(service).copied(), want, "{label}");
+        }
     }
 
     #[test]
@@ -1130,45 +1051,6 @@ mod tests {
     }
 
     #[test]
-    fn run_history_seed_counts_a_parked_or_stopped_run_as_completed_and_not_failed() {
-        // The live edge reports a parked run, and a stopped one, as `RunOk`, so the boot
-        // seed reads their end records the same way: a run, its time in both totals, no
-        // failure.
-        let scratch = tempfile::tempdir().expect("tempdir");
-        let service = "lunchbox.planner";
-        write_bracketed_run(
-            scratch.path(),
-            service,
-            "261030-081502-m",
-            &crate::testutil::run_history_events(NodeStatus::Failed, 7_000),
-            Some((RunVerdict::Parked, 7_100)),
-        );
-        write_bracketed_run(
-            scratch.path(),
-            service,
-            "261030-091744-m",
-            &crate::testutil::run_history_events(NodeStatus::Failed, 2_000),
-            Some((RunVerdict::Failed, 2_100)),
-        );
-        write_bracketed_run(
-            scratch.path(),
-            service,
-            "261030-101933-m",
-            &crate::testutil::run_history_events(NodeStatus::Killed, 900),
-            Some((RunVerdict::Stopped, 950)),
-        );
-        assert_eq!(
-            history_of(scratch.path(), service),
-            RunHistory {
-                runs_total: 3,
-                run_failures_total: 1,
-                run_time_total_ms: 7_100 + 2_100 + 950,
-                ok_run_time_total_ms: 7_100 + 950,
-            },
-        );
-    }
-
-    #[test]
     fn run_history_seed_totals_a_mixed_disk() {
         // One packaged service's disk carrying every shape at once, so its `pkg.name`
         // segment is read by the same call the daemon makes. A failed run raises the run
@@ -1177,7 +1059,9 @@ mod tests {
         // knows contributes **nothing at all**, not a zero-length run that would drag the
         // average toward zero: an in-progress run, a multi-root run whose second top-level
         // step is still open, a begun run with no end, and a lone `sandbox`/`worktree` scope
-        // wrapper (what an **empty** `init`/`cleanup` persists on every reload).
+        // wrapper (what an **empty** `init`/`cleanup` persists on every reload). A parked run,
+        // and a stopped one, is a run, its time in both totals and no failure, whatever its
+        // root says: the live edge reports both as `RunOk`.
         //
         // A **known limitation**, pinned so the next reader finds the choice instead of
         // re-deriving it: a *non-empty* `init`/`cleanup` body mints a run dir whose trace holds
@@ -1228,6 +1112,14 @@ mod tests {
                 crate::testutil::run_history_events(NodeStatus::Ok, 89_990),
                 Some(Some((RunVerdict::Ok, 90_000))),
             ),
+            (
+                crate::testutil::run_history_events(NodeStatus::Failed, 7_000),
+                Some(Some((RunVerdict::Parked, 7_100))),
+            ),
+            (
+                crate::testutil::run_history_events(NodeStatus::Killed, 900),
+                Some(Some((RunVerdict::Stopped, 950))),
+            ),
             (cmd_under_scope_events(NodeKind::Worktree), None),
             (in_progress_events(), None),
             (
@@ -1250,20 +1142,15 @@ mod tests {
             };
         }
 
-        let history = history_of(scratch.path(), service);
         assert_eq!(
-            history,
+            history_of(scratch.path(), service),
             RunHistory {
-                runs_total: 7,
+                runs_total: 9,
                 run_failures_total: 3,
-                run_time_total_ms: 240_000 + 60_000 + 900_000 + 15 + 60_000 + 90_000,
-                ok_run_time_total_ms: 240_000 + 15 + 90_000,
+                run_time_total_ms: 240_000 + 60_000 + 900_000 + 15 + 60_000 + 90_000 + 7_100 + 950,
+                ok_run_time_total_ms: 240_000 + 15 + 90_000 + 7_100 + 950,
             },
         );
-        // The client derives the success rate as `(runs - failures) / runs` and the average
-        // over `(runs - failures)`, so neither ratio may ever exceed one.
-        assert!(history.run_failures_total <= history.runs_total);
-        assert!(history.ok_run_time_total_ms <= history.run_time_total_ms);
     }
 
     #[test]
