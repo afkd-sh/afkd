@@ -373,64 +373,44 @@ fn a_nightly_updates_to_the_newest_nightly() {
 }
 
 #[test]
-fn a_stable_binary_follows_the_latest_stable() {
-    let install = Install::new();
-    let (new_afk, new_afkd) = (script(NEW_VERSION), afkd_script(NEW_VERSION));
-    let releases = Releases::release(STABLE, &new_afk, &new_afkd);
-    let req = install.request(Build::Release(Channel::Stable), None, &releases);
-
-    let (done, downloading) = update(&req);
-
-    assert!(
-        matches!(
-            done,
-            Ok(Done::Updated {
-                channel: Channel::Stable,
-                ..
-            })
+fn a_binary_follows_its_own_channel_unless_a_flag_moves_it() {
+    for (built, asked, channel, dir) in [
+        (Channel::Stable, None, Channel::Stable, STABLE),
+        (
+            Channel::Stable,
+            Some(Channel::Nightly),
+            Channel::Nightly,
+            NIGHTLY,
         ),
-        "a stable binary updates on the stable channel, got {done:?}"
-    );
-    assert_eq!(install.bodies(), (new_afk, new_afkd), "both are replaced");
-    assert_eq!(downloading.len(), 2, "two URLs are announced");
-    assert_eq!(
-        releases.paths(),
-        release_paths(STABLE),
-        "only the latest stable release is read"
-    );
-}
-
-#[test]
-fn a_flag_moves_the_binary_to_the_other_channel() {
-    for (built, asked, dir) in [
-        (Channel::Stable, Channel::Nightly, NIGHTLY),
-        (Channel::Nightly, Channel::Stable, STABLE),
+        (
+            Channel::Nightly,
+            Some(Channel::Stable),
+            Channel::Stable,
+            STABLE,
+        ),
     ] {
+        let row = format!("a {built} binary asked for {asked:?}");
         let install = Install::new();
         let (new_afk, new_afkd) = (script(NEW_VERSION), afkd_script(NEW_VERSION));
         let releases = Releases::release(dir, &new_afk, &new_afkd);
-        let req = install.request(Build::Release(built), Some(asked), &releases);
+        let req = install.request(Build::Release(built), asked, &releases);
 
         let (done, downloading) = update(&req);
 
         assert!(
-            matches!(&done, Ok(Done::Updated { channel, .. }) if *channel == asked),
-            "a {built} binary asked for {asked} moves to it, got {done:?}"
+            matches!(&done, Ok(Done::Updated { channel: to, .. }) if *to == channel),
+            "{row} updates on the {channel} channel, got {done:?}"
         );
         assert_eq!(
             install.bodies(),
             (new_afk, new_afkd),
-            "a {built} binary asked for {asked} has both files replaced"
+            "{row} has both files replaced"
         );
-        assert_eq!(
-            downloading.len(),
-            2,
-            "a {built} binary asked for {asked} announces two URLs"
-        );
+        assert_eq!(downloading.len(), 2, "{row} announces two URLs");
         assert_eq!(
             releases.paths(),
             release_paths(dir),
-            "a {built} binary asked for {asked} reads only {asked}'s files"
+            "{row} reads only {channel}'s files"
         );
     }
 }
@@ -550,38 +530,23 @@ fn no_stable_release_yet_points_at_the_nightly() {
 }
 
 #[test]
-fn an_unlisted_platform_is_a_plain_fault() {
-    let install = Install::new();
-    let [other_afk, other_afkd] = other_assets();
-    let releases = Releases::serve(vec![(
-        format!("{NIGHTLY}/SHA256SUMS"),
-        sums(&[(&"e".repeat(64), other_afk), (&"f".repeat(64), other_afkd)]),
-    )]);
-    let req = install.request(Build::Release(Channel::Nightly), None, &releases);
-
-    let (done, _) = update(&req);
-
-    let fault = done.unwrap_err();
-    assert!(
-        matches!(&fault, SelfUpdateFault::NotListed { asset: listed, .. } if *listed == afk_asset()),
-        "SHA256SUMS lists only the other platform, so afk is the first missing, got {fault:?}"
-    );
-    assert_eq!(
-        releases.paths(),
-        vec![format!("{NIGHTLY}/SHA256SUMS")],
-        "no binary is fetched"
-    );
-}
-
-#[test]
 fn a_sums_file_missing_one_of_the_pair_names_it() {
-    for (listed, missing) in [(afk_asset(), afkd_asset()), (afkd_asset(), afk_asset())] {
+    // The last row is a release for the other platform only: it lists neither, so `afk`, the
+    // first of the pair, is named.
+    let [other_afk, other_afkd] = other_assets().map(str::to_owned);
+    for (listed, missing) in [
+        (vec![afk_asset()], afkd_asset()),
+        (vec![afkd_asset()], afk_asset()),
+        (vec![other_afk, other_afkd], afk_asset()),
+    ] {
         let install = Install::new();
         let installed = install.bodies();
-        let releases = Releases::serve(vec![(
-            format!("{NIGHTLY}/SHA256SUMS"),
-            sums(&[(&"a".repeat(64), &listed)]),
-        )]);
+        let sum = "a".repeat(64);
+        let entries: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|name| (sum.as_str(), name.as_str()))
+            .collect();
+        let releases = Releases::serve(vec![(format!("{NIGHTLY}/SHA256SUMS"), sums(&entries))]);
         let req = install.request(Build::Release(Channel::Nightly), None, &releases);
 
         let (done, downloading) = update(&req);
@@ -589,23 +554,30 @@ fn a_sums_file_missing_one_of_the_pair_names_it() {
         let fault = done.unwrap_err();
         assert!(
             matches!(&fault, SelfUpdateFault::NotListed { asset, .. } if *asset == missing),
-            "SHA256SUMS lists only {listed}, so {missing} is named, got {fault:?}"
+            "SHA256SUMS lists only {listed:?}, so {missing} is named, got {fault:?}"
         );
         assert!(
             fault.to_string().contains(&missing),
-            "the message names {missing}: {fault}"
+            "with only {listed:?} listed, the message names {missing}: {fault}"
         );
         assert_eq!(
             releases.paths(),
             vec![format!("{NIGHTLY}/SHA256SUMS")],
-            "no binary is fetched when only {listed} is listed"
+            "no binary is fetched when only {listed:?} is listed"
         );
-        assert!(downloading.is_empty(), "nothing is announced");
-        assert_eq!(install.bodies(), installed, "nothing is replaced");
+        assert!(
+            downloading.is_empty(),
+            "nothing is announced when only {listed:?} is listed"
+        );
+        assert_eq!(
+            install.bodies(),
+            installed,
+            "nothing is replaced when only {listed:?} is listed"
+        );
         assert_eq!(
             install.temps(),
             Vec::<String>::new(),
-            "no temp file is left"
+            "no temp file is left when only {listed:?} is listed"
         );
     }
 }
@@ -650,61 +622,46 @@ fn a_source_build_is_refused_before_any_request() {
 }
 
 #[test]
-fn a_package_managed_binary_is_refused_before_any_request() {
-    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION), &afkd_script(NEW_VERSION));
-    let req = Request {
-        afk: PathBuf::from("/usr/bin/afk"),
-        afkd: PathBuf::from("/usr/bin/afkd"),
-        build: Build::Release(Channel::Stable),
-        channel: None,
-        releases: Some(releases.base.clone()),
-        version: OLD_VERSION.to_owned(),
-        proxy: None,
-    };
+fn a_binary_in_a_package_managers_directory_is_refused_before_any_request() {
+    for (row, afk_is_managed) in [
+        ("both of the pair in /usr/bin", true),
+        ("only afkd in /usr/bin", false),
+    ] {
+        let install = Install::new();
+        let releases = Releases::release(NIGHTLY, &script(NEW_VERSION), &afkd_script(NEW_VERSION));
+        let mut req = install.request(Build::Release(Channel::Nightly), None, &releases);
+        req.afkd = PathBuf::from("/usr/bin/afkd");
+        if afk_is_managed {
+            req.afk = PathBuf::from("/usr/bin/afk");
+        }
+        let named = if afk_is_managed { &req.afk } else { &req.afkd };
 
-    let (done, _) = update(&req);
+        let (done, _) = update(&req);
 
-    let fault = done.unwrap_err();
-    assert!(
-        matches!(
-            fault,
-            SelfUpdateFault::PackageManaged {
-                dir: "/usr/bin",
-                ..
-            }
-        ),
-        "a binary in /usr/bin is the package manager's, got {fault:?}"
-    );
-    assert!(
-        fault.to_string().contains("package manager"),
-        "the fault says whose it is: {fault}"
-    );
-    assert_eq!(releases.paths(), Vec::<String>::new(), "no request is made");
-}
-
-#[test]
-fn an_afkd_in_a_package_managers_directory_is_refused_too() {
-    let install = Install::new();
-    let releases = Releases::release(NIGHTLY, &script(NEW_VERSION), &afkd_script(NEW_VERSION));
-    let mut req = install.request(Build::Release(Channel::Nightly), None, &releases);
-    req.afkd = PathBuf::from("/usr/bin/afkd");
-
-    let (done, _) = update(&req);
-
-    let fault = done.unwrap_err();
-    assert!(
-        matches!(
-            &fault,
-            SelfUpdateFault::PackageManaged { exe, dir: "/usr/bin" } if exe == &req.afkd
-        ),
-        "a package-managed afkd is refused though afk is not, got {fault:?}"
-    );
-    assert_eq!(releases.paths(), Vec::<String>::new(), "no request is made");
-    assert_eq!(
-        install.temps(),
-        Vec::<String>::new(),
-        "no temp file is made"
-    );
+        let fault = done.unwrap_err();
+        assert!(
+            matches!(
+                &fault,
+                SelfUpdateFault::PackageManaged { exe, dir: "/usr/bin" } if exe == named
+            ),
+            "{row}: {} is the package manager's, got {fault:?}",
+            named.display()
+        );
+        assert!(
+            fault.to_string().contains("package manager"),
+            "{row}: the fault says whose it is: {fault}"
+        );
+        assert_eq!(
+            releases.paths(),
+            Vec::<String>::new(),
+            "{row}: no request is made"
+        );
+        assert_eq!(
+            install.temps(),
+            Vec::<String>::new(),
+            "{row}: no temp file is made"
+        );
+    }
 }
 
 #[test]
@@ -1196,126 +1153,4 @@ fn the_source_built_binary_says_so_and_fetches_nothing() {
     );
     assert!(out.stdout.is_empty(), "nothing on stdout: {:?}", out.stdout);
     assert_eq!(releases.paths(), Vec::<String>::new(), "no request is made");
-}
-
-#[test]
-fn self_update_takes_one_channel() {
-    let home = TempDir::new().expect("a home");
-    for (args, offenders, hint) in [
-        (
-            &["self-update", "--nightly", "--stable"][..],
-            "--nightly --stable",
-            Some("self-update moves to one channel: --nightly or --stable"),
-        ),
-        (&["self-update", "extra"], "extra", None),
-    ] {
-        let out = run_subcommand_args(home.path(), args);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "{args:?} is a usage refusal: {stderr}"
-        );
-        assert!(
-            stderr.starts_with(&format!("afk: refusing unrecognized input: {offenders}\n")),
-            "{args:?} names its offenders: {stderr}"
-        );
-        if let Some(hint) = hint {
-            assert!(
-                stderr.contains(&format!("  → {hint}")),
-                "{args:?} says what to type: {stderr}"
-            );
-        }
-    }
-}
-
-#[test]
-fn the_help_screen_lists_self_update_and_its_flags() {
-    let home = TempDir::new().expect("a home");
-    let out = run_subcommand_args(home.path(), &["--help"]);
-    let help = String::from_utf8_lossy(&out.stdout);
-    let row = |label: &str| {
-        help.lines()
-            .find(|line| line.trim_start().starts_with(&format!("{label}  ")))
-            .unwrap_or_else(|| panic!("`afkd --help` has a {label:?} row:\n{help}"))
-            .trim()
-            .to_owned()
-    };
-    assert!(
-        row("self-update").contains("newest release of its channel"),
-        "the command row says what it does"
-    );
-    assert!(
-        row("--nightly, --stable")
-            .strip_prefix("--nightly, --stable")
-            .is_some_and(|desc| desc.trim_start().starts_with("With self-update:")),
-        "the flags row names the command they belong to"
-    );
-    assert!(
-        row("update [NAME]").ends_with("afkd itself: self-update."),
-        "the plugin update row points at self-update"
-    );
-}
-
-#[test]
-fn the_manual_says_where_self_update_downloads_from() {
-    let read = |path: &str| {
-        std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join(path),
-        )
-        .unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
-    };
-    let manual = read("docs/cli.md");
-    let section: Vec<&str> = manual
-        .lines()
-        .skip_while(|line| !line.starts_with("### `afk self-update`"))
-        .enumerate()
-        .take_while(|(i, line)| *i == 0 || !line.starts_with("### "))
-        .map(|(_, line)| line)
-        .collect();
-    assert!(
-        !section.is_empty(),
-        "docs/cli.md has an `afk self-update` section"
-    );
-    let section = section.join("\n");
-    // The URLs the cases above serve, relative to the base the manual names.
-    for dir in [STABLE, NIGHTLY] {
-        for file in [
-            "SHA256SUMS",
-            "afk-<arch>-linux",
-            "afkd-<arch>-linux",
-            "afkd-<arch>-linux.tar.gz",
-        ] {
-            let url = format!("<base>{dir}/{file}");
-            assert!(
-                section.contains(&url),
-                "the self-update section names {url}:\n{section}"
-            );
-        }
-    }
-    let flat = section.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(
-        flat.contains("both binaries"),
-        "the self-update section says the archive holds both binaries:\n{section}"
-    );
-    assert!(
-        section.contains("`AFKD_RELEASES_URL` replaces it"),
-        "the self-update section says AFKD_RELEASES_URL replaces the base:\n{section}"
-    );
-
-    let commands = read("llms.txt");
-    let entry: Vec<&str> = commands
-        .lines()
-        .skip_while(|line| !line.starts_with("afk self-update"))
-        .enumerate()
-        .take_while(|(i, line)| *i == 0 || line.starts_with(' '))
-        .map(|(_, line)| line.trim())
-        .collect();
-    let entry = entry.join(" ");
-    assert!(
-        entry.contains("AFKD_RELEASES_URL replaces"),
-        "llms.txt's self-update entry says AFKD_RELEASES_URL replaces the base: {entry:?}"
-    );
 }

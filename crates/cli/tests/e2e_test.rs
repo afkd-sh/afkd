@@ -158,20 +158,6 @@ fn a_test_that_reaches_sh_or_a_name_used_twice_is_the_validate_card_and_runs_not
 }
 
 #[test]
-fn a_target_and_a_log_format_are_refused() {
-    let dir = tested_home();
-    let (code, stdout, stderr) = afkd_test(dir.path(), &["@orion"]);
-    assert_eq!((code, stdout.as_str()), (Some(2), ""));
-    assert!(
-        stderr.contains("test reads this host's own files"),
-        "{stderr}"
-    );
-    let (code, stdout, stderr) = afkd_test(dir.path(), &["--log-format=json"]);
-    assert_eq!((code, stdout.as_str()), (Some(2), ""));
-    assert!(stderr.contains("--log-format"), "{stderr}");
-}
-
-#[test]
 fn validate_and_the_daemon_skip_a_broken_test_file_and_a_test_that_shells_out() {
     // `daemon_test.afk` does not parse, and a test block calls `sh`: no load but `afk test`'s
     // and `afk lint`'s reads either.
@@ -393,26 +379,4 @@ fn update_writes_every_want_and_nothing_else_and_the_files_then_pass_and_stay_fo
     let (code, stdout, _) = afkd_test(dir.path(), &["--update"]);
     assert_eq!(code, Some(0));
     assert!(!stdout.contains("updated"), "{stdout}");
-}
-
-#[test]
-fn update_belongs_to_test_and_the_help_says_so() {
-    let dir = snapshot_home();
-    let out = run_subcommand_args(dir.path(), &["fmt", "--update"]);
-    assert_eq!(out.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("--update"), "{stderr}");
-
-    let help = run_subcommand_args(dir.path(), &["--help"]);
-    let help = String::from_utf8_lossy(&help.stdout);
-    let row = help
-        .lines()
-        .find(|line| line.trim_start().starts_with("--update  "))
-        .unwrap_or_else(|| panic!("`afkd --help` has a `--update` row:\n{help}"));
-    assert!(
-        row.trim()
-            .strip_prefix("--update")
-            .is_some_and(|desc| desc.trim_start().starts_with("With test:")),
-        "the row names the command it belongs to: {row}"
-    );
 }

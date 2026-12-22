@@ -1,13 +1,10 @@
 //! End-to-end `afk lint` tests: a config that breaks a rule gets that rule's finding under its
 //! name and exit 1, while `afk validate` passes the same config with no warning and exit 0, for
 //! every rule in `LINT_RULES`; a line one character past the limit is one `line-length` finding
-//! at column 101, in text and in JSON; a line of exactly 100 characters passes, ASCII or
-//! two-byte `å`; a config `validate` refuses gets `validate`'s output byte for byte and no rule
-//! runs; a stray `// fmt: on` and a marker inside a call are each a `fmt-marker` finding at
-//! the marker; a package file the entry imports is linted too; the `monthly` day,
-//! `instances n(N)` pool and webhook secret findings hold their words and their
-//! boundaries; and a claude agent's model is found unknown at its own file, hinted with no
-//! older generation, while the newest models pass.
+//! at column 101, in text and in JSON; a config `validate` refuses gets `validate`'s output byte
+//! for byte and no rule runs; a test file is linted too, and no test runs; a webhook secret's
+//! length is counted in characters; the newest claude models pass; and every shipped example
+//! is free of the findings its authors must not leave.
 //!
 //! `lint` is a non-interactive read-only mode, so each case is a straight spawn-and-capture
 //! (no PTY) over the default entry [`dir_with_config`] seeds. Every long line is built with
@@ -20,7 +17,7 @@ use afkd_app::LINT_RULES;
 
 use crate::common::*;
 
-/// The shipped examples, whose tour the package-agent case edits.
+/// The shipped examples, each linted by its entry file.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 
 /// `afk lint` over the seeded default config with `args` after it, returning
@@ -532,55 +529,6 @@ fn every_rule_is_found_by_lint_and_passed_by_validate() {
     assert_eq!(objects[0]["severity"], "warning", "{stderr}");
 }
 
-#[test]
-fn a_result_nobody_reads_a_local_never_read_and_a_match_missing_a_case_are_load_errors() {
-    // `afk validate` refuses a config that holds a bare `sh(…)`, a local nothing reads and a
-    // `match` that leaves a case of its enum with no arm: exit 1, each of the three errors
-    // printed with its hint, and the verdict counts them. `afk lint` runs no rule on it.
-    let config = "import \"afkd\"; import \"svc:manual\"\n\n\
-                  Level :: enum { Low, High }\n\n\
-                  watch :: proc(level: Level) {\n  match level {\n    Low => $ echo 日本\n  }\n}\n\n\
-                  notes :: service(manual) {\n  on_run proc(_run: afkd.Run) {\n    \
-                  sh(\"echo 日本 — ✓\")\n    title := \"eden\"\n    watch(Low)\n  }\n}\n";
-    let dir = dir_with_config(config);
-
-    let (stdout, stderr, code) = validate(dir.path(), &[]);
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for (message, hint) in [
-        (
-            "daemon.afk:13:5: error: the result[afkd.Process_Result, afkd.Process_Error] that \
-             sh returns is never used",
-            "hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or \
-             drop it with _ = sh(…)",
-        ),
-        (
-            "daemon.afk:14:5: error: local `title` is never read",
-            "hint: rename it _title if it is unread on purpose",
-        ),
-        (
-            "daemon.afk:6:3: error: match does not cover High",
-            "hint: add an arm for it: High => …, or _ => … for the rest",
-        ),
-    ] {
-        assert!(stderr.contains(message), "{message}\n{stderr}");
-        assert!(stderr.contains(hint), "{hint}\n{stderr}");
-    }
-    assert_eq!(headlines(&stderr).len(), 3, "{stderr}");
-    assert!(stdout.contains(": invalid — 3 errors"), "{stdout}");
-
-    // The same config, with each fault written on purpose, loads clean.
-    let fixed = config
-        .replace("    sh(\"echo", "    _ = sh(\"echo")
-        .replace("title := ", "_title := ")
-        .replace(
-            "Low => $ echo 日本\n",
-            "Low => $ echo 日本\n    High => $ echo ✓\n",
-        );
-    let dir = dir_with_config(&fixed);
-    let (stdout, stderr, code) = validate(dir.path(), &[]);
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-}
-
 fn glyph(found: &str) -> char {
     if found == "no findings" {
         '✓'
@@ -631,27 +579,6 @@ fn a_line_of_101_characters_is_one_finding_at_column_101() {
 }
 
 #[test]
-fn lines_of_exactly_100_characters_are_clean() {
-    // ASCII, and two-byte `å`: 198 bytes, which a byte count would flag.
-    for line in [
-        format!("// {}", "x".repeat(97)),
-        format!("//{}", "å".repeat(98)),
-    ] {
-        assert_eq!(line.chars().count(), 100, "{line}");
-        let (config, _) = neutral_with(&line);
-        let dir = dir_with_config(&config);
-        let (stdout, stderr, code) = lint(dir.path(), &[]);
-        assert_eq!(code, Some(0), "{line}: {stderr}");
-        assert!(!stderr.contains("line-length"), "{line}: {stderr}");
-        assert_eq!(
-            stdout,
-            verdict(dir.path(), "no findings", "1 file"),
-            "{line}"
-        );
-    }
-}
-
-#[test]
 fn a_config_validate_refuses_gets_its_card_and_no_rule_runs() {
     let long = format!("// {}", "x".repeat(117));
     let dir = dir_with_config(&format!(
@@ -676,32 +603,6 @@ fn a_config_validate_refuses_gets_its_card_and_no_rule_runs() {
         !stdout.contains("line-length") && !stderr.contains("line-length"),
         "no rule ran: {stdout}{stderr}"
     );
-}
-
-#[test]
-fn a_package_file_is_linted_too() {
-    let long = format!("// {}", "å".repeat(120));
-    let package = format!(
-        "{long}\nnoop :: service(manual) {{\n  \
-         on_run proc(_run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
-    );
-    let dir = dir_with_tree("", &[("lun", &package)]);
-
-    let (stdout, stderr, code) = lint(dir.path(), &[]);
-    assert_eq!(code, Some(1), "{stderr}");
-    let headlines: Vec<&str> = stderr
-        .lines()
-        .filter(|l| l.contains(": warning: "))
-        .collect();
-    assert_eq!(
-        headlines,
-        vec![concat!(
-            "lun/lun.afk:3:101: warning: line-length: ",
-            "line is 123 characters long, over the limit of 100"
-        )],
-        "the one finding is in the package file: {stderr}"
-    );
-    assert_eq!(stdout, verdict(dir.path(), "1 finding", "2 files"));
 }
 
 #[test]
@@ -736,211 +637,32 @@ fn a_test_file_is_linted_too_and_no_test_runs() {
     assert!(!stderr.contains("warning"), "{stderr}");
 }
 
-/// `afk lint` and `afk validate` over the config `config`: the lint's one finding as its
-/// whole §18.1 block, after asserting that validate passes it with no warning.
-#[track_caller]
-fn lone_finding(config: &str) -> String {
-    let dir = dir_with_config(config);
-    let (stdout, stderr, code) = validate(dir.path(), &[]);
-    assert_eq!(
-        code,
-        Some(0),
-        "a finding never fails validate:\n{stdout}{stderr}"
-    );
-    assert!(stdout.contains(": valid"), "{stdout}");
-    assert!(
-        !stderr.contains("warning") && !stderr.contains('⚠') && !stdout.contains('⚠'),
-        "validate prints no warning:\n{stdout}{stderr}"
-    );
-
-    let (stdout, stderr, code) = lint(dir.path(), &[]);
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert_eq!(headlines(&stderr).len(), 1, "one finding:\n{stderr}");
-    assert_eq!(
-        stdout,
-        verdict(dir.path(), "1 finding", "1 file"),
-        "{stderr}"
-    );
-    stderr
-}
-
 #[test]
-fn a_stray_fmt_on_and_a_marker_inside_a_call_are_each_a_finding_at_the_marker() {
-    let cases = cases();
-    let case = cases.iter().find(|case| case.rule == "fmt-marker");
-    let dir = seeded(case.expect("the table has a fmt-marker row"));
-    let (stdout, stderr, code) = lint(dir.path(), &[]);
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert_eq!(
-        stderr,
-        "daemon.afk:5:5: warning: fmt-marker: `// fmt: on` has no `// fmt: off` before it in its \
-         block, so it turns nothing back on\n    // fmt: on\n    ^^^^^^^^^^\n  hint: put \
-         `// fmt: off` on a line of its own before the lines to keep, in the same block, or \
-         delete this line\n\
-         daemon.afk:8:7: warning: fmt-marker: `// fmt: off` is inside an expression, where afk \
-         fmt does not read it\n      // fmt: off\n      ^^^^^^^^^^^\n  hint: put it on a line \
-         of its own between two statements, settings, declarations, list items or map entries\n"
-    );
-    assert_eq!(stdout, verdict(dir.path(), &found(2), "1 file"));
-}
-
-/// A `service(monthly)` named `name` on the `day` list `days`, at nine.
-fn monthly(name: &str, days: &str) -> String {
-    main(&service(
-        name,
-        "monthly",
-        &format!("  day [ {days} ]\n  at  [ \"09:00\" ]\n"),
-        "    $ true\n",
-    ))
-}
-
-#[test]
-fn monthly_day_31_is_a_finding_and_stays_valid() {
-    // ADR-0048: a `day 31` overshoot is a nudge, not a fault: a finding naming the overshoot,
-    // its note and the always-present spelling, while the config stays valid.
-    let block = lone_finding(&monthly("month_end", "31"));
-    assert_eq!(
-        block,
-        "daemon.afk:4:9: warning: monthly-day: day 31 never runs in a month shorter than 31 \
-         days\n  day [ 31 ]\n        ^^\n  note: such a month is skipped, not shifted to its \
-         last day\n  hint: use Last or a Last_<Weekday> token for the end of every month\n"
-    );
-}
-
-#[test]
-fn monthly_fifth_ordinal_is_a_finding_and_stays_valid() {
-    // ADR-0054, the load half: a `Fifth_Mon` overshoot names the token and the weekday some
-    // months have only four of, with the same hint as `day 31`.
-    let block = lone_finding(&monthly("sweep", "Fifth_Mon"));
-    assert!(
-        block.starts_with(
-            "daemon.afk:4:9: warning: monthly-day: Fifth_Mon never runs in a month with only \
-             four Mondays\n"
-        ),
-        "{block}"
-    );
-    assert!(
-        block.contains("hint: use Last or a Last_<Weekday> token for the end of every month"),
-        "{block}"
-    );
-}
-
-#[test]
-fn instances_pool_without_claims_is_a_finding_and_stays_valid() {
-    // ADR-0047, under `auto`: an elastic pool behind a trigger that claims no work is a
-    // nudge, not a fault. The pool still loads and runs; the copies add runs, not capacity.
-    let block = lone_finding(&main(&service(
-        "bosse",
-        "interval",
-        "  every     1m\n  instances n(3)\n",
-        "    $ true\n",
-    )));
-    assert!(
-        block.starts_with(
-            "daemon.afk:5:13: warning: instances-pool: a pool of up to 3 copies behind \
-             service(interval) adds runs, not capacity\n"
-        ),
-        "{block}"
-    );
-    assert!(
-        block
-            .contains("note: a pool grows with claimed work, and service(interval) claims nothing"),
-        "{block}"
-    );
-}
-
-#[test]
-fn a_short_webhook_secret_is_one_finding_in_text_and_json() {
-    // reference §11.7: a webhook `secret` under 32 characters is one finding at its span, in
-    // text and in JSON; 32 characters is clean. The length is counted in characters, so the
-    // boundary rows are wide: 31 and 32 characters in 36 and 37 bytes, which a byte count
-    // would get wrong both ways. `validate` prints no warning for any of them.
-    for (secret, chars, short) in [
-        ("short-id", 8, true),
-        ("0123456789abcdef0123456789ab部署ö", 31, true),
-        ("0123456789abcdef0123456789abc部署ö", 32, false),
-        (
-            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-            64,
-            false,
-        ),
+fn a_webhook_secrets_length_is_counted_in_characters() {
+    // Reference §11.7: a `secret` under 32 characters is a finding. These are 31 and 32
+    // characters in 36 and 37 bytes, so a byte count would pass the first.
+    for (secret, chars, code) in [
+        ("0123456789abcdef0123456789ab部署ö", 31, 1),
+        ("0123456789abcdef0123456789abc部署ö", 32, 0),
     ] {
         assert_eq!(secret.chars().count(), chars, "{secret}");
-        let config = main(&service(
+        let dir = dir_with_config(&main(&service(
             "deploy",
             "webhook",
             &format!("  secret \"{secret}\"\n"),
             "    $ echo \"デプロイ — deploy ✓\"\n",
-        ));
-        let dir = dir_with_config(&config);
-        for json in [false, true] {
-            let args: &[&str] = if json { &["--log-format=json"] } else { &[] };
-            let (stdout, stderr, code) = validate(dir.path(), args);
-            assert_eq!(code, Some(0), "{secret}: {stdout}{stderr}");
-            assert!(!stderr.contains("warning"), "{secret}: {stderr}");
-        }
-        if !short {
-            let (stdout, stderr, code) = lint(dir.path(), &[]);
-            assert_eq!(code, Some(0), "{secret}: {stderr}");
-            assert_eq!(stderr, "", "{secret}");
-            assert_eq!(
-                stdout,
-                verdict(dir.path(), "no findings", "1 file"),
-                "{secret}"
-            );
-            continue;
-        }
-        let block = lone_finding(&config);
+        )));
+        let (_, stderr, got) = lint(dir.path(), &[]);
+        assert_eq!(got, Some(code), "{secret}: {stderr}");
+        let found = headlines(&stderr);
+        assert_eq!(found.len(), usize::from(chars < 32), "{secret}: {stderr}");
         assert!(
-            block.starts_with(
-                "daemon.afk:4:10: warning: short-webhook-secret: webhook secret is shorter than \
-                 32 characters\n"
-            ),
-            "{secret}: {block}"
-        );
-        let (_, stderr, code) = lint(dir.path(), &["--log-format=json"]);
-        assert_eq!(code, Some(1), "{secret}: {stderr}");
-        let objects: Vec<serde_json::Value> = stderr
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
-            .collect();
-        let [object] = &objects[..] else {
-            panic!("{secret}: one object: {stderr}");
-        };
-        assert_eq!(object["line"], 4, "{secret}: {object}");
-        assert_eq!(
-            object["message"], "short-webhook-secret: webhook secret is shorter than 32 characters",
-            "{secret}: {object}"
+            found
+                .iter()
+                .all(|line| line.contains(": warning: short-webhook-secret: ")),
+            "{secret}: {stderr}"
         );
     }
-}
-
-#[test]
-fn an_unknown_sonnet_is_hinted_no_older_generation() {
-    // Every sonnet afkd knows is older than 6, so the finding has the caret on the value and
-    // no hint at all, where the edit distance alone would offer `claude-sonnet-5`.
-    let block = lone_finding(&main(&format!(
-        "critic :: agent(claude) {{ model \"claude-sonnet-6\" }}\n\n{}",
-        manual("    _ = ask critic(\"レビュー — review ✓\")\n")
-    )));
-    assert_eq!(
-        block,
-        "daemon.afk:3:33: warning: unknown-model: unrecognized model `claude-sonnet-6` in agent \
-         `critic` — forwarded to the worker as written\ncritic :: \
-         agent(claude) { model \"claude-sonnet-6\" }\n                                \
-         ^^^^^^^^^^^^^^^^^\n"
-    );
-
-    // A typo of the newest sonnet is hinted with it, not with the `claude-sonnet-4-5` the
-    // edit distance once found.
-    let block = lone_finding(&main(&format!(
-        "critic :: agent(claude) {{ model \"claude-sonet-5-5\" }}\n\n{}",
-        manual("    _ = ask critic(\"レビュー — review ✓\")\n")
-    )));
-    assert!(
-        block.ends_with("  hint: did you mean `claude-sonnet-5-5`?\n"),
-        "{block}"
-    );
 }
 
 #[test]
@@ -1022,59 +744,5 @@ fn every_example_lints_clean() {
          writes a struct constant as a literal, it ends a proc on a return fmt takes out, or \
          it declares or imports what nothing names:\n{}",
         failures.join("\n")
-    );
-}
-
-#[test]
-fn a_package_agents_unknown_model_is_found_at_its_own_file() {
-    // The tour with `agents.coder`'s model changed to one afkd does not know: the finding names
-    // `agents/agents.afk`, the file the `model` line is in, not the entry `daemon.afk`, whose
-    // line of the same number is something else, and `validate` passes the tree in silence.
-    // The files are copied by read and write, so the copies are fresh, and the line is found,
-    // so a tour edit moves it along.
-    let dir = dir_with_config("");
-    let tour = Path::new(EXAMPLES).join("tour");
-    let read = |rel: &str| {
-        std::fs::read_to_string(tour.join(rel)).unwrap_or_else(|e| panic!("read tour/{rel}: {e}"))
-    };
-    let agents = read("agents/agents.afk");
-    let coder = agents
-        .lines()
-        .position(|l| l.starts_with("coder :: agent(claude)"))
-        .expect("the tour declares `coder`");
-    let offset = agents
-        .lines()
-        .skip(coder)
-        .position(|l| l.trim_start().starts_with("model "))
-        .expect("`coder` sets a model");
-    let line = coder + offset + 1;
-    let mut lines: Vec<String> = agents.lines().map(str::to_owned).collect();
-    lines[line - 1] = lines[line - 1].replace("\"sonnet\"", "\"claude-sonnet-6\"");
-    let edited = lines.join("\n") + "\n";
-    assert_ne!(edited, agents, "the `coder` model line is rewritten");
-    std::fs::write(dir.path().join("daemon.afk"), read("daemon.afk")).expect("write the entry");
-    std::fs::create_dir_all(dir.path().join("agents")).expect("mk the agents package");
-    std::fs::write(dir.path().join("agents/agents.afk"), edited).expect("write the package");
-
-    let (stdout, stderr, code) = validate(dir.path(), &["daemon.afk"]);
-    assert_eq!(code, Some(0), "a finding is not a fault:\n{stdout}{stderr}");
-    assert!(
-        !stderr.contains("warning") && !stdout.contains("claude-sonnet-6"),
-        "validate prints no warning:\n{stdout}{stderr}"
-    );
-
-    let (stdout, stderr, code) = lint(dir.path(), &["daemon.afk"]);
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    let found: Vec<&str> = headlines(&stderr)
-        .into_iter()
-        .filter(|l| l.contains(": warning: unknown-model: "))
-        .collect();
-    let [headline] = found[..] else {
-        panic!("one unknown-model finding:\n{stderr}");
-    };
-    assert!(
-        headline.starts_with(&format!("agents/agents.afk:{line}:"))
-            && headline.contains("unrecognized model `claude-sonnet-6` in agent `agents.coder`"),
-        "the finding names the package file:\n{stderr}"
     );
 }

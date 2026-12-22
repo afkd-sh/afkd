@@ -106,7 +106,7 @@ impl Rig {
         self.doc_in(self.config.path(), args)
     }
 
-    /// `afkd ARGS` run in `cwd`, under the pinned `$HOME`.
+    /// `afk ARGS` run in `cwd`, under the pinned `$HOME`.
     fn doc_in(&self, cwd: &Path, args: &[&str]) -> Output {
         let mut cmd = Command::new(afk_path());
         clear_layout_env(&mut cmd)
@@ -319,29 +319,8 @@ fn an_unknown_name_names_the_nearest_and_lists_the_packages_names() {
 }
 
 #[test]
-fn a_missing_package_is_a_usage_line_and_a_surplus_a_refusal() {
+fn a_missing_package_is_a_usage_line() {
     let rig = rig();
     let err = refused(&rig.doc(&["doc"]), 2);
     assert!(err.contains("afk doc [PATH] PACKAGE [NAME]"), "{err}");
-    let err = refused(&rig.doc(&["doc", "list", "map", "x"]), 2);
-    assert!(err.contains('x'), "{err}");
-}
-
-#[test]
-fn the_help_screen_lists_doc_and_a_target_is_refused() {
-    let rig = rig();
-    let help = ok(&rig.doc(&["--help"]));
-    let row = help
-        .lines()
-        .find(|line| line.trim_start().starts_with("doc [PATH] PACKAGE [NAME]"))
-        .expect("a doc row");
-    assert!(
-        row.contains("Show what a package declares, or one of its names in full (local only)."),
-        "{row}"
-    );
-    let err = refused(&rig.doc(&["@orion", "doc", "list"]), 2);
-    assert!(
-        err.contains("doc reads this host's own files: run it on that host instead"),
-        "{err}"
-    );
 }

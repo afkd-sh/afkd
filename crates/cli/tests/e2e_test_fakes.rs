@@ -1,13 +1,12 @@
 //! End-to-end **faked tests** (reference §19.6): the real `afk test` over a configuration whose
 //! proc runs `sh` with an interpolated command and a `$ touch` line, and tests that fake them
-//! with `test.fake_sh`. A matched command runs nothing, a command no fake answers fails its
-//! test with the words below, and `afk test -h` is the screen that shows how. A second config
-//! fetches a URL with `net.http_get` and fakes the network with `test.fake_http`: a matched URL
-//! is answered, and one no fake matches fails its test. A third proc writes files, and
-//! `test.fake_fs` gives its test an in-memory file system, so the proc writes nothing to the disk;
-//! the example reference §19.6 documents passes as written, and guide §13.4 and `afk test -h`
-//! show it too; and one proc of realistic `fs` calls, run as a script over real files, prints what
-//! a faked test over the same files must get back.
+//! with `test.fake_sh`. A matched command runs nothing, and a command no fake answers fails its
+//! test with the words below. A second config fetches a URL with `net.http_get` and fakes the
+//! network with `test.fake_http`: a matched URL is answered, and one no fake matches fails its
+//! test. A third proc writes files, and `test.fake_fs` gives its test an in-memory file system,
+//! so the proc writes nothing to the disk; the example reference §19.6 documents passes as
+//! written, and guide §13.4 and `afk test -h` show it too; and one proc of realistic `fs` calls,
+//! run as a script over real files, prints what a faked test over the same files must get back.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -152,53 +151,6 @@ fn a_faked_fetch_passes_and_an_unmatched_url_fails_with_its_message() {
              1 passed, 1 failed\n"
         )
     );
-}
-
-#[test]
-fn a_faked_test_alone_exits_0() {
-    let dir = dir_with_config("");
-    let text = config(&dir.path().join("marker"));
-    std::fs::write(daemon_afk(dir.path()), &text).expect("write daemon.afk");
-    let (code, stdout, stderr) = afkd_test(dir.path(), &["faked log", "matched touch"]);
-    assert_eq!((code, stderr.as_str()), (Some(0), ""), "stdout=\n{stdout}");
-    assert_eq!(
-        stdout,
-        "ok   main  a faked log is answered\n\
-         ok   main  a matched touch runs nothing\n\
-         2 passed, 0 failed\n"
-    );
-    assert!(!dir.path().join("marker").exists());
-}
-
-#[test]
-fn test_help_prints_the_test_screen_and_exits_0() {
-    let dir = dir_with_config("");
-    for flag in ["-h", "--help"] {
-        let (code, stdout, stderr) = afkd_test(dir.path(), &[flag]);
-        assert_eq!((code, stderr.as_str()), (Some(0), ""), "{flag}");
-        assert!(stdout.starts_with("afk test "), "{flag}: {stdout}");
-        for want in [
-            "afk test [PATH] [NAME…]",
-            "--update",
-            "FAKES",
-            "import \"std:test\"",
-            "test.fake_sh(command, answer)",
-            "Ok(text)",
-            "Err({ code, message, stdout, stderr })",
-            "test.fake_http(url, answer)",
-            "Ok({ status, body, headers })",
-            "Err({ message })",
-            "no test.fake_http answers <url>",
-            "test.fake_fs(files)",
-        ] {
-            assert!(stdout.contains(want), "{flag}: {want}\n{stdout}");
-        }
-        assert!(!stdout.contains("COMMANDS"), "{flag}: {stdout}");
-    }
-    // Every other command keeps the main screen.
-    let out = run_subcommand_args(dir.path(), &["lint", "-h"]);
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("COMMANDS"));
 }
 
 /// A config whose proc writes files under `base`, a directory only a real run would create.

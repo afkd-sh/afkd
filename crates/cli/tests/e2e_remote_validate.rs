@@ -197,11 +197,12 @@ fn drain(daemon: Daemon) -> String {
 /// seeded (both clean, 0) and once after the imported fragment is broken on disk (both invalid,
 /// 1).
 ///
-/// The client home holds no copy of the daemon's config, and the client reads none: it answers
-/// the daemon's challenge with the password piped on its stdin, so nothing it prints can have
-/// come off a local file. Comparing two
-/// **real process outputs** rather than either against a literal is what makes the assertion
-/// about parity rather than about the wording.
+/// The client home holds no copy of the daemon's config, only a clean one of its own
+/// ([`NEUTRAL`]), and the client reads none: it answers the daemon's challenge with the password
+/// piped on its stdin. So a client that validated the file it could see would exit 0 on the
+/// broken arm, where the local run exits 1, and one that printed its own path would differ from
+/// the local bytes. Comparing two **real process outputs** rather than either against a literal
+/// is what makes the assertion about parity rather than about the wording.
 #[test]
 fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
     let port = free_loopback_port();
@@ -318,56 +319,6 @@ fn a_remote_validate_checks_a_config_nested_to_the_bound() {
     assert!(
         local_out.contains("Checked 2 files under "),
         "stdout=\n{local_out}"
-    );
-
-    drain(daemon);
-}
-
-/// The negative half, and the only case that catches the worst possible implementation: a client
-/// that validated a file **it** could see and called it remote.
-///
-/// The client home holds its own `daemon.afk` — a *different*, perfectly clean one — while the
-/// daemon's config is broken. A local `afk validate` in that directory is clean/0; an
-/// `afk @host validate` from that same directory is invalid/1 and names the daemon's paths. The
-/// two answers differ by exactly one thing: whose disk was read.
-#[test]
-fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
-    let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&daemon_config(port));
-    write_sibling(dir.path(), FRAGMENT, BROKEN_FRAGMENT);
-
-    // The client's home: a clean config of its own ([`NEUTRAL`]). It binds nothing — only the
-    // daemon does.
-    let client = client_home();
-
-    let (local_code, local_out, local_err) = afkd(client.path(), &["validate"]);
-    assert_eq!(
-        local_code,
-        Some(0),
-        "the client's own config is clean; stdout=\n{local_out}\nstderr=\n{local_err}"
-    );
-
-    let (remote_code, remote_out, remote_err) =
-        afkd_piped(client.path(), &[&format!("@127.0.0.1:{port}"), "validate"]);
-    assert_eq!(
-        remote_code,
-        Some(1),
-        "the daemon's config is broken, and it is the one that was read; \
-         stdout=\n{remote_out}\nstderr=\n{remote_err}"
-    );
-    assert!(
-        remote_err.contains("error: unknown name \"nonexistent_agent_name\""),
-        "the fault is the *daemon's*; stderr=\n{remote_err}"
-    );
-    assert!(
-        remote_out.contains(&dir.path().display().to_string()),
-        "the verdict names a path under the daemon's home; stdout=\n{remote_out}"
-    );
-    assert!(
-        !remote_out.contains(&client.path().display().to_string())
-            && !remote_err.contains(&client.path().display().to_string()),
-        "the client's own home leaked into the remote answer; \
-         stdout=\n{remote_out}\nstderr=\n{remote_err}"
     );
 
     drain(daemon);

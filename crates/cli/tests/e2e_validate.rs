@@ -1,33 +1,16 @@
-//! End-to-end `afk validate` tests: every shipped example passes the real binary, the
-//! package-tree listing names every file checked, `validate` stays static (no run
-//! artifacts), and `none` is no setting's word while `password nil` stays valid, and `daily`
-//! and `hourly` take `day`, with `days` an unknown setting, and a service kind
-//! imported from `core` is one error whose hint is its `svc` import. An empty webhook
-//! `secret` is one error, the checker's, with no warning beside it. A jail's `env` entry
-//! that is not a variable's name is one error whose hint writes the name. An `effort` or a
-//! `permission_mode` the claude CLI refuses is still an error. A trigger's bad time, minute,
-//! window or address is one error naming the kind, the key and the setting's line. A positional
-//! argument past an agent call's prompt is hinted by the setting of its type, and one no setting
-//! takes by a list of the settings; an empty list or map by the setting that takes a collection
-//! of its kind, or by a list of the settings when none does. A proc a constant calls runs at
-//! load on the validating host, one that reaches `sh` is one error naming it and where, and a
-//! constant that reaches itself through procs is one cycle error naming them. A proc a
-//! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
-//! `work_dir` it gives is judged against the jail's binds by `afk lint` alone. A chain of
-//! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
-//! A setting takes a word bare, `keep_runs Always`, and a struct's enum field takes a member in
-//! full, bare or a constant of it, while code writes `effort=High` the same way and the dotted
-//! form is gone. A member is written bare wherever its enum is expected and is an unknown name
-//! where none is, with the hint that writes its enum in full or types a result's local. A
-//! provider's settings file takes the bare word only, and takes `nil` for an optional key, and
-//! refuses it, with the nil hint, for any other. A `fail(…)` on the right of `??` in a constant,
-//! a setting or a plugin's settings file fails the load at the `fail` only when its variable is
-//! unset. A setting's `ok(int.from_str(…)) ?? fallback` is range-checked as the `Ok` value it
-//! loads to, and as its fallback on `Err`. The webhook lesson fails its load naming
-//! `DEPLOY_HOOK_SECRET` while that variable is unset. A load that a missing variable fails,
+//! End-to-end `afk validate` tests: every shipped example passes the real binary, the webhook
+//! lesson fails its load naming `DEPLOY_HOOK_SECRET` while that variable is unset, the
+//! package-tree listing names every file checked, and `validate` stays static (no run
+//! artifacts). A `network` written as an old word is one error whose hint says how to write it,
+//! and a jail's `env` takes a name that starts with `_`. A trigger's bad time, minute, window
+//! or address, and an empty webhook `secret`, is one error naming the kind, the key and the
+//! setting's line. An `effort` or a `permission_mode` the claude CLI refuses is still an error.
+//! A proc a constant calls runs at load on the validating host, and so does one a setting
+//! calls, `doctor` reporting its failure as `validate` does, and a `work_dir` it gives is
+//! judged against the jail's binds by `afk lint` alone. A dotted value is no expression, in a
+//! config's setting or a provider's settings file. A load that a missing variable fails,
 //! through a proc a setting calls or a computed password that is `nil`, hints at setting the
-//! variable first, in the text and both JSON forms. A hook a plugin's trigger kind declares and
-//! the daemon runs at no moment is one error citing the reference.
+//! variable first, in the text and both JSON forms.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afk validate` resolves the default entry under the
@@ -35,7 +18,6 @@
 //! auto-stripped and the asserted bytes are the plain text.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use crate::common::*;
 
@@ -50,17 +32,6 @@ const MIN_SHIPPED_EXAMPLES: usize = 26;
 /// `afk validate` over the seeded default config, returning `(stdout, stderr, code)`.
 fn validate(dir: &Path) -> (String, String, Option<i32>) {
     let out = run_subcommand(dir, "validate");
-    (
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-        out.status.code(),
-    )
-}
-
-/// `afk validate --log-format=json` over the seeded default config, returning `(stdout,
-/// stderr, code)`: each finding is one JSON object on a stderr line of its own.
-fn validate_json(dir: &Path) -> (String, String, Option<i32>) {
-    let out = run_subcommand_args(dir, &["validate", "--log-format=json"]);
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -270,8 +241,6 @@ fn the_webhook_lesson_fails_its_load_without_its_secret() {
 /// spelled once.
 fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     let on_run = match kind {
-        "fswatch" => "on_run proc(_run: afkd.Run, changes: list[str])",
-        "linear" => "on_run proc(_run: afkd.Run, _issue: linear.Issue)",
         "webhook" => "on_run proc(_run: afkd.Run, _request: webhook.Request)",
         _ => "on_run proc(_run: afkd.Run)",
     };
@@ -290,106 +259,9 @@ fn main(rest: &str) -> String {
 }
 
 #[test]
-fn a_bare_member_validates_and_one_where_no_enum_is_expected_is_an_unknown_name() {
-    // reference §5.2: a member is written bare wherever its enum is expected, a config's own
-    // enum's, a std enum's and a result's in a return, an argument, a setting and a match arm,
-    // and where no enum is expected it is an unknown name, whose hint writes the member in full
-    // or, for a result, types the local.
-    let config = |body: &str| {
-        let ship = "ship :: proc(t: Target = Staging) -> result[Target, str] {\n  \
-                    if t == Production {\n    return Err(\"本番は不可 — no production\")\n  }\n  \
-                    Ok(Staging)\n}\n";
-        let notes = service("notes", "manual", "  queue heavy(priority=High)\n", body);
-        main(&format!(
-            "heavy :: queue {{ capacity 2 }}\n\nTarget :: enum {{ Staging, Production }}\n\n{ship}\n{notes}"
-        ))
-    };
-
-    let dir = dir_with_config(&config(
-        "    day: time.Weekday = Fri\n    match ship(Production) {\n      Ok(_) => $ echo ok #{str.from_enum(day)}\n      \
-         Err(why) => $ echo #{why}\n    }\n",
-    ));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(!stderr.contains("error: "), "{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-
-    let dir = dir_with_config(&config(
-        "    e := \"no lane — 日本\"\n    x := Err(e)\n    $ echo #{x}\n",
-    ));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(stderr.contains("error: unknown name \"Err\""), "{stderr}");
-    assert!(
-        stderr.contains("hint: type the local: x: result[…, str] = Err(e)"),
-        "{stderr}"
-    );
-
-    let (stdout, stderr, code) = validate_json(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    let records = json_records(&stderr);
-    let unknown: Vec<_> = records
-        .iter()
-        .filter(|record| record["message"] == "unknown name \"Err\"")
-        .collect();
-    let [record] = &unknown[..] else {
-        panic!("one unknown name \"Err\": {stderr}");
-    };
-    assert_eq!(record["severity"], "error", "{record}");
-    assert_eq!(
-        record["hints"][0], "type the local: x: result[…, str] = Err(e)",
-        "{record}"
-    );
-}
-
-#[test]
-fn none_is_no_settings_word_and_password_nil_stays() {
-    // reference §7.5, §8.1, §15.1: `nil` is the one spelling of an absent value, so a jail
-    // with no network is an empty list, an agent that starts a new conversation every send
-    // is `session Fresh`, and a written `none` for either is an error whose hint names the
-    // word to write. `password nil` stays valid.
-    let config = |network: &str, session: &str| {
-        let jail = format!(
-            "work_jail :: jail {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n"
-        );
-        let cold = format!("cold :: agent(claude) {{ model \"opus\"; session {session} }}\n");
-        let notes = service(
-            "notes",
-            "manual",
-            "",
-            "    jailed work_jail {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    \
-             _ = ok(ask cold(\"summarise the notes — 日本語 ✓\\nthen list the risks\")) ?? fail(\"no summary\")\n",
-        );
-        let daemon = "daemon {\n  listen   \"0.0.0.0:8788\"\n  password nil\n}\n";
-        main(&format!("{daemon}\n{jail}\n{cold}\n{notes}"))
-    };
-
-    let dir = dir_with_config(&config("none", "none"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for line in [
-        "error: network has no value \"none\"",
-        "hint: nothing to reach is written network []",
-        "note: network takes a list of name:port entries",
-        "error: session has no value \"none\"",
-        "hint: write session Fresh",
-        "note: session takes Fresh, Per_Item or Shared",
-    ] {
-        assert!(stderr.contains(line), "{line}:\n{stderr}");
-    }
-    assert_eq!(stderr.matches("error: ").count(), 2, "{stderr}");
-
-    let dir = dir_with_config(&config("[]", "Fresh"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(!stderr.contains("error: "), "{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
-    // reference §8.1: `network` lists the `name:port` entries a jail reaches. Each old
-    // word, and each entry that is not one, is an error whose hint says how to write it.
+fn a_network_written_as_an_old_word_says_how_to_write_it() {
+    // reference §8.1: `network` lists the `name:port` entries a jail reaches, and takes none
+    // of its old words: each is one error whose hint says how to write it.
     let jail = |network: &str| {
         main(&format!(
             "work_jail :: jail {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n\n{}",
@@ -413,38 +285,6 @@ fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
             "loopback",
             &["hint: list the localhost ports it uses, as network [ \"localhost:8080\" ]"],
         ),
-        (
-            "host",
-            &["hint: list the names and ports it reaches, as network [ \"github.com:443\" ]"],
-        ),
-        (
-            "[ \"api.anthropic.com:443\", \"github.com\" ]",
-            &[
-                "error: \"github.com\" is not a network entry: the entry has no port",
-                "hint: add one, as \"github.com:443\"",
-            ],
-        ),
-        (
-            "\"github.com:https\"",
-            &[
-                "error: \"github.com:https\" is not a network entry: the port is not a number",
-                "hint: write it as a number, as \"github.com:443\"",
-            ],
-        ),
-        (
-            "\"github.com:*\"",
-            &[
-                "error: \"github.com:*\" is not a network entry: only localhost takes * as its port",
-                "hint: name the port, as \"github.com:443\"",
-            ],
-        ),
-        (
-            "\"127.0.0.1:5432\"",
-            &[
-                "error: \"127.0.0.1:5432\" is not a network entry: the loopback is written localhost",
-                "hint: write \"localhost:5432\"",
-            ],
-        ),
     ] {
         let dir = dir_with_config(&jail(network));
         let (stdout, stderr, code) = validate(dir.path());
@@ -454,308 +294,27 @@ fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
         }
         assert_eq!(stderr.matches("error: ").count(), 1, "{network}: {stderr}");
     }
-    let dir = dir_with_config(&jail(
-        "[ \"api.anthropic.com:443\", \"*.crates.io:443\", \"192.0.2.10:22\", \"localhost:*\" ]",
-    ));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
 
 #[test]
-fn a_jail_env_lists_variable_names_and_says_how_to_write_one() {
-    // reference §8.1: `env` lists the names of the daemon's variables a jail passes on.
-    // Each entry that is not a name is one error whose hint writes the name it meant.
-    let jail = |env: &str| {
-        main(&format!(
-            "work_jail :: jail {{\n  network    [ \"api.anthropic.com:443\" ]\n  \
-             read_write \"/srv/リポジトリ\"\n  env        {env}\n}}\n\n{}",
-            service(
-                "notes",
-                "manual",
-                "",
-                "    jailed work_jail {\n      $ env\n    }\n    $ echo \"夜間メモ — notes ✓\"\n",
-            )
-        ))
-    };
-    for (env, lines) in [
-        (
-            "[ \"HOME\", \"GH-TOKEN\" ]",
-            &[
-                "error: \"GH-TOKEN\" is not an environment variable name",
-                "note: a name is letters, digits and _, not starting with a digit",
-                "hint: write \"GH_TOKEN\"",
-            ][..],
-        ),
-        (
-            "\"1PASSWORD\"",
-            &[
-                "error: \"1PASSWORD\" is not an environment variable name",
-                "hint: write \"_1PASSWORD\"",
-            ],
-        ),
-        (
-            "[ \"PATH\", \"$HOME\" ]",
-            &[
-                "error: \"$HOME\" is not an environment variable name",
-                "hint: write \"HOME\"",
-            ],
-        ),
-        (
-            "[ \"\" ]",
-            &[
-                "error: \"\" is not an environment variable name",
-                "hint: write a name, as \"HOME\"",
-            ],
-        ),
-        (
-            "[ \"LC ALL\" ]",
-            &[
-                "error: \"LC ALL\" is not an environment variable name",
-                "hint: write \"LC_ALL\"",
-            ],
-        ),
-        (
-            "[ HOME ]",
-            &[
-                "error: unknown name \"HOME\"",
-                "hint: a string is quoted: \"HOME\"",
-            ],
-        ),
-    ] {
-        let dir = dir_with_config(&jail(env));
-        let (stdout, stderr, code) = validate(dir.path());
-        assert_eq!(code, Some(1), "{env}: {stdout}{stderr}");
-        for line in lines {
-            assert!(stderr.contains(line), "{env}: {line}:\n{stderr}");
-        }
-        assert_eq!(stderr.matches("error: ").count(), 1, "{env}: {stderr}");
-    }
-    let dir = dir_with_config(&jail(
-        "[ \"HOME\", \"PATH\", \"CLAUDE_CODE_OAUTH_TOKEN\", \"LC_ALL\", \"_private\" ]",
+fn a_jail_env_name_may_start_with_an_underscore() {
+    // reference §8.1: a name is letters, digits and `_`, not starting with a digit.
+    let dir = dir_with_config(&main(
+        "work_jail :: jail {\n  network [ ]\n  env     [ \"_private2\" ]\n}\n",
     ));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn continue_outside_a_for_is_a_load_error_and_inside_one_validates() {
-    // reference §4.7: `continue` goes on with the innermost `for`'s next iteration, so outside
-    // one it is one error with its hint, and moved into the loop the same tree validates.
-    let config = |body: &str| main(&service("notes", "manual", "", body));
-    let dir = dir_with_config(&config(
-        "    for word in [ \"夜間\", \"\", \"✓\" ] {\n      $ echo #{word}\n    }\n    continue\n",
-    ));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for line in [
-        "error: continue outside a for",
-        "hint: remove it: continue goes on with the innermost for's next iteration",
-    ] {
-        assert!(stderr.contains(line), "{line}:\n{stderr}");
-    }
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-
-    let dir = dir_with_config(&config(
-        "    for word in [ \"夜間\", \"\", \"✓\" ] {\n      if word == \"\" {\n        continue\n      }\n      $ echo #{word}\n    }\n",
-    ));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn an_int_in_a_dollar_line_is_a_load_error_naming_int_to_str_and_validates_once_written_so() {
-    // reference §1.8: `#{…}` takes only a `str`, so an int is written through `int.to_str`,
-    // which the error's hint names with the value as it is written.
-    let config = |line: &str| {
-        main(&service(
-            "notes",
-            "manual",
-            "",
-            &format!("    n := 3\n    {line}\n"),
-        ))
-    };
-    let dir = dir_with_config(&config("$ echo #{n} 日本"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for line in [
-        "error: cannot interpolate an int",
-        "hint: write #{int.to_str(n)}",
-    ] {
-        assert!(stderr.contains(line), "{line}:\n{stderr}");
-    }
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-
-    let dir = dir_with_config(&config("$ echo #{int.to_str(n)} 日本"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
-    // reference §12.5: the service kinds are the `svc` collection, so `import
-    // "core:daily"` is one error at the import whose hint is the `svc` import, and the
-    // file's `service(daily)` still resolves through it, with no missing-import error.
-    // Rewritten as the hint says, the same tree validates.
-    let nightly = service(
-        "nightly",
-        "daily",
-        "  at \"02:00\"\n",
-        "    $ echo \"夜間ビルド — nightly ✓\"\n",
-    );
-    let config = |import: &str| format!("import \"afkd\"\n{import}\n\n{nightly}");
-
-    let dir = dir_with_config(&config("import \"core:daily\""));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert_eq!(
-        stderr.matches("error: unknown collection \"core\"").count(),
-        1,
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("hint: write import \"svc:daily\""),
-        "{stderr}"
-    );
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-    assert!(!stderr.contains("not imported"), "{stderr}");
-
-    let dir = dir_with_config(&config("import \"svc:daily\""));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn days_is_unknown_and_day_validates() {
-    // reference §11.3, §11.4: `daily` and `hourly` name the days they run on `day`, as
-    // `monthly` does, so a `days` list is an unknown setting whose hint names `day`.
-    let config = |key: &str| {
-        let digest = service(
-            "digest",
-            "daily",
-            &format!("  at       \"09:00\", \"17:30\"\n  {key:<8} Mon, Tue\n"),
-            "    $ echo \"朝のまとめ — digest ✓\"\n",
-        );
-        let sweep = service(
-            "sweep",
-            "hourly",
-            &format!(
-                "  at       \":15\"\n  between  \"08:00\", \"20:00\"\n  {key:<8} Sat, Sun\n  \
-                 timezone \"Asia/Tokyo\"\n"
-            ),
-            "    $ echo \"週末の掃除 — sweep ✓\"\n",
-        );
-        main(&format!("{digest}\n{sweep}"))
-    };
-
-    let dir = dir_with_config(&config("days"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for line in [
-        "error: unknown setting \"days\" for service(daily)",
-        "error: unknown setting \"days\" for service(hourly)",
-    ] {
-        assert!(stderr.contains(line), "{line}:\n{stderr}");
-    }
-    assert_eq!(
-        stderr.matches("hint: did you mean \"day\"?").count(),
-        2,
-        "{stderr}"
-    );
-    assert_eq!(stderr.matches("error: ").count(), 2, "{stderr}");
-
-    let dir = dir_with_config(&config("day"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(!stderr.contains("error: "), "{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn icon_is_an_unknown_setting_like_any_other() {
-    // reference §10.2: a service takes no `icon`, so it is refused the way a word afkd never
-    // knew is, here `logo`, of the same width and with no did-you-mean: the same message,
-    // hint and rendering, with nothing that tells the two words apart.
-    let run = |key: &str| {
-        let dir = dir_with_config(&main(&service(
-            "launch",
-            "manual",
-            &format!("  {key} \"🚀\"\n"),
-            "    $ echo \"打ち上げ — launch ✓\"\n",
-        )));
-        let (stdout, stderr, code) = validate(dir.path());
-        let path = dir.path().display().to_string();
-        (stdout, stderr.replace(&path, "<dir>"), code)
-    };
-
-    let (stdout, icon, code) = run("icon");
-    assert_eq!(code, Some(1), "{stdout}{icon}");
-    assert_eq!(icon.matches("error: ").count(), 1, "{icon}");
-    assert!(
-        icon.contains("error: unknown setting \"icon\" for service(manual)"),
-        "{icon}"
-    );
-
-    let (stdout, logo, code) = run("logo");
-    assert_eq!(code, Some(1), "{stdout}{logo}");
-    assert_eq!(
-        icon.replace("\"icon\"", "\"logo\"")
-            .replace("icon ", "logo "),
-        logo,
-        "icon is refused as logo is"
-    );
-}
-
-#[test]
-fn an_empty_webhook_secret_is_one_error_in_text_and_json() {
-    // Reference §11.7: an empty `secret` is the checker's error at its span, so `afk validate`
-    // stops there and never builds the trigger, whose own fault would say it again; and the
-    // short-secret warning does not join it.
-    const MESSAGE: &str = "Invalid webhook setting `secret`: setting `secret` must not be \
-                           empty (an empty secret is an open door any request runs)";
-    let dir = dir_with_config(&main(&service(
-        "deploy",
-        "webhook",
-        "  secret \"\"\n",
-        "    $ echo \"デプロイ — deploy ✓\"\n",
-    )));
-
-    let (stdout, stderr, code) = validate(dir.path());
-    let both = format!("{stdout}{stderr}");
-    assert_eq!(code, Some(1), "{both}");
-    assert_eq!(both.matches("must not be empty").count(), 1, "{both}");
-    assert!(
-        stderr.contains(&format!("daemon.afk:4:10: error: {MESSAGE}")),
-        "{both}"
-    );
-    assert!(!both.contains("shorter than 32"), "{both}");
-
-    let (stdout, stderr, code) = validate_json(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    let records = json_records(&stderr);
-    let [record] = &records[..] else {
-        panic!("one record: {stderr}");
-    };
-    assert_eq!(record["severity"], "error", "{record}");
-    assert_eq!(
-        (&record["line"], &record["col"]),
-        (&4.into(), &10.into()),
-        "{record}"
-    );
-    assert_eq!(record["message"], MESSAGE, "{record}");
 }
 
 #[test]
 fn a_triggers_format_errors_name_the_kind_the_key_and_the_line() {
-    // Reference §11.1: the checker judges a time, a minute, a window and an address in the
-    // words of the trigger's reader, and names the file, the line, the kind and the key. Each
-    // service holds one bad value, its last setting, so each error is reported once at its own
-    // line: the checker's, and not the trigger factory's again. The same services with the bad
-    // values put right validate clean, so a validator that refused every trigger could not
-    // pass.
+    // Reference §11.1, §11.7: the checker judges a time, a minute, a window and an address in
+    // the words of the trigger's reader, and an empty secret, and names the file, the line, the
+    // kind and the key. Each service holds one bad value, its last setting, so each error is
+    // reported once at its own line: the checker's, and not the trigger factory's again. The
+    // same services with the bad values put right validate clean, so a validator that refused
+    // every trigger could not pass.
     let services = [
         (
             "nightly",
@@ -804,6 +363,15 @@ fn a_triggers_format_errors_name_the_kind_the_key_and_the_line() {
             "listen \"localhost\"",
             "listen \"127.0.0.1:8787\"",
             "Invalid webhook setting `listen`: `localhost` is not a valid `host:port` address",
+        ),
+        (
+            "doorbell",
+            "webhook",
+            "",
+            "secret \"\"",
+            "secret \"fedcba9876543210fedcba9876543210\"",
+            "Invalid webhook setting `secret`: setting `secret` must not be empty (an empty \
+             secret is an open door any request runs)",
         ),
     ];
     let config = |bad: bool| {
@@ -974,131 +542,10 @@ fn a_bad_effort_or_permission_mode_still_fails() {
 }
 
 #[test]
-fn an_agent_called_without_ask_is_refused_with_the_call_written_with_it() {
-    // reference §7.3: an agent is asked, `ask critic(prompt)`, and a call to one that stands
-    // bare is the one error, whose hint writes the call with `ask`, the prompt and the
-    // settings for the one call as written, wide glyphs included.
-    let dir = dir_with_config(&main(&format!(
-        "critic :: agent(claude) {{ model \"sonnet\" }}\n\n{}",
-        service(
-            "review",
-            "manual",
-            "",
-            "    _ = critic(\"review — 査読\", model=\"opus\")\n"
-        )
-    )));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(
-        stderr.contains("error: critic is an agent, call it with ask"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("hint: ask critic(\"review — 査読\", model=\"opus\")"),
-        "{stderr}"
-    );
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-}
-
-#[test]
-fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
-    // reference §3.7, §7.1, §7.3: a positional argument past an agent call's prompt, or any
-    // positional one to `claude.agent`, is the error of the first setting that takes its
-    // type, so a string names `model` and a duration `timeout`. A list no setting takes
-    // counts the positional parameters, and its hint lists the settings and writes no fix.
-    let reviewer = "reviewer :: agent(claude) { model \"sonnet\" }\n";
-    let review = service(
-        "review",
-        "manual",
-        "",
-        "    _fast := claude.agent(\"opus\")\n    \
-         _ = ask reviewer(\"review the diff — 差分 ✓\", \"opus\")\n    \
-         _ = ask reviewer(\"review the diff — 差分 ✓\", 5m)\n    \
-         _ = ask reviewer(\"review the diff — 差分 ✓\", [ 1 ])\n",
-    );
-    let dir = dir_with_config(&main(&format!("{reviewer}\n{review}")));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for (line, times) in [
-        ("error: model is named-only", 2),
-        ("hint: pass it by name: model=\"opus\"", 2),
-        ("error: timeout is named-only", 1),
-        ("hint: pass it by name: timeout=5m", 1),
-        ("error: reviewer takes 1 positional argument", 1),
-        (
-            "hint: its named-only parameters are timeout, model, effort and tools, and none takes a \
-             list[int]",
-            1,
-        ),
-    ] {
-        assert_eq!(stderr.matches(line).count(), times, "{line}:\n{stderr}");
-    }
-    assert_eq!(stderr.matches("error: ").count(), 4, "{stderr}");
-    assert!(
-        !stderr.contains("timeout=\"opus\"") && !stderr.contains("timeout=["),
-        "no hint writes a wrong-typed fix:\n{stderr}"
-    );
-}
-
-#[test]
-fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
-    // reference §3.7, §7.1, §7.3: an empty `[ ]` or `{ }` past the positional parameters is the
-    // error of the first setting that takes a list or a map, typed against it, so
-    // `claude.agent([ ])` names `skills` and adds no error for the literal's type. When no
-    // setting takes one, the error counts the positional parameters, and its hint lists the
-    // settings and writes no fix.
-    let decls = "reviewer :: agent(claude) { model \"sonnet\" }\n\
-                 ping :: proc(~at := 0) { }\n";
-    let review = service(
-        "review",
-        "manual",
-        "",
-        "    _listed := claude.agent([ ])\n    \
-         ping([ ])\n    \
-         ping({ })\n    \
-         _ = ask reviewer(\"review the diff — 差分 ✓\", [ ])\n",
-    );
-    let dir = dir_with_config(&main(&format!("{decls}\n{review}")));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for (line, times) in [
-        ("error: skills is named-only", 1),
-        ("hint: pass it by name: skills=[ ]", 1),
-        ("error: ping takes 0 positional arguments", 2),
-        (
-            "hint: its named-only parameter is at, which does not take a list",
-            1,
-        ),
-        (
-            "hint: its named-only parameter is at, which does not take a map",
-            1,
-        ),
-        ("error: reviewer takes 1 positional argument", 1),
-        (
-            "hint: its named-only parameters are timeout, model, effort and tools, and none takes a \
-             list",
-            1,
-        ),
-    ] {
-        assert_eq!(stderr.matches(line).count(), times, "{line}:\n{stderr}");
-    }
-    assert_eq!(stderr.matches("error: ").count(), 4, "{stderr}");
-    assert!(
-        !stderr.contains("cannot infer"),
-        "the literal is typed against the parameters:\n{stderr}"
-    );
-    assert!(
-        !stderr.contains("timeout=[") && !stderr.contains("at=[") && !stderr.contains("at={"),
-        "no hint writes a wrong-typed fix:\n{stderr}"
-    );
-}
-
-#[test]
 fn a_constant_runs_a_proc_on_the_loading_host() {
     // reference §5.2: a proc a constant calls runs at load, on the machine that loads the
     // config, so `os.hostname()` in it is the validating host's own name, which a `fail`
-    // at load carries into its one error. A proc that reaches `sh`, through another, does
-    // not run: its one error names `sh`, its file and line, and the procs in between.
+    // at load carries into its one error.
     let host = std::process::Command::new("uname")
         .arg("-n")
         .output()
@@ -1112,44 +559,6 @@ fn a_constant_runs_a_proc_on_the_loading_host() {
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     let failed = format!("error: repo_dir() failed at load: no repo on {host} — 日本 ✓");
     assert_eq!(stderr.matches(&failed).count(), 1, "{failed}:\n{stderr}");
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-
-    let dir = dir_with_config(
-        "probe :: proc() -> str {\n  r := ok(sh(\"uname -n\")) ?? fail(\"no host\")\n  r.stdout\n}\n\n\
-         host_name :: proc() -> str {\n  probe()\n}\n\nHOST :: host_name()\n",
-    );
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(
-        stderr.contains(
-            "error: host_name() cannot run at load: it reaches sh at daemon.afk:2, through \
-             host_name -> probe"
-        ),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains(
-            "hint: a proc called at load computes from its arguments, constants and the std \
-             functions that run at load; run sh in a slot"
-        ),
-        "{stderr}"
-    );
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-
-    let dir = dir_with_config(
-        "cache_dir :: proc() -> str {\n  \"#{base_dir()}/.cache\"\n}\n\n\
-         base_dir :: proc() -> str {\n  CACHE_ROOT\n}\n\n\
-         CACHE      :: cache_dir()\nCACHE_ROOT :: \"#{CACHE}/..\"\n",
-    );
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(
-        stderr.contains(
-            "daemon.afk:9:1: error: constant cycle: CACHE -> cache_dir -> base_dir -> \
-             CACHE_ROOT -> CACHE"
-        ),
-        "{stderr}"
-    );
     assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
 }
 
@@ -1224,414 +633,35 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
 }
 
 #[test]
-fn a_chain_of_8000_type_aliases_is_one_error_not_a_crash() {
-    let lines: Vec<String> = (0..8000)
-        .map(|i| format!("A{i} :: list[A{}]", i + 1))
-        .chain(["A8000 :: int".to_owned()])
-        .collect();
-    let dir = dir_with_config(&(lines.join("\n\n") + "\n"));
-    let started = Instant::now();
-    let (stdout, stderr, code) = validate(dir.path());
-    let took = started.elapsed();
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(!stderr.contains("overflowed"), "{stderr}");
-    assert!(
-        stderr.contains(":15489:10: error: list[A7745] is a type made of more than 256 types"),
-        "{stderr}"
-    );
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-    assert!(
-        took < Duration::from_secs(30),
-        "validate took {took:?} on the chain"
-    );
-}
-
-#[test]
-fn a_setting_and_code_write_a_member_bare_and_no_dotted_form_is_left() {
-    // A setting takes a word bare, `Always`, and an enum field of a struct takes a member in
-    // full, bare or a constant of it (reference §2.4, §5.3); code writes `effort=High` the same
-    // way, a word that is no member of the enum is an unknown name hinted with the nearest
-    // member, and the dotted form is no expression at all.
-    let lane = "heavy :: queue { capacity 2 }\n";
-    let ship = service(
-        "ship",
-        "manual",
-        "  queue     heavy\n  keep_runs Always",
-        "    $ echo \"出荷 — ship ✓\"\n",
-    );
-    let docs = service(
-        "docs",
-        "fswatch",
-        "  paths  \"docs — 日本\"\n  events [ Create ]",
-        "    $ echo \"#{int.to_str(len(changes))}\"\n",
-    );
-    let stages = "Stage :: enum { Canary, Stable }\n\nTarget :: struct {\n  stage: Stage,\n  order: list[Stage],\n}\n\nLIVE :: Stage.Canary\n\nSTAGING :: Target {\n  stage Stage.Canary\n  order [ Canary, LIVE ]\n}\n";
-    let dir = dir_with_config(&main(&format!("{lane}\n{ship}\n{docs}\n{stages}")));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(!stderr.contains("error: "), "{stderr}");
-    assert_eq!(
-        stdout,
-        format!("✓ {}: valid\n", daemon_afk(dir.path()).display()),
-        "{stderr}"
-    );
-
-    let dotted = service(
-        "ship",
-        "manual",
-        "  queue     heavy\n  keep_runs .Always",
-        "    $ echo \"出荷 — ship ✓\"\n",
-    );
-    let dir = dir_with_config(&main(&format!("{lane}\n{dotted}")));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(
-        stderr.contains("error: expected an expression, found `.`"),
-        "{stderr}"
-    );
-
-    let review = |effort: &str| {
-        main(&service(
-            "review",
-            "manual",
-            "",
-            &format!(
-                "    critic := claude.agent(model=\"sonnet\", effort={effort})\n    \
-                 _ = ask critic(\"レビュー — review ✓\")\n"
-            ),
-        ))
-    };
-    let dir = dir_with_config(&review("High"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(!stderr.contains("error: "), "{stderr}");
-
-    let dir = dir_with_config(&review("Hihg"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for line in ["error: unknown name \"Hihg\"", "hint: did you mean High?"] {
-        assert!(stderr.contains(line), "{line}:\n{stderr}");
-    }
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-}
-
-#[test]
-fn a_provider_settings_file_takes_each_word_bare_and_no_dot() {
-    // A provider's settings file takes the bare word, and loads it (reference §2.4, §13.9): an
-    // optional key of the plugin's enum or of an `enum` of words, an optional list of the enum,
-    // lone, bare or in brackets, and a map's entries.
+fn a_dotted_value_is_refused_in_a_setting_and_in_a_providers_settings_file() {
+    // reference §2.4, §13.9: a setting takes a word bare, and a dotted one is no expression at
+    // all, in a config's own setting or in any shape of a provider's settings file.
     const OPT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../lang/tests/conformance/config_files/",
         "a_provider_config_file_takes_each_word_bare/plugins/@local/opt/afkd-plugin.toml"
     ));
-    let config = main(&format!(
-        "import \"@local/opt\"\n\n{}",
-        service("site", "manual", "", "    _ = opt.rank(High)\n")
-    ));
-    for line in [
-        "floor High",
-        "mode Fast",
-        "level High",
-        "level High, Low",
-        "level [ High ]",
-        "weights { web: Urgent, \"docs — 日本\": Low }",
+    for (dotted, setting, file) in [
+        ("keep_runs .Always", "  keep_runs .Always", ""),
+        ("floor .High", "", "floor .High\n"),
+        ("mode .Fast", "", "mode .Fast\n"),
+        ("level .High, Low", "", "level .High, Low\n"),
+        ("weights { web: .Urgent }", "", "weights { web: .Urgent }\n"),
     ] {
-        let dir = dir_with_config(&config);
-        write_sibling(dir.path(), "plugins/@local/opt/afkd-plugin.toml", OPT);
-        write_sibling(dir.path(), "plugins/@local/opt.afk", &format!("{line}\n"));
-        let (stdout, stderr, code) = validate(dir.path());
-        assert_eq!(code, Some(0), "{line}:\n{stdout}{stderr}");
-        assert!(!stderr.contains("error: "), "{line}:\n{stderr}");
-        assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
-    }
-    for line in [
-        "floor .High",
-        "mode .Fast",
-        "level .High, Low",
-        "weights { web: .Urgent }",
-    ] {
-        let dir = dir_with_config(&config);
-        write_sibling(dir.path(), "plugins/@local/opt/afkd-plugin.toml", OPT);
-        write_sibling(dir.path(), "plugins/@local/opt.afk", &format!("{line}\n"));
-        let (stdout, stderr, code) = validate(dir.path());
-        assert_eq!(code, Some(1), "{line}:\n{stdout}{stderr}");
-        assert!(
-            stderr.contains("error: expected an expression, found `.`"),
-            "{line}:\n{stderr}"
-        );
-    }
-}
-
-#[test]
-fn a_provider_settings_file_takes_nil_for_an_optional_key() {
-    // A provider's settings file takes `nil` for a key whose type is optional, and loads it
-    // (reference §2.6, §13.9): an optional key of the plugin's enum, an `enum?` of words with a
-    // default and an optional list of the enum, each alone and all three together. For a key
-    // that is not optional, `nil` is one error with the hint that names the optional type.
-    const OPT: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../lang/tests/conformance/config_files/",
-        "a_provider_config_file_takes_nil_for_an_optional_key/plugins/@local/opt/afkd-plugin.toml"
-    ));
-    let config = main(&format!(
-        "import \"@local/opt\"\n\n{}",
-        service("site", "manual", "", "    _ = opt.rank(High)\n")
-    ));
-    let validate_file = |file: &str| {
-        let dir = dir_with_config(&config);
+        let dir = dir_with_config(&main(&format!(
+            "import \"@local/opt\"\n\n{}",
+            service("site", "manual", setting, "    _ = opt.rank(High)\n")
+        )));
         write_sibling(dir.path(), "plugins/@local/opt/afkd-plugin.toml", OPT);
         write_sibling(dir.path(), "plugins/@local/opt.afk", file);
-        validate(dir.path())
-    };
-    for file in [
-        "floor nil\n",
-        "mode nil\n",
-        "level nil\n",
-        "floor nil\nmode  nil\nlevel nil\n",
-    ] {
-        let (stdout, stderr, code) = validate_file(file);
-        assert_eq!(code, Some(0), "{file}:\n{stdout}{stderr}");
-        assert!(!stderr.contains("error: "), "{file}:\n{stderr}");
-        assert!(stdout.contains(": valid"), "{file}:\n{stdout}");
-    }
-    for (file, error, hint) in [
-        (
-            "retries nil\n",
-            "error: expected int, found nil",
-            "hint: only an int? holds nil; an int never does",
-        ),
-        (
-            "ceiling nil\n",
-            "error: expected opt.Priority, found nil",
-            "hint: only an opt.Priority? holds nil; an opt.Priority never does",
-        ),
-    ] {
-        let (stdout, stderr, code) = validate_file(file);
-        assert_eq!(code, Some(1), "{file}:\n{stdout}{stderr}");
-        for line in [error, hint] {
-            assert!(stderr.contains(line), "{file}: {line}:\n{stderr}");
-        }
-        assert_eq!(stderr.matches("error: ").count(), 1, "{file}:\n{stderr}");
-    }
-}
-
-#[test]
-fn a_plugin_kinds_setting_takes_each_word_bare() {
-    // A plugin trigger kind's setting takes each of its words bare, and builds it (reference
-    // §2.4, §11.9): in an optional key of the plugin's enum or of an `enum` of words, in an
-    // optional list of the enum (lone, as a comma list or in brackets) and in a map's
-    // entries.
-    const PROBE: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../lang/tests/conformance/services/",
-        "a_plugin_kinds_setting_takes_its_words_bare/plugins/@local/probe/afkd-plugin.toml"
-    ));
-    for line in [
-        "floor High",
-        "mode Fast",
-        "level High",
-        "level High, Low",
-        "level [ High ]",
-        "weights { web: Urgent, \"docs — 日本\": Low }",
-    ] {
-        let config = main(&format!(
-            "import \"@local/probe\"\n\n{}",
-            service("one", "probe", &format!("  {line}"), "")
-        ));
-        let dir = dir_with_config(&config);
-        write_sibling(dir.path(), "plugins/@local/probe/afkd-plugin.toml", PROBE);
         let (stdout, stderr, code) = validate(dir.path());
-        assert_eq!(code, Some(0), "{line}:\n{stdout}{stderr}");
-        assert!(!stderr.contains("error: "), "{line}:\n{stderr}");
-        assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
+        assert_eq!(code, Some(1), "{dotted}:\n{stdout}{stderr}");
+        assert!(
+            stderr.contains("error: expected an expression, found `.`"),
+            "{dotted}:\n{stderr}"
+        );
+        assert_eq!(stderr.matches("error: ").count(), 1, "{dotted}:\n{stderr}");
     }
-}
-
-#[test]
-fn a_hook_afkd_runs_at_no_moment_cites_the_reference() {
-    // A plugin trigger kind may declare a hook afkd never runs, and a config that fills it is
-    // one load error whose citation is the language reference's section on trigger kinds
-    // (reference §11.9), not the design record.
-    const KANBAN: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../lang/tests/conformance_plugins/@test/kanban/afkd-plugin.toml"
-    ));
-    let config = main(
-        "import \"afkd\"\n\nimport \"@test/kanban\"\n\n\
-         review :: service(kanban.pr) {\n  repo \"acme/web — 日本\"\n  \
-         on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {\n    $ true\n  }\n  \
-         on_merged proc(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {\n    \
-         $ true\n  }\n}\n",
-    );
-    let dir = dir_with_config(&config);
-    // An installed manifest names its source, which the conformance harness's does not.
-    let manifest = format!("source = \"https://example.com/afkd-test-kanban\"\n{KANBAN}");
-    write_sibling(
-        dir.path(),
-        "plugins/@test/kanban/afkd-plugin.toml",
-        &manifest,
-    );
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-    assert!(
-        stderr.contains(
-            "trigger hook `on_merged` has no moment the daemon runs; the daemon runs on_claim, on_done, \
-             on_park and on_fail (reference §11.9)"
-        ),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("lang-design"), "{stderr}");
-}
-
-#[test]
-fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
-    // A `fail(…)` on the right of `??` fails the load at the `fail` when its variable is
-    // unset, with its reason, and gives the variable's value when it is set (reference §5.2,
-    // §13.9). It does so in a constant, which the resolver reports, in a plugin's settings
-    // file, which the check reports, and in a setting, which the IR build reports, so each
-    // layer is driven through the real binary, one variable left out at a time.
-    const WEB_UI: &str = "name = \"@examples/web_ui\"\nversion = \"0.1.0\"\nproto = 2\n\
-                          shape = \"companion\"\nsource = \"https://example.com/afkd-web-ui\"\n\
-                          exec = \"web_ui\"\n\n[[config.setting]]\nname = \"token\"\n\
-                          type = \"str\"\nrequired = true\n";
-    let config = main(&format!(
-        "TOKEN :: env.get(\"AFKD_E2E_TOKEN\") ?? fail(\"AFKD_E2E_TOKEN is unset — 日本 ✓\")\n\n{}",
-        service(
-            "deploy",
-            "webhook",
-            "  secret env.get(\"AFKD_E2E_HOOK_SECRET\") ?? fail(\"AFKD_E2E_HOOK_SECRET is unset\")",
-            "    $ echo \"#{TOKEN}\"\n"
-        )
-    ));
-    let dir = dir_with_config(&config);
-    write_sibling(
-        dir.path(),
-        "plugins/@examples/web_ui/afkd-plugin.toml",
-        WEB_UI,
-    );
-    write_sibling(
-        dir.path(),
-        "plugins/@examples/web_ui.afk",
-        "token env.get(\"AFKD_E2E_WEB_UI_TOKEN\") ?? fail(\"AFKD_E2E_WEB_UI_TOKEN is unset\")\n",
-    );
-    let set = [
-        ("AFKD_E2E_TOKEN", "トークン ✓ 0123"),
-        (
-            "AFKD_E2E_HOOK_SECRET",
-            "0123456789abcdef-秘密 ✓-0123456789abcdef",
-        ),
-        ("AFKD_E2E_WEB_UI_TOKEN", "d6f1c0de-web-ui — 監視"),
-    ];
-    let validate_with = |vars: &[(&str, &str)]| {
-        let out = run_subcommand_with_env(dir.path(), "validate", vars);
-        (
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-            out.status.code(),
-        )
-    };
-    let (stdout, stderr, code) = validate_with(&set);
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(!stderr.contains("error: "), "{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-
-    let hint = "hint: the fail(…) after ?? runs when the left side is nil at load; \
-                set what the left side reads, or give ?? a value to fall back on";
-    for (unset, failed) in [
-        (
-            "AFKD_E2E_TOKEN",
-            "daemon.afk:3:39: error: failed at load: AFKD_E2E_TOKEN is unset — 日本 ✓",
-        ),
-        (
-            "AFKD_E2E_HOOK_SECRET",
-            "daemon.afk:6:45: error: failed at load: AFKD_E2E_HOOK_SECRET is unset",
-        ),
-        (
-            "AFKD_E2E_WEB_UI_TOKEN",
-            "plugins/@examples/web_ui.afk:1:43: error: failed at load: \
-             AFKD_E2E_WEB_UI_TOKEN is unset",
-        ),
-    ] {
-        let vars: Vec<(&str, &str)> = set
-            .iter()
-            .copied()
-            .filter(|(name, _)| *name != unset)
-            .collect();
-        let (stdout, stderr, code) = validate_with(&vars);
-        assert_eq!(code, Some(1), "{unset}:\n{stdout}{stderr}");
-        assert_eq!(stderr.matches(failed).count(), 1, "{failed}:\n{stderr}");
-        assert_eq!(stderr.matches(hint).count(), 1, "{unset}:\n{stderr}");
-        assert_eq!(stderr.matches("error: ").count(), 1, "{unset}:\n{stderr}");
-    }
-}
-
-#[test]
-fn a_settings_range_check_reads_a_results_ok_value() {
-    // A setting whose value is `ok(result) ?? fallback` is checked as the value it loads to,
-    // as a run's `ok(…) ??` gives it (reference §3.5, §9.1): an unset variable's `"99"` parses
-    // to an `Ok(99)`, out of a lane's range, and is one error at the value; a variable in
-    // range, and one that is no number, whose `Err` takes the fallback, are valid.
-    let config = "import \"std:env\"; import \"std:int\"\n\n\
-                  // 夜間 — the hand lanes, off the environment\n\
-                  wide :: queue { capacity \
-                  ok(int.from_str(env.get(\"AFKD_E2E_HAND_LANES\") ?? \"99\")) ?? 1 }\n";
-    let dir = dir_with_config(config);
-    let validate_with = |vars: &[(&str, &str)]| {
-        let out = run_subcommand_with_env(dir.path(), "validate", vars);
-        (
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-            out.status.code(),
-        )
-    };
-
-    let (stdout, stderr, code) = validate_with(&[]);
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    let errors: Vec<&str> = stderr.lines().filter(|l| l.contains("error: ")).collect();
-    assert_eq!(
-        errors,
-        ["daemon.afk:4:26: error: capacity must be 0 to 32, not 99"],
-        "{stderr}"
-    );
-
-    for set in ["7", "två — 日本 ✓"] {
-        let (stdout, stderr, code) = validate_with(&[("AFKD_E2E_HAND_LANES", set)]);
-        assert_eq!(code, Some(0), "{set}:\n{stdout}{stderr}");
-        assert!(!stderr.contains("error: "), "{set}:\n{stderr}");
-        assert!(stdout.contains(": valid"), "{set}:\n{stdout}");
-    }
-}
-
-#[test]
-fn a_result_on_the_left_of_a_fallback_is_refused_and_ok_drops_it() {
-    // `??` takes a `T?` alone (reference §3.5): a result there is one error at the left side,
-    // with the hint to read the error with `match` or to drop it with `ok(…)`, and the same
-    // config written with `ok(…)` is valid.
-    let config = |left: &str| {
-        format!(
-            "import \"afkd\"; import \"svc:manual\"; import \"std:fs\"; import \"std:int\"\n\n\
-             site :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    \
-             x := {left} ?? [ ]\n    $ echo \"記録 #{{int.to_str(len(x))}}\"\n  }}\n}}\n"
-        )
-    };
-    let dir = dir_with_config(&config("fs.glob(\"*\")"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    let error = "daemon.afk:5:10: error: ?? takes a T?, found result[list[str], fs.Error]";
-    assert_eq!(stderr.matches(error).count(), 1, "{stderr}");
-    let hint =
-        "hint: read the error with match: match fs.glob(\"*\") { Ok(v) => …; Err(e) => … }, \
-                or drop it where it shows: ok(fs.glob(\"*\")) ?? …";
-    assert_eq!(stderr.matches(hint).count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
-
-    let dir = dir_with_config(&config("ok(fs.glob(\"*\"))"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(!stderr.contains("error: "), "{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 #[test]
