@@ -577,15 +577,13 @@ mod tests {
         );
     }
 
-    /// The four documented `codex exec --json` event lines, copied
+    /// Three documented `codex exec --json` event lines, copied
     /// character-for-character from the vendor's sample (the same literals
     /// [`crate::stream`]'s tests use). Every other fixture below probes an
     /// *optional* field and says so, so this claim stays undiluted.
     const THREAD_STARTED: &str =
         r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#;
     const ITEM_STARTED: &str = r#"{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"in_progress"}}"#;
-    const ITEM_COMPLETED: &str =
-        r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"…"}}"#;
     const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}"#;
     /// The reason codex gives for a turn its API refused: its `unexpected status` error,
     /// with the API's JSON body after the status.
@@ -1184,16 +1182,16 @@ mod tests {
     #[test]
     fn agent_events_write_nothing_and_a_non_json_line_passes_through_verbatim() {
         // With a capture installed, a `--json` stdout event (the thread and turn frames, a
-        // started command, the agent's message) writes nothing to it: what the agent said
-        // and did is the trace's, and the events still reach it. A line the CLI wrote that
-        // is not JSON is streamed as it came, source-tagged, in order (per line, not
-        // buffered to exit); stderr is streamed raw with the `:err` tag; and the terminal
-        // turn still classifies `Finished`. The agent message is the adversarial one —
-        // multi-line, wide/unicode, brace-bearing — and none of it reaches the log.
-        use afkd_engine::trace::{NodeKind, TraceEvent, TraceHandle};
+        // started and completed command, the agent's message) writes nothing to it: what the
+        // agent said and did is the trace's, and the events still reach it. A line the CLI
+        // wrote that is not JSON is streamed as it came, source-tagged, in order (per line,
+        // not buffered to exit); stderr is streamed raw with the `:err` tag; and the
+        // terminal turn still classifies `Finished`. The agent message is the adversarial
+        // one — multi-line, wide/unicode, brace-bearing — and none of it reaches the log.
+        use afkd_engine::trace::{NodeKind, OutSize, TraceEvent, TraceHandle, TraceNode};
 
         let (dir, script) = shell_stub(&format!(
-            "printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' 'warning: ✗ 日本 retrying' '{ITEM_COMPLETED_PROSE}' '{TURN_COMPLETED}'\necho oops 1>&2"
+            "printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' '{ITEM_COMPLETED_TOOL}' 'warning: ✗ 日本 retrying' '{ITEM_COMPLETED_PROSE}' '{TURN_COMPLETED}'\necho oops 1>&2"
         ));
         let worker = worker_at(&script);
         let captured = RecordingSink::shared();
@@ -1237,14 +1235,29 @@ mod tests {
             }),
             "{events:?}"
         );
-        assert!(
-            events.iter().any(|ev| matches!(
-                ev,
-                TraceEvent::Opened { node, .. }
-                    if node.kind == NodeKind::Tool && node.detail == "bash -lc ls"
-            )),
-            "{events:?}"
-        );
+        let tool_nodes: Vec<&TraceNode> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Tool => Some(node),
+                _ => None,
+            })
+            .collect();
+        let [tool] = tool_nodes[..] else {
+            panic!("one tool node opened, none for the agent's message: {events:?}");
+        };
+        assert_eq!(tool.parent, Some(7));
+        assert_eq!(tool.label, "command_execution");
+        assert_eq!(tool.detail, "bash -lc ls");
+        // The completed item is paired with the started one by id, closing the node once
+        // and sizing `OUT` from the two-line reported output.
+        let closes: Vec<_> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Closed { id, out, .. } if *id == tool.id => Some(*out),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closes, vec![Some(OutSize::Lines(2))], "{events:?}");
         // The stderr line WAS streamed raw with the `:err` source tag.
         assert!(
             seen.iter().any(|(s, l)| *s == LogStream::Stderr
@@ -1252,82 +1265,6 @@ mod tests {
             "stderr line streamed with the :err source tag: {seen:?}",
         );
         assert!(matches!(outcome, RunOutcome::Finished { .. }));
-    }
-
-    #[test]
-    fn tool_items_project_trace_nodes_parented_to_the_agent() {
-        // Observed in-process end-to-end: the REAL `CodexWorker` drives a stub `codex`
-        // emitting a scripted `item.started`/`item.completed` pair, with a recording
-        // `TraceSink` on the task's trace handle. The correlator projects the pair into
-        // one `Tool` node parented to the AGENT node, labelled by the item type, and
-        // closed by id with the reported output's size — the structural correlation the
-        // run tree folds (ADR-0068). The agent's own message opens no node.
-        use afkd_engine::trace::{
-            NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceNode, TraceSink,
-        };
-
-        let (dir, script) = shell_stub(&format!(
-            "printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' '{ITEM_COMPLETED_TOOL}' '{ITEM_COMPLETED}' '{TURN_COMPLETED}'"
-        ));
-        let worker = worker_at(&script);
-
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
-        let handle = TraceHandle::new(
-            Arc::clone(&rec) as Arc<dyn TraceSink>,
-            "svc",
-            Arc::new(afkd_system::SystemLogClock::default()),
-        );
-        // Open the `Agent` node the interpreter's `run_agent` bracket would, drawing its
-        // id from the SAME handle so the item node ids continue the one per-service
-        // sequence — then hand the node id to the task as the item nodes' parent.
-        let agent_id = handle.opened(None, NodeKind::Agent, "planner".into(), String::new());
-        let task = WorkerTask {
-            run_token: "run-trace".into(),
-            trace: Some(handle.clone()),
-            trace_parent: Some(agent_id),
-            ..WorkerTask::new("planner", crate::WORKER_KIND, "go", dir.path())
-        };
-
-        let outcome = run_until_launched(&worker, &task);
-        handle.closed(agent_id, NodeStatus::Ok, 0, None, None, None, None);
-        assert!(matches!(outcome, RunOutcome::Finished { .. }));
-
-        let events = rec.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let tool_nodes: Vec<&TraceNode> = events
-            .iter()
-            .filter_map(|e| match e {
-                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Tool => Some(node),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            tool_nodes.len(),
-            1,
-            "one tool node opened — the agent message is prose, not work: {events:?}"
-        );
-        assert_eq!(
-            tool_nodes[0].parent,
-            Some(agent_id),
-            "the tool node parents onto the agent node"
-        );
-        assert_eq!(tool_nodes[0].label, "command_execution");
-        assert_eq!(tool_nodes[0].detail, "bash -lc ls");
-        let tool_id = tool_nodes[0].id;
-
-        // Its close is paired BY ID (not by position) and sizes `OUT` from the two-line
-        // reported output — exactly once.
-        let closes: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                TraceEvent::Closed { id, out, .. } if *id == tool_id => Some(*out),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            closes,
-            vec![Some(OutSize::Lines(2))],
-            "the tool node closes once, by id, sized from the reported output: {events:?}",
-        );
     }
 
     #[test]

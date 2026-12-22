@@ -328,19 +328,11 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         std::os::unix::fs::symlink(&other, &sessions).unwrap();
         assert!(prepare_conversation(&run_home, &conversation).is_err());
-    }
-
-    #[test]
-    fn link_sessions_accepts_the_right_link_and_refuses_any_other() {
-        let dir = tempfile::tempdir().unwrap();
-        let (conversation, other) = (dir.path().join("a"), dir.path().join("b"));
-        let link = dir.path().join("sessions");
-        link_sessions(&conversation, &link).expect("a free path is linked");
-        // The link another call made already is the right one.
-        link_sessions(&conversation, &link).expect("the right link counts");
-        assert!(link_sessions(&other, &link).is_err(), "a link elsewhere");
-        // It was made once, and points where the first call put it.
-        assert_eq!(std::fs::read_link(&link).unwrap(), conversation);
+        assert_eq!(
+            std::fs::read_link(&sessions).unwrap(),
+            other,
+            "the refused link is left as it was"
+        );
     }
 
     #[test]

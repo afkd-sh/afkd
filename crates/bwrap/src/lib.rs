@@ -1020,42 +1020,22 @@ mod tests {
     }
 
     #[test]
-    fn a_confiner_with_no_jail_plans_as_ever() {
+    fn a_jail_child_is_launched_with_nest_whatever_it_reaches() {
         let (_, network) = jail();
-        let policy = listed(network.clone());
-        let plan = confiner_plan(&policy);
-        assert!(plan.env.is_empty(), "{:?}", plan.env);
-        let mut head = vec![AFKD.to_owned(), "jail-net".to_owned()];
-        head.extend(network.to_args());
-        head.extend(["--".to_owned(), BWRAP.to_owned()]);
-        assert_eq!(plan.launcher[..head.len()], head);
-        assert_eq!(confiner(), confiner());
-        assert_ne!(confiner(), confiner().with_jail_net(jail().0));
-    }
-
-    #[test]
-    fn a_jail_child_with_a_list_nests_its_spawns() {
-        let (_, network) = jail();
-        let policy = listed(network);
-        let plan = confiner()
-            .confine_jail_child(&policy)
-            .expect("a policy confines");
-        assert_eq!(&plan.launcher[..3], [AFKD, "jail-net", "--nest"]);
-        // Only the flag differs from the ordinary plan.
-        let mut ordinary = confiner_plan(&policy).launcher;
-        ordinary.insert(2, "--nest".to_owned());
-        assert_eq!(plan.launcher, ordinary);
-        assert!(plan.env.is_empty(), "{:?}", plan.env);
-    }
-
-    #[test]
-    fn a_jail_child_that_reaches_nothing_is_launched_with_nest_too() {
-        let policy = resolved(&[("/usr", FsMode::ReadOnly)]);
-        let plan = confiner()
-            .confine_jail_child(&policy)
-            .expect("a policy confines");
-        assert_eq!(&plan.launcher[..4], [AFKD, "jail-net", "--nest", "--"]);
-        assert_eq!(plan.launcher[4], BWRAP);
+        for (label, policy) in [
+            ("a list", listed(network)),
+            ("nothing", resolved(&[("/usr", FsMode::ReadOnly)])),
+        ] {
+            let plan = confiner()
+                .confine_jail_child(&policy)
+                .expect("a policy confines");
+            // Only the flag differs from the ordinary plan.
+            let mut ordinary = confiner_plan(&policy).launcher;
+            ordinary.insert(2, "--nest".to_owned());
+            assert_eq!(plan.launcher, ordinary, "{label}");
+            assert_eq!(&plan.launcher[..3], [AFKD, "jail-net", "--nest"], "{label}");
+            assert!(plan.env.is_empty(), "{label}: {:?}", plan.env);
+        }
     }
 
     #[test]
@@ -1069,17 +1049,6 @@ mod tests {
         assert_eq!(plan, confiner.confine(&policy).expect("a policy confines"));
         assert_eq!(plan.launcher[0], BWRAP);
         assert!(!plan.launcher.iter().any(|arg| arg == "--nest"));
-    }
-
-    #[test]
-    fn confine_gives_no_nest_flag() {
-        let (_, network) = jail();
-        for policy in [listed(network), resolved(&[("/usr", FsMode::ReadOnly)])] {
-            assert!(
-                !launcher_for(&policy).iter().any(|arg| arg == "--nest"),
-                "{policy:?}"
-            );
-        }
     }
 
     #[test]
@@ -1275,6 +1244,7 @@ mod tests {
             resolved,
             BwrapConfiner::new(Some(PathBuf::from(AFKD)), None)
         );
+        assert_ne!(confiner(), confiner().with_jail_net(jail().0));
     }
 
     #[test]

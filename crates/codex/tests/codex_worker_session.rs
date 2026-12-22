@@ -429,6 +429,8 @@ fn run_until_stopped(
 fn a_stopped_resume_is_not_respawned() {
     // A stop that lands while the resume leg runs is no pruned conversation: the run ends
     // `NoReply`, spawns nothing cold (which no stop would bound), and leaves the live id.
+    // It is also the test that the engine's deadline reaches the child, which holds only
+    // because the worker spawns through the tracked process group.
     let dir = tempfile::TempDir::new().expect("tempdir");
     let log = dir.path().join("argv.log");
     let store = dir.path().join("codex-sessions.json");

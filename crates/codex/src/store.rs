@@ -163,25 +163,13 @@ mod tests {
     }
 
     #[test]
-    fn a_pathless_store_is_always_cold_and_writes_nothing() {
+    fn a_pathless_store_is_always_cold_and_has_no_conversation_dir() {
         // The `validate`/`doctor` build (and a home-less deploy): every lookup misses
         // and `record` is a no-op — never a fault, never a file.
         let store = SessionStore::at(None);
         store.record("svc/bot/card-42", "thread-1");
         assert_eq!(store.get("svc/bot/card-42"), None);
-    }
-
-    #[test]
-    fn a_pathless_store_has_no_conversation_dir_and_nothing_is_created() {
-        assert_eq!(
-            SessionStore::at(None).conversation_dir("svc/bot/card-42"),
-            None
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let (store, _) = store_at(dir.path());
-        let conversation = store.conversation_dir("svc/bot/card-42").unwrap();
-        assert!(!conversation.exists(), "the call only names the dir");
-        assert!(!dir.path().join(ROLLOUTS_DIR).exists());
+        assert_eq!(store.conversation_dir("svc/bot/card-42"), None);
     }
 
     #[test]
@@ -222,6 +210,10 @@ mod tests {
             conversation.parent(),
             Some(dir.path().join(ROLLOUTS_DIR).as_path())
         );
+        assert!(
+            !dir.path().join(ROLLOUTS_DIR).exists(),
+            "the call only names the dir"
+        );
         let leaf = conversation.file_name().unwrap().to_str().unwrap();
         assert_eq!(leaf.len(), 64, "{leaf}");
         assert!(
@@ -234,10 +226,14 @@ mod tests {
     #[test]
     fn two_live_stores_lose_no_entry() {
         // A config reload builds a second store over the file while runs on the first
-        // still record: the two must not interleave their writes.
+        // still record: the two must not interleave their writes. Nor may either write a
+        // map it cached over the other's entries, which is why the store is uncached:
+        // `first` records before and after the threads, so a cache fails here whatever
+        // order they ran in.
         let dir = tempfile::tempdir().unwrap();
         let (first, path) = store_at(dir.path());
         let second = SessionStore::at(Some(path.clone()));
+        first.record("svc/bot/card-before", "thread-before");
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 for i in 0..200 {
@@ -250,8 +246,16 @@ mod tests {
                 }
             });
         });
+        first.record("svc/bot/card-after", "thread-after");
         let map = read_map(&path);
-        assert_eq!(map.len(), 400, "every entry of both stores is kept");
+        assert_eq!(map.len(), 402, "every entry of both stores is kept");
+        for key in ["before", "after"] {
+            assert_eq!(
+                map.get(&format!("svc/bot/card-{key}")),
+                Some(&format!("thread-{key}")),
+                "the entry recorded {key} the threads"
+            );
+        }
         for i in 0..200 {
             assert_eq!(
                 map.get(&format!("svc/bot/card-a{i}")),
@@ -264,34 +268,5 @@ mod tests {
                 "the second store's entry {i}"
             );
         }
-    }
-
-    #[test]
-    fn a_concurrent_writers_entry_is_not_clobbered() {
-        // The read-modify-write contract, and the reason this store is uncached: B
-        // records behind A's back (the file gains an entry A never saw), then A
-        // records. Both entries must survive — a cached map would have written A's
-        // stale snapshot over B's entry.
-        let dir = tempfile::tempdir().unwrap();
-        let (a, path) = store_at(dir.path());
-        a.record("svc/bot/card-1", "thread-a");
-
-        let b = SessionStore::at(Some(path.clone()));
-        b.record("svc/bot/card-2", "thread-b");
-
-        a.record("svc/bot/card-3", "thread-c");
-        let map = read_map(&path);
-        assert_eq!(
-            map.get("svc/bot/card-1").map(String::as_str),
-            Some("thread-a")
-        );
-        assert_eq!(
-            map.get("svc/bot/card-2").map(String::as_str),
-            Some("thread-b")
-        );
-        assert_eq!(
-            map.get("svc/bot/card-3").map(String::as_str),
-            Some("thread-c")
-        );
     }
 }

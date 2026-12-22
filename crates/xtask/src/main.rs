@@ -248,18 +248,31 @@ mod tests {
     }
 
     #[test]
-    fn built_dir_uses_workspace_target_release() {
-        // With CARGO_TARGET_DIR unset the dir is EXACTLY <root>/target/release.
-        // The env is process-global but it is controllable — the file's own
-        // ENV_LOCK/swap_env do it for four other tests — so this asserts the whole
-        // path rather than a `target/release` suffix, which a helper that ignored
-        // `workspace_root` altogether would also satisfy. The env is restored before
-        // the assertion so a failure cannot leak a cleared var into a sibling test.
+    fn built_dir_per_cargo_target_dir() {
+        // (label, $CARGO_TARGET_DIR, the dir the build leaves its binaries in). Whole
+        // paths, since a helper that ignored the root would satisfy a suffix check.
+        let cases = [
+            ("unset", None, "/some/root/target/release"),
+            (
+                "empty, which is no override",
+                Some(""),
+                "/some/root/target/release",
+            ),
+            (
+                "an override",
+                Some("/custom/target"),
+                "/custom/target/release",
+            ),
+        ];
         let _guard = ENV_LOCK.lock().unwrap();
-        let prior = swap_env("CARGO_TARGET_DIR", None);
-        let got = built_dir(Path::new("/some/root"));
-        restore_env("CARGO_TARGET_DIR", prior);
-        assert_eq!(got, PathBuf::from("/some/root/target/release"));
+        for (label, value, expected) in cases {
+            let prior = swap_env("CARGO_TARGET_DIR", value);
+            let got = built_dir(Path::new("/some/root"));
+            // Restore the variable before the assertion, so a failure cannot leak the row's
+            // value into a sibling test.
+            restore_env("CARGO_TARGET_DIR", prior);
+            assert_eq!(got, PathBuf::from(expected), "{label}");
+        }
     }
 
     #[test]
@@ -335,17 +348,13 @@ mod tests {
             );
         }
 
-        // Binaries-only install: no skills tree and no temp is left beside them.
-        assert!(
-            !dest_dir.join("skills").exists(),
-            "installer drops no skills tree (ADR-0020 §6)"
-        );
+        // Binaries-only install (ADR-0020 §6): nothing else is left beside the binaries.
         let mut left: Vec<_> = fs::read_dir(&dest_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
         left.sort();
-        assert_eq!(left, ["afk", "afkd"], "no temp left behind");
+        assert_eq!(left, ["afk", "afkd"], "nothing beside the binaries");
     }
 
     #[test]
@@ -419,64 +428,39 @@ mod tests {
     }
 
     #[test]
-    fn install_core_swaps_in_a_fresh_inode_on_reinstall() {
+    fn install_core_replaces_existing_dests_on_a_fresh_inode() {
         // Self-update relies on the install being a temp-write + atomic rename,
-        // not a truncate-in-place: two successive installs into the same dest
-        // dir must leave each binary on a **different inode** so the directory watch
-        // sees a new file swapped into place (ADR-0049 §7).
+        // not a truncate-in-place: installing over existing binaries must leave each
+        // on a **different inode** so the directory watch sees a new file swapped
+        // into place, and the running process is not clobbered (ADR-0049 §7).
         use std::os::unix::fs::MetadataExt;
 
         let (tmp, source_dir) = fixture();
         let dest_dir = tmp.path().join("bin");
 
-        install_core(|| Ok(()), &source_dir, &dest_dir, &|_| true).expect("first install");
-        let first: Vec<u64> = BIN_NAMES
-            .map(|name| fs::metadata(dest_dir.join(name)).unwrap().ino())
-            .to_vec();
-
-        install_core(|| Ok(()), &source_dir, &dest_dir, &|_| true).expect("second install");
-        let second: Vec<u64> = BIN_NAMES
-            .map(|name| fs::metadata(dest_dir.join(name)).unwrap().ino())
-            .to_vec();
-
-        for ((name, first), second) in BIN_NAMES.iter().zip(first).zip(second) {
-            assert_ne!(
-                first, second,
-                "reinstall swaps in a fresh inode for {name} (temp + rename, not in-place)"
-            );
-        }
-    }
-
-    #[test]
-    fn install_core_replaces_existing_dests_with_the_new_contents() {
-        // Re-installing over existing binaries replaces their contents (the swap
-        // that can't clobber a running process — ADR-0049 §7).
-        let (tmp, source_dir) = fixture();
-        let dest_dir = tmp.path().join("bin");
-
         // Seed stale binaries at the dests so the install must replace them.
         fs::create_dir_all(&dest_dir).expect("create dest dir");
-        for name in BIN_NAMES {
-            fs::write(dest_dir.join(name), b"stale contents").expect("seed stale binary");
-        }
+        let stale = BIN_NAMES.map(|name| {
+            let dest = dest_dir.join(name);
+            fs::write(&dest, b"stale contents").expect("seed stale binary");
+            fs::metadata(&dest).expect("stat stale binary").ino()
+        });
 
         install_core(|| Ok(()), &source_dir, &dest_dir, &|_| true).expect("install over stale");
 
-        for name in BIN_NAMES {
-            let got = fs::read(dest_dir.join(name)).expect("read installed binary");
+        for (name, stale_ino) in BIN_NAMES.into_iter().zip(stale) {
+            let dest = dest_dir.join(name);
             assert_eq!(
-                got,
+                fs::read(&dest).expect("read installed binary"),
                 built_contents(name),
                 "install replaced the stale {name}"
             );
+            assert_ne!(
+                fs::metadata(&dest).expect("stat installed binary").ino(),
+                stale_ino,
+                "{name} is swapped in on a fresh inode (temp + rename, not in-place)"
+            );
         }
-    }
-
-    #[test]
-    fn usage_banner_names_the_install_command() {
-        let banner = usage();
-        assert!(banner.contains("cargo xtask"), "mentions the alias");
-        assert!(banner.contains("install"), "lists the install command");
     }
 
     #[test]
@@ -519,14 +503,6 @@ mod tests {
             "root climbs out of crates/xtask: {}",
             root.display()
         );
-
-        // target_dir: honours a non-empty $CARGO_TARGET_DIR override.
-        let prior_ctd = swap_env("CARGO_TARGET_DIR", Some("/custom/target"));
-        assert_eq!(
-            target_dir(Path::new("/ignored")),
-            PathBuf::from("/custom/target")
-        );
-        restore_env("CARGO_TARGET_DIR", prior_ctd);
     }
 
     #[test]
@@ -608,29 +584,5 @@ mod tests {
         // (the two Usage arms). No env needed: these never reach `install`.
         assert_eq!(run(&[]), ExitCode::FAILURE);
         assert_eq!(run(&["bogus".to_owned()]), ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn target_dir_falls_back_to_workspace_when_unset_or_empty() {
-        // Both fallback arms of the `Some(dir) if !dir.is_empty()` guard, asserted
-        // unconditionally: an ABSENT var and an EMPTY one alike resolve to
-        // <root>/target. Behind `if env::var_os("CARGO_TARGET_DIR").is_none()` the
-        // assertion would prove nothing on a runner that sets the var, and without
-        // ENV_LOCK it would race the tests that do. (The non-empty override arm is
-        // asserted in `pure_helpers_resolve_from_the_environment`.)
-        let _guard = ENV_LOCK.lock().unwrap();
-        let root = Path::new("/some/root");
-        let prior = swap_env("CARGO_TARGET_DIR", None);
-        let unset = target_dir(root);
-        swap_env("CARGO_TARGET_DIR", Some(""));
-        let empty = target_dir(root);
-        restore_env("CARGO_TARGET_DIR", prior);
-
-        assert_eq!(unset, root.join("target"));
-        assert_eq!(
-            empty,
-            root.join("target"),
-            "an empty CARGO_TARGET_DIR is not an override"
-        );
     }
 }

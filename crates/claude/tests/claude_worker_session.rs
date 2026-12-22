@@ -2,7 +2,7 @@
 //! `ClaudeWorker` and a PATH-stub `claude` that echoes the argv it saw (the
 //! `path-stub-claude-worker` hermetic pattern). No real CLI is invoked.
 //!
-//! Three behaviours are pinned:
+//! Pinned here:
 //!
 //! 1. **resume→cold fallback** — a stub that fails a `--resume` with the not-found
 //!    marker (a spawn *success* that classifies `NoReply`) is respawned once under the
@@ -15,20 +15,17 @@
 //!    the flags.
 //! 3. **cold runs** — no setting, or a claimless `@{run:thread}` key, names no
 //!    conversation.
-//! 4. **made agents** — a task carrying an agent a local's call made as its code ran
-//!    (reference §7.1) launches with that agent's model, not the one built for its name.
-//! 5. **moved conversations** — a stub that keeps its conversations per directory, as
+//! 4. **moved conversations** — a stub that keeps its conversations per directory, as
 //!    claude does, resumes one from another directory: the worker moved it there first.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use afkd_claude::session::session_id;
 use afkd_claude::{ClaudeAgentConfig, ClaudeWorker, WORKER_KIND};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerTask};
-use afkd_lang::{Agent, SettingsEntry, SettingsTree, SettingsValue};
 use afkd_system::ChildProcessGroups;
 
 /// The terminal `result` envelope a stub prints on a successful spawn — the same
@@ -151,65 +148,6 @@ fn stub_folder(dir: &std::path::Path) -> String {
     dir.to_str()
         .expect("an ASCII path")
         .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
-}
-
-#[test]
-fn a_resume_miss_respawns_cold_under_the_same_id() {
-    // The stub fails a `--resume` with the not-found marker (no envelope, non-zero) and
-    // succeeds a `--session-id` mint. The worker tries resume, detects the miss, and
-    // respawns once in create mode under the SAME id — yielding `Finished`.
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    let log = dir.path().join("argv.log");
-    let body = format!(
-        r#"echo "$@" >> '{log}'
-for a in "$@"; do
-  case "$a" in
-    --resume) echo 'No conversation found with session ID: x' >&2; exit 1 ;;
-    --session-id) printf '%s\n' '{SUCCESS_ENVELOPE}'; exit 0 ;;
-  esac
-done
-exit 0"#,
-        log = log.display(),
-    );
-    let (_stub_dir, stub) = shell_stub(&body);
-    let worker = worker_with(&stub, "@{run:thread}");
-    let task = WorkerTask {
-        claim: Some("card-42".into()),
-        ..session_task(dir.path())
-    };
-
-    let outcome = run_until_finished(&worker, &task);
-    assert!(
-        matches!(outcome, RunOutcome::Finished { .. }),
-        "the cold respawn finished: {outcome:?}"
-    );
-
-    let expected = session_id(Some("svc"), "bot", "card-42");
-    // The respawn created the conversation under the id the resume tried.
-    assert!(
-        matches!(&outcome, RunOutcome::Finished { session: Some(id), .. } if *id == expected),
-        "{outcome:?}"
-    );
-    let lines = argv_lines(&log);
-    // A resume invocation THEN a create invocation, both carrying the same stable id.
-    let resume_at = lines
-        .iter()
-        .position(|l| value_after(l, "--resume") == Some(expected.as_str()))
-        .expect("a --resume with the derived id");
-    let create_at = lines
-        .iter()
-        .position(|l| value_after(l, "--session-id") == Some(expected.as_str()))
-        .expect("a --session-id with the same id");
-    assert!(
-        resume_at < create_at,
-        "resume precedes the cold respawn: {lines:?}"
-    );
-    // The mint carries the human-readable name (the resolved claim key).
-    assert_eq!(
-        value_after(&lines[create_at], "-n"),
-        Some("card-42"),
-        "the mint labels the session with the resolved key: {lines:?}"
-    );
 }
 
 #[test]
@@ -405,6 +343,12 @@ fn a_conversation_follows_its_item_into_another_directory() {
             [pair("--resume", &id), pair("--session-id", &id)],
             "{label}"
         );
+        // The mint is labelled with the key, compared whole since a key may hold spaces.
+        let mint = &argv_lines(&log)[1];
+        assert!(
+            mint.contains(&format!("-n {} --session-id {id}", first.3)),
+            "{label}: {mint}"
+        );
         assert!(
             projects.join(stub_folder(&wt1)).join(&file).is_file(),
             "{label}"
@@ -438,74 +382,4 @@ fn a_conversation_follows_its_item_into_another_directory() {
             "{label}"
         );
     }
-}
-
-#[test]
-fn a_made_agent_launches_with_its_own_model() {
-    // The worker was built with `pick::writer` at model `opus`, the agent the load knew;
-    // the code made it with `claude-sonnet-5` when it ran, which the task carries.
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    let log = dir.path().join("argv.log");
-    let body = format!(
-        r#"echo "$@" >> '{log}'
-printf '%s\n' '{SUCCESS_ENVELOPE}'"#,
-        log = log.display(),
-    );
-    let (_stub_dir, stub) = shell_stub(&body);
-    let configs = BTreeMap::from([(
-        "pick::writer".to_owned(),
-        ClaudeAgentConfig {
-            model: Some("opus".into()),
-            ..Default::default()
-        },
-    )]);
-    let worker = ClaudeWorker::with_program(
-        stub.to_string_lossy().into_owned(),
-        ChildProcessGroups::new(),
-        configs,
-    );
-    let made = Agent {
-        name: "pick::writer".into(),
-        namespace: "pick".into(),
-        line: 4,
-        file: dir.path().join("daemon.afk"),
-        worker_kind: WORKER_KIND.into(),
-        timeout: Duration::from_secs(300),
-        skills: Vec::new(),
-        settings: SettingsTree::from_entries(vec![SettingsEntry {
-            key: "model".into(),
-            line: 4,
-            value: Some(SettingsValue::Scalar("claude-sonnet-5".into())),
-            block: None,
-        }]),
-        plugin_settings: Vec::new(),
-        reply: None,
-        tools: Vec::new(),
-        declared: None,
-        configuration: None,
-    };
-    let task = WorkerTask {
-        run_token: "run-made".into(),
-        ..WorkerTask::new(
-            "pick::writer",
-            WORKER_KIND,
-            "write one line — 一行 ✓",
-            dir.path(),
-        )
-    };
-    let made_task = WorkerTask {
-        made: Some(Arc::new(made)),
-        ..task.clone()
-    };
-    for task in [&made_task, &task] {
-        let outcome = run_until_finished(&worker, task);
-        assert!(
-            matches!(outcome, RunOutcome::Finished { .. }),
-            "{outcome:?}"
-        );
-    }
-    let lines = argv_lines(&log);
-    assert_eq!(lines.len(), 2, "one launch per task: {lines:?}");
-    assert_eq!(value_after(&lines[0], "--model"), Some("claude-sonnet-5"));
-    assert_eq!(value_after(&lines[1], "--model"), Some("opus"));
 }

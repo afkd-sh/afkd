@@ -999,17 +999,11 @@ mod tests {
     const STREAM_INIT: &str = r#"{"type":"system","subtype":"init"}"#;
     const STREAM_TEXT: &str =
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"thinking"}]}}"#;
-    const STREAM_TOOL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo check"}}]}}"#;
-    /// A `tool_result` event whose `content` carries embedded `\n` escapes (the
-    /// `tool result:` / `167-` grep-dump symptom shape). serde un-escapes them to real
-    /// newlines, so the decoded body spans several physical lines — pinning that the
-    /// source prefix lands on **every** line, not just the head.
-    const STREAM_TOOL_RESULT: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"167-a\n168-b\n169-c"}]}}"#;
     /// A `tool_use`/`tool_result` pair sharing an `id` — the join the trace correlator
     /// pairs into one `Tool` node (ADR-0068). A `Bash` call whose two-line result body
     /// sizes the node's `OUT`.
-    const STREAM_TOOL_USE_ID: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"cargo check"}}]}}"#;
-    const STREAM_TOOL_RESULT_ID: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","is_error":false,"content":"line one\nline two"}]}}"#;
+    const STREAM_TOOL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"cargo check"}}]}}"#;
+    const STREAM_TOOL_RESULT: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","is_error":false,"content":"line one\nline two"}]}}"#;
 
     /// A claude worker launching `script` in place of the real CLI.
     fn stub_worker(script: &std::path::Path) -> ClaudeWorker {
@@ -1132,7 +1126,7 @@ mod tests {
         // streamed as it came, source-tagged, in order (per line, not buffered to exit);
         // stderr is streamed raw with the `:err` tag; and the result envelope still
         // classifies `Finished`.
-        use afkd_engine::trace::{NodeKind, TraceEvent, TraceHandle};
+        use afkd_engine::trace::{NodeKind, OutSize, TraceEvent, TraceHandle, TraceNode};
 
         let (dir, script) = shell_stub(&format!(
             "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TEXT}' '{STREAM_TOOL}' '{STREAM_TOOL_RESULT}' 'warning: ✗ 日本 retrying' '{SUCCESS_ENVELOPE}'\necho oops 1>&2"
@@ -1178,7 +1172,7 @@ mod tests {
             "only the line that is not a frame is written: {seen:?}"
         );
         // (a′) What the frames said and did reached the trace instead: the text as `Said`
-        // under the agent's node, the tool call as a node under it.
+        // under the agent's node, the tool call as one node under it.
         let events = rec.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert!(
             events.contains(&TraceEvent::Said {
@@ -1187,15 +1181,29 @@ mod tests {
             }),
             "{events:?}"
         );
-        assert!(
-            events.iter().any(|ev| matches!(
-                ev,
-                TraceEvent::Opened { node, .. }
-                    if node.kind == NodeKind::Tool && node.label == "Bash"
-                        && node.detail == "cargo check" && node.parent == Some(7)
-            )),
-            "{events:?}"
-        );
+        let tool_nodes: Vec<&TraceNode> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Tool => Some(node),
+                _ => None,
+            })
+            .collect();
+        let [tool] = tool_nodes[..] else {
+            panic!("one tool node opened: {events:?}");
+        };
+        assert_eq!(tool.parent, Some(7));
+        assert_eq!(tool.label, "Bash");
+        assert_eq!(tool.detail, "cargo check");
+        // The result is paired with its call by id, closing the node once and sizing
+        // `OUT` from the two-line body.
+        let closes: Vec<_> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Closed { id, out, .. } if *id == tool.id => Some(*out),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closes, vec![Some(OutSize::Lines(2))], "{events:?}");
         // (b) the stderr line WAS streamed raw with the `:err` source tag.
         assert!(
             seen.iter().any(|(s, l)| *s == LogStream::Stderr
@@ -1223,86 +1231,6 @@ mod tests {
                 "input {input:?} should split into two prefixed lines, no spurious empty",
             );
         }
-    }
-
-    #[test]
-    fn tool_calls_project_trace_nodes_parented_to_the_agent() {
-        // Observed in-process end-to-end: the REAL `ClaudeWorker` drives a
-        // PATH-stub `claude` (the hermetic e2e pattern) emitting a scripted
-        // `tool_use`/`tool_result` pair, with a recording `TraceSink` on the task's
-        // trace handle. The correlator projects the pair into one `Tool` node
-        // parented to the AGENT node, labelled by the tool, and closed by id with the
-        // result body's size — the structural correlation the name promises.
-        use afkd_engine::trace::{
-            NodeKind, NodeStatus, TraceEvent, TraceHandle, TraceNode, TraceSink,
-        };
-
-        let (dir, script) = shell_stub(&format!(
-            "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TOOL_USE_ID}' '{STREAM_TOOL_RESULT_ID}' '{SUCCESS_ENVELOPE}'"
-        ));
-        let worker = ClaudeWorker::with_program(
-            script.to_string_lossy().into_owned(),
-            ChildProcessGroups::new(),
-            BTreeMap::new(),
-        );
-
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
-        let handle = TraceHandle::new(
-            Arc::clone(&rec) as Arc<dyn TraceSink>,
-            "svc",
-            Arc::new(afkd_system::SystemLogClock::default()),
-        );
-        // Open the `Agent` node the interpreter's `run_agent` bracket would, drawing its
-        // id from the SAME handle so the tool node ids continue the one per-service
-        // sequence — then hand the node id to the task as the tool nodes' parent.
-        let agent_id = handle.opened(None, NodeKind::Agent, "planner".into(), String::new());
-        let task = WorkerTask {
-            run_token: "run-trace".into(),
-            trace: Some(handle.clone()),
-            trace_parent: Some(agent_id),
-            ..WorkerTask::new("planner", "claude", "go", dir.path())
-        };
-
-        let outcome = run_until_launched(&worker, &task);
-        handle.closed(agent_id, NodeStatus::Ok, 0, None, None, None, None);
-        assert!(matches!(outcome, RunOutcome::Finished { .. }));
-
-        let events = rec.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // Exactly one `Tool` node opened, parented UNDER the agent node.
-        let tool_nodes: Vec<&TraceNode> = events
-            .iter()
-            .filter_map(|e| match e {
-                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Tool => Some(node),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(tool_nodes.len(), 1, "one tool node opened: {events:?}");
-        assert_eq!(
-            tool_nodes[0].parent,
-            Some(agent_id),
-            "the tool node parents onto the agent node"
-        );
-        assert_eq!(tool_nodes[0].label, "Bash");
-        let tool_id = tool_nodes[0].id;
-
-        // Its close is paired BY ID (not by position) and sizes `OUT` from the
-        // two-line result body — exactly once. No wall-clock comparison between the
-        // tool and agent spans: both are measured in one process off the same clock,
-        // so any ordering between them is a timing bet (one would hold only because the
-        // stub sleeps), and the correlation this test is named for is
-        // proven structurally by the parenting and the id pairing.
-        let closes: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                TraceEvent::Closed { id, out, .. } if *id == tool_id => Some(*out),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            closes,
-            vec![Some(afkd_engine::trace::OutSize::Lines(2))],
-            "the tool node closes once, by id, sized from the result body: {events:?}",
-        );
     }
 
     #[test]
@@ -1512,67 +1440,45 @@ done"#,
         ))
     }
 
-    /// Runs a session task with one message queued before launch against `stub`, with the
-    /// config dir inside `dir` so the conversation move stays hermetic. Returns the outcome
-    /// and what is left in the inbox.
-    fn run_session_with_queued_message(
-        stub: &std::path::Path,
-        dir: &std::path::Path,
-    ) -> (RunOutcome, Vec<String>) {
-        let worker = ClaudeWorker::with_program(
-            stub.to_string_lossy().into_owned(),
-            ChildProcessGroups::new(),
-            BTreeMap::new(),
-        );
-        let (task, queue) = streamed_task(dir, "do the thing");
-        let task = WorkerTask {
-            session: Some("k".into()),
-            extra_env: BTreeMap::from([(
-                "CLAUDE_CONFIG_DIR".to_owned(),
-                dir.join("config").to_string_lossy().into_owned(),
-            )]),
-            ..task
-        };
-        queue.push("queued before launch");
-        let outcome = run_until_launched(&worker, &task);
-        (outcome, queue.drain())
-    }
-
-    /// The missed `--resume` spawn's pump took the queued message, and the create-mode
-    /// retry that answers the run still hears it, after the prompt.
+    /// A message queued before launch reaches the call that answers the run once, after
+    /// the prompt. On a miss the `--resume` spawn's pump took it, and the create-mode retry
+    /// still hears it; on a hit nothing is carried over.
     #[test]
-    fn a_resume_miss_hands_its_queued_messages_to_the_create_spawn() {
-        let recdir = tempfile::TempDir::new().unwrap();
-        let record = recdir.path().join("frames.jsonl");
-        let (_stub_dir, stub) = resume_miss_stub(&record);
-        let (outcome, left) = run_session_with_queued_message(&stub, recdir.path());
-        assert!(
-            matches!(outcome, RunOutcome::Finished { .. }),
-            "{outcome:?}"
-        );
-        assert_eq!(
-            recorded(&record),
-            vec!["do the thing".to_owned(), "queued before launch".to_owned()],
-        );
-        assert_eq!(left, Vec::<String>::new());
-    }
+    fn a_queued_message_is_heard_once_whether_the_resume_hits_or_misses() {
+        type StubMaker = fn(&std::path::Path) -> (tempfile::TempDir, std::path::PathBuf);
+        let rows: [(&str, StubMaker); 2] = [
+            ("a resume miss", resume_miss_stub),
+            ("a resume hit", streaming_stub),
+        ];
+        for (label, make_stub) in rows {
+            let recdir = tempfile::TempDir::new().unwrap();
+            let record = recdir.path().join("frames.jsonl");
+            let (_stub_dir, stub) = make_stub(&record);
+            let (task, queue) = streamed_task(recdir.path(), "do the thing");
+            // The config dir inside the row's own dir keeps the conversation move hermetic.
+            let task = WorkerTask {
+                session: Some("k".into()),
+                extra_env: BTreeMap::from([(
+                    "CLAUDE_CONFIG_DIR".to_owned(),
+                    recdir.path().join("config").to_string_lossy().into_owned(),
+                )]),
+                ..task
+            };
+            queue.push("queued before launch");
 
-    /// A resume that hits delivers the queued message once: nothing is carried over.
-    #[test]
-    fn a_resume_hit_delivers_its_queued_message_once() {
-        let recdir = tempfile::TempDir::new().unwrap();
-        let record = recdir.path().join("frames.jsonl");
-        let (_stub_dir, stub) = streaming_stub(&record);
-        let (outcome, left) = run_session_with_queued_message(&stub, recdir.path());
-        assert!(
-            matches!(outcome, RunOutcome::Finished { .. }),
-            "{outcome:?}"
-        );
-        assert_eq!(
-            recorded(&record),
-            vec!["do the thing".to_owned(), "queued before launch".to_owned()],
-        );
-        assert_eq!(left, Vec::<String>::new());
+            let outcome = run_until_launched(&stub_worker(&stub), &task);
+
+            assert!(
+                matches!(outcome, RunOutcome::Finished { .. }),
+                "{label}: {outcome:?}"
+            );
+            assert_eq!(
+                recorded(&record),
+                vec!["do the thing".to_owned(), "queued before launch".to_owned()],
+                "{label}"
+            );
+            assert_eq!(queue.drain(), Vec::<String>::new(), "{label}");
+        }
     }
 
     /// A run with no inbox takes the positional path unchanged: nothing is written to
