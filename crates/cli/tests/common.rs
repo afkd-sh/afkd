@@ -684,7 +684,7 @@ pub(crate) fn drain_exited_pty(master: BorrowedFd<'_>, mut on_bytes: impl FnMut(
 /// ([`spawn_captured`]): wide enough that the list's `Service`/`State`/`Trigger` columns
 /// render in full, so content assertions are never defeated by truncation. The
 /// `vt100::Parser` is sized to the same grid. A test that needs a different terminal
-/// width (e.g. the narrow-column layout) reaches for [`spawn_captured_sized`].
+/// width (e.g. the footer at 40 columns) reaches for [`spawn_captured_sized`].
 const CAPTURE_ROWS: u16 = 40;
 const CAPTURE_COLS: u16 = 100;
 
@@ -939,9 +939,7 @@ pub(crate) fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
 
 /// Like [`spawn_captured`], but sets each `(name, value)` in `extra_env` on the child in
 /// addition to the pinned `HOME` — the frame-capturing counterpart of
-/// [`spawn_headless_with_env`]. The quit-drain test uses it to lead the child's `PATH` with a
-/// stub `claude`, so a `run_agent` run parks in flight while the drain frame is captured.
-/// [`spawn_captured`] delegates here with an empty slice.
+/// [`spawn_headless_with_env`]. [`spawn_captured`] delegates here with an empty slice.
 pub(crate) fn spawn_captured_with_env(
     dir: &Path,
     args: &[&str],
@@ -953,8 +951,8 @@ pub(crate) fn spawn_captured_with_env(
 /// Like [`spawn_captured_with_env`], but on a `cols`×`rows` PTY instead of the pinned
 /// default grid. The `vt100::Parser` is sized to match, so `screen()` reconstructs the
 /// same geometry the child laid its frame out against — which is what lets a test observe
-/// a *width-dependent* layout (the list hides its `Runs`/`Errors` columns on a narrow
-/// terminal) end-to-end rather than only through a `TestBackend`. The terminal answers a
+/// a *width-dependent* layout (the footer drops keys from the right at 40 columns)
+/// end-to-end rather than only through a `TestBackend`. The terminal answers a
 /// background query with [`DARK_BACKGROUND`], so a 24-bit client wears the night look.
 pub(crate) fn spawn_captured_sized(
     dir: &Path,

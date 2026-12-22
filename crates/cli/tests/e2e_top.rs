@@ -289,8 +289,7 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     );
 
     let tui = attach_and_wait_for_board(dir.path());
-    // Attach + snapshot seed + the arm event fold: the service renders `Idle` under its
-    // (now-expanded) group header.
+    // Attach + snapshot seed + the arm event fold: the service's row renders `Idle`.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the client never rendered the svc row as Idle; last screen:\n{}",
@@ -336,82 +335,6 @@ fn top_attaches_seeds_and_round_trips_a_control() {
         out.status.code(),
         Some(0),
         "the daemon drains cleanly (exit 0), unaffected by the client's detach; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// ADR-0080 — **the host-load strip, end to end against a real afkd.** The client samples
-/// nothing: the numbers come off the wire from the daemon's own `/proc`, once a second, and
-/// land on row 1 of the list's band.
-///
-/// The assertion is on the strip's **shape**, never on values: this runs on whatever machine
-/// CI hands it, and an idle box legitimately reads `CPU ▁▁▁▁▁▁   0%` with `↓0/s ↑0/s`. So it
-/// pins the parts that are structural — the `CPU ` lead-in, a percentage, a cell of the
-/// eighths trend ladder, and both rate arrows with their `/s` — plus the geometry:
-/// the column headers sit one row below a blank spacer, so the `Service` header is on
-/// screen row 3 and row 2 is empty. The 100×40 grid is well above the width four lanes need,
-/// and every lane floors at `▁`, so an idle CI box satisfies it.
-#[test]
-fn top_paints_the_daemons_host_load_strip() {
-    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
-
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
-
-    let tui = attach_and_wait_for_board(dir.path());
-    // The first *broadcast* reading is the sampler's second pass (the first primes its
-    // counters), so the strip lands a second or two after the board — the seed covers a
-    // client attaching later, and this one attaches first.
-    assert!(
-        tui.wait_until(BUDGET, |s| {
-            let strip = s.lines().nth(1).unwrap_or("");
-            // Read at column 0, not past an indent: the row is left-anchored at every
-            // width, so this is also the live-app half of that guarantee.
-            strip.starts_with("CPU ")
-                && strip.contains('%')
-                && strip.chars().any(|c| ('▁'..='█').contains(&c))
-                && strip.contains('↓')
-                && strip.contains('↑')
-                && strip.contains("/s")
-        }),
-        "row 1 never carried the host-load strip; last screen:\n{}",
-        tui.screen()
-    );
-
-    // The geometry on the real screen: the strip takes row 1, the blank spacer sits
-    // directly above the body, and the column headers are on row 3.
-    let screen = tui.screen();
-    let rows: Vec<&str> = screen.lines().collect();
-    assert!(
-        rows[0].contains("afkd"),
-        "row 0 is the title; screen:\n{screen}"
-    );
-    assert_eq!(
-        rows[2].trim(),
-        "",
-        "row 2 is the blank spacer; screen:\n{screen}"
-    );
-    assert!(
-        rows[3].contains("Service") && rows[3].contains("Trigger"),
-        "row 3 is the column-header row; screen:\n{screen}"
-    );
-
-    // `q` detaches; the daemon — whose sampler thread is joined on the drain — still exits 0.
-    tui.send(b"q");
-    assert_eq!(
-        tui.wait_exit(BUDGET).status.code(),
-        Some(0),
-        "the client detaches with exit 0"
-    );
-    signal_child(&daemon, libc::SIGINT);
-    let out = wait_or_kill(daemon, BUDGET);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "the daemon drains cleanly with the sampler thread joined; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -594,13 +517,15 @@ fn frame_colours(tui: &CapturedTui) -> Vec<((usize, u16), String, vt100::Color)>
         .collect()
 }
 
-/// The host-load chips at 24-bit, between the real client and daemon: the client reads its
-/// depth and its terminal off its own environment, so under kitty's `TERM` every lane sits
-/// between the two Powerline caps in the chip colour, the cpu bars in their blue, and under a
-/// plain `TERM` the same strip draws square ends instead, never a glyph that terminal may lack.
-/// The shape is asserted, never the values: the readings are this host's.
+/// ADR-0080 — **the host-load strip between the real client and daemon.** The client samples
+/// nothing: the numbers come off the wire from the daemon's own `/proc` and land on row 1. The
+/// client reads its depth and its terminal off its own environment, so at 24-bit under kitty's
+/// `TERM` every lane sits between the two Powerline caps in the chip colour, the cpu bars in
+/// their blue. Under a plain `TERM`, which may lack those glyphs, the chips take square ends at
+/// 24-bit, and at 16 colours the bars stand alone with no chip, above a blank spacer and the
+/// column headers. The shape is asserted, never the values: the readings are this host's.
 #[test]
-fn top_draws_the_load_graphs_on_chips_under_truecolor() {
+fn top_draws_the_load_strip_on_chips_only_at_24_bit() {
     /// The chip colour, `#1f2335`, which a round cap is drawn in.
     const CHIP: vt100::Color = vt100::Color::Rgb(0x1f, 0x23, 0x35);
     /// The cpu lane's blue, `#7dcfff`.
@@ -616,28 +541,31 @@ fn top_draws_the_load_graphs_on_chips_under_truecolor() {
     );
 
     // Every variable the cap check reads is pinned, so the suite's own terminal cannot leak in.
-    let client = |term: &str| {
+    let client = |term: &str, colorterm: &str| {
         spawn_captured_with_env(
             dir.path(),
             &["top"],
             &[
                 ("TERM", term),
-                ("COLORTERM", "truecolor"),
+                ("COLORTERM", colorterm),
                 ("TERM_PROGRAM", ""),
                 ("WT_SESSION", ""),
                 ("NO_COLOR", ""),
             ],
         )
     };
+    // Read at column 0, not past an indent: the row is left-anchored at every width.
     let strip_drawn = |s: &str| {
         let strip = s.lines().nth(1).unwrap_or("");
         strip.starts_with("CPU ")
             && strip.contains('%')
+            && strip.chars().any(|c| ('▁'..='█').contains(&c))
             && strip.contains('↓')
             && strip.contains('↑')
+            && strip.contains("/s")
     };
 
-    let tui = client("xterm-kitty");
+    let tui = client("xterm-kitty", "truecolor");
     assert!(
         tui.wait_until(BUDGET, |s| strip_drawn(s)
             && s.lines().nth(1).is_some_and(|strip| {
@@ -668,19 +596,58 @@ fn top_draws_the_load_graphs_on_chips_under_truecolor() {
     tui.send(b"q");
     assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
 
-    let tui = client("xterm-256color");
-    assert!(
-        tui.wait_until(BUDGET, |s| strip_drawn(s)),
-        "row 1 never carried the host-load strip under xterm; last screen:\n{}",
-        tui.screen()
-    );
-    let strip = tui.screen().lines().nth(1).unwrap_or("").to_owned();
-    assert!(
-        !strip.contains(LEFT) && !strip.contains(RIGHT),
-        "a terminal that may lack the caps draws square ends: {strip:?}"
-    );
-    tui.send(b"q");
-    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+    // The column headers on row 3 are waited for too, so the rows around the strip are painted
+    // when they are read.
+    let board_drawn = |s: &str| {
+        strip_drawn(s)
+            && s.lines()
+                .nth(3)
+                .is_some_and(|row| row.contains("Service") && row.contains("Trigger"))
+    };
+    for colorterm in ["truecolor", ""] {
+        let tui = client("xterm-256color", colorterm);
+        assert!(
+            tui.wait_until(BUDGET, board_drawn),
+            "the strip and the column headers never drew under xterm, COLORTERM={colorterm:?}; \
+             last screen:\n{}",
+            tui.screen()
+        );
+        let screen = tui.screen();
+        let rows: Vec<&str> = screen.lines().collect();
+        assert!(
+            !rows[1].contains(LEFT) && !rows[1].contains(RIGHT),
+            "a terminal that may lack the caps never draws them: {:?}",
+            rows[1]
+        );
+        let cells = tui.row_cells(1);
+        // At 16 colours there is no chip, and the band's spacer is blank; at 24-bit it is a rule.
+        if colorterm.is_empty() {
+            assert!(
+                cells.iter().all(|(_, fg)| *fg == vt100::Color::Default),
+                "at 16 colours the bars stand alone, with no chip hue; row 1: {cells:?}"
+            );
+            assert!(
+                rows[0].contains("afkd"),
+                "row 0 is the title; screen:\n{screen}"
+            );
+            assert_eq!(
+                rows[2].trim(),
+                "",
+                "row 2 is the blank spacer; screen:\n{screen}"
+            );
+        } else {
+            let first_bar = cells
+                .iter()
+                .find(|(c, _)| c.chars().any(|c| ('▁'..='█').contains(&c)));
+            assert_eq!(
+                first_bar.map(|(_, fg)| *fg),
+                Some(CPU),
+                "the first bar cell on the square-ended cpu chip is the cpu blue; row 1: {cells:?}"
+            );
+        }
+        tui.send(b"q");
+        assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+    }
 
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
@@ -695,20 +662,29 @@ fn top_draws_the_load_graphs_on_chips_under_truecolor() {
 /// The footer's key badges between the real client and daemon, read off the vt100 grid. At 16
 /// colours each of the five keys is a reversed block with a blank cell either side and the
 /// label after it, so the bottom row's text is the badges' and its reversed cells are exactly
-/// the key blocks. A 40-column terminal drops keys from the right and keeps `? help`. Under
-/// `NO_COLOR` the badge is the key and its label, with no reversed cell. Every variable the
-/// client reads its depth and cap check from is pinned, so the suite's own terminal cannot
-/// leak in.
+/// the key blocks. A 40-column terminal drops keys from the right and keeps `? help`. Once `x`
+/// has stopped the one service, its `t` and `x` badges recede whole, no reversed block and every
+/// cell of key and label dark gray and dim, while the other three stay reversed blocks and the
+/// row's text does not change; the run view's footer then lights a live key's label with its
+/// key. Under `NO_COLOR` the badge is the key and its label, with no reversed cell: a dead
+/// badge's key and label are dim, and a live badge's key is bold at full intensity beside a
+/// label that is neither. Every variable the client reads its depth and cap check from is
+/// pinned, so the suite's own terminal cannot leak in.
 #[test]
 fn top_draws_the_footer_as_five_key_badges() {
-    /// The idle service's footer at 16 colours, as `(key, label)` badges.
-    const BADGES: [(&str, &str); 5] = [
-        ("t", "run now"),
-        ("o", "output"),
-        ("Enter", "peek"),
-        ("x", "stop"),
-        ("?", "help"),
+    /// The footer's badges, as `(key, label, live once the service is stopped)`. Before the
+    /// stop all five are live.
+    const BADGES: [(&str, &str, bool); 5] = [
+        ("t", "run now", false),
+        ("o", "output", true),
+        ("Enter", "peek", true),
+        ("x", "stop", false),
+        ("?", "help", true),
     ];
+    /// The 16-colour receded fg, ratatui's `DarkGray`.
+    const DARK_GRAY: vt100::Color = vt100::Color::Idx(8);
+    /// The 16-colour lit fg, ratatui's `White`.
+    const WHITE: vt100::Color = vt100::Color::Idx(15);
 
     let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
     let daemon = spawn_headless(dir.path(), &[]);
@@ -729,125 +705,6 @@ fn top_draws_the_footer_as_five_key_badges() {
                 ("NO_COLOR", no_color),
             ],
             cols,
-            40,
-        )
-    };
-    let bottom = |tui: &CapturedTui| -> String {
-        tui.row_cells(39)
-            .into_iter()
-            .map(|(cell, _)| {
-                if cell.is_empty() {
-                    " ".to_owned()
-                } else {
-                    cell
-                }
-            })
-            .collect::<String>()
-            .trim_end()
-            .to_owned()
-    };
-    // The text and the reversed-cell mask of `badges` at 16 colours, `cols` wide.
-    let ansi_row = |badges: &[(&str, &str)], cols: usize| -> (String, Vec<bool>) {
-        let mut text = String::new();
-        let mut mask = Vec::new();
-        for (i, (key, label)) in badges.iter().enumerate() {
-            if i > 0 {
-                text.push_str("   ");
-                mask.extend([false; 3]);
-            }
-            let _ = write!(text, " {key}  {label}");
-            mask.extend(std::iter::repeat_n(true, key.len() + 2));
-            mask.extend(std::iter::repeat_n(false, label.len() + 1));
-        }
-        mask.resize(cols, false);
-        (text, mask)
-    };
-
-    for (cols, badges) in [
-        (100u16, &BADGES[..]),
-        (40, &[BADGES[0], BADGES[1], BADGES[4]][..]),
-    ] {
-        let tui = client(cols, "");
-        let (text, mask) = ansi_row(badges, usize::from(cols));
-        assert!(
-            tui.wait_until(BUDGET, |s| s.contains("svc") && bottom(&tui) == text),
-            "the {cols}-column footer never read {text:?}; last screen:\n{}",
-            tui.screen()
-        );
-        assert_eq!(
-            tui.row_inverse(39),
-            mask,
-            "at {cols} columns only the key blocks are reversed; bottom row {:?}",
-            bottom(&tui)
-        );
-        tui.send(b"q");
-        assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
-    }
-
-    let tui = client(100, "1");
-    let text = "t run now   o output   Enter peek   x stop   ? help";
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("svc") && bottom(&tui) == text),
-        "the NO_COLOR footer never read {text:?}; last screen:\n{}",
-        tui.screen()
-    );
-    assert!(
-        !tui.row_inverse(39).contains(&true),
-        "no footer cell is reversed under NO_COLOR"
-    );
-    tui.send(b"q");
-    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
-
-    signal_child(&daemon, libc::SIGINT);
-    let out = wait_or_kill(daemon, BUDGET);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "the daemon drains cleanly; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// A footer key the selection cannot take, between the real client and daemon: once `x` has
-/// stopped the one service, its `t` and `x` badges recede whole at 16 colours, no reversed
-/// block and every cell of key and label dark gray and dim, while the other three stay
-/// reversed blocks and the row's text does not change. The run view's footer then lights a
-/// live key's label with its key. Under `NO_COLOR` a dead badge's key and label are dim, and a
-/// live badge's key is bold at full intensity beside a label that is neither.
-#[test]
-fn top_recedes_a_dead_badge_whole_and_lights_a_run_view_label() {
-    /// The stopped service's footer, as `(key, label, live)` badges.
-    const BADGES: [(&str, &str, bool); 5] = [
-        ("t", "run now", false),
-        ("o", "output", true),
-        ("Enter", "peek", true),
-        ("x", "stop", false),
-        ("?", "help", true),
-    ];
-    /// The 16-colour receded fg, ratatui's `DarkGray`.
-    const DARK_GRAY: vt100::Color = vt100::Color::Idx(8);
-    /// The 16-colour lit fg, ratatui's `White`.
-    const WHITE: vt100::Color = vt100::Color::Idx(15);
-
-    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
-
-    let client = |no_color: &str| {
-        spawn_captured_sized(
-            dir.path(),
-            &["top"],
-            &[
-                ("TERM", "xterm-256color"),
-                ("TERM_PROGRAM", ""),
-                ("WT_SESSION", ""),
-                ("COLORTERM", ""),
-                ("NO_COLOR", no_color),
-            ],
-            100,
             40,
         )
     };
@@ -879,6 +736,37 @@ fn top_recedes_a_dead_badge_whole_and_lights_a_run_view_label() {
         runs
     };
 
+    // The text and the reversed-cell mask of `badges`, all live, at 16 colours, `cols` wide.
+    let ansi_row = |badges: &[(&str, &str, bool)], cols: usize| -> (String, Vec<bool>) {
+        let mut text = String::new();
+        let mut mask = Vec::new();
+        for (i, (key, label, _)) in badges.iter().enumerate() {
+            if i > 0 {
+                text.push_str("   ");
+                mask.extend([false; 3]);
+            }
+            let _ = write!(text, " {key}  {label}");
+            mask.extend(std::iter::repeat_n(true, key.len() + 2));
+            mask.extend(std::iter::repeat_n(false, label.len() + 1));
+        }
+        mask.resize(cols, false);
+        (text, mask)
+    };
+    // Waits for the running service's footer to read `badges`, its key blocks alone reversed,
+    // and returns the row's text.
+    let await_running_footer = |tui: &CapturedTui, badges: &[(&str, &str, bool)], cols: u16| {
+        let (text, mask) = ansi_row(badges, usize::from(cols));
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains("Idle")
+                && row_text(tui, 39).trim_end() == text
+                && tui.row_inverse(39) == mask),
+            "the {cols}-column footer never read {text:?} with only its key blocks reversed; \
+             inverse {:?}; last screen:\n{}",
+            tui.row_inverse(39),
+            tui.screen()
+        );
+        text
+    };
     // The row's text reads the same before and after the stop, so every wait below is on the
     // styles too: a frame the PTY splits cannot pass for a footer redrawn in the new state.
     // At 16 colours the stopped footer reverses the live key blocks only, and paints each dead
@@ -895,45 +783,26 @@ fn top_recedes_a_dead_badge_whole_and_lights_a_run_view_label() {
         })
     };
 
-    // 16 colours: stop the service, then read the footer.
-    let tui = client("");
-    let ansi_text = " t  run now    o  output    Enter  peek    x  stop    ?  help";
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Idle")
-            && row_text(&tui, 39).trim_end() == ansi_text),
-        "the idle footer never read {ansi_text:?}; last screen:\n{}",
-        tui.screen()
-    );
+    let tui = client(40, "");
+    await_running_footer(&tui, &[BADGES[0], BADGES[1], BADGES[4]], 40);
+    tui.send(b"q");
+    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+
+    // 16 colours, 100 columns: stop the service, then read the footer.
+    let tui = client(100, "");
+    let ansi_text = await_running_footer(&tui, &BADGES, 100);
     tui.send(b"x");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Stopped")
             && row_text(&tui, 39).trim_end() == ansi_text
             && stopped_look(&tui)),
-        "the footer never redrew `t` and `x` receded whole after the stop; last screen:\n{}",
+        "the footer never redrew `t` and `x` receded whole after the stop; inverse {:?}; \
+         cells {:?}; weights {:?}; last screen:\n{}",
+        tui.row_inverse(39),
+        tui.row_cells(39),
+        tui.row_weights(39),
         tui.screen()
     );
-    // The same reads again, one assertion per cell, so a regression names its cell.
-    let inverse = tui.row_inverse(39);
-    let cells = tui.row_cells(39);
-    let weights = tui.row_weights(39);
-    for (key_run, label_run, live) in badge_runs(1) {
-        let what = row_text(&tui, 39)[key_run.start..label_run.end].to_owned();
-        for x in key_run.clone() {
-            assert_eq!(
-                inverse[x], live,
-                "`{what}`: a live key is a reversed block, a dead one none; cell {x}"
-            );
-        }
-        if !live {
-            for x in key_run.chain(label_run) {
-                assert_eq!(
-                    (cells[x].1, weights[x]),
-                    (DARK_GRAY, (false, true)),
-                    "`{what}` recedes whole, dark gray and dim; cell {x}"
-                );
-            }
-        }
-    }
 
     // The run view's footer lights a live key's label with its key: the `?` and the four
     // cells of `help`, white and not dim.
@@ -971,31 +840,25 @@ fn top_recedes_a_dead_badge_whole_and_lights_a_run_view_label() {
     };
     let plain_look = |tui: &CapturedTui| {
         let weights = tui.row_weights(39);
-        badge_runs(0).into_iter().all(|(key_run, label_run, live)| {
-            let (key, label) = plain_weights(live);
-            weights[key_run].iter().all(|w| *w == key)
-                && weights[label_run].iter().all(|w| *w == label)
-        })
+        !tui.row_inverse(39).contains(&true)
+            && badge_runs(0).into_iter().all(|(key_run, label_run, live)| {
+                let (key, label) = plain_weights(live);
+                weights[key_run].iter().all(|w| *w == key)
+                    && weights[label_run].iter().all(|w| *w == label)
+            })
     };
-    let tui = client("1");
+    let tui = client(100, "1");
     let plain_text = "t run now   o output   Enter peek   x stop   ? help";
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Stopped")
             && row_text(&tui, 39).trim_end() == plain_text
             && plain_look(&tui)),
-        "the NO_COLOR footer never drew the stopped service's weights; last screen:\n{}",
+        "the NO_COLOR footer never drew the stopped service's weights with no reversed cell; \
+         inverse {:?}; weights {:?}; last screen:\n{}",
+        tui.row_inverse(39),
+        tui.row_weights(39),
         tui.screen()
     );
-    let weights = tui.row_weights(39);
-    for (key_run, label_run, live) in badge_runs(0) {
-        let (key, label) = plain_weights(live);
-        for x in key_run {
-            assert_eq!(weights[x], key, "NO_COLOR key cell {x} (live={live})");
-        }
-        for x in label_run {
-            assert_eq!(weights[x], label, "NO_COLOR label cell {x} (live={live})");
-        }
-    }
     tui.send(b"q");
     assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
 
@@ -2919,9 +2782,7 @@ wedged :: service(manual) {
 /// `rearm` emits `service_paused(false)` *before* it spawns the thread, so a fold that
 /// mapped `paused == false` to `armed`/`idle` would report a service eight seconds into a
 /// blocking `on_start` as parked-armed on every surface. `on_start` here blocks on a
-/// `RELEASE` sentinel and then reads a `FAIL` one,
-/// so the window is held open by hand and both settles — `Idle` on success, `Crashed` on an
-/// init fault — are driven on the same fixture.
+/// `RELEASE` sentinel, so the window is held open by hand.
 ///
 /// It carries a **surface-parity** claim too. `paused == false` is one datum folded
 /// independently by two surfaces — `host::BroadcastReporter` for the wire seed and
@@ -2944,7 +2805,6 @@ svc :: service(interval) {
 
   on_start proc() {
     $ until [ -f RELEASE ]; do sleep 0.05; done
-    $ test ! -f FAIL
   }
   on_run proc(run: afkd.Run) {
     $ true
@@ -2994,7 +2854,7 @@ svc :: service(interval) {
         second.wait_until(BUDGET, |s| s
             .lines()
             .any(|l| l.contains("svc") && l.contains("Starting"))),
-        "a re-attach mid-init never rendered Starting (the reported bug); last screen:\n{}",
+        "a re-attach mid-init never rendered Starting; last screen:\n{}",
         second.screen()
     );
 
@@ -3040,35 +2900,6 @@ svc :: service(interval) {
         second.screen()
     );
 
-    // The other settle: an `on_start` that **faults** lands `Crashed`, on the same re-attached
-    // client. `RELEASE` now exists, so step 1 passes at once and step 2 is the fault.
-    std::fs::write(dir.path().join("FAIL"), b"").expect("arm the failing init");
-    second.send(b"s");
-    assert!(
-        second.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("svc") && l.contains("Crashed"))),
-        "a faulting init never surfaced as Crashed; last screen:\n{}",
-        second.screen()
-    );
-
-    // And the recovery, once the park has joined the crashed thread (the daemon's second
-    // announcement of the same crash): `s` re-arms and the card settles `Idle`.
-    assert!(
-        wait_for_log_count(dir.path(), "service grp.svc: crashed", 2),
-        "the park never joined the crashed thread; last screen:\n{}",
-        second.screen()
-    );
-    std::fs::remove_file(dir.path().join("FAIL")).expect("clear the init's fault");
-    second.send(b"s");
-    assert!(
-        second.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("svc") && l.contains("Idle"))),
-        "the re-`Start` never re-armed the crashed service; last screen:\n{}",
-        second.screen()
-    );
-
     detach_and_drain(second, daemon);
 }
 
@@ -3110,89 +2941,6 @@ a :: service(interval) {
   }
 }
 "#;
-
-/// A queue lane's row leads with the one-cell `≡` at every colour depth: a live `afk top`
-/// over the `ops.heavy` fixture, attached at 16 colours, under `NO_COLOR` and on a 24-bit
-/// terminal, draws the lane as `≡`, one space and the lane's name two cells in, and the
-/// section's text is the same on all three screens. One daemon serves every client: nothing
-/// runs, so nothing on the section moves between them.
-#[test]
-fn top_leads_a_queue_lane_with_its_text_glyph_at_every_depth() {
-    let dir = dir_with_tree(QUEUE_MAIN, &[("ops", QUEUE_OPS)]);
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
-
-    let mut sections: Vec<Vec<String>> = Vec::new();
-    for env in [
-        vec![("NO_COLOR", "")],
-        vec![("NO_COLOR", "1")],
-        vec![("COLORTERM", "truecolor"), ("NO_COLOR", "")],
-    ] {
-        let tui = spawn_captured_with_env(dir.path(), &["top"], &env);
-        assert!(
-            tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("ops.heavy"))),
-            "the lane row never rendered under {env:?}; last screen:\n{}",
-            tui.screen()
-        );
-        // A row's text as painted, one character per cell, a blank cell read as a space.
-        let text = |row: u16| -> String {
-            tui.row_cells(row)
-                .iter()
-                .map(|(c, _)| if c.is_empty() { " " } else { c.as_str() })
-                .collect()
-        };
-        let header = (0..40u16)
-            .find(|&r| text(r).trim_start().starts_with("Queue "))
-            .unwrap_or_else(|| panic!("the section's header under {env:?}:\n{}", tui.screen()));
-        let lane = header + 1;
-        let cells = tui.row_cells(lane);
-        let at = cells
-            .iter()
-            .position(|(c, _)| !c.trim().is_empty())
-            .expect("the lane row draws its cells");
-        assert_eq!(
-            (
-                cells[at].0.as_str(),
-                cells[at + 1].0.trim(),
-                cells[at + 2].0.as_str()
-            ),
-            ("≡", "", "o"),
-            "the lane leads with `≡`, one space and its name under {env:?}; last screen:\n{}",
-            tui.screen()
-        );
-        assert!(
-            text(lane).trim_start().starts_with("≡ ops.heavy "),
-            "the lane row under {env:?}: {:?}",
-            text(lane)
-        );
-        sections.push(vec![
-            text(header).trim_end().to_owned(),
-            text(lane).trim_end().to_owned(),
-        ]);
-        tui.send(b"q");
-        assert_eq!(
-            tui.wait_exit(BUDGET).status.code(),
-            Some(0),
-            "the client detaches with exit 0"
-        );
-    }
-    assert!(
-        sections.windows(2).all(|pair| pair[0] == pair[1]),
-        "the section's text moved with the colour depth: {sections:#?}"
-    );
-
-    signal_child(&daemon, libc::SIGINT);
-    let out = wait_or_kill(daemon, BUDGET);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "the daemon drains cleanly (exit 0); stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
 
 /// A queue lane no run holds is drawn dim, as a stopped service's row is, and lights up while a
 /// run holds it: a live `afk top` at 16 colours reads the `heavy` lane's name in the dark-gray

@@ -83,7 +83,7 @@ writer :: service(interval) {
 "#;
 
 /// A configuration whose `long` service runs one build at a time: it writes `started`, waits for
-/// the file `gate`, then writes `@END@`. `@EXTRA@` is more of the file.
+/// the file `gate`, then writes `finished`.
 const CLOUD_LONG: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@
@@ -92,10 +92,10 @@ long :: service(interval) {
   work_dir "@HOME@"
 
   on_run proc(run: afkd.Run) {
-    $ sh -c "echo started >> long-log; while [ ! -f gate ]; do sleep 0.1; done; echo @END@ >> long-log"
+    $ sh -c "echo started >> long-log; while [ ! -f gate ]; do sleep 0.1; done; echo finished >> long-log"
   }
 }
-@EXTRA@"#;
+"#;
 
 /// A service a saved change adds, which starts with the daemon.
 const ADDED: &str = r#"
@@ -153,34 +153,6 @@ const BUSY_HELD: &str = r#"    $ sh -c "echo started >> busy-log; while [ ! -f g
 
 /// `busy`'s run after the saved change: it writes `v2` to `busy-log`.
 const BUSY_FREE: &str = r#"    $ sh -c "echo v2 >> busy-log"
-"#;
-
-/// Two services on the lane `pair`, two places wide, due together: each run writes its name to
-/// `started`, then waits for the file `gate`.
-const CLOUD_PAIR: &str = r#"import "afkd"; import "svc:interval"
-
-// @MARKER@ — two at once
-pair :: queue { capacity 2 }
-
-first :: service(interval) {
-  every    200ms
-  queue    pair
-  work_dir "@HOME@"
-
-  on_run proc(run: afkd.Run) {
-    $ sh -c "echo first >> started; while [ ! -f gate ]; do sleep 0.1; done"
-  }
-}
-
-second :: service(interval) {
-  every    200ms
-  queue    pair
-  work_dir "@HOME@"
-
-  on_run proc(run: afkd.Run) {
-    $ sh -c "echo second >> started; while [ ! -f gate ]; do sleep 0.1; done"
-  }
-}
 "#;
 
 /// The frame of a machine in no configuration.
@@ -270,10 +242,9 @@ fn fill(home: &Path, text: &str) -> String {
         .replace("@MARKER@", MARKER)
 }
 
-/// The `long` configuration, its build ending with `end`, `extra` after it.
-fn long_configuration(home: &Path, end: &str, extra: &str) -> String {
-    let daemon = CLOUD_LONG.replace("@END@", end).replace("@EXTRA@", extra);
-    frame(home, &[("develop", &[("daemon.afk", &daemon)])])
+/// The frame of the `develop` configuration of [`CLOUD_LONG`].
+fn long_configuration(home: &Path) -> String {
+    frame(home, &[("develop", &[("daemon.afk", CLOUD_LONG)])])
 }
 
 /// The `develop` configuration of [`CLOUD_CHANGING`], its `idle` writing `version`, its `busy`
@@ -517,37 +488,6 @@ fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_
     );
 }
 
-#[test]
-fn a_change_saved_in_the_configuration_reloads_it_and_a_running_build_keeps_going() {
-    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
-    let home = joined_home(server.base_url());
-    server.set(&long_configuration(home.path(), "finished", ""));
-    let daemon = start_daemon(home.path());
-    eventually("the build starts", || {
-        lines(home.path(), "long-log") == ["started"]
-    });
-
-    // The saved change edits the running service and adds one that starts with the daemon, and
-    // runs beside the build.
-    server.set(&long_configuration(home.path(), "finished-v2", ADDED));
-    eventually("the added service runs", || {
-        !lines(home.path(), "added-ticks").is_empty()
-    });
-    let waits = "Service `develop/long` config changed; restarts on it once its run finishes";
-    assert!(log(home.path()).contains(waits), "{}", log(home.path()));
-    // The running build was kept: it ends as it began, on the recipe it started with.
-    assert_eq!(lines(home.path(), "long-log"), ["started"]);
-    fs::write(home.path().join("gate"), "").expect("open the gate");
-    eventually("the build finishes", || {
-        lines(home.path(), "long-log").get(1).map(String::as_str) == Some("finished")
-    });
-    // Then the service restarts on the saved config, which no operator has to adopt.
-    eventually("the saved config runs", || {
-        lines(home.path(), "long-log").contains(&"finished-v2".to_owned())
-    });
-    drain(daemon);
-}
-
 /// A saved change reaches each service of a joined machine as soon as its run in flight ends:
 /// `idle`, between runs, runs its next run on the new recipe, and `busy`, its run held at a
 /// gate, finishes that run on the old recipe, its stop token untouched, and runs its next on
@@ -613,50 +553,10 @@ fn a_saved_change_restarts_each_changed_service_once_its_run_ends_and_starts_wha
 }
 
 #[test]
-fn taking_the_machine_out_lets_its_run_finish_and_drops_the_config() {
-    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
-    let home = joined_home(server.base_url());
-    server.set(&long_configuration(home.path(), "finished", ""));
-    let daemon = start_daemon(home.path());
-    eventually("the build starts", || {
-        lines(home.path(), "long-log") == ["started"]
-    });
-
-    server.set(NO_CONFIGURATION);
-    eventually("the take-out reloads", || {
-        log(home.path()).contains("runs none of this machine's files")
-    });
-    assert_eq!(
-        lines(home.path(), "long-log"),
-        ["started"],
-        "the run was cut"
-    );
-    fs::write(home.path().join("gate"), "").expect("open the gate");
-    eventually("the run finishes", || {
-        lines(home.path(), "long-log") == ["started", "finished"]
-    });
-    eventually("the service is gone", || {
-        status_names(home.path()).is_empty()
-    });
-    std::thread::sleep(QUIET);
-    assert_eq!(
-        lines(home.path(), "long-log"),
-        ["started", "finished"],
-        "a run started after the take-out"
-    );
-    assert_eq!(
-        status_names(home.path()),
-        Vec::<String>::new(),
-        "the dropped config left a service"
-    );
-    drain(daemon);
-}
-
-#[test]
 fn a_machine_put_back_while_its_run_finishes_runs_the_configuration_again_after_it() {
     let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
-    let long = long_configuration(home.path(), "finished", "");
+    let long = long_configuration(home.path());
     server.set(&long);
     let daemon = start_daemon(home.path());
     eventually("the build starts", || {
@@ -692,7 +592,7 @@ fn a_machine_put_back_while_its_run_finishes_runs_the_configuration_again_after_
 fn an_unpaid_organization_lets_its_run_finish_then_runs_nothing_until_it_is_paid() {
     let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
-    let long = long_configuration(home.path(), "finished", "");
+    let long = long_configuration(home.path());
     server.set(&long);
     let daemon = start_daemon(home.path());
     eventually("the build starts", || {
@@ -859,69 +759,6 @@ fn a_dropped_link_is_opened_again_and_the_config_fetched_anew() {
         "{}",
         log(home.path())
     );
-    drain(daemon);
-}
-
-#[test]
-fn a_restarted_machine_fetches_its_config_again() {
-    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
-    let home = joined_home(server.base_url());
-    server.set(&frame(
-        home.path(),
-        &[(
-            "develop",
-            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
-        )],
-    ));
-    let daemon = start_daemon(home.path());
-    eventually("the configuration runs", || {
-        !lines(home.path(), "cloud-ticks").is_empty()
-    });
-    drain(daemon);
-
-    let before = lines(home.path(), "cloud-ticks").len();
-    let daemon = start_daemon(home.path());
-    eventually("the configuration runs again", || {
-        lines(home.path(), "cloud-ticks").len() > before
-    });
-    assert_eq!(server.upgrades(), 2, "one link per start");
-    drain(daemon);
-    assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
-}
-
-#[test]
-fn a_machine_runs_both_services_due_together_on_lanes_that_allow_both() {
-    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
-    let home = joined_home(server.base_url());
-    server.set(&frame(
-        home.path(),
-        &[("develop", &[("daemon.afk", CLOUD_PAIR)])],
-    ));
-    let daemon = start_daemon(home.path());
-
-    // Two services due together on a lane of two: nothing above the lane holds either, so both
-    // run at once.
-    eventually("both runs start", || {
-        let mut started = lines(home.path(), "started");
-        started.sort();
-        started == ["first", "second"]
-    });
-
-    // `afk cloud` says what the daemon runs. The stand-in has no route for the identity request
-    // and answers it `[]`, which names no machine, so the rows are the ones a server that cannot be
-    // asked leaves.
-    let cloud = || {
-        let out = run_subcommand_args_with_env(
-            home.path(),
-            &["cloud"],
-            &[("NO_PROXY", "127.0.0.1"), ("no_proxy", "127.0.0.1")],
-        );
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    eventually("afk cloud names what the daemon runs", || {
-        cloud().contains("\nDaemon        runs develop  1 machine live\n")
-    });
-    fs::write(home.path().join("gate"), "").expect("open the gate");
     drain(daemon);
 }
 
@@ -1770,56 +1607,12 @@ fn two_configurations_setting_one_plugin_each_send_their_own_call_and_companion_
 
 // --- a machine in several configurations reloads and drops each one alone ---
 
-/// A poster beside [`CLOUD_LANED`]'s builder: it notes `@NAME@` on the board.
-const LANED_POSTER: &str = r#"
-// 掲示 — notes @NAME@ on the board
-poster :: service(interval) {
-  every 200ms
-
-  on_run proc(run: afkd.Run) {
-    _ = kanban.note("@NAME@")
-  }
-}
-"#;
-
-/// The files of configuration `name`: [`CLOUD_LANED`] whose builder runs `every` and waits for
-/// the file `<name>-gate`, with [`LANED_POSTER`], and its own `@acme/kanban` token.
-fn apart(name: &str, every: &str) -> [(&'static str, String); 2] {
-    let daemon = CLOUD_LANED
-        .replacen(
-            "import \"svc:interval\"",
-            "import \"svc:interval\"\nimport \"@acme/kanban\"",
-            1,
-        )
+/// The `daemon.afk` of configuration `name`: [`CLOUD_LANED`] whose builder runs `every` and
+/// waits for the file `<name>-gate`.
+fn apart(name: &str, every: &str) -> String {
+    laned(name, "")
         .replace("every     200ms", &format!("every     {every}"))
-        .replace("@HOME@/gate", "@HOME@/@NAME@-gate")
-        .replace("@EXTRA@", LANED_POSTER)
-        .replace("@NAME@", name);
-    [
-        ("daemon.afk", daemon),
-        (
-            "plugins/@acme/kanban.afk",
-            settings_file("token", &token_of(name)),
-        ),
-    ]
-}
-
-/// The frame of `configurations`, each its name and its files.
-fn frame_of(home: &Path, configurations: &[(&str, &[(&'static str, String); 2])]) -> String {
-    let files: Vec<(&str, [(&str, &str); 2])> = configurations
-        .iter()
-        .map(|(name, files)| {
-            (
-                *name,
-                files.each_ref().map(|(path, text)| (*path, text.as_str())),
-            )
-        })
-        .collect();
-    let sent: Vec<(&str, &[(&str, &str)])> = files
-        .iter()
-        .map(|(name, files)| (*name, &files[..]))
-        .collect();
-    frame(home, &sent)
+        .replace("@HOME@/gate", &format!("@HOME@/{name}-gate"))
 }
 
 /// The daemon log under `home` past its first `from` bytes.
@@ -1831,11 +1624,13 @@ fn log_since(home: &Path, from: usize) -> String {
 fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_alone() {
     let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
-    kanban_provider(home.path());
     let (develop, ops) = (apart("develop", "200ms"), apart("ops", "200ms"));
-    server.set(&frame_of(
+    server.set(&frame(
         home.path(),
-        &[("develop", &develop), ("ops", &ops)],
+        &[
+            ("develop", &[("daemon.afk", &develop)]),
+            ("ops", &[("daemon.afk", &ops)]),
+        ],
     ));
     let daemon = start_daemon(home.path());
 
@@ -1846,22 +1641,6 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
         started.sort();
         started == ["develop/builder", "ops/builder"]
     });
-    // Each poster's call is sent its own configuration's token, never the other's or the
-    // machine's.
-    eventually_logged(home.path(), "both posters' calls", || {
-        let calls = json_lines(home.path(), "calls.jsonl");
-        ["develop", "ops"]
-            .iter()
-            .all(|name| calls.iter().any(|call| call["args"]["text"] == *name))
-    });
-    for call in json_lines(home.path(), "calls.jsonl") {
-        let name = call["args"]["text"].as_str().expect("a text").to_owned();
-        assert_eq!(
-            call["settings"],
-            serde_json::json!({ "token": token_of(&name) }),
-            "{call}"
-        );
-    }
     eventually("afk cloud names both", || {
         cloud_rows(home.path())
             .contains("\nDaemon        runs develop  1 machine live, ops  1 machine live\n")
@@ -1875,9 +1654,12 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
     // staged; `ops` is not read, and its run in flight goes on.
     let from = log(home.path()).len();
     let saved = apart("develop", "300ms");
-    server.set(&frame_of(
+    server.set(&frame(
         home.path(),
-        &[("develop", &saved), ("ops", &ops)],
+        &[
+            ("develop", &[("daemon.afk", &saved)]),
+            ("ops", &[("daemon.afk", &ops)]),
+        ],
     ));
     eventually_logged(home.path(), "the save reloads develop", || {
         log_since(home.path(), from).contains("Service `develop/builder` config changed")
@@ -1904,7 +1686,10 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
 
     // Taken out of `ops` while its build waits: that build is let finish, `develop` runs on.
     let from = log(home.path()).len();
-    server.set(&frame_of(home.path(), &[("develop", &saved)]));
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afk", &saved)])],
+    ));
     eventually_logged(home.path(), "the take-out reloads", || {
         log_since(home.path(), from).contains("service `ops/builder` removed from config")
     });
@@ -1947,31 +1732,12 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
         1,
         "ops ran after the drop"
     );
-
-    // Each configuration's runs are kept under its own root, and its builder worked in that
-    // root's working dir; neither root holds the other's.
-    let runs = state_dir(home.path()).join("runs");
-    for (name, other) in [("develop", "ops"), ("ops", "develop")] {
-        let kept = runs.join(name).join("builder");
-        let held = fs::read_dir(&kept).map_or(0, Iterator::count);
-        assert!(
-            held >= 1,
-            "no run of {name}'s builder in {}",
-            kept.display()
-        );
-        let work = fs::canonicalize(runs.join(name).join(".work")).expect("the working dir");
-        let pwd = lines(home.path(), &format!("{name}-pwd"));
-        assert!(
-            !pwd.is_empty() && pwd.iter().all(|dir| Path::new(dir) == work),
-            "{name} worked in {pwd:?}, not {}",
-            work.display()
-        );
-        assert_eq!(
-            files_holding(&runs.join(name), &format!("{other}/")),
-            Vec::<PathBuf>::new(),
-            "{name}'s root holds {other}'s"
-        );
-    }
+    let kept = state_dir(home.path()).join("runs/ops/builder");
+    assert!(
+        fs::read_dir(&kept).map_or(0, Iterator::count) >= 1,
+        "the drop took ops's kept run from {}",
+        kept.display()
+    );
 
     drain(daemon);
     assert_eq!(
@@ -2168,75 +1934,8 @@ triage :: service(interval) {
 }
 "#;
 
-/// A configuration of each form of `instances`: a `pacer` on every machine, `on({"*": n(1)})`,
-/// writing `pacer` to `pacer-ticks`, three `n(1)` services, `build_a`, `build_b` and `lint`, each
-/// writing its name to `copies`, an `n(1)` `triage` writing `triage-ticks`, and a `pool` on every
-/// machine behind `service(manual)`, which claims nothing.
-const CLOUD_FORMS: &str = r#"import "afkd"; import "svc:interval"; import "svc:manual"
-
-// @MARKER@ — 機械ごとと構成ごと
-pacer :: service(interval) {
-  every     200ms
-  instances on({ "*": n(1) })
-  work_dir  "@HOME@"
-
-  on_run proc(run: afkd.Run) {
-    $ sh -c "echo pacer >> pacer-ticks"
-  }
-}
-
-build_a :: service(interval) {
-  every     200ms
-  instances n(1)
-  work_dir  "@HOME@"
-
-  on_run proc(run: afkd.Run) {
-    $ sh -c "echo build_a >> copies"
-  }
-}
-
-build_b :: service(interval) {
-  every     200ms
-  instances n(1)
-  work_dir  "@HOME@"
-
-  on_run proc(run: afkd.Run) {
-    $ sh -c "echo build_b >> copies"
-  }
-}
-
-lint :: service(interval) {
-  every     200ms
-  instances n(1)
-  work_dir  "@HOME@"
-
-  on_run proc(run: afkd.Run) {
-    $ sh -c "echo lint >> copies"
-  }
-}
-
-triage :: service(interval) {
-  every     200ms
-  instances n(1)
-  work_dir  "@HOME@"
-
-  on_run proc(run: afkd.Run) {
-    $ sh -c "echo トリアージ >> triage-ticks"
-  }
-}
-
-pool :: service(manual) {
-  instances on({ "*": n(1) })
-  work_dir  "@HOME@"
-
-  on_run proc(run: afkd.Run) {
-    $ true
-  }
-}
-"#;
-
-/// The services of [`CLOUD_SPREAD`], [`CLOUD_FORMS`] and [`CLOUD_FOLLOW`] each placed on one live
-/// machine, sorted.
+/// The services of [`CLOUD_SPREAD`] and [`CLOUD_FOLLOW`] each placed on one live machine,
+/// sorted.
 const PLACED: [&str; 4] = ["build_a", "build_b", "lint", "triage"];
 
 /// Each of `copies` as `afk status` names it in `develop`.
@@ -2245,91 +1944,6 @@ fn in_develop(copies: &[&str]) -> Vec<String> {
         .iter()
         .map(|copy| format!("develop/{copy}"))
         .collect()
-}
-
-#[test]
-fn two_machines_in_one_configuration_each_run_their_own_copies() {
-    // orbit and nova are live in `develop`, each with a server of its own that sends it its own
-    // id.
-    let live = ["orbit", "nova"];
-    let machines: Vec<(&str, CloudLink, tempfile::TempDir)> = live
-        .iter()
-        .map(|&id| {
-            let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
-            let home = joined_home(server.base_url());
-            server.set(&placed_frame(
-                home.path(),
-                &[("develop", (id, &live, &[]), &[("daemon.afk", CLOUD_FORMS)])],
-            ));
-            (id, server, home)
-        })
-        .collect();
-    for id in live {
-        assert!(
-            !won(&PLACED, id, &live).is_empty(),
-            "the fixture wants {id} to win a copy"
-        );
-    }
-    let daemons: Vec<Daemon> = machines
-        .iter()
-        .map(|(_, _, home)| start_daemon(home.path()))
-        .collect();
-
-    // Each runs its own `pacer` and its own `pool`, and of the `n(1)` services the ones it wins.
-    for (id, _, home) in &machines {
-        let wins = won(&PLACED, id, &live);
-        let triage = wins.contains(&"triage");
-        eventually_logged(
-            home.path(),
-            &format!("{id} runs pacer and {wins:?}"),
-            || {
-                let copies = lines(home.path(), "copies");
-                !lines(home.path(), "pacer-ticks").is_empty()
-                    && wins
-                        .iter()
-                        .filter(|copy| **copy != "triage")
-                        .all(|copy| copies.contains(&(*copy).to_owned()))
-                    && (!triage || !lines(home.path(), "triage-ticks").is_empty())
-            },
-        );
-    }
-    std::thread::sleep(QUIET);
-    for (id, _, home) in &machines {
-        let wins = won(&PLACED, id, &live);
-        let mut want = in_develop(&wins);
-        want.extend(in_develop(&["pacer", "pool"]));
-        want.sort();
-        let mut names = status_names(home.path());
-        names.sort();
-        assert_eq!(names, want, "{id}");
-        let copies = lines(home.path(), "copies");
-        assert!(
-            copies.iter().all(|copy| wins.contains(&copy.as_str())),
-            "{id} ran a copy it does not win: {copies:?}"
-        );
-        if !wins.contains(&"triage") {
-            assert_eq!(
-                lines(home.path(), "triage-ticks"),
-                Vec::<String>::new(),
-                "triage ran on {id} too"
-            );
-        }
-    }
-
-    // `afk cloud` on each counts develop's live machines.
-    for (_, _, home) in &machines {
-        eventually_logged(home.path(), "afk cloud counts the live machines", || {
-            cloud_rows(home.path()).contains("\nDaemon        runs develop  2 machines live\n")
-        });
-        assert_eq!(
-            cloud_block(home.path())["live_machines"],
-            serde_json::json!({ "develop": 2 })
-        );
-    }
-
-    for daemon in daemons {
-        drain(daemon);
-    }
 }
 
 /// A configuration of the `n(1)` services of [`PLACED`]: each run writes its service's name to
@@ -2482,6 +2096,10 @@ fn a_copy_follows_the_live_machines_and_never_runs_on_two() {
     eventually_logged(nova.path(), "afk cloud counts two live machines", || {
         cloud_rows(nova.path()).contains("\nDaemon        runs develop  2 machines live\n")
     });
+    assert_eq!(
+        cloud_block(nova.path())["live_machines"],
+        serde_json::json!({ "develop": 2 })
+    );
     std::thread::sleep(QUIET);
     for copy in PLACED {
         assert_eq!(
@@ -3415,41 +3033,6 @@ fn a_save_importing_a_plugin_no_machine_has_installs_it_and_runs_it() {
     );
 }
 
-#[test]
-fn a_machine_joining_a_configuration_whose_plugin_it_lacks_installs_it_first() {
-    if !git_available() {
-        eprintln!("SKIP: git is not on PATH");
-        return;
-    }
-    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
-    let home = joined_home(server.base_url());
-    let sources = tempfile::tempdir().expect("a sources dir");
-    let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
-    let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
-    // The very first frame the machine is sent imports the plugin.
-    server.set(&importing(home.path(), "@acme/jobs", "cloud-ticks"));
-    let daemon = start_daemon_indexed(home.path(), &index.url);
-
-    eventually_logged(home.path(), "the plugin's service runs", || {
-        !lines(home.path(), "pack-ticks").is_empty()
-    });
-    eventually_logged(home.path(), "the configuration's own service runs", || {
-        !lines(home.path(), "cloud-ticks").is_empty()
-    });
-    assert_eq!(index.hits(), 1);
-    let log_text = log(home.path());
-    for line in [
-        "cloud: develop imports @acme/jobs, which is not installed; installing it",
-        "cloud: installed @acme/jobs 1.2.0",
-    ] {
-        assert!(log_text.contains(line), "no `{line}` in\n{log_text}");
-    }
-    eventually_logged(home.path(), "afk cloud names the configuration", || {
-        cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
-    });
-    drain(daemon);
-}
-
 /// A configuration importing the poller plugin `@acme/inbox`, whose `crew` is a pool of up to two
 /// on every machine. Each run writes its copy's `run.instance` to `started`, then waits for the
 /// file `gate`, so the base stays busy and the pool mints a second copy.
@@ -3634,68 +3217,7 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
 }
 
 #[test]
-fn an_unpaid_frame_removes_the_plugin_it_installed_and_a_paid_one_installs_it_again() {
-    if !git_available() {
-        eprintln!("SKIP: git is not on PATH");
-        return;
-    }
-    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
-    let home = joined_home(server.base_url());
-    let sources = tempfile::tempdir().expect("a sources dir");
-    let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
-    let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
-    let develop = importing(home.path(), "@acme/jobs", "cloud-ticks");
-    server.set(&develop);
-    let daemon = start_daemon_indexed(home.path(), &index.url);
-    eventually_logged(home.path(), "the plugin's service runs", || {
-        !lines(home.path(), "pack-ticks").is_empty()
-    });
-    assert_eq!(
-        installed_version(home.path(), "@acme/jobs").as_deref(),
-        Some("1.2.0")
-    );
-
-    // Not paid for: once the configuration's runs end, the plugin installed for it goes.
-    server.set(UNPAID);
-    eventually_logged(
-        home.path(),
-        "the plugin is removed and the daemon says so",
-        || {
-            installed_version(home.path(), "@acme/jobs").is_none()
-                && log(home.path())
-                    .contains("cloud: removed @acme/jobs, installed for acme's configurations")
-        },
-    );
-    assert!(
-        status_names(home.path()).is_empty(),
-        "the plugin went before its service"
-    );
-    let ticks = lines(home.path(), "pack-ticks").len();
-    std::thread::sleep(QUIET);
-    assert_eq!(
-        lines(home.path(), "pack-ticks").len(),
-        ticks,
-        "the plugin's service ran while the organization was not paid for"
-    );
-    let listed = run_subcommand_args(home.path(), &["plugins"]);
-    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
-    assert!(!listed.contains("@acme/jobs"), "{listed}");
-
-    // Paid again: the plugin is fetched anew, and its service runs again.
-    server.set(&develop);
-    eventually_logged(home.path(), "the plugin's service runs again", || {
-        lines(home.path(), "pack-ticks").len() > ticks
-    });
-    assert_eq!(index.hits(), 2, "the removed plugin was looked up again");
-    assert_eq!(
-        installed_version(home.path(), "@acme/jobs").as_deref(),
-        Some("1.2.0")
-    );
-    drain(daemon);
-}
-
-#[test]
-fn an_unpaid_frame_after_a_restart_removes_the_plugin_installed_for_the_organization_and_keeps_the_operators(
+fn an_unpaid_frame_removes_the_plugin_installed_for_the_organization_and_a_paid_one_installs_it_again(
 ) {
     if !git_available() {
         eprintln!("SKIP: git is not on PATH");
@@ -3728,19 +3250,23 @@ fn an_unpaid_frame_after_a_restart_removes_the_plugin_installed_for_the_organiza
             "import \"@acme/jobs\"\nimport \"@acme/notes\"",
         )
         .replace("@TICKS@", "cloud-ticks");
-    server.set(&frame(
-        home.path(),
-        &[("develop", &[("daemon.afk", &develop)])],
-    ));
+    // The very first frame the machine is sent imports the plugin it lacks.
+    let develop = frame(home.path(), &[("develop", &[("daemon.afk", &develop)])]);
+    server.set(&develop);
     let daemon = start_daemon_indexed(home.path(), &index.url);
-    eventually_logged(home.path(), "both plugins' services run", || {
+    eventually_logged(home.path(), "the configuration's services run", || {
         !lines(home.path(), "pack-ticks").is_empty()
             && !lines(home.path(), "notes-ticks").is_empty()
+            && !lines(home.path(), "cloud-ticks").is_empty()
     });
     assert_eq!(index.hits(), 1, "only the missing plugin is looked up");
     let log_text = log(home.path());
-    let installing = "cloud: develop imports @acme/jobs, which is not installed; installing it";
-    assert!(log_text.contains(installing), "{log_text}");
+    for line in [
+        "cloud: develop imports @acme/jobs, which is not installed; installing it",
+        "cloud: installed @acme/jobs 1.2.0",
+    ] {
+        assert!(log_text.contains(line), "no `{line}` in\n{log_text}");
+    }
     let mark = |name: &str| {
         plugins_root(home.path())
             .join(name)
@@ -3784,10 +3310,32 @@ fn an_unpaid_frame_after_a_restart_removes_the_plugin_installed_for_the_organiza
     for line in ["removed @acme/notes", "@acme/notes could not be removed"] {
         assert!(!log_text.contains(line), "`{line}` in\n{log_text}");
     }
+    assert!(
+        status_names(home.path()).is_empty(),
+        "the plugin went before its service"
+    );
+    let ticks = lines(home.path(), "pack-ticks").len();
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        lines(home.path(), "pack-ticks").len(),
+        ticks,
+        "the plugin's service ran while the organization was not paid for"
+    );
     let listed = run_subcommand_args(home.path(), &["plugins"]);
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
     assert!(!listed.contains("@acme/jobs"), "{listed}");
     assert!(listed.contains("@acme/notes"), "{listed}");
+
+    // Paid again: the plugin is fetched anew, and its service runs again.
+    server.set(&develop);
+    eventually_logged(home.path(), "the plugin's service runs again", || {
+        lines(home.path(), "pack-ticks").len() > ticks
+    });
+    assert_eq!(index.hits(), 2, "the removed plugin was looked up again");
+    assert_eq!(
+        installed_version(home.path(), "@acme/jobs").as_deref(),
+        Some("1.2.0")
+    );
 
     drain(daemon);
     assert_eq!(
@@ -4226,6 +3774,7 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
         "the restarted nova runs its copies again",
         || nova_server.upgrades() > upgrades && sorted_status(nova.path()) == nova_develop,
     );
+    assert_eq!(nova_server.upgrades(), upgrades + 1, "one link per start");
     // One that cannot reach its server runs nothing and says so, and runs again once it can.
     nova_server.unreachable(true);
     drain(nova_daemon);

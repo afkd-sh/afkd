@@ -540,7 +540,7 @@ terminal without OSC 11, each asked once before the alternate screen),
 wait, whole or split, restarts nothing and moves nothing),
 `e2e_top::top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color`
 (neither is asked),
-`e2e_top::top_draws_the_load_graphs_on_chips_under_truecolor` and
+`e2e_top::top_draws_the_load_strip_on_chips_only_at_24_bit` and
 `e2e_top::top_draws_the_footer_as_five_key_badges` (the real binary).
 
 `pre-run` is the one role that **shares** a spelling with another inside the
@@ -866,9 +866,8 @@ parity by `layout::tests::the_footer_keys_are_the_legends_keys` and
 `help::tests::the_list_legend_names_every_overview_queue_and_global_action`; the lens
 affordance by `layout::tests::the_lens_affordance_names_each_lens_on` and
 `shell::tests::the_lens_affordance_rides_a_row_above_the_badges`; the badges by
-`shell::tests::the_list_footer_draws_five_badges_on_each_palette` and
-`e2e_top::top_draws_the_footer_as_five_key_badges`, and the receded badge by
-`e2e_top::top_recedes_a_dead_badge_whole_and_lights_a_run_view_label`; the drop order by
+`shell::tests::the_list_footer_draws_five_badges_on_each_palette`, and the badges and the
+receded badge by `e2e_top::top_draws_the_footer_as_five_key_badges`; the drop order by
 `legend::tests::fit_badges_drops_from_the_right_and_keeps_help_last` and
 `shell::tests::a_narrow_terminal_drops_badges_and_keeps_help`; the one shape per card state
 by `shell::tests::a_badge_change_moves_no_footer_string`; the grid rule by
