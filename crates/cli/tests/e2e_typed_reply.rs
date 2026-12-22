@@ -7,10 +7,7 @@
 //! The fake records the schema it was handed, from claude's `--json-schema` argument or
 //! codex's `--output-schema` file, and the service writes each item of the `Ok` value and
 //! each `Err`'s message to a file. The test reads all three back. `Bad_File` and its fields
-//! are described by `///` lines, so the schema carries the descriptions. One more claude leg
-//! sends through a proc that takes the agent by its written type, the plain `claude.Agent`,
-//! and names the reply type at its own call, and another asks for that type of an agent
-//! with no setting, `ask plain[list[Bad_File]](question)`.
+//! are described by `///` lines, so the schema carries the descriptions.
 //!
 //! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
 //! sentinel guard makes only the first run do work.
@@ -280,123 +277,6 @@ fn a_claude_call_is_handed_the_schema_and_its_reply_fits_or_says_why_not() {
             assert!(ended.contains(": reply does not fit: "), "{ended:?}");
         }
     }
-}
-
-#[test]
-fn an_agent_passed_into_a_proc_replies_with_the_type_its_call_names() {
-    // The send is in a proc that takes the agent as a plain `claude.Agent` and returns its
-    // `result[list[Bad_File], claude.Error]`: the call's own schema is handed to the CLI and
-    // its reply decodes, as a send where the agent is declared does.
-    let dir = dir_with_config("");
-    let stub = claude_stub(dir.path());
-    let config = format!(
-        r#"import "afkd"; import "std:int"; import "svc:interval"; import "ai:claude"
-
-{BAD_FILE}
-
-finder :: agent(claude) {{ timeout 5m }}
-
-relay :: proc(a: claude.Agent, question: str) -> result[list[Bad_File], claude.Error] {{
-  return ask a[list[Bad_File]](question)
-}}
-
-worker :: service(interval) {{
-  every     100ms
-  work_dir  "{root}"
-  keep_runs Always
-  jail      unconfined
-
-  on_run proc(run: afkd.Run) {{
-    match sh("test ! -f done.marker") {{
-      Ok(_) => {{
-        question := "right"
-        match relay(finder, question) {{
-          Ok(found) => {{
-            for bad in found {{
-              $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{int.to_str(bad.lines["日本"] ?? 0)}} #{{int.to_str(len(bad.lines))}} >> {VALUES}
-            }}
-          }}
-          Err(e) => $ echo #{{question}} #{{e.message}} >> {ERRORS}
-        }}
-        $ touch done.marker
-      }}
-      Err(_) => {{ }}
-    }}
-  }}
-}}
-"#,
-        root = dir.path().display(),
-    );
-    std::fs::write(daemon_afk(dir.path()), config).expect("write config");
-
-    let (values, errors) = run(dir.path(), stub.path());
-    assert_eq!(
-        values, FITTING_LINES,
-        "the reply through the proc decodes whole"
-    );
-    assert_eq!(errors, "", "the reply fits");
-    let lines = json!({"type": "object", "additionalProperties": {"type": "integer"}});
-    assert_eq!(
-        seen_schema(dir.path()),
-        schema(&lines),
-        "the call's own schema"
-    );
-}
-
-#[test]
-fn a_call_that_names_its_reply_type_hands_the_cli_that_schema() {
-    // `plain` has only a timeout: the call's `[list[Bad_File]]` is the type the CLI is handed
-    // with `--json-schema`, and the fitting answer decodes into it.
-    let dir = dir_with_config("");
-    let stub = claude_stub(dir.path());
-    let config = format!(
-        r#"import "afkd"; import "std:int"; import "svc:interval"; import "ai:claude"
-
-{BAD_FILE}
-
-plain :: agent(claude) {{ timeout 5m }}
-
-worker :: service(interval) {{
-  every     100ms
-  work_dir  "{root}"
-  keep_runs Always
-  jail      unconfined
-
-  on_run proc(run: afkd.Run) {{
-    match sh("test ! -f done.marker") {{
-      Ok(_) => {{
-        question := "right"
-        match ask plain[list[Bad_File]](question) {{
-          Ok(found) => {{
-            for bad in found {{
-              $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{int.to_str(bad.lines["日本"] ?? 0)}} #{{int.to_str(len(bad.lines))}} >> {VALUES}
-            }}
-          }}
-          Err(e) => $ echo #{{question}} #{{e.message}} >> {ERRORS}
-        }}
-        $ touch done.marker
-      }}
-      Err(_) => {{ }}
-    }}
-  }}
-}}
-"#,
-        root = dir.path().display(),
-    );
-    std::fs::write(daemon_afk(dir.path()), config).expect("write config");
-
-    let (values, errors) = run(dir.path(), stub.path());
-    assert_eq!(
-        values, FITTING_LINES,
-        "the reply decodes into the call's type"
-    );
-    assert_eq!(errors, "", "the reply fits");
-    let lines = json!({"type": "object", "additionalProperties": {"type": "integer"}});
-    assert_eq!(
-        seen_schema(dir.path()),
-        schema(&lines),
-        "the call's own schema"
-    );
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! host-independent and free of any `bwrap` requirement.
 //!
 //! Live confinement enforcement (deny-outside writes, `network []`) is proven
-//! separately and at the OS layer by `crates/app/tests/live_bwrap_confinement.rs`
+//! separately and at the OS layer by `crates/cli/tests/live_bwrap_confinement.rs`
 //! (gated on `bwrap` + user namespaces) and the deterministic `afkd-sandbox` /
 //! `afkd-bwrap` unit + `policy_argv` integration suites.
 

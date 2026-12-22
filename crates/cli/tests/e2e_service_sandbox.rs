@@ -3,13 +3,13 @@
 //!
 //! Two layers:
 //!
-//! - **Live (gated):** the setting genuinely confines `on_start` / `on_run` through the
-//!   production `afkd` supervised-run lifecycle, and a confined line gets only the daemon's
-//!   environment variables its sandbox passes on. Gated on `bwrap` + usable unprivileged
-//!   user namespaces (skips loudly otherwise, exactly like
-//!   `crates/cli/tests/live_bwrap_confinement.rs`); the always-on structural wiring test
-//!   (`afkd_engine`'s `lifecycle_bodies_run_under_the_service_sandbox`) plus that confiner
-//!   suite carry the non-gated proof.
+//! - **Live (gated):** the setting genuinely confines `on_start` / `on_run` / `on_stop`
+//!   through the production `afkd` supervised-run lifecycle, and a confined line gets only
+//!   the daemon's environment variables its sandbox passes on. Gated on a host that
+//!   confines, and for a test that nests one jail in another, on one whose `bwrap` can
+//!   start `bwrap` (skips loudly otherwise). The always-on structural wiring test
+//!   (`afkd_engine`'s `lifecycle_bodies_run_under_the_service_sandbox`) carries the
+//!   non-gated proof.
 //!
 //! - **Booted (lightly gated):** the property over **empty** lifecycle bodies mints no
 //!   run dir and writes no line of a tree. Nothing ever spawns inside the sandbox
@@ -27,51 +27,19 @@ use std::time::Duration;
 
 use crate::common::*;
 
-// ── Live (gated): the property confines on_start / on_run ────────────────────
+// ── Live (gated): the property confines on_start / on_run / on_stop ──────────
 
-/// Skips-or-runs gate: `bwrap` present AND unprivileged user namespaces usable here
-/// (a nested sandbox may deny `--unshare-net`/userns). Mirrors
-/// `live_bwrap_confinement::can_run_live` — skips loudly rather than silently
-/// passing or failing when the host cannot confine. The bind set **and the namespace
-/// flags** mirror the real launch plan (the backend reconstructs the host's usrmerge
-/// symlinks over `/usr`, and always unshares the pid namespace): a gate that probed
-/// less than the real spawn needs would let a host that denies `CLONE_NEWPID` past
-/// it, turning a legitimate skip into a red.
-fn can_confine() -> bool {
-    let ok = std::process::Command::new("bwrap")
-        .args([
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--symlink",
-            "usr/bin",
-            "/bin",
-            "--symlink",
-            "usr/lib",
-            "/lib",
-            "--symlink",
-            "usr/lib",
-            "/lib64",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--unshare-net",
-            "--unshare-pid",
-            "--unshare-user",
-            "/usr/bin/true",
-        ])
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
+/// Skips loudly when this host cannot confine ([`sandbox_confinement_usable`]).
+fn confines() -> bool {
+    let usable = sandbox_confinement_usable();
+    if !usable {
         eprintln!(
-            "SKIP e2e_service_sandbox live: `bwrap` + unprivileged user namespaces not \
-             usable here. The structural wiring test \
-             (afkd_engine's lifecycle_bodies_run_under_the_service_sandbox) + the \
-             live confiner suite (live_bwrap_confinement) remain the proof."
+            "SKIP e2e_service_sandbox live: `bwrap` and unprivileged user namespaces are not \
+             usable here. The structural wiring test (afkd_engine's \
+             lifecycle_bodies_run_under_the_service_sandbox) remains the proof."
         );
     }
-    ok
+    usable
 }
 
 /// A home whose `worker` confines all three slots through the whole-service `jail NAME`
@@ -150,17 +118,17 @@ worker :: service(interval) {{
     (home, work, leak)
 }
 
-/// The whole-service `jail NAME` property confines **`on_start` AND `on_run`**
+/// The whole-service `jail NAME` property confines **`on_start`, `on_run` AND `on_stop`**
 /// behaviourally: each permitted write lands and each blocked one is denied — proven
 /// on-disk, not asserted structurally.
 #[test]
-fn service_sandbox_property_confines_on_start_and_on_run() {
-    if !can_confine() {
+fn service_sandbox_property_confines_on_start_on_run_and_on_stop() {
+    if !confines() {
         return;
     }
     let (_home, work, leak) = run_confined_lifecycle();
 
-    for slot in ["on_start", "on_run"] {
+    for slot in ["on_start", "on_run", "on_stop"] {
         assert!(
             work.join(format!("{slot}.ok")).exists(),
             "the confined `{slot}` body ran and its permitted write landed"
@@ -180,7 +148,7 @@ fn service_sandbox_property_confines_on_start_and_on_run() {
 /// daemon holds two names only one level each lists, so a leak of either would show.
 #[test]
 fn a_sandbox_passes_only_the_variables_it_names() {
-    if !can_confine() {
+    if !confines() || !nests() {
         return;
     }
     let home = tempfile::TempDir::new().expect("home dir");
@@ -322,8 +290,8 @@ printer :: service(interval) {{
     }
 }
 
-/// Whether a sandbox with a network list can start here, which a service's own sandbox
-/// needs for every line it confines, the guard and the marker included. Mirrors
+/// Whether a sandbox with a network list can start here, which a jail with a list needs for
+/// every process it starts, a `jailed` block's and a service's own alike. Mirrors
 /// `e2e_sandbox_network::can_run`: skips loudly when this run is itself inside a sandbox
 /// with a list, or when the launcher cannot raise its walls.
 fn can_list() -> bool {
@@ -374,77 +342,32 @@ const OUTER_NOTE: &str = "外側だけが束ねる — only the outer sandbox bi
 /// A sandbox nested in another that names no path keeps the outer one's paths, as one that
 /// sets no `env` keeps the outer one's names: the inner line runs a program under `/usr`
 /// and reads a file only the outer binds, though the inner one only sets `network [ ]`.
+/// The jails are the reference's nested example (§8.2), with `repo_jail` attached as a
+/// `jailed` block around the inner one and as the service's own `jail` setting. Both start
+/// `repo_jail`'s process under its network list, so the test runs only where [`can_list`]
+/// holds.
 #[test]
 fn a_nested_sandbox_naming_no_path_keeps_the_outer_paths() {
-    if !can_confine() {
+    if !confines() || !nests() || !can_list() {
         return;
     }
-    let (home, work, outer, file) = home_with_an_outer_only_file();
-    let config = format!(
-        r#"import "afkd"; import "svc:interval"
-
-WORK :: "{work}"
-
-repo_like :: jail {{
-  network    "index.crates.io:443"
-  read_only  [ "/usr", "/etc/ssl", "{outer}" ]
-  read_write WORK
-}}
-
-offline :: jail {{
-  network [ ]
-}}
-
-reader :: service(interval) {{
-  every    200ms
-  work_dir WORK
-
-  on_run proc(run: afkd.Run) {{
-    match sh("test ! -f done.marker") {{
-      Ok(_) => {{
-        jailed repo_like {{
-          jailed offline {{
-            $ /usr/bin/cat '{file}' > nested.out
-          }}
-        }}
-        $ touch done.marker
-      }}
-      Err(_) => {{ }}
-    }}
-  }}
-}}
-"#,
-        work = work.display(),
-        outer = outer.display(),
-        file = file.display(),
-    );
-    std::fs::write(config_dir(home.path()).join("daemon.afk"), &config).expect("write config");
-
-    let out = run_observing(home.path(), "work — 作業/done.marker");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "graceful drain exits 0; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(work.join("nested.out")).expect("the inner line read the file"),
-        OUTER_NOTE
-    );
-}
-
-/// The reference's nested example (§8.2) runs as written but for `cargo`, which is not
-/// under `/usr` on every host: `repo_jail` is the service's sandbox and `no_network` nests
-/// in it, naming no path, so the inner line still finds the program under `/usr` and the
-/// file only `repo_jail` binds.
-#[test]
-fn the_reference_nested_sandbox_example_runs() {
-    if !can_confine() || !can_list() {
-        return;
-    }
-    let (home, work, outer, file) = home_with_an_outer_only_file();
-    let config = format!(
-        r#"import "afkd"; import "svc:interval"
+    let rows = [
+        (
+            "a jailed block",
+            "",
+            "jailed repo_jail {\n          jailed no_network {\n            $ /usr/bin/cat '{file}' > nested.out\n          }\n        }",
+        ),
+        (
+            "the service's jail setting",
+            "jail     repo_jail",
+            "jailed no_network {\n          $ /usr/bin/cat '{file}' > nested.out\n        }",
+        ),
+    ];
+    for (row, attachment, body) in rows {
+        let (home, work, outer, file) = home_with_an_outer_only_file();
+        let body = body.replace("{file}", &file.display().to_string());
+        let config = format!(
+            r#"import "afkd"; import "svc:interval"
 
 WORK :: "{work}"
 
@@ -462,14 +385,12 @@ no_network :: jail {{
 ship :: service(interval) {{
   every    200ms
   work_dir WORK
-  jail     repo_jail
+  {attachment}
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       Ok(_) => {{
-        jailed no_network {{
-          $ /usr/bin/cat '{file}' > offline.out
-        }}
+        {body}
         $ touch done.marker
       }}
       Err(_) => {{ }}
@@ -477,23 +398,21 @@ ship :: service(interval) {{
   }}
 }}
 "#,
-        work = work.display(),
-        outer = outer.display(),
-        file = file.display(),
-    );
-    std::fs::write(config_dir(home.path()).join("daemon.afk"), &config).expect("write config");
+            work = work.display(),
+            outer = outer.display(),
+        );
+        std::fs::write(config_dir(home.path()).join("daemon.afk"), &config).expect("write config");
 
-    let out = run_observing(home.path(), "work — 作業/done.marker");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "graceful drain exits 0; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(work.join("offline.out")).expect("the inner line read the file"),
-        OUTER_NOTE
-    );
+        let out = run_observing(home.path(), "work — 作業/done.marker");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{row}: graceful drain exits 0; stderr=\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let read = std::fs::read_to_string(work.join("nested.out")).unwrap_or_default();
+        assert_eq!(read, OUTER_NOTE, "{row}: the inner line read the file");
+    }
 }
 
 /// A `jailed` block used as a value gives its last line, and confines only what is inside it:
@@ -502,7 +421,7 @@ ship :: service(interval) {{
 /// a `Sandbox` node that holds the one command inside the block and not the `echo`.
 #[test]
 fn a_jailed_block_gives_its_value_and_its_node_holds_only_its_command() {
-    if !can_confine() {
+    if !confines() {
         return;
     }
     let home = tempfile::TempDir::new().expect("home dir");
@@ -712,7 +631,7 @@ fn assert_no_jail_crash(home: &std::path::Path) {
 /// which finds the dir gone, starts it the same way.
 #[test]
 fn a_sandboxed_on_start_runs_where_the_service_has_never_run_and_leaves_no_dir() {
-    if !sandbox_confinement_usable() {
+    if !confines() {
         return;
     }
     let dir = dir_with_config(STEADY_SANDBOXED);
@@ -759,9 +678,9 @@ fn a_sandboxed_on_start_runs_where_the_service_has_never_run_and_leaves_no_dir()
 /// Skips-or-runs gate for the section below: `bwrap` merely **on `PATH`**, no exec.
 /// Mirrors `afkd_app::confinement::bwrap_available`, which is the predicate the daemon
 /// itself fails closed on (ADR-0011 §5) — a config applying a policy refuses to boot on
-/// a host without the binary. Deliberately *not* [`can_confine`]: that execs a real
-/// `--unshare-user` namespace, and these fixtures never spawn anything inside the
-/// sandbox, so a host with unusable user namespaces still runs this test correctly.
+/// a host without the binary. Deliberately *not* [`confines`]: that runs a real confined
+/// line, and these fixtures never spawn anything inside the sandbox, so a host with
+/// unusable user namespaces still runs this test correctly.
 fn bwrap_on_path() -> bool {
     let ok = cfg!(target_os = "linux")
         && std::env::var_os("PATH").is_some_and(|path| {

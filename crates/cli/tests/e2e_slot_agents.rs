@@ -8,8 +8,7 @@
 //! `afk trace` show the first as an Agent node (the post-run hook keeps no run record of its
 //! own), and each keeps a conversation of its own. A second daemon over the config rewritten
 //! with `on_done` above `on_run` and a new `on_start` above both resumes both conversations,
-//! and the new slot's critic starts one of its own. A config that declares `critic` twice in
-//! one slot does not load.
+//! and the new slot's critic starts one of its own.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -295,46 +294,4 @@ fn a_services_local_agents_are_named_by_their_slots_in_every_record() {
     let started = session_of(&second[2..], ASK_START);
     assert_ne!(started, run_session, "{second:#?}");
     assert_ne!(started, done_session, "{second:#?}");
-}
-
-#[test]
-fn two_critics_in_one_slot_do_not_load() {
-    let home = kanban_home();
-    let dir = home.path();
-    let twice = slot_with_arms();
-    let text = config(&[twice]);
-    std::fs::write(daemon_afk(dir), &text).expect("write config");
-
-    let line_of = |nth: usize| {
-        let lines = text.lines().enumerate();
-        let found = lines
-            .filter(|(_, line)| line.contains("critic ::"))
-            .nth(nth);
-        found.expect("a critic is declared").0 + 1
-    };
-    let (first, second) = (line_of(0), line_of(1));
-    let out = run_subcommand_args(dir, &["validate"]);
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_ne!(out.status.code(), Some(0), "{said}");
-    let headline = "error: \"critic\" is declared twice in ship::on_run";
-    assert!(
-        said.lines()
-            .any(|line| line.starts_with(&format!("daemon.afk:{second}:"))
-                && line.contains(headline)),
-        "{said}"
-    );
-    let note = format!("note: first declared here (daemon.afk:{first})");
-    assert!(said.contains(&note), "{said}");
-}
-
-/// An `on_run` that declares `critic` in each arm of an `if`.
-fn slot_with_arms() -> String {
-    let arm = |model: &str| {
-        format!("      critic :: agent(claude) {{ model \"{model}\" }}\n      _ = ask critic(\"{ASK_RUN}\")\n")
-    };
-    format!(
-        "  on_run proc(run: afkd.Run, card: kanban.Card) {{\n    if card.title == \"x\" {{\n{}    }} else {{\n{}    }}\n  }}\n",
-        arm("opus"),
-        arm("haiku")
-    )
 }

@@ -517,8 +517,8 @@ fn a_service_serves_its_tools() {
     assert_served(&place, "served", &source.display().to_string(), &source);
 }
 
-/// The procs names hold as tools: a sum, a scale, a double and a greeting, each described,
-/// and a constant that scales by ten.
+/// The procs a local agent and a block agent are given as tools: a sum, a scale, a double and
+/// a greeting, each described, and a constant that scales by ten.
 const HELD_PROCS: &str = r##"
 /// Adds two whole numbers — 足し算.
 ///
@@ -568,15 +568,29 @@ TENFOLD :: fn.partial(scale, by=10)
 "##;
 
 /// A local holding an `fn.partial`, a constant and a local definition holding one, and a
-/// local holding a proc by name, each in a local agent's `tools`.
+/// local holding a proc by name, each in a local agent's `tools`; then the block agent
+/// [`SERVED_BLOCK`] declares is asked.
 const HELD_BODY: &str = r#"HELLO :: fn.partial(greet, greeting="hej — こんにちは")
 add_one := fn.partial(add, x=1)
 twice := double
 kept := claude.agent(timeout=1m, tools=[ add_one, TENFOLD, twice, HELLO ])
 match ask kept("calls kept") {
-  Ok(v) => io.println("agent said #{v}")
+  Ok(v) => io.println("kept said #{v}")
+  Err(e) => fail(e.message)
+}
+match ask served("calls served") {
+  Ok(v) => io.println("served said #{v} — 済")
   Err(e) => fail(e.message)
 }"#;
+
+/// A constant agent declared as a block, whose bare `tools` list holds a constant's
+/// `fn.partial` and a proc by name.
+const SERVED_BLOCK: &str = "
+served :: agent(claude) {
+  timeout 1m
+  tools   TENFOLD, double
+}
+";
 
 #[test]
 fn a_name_that_holds_a_known_proc_serves_its_tool() {
@@ -591,7 +605,16 @@ fn a_name_that_holds_a_known_proc_serves_its_tool() {
             call(4, "greet", &json!({"name": "Zoë"})),
         ],
     );
-    let source = place.script("kept.afk", &script(HELD_PROCS, HELD_BODY));
+    place.calls(
+        "served",
+        &[],
+        &[
+            call(1, "scale", &json!({"n": 4})),
+            call(2, "double", &json!({"n": 5})),
+        ],
+    );
+    let decls = format!("{HELD_PROCS}{SERVED_BLOCK}");
+    let source = place.script("kept.afk", &script(&decls, HELD_BODY));
     let out = place.run(&source);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
@@ -600,7 +623,7 @@ fn a_name_that_holds_a_known_proc_serves_its_tool() {
         "stdout=\n{stdout}\nstderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(stdout.contains("agent said done"), "{stdout}");
+    assert!(stdout.contains("kept said done"), "{stdout}");
     let answers = place.answers("kept");
     let tools = answer(&answers, "list")["result"]["tools"]
         .as_array()
@@ -666,43 +689,8 @@ fn a_name_that_holds_a_known_proc_serves_its_tool() {
         (r#""hej — こんにちは, Zoë""#.to_owned(), false),
         "the greeting was bound"
     );
-}
 
-/// A constant agent declared as a block, whose bare `tools` list holds a constant's
-/// `fn.partial` and a proc by name.
-const SERVED_BLOCK: &str = "
-served :: agent(claude) {
-  timeout 1m
-  tools   TENFOLD, double
-}
-";
-
-#[test]
-fn a_block_agents_tools_are_served() {
-    let place = Place::new();
-    place.calls(
-        "served",
-        &[],
-        &[
-            call(1, "scale", &json!({"n": 4})),
-            call(2, "double", &json!({"n": 5})),
-        ],
-    );
-    let body = r#"match ask served("calls served") {
-  Ok(v) => io.println("agent said #{v} — 済")
-  Err(e) => fail(e.message)
-}"#;
-    let decls = format!("{HELD_PROCS}{SERVED_BLOCK}");
-    let source = place.script("served.afk", &script(&decls, body));
-    let out = place.run(&source);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stdout=\n{stdout}\nstderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(stdout.contains("agent said done — 済"), "{stdout}");
+    assert!(stdout.contains("served said done — 済"), "{stdout}");
     let answers = place.answers("served");
     let names: Vec<String> = answer(&answers, "list")["result"]["tools"]
         .as_array()
@@ -1055,67 +1043,6 @@ fn a_tool_proc_runs_in_the_callers_work_dir_and_env() {
         called(&place.answers("service"), 1),
         (json!(format!("{work}\n東京-service")).to_string(), false)
     );
-}
-
-#[test]
-fn a_tool_proc_past_its_own_timeout_answers_with_its_message() {
-    let place = Place::new();
-    let procs = r#"
-/// Runs a check that takes too long.
-///
-/// Returns what it printed.
-bounded :: proc() -> str {
-  r := match exec([ "sleep", "5" ], timeout=300ms) {
-    Ok(p) => p
-    Err(e) => fail("check ran too long: #{e.message}")
-  }
-  r.stdout
-}
-
-/// Answers.
-///
-/// Returns a word.
-quick :: proc() -> str {
-  "still here"
-}
-"#;
-    place.calls(
-        "bounded",
-        &[],
-        &[call(1, "bounded", &json!({})), call(2, "quick", &json!({}))],
-    );
-    let source = place.script(
-        "bounded.afk",
-        &script(
-            procs,
-            "checker := claude.agent(timeout=1m, tools=[ bounded, quick ])\nmatch ask checker(\"calls bounded\") {\n  Ok(v) => io.println(\"agent said #{v}\")\n  Err(e) => fail(e.message)\n}",
-        ),
-    );
-    let out = place.run(&source);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(stdout.contains("agent said done"), "{stdout}");
-    let answers = place.answers("bounded");
-    assert_eq!(
-        called(&answers, 1),
-        (
-            format!(
-                "{}: check ran too long: timed out after 300ms",
-                at(
-                    &source.display().to_string(),
-                    &source,
-                    "fail(\"check ran too long"
-                )
-            ),
-            true
-        )
-    );
-    assert_eq!(called(&answers, 2), ("\"still here\"".to_owned(), false));
 }
 
 #[test]

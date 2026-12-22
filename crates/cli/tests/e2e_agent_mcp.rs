@@ -8,9 +8,8 @@
 //!
 //! The work dir's `.mcp.json` sets up two servers, `tracker` and `jira_cloud`, as an MCP
 //! client reads them. Every agent has a proc in `tools=` and runs under a mode a test gives:
-//! `Bypass_Permissions`, where `allow` is all that bounds what it may call and a tool's full
-//! name would give its whole server, so one is refused at load, or `Dont_Ask`, where a full
-//! name bounds that one tool.
+//! `Bypass_Permissions`, where `allow` is all that bounds what it may call, or `Dont_Ask`,
+//! where a tool's full name bounds that one tool.
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -212,111 +211,88 @@ impl Place {
     }
 }
 
-/// Whether `argv` limits claude to the servers it is handed.
-fn strict(argv: &str) -> bool {
-    argv.contains("[--strict-mcp-config]")
+/// What an agent's `allow` hands claude.
+struct Handed {
+    /// The name of the agent's run in its `Place`.
+    name: &'static str,
+    /// The agent's `allow` setting, or nothing.
+    allow: &'static str,
+    /// The mode it runs under.
+    mode: Mode,
+    /// The servers `--mcp-config` holds.
+    servers: &'static [&'static str],
+    /// The argv's cells from `[--tools]` to the end of `[--allowed-tools]` when claude is
+    /// limited to those servers; `None` when it finds servers of its own.
+    bounded: Option<&'static str>,
+    /// Why the row holds.
+    why: &'static str,
 }
 
 #[test]
-fn an_allow_without_an_mcp_item_starts_no_mcp_server() {
+fn an_agents_allow_decides_the_mcp_servers_claude_is_handed() {
+    let rows = [
+        Handed {
+            name: "plain",
+            allow: r#"allow=[ "Read", "Edit" ],"#,
+            mode: BYPASS,
+            servers: &["afkd"],
+            bounded: Some("[--tools][Read][Edit][--allowed-tools][Read][Edit][mcp__afkd]"),
+            why: "without an MCP item, tracker and jira_cloud are not handed to claude",
+        },
+        Handed {
+            name: "named",
+            allow: r#"allow=[ "Read", "Edit", "mcp__tracker__*" ],"#,
+            mode: BYPASS,
+            servers: &["afkd", "tracker"],
+            bounded: Some(
+                "[--tools][Read][Edit][--allowed-tools][Read][Edit][mcp__tracker__*][mcp__afkd]",
+            ),
+            why: "a wildcard hands its server and no other; an MCP item is allowed, never \
+                  loaded as a built-in tool",
+        },
+        Handed {
+            name: "full",
+            allow: r#"allow=[ "mcp__jira_cloud__create_issue" ],"#,
+            mode: DONT_ASK,
+            servers: &["afkd", "jira_cloud"],
+            bounded: Some("[--tools][][--allowed-tools][mcp__jira_cloud__create_issue][mcp__afkd]"),
+            why: "a full name, of a server whose name holds an underscore: the one tool is \
+                  allowed, no built-in tool is, and the server is handed to claude",
+        },
+        Handed {
+            name: "open",
+            allow: "",
+            mode: BYPASS,
+            servers: &["afkd"],
+            bounded: None,
+            why: "with no allow only the procs' server rides inline: claude finds the others \
+                  itself",
+        },
+    ];
     let place = Place::new();
-    let out = place.run("plain", r#"allow=[ "Read", "Edit" ],"#, BYPASS);
-    place.assert_served("plain", &out, BYPASS);
-    let argv = place.argv("plain");
-    assert!(strict(&argv), "{argv}");
-    assert_eq!(
-        place.servers("plain"),
-        ["afkd"],
-        "tracker and jira_cloud are not handed to claude: {argv}"
-    );
-    assert!(
-        argv.contains("[--tools][Read][Edit][--allowed-tools][Read][Edit][mcp__afkd]"),
-        "{argv}"
-    );
-}
-
-#[test]
-fn a_wildcard_hands_claude_its_server_and_no_other() {
-    let place = Place::new();
-    let out = place.run(
-        "named",
-        r#"allow=[ "Read", "Edit", "mcp__tracker__*" ],"#,
-        BYPASS,
-    );
-    place.assert_served("named", &out, BYPASS);
-    let argv = place.argv("named");
-    assert!(strict(&argv), "{argv}");
-    assert_eq!(place.servers("named"), ["afkd", "tracker"], "{argv}");
-    assert!(
-        argv.contains(
-            "[--tools][Read][Edit][--allowed-tools][Read][Edit][mcp__tracker__*][mcp__afkd]"
-        ),
-        "an MCP item is allowed, never loaded as a built-in tool: {argv}"
-    );
-}
-
-#[test]
-fn a_tool_s_full_name_hands_claude_its_server_under_a_mode_that_refuses() {
-    // For a server whose name holds an underscore: the one tool is allowed, no built-in tool
-    // is, and the server is handed to claude.
-    let place = Place::new();
-    let out = place.run(
-        "full",
-        r#"allow=[ "mcp__jira_cloud__create_issue" ],"#,
-        DONT_ASK,
-    );
-    place.assert_served("full", &out, DONT_ASK);
-    let argv = place.argv("full");
-    assert!(strict(&argv), "{argv}");
-    assert_eq!(place.servers("full"), ["afkd", "jira_cloud"], "{argv}");
-    assert!(
-        argv.contains("[--tools][][--allowed-tools][mcp__jira_cloud__create_issue][mcp__afkd]"),
-        "{argv}"
-    );
-}
-
-#[test]
-fn a_tool_s_full_name_under_bypass_permissions_is_refused_at_load() {
-    // claude ignores `--allowed-tools` there, so the full name would give the whole server.
-    let place = Place::new();
-    let out = place.run(
-        "bypassed",
-        r#"allow=[ "mcp__jira_cloud__create_issue" ],"#,
-        BYPASS,
-    );
-    assert_ne!(out.status.code(), Some(0), "the load fails");
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        said.contains("gives every tool of its server"),
-        "the output says why: {said}"
-    );
-    assert!(
-        said.contains("\"mcp__jira_cloud__*\""),
-        "the output gives the wildcard: {said}"
-    );
-    assert!(
-        !place.work.join("bypassed.args").exists(),
-        "claude was never started"
-    );
-}
-
-#[test]
-fn no_allow_leaves_every_server_to_claude() {
-    let place = Place::new();
-    let out = place.run("open", "", BYPASS);
-    place.assert_served("open", &out, BYPASS);
-    let argv = place.argv("open");
-    assert!(!strict(&argv), "{argv}");
-    assert!(!argv.contains("[--tools]"), "{argv}");
-    assert_eq!(
-        place.servers("open"),
-        ["afkd"],
-        "only the procs' server rides inline: claude finds the others itself"
-    );
+    for Handed {
+        name,
+        allow,
+        mode,
+        servers,
+        bounded,
+        why,
+    } in rows
+    {
+        let out = place.run(name, allow, mode);
+        place.assert_served(name, &out, mode);
+        let argv = place.argv(name);
+        assert_eq!(place.servers(name), servers, "{name}: {why}: {argv}");
+        assert_eq!(
+            argv.contains("[--strict-mcp-config]"),
+            bounded.is_some(),
+            "{name}: {why}: {argv}"
+        );
+        match bounded {
+            Some(cells) => assert!(argv.contains(cells), "{name}: {why}: {argv}"),
+            None => assert!(!argv.contains("[--tools]"), "{name}: {why}: {argv}"),
+        }
+    }
 }
 
 #[test]

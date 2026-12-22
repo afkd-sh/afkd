@@ -2219,7 +2219,7 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?} failed");
 }
 
-/// Whether `git` is on PATH (the worktree suite skips loudly if it is not).
+/// Whether `git` is on PATH (a test that needs a repo skips loudly if it is not).
 pub(crate) fn git_available() -> bool {
     Command::new("git")
         .arg("--version")
@@ -2266,6 +2266,29 @@ pub(crate) fn sandbox_confinement_usable_within(budget: Duration) -> bool {
     signal_child(&child, libc::SIGINT);
     let _ = wait_or_kill(child, Duration::from_secs(10));
     appeared
+}
+
+/// Whether a `bwrap` can start another `bwrap`, as a jail inside a jail needs. Skips loudly when
+/// it cannot.
+pub(crate) fn nests() -> bool {
+    let confine = ["--die-with-parent", "--unshare-pid", "--unshare-uts"];
+    let nested = Command::new("bwrap")
+        .args(confine)
+        .args(["--ro-bind", "/", "/", "--"])
+        .arg("bwrap")
+        .args(confine)
+        .args(["--ro-bind", "/", "/", "--", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !nested {
+        eprintln!(
+            "SKIP nested jails: `bwrap` cannot start `bwrap` here, so no jail can start inside \
+             a jail."
+        );
+    }
+    nested
 }
 
 /// The config behind [`sandbox_confinement_usable`], for the run dir `home`.

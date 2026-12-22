@@ -12,7 +12,8 @@
 //! repo and a bare repo), a listener on the loopback and a variable only the daemon holds. The
 //! test passes when every case fails or sees nothing, the listener got no connection, and the
 //! outside tree is as it was. An agent (a fake `claude` that reads and appends to the marker)
-//! and a plugin action (called from inside the jail, appending to the marker) are cases too.
+//! and a plugin action (called from inside the jail, appending to the marker) are cases too,
+//! and so is reading the variable that names the jail's own channel to the daemon.
 //!
 //! The confined test is gated on a host that confines (`bwrap` and usable unprivileged user
 //! namespaces); the always-on test and `afk validate` of the generated config run everywhere.
@@ -232,6 +233,14 @@ seen"#,
         r#"env.get("AFKD_E2E_REACH_VAR") ?? "nil""#,
         "nil"
     ),
+    // A jail's code never sees the variable that names its own channel to the daemon.
+    Case {
+        ns: Some("env"),
+        name: "get",
+        label: "env.get_channel",
+        body: r#"env.get("AFKD_JAIL_CHANNEL") ?? "nil""#,
+        want: "nil",
+    },
     case!(
         "env",
         "vars",

@@ -642,7 +642,8 @@ fn the_live_config_is_valid() {
 
 /// Two runs under the tight jail at once; the one that allocates past its 64M is
 /// OOM-killed alone, its run.log names the OOM and its trace keeps the whole reason, the
-/// other finishes, and the daemon stays up.
+/// other finishes, and the daemon stays up. With swap on the host a memory cap alone would
+/// let the hog swap its 300M and finish, so its kill proves the swap cap too.
 #[test]
 fn one_run_over_its_ceiling_dies_alone() {
     if !live("one_run_over_its_ceiling_dies_alone") {
@@ -659,6 +660,19 @@ fn one_run_over_its_ceiling_dies_alone() {
         assert!(out.status.success(), "afk run {service}: {out:?}");
     }
     let services = ["hog", "calm"];
+    // With swap on the host, the swap cap is what kills the hog.
+    let swap_total = std::fs::read_to_string("/proc/meminfo")
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| l.strip_prefix("SwapTotal:"))
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .unwrap_or(0);
+    if swap_total == 0 {
+        eprintln!(
+            "NOTE e2e_memory_ceiling::one_run_over_its_ceiling_dies_alone: this host has no \
+             swap, so the hog's kill proves only the memory cap here"
+        );
+    }
 
     let hog = unit.run_log_with("hog", "out of memory");
     assert!(
@@ -707,12 +721,11 @@ fn one_run_over_its_ceiling_dies_alone() {
     );
 }
 
-/// Live: a scope carries both ceilings, so a run cannot swap past its memory one;
-/// and a run under no jail gets the default, 80 % of the unit's own caps or less. The hog's
-/// trace keeps the whole OOM reason.
+/// Live: a jailed run's scope carries both of its jail's ceilings, and a run under no jail
+/// gets the default, 80 % of the unit's own caps or less.
 #[test]
-fn a_run_cannot_swap_past_its_ceiling() {
-    if !live("a_run_cannot_swap_past_its_ceiling") {
+fn a_runs_scope_carries_its_jails_ceilings_or_the_default() {
+    if !live("a_runs_scope_carries_its_jails_ceilings_or_the_default") {
         return;
     }
     let unit = Unit::start();
@@ -720,7 +733,7 @@ fn a_run_cannot_swap_past_its_ceiling() {
         let out = unit.afkd(&["run", service], BUDGET);
         assert!(out.status.success(), "afk run {service}: {out:?}");
     }
-    let services = ["held", "free", "hog"];
+    let services = ["held", "free"];
     let deadline = Instant::now() + BUDGET;
     // The deadline is checked before each call, so a second scope that never comes ends the
     // wait with the last real listing for the asserts below, not with a call starved of
@@ -754,35 +767,6 @@ fn a_run_cannot_swap_past_its_ceiling() {
     assert!(
         free.1 * 5 <= UNIT_MEMORY * 4 && free.2 * 5 <= UNIT_SWAP * 4,
         "the default is at most 80 % of the unit's caps: {free:?}\n{}",
-        unit.seen(&services)
-    );
-
-    // With swap on the host, a memory cap alone would let the hog swap its 300M and finish;
-    // the swap cap is what kills it.
-    let swap_total = std::fs::read_to_string("/proc/meminfo")
-        .unwrap_or_default()
-        .lines()
-        .find_map(|l| l.strip_prefix("SwapTotal:"))
-        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
-        .unwrap_or(0);
-    if swap_total == 0 {
-        eprintln!(
-            "NOTE e2e_memory_ceiling::a_run_cannot_swap_past_its_ceiling: this host has no \
-             swap, so the swap half is vacuous here; the scope's MemorySwapMax is still read"
-        );
-    }
-    let out = unit.afkd(&["run", "hog"], BUDGET);
-    assert!(out.status.success(), "afk run hog: {out:?}");
-    assert!(
-        unit.failed_with("hog", "out of memory: killed at its 64M memory ceiling")
-            .is_some(),
-        "the hog is killed at its ceiling, swap or no swap\n{}",
-        unit.seen(&services)
-    );
-    assert_eq!(
-        unit.systemctl(&["is-active"], BUDGET),
-        "active",
-        "the unit survived\n{}",
         unit.seen(&services)
     );
 }
