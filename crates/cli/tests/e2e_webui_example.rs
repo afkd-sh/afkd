@@ -83,10 +83,10 @@ fn skill_field_tables() -> Vec<Vec<String>> {
 /// The services the page has to render: `main`'s two, beside the `ops` package's one
 /// ([`OPS`]).
 ///
-/// `never` is the negative control leg E runs nothing at, and `service(manual)` keeps it
-/// running only when something asks. `cron` is the other shape the board has to render: a
-/// service with a **schedule**, so the page has a countdown to show. Without it every
-/// `next_ms` on the board is `null` and the cadence column is untested.
+/// `never` is a `service(manual)`, which runs only when something asks. `cron` is the
+/// other shape the board has to render: a service with a **schedule**, so the page has a
+/// countdown to show. Without it every `next_ms` on the board is `null` and the cadence
+/// column is untested.
 const SERVICES: &str = r#"import "afkd"; import "svc:interval"; import "svc:manual"
 never :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -419,13 +419,12 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
     //
     // - the name cell is built from the **qualified** `name` alone. Prefixing it with
     //   `group` — which is a prefix of that very name — spells `ops` twice on every
-    //   packaged row.
+    //   packaged row, so the script must not read `s.group` at all.
     // - the buttons offer exactly the five verbs `POST /command` accepts. `abandon` and
-    //   `status` are on the wire and deliberately off the page, and leg E asserts the
-    //   route refuses them; this is the half that keeps a button from appearing. The
-    //   retired `fire`/`force` (ADR-0083 §1.4) are on neither.
+    //   `status` are on the wire and deliberately off the page; this keeps a button for
+    //   either from appearing. The retired `fire`/`force` (ADR-0083 §1.4) are on neither.
     assert!(
-        page.contains("name.textContent = s.name +") && !page.contains(r#"s.group + "::""#),
+        page.contains("name.textContent = s.name +") && !page.contains("s.group"),
         "the page must render a qualified name once, not its package and then it again"
     );
     assert!(
@@ -454,10 +453,10 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
 #[test]
 fn the_shipped_skill_describes_the_board_the_companion_really_serves() {
     // The skill is the one artifact here an **agent** follows, and nothing else in this
-    // suite reads a word of it: the install leg asserts only that the file exists. So the
-    // oracle is a live `/state` body off the real daemon — every field the skill's two
-    // tables name is a key the board carries, and every key it carries is named, so the
-    // tables can neither invent a field nor go quietly stale when the companion grows one.
+    // suite reads a word of it. So the oracle is a live `/state` body off the real daemon —
+    // every field the skill's two tables name is a key the board carries, and every key it
+    // carries is named, so the tables can neither invent a field nor go quietly stale when
+    // the companion grows one.
     // The board is the rich one on purpose: a packaged wide-glyph service, a scheduled
     // one and a manual one, which is what fills `group`, `next_ms` and the nulls.
     if !python3_available() {

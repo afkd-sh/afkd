@@ -285,41 +285,56 @@ fn wait_until(budget: Duration, mut f: impl FnMut() -> bool) -> bool {
 }
 
 #[test]
-fn the_documented_proto_2_manifest_installs_and_lists_what_it_provides() {
-    // The guide's proto 2 manifest, byte for byte, through the real `afk install`: it
-    // passes every install rule the section lists, lands at its scoped name, and
-    // `afk plugins` words each thing it provides as the section says a config writes it.
-    let dir = home_with("\n");
-    let source = dir.path().join("afkd-kanban");
-    std::fs::create_dir_all(&source).expect("mk the plugin source");
-    std::fs::write(source.join("afkd-plugin.toml"), example("proto-2-manifest"))
-        .expect("write the manifest");
-    let exec = source.join("afkd-kanban");
-    write_executable(&exec, "#!/bin/sh\nexec cat\n");
+fn the_documented_manifests_install_and_list_what_they_provide() {
+    // Each of the guide's manifests, byte for byte, through the real `afk install`: it
+    // passes every install rule, a parameter typed `afkd.Run?` among them, lands at its
+    // install name, and `afk plugins` words each thing it provides as a config writes it.
+    const KANBAN_SUPPLIES: &str = "service kanban, service kanban.pr, agent kanban.fast, \
+                                   action kanban.move_to, withable kanban.lock";
+    // Each row: (fence, executable, install name, installed line, listed supplies).
+    let manifests = [
+        (
+            "proto-2-manifest",
+            "afkd-kanban",
+            "@acme/kanban",
+            "Installed @acme/kanban 0.1.0 (provider)",
+            KANBAN_SUPPLIES,
+        ),
+        (
+            "run-manifest",
+            "afkd-audit",
+            "@local/audit",
+            "Installed @local/audit 0.1.0 (provider)",
+            "action audit.record",
+        ),
+    ];
+    for (fence, executable, name, installed, supplies) in manifests {
+        let dir = home_with("\n");
+        let source = dir.path().join(executable);
+        std::fs::create_dir_all(&source).expect("mk the plugin source");
+        std::fs::write(source.join("afkd-plugin.toml"), example(fence))
+            .expect("write the manifest");
+        write_executable(&source.join(executable), "#!/bin/sh\nexec cat\n");
 
-    let (out, err, code) = run(dir.path(), &["install", "afkd-kanban"]);
-    assert_eq!(code, Some(0), "{out}{err}");
-    assert!(
-        out.contains("Installed @acme/kanban 0.1.0 (provider)"),
-        "{out}"
-    );
-    let (list, err, code) = run(dir.path(), &["plugins"]);
-    assert_eq!(code, Some(0), "{list}{err}");
-    let row = list
-        .lines()
-        .find(|line| line.starts_with("@acme/kanban "))
-        .unwrap_or_else(|| panic!("no @acme/kanban row:\n{list}"));
-    let documented = "service kanban, service kanban.pr, agent kanban.fast, action \
-                      kanban.move_to, withable kanban.lock";
-    assert!(row.contains(documented), "{row}");
-    // …and the section quotes that listing verbatim, reflowed.
+        let (out, err, code) = run(dir.path(), &["install", executable]);
+        assert_eq!(code, Some(0), "{fence}: {out}{err}");
+        assert!(out.contains(installed), "{fence}: {out}");
+        let (list, err, code) = run(dir.path(), &["plugins"]);
+        assert_eq!(code, Some(0), "{fence}: {list}{err}");
+        let row = list
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(name))
+            .unwrap_or_else(|| panic!("{fence}: no {name} row:\n{list}"));
+        assert!(row.contains(supplies), "{fence}: {row}");
+    }
+    // …and the proto 2 section quotes the kanban listing verbatim, reflowed.
     let section = doc_section(PLUGINS_MD, "## A proto 2 manifest")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        section.contains(documented),
-        "the guide's listing sentence has drifted"
+        section.contains(KANBAN_SUPPLIES),
+        "proto-2-manifest: the guide's listing sentence has drifted"
     );
 }
 
@@ -1395,32 +1410,6 @@ fn the_documented_struct_reaches_the_plugin_whole() {
         !console.contains(&token),
         "the secret token was printed: {console}"
     );
-}
-
-#[test]
-fn the_documented_run_manifest_installs_and_lists_its_action() {
-    // The guide's run manifest, byte for byte, through the real `afk install`: a parameter
-    // typed `afkd.Run?` passes every install rule, and `afk plugins` lists its action.
-    let dir = home_with("\n");
-    let source = dir.path().join("afkd-audit");
-    std::fs::create_dir_all(&source).expect("mk the plugin source");
-    std::fs::write(source.join("afkd-plugin.toml"), example("run-manifest"))
-        .expect("write the manifest");
-    write_executable(&source.join("afkd-audit"), "#!/bin/sh\nexec cat\n");
-
-    let (out, err, code) = run(dir.path(), &["install", "afkd-audit"]);
-    assert_eq!(code, Some(0), "{out}{err}");
-    assert!(
-        out.contains("Installed @local/audit 0.1.0 (provider)"),
-        "{out}"
-    );
-    let (list, err, code) = run(dir.path(), &["plugins"]);
-    assert_eq!(code, Some(0), "{list}{err}");
-    let row = list
-        .lines()
-        .find(|line| line.starts_with("@local/audit "))
-        .unwrap_or_else(|| panic!("no @local/audit row:\n{list}"));
-    assert!(row.contains("action audit.record"), "{row}");
 }
 
 #[test]

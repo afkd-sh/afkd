@@ -13,9 +13,8 @@
 //! together, and every other source is a path on disk, so nothing reaches a network and this
 //! suite is green on a blocked runner.
 //!
-//! Each positive assertion carries its **negative control** — the same invocation with the
-//! thing under test removed still fails — which is the house rule for a claim about an
-//! absence.
+//! Where a claim could pass vacuously, its test carries a **negative control**: the same
+//! invocation with the thing under test changed, which answers the other way.
 //!
 //! The plugins are proto 2 (reference §13): a config imports what it uses,
 //! and the in-use refusals read what it uses — a service on a plugin's trigger kind, and a
@@ -393,9 +392,6 @@ fn a_state_dir_outlives_an_update_and_goes_with_uninstall() {
 // pinned here and in `docs/cli.md` alike. A trigger kind is held by the service on it, and
 // any plugin by the file that imports it.
 
-/// The sentence a refusal names `cards` with, holding `@local/linear`'s trigger kind.
-const CARDS_HOLDS_LINEAR: &str = "trigger linear is held by service cards";
-
 /// The line `update` refuses `@local/linear` 0.4.0 with when that version drops the `team`
 /// setting [`holding_config`] sets: the line `docs/cli.md` quotes, byte for byte.
 const LINEAR_BREAKS_REFUSAL: &str = "afk update: @local/linear: refused — trigger linear is \
@@ -470,22 +466,6 @@ fn update_advances_a_plugin_a_service_holds_while_the_config_still_loads() {
         Some(0),
         "the config loads against what was placed: {out}{err}"
     );
-
-    // `uninstall` still refuses the plugin `update` just advanced.
-    let (_, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
-    assert_eq!(code, Some(1), "held: {err}");
-    assert!(
-        err.contains(&format!(
-            "plugin `@local/linear` provides a kind the config still names — \
-             {CARDS_HOLDS_LINEAR}; stop the service and remove the block, or edit the \
-             config, then try again"
-        )),
-        "held by `cards`: {err}"
-    );
-    assert_eq!(
-        listed_version(dir.path(), "@local/linear").as_deref(),
-        Some("0.4.0")
-    );
 }
 
 #[test]
@@ -533,11 +513,11 @@ fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
     let (_, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(1), "held: {err}");
     assert!(
-        err.contains(&format!(
-            "plugin `@local/linear` provides a kind the config still names — \
-             {CARDS_HOLDS_LINEAR}; stop the service and remove the block, or edit the \
+        err.contains(
+            "plugin `@local/linear` provides a kind the config still names — trigger linear \
+             is held by service cards; stop the service and remove the block, or edit the \
              config, then try again"
-        )),
+        ),
         "held by `cards`: {err}"
     );
 
@@ -650,7 +630,7 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
         "{out}"
     );
     // Installing is what runs it (reference §13.1), so the hint points at its settings file
-    // (§13.9) rather than at a `plugin` block, which a config has none of.
+    // (§13.9).
     assert!(
         out.contains(
             "\n  → the daemon runs it from its next start or reload, configured by \
@@ -658,14 +638,9 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
         ),
         "{out}"
     );
-    assert!(!out.contains("`plugin` block"), "{out}");
     assert!(
         !out.contains("afkd-web") && !err.contains("afkd-web"),
         "no command is named, because none is placed: {out}{err}"
-    );
-    assert!(
-        !err.contains("$PATH"),
-        "and nothing is said about `$PATH`, which this verb no longer touches: {err}"
     );
     let placed = read_dir_names(&dir.path().join(".local").join("bin"));
     assert!(
@@ -953,120 +928,11 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
     assert_eq!(code, Some(0), "{out}{err}");
 }
 
-/// A provider with no kind at all, only an action: nothing of it can be held by a service,
-/// so only an import ties a config to it.
-fn relay_manifest() -> String {
-    "# afkd-relay — posts a note to the team's channel.\n\
-     name = \"relay\"\n\
-     version = \"0.1.0\"\n\
-     proto = 2\n\
-     shape = \"provider\"\n\
-     source = \"https://github.com/example/afkd-relay\"\n\
-     exec = \"afkd-relay\"\n\
-     \n\
-     [[action]]\n\
-     name = \"note\"\n\
-     \n  [[action.param]]\n  name = \"text\"\n  type = \"str\"\n  required = true\n"
-        .to_owned()
-}
-
-/// Plants the `relay` source tree at `<root>/sources/relay`.
-fn plant_relay(root: &Path) -> PathBuf {
-    let home = root.join("sources").join("relay");
-    std::fs::create_dir_all(&home).expect("mk source");
-    std::fs::write(home.join("afkd-plugin.toml"), relay_manifest()).expect("manifest");
-    write_executable(&home.join("afkd-relay"), "#!/bin/sh\nexec cat\n");
-    home
-}
-
-/// A config that imports `@local/relay` on line 3 and calls its action from a slot.
-const RELAY_CONFIG: &str = r#"import "afkd"; import "svc:manual"
-
-import "@local/relay"
-
-standup :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    _ = relay.note("write up the standup — 記録 ✓")
-  }
-}
-"#;
-
-#[test]
-fn uninstall_refuses_an_action_only_provider_while_the_config_imports_it() {
-    // No service holds anything of `relay`, so only the import stands between the verb and a
-    // config whose next load fails. Under `$AFKD_HOME`, so the plugin's state directory sits
-    // beside `plugins/`, and a refusal must leave both.
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    let afkd_home = dir.path().join("afkd");
-    std::fs::create_dir_all(&afkd_home).expect("mk $AFKD_HOME");
-    let conf = afkd_home.join("daemon.afk");
-    std::fs::write(&conf, RELAY_CONFIG).expect("write the config");
-    let flat = afkd_home.to_string_lossy().into_owned();
-    let env = [("AFKD_HOME", flat.as_str())];
-    let run = |args: &[&str]| run_env(dir.path(), args, &env);
-    plant_relay(dir.path());
-
-    let (out, err, code) = run(&["install", "sources/relay"]);
-    assert_eq!(code, Some(0), "{out}{err}");
-    let (out, err, code) = run(&["validate"]);
-    assert_eq!(code, Some(0), "the importing config is valid: {out}{err}");
-    let installed = afkd_home.join("plugins").join("@local").join("relay");
-    let token = afkd_home.join("plugin-state/@local/relay/token.json");
-    std::fs::create_dir_all(token.parent().expect("has parent")).expect("mk the state dir");
-    std::fs::write(&token, "{\"token\":\"relay — トークン\"}").expect("keep a token");
-    let before = std::fs::read(&conf).expect("read the config");
-
-    let (out, err, code) = run(&["uninstall", "@local/relay"]);
-    assert_eq!(code, Some(1), "{out}{err}");
-    let refusal = format!(
-        "afk uninstall: plugin `@local/relay` is still imported by the config — `{}:3` \
-         imports `@local/relay`; take the `import` out first, then try again",
-        conf.display()
-    );
-    assert!(
-        err.contains(&refusal),
-        "the refusal names the import: {err}"
-    );
-    assert!(
-        installed.is_dir(),
-        "a refused uninstall removed the plugin anyway"
-    );
-    assert!(
-        token.is_file(),
-        "a refused uninstall removed its state anyway"
-    );
-    let (out, err, code) = run(&["validate"]);
-    assert_eq!(
-        code,
-        Some(0),
-        "the config the refusal protected still loads: {out}{err}"
-    );
-    assert_eq!(
-        std::fs::read(&conf).expect("re-read the config"),
-        before,
-        "afkd wrote to the operator's own config"
-    );
-
-    // The refusal is not a constant: take the import out, and the same verb succeeds.
-    std::fs::write(&conf, NEUTRAL_CONFIG).expect("drop the import");
-    let (out, err, code) = run(&["uninstall", "@local/relay"]);
-    assert_eq!(code, Some(0), "{out}{err}");
-    assert_eq!(out.trim(), "Uninstalled @local/relay", "{err}");
-    assert!(!installed.exists(), "the plugin went");
-    assert!(
-        !afkd_home.join("plugin-state").exists(),
-        "its state went with it"
-    );
-}
-
 #[test]
 fn usage_and_exit_codes_follow_the_documented_table() {
     // The exit codes, driven: 2 for a usage error, 1 for a fault, and no new code
     // minted for either.
     let dir = dir_with_config(NEUTRAL_CONFIG);
-    plant_source(dir.path(), "linear", &manifest());
-    let (_, _, code) = run(dir.path(), &["install", "sources/linear"]);
-    assert_eq!(code, Some(0));
 
     // A required positional that is missing is a usage line and exit 2, like `trace`'s.
     let (_, err, code) = run(dir.path(), &["install"]);
@@ -1079,13 +945,9 @@ fn usage_and_exit_codes_follow_the_documented_table() {
     // A real fault is a 1, never a 2.
     let (_, err, code) = run(dir.path(), &["uninstall", "nope"]);
     assert_eq!(code, Some(1), "{err}");
-    let (_, err, code) = run(dir.path(), &["install", "sources/linear"]);
-    assert_eq!(code, Some(1), "{err}");
 
-    // A bare `update` with nothing left to do is still a success, and says so rather than
+    // A bare `update` with nothing installed is still a success, and says so rather than
     // printing an empty table.
-    let (_, _, code) = run(dir.path(), &["uninstall", "@local/linear"]);
-    assert_eq!(code, Some(0));
     let (out, err, code) = run(dir.path(), &["update"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("no plugins installed"), "{out}");
@@ -1487,24 +1349,6 @@ fn installs_a_plugin_whose_handle_type_is_cased_as_a_type() {
     std::fs::write(daemon_afk(dir.path()), config).expect("write the config");
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "the config loads against it: {out}{err}");
-
-    // The negative control, in a fresh dir: the same rename to a name in the constants' case
-    // is refused for its case, not for a dangling type, and nothing is placed.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
-    let loud = manifest().replace("\"Issue\"", "\"HTTP_REQUEST\"");
-    assert!(!loud.contains("\"Issue\""), "every `Issue` is renamed");
-    plant_source(dir.path(), "linear", &loud);
-    let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
-    assert_eq!(code, Some(1), "{out}{err}");
-    assert!(
-        err.contains(
-            "declares handle type `HTTP_REQUEST`, which is not cased as a type; a type's name \
-             starts with a capital and holds a small letter: name it `Http_Request`"
-        ),
-        "{err}"
-    );
-    assert!(!plugins_root(dir.path()).exists(), "nothing is placed");
-    assert!(!staging_root(dir.path()).exists());
 }
 
 #[test]

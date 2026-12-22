@@ -1779,10 +1779,6 @@ pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
         .to_owned()
 }
 
-/// The installed-plugin fixtures the two plugin suites share (ADR-0082). Lifted here
-/// because each integration test file is its own crate, so a fixture private to one is
-/// unreachable from the other — and these three describe the *same* plugin from the two
-/// ends that must agree about it.
 /// A realistic proto 2 provider manifest (reference §13.3): a handle type, a claiming main
 /// trigger kind with a required credential, a required team and a list-typed filter, whose
 /// `on_run` and post-run `on_done` slots are each passed the issue; a worker kind; and two
@@ -1879,9 +1875,8 @@ name = "is_stale"
 }
 
 /// A realistic **conf-pack** manifest (ADR-0082 §8): no `exec`, no kinds —
-/// the whole payload is the `.afk` files beside it. Shared for the same reason
-/// [`manifest`] is: `e2e_plugins.rs` hand-places it to check the listing tells the three
-/// shapes apart, and `e2e_install.rs` drives `afk install` over it.
+/// the whole payload is the `.afk` files beside it. Shared by `e2e_install.rs` and
+/// `e2e_self_uninstall.rs`, which both drive `afk install` over it.
 pub(crate) fn conf_pack_manifest() -> String {
     r#"# afkd-notes — a working recipe for a note-taking board.
 name = "notes"
@@ -2348,13 +2343,13 @@ pub(crate) fn git_init_repo(dir: &Path) {
 /// A loopback stand-in for the plugin name index on afkd.sh (ADR-0082 §11), which keeps
 /// answering and **counts** every request that reaches it.
 ///
-/// Shared by `e2e_install.rs` and `e2e_plugin_docs.rs`, which ask about the same file from
-/// opposite ends — the verb's behaviour, and the guide's documented format.
+/// Shared by `e2e_plugin_docs.rs`, which serves the guide's documented index entry, and
+/// `e2e_cloud_link.rs`, whose daemons install the plugins it lists.
 ///
-/// The counter is the point. "A URL or a path never asks the index" is a claim about an
-/// *absence*, and a one-shot server proves nothing about one: what it takes is a server
-/// that was up, was reachable, and still saw zero. Stopped by its own [`Drop`], so no
-/// thread outlives the test.
+/// The counter is the point. "A daemon on its own files never asks the index" is a claim
+/// about an *absence*, and a one-shot server proves nothing about one: what it takes is a
+/// server that was up, was reachable, and still saw zero. Stopped by its own [`Drop`], so
+/// no thread outlives the test.
 pub(crate) struct IndexServer {
     /// The URL to point `AFKD_PLUGIN_INDEX_URL` at.
     pub(crate) url: String,
@@ -2388,18 +2383,12 @@ impl Drop for IndexServer {
 
 /// Serves `body` as `/plugins.json` on loopback, as the deployed site serves it.
 pub(crate) fn serve_index(body: &str) -> IndexServer {
-    serve_index_with_status(body, "200 OK")
-}
-
-/// [`serve_index`] with the status line spelled out — the leg where the index route itself
-/// answers something that is not a success.
-pub(crate) fn serve_index_with_status(body: &str, status: &str) -> IndexServer {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
     let hits = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n",
         body.len()
     );

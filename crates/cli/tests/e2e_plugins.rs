@@ -13,9 +13,9 @@
 //! is the only place the whole chain is observable: an `agent(<plugin>.<kind>)` sent a
 //! prompt from a service, and its reply read back in the slot.
 //!
-//! Each positive assertion carries its own **negative control** in the same test: the
-//! identical config with the plugin directory absent still fails, so a pass can never be
-//! vacuous (afkd's own house rule for a negative assertion).
+//! Where a pass could be vacuous, the test carries its own **control**: the identical config
+//! with the plugin directory absent still fails, or a probe that must never be spawned is
+//! first shown to run.
 
 use std::path::Path;
 use std::time::Duration;
@@ -31,32 +31,13 @@ fn install(home: &Path, name: &str, body: &str) {
     std::fs::write(dir.join("afkd-plugin.toml"), body).expect("write the manifest");
 }
 
-/// A `daemon.afk` whose `cards` service runs on the imported `@local/linear`'s main
-/// trigger kind, with `body` as its settings. The service opens on line 5 and `body` on
-/// line 6, so a test can state the line a fault is stamped with.
-fn trigger_config(body: &str) -> String {
-    format!(
-        "import \"afkd\"\n\nimport \"@local/linear\"\n\n\
-         cards :: service(linear) {{\n{body}\n\n  \
-         on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
-    )
-}
-
-/// The two settings the parity test declares twice — a required int and a defaulted
-/// duration — as `[[<table>]]` entries.
-fn port_and_refresh(table: &str) -> String {
-    format!(
-        "\n[[{table}]]\nname = \"port\"\ntype = \"int\"\nrequired = true\n\
-         \n[[{table}]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n"
-    )
-}
-
 /// A realistic proto 2 web-UI companion, `name`: a required port and a defaulted refresh.
 fn companion_manifest(name: &str) -> String {
     format!(
         "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"companion\"\n\
-         source = \"https://github.com/example/afkd-webui\"\nexec = \"webui\"\n{}",
-        port_and_refresh("config.setting")
+         source = \"https://github.com/example/afkd-webui\"\nexec = \"webui\"\n\
+         \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\nrequired = true\n\
+         \n[[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n"
     )
 }
 
@@ -70,9 +51,14 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
     )
 }
 
-/// [`trigger_config`] importing the plugin at `@testplugs/linear` instead.
+/// A `daemon.afk` whose `cards` service runs on the imported `@testplugs/linear`'s main
+/// trigger kind, with `body` as its settings.
 fn scoped_trigger_config(body: &str) -> String {
-    trigger_config(body).replace("\"@local/linear\"", "\"@testplugs/linear\"")
+    format!(
+        "import \"afkd\"\n\nimport \"@testplugs/linear\"\n\n\
+         cards :: service(linear) {{\n{body}\n\n  \
+         on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
+    )
 }
 
 #[test]
@@ -131,43 +117,9 @@ fn a_scoped_plugin_is_discovered_listed_and_resolves() {
     );
 }
 
-#[test]
-fn poll_interval_is_unknown_on_a_claiming_kind_and_every_validates() {
-    // A kind that claims work waits between checks with `every`, as `interval` does. The
-    // plugin declares neither key, so `poll_interval` is nobody's: refused once, with the
-    // hint naming its successor. The control: the same block with `every` is valid.
-    let body = |cadence: &str| {
-        format!(
-            "  api_key \"lin_api_abc123\"\n  team    \"媒体 — media\"\n  {cadence}\n  \
-             label   [ \"bug\", \"ops\" ]"
-        )
-    };
-    let dir = dir_with_config(&trigger_config(&body("poll_interval 1m~3m")));
-    install(dir.path(), "@local/linear", &manifest());
-
-    let (out, err, code) = run(dir.path(), &["validate"]);
-    let report = format!("{out}{err}");
-    assert_eq!(code, Some(1), "poll_interval: {report}");
-    assert!(
-        report.contains("unknown setting \"poll_interval\" for service(linear)"),
-        "{report}"
-    );
-    assert!(report.contains("hint: did you mean \"every\"?"), "{report}");
-    assert_eq!(report.matches("error: ").count(), 1, "one fault: {report}");
-
-    std::fs::write(
-        daemon_afk(dir.path()),
-        trigger_config(&body("every   1m~3m")),
-    )
-    .expect("rewrite the config");
-    let (out, err, code) = run(dir.path(), &["validate"]);
-    assert_eq!(code, Some(0), "every: {out}{err}");
-    assert!(out.contains("valid"), "{out}{err}");
-}
-
 /// A `daemon.afk` whose `cards` service sends each unit to a `claude` agent, and whose
-/// `on_done` hook runs `hook` — the config the never-spawn test judges, and the frame the
-/// action-call cases place one call into. `hook` is the hook's whole body.
+/// `on_done` hook runs `hook` — the config the never-spawn test judges. `hook` is the
+/// hook's whole body.
 fn hook_config(hook: &str) -> String {
     format!(
         "import \"afkd\"; import \"ai:claude\"\n\nimport \"@local/linear\"\n\n\

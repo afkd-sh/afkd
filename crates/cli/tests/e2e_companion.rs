@@ -1,8 +1,8 @@
 //! End-to-end **companion plugins** against the real binary (ADR-0082 §1/§7): a controlled
-//! `$HOME`, a hand-placed (or really installed) companion, a headless daemon, and the one
-//! question the shape exists to answer — does the daemon run it, told what, and for how
-//! long. Installing a companion runs it (reference §13.1): no config line names it, and its
-//! settings come from its own `plugins/@scope/name.afk` (§13.9).
+//! `$HOME`, a hand-placed companion, a headless daemon, and the one question the shape
+//! exists to answer — does the daemon run it, told what, and for how long. Installing a
+//! companion runs it (reference §13.1): no config line names it, and its settings come from
+//! its own `plugins/@scope/name.afk` (§13.9).
 //!
 //! `e2e_plugins.rs` drives the *provider* halves of the same protocol, and `e2e_install.rs`
 //! drives the verbs that place a tree; this suite is the lifecycle in between. Everything is
@@ -11,8 +11,8 @@
 //!
 //! The companions are python, so every leg that runs one **gates on `python3`** and skips
 //! loudly without it ([`python3_available`], the `e2e_pipeline` idiom) — a shell companion
-//! cannot open a unix socket, and the install leg's whole point is that the child reaches
-//! the daemon over the ordinary control wire with no new protocol.
+//! cannot open a unix socket, and part of what is observed is that the child reaches the
+//! daemon over the ordinary control wire with no new protocol.
 //!
 //! No network anywhere; the only socket is the daemon's own.
 
@@ -30,20 +30,15 @@ const MAIN: &str = "import \"afkd\"; import \"svc:interval\"\n\n\
      tick :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
 /// A proto 2 companion's manifest, `name`, with typed `[[config.setting]]`s covering each
-/// shape the `hello` JSON table maps: an int (`required`, or defaulted), a defaulted
-/// duration, a list, a string, a defaulted enum, a bool, and a string read from the
-/// daemon's environment. `exec` sits one directory down, so the child's working directory
-/// is provably the *plugin* directory and not `exec`'s parent.
-fn companion_manifest(name: &str, required: bool) -> String {
-    let port = if required {
-        "required = true"
-    } else {
-        "default = 8770"
-    };
+/// shape the `hello` JSON table maps: a defaulted int, a defaulted duration, a list, a
+/// string, a defaulted enum, a bool, and a string read from the daemon's environment. `exec`
+/// sits one directory down, so the child's working directory is provably the *plugin*
+/// directory and not `exec`'s parent.
+fn companion_manifest(name: &str) -> String {
     format!(
         "name = \"{name}\"\nversion = \"0.2.0\"\nproto = 2\nshape = \"companion\"\n\
          source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
-         \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\n{port}\n\
+         \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
          \n[[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
          \n[[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
          \n[[config.setting]]\nname = \"title\"\ntype = \"str\"\n\
@@ -150,7 +145,7 @@ fn a_clean_drain_closes_the_companions_stdin_and_reaps_it() {
     place_companion(
         dir.path(),
         "@acme/webui",
-        &companion_manifest("@acme/webui", false),
+        &companion_manifest("@acme/webui"),
         &cooperative_companion(),
     );
 
@@ -198,7 +193,7 @@ fn a_companion_starts_on_install_with_its_manifest_defaults() {
         return;
     }
     let home = dir_with_config(MAIN);
-    let manifest = companion_manifest("@acme/webui", false);
+    let manifest = companion_manifest("@acme/webui");
     place_companion(
         home.path(),
         "@acme/webui",
