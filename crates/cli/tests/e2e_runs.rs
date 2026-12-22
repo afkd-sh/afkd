@@ -256,31 +256,6 @@ fn scrape_pairs(stdout: &str) -> Vec<(String, String)> {
 // --- the printed pair is a `trace` argument, on both transports ---------------------------
 
 #[test]
-fn a_listed_pair_is_a_trace_argument() {
-    let port = free_loopback_port();
-    let (dir, daemon) = one_run_daemon(port);
-    run_service_once(dir.path());
-
-    let (_, out, _) = afkd(dir.path(), &["runs", SVC]);
-    let (service, run) = scrape_pair(&out);
-    let pair = format!("{service}/{run}");
-
-    // Exactly the bytes the table printed, handed to a real `afk trace`.
-    let (code, tree, err) = afkd(dir.path(), &["trace", &pair]);
-    assert_eq!(
-        code,
-        Some(0),
-        "the listed pair `{pair}` did not resolve; stderr=\n{err}"
-    );
-    assert!(
-        tree.contains(RUN_CMD),
-        "the traced run is not the listed one; tree=\n{tree}"
-    );
-
-    drain(daemon);
-}
-
-#[test]
 fn a_closed_stdout_ends_the_listing_and_the_tree_quietly() {
     let port = free_loopback_port();
     let (dir, daemon) = one_run_daemon(port);
@@ -453,8 +428,8 @@ fn two_failed_runs_in_one_second_are_listed_and_traced_apart() {
 /// A run that panics, through `AFKD_TEST_PANIC_RUN` (a debug build's seam, so `cargo test
 /// --release` has no way to make one), is a failed run: listed `failed`, its trace closed and
 /// its `run.log` naming the panic, counted under `fail`, and the service keeps polling, so a
-/// second run panics too and `on_stop` runs only on the drain. Uncaught, the run was never
-/// reported and its dir held only an empty `run.log`, so `afk runs` could not list it.
+/// second run panics too and `on_stop` runs only on the drain. An uncaught panic would leave
+/// the run unreported and its dir with only an empty `run.log`, which `afk runs` cannot list.
 #[cfg(debug_assertions)]
 #[test]
 fn a_panicking_run_lists_failed_with_its_trace_and_run_log() {

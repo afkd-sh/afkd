@@ -1,7 +1,7 @@
 //! End-to-end **one-shot control verb** tests (ADR-0079 §2a): `afk start|stop|restart|run
 //! <service>` and `afk stop --abandon <service>` driven as a real process against a real
 //! daemon over a real socket, and what a run reads of a verb that drains it,
-//! `afkd.is_stopping()`.
+//! `afkd.is_stopping()`. The password-gated endpoint is driven with an `afk queue` set too.
 //!
 //! The sibling of `e2e_top.rs`, minus the PTY: these verbs have no terminal, so the
 //! observables are the process's own stdout/stderr, its exit code, and the daemon's own
@@ -462,12 +462,15 @@ fn free_loopback_port() -> u16 {
 
 /// The two-home TCP pattern: a daemon behind a password-gated `listen` endpoint, and a client
 /// run from a **second** home whose state directory holds no daemon at all, answering the
-/// daemon's challenge with the password piped on its stdin. The verb prompts exactly once and
-/// succeeds over TCP.
+/// daemon's challenge with the password piped on its stdin. Each verb prompts exactly once, on
+/// stderr, and succeeds over TCP, its stdout the one line a `$(…)` capture wants.
 #[test]
-fn control_over_a_gated_tcp_endpoint_reads_a_piped_password() {
+fn a_verb_over_a_gated_tcp_endpoint_reads_a_piped_password() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&gated_block(port), DEVELOP);
+    let (dir, daemon) = daemon_with(
+        &gated_block(port),
+        &format!("{DEVELOP}\nheavy :: queue {{ capacity 1 }}\n"),
+    );
     assert!(
         wait_for_log(dir.path(), "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",
@@ -476,28 +479,47 @@ fn control_over_a_gated_tcp_endpoint_reads_a_piped_password() {
 
     let client = client_home();
     let target = format!("@127.0.0.1:{port}");
-    let piped = run_with_stdin(client.path(), &[&target, "stop", SVC], b"s3cret\n");
-    let (out, err) = (
-        String::from_utf8_lossy(&piped.stdout).trim_end().to_owned(),
-        String::from_utf8_lossy(&piped.stderr),
-    );
-    assert_eq!(
-        piped.status.code(),
-        Some(0),
-        "the gated stop succeeds; stderr=\n{err}"
-    );
-    assert_eq!(out, format!("{SVC}: stopped"));
-    assert_eq!(
-        err.matches("Password:").count(),
-        1,
-        "the challenge prompts exactly once; stderr=\n{err}"
-    );
-    // The remote daemon really did it — read off its own transcript, not the client's word.
-    assert!(
-        wait_for_log(dir.path(), &format!("control from client #0: stop {SVC}")),
-        "log=\n{}",
-        log(dir.path())
-    );
+    // The verb as typed, the line it prints, and the daemon's record of it. The record's
+    // client number is deliberately not matched.
+    for (args, printed, recorded) in [
+        (
+            &["stop", SVC][..],
+            format!("{SVC}: stopped"),
+            format!(": stop {SVC}"),
+        ),
+        (
+            &["queue", "lunchbox.heavy", "2"][..],
+            "lunchbox.heavy: capacity 2".to_owned(),
+            ": queue lunchbox.heavy capacity 2".to_owned(),
+        ),
+    ] {
+        let piped = run_with_stdin(
+            client.path(),
+            &[&[target.as_str()], args].concat(),
+            b"s3cret\n",
+        );
+        let (out, err) = (
+            String::from_utf8_lossy(&piped.stdout).trim_end().to_owned(),
+            String::from_utf8_lossy(&piped.stderr),
+        );
+        assert_eq!(
+            piped.status.code(),
+            Some(0),
+            "the gated {args:?} succeeds; stdout=\n{out}\nstderr=\n{err}"
+        );
+        assert_eq!(out, printed, "the prompt must not land on stdout");
+        assert_eq!(
+            err.matches("Password:").count(),
+            1,
+            "{args:?}: the challenge prompts exactly once; stderr=\n{err}"
+        );
+        // The remote daemon really did it — read off its own transcript, not the client's word.
+        assert!(
+            wait_for_log(dir.path(), &recorded),
+            "{args:?} never crossed the gate; log=\n{}",
+            log(dir.path())
+        );
+    }
 
     drain(daemon);
 }
@@ -590,7 +612,7 @@ fn logged_a_stop(dir: &std::path::Path) -> bool {
 }
 
 /// A script in one home stops a service on a password-gated daemon of another home, the
-/// two-home TCP pattern of [`control_over_a_gated_tcp_endpoint_reads_a_piped_password`]: the
+/// two-home TCP pattern of [`a_verb_over_a_gated_tcp_endpoint_reads_a_piped_password`]: the
 /// script writes the password in its `afkd.connect`, the only one a call dials with, and its
 /// stdin is closed, so nothing could have been prompted for. The remote daemon's own log records
 /// the stop, and the CLI then finds the service stopped there.
@@ -1054,9 +1076,10 @@ holder :: service(interval) {
 "#;
 
 /// A restart of an orphan is the stop `s` is: a reload removes `holder` while its run holds,
-/// and `afk restart` on the orphan drains it rather than re-arming it. Once the run ends it
-/// is dropped, never armed again, and gone from `afk status` and from the attach snapshot
-/// every client reads, so a second restart finds no such service.
+/// and `afk restart` on the orphan drains it rather than re-arming it. While its run holds,
+/// `afk status` still lists it; once the run ends it is dropped, never armed again, and gone
+/// from `afk status` and from the attach snapshot every client reads, so a second restart
+/// finds no such service.
 #[test]
 fn restarting_an_orphan_stops_it_and_never_arms_it_again() {
     const HELD: &str = "lunchbox.holder";
@@ -1084,6 +1107,20 @@ fn restarting_an_orphan_stops_it_and_never_arms_it_again() {
         out.starts_with("Config reloaded · 1 orphaned"),
         "the reload leaves the held run an orphan; stdout=\n{out}"
     );
+    assert!(
+        wait_for_log(
+            dir.path(),
+            &format!("service `{HELD}` removed from config; leaving its running instance")
+        ),
+        "the reload never reported the orphan; log=\n{}",
+        log(dir.path())
+    );
+    let (code, out, err) = control(dir.path(), &["status"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert!(
+        out.contains(HELD),
+        "status still lists the running orphan; stdout=\n{out}"
+    );
 
     let (code, out, err) = control_with_env(
         dir.path(),
@@ -1103,6 +1140,13 @@ fn restarting_an_orphan_stops_it_and_never_arms_it_again() {
         "the stopped orphan was never dropped; log=\n{}",
         log(dir.path())
     );
+    // The drop is logged only after its row is gone, so this read needs no wait.
+    let (code, out, err) = control(dir.path(), &["status"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert!(
+        !out.contains(HELD) && out.contains(SVC),
+        "status drops the orphan alone; stdout=\n{out}"
+    );
 
     // Ten beats, any one of which a re-armed service would run on.
     std::thread::sleep(Duration::from_secs(1));
@@ -1118,12 +1162,6 @@ fn restarting_an_orphan_stops_it_and_never_arms_it_again() {
         1,
         "the orphan was armed again; log=\n{}",
         log(dir.path())
-    );
-    let (code, out, err) = control(dir.path(), &["status"]);
-    assert_eq!(code, Some(0), "stderr=\n{err}");
-    assert!(
-        !out.contains(HELD) && out.contains(SVC),
-        "status drops the orphan alone; stdout=\n{out}"
     );
     let (code, _, err) = control(dir.path(), &["restart", HELD]);
     assert_eq!(

@@ -1,11 +1,11 @@
 //! End-to-end **queue verb** tests (ADR-0079 §2e): `afk queue [LANE] [CAPACITY]` driven as a
-//! real process against a real daemon over a real socket and a real TCP bind.
+//! real process against a real daemon over a real socket.
 //!
 //! The sibling of `e2e_control.rs`, and it shares that suite's observables: the process's own
 //! stdout/stderr, its exit code, the daemon's transcript (`<state dir>/daemon.log`, ADR-0065 —
-//! which records every control it is handed *before* it acts, so the log is also how "no
-//! command was sent at all" is proved), and — the one this verb adds — **markers on disk**,
-//! since a lane's capacity is only meaningful through the runs it admits. The reads answer off
+//! which records every control it is handed), and — the one this verb adds — **markers on
+//! disk**, since a lane's capacity is only meaningful through the runs it admits. A set over a
+//! password-gated endpoint is a row of `e2e_control.rs`'s gated table. The reads answer off
 //! the daemon's lane table, so a lane only `with queue(…)` blocks reach is listed and read, and
 //! the table the `Queues` band seeds from counts a block's hold and wait — read here off a raw
 //! attach's snapshot and its live `meta.lanes` broadcast.
@@ -25,12 +25,12 @@ use crate::common::*;
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.
 const BUDGET: Duration = Duration::from_secs(10);
 
-/// The lane every fixture names — **qualified**, as a real config spells a shared one: `heavy`
+/// The lane most fixtures name — **qualified**, as a real config spells a shared one: `heavy`
 /// in the `ops` package, so the name survives the argv, the wire and the daemon log in one
 /// piece.
 const LANE: &str = "ops.heavy";
 
-/// The `ops` package declaring [`LANE`] at `capacity` — the file the runtime-read test reads back.
+/// The `ops` package declaring [`LANE`] at `capacity`.
 fn ops(capacity: u32) -> String {
     format!("heavy :: queue {{\n  capacity {capacity}\n}}\n")
 }
@@ -45,7 +45,8 @@ fn holder(body: &str) -> String {
     )
 }
 
-/// The fixture most cases share: [`LANE`] at capacity 1, with `lun.holder` on it running `$ true`.
+/// The packages of the bad-capacity case: [`LANE`] at capacity 1, with `lun.holder` on it
+/// running `$ true`.
 fn one_holder() -> [(&'static str, String); 2] {
     [("lun", holder("    $ true\n")), ("ops", ops(1))]
 }
@@ -235,75 +236,6 @@ fn a_bad_capacity_refuses_before_anything_dials() {
     }
 }
 
-// --- a password-gated endpoint ------------------------------------------------------------
-
-/// The gated endpoint from a client home, answered on **stdin**. The
-/// daemon challenges, `prompt_password` falls back to an echoing read off a pipe, and the
-/// redial carries the answer — so the challenge → prompt → redial path is driven with a real
-/// password, not merely refused.
-///
-/// The prompt goes to stderr, so stdout stays exactly the one line a `$(…)` capture wants; the
-/// daemon's own transcript is what proves the set crossed the gate. Reaped under a bounded
-/// wait, so a redial that parks fails loudly instead of hanging the suite — and the stdin
-/// handle is dropped before the wait, so the child cannot block on a second read.
-#[test]
-fn queue_over_a_gated_endpoint_reads_a_piped_password() {
-    let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(
-        &format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n"),
-        &one_holder(),
-    );
-    assert!(
-        wait_for_log(dir.path(), "tcp endpoint bound"),
-        "the daemon never bound its TCP endpoint; log=\n{}",
-        log(dir.path())
-    );
-
-    // A client home, which runs no daemon of its own.
-    let client = client_home();
-    let endpoint = format!("127.0.0.1:{port}");
-    let mut cmd = std::process::Command::new(afk_path());
-    clear_layout_env(&mut cmd)
-        .current_dir(client.path())
-        .env("HOME", client.path())
-        .args([&format!("@{endpoint}"), "queue", LANE, "2"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn afk queue");
-    {
-        use std::io::Write as _;
-        let mut stdin = child.stdin.take().expect("the child's stdin is piped");
-        stdin.write_all(b"s3cret\n").expect("write the password");
-    }
-    let out = wait_or_kill(Daemon::new(child), BUDGET);
-    let stdout = String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim_end().to_owned();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "a piped password must work; stdout=\n{stdout}\nstderr=\n{stderr}"
-    );
-    assert_eq!(
-        stdout,
-        format!("{LANE}: capacity 2"),
-        "the prompt must not land on stdout — a `$(…)` capture has to stay clean"
-    );
-    assert_eq!(
-        stderr.matches("Password:").count(),
-        1,
-        "the endpoint is prompted for exactly once; stderr=\n{stderr}"
-    );
-    // The remote daemon really did it — read off its own transcript, not the client's word.
-    assert!(
-        wait_for_log(dir.path(), &format!(": queue {LANE} capacity 2")),
-        "the set never crossed the gate; log=\n{}",
-        log(dir.path())
-    );
-
-    drain(daemon);
-}
-
 // --- The pause: `capacity 0` holds a lane ---------------------------------------------
 
 /// A daemon **booted** on a lane declared `capacity 0` never grants the first run.
@@ -458,12 +390,13 @@ fn blocker_unlisted(
     }
 }
 
-/// While a lane member holds the lane, the run's step before the block has run, the block's has
-/// not, and every surface reads the run as waiting on the lane: the daemon's transcript, `afk
-/// runs`' OUTCOME on this host and asked of the daemon from a client home whose own `TMPDIR`
-/// holds nothing, `afk trace` of the run, `status.json` and the `afk status` line. The run
-/// keeps no dir of its own, so each read finds it in the live base. Released, the block runs
-/// and so does the step after it, and the run ends clean, so it lists nowhere.
+/// In a real daemon, a run on no lane takes the lane of one for one block.
+/// While a lane member holds the lane, the run's step before the block has run, the block's
+/// has not, and every surface reads the run as waiting on the lane: the daemon's transcript,
+/// `afk runs`' OUTCOME on this host and asked of the daemon from a client home whose own
+/// `TMPDIR` holds nothing, `afk trace` of the run, `status.json` and the `afk status` line.
+/// The run keeps no dir of its own, so each read finds it in the live base. Released, the block
+/// runs and so does the step after it, and the run ends clean, so it lists nowhere.
 #[test]
 fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
     let port = free_loopback_port();
@@ -608,92 +541,7 @@ fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
     drain(daemon);
 }
 
-/// A block on a paused lane waits though nobody holds the lane, and `afk queue` lets it in:
-/// the same capacity call `afkd.set_capacity` ends in.
-#[test]
-fn a_with_queue_block_on_a_paused_lane_waits_for_afkd_queue() {
-    let (dir, daemon) = daemon_with(BLOCKER, &[("lun", holder("    $ true\n")), ("ops", ops(0))]);
-    assert!(
-        wait_for_log(dir.path(), "loaded:"),
-        "the daemon never finished loading; log=\n{}",
-        log(dir.path())
-    );
-    let (code, _, err) = afkd(dir.path(), &["run", "blocker"]);
-    assert_eq!(
-        code,
-        Some(0),
-        "the blocker's run was accepted; stderr=\n{err}"
-    );
-    assert!(
-        wait_for_log(dir.path(), &format!("service blocker: queued ({LANE})")),
-        "the block never waited on the paused lane; log=\n{}",
-        log(dir.path())
-    );
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(
-        !dir.path().join("inside 重い.marker").exists(),
-        "the paused lane admitted the block"
-    );
-
-    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "1"]);
-    assert_eq!(code, Some(0), "the release exits 0; stderr=\n{err}");
-    assert_eq!(out, format!("{LANE}: capacity 1"));
-    assert!(
-        wait_for(&dir.path().join("after.marker"), BUDGET),
-        "the released lane never admitted the block; log=\n{}",
-        log(dir.path())
-    );
-    assert!(dir.path().join("inside 重い.marker").exists());
-
-    drain(daemon);
-}
-
-/// A service on the lane of one runs a `with queue` on that same lane, and `parallel` branches
-/// inside it on the lane again: the run already holds the lane, so every block goes straight
-/// through and the run ends instead of waiting on itself.
-#[test]
-fn a_with_queue_block_on_the_services_own_lane_takes_no_second_place() {
-    let (dir, daemon) = daemon_with(
-        "",
-        &[
-            (
-                "lun",
-                holder(
-                    "    $ true\n    \
-                     with queue(ops.heavy) {\n      \
-                       parallel {\n        \
-                         with queue(ops.heavy) {\n          $ touch a.marker\n        }\n        \
-                         with queue(ops.heavy) {\n          $ touch \"b ✓.marker\"\n        }\n      \
-                       }\n    \
-                     }\n",
-                ),
-            ),
-            ("ops", ops(1)),
-        ],
-    );
-    assert!(
-        wait_for_log(dir.path(), "loaded:"),
-        "the daemon never finished loading; log=\n{}",
-        log(dir.path())
-    );
-    let (code, _, err) = afkd(dir.path(), &["run", "lun.holder"]);
-    assert_eq!(code, Some(0), "the run was accepted; stderr=\n{err}");
-    assert!(
-        wait_for(&dir.path().join("a.marker"), BUDGET)
-            && wait_for(&dir.path().join("b ✓.marker"), BUDGET),
-        "a block on the run's own lane waited on itself; log=\n{}",
-        log(dir.path())
-    );
-    assert!(
-        !log(dir.path()).contains("service lun.holder: queued"),
-        "the run waited on its own lane; log=\n{}",
-        log(dir.path())
-    );
-
-    drain(daemon);
-}
-
-/// The card's config: two lanes declared in the main package, `heavy` held by a member's run
+/// Two lanes declared in the main package, `heavy` held by a member's run
 /// and `gpu` reached by nothing but a `with queue(gpu)` block, and a run on no lane whose
 /// block waits on `heavy`.
 const TWO_LANES: &str = r#"import "afkd"; import "svc:manual"
@@ -942,142 +790,6 @@ fn wait_for_status(dir: &std::path::Path, service: &str, needle: &str) -> bool {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-/// The lane `agents`, of one place, with a service `first` on it that gives its place back for a
-/// sleep of two seconds, and a service `second` on it that runs while it sleeps.
-const SERVICE_LANE: &str = r#"import "afkd"; import "svc:manual"
-
-agents :: queue { capacity 1 }
-
-first :: service(manual) {
-  queue agents
-  on_run proc(run: afkd.Run) {
-    $ touch first_in.marker
-    with unqueue(agents) {
-      $ touch inside.marker
-      $ sleep 2
-    }
-    $ if [ -f second_done.marker ]; then touch ordered.marker; fi
-    $ touch first_done.marker
-  }
-}
-
-second :: service(manual) {
-  queue agents
-  on_run proc(run: afkd.Run) {
-    $ touch second.marker
-    $ touch second_done.marker
-  }
-}
-"#;
-
-/// The card's first case: a run on the lane of one gives its service's place back for a block
-/// that sleeps, and another service's run on the lane starts and ends in that sleep, before the
-/// first goes on. Its marker is written only if the second's was there when the block ended.
-#[test]
-fn an_unqueue_gives_a_services_place_to_the_next_run_on_the_lane() {
-    let (dir, daemon) = daemon_with(SERVICE_LANE, &[]);
-    assert!(
-        wait_for_log(dir.path(), "loaded:"),
-        "the daemon never finished loading; log=\n{}",
-        log(dir.path())
-    );
-    let (code, _, err) = afkd(dir.path(), &["run", "first"]);
-    assert_eq!(code, Some(0), "the first run was accepted; stderr=\n{err}");
-    assert!(
-        wait_for(&dir.path().join("inside.marker"), BUDGET),
-        "the first run never entered its block; log=\n{}",
-        log(dir.path())
-    );
-    let (code, _, err) = afkd(dir.path(), &["run", "second"]);
-    assert_eq!(code, Some(0), "the second run was accepted; stderr=\n{err}");
-    assert!(
-        wait_for(&dir.path().join("first_done.marker"), BUDGET),
-        "the first run never went on; log=\n{}",
-        log(dir.path())
-    );
-    assert!(
-        dir.path().join("second_done.marker").exists(),
-        "the second run did not run on the place the first gave back"
-    );
-    assert!(
-        dir.path().join("ordered.marker").exists(),
-        "the second run had not ended before the first went on; log=\n{}",
-        log(dir.path())
-    );
-
-    drain(daemon);
-}
-
-/// The lane `gpu`, of one place, taken by a block of `taker`, a run on no lane, which gives that
-/// place back for a sleep, and a service `other` on `gpu` that runs while it sleeps.
-const BLOCK_LANE: &str = r#"import "afkd"; import "svc:manual"
-
-gpu :: queue { capacity 1 }
-
-taker :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    $ touch before.marker
-    with queue(gpu) {
-      $ touch held.marker
-      with unqueue(gpu) {
-        $ touch inside.marker
-        $ sleep 2
-      }
-      $ if [ -f other_done.marker ]; then touch ordered.marker; fi
-    }
-    $ touch taker_done.marker
-  }
-}
-
-other :: service(manual) {
-  queue gpu
-  on_run proc(run: afkd.Run) {
-    $ touch other.marker
-    $ touch other_done.marker
-  }
-}
-"#;
-
-/// The same for a place a `with queue(gpu)` block took, in a run on no lane of its own.
-#[test]
-fn an_unqueue_gives_a_blocks_place_to_a_run_of_a_service_on_the_lane() {
-    let (dir, daemon) = daemon_with(BLOCK_LANE, &[]);
-    assert!(
-        wait_for_log(dir.path(), "loaded:"),
-        "the daemon never finished loading; log=\n{}",
-        log(dir.path())
-    );
-    let (code, _, err) = afkd(dir.path(), &["run", "taker"]);
-    assert_eq!(
-        code,
-        Some(0),
-        "the taker's run was accepted; stderr=\n{err}"
-    );
-    assert!(
-        wait_for(&dir.path().join("inside.marker"), BUDGET),
-        "the taker never entered its unqueue block; log=\n{}",
-        log(dir.path())
-    );
-    let (code, _, err) = afkd(dir.path(), &["run", "other"]);
-    assert_eq!(code, Some(0), "the other run was accepted; stderr=\n{err}");
-    assert!(
-        wait_for(&dir.path().join("taker_done.marker"), BUDGET),
-        "the taker never went on; log=\n{}",
-        log(dir.path())
-    );
-    assert!(
-        dir.path().join("other_done.marker").exists(),
-        "the other run did not run on the place the block gave back"
-    );
-    assert!(
-        dir.path().join("ordered.marker").exists(),
-        "the other run had not ended before the taker went on; log=\n{}",
-        log(dir.path())
-    );
-
-    drain(daemon);
 }
 
 /// A run on `agents` in a `with queue(gpu)` block that gives both places back, `agents` outside

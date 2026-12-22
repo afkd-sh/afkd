@@ -1670,9 +1670,12 @@ pub(crate) fn run_observing(dir: &Path, sentinel: &str) -> Output {
 
 /// The bare `afkd` run/observe/drain cycle with each `(name, value)` of `extra_env` set
 /// **on the child** — never through `std::env::set_var`, so parallel tests cannot race
-/// over the axis, as `AFKD_FAKE_NOW=<instant>` needs (see [`run_observing_bare_at`]).
-/// Waits for `sentinel` (10s), sends `SIGINT`, and asserts the sentinel appeared — the
-/// same contract as [`run_observing`], with the extra env added.
+/// over the axis. The scheduled (`daily`/`hourly`) tests set `AFKD_FAKE_NOW` this way, an
+/// RFC-3339 instant that positions the binary's calendar just before a boundary, so a
+/// wall-clock trigger runs without real time passing (the seam in
+/// `crates/system/src/wallclock.rs`). Waits for `sentinel` (10s), sends `SIGINT`, and
+/// asserts the sentinel appeared — the same contract as [`run_observing`], with the extra
+/// env added.
 pub(crate) fn run_observing_with_env(
     dir: &Path,
     extra_env: &[(&str, &str)],
@@ -1689,16 +1692,6 @@ pub(crate) fn run_observing_with_env(
         String::from_utf8_lossy(&out.stderr)
     );
     out
-}
-
-/// The bare `afkd` run/observe/drain cycle with the civil "now" **pinned** to
-/// `fake_now` (an RFC-3339 instant) via `AFKD_FAKE_NOW` on the child. The scheduled
-/// (`daily`/`hourly`) tests need it to position the binary's calendar just before a
-/// boundary so a wall-clock trigger runs deterministically without real time passing
-/// (the seam in `crates/system/src/wallclock.rs`). A thin delegate to
-/// [`run_observing_with_env`] over that one variable.
-pub(crate) fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Output {
-    run_observing_with_env(dir, &[("AFKD_FAKE_NOW", fake_now)], sentinel)
 }
 
 /// The per-run transcripts a service left under `<root>/.local/state/afkd/runs/<service>/`

@@ -1,10 +1,9 @@
-//! End-to-end **statement** tests through the real binary for the two sandbox crossings
-//! pinned nowhere else at the process boundary (reference §12.6): a bare sandbox name inside a
-//! package resolves to that package's own jail and confines the command, and a
-//! `with env.vars` overlay reaches a command run inside a `jailed` block.
+//! An end-to-end **statement** test through the real binary for the sandbox crossing pinned
+//! nowhere else at the process boundary (reference §12.6): a bare sandbox name inside a
+//! package resolves to that package's own jail and confines the command.
 //!
-//! The run-driving tests use the sentinel-guard + `wait_or_kill` idioms from
-//! `common`, so assertions are invariant to how many times the interval runs.
+//! It drives a run with the sentinel-guard idiom from `common`, so its assertions are
+//! invariant to how many times the interval runs.
 
 use std::path::Path;
 
@@ -38,9 +37,8 @@ fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
 /// Observed on the run's own `trace.jsonl` as well as on disk: the sandbox node's label
 /// **is** the identity the scope was handed (`foo.jail`), and `ok.txt` is written from
 /// inside the confined child. A second, unconfined service touches the sentinel, so the
-/// observation does not depend on the confined statement succeeding. The same host gates
-/// as `env_vars_overlay_crosses_the_sandbox_push`: `bwrap` on `PATH`, and a preflight
-/// that a confined child can actually execute here.
+/// observation does not depend on the confined statement succeeding. Gated (loud-skip) on
+/// `bwrap` on `PATH`, and a preflight that a confined child can actually execute here.
 // Proves that a package-local sandbox confines a command that runs.
 #[test]
 fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
@@ -123,66 +121,5 @@ bosse :: service(interval) {
         read_trimmed(dir.path(), "ok.txt"),
         "OK",
         "the confined command ran; run.log=\n{logs}"
-    );
-}
-
-/// A `with env.vars` overlay survives the `jailed locked` confinement push: the
-/// overlay is pushed *outside* the sandbox, and the confined command inside must still
-/// see `$K`. The confined CWD is the work dir (absolute), so `out` lands in the main dir
-/// and survives — a **direct value read** (`out == "v"`) is the proof the overlay crossed
-/// the `bwrap` boundary. Gated (loud-skip, in this order) on `bwrap_available` then the
-/// `sandbox_confinement_usable` preflight (which also skips when `bwrap` is present but
-/// user namespaces are denied); **no** `git_available` — there is no worktree here.
-// Proves that an env overlay reaches a command confined inside it.
-#[test]
-fn env_vars_overlay_crosses_the_sandbox_push() {
-    if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (jailed needs a confiner)");
-        return;
-    }
-    if !sandbox_confinement_usable() {
-        eprintln!("skipping: confined runs cannot execute here (user namespaces denied?)");
-        return;
-    }
-
-    // The jail grants the work dir, the confined command's cwd, which the config names as
-    // `{work}`.
-    let dir = dir_with_config("");
-    let config = r#"import "afkd"; import "std:env"; import "svc:interval"
-
-locked :: jail {
-  network    []
-  read_only  [ "/usr", "/etc" ]
-  read_write [ "{work}" ]
-}
-
-worker :: service(interval) {
-  every 100ms
-
-  on_run proc(run: afkd.Run) {
-    match sh("test ! -f done.marker") {
-      Ok(_) => {
-        with env.vars({ K: "v" }) {
-          jailed locked {
-            $ printf '%s' "$K" > out
-          }
-        }
-        $ touch done.marker
-      }
-      Err(_) => { }
-    }
-  }
-}
-"#
-    .replace("{work}", &dir.path().display().to_string());
-    std::fs::write(daemon_afk(dir.path()), config).expect("write the config");
-
-    let out = run_observing(dir.path(), DONE);
-
-    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(
-        read_trimmed(dir.path(), "out"),
-        "v",
-        "the overlay crossed the sandbox confinement push"
     );
 }

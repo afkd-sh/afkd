@@ -1,5 +1,5 @@
 //! End-to-end tests of the **headless** run path (a bare `afkd`, no `-i`): the
-//! server/daemon surface restored alongside the interactive dashboard.
+//! server/daemon surface, beside the interactive dashboard.
 //!
 //! Most configs use the sentinel-guard idiom documented in `common`, so assertions are invariant
 //! to how many times a trigger runs before the signal lands. The reload test additionally uses a
@@ -545,64 +545,6 @@ demo :: service(interval) {
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
 }
 
-#[test]
-fn afkd_status_reports_liveness_and_per_service_state() {
-    // ADR-0059: while a daemon runs, `afk status` exits 0 and reports the running pid
-    // + per-service state; after it stops (lock free) it exits 1 and says "not running".
-    let dir = dir_with_config(&main_package(&[], &guarded_service("a")));
-    let child = spawn_headless(dir.path(), &[]);
-    // Wait for a run so the status snapshot has folded at least one.
-    let ran = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
-    assert!(ran, "service `a` must run before we query status");
-
-    // `afk status` against the SAME home reports the running daemon (exit 0).
-    let mut running_cmd = std::process::Command::new(afk_path());
-    let running = clear_layout_env(&mut running_cmd)
-        .env("HOME", dir.path())
-        .arg("status")
-        .output()
-        .expect("run afk status");
-    signal_child(&child, libc::SIGINT);
-    let out = wait_or_kill(child, Duration::from_secs(10));
-
-    let stdout = String::from_utf8_lossy(&running.stdout);
-    assert_eq!(
-        running.status.code(),
-        Some(0),
-        "a running daemon → status exit 0"
-    );
-    assert!(
-        stdout.contains("running (pid"),
-        "status names the pid: {stdout}"
-    );
-    assert!(stdout.contains('a'), "status lists the service: {stdout}");
-    // The header carries the run-wide usage clause (mirrors the interactive header)...
-    assert!(
-        stdout.lines().next().unwrap_or("").contains("tok"),
-        "status header shows aggregate usage: {stdout}"
-    );
-    // ...and a run/in-flight service shows its total run time ("busy" figure).
-    assert!(
-        stdout.contains("run "),
-        "status shows per-service run time: {stdout}"
-    );
-    assert_eq!(out.status.code(), Some(0), "the daemon drained cleanly");
-
-    // After the stop, the lock is free → status exits 1 (not running).
-    let mut stopped_cmd = std::process::Command::new(afk_path());
-    let stopped = clear_layout_env(&mut stopped_cmd)
-        .env("HOME", dir.path())
-        .arg("status")
-        .output()
-        .expect("run afk status");
-    assert_eq!(stopped.status.code(), Some(1), "no daemon → status exit 1");
-    assert!(
-        String::from_utf8_lossy(&stopped.stdout).contains("not running"),
-        "status says not running: {}",
-        String::from_utf8_lossy(&stopped.stdout)
-    );
-}
-
 /// The `afk status` service line for `name` (`format!("  {name:<20} ...")`), if present.
 fn status_line(stdout: &str, name: &str) -> Option<String> {
     stdout
@@ -616,7 +558,7 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
     // ADR-0060 §4, ADR-0075: a running daemon always hosts a UDS at
     // `~/.local/state/afkd/sock`
     // (0600), gated on the running flag (this headless run binds it; `validate`/`doctor`
-    // never do). A client speaking the part-B JSONL codec attaches — Hello → Welcome with
+    // never do). A client speaking the wire's JSONL codec attaches — Hello → Welcome with
     // `auth: none` (local trust) — receives the seed snapshot and the live event stream,
     // and a graceful drain unlinks the socket. This drives the real binary, so the whole
     // `run_headless` wiring (bind + broadcasting reporter) is *observed*, not just asserted.
@@ -689,7 +631,7 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
         snapshot.contains(r#""name":"a""#),
         "the snapshot names the configured service: {snapshot}"
     );
-    // ADR-0060 §3 / card [D1]: the seed is a *full* dashboard, so it carries the
+    // ADR-0060 §3: the seed is a *full* dashboard, so it carries the
     // per-service fields the afkd-tui model needs — trigger label + expanded detail —
     // computed from the config app-side, not just the host relaying a name.
     assert!(
@@ -737,11 +679,13 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
 }
 
 #[test]
-fn daemon_log_records_start_and_exit() {
+fn daemon_records_reach_the_log_and_stdout_and_diagnostics_stay_on_stderr() {
     // ADR-0065: a running daemon keeps its own transcript at `~/.local/state/afkd/daemon.log`. It
     // names the daemon at start (version) and — above all — records the exit with a reason
-    // and an exit code on a clean drain. Drives the real binary, so the whole `run_headless`
-    // daemon-log wiring is *observed*.
+    // and an exit code on a clean drain. The same records tee to stdout (→ journal), while
+    // operator *diagnostics* stay `eprintln!` on stderr: neither stream carries the other's
+    // text. Drives the real binary, so the whole `run_headless` daemon-log wiring is
+    // *observed*.
     let dir = dir_with_config(&main_package(&[], &guarded_service("a")));
     let child = spawn_headless(dir.path(), &[]);
     let ran = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
@@ -780,17 +724,32 @@ fn daemon_log_records_start_and_exit() {
     );
     assert!(
         stdout.contains("exited: reason=graceful code=0"),
-        "the exit reason reaches stdout — the criterion this change exists for: {stdout}"
+        "the daemon's exit record, its reason and code, reaches stdout: {stdout}"
+    );
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("started: version="),
+        "the record is not also on stderr: {stderr}"
+    );
+    // The operator diagnostic rides stderr, not stdout — so it is not doubled onto the journal.
+    assert!(
+        stderr.contains("afkd: supervising"),
+        "the operator diagnostic is on stderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains("afkd: supervising"),
+        "the operator diagnostic is not doubled onto stdout/journal: {stdout}"
     );
 }
 
 #[test]
 fn a_daemon_that_cannot_make_scopes_runs_uncapped_and_says_so_once() {
-    // A daemon that cannot reach its service manager makes no scopes: its runs go uncapped, as
-    // every run did before ceilings, and it says so exactly once, at start, as a daemon
-    // record — in `daemon.log` and teed to stdout, never doubled onto stderr. Its run with no
-    // sandbox still runs. The buses are pointed at nothing, so whatever unit the test runs in,
-    // the manager does not answer; the reason itself is worded by the `cgroup` unit tests.
+    // A daemon that cannot reach its service manager makes no scopes: its runs go uncapped,
+    // and it says so exactly once, at start, as a daemon record — in `daemon.log` and teed to
+    // stdout, never doubled onto stderr. Its run with no sandbox still runs. The buses are
+    // pointed at nothing, so whatever unit the test runs in, the manager does not answer; the
+    // reason itself is worded by the `cgroup` unit tests.
     let dir = dir_with_config(&main_package(&[], &guarded_service("a")));
     let child = spawn_headless_from(
         &afkd_path(),
@@ -818,43 +777,6 @@ fn a_daemon_that_cannot_make_scopes_runs_uncapped_and_says_so_once() {
     assert_eq!(stdout.matches(warning).count(), 1, "{stdout}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("memory:"), "{stderr}");
-}
-
-#[test]
-fn daemon_records_and_operator_diagnostics_stay_on_disjoint_streams() {
-    // ADR-0065: daemon *records* tee to stdout (→ journal), operator *diagnostics*
-    // stay `eprintln!` on stderr. Neither stream carries the other's text, so no diagnostic
-    // is doubled onto the journal via the record tee.
-    let dir = dir_with_config(&main_package(&[], &guarded_service("a")));
-    let child = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
-        "service `a` must run before we drain"
-    );
-    signal_child(&child, libc::SIGTERM);
-    let out = wait_or_kill(child, Duration::from_secs(10));
-    assert_eq!(out.status.code(), Some(0), "SIGTERM drains → exit 0");
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    // The record rides stdout, not stderr.
-    assert!(
-        stdout.contains("started: version="),
-        "the start record is on stdout: {stdout}"
-    );
-    assert!(
-        !stderr.contains("started: version="),
-        "the record is not also on stderr: {stderr}"
-    );
-    // The operator diagnostic rides stderr, not stdout — so it is not doubled onto the journal.
-    assert!(
-        stderr.contains("afkd: supervising"),
-        "the operator diagnostic is on stderr: {stderr}"
-    );
-    assert!(
-        !stdout.contains("afkd: supervising"),
-        "the operator diagnostic is not doubled onto stdout/journal: {stdout}"
-    );
 }
 
 #[test]

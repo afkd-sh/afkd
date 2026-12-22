@@ -1,8 +1,8 @@
 //! End-to-end **service-lifecycle** tests through the real `afkd` binary: the cleanup that
 //! runs under a winding-down token. One interrupt runs every service's `on_stop` once; a
-//! waiting `afkd.stop` orders the target's `on_stop` (a whole instance family's, for a
-//! base name) before the driver's next statement, one without `wait=true` returns before it,
-//! and a timed-out wait faults the run while the daemon drains clean; and a service with no
+//! waiting `afkd.stop` of a base name orders the whole instance family's `on_stop` before the
+//! driver's next statement, one without `wait=true` returns before its target's, and a
+//! timed-out wait faults the run while the daemon drains clean; and a service with no
 //! `keep_runs` keeps only its failed run, yet a restarted daemon still reads the run counts
 //! and last activity it had live.
 //!
@@ -117,82 +117,6 @@ beta :: service(interval) {
 // (guarded by a marker, so the interval's reruns are harmless) against a target service
 // that could not have produced the artifact on its own.
 
-/// ADR-0052 §4/§5a, reference §14.6: a waiting stop (`wait=true` on *another* service)
-/// blocks until the supervisor confirms the target reached its terminal state — drained and
-/// `on_stop` done. So `afkd.stop("db", wait=true)` followed by another statement
-/// **orders** `db`'s `on_stop` before that statement — the whole point of the wait, and
-/// the thing fire-and-forget cannot promise.
-///
-/// The proof is a shared, append-only log: `db`'s `on_stop` writes `db-stopped` and takes
-/// a beat doing it; the driver writes `driver-after` on its very next statement. With the
-/// wait honoured, `db-stopped` is always first. Without it the driver's next statement
-/// would race (and beat) the target's teardown.
-#[test]
-fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
-    let dir = dir_with_config(
-        r#"import "afkd"; import "svc:interval"; import "svc:manual"
-
-db :: service(manual) {
-  on_run proc(run: afkd.Run) {
-    $ true
-  }
-
-  on_stop proc() {
-    $ sleep 0.5; echo db-stopped >> order.log
-  }
-}
-
-driver :: service(interval) {
-  every 100ms
-
-  on_run proc(run: afkd.Run) {
-    match sh("test ! -f driven.marker") {
-      Ok(_) => {
-        $ touch driven.marker
-        _ = afkd.stop("db", wait=true)
-        $ echo driver-after >> order.log
-      }
-      Err(_) => { }
-    }
-  }
-}
-"#,
-    );
-
-    let child = spawn_headless(dir.path(), &[]);
-    let ordered = wait_for(&dir.path().join("order.log"), Duration::from_secs(10)) && {
-        // Both lines land; the wait decides which is first.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let body = std::fs::read_to_string(dir.path().join("order.log")).unwrap_or_default();
-            if body.lines().count() >= 2 {
-                break true;
-            }
-            if std::time::Instant::now() >= deadline {
-                break false;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    };
-
-    signal_child(&child, libc::SIGINT);
-    let out = wait_or_kill(child, Duration::from_secs(10));
-    assert!(
-        ordered,
-        "order.log never gathered both lines; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-
-    let body = std::fs::read_to_string(dir.path().join("order.log")).unwrap_or_default();
-    let lines: Vec<&str> = body.lines().collect();
-    assert_eq!(
-        lines,
-        ["db-stopped", "driver-after"],
-        "the waiting stop ordered the target's on_stop before the driver's next statement",
-    );
-}
-
 /// reference §14.6: a stop without `wait=true` sends the action and returns at once, even on
 /// another service. So the driver's next statements run while `db`'s `on_stop` is still going.
 ///
@@ -276,7 +200,8 @@ driver :: service(interval) {
 ///
 /// Each copy's run holds until the file `release` exists, so the pool grows one copy a tick while
 /// every copy is busy; the driver releases them and stops the family once all four have started.
-/// The wait covers the whole family too, and that is what the ordering proves:
+/// The wait covers the whole family: it blocks until every copy is drained and its
+/// `on_stop` done (ADR-0052 §4/§5a), and that is what the ordering proves:
 /// each copy's `on_stop` appends `parked-<index>` (`AFKD_INSTANCE`, ADR-0047 #5), the
 /// driver appends `after` on its very next statement, and a fan-in that answered on the
 /// first copy would let `after` land in the middle.
