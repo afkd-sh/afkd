@@ -481,31 +481,23 @@ mod tests {
     }
 
     #[test]
-    fn descriptors_ride_with_a_frame_and_work_on_the_far_end() {
-        let (a, b) = pair(1024);
-        let (read, write) = pipe();
-        a.send_fds(b"with a pipe", vec![write]).unwrap();
-        a.send(b"without").unwrap();
-        let frame = b.recv().unwrap();
-        assert_eq!(frame.bytes, b"with a pipe");
-        let [fd] = <[OwnedFd; 1]>::try_from(frame.fds).expect("one fd");
-        write_through(fd, "through");
-        assert_eq!(drained(read), "through");
-        assert!(b.recv().unwrap().fds.is_empty());
-    }
-
-    #[test]
     fn max_fds_descriptors_are_passed_and_one_more_is_refused() {
         let (a, b) = pair(1024);
         let (reads, writes): (Vec<_>, Vec<_>) = (0..MAX_FDS).map(|_| pipe()).unzip();
         a.send_fds(b"four", writes).unwrap();
+        a.send(b"without").unwrap();
         let frame = b.recv().unwrap();
+        assert_eq!(frame.bytes, b"four");
         assert_eq!(frame.fds.len(), MAX_FDS);
         for (n, fd) in frame.fds.into_iter().enumerate() {
             write_through(fd, &n.to_string());
         }
         let heard: Vec<_> = reads.into_iter().map(drained).collect();
         assert_eq!(heard, ["0", "1", "2", "3"]);
+        assert!(
+            b.recv().unwrap().fds.is_empty(),
+            "a frame sent without descriptors carries none"
+        );
 
         let extra: Vec<_> = (0..=MAX_FDS).map(|_| pipe().1).collect();
         let err = a.send_fds(b"five", extra).unwrap_err();

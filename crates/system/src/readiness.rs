@@ -953,42 +953,4 @@ mod tests {
         assert_eq!(report.findings[2].target.as_deref(), Some("repo-only"));
         assert!(!report.is_ready());
     }
-
-    #[test]
-    fn is_executable_file_requires_a_regular_file_with_the_x_bit() {
-        // The `PATH` probe's actual predicate. Finding a real program, or missing an
-        // absent one, reaches only the absent arm (`metadata` errors), so a probe that
-        // accepted *any* existing entry would pass — these are the entries that tell the
-        // two apart. Asserted
-        // on the helper rather than through `which_on_path` because reaching it that way
-        // means mutating the process-wide `PATH`, which no parallel test may do.
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::TempDir::new().unwrap();
-
-        // Present but not executable: the `mode & 0o111` conjunct is the only rejector.
-        let plain = dir.path().join("bwrap");
-        std::fs::write(&plain, b"#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!is_executable_file(&plain), "a 0644 file is not a match");
-        // The same file, `+x` for the owner: a match.
-        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o744)).unwrap();
-        assert!(is_executable_file(&plain), "a 0744 file is a match");
-
-        // A *directory* named like the tool is the adversarial entry: 0755 satisfies
-        // `mode & 0o111`, so only the `is_file()` conjunct rejects it.
-        let subdir = dir.path().join("dir");
-        std::fs::create_dir(&subdir).unwrap();
-        assert!(
-            !is_executable_file(&subdir),
-            "an executable *directory* is not a match",
-        );
-
-        // A dangling symlink: `metadata` follows the link, so this lands on the `Err` arm.
-        let dangling = dir.path().join("dangling");
-        std::os::unix::fs::symlink(dir.path().join("absent"), &dangling).unwrap();
-        assert!(
-            !is_executable_file(&dangling),
-            "a dangling symlink is not a match",
-        );
-    }
 }

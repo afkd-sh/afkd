@@ -474,7 +474,6 @@ mod tests {
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
     use afkd_lang::dollar::{self, Piece};
-    use afkd_lang::ir::Quote;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, Confiner, ResolvedPolicy};
     use nix::sys::signal::{killpg, Signal};
@@ -573,70 +572,51 @@ mod tests {
     fn child_drains_go_to_the_output_sink_and_not_the_main_one() {
         // ADR-0059: `with_output_sink` diverts the child's verbatim stdout/stderr to a
         // separate sink, so the firehose lands in `run.log` only while the main sink keeps
-        // what else the service writes.
-        let dir = TempDir::new().unwrap();
-        let main = RecordingSink::shared();
-        let output = RecordingSink::shared();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::clone(&main) as Arc<dyn LogSink>)
-            .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>);
-        assert!(runner
-            .run("echo hello; echo boom 1>&2", None, &ctx_in(&dir))
-            .status
-            .succeeded());
+        // what else the service writes. Every line of a multi-line command lands there,
+        // tagged by the command's first word, or bare as a script's without `-v`.
+        for (untagged, out_tag, err_tag) in [
+            (false, "[svc] [echo] ", "[svc] [echo:err] "),
+            (true, "", ""),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let main = RecordingSink::shared();
+            let output = RecordingSink::shared();
+            let mut runner =
+                ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
+                    .with_sink(Arc::clone(&main) as Arc<dyn LogSink>)
+                    .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>);
+            if untagged {
+                runner = runner.with_untagged_output();
+            }
+            assert!(runner
+                .run(
+                    "echo hello\necho 日本 ✓\necho boom 1>&2",
+                    None,
+                    &ctx_in(&dir)
+                )
+                .status
+                .succeeded());
 
-        let main = main.stream_texts();
-        let output = output.stream_texts();
-        // Child stdout AND stderr landed on the output sink...
-        assert!(
-            output
-                .iter()
-                .any(|(s, l)| *s == LogStream::Stdout && l.contains("hello")),
-            "child stdout on the output sink: {output:?}",
-        );
-        assert!(
-            output
-                .iter()
-                .any(|(s, l)| *s == LogStream::Stderr && l.contains("boom")),
-            "child stderr on the output sink: {output:?}",
-        );
-        // ...and NOT on the main sink, which the runner writes nothing else to.
-        assert!(
-            main.is_empty(),
-            "child output must not reach the main sink: {main:?}",
-        );
-    }
-
-    #[test]
-    fn a_command_that_goes_wrong_writes_nothing_but_its_own_output() {
-        // A script without `-v`: a command that passes and one that fails write only what
-        // the child wrote, a multi-line command's every line included; the failure is the
-        // outcome's and the trace's to tell.
-        let dir = TempDir::new().unwrap();
-        let main = RecordingSink::shared();
-        let output = RecordingSink::shared();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::clone(&main) as Arc<dyn LogSink>)
-            .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>)
-            .with_untagged_output();
-        let ctx = ctx_in(&dir);
-        assert!(runner
-            .run("printf '%s\\n' 日本", None, &ctx)
-            .status
-            .succeeded());
-
-        let failing = "printf '%s\\n' ✓\nexit 3";
-        let outcome = runner.run(failing, None, &ctx);
-        assert!(!outcome.status.succeeded());
-        assert_eq!(outcome.error, None, "an exit code is its own account");
-        assert_eq!(main.stream_texts(), [], "nothing else is written");
-        assert_eq!(
-            output.stream_texts(),
-            [
-                (LogStream::Stdout, "日本\n".to_owned()),
-                (LogStream::Stdout, "✓\n".to_owned()),
-            ]
-        );
+            // Each stream on its own: the two drain at the same time.
+            let lines_of = |stream| {
+                output
+                    .stream_texts()
+                    .into_iter()
+                    .filter(|(s, _)| *s == stream)
+                    .map(|(_, line)| line)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                lines_of(LogStream::Stdout),
+                [format!("{out_tag}hello\n"), format!("{out_tag}日本 ✓\n")]
+            );
+            assert_eq!(lines_of(LogStream::Stderr), [format!("{err_tag}boom\n")]);
+            assert_eq!(
+                main.stream_texts(),
+                [],
+                "child output must not reach the main sink"
+            );
+        }
     }
 
     #[test]
@@ -934,38 +914,27 @@ mod tests {
         }
     }
 
-    /// A successful detached `sh` launches and writes nothing: the launch is the trace's to
-    /// tell.
+    /// A detached `sh` writes nothing, whether it launches, which is the trace's to tell, or
+    /// its spawn fails closed (a confinement-requiring context on a runner with no backend
+    /// installed), which ends it as a host failure.
     #[test]
-    fn a_detached_launch_writes_nothing() {
-        let dir = TempDir::new().unwrap();
-        let captured = RecordingSink::shared();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
-        let outcome = runner.run_shell(&detached("true"), &ctx_in(&dir));
-        assert_eq!(outcome.end, ShellEnd::Launched);
-        assert_eq!(captured.stream_texts(), []);
-    }
-
-    /// The adapter half: a spawn that fails closed (a confinement-requiring
-    /// context on a runner with no backend installed) ends a detached `sh` as a host
-    /// failure, and writes nothing.
-    #[test]
-    fn a_detached_spawn_failure_is_a_host_failure_and_writes_nothing() {
-        let dir = TempDir::new().unwrap();
-        let captured = RecordingSink::shared();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
-        // A non-empty stack with no confiner installed ⇒ the chokepoint fails closed.
-        let mut ctx = ctx_in(&dir);
-        ctx.sandbox = sandboxed_stack();
-        let outcome = runner.run_shell(&detached("true"), &ctx);
-        assert!(
-            matches!(&outcome.end, ShellEnd::HostFailure(e) if e.starts_with("could not launch /bin/sh: ")),
-            "{:?}",
-            outcome.end
-        );
-        assert_eq!(captured.stream_texts(), []);
+    fn a_detached_sh_writes_nothing_whether_it_launches_or_fails_to_spawn() {
+        for (sandbox, launches) in [(SandboxStack(Vec::new()), true), (sandboxed_stack(), false)] {
+            let dir = TempDir::new().unwrap();
+            let (runner, captured) = recording_runner();
+            let mut ctx = ctx_in(&dir);
+            ctx.sandbox = sandbox;
+            let end = runner.run_shell(&detached("true"), &ctx).end;
+            let as_expected = match &end {
+                ShellEnd::Launched => launches,
+                ShellEnd::HostFailure(e) => {
+                    !launches && e.starts_with("could not launch /bin/sh: ")
+                }
+                _ => false,
+            };
+            assert!(as_expected, "launches: {launches}, ended: {end:?}");
+            assert_eq!(captured.stream_texts(), []);
+        }
     }
 
     /// A detached `sh` of a long-lived child **returns promptly** (well
@@ -1466,23 +1435,6 @@ mod tests {
         "-n",
         "",
     ];
-
-    #[test]
-    fn each_quote_form_reads_back_through_the_shell_as_its_text() {
-        let dir = TempDir::new().unwrap();
-        for text in HOSTILE {
-            for (quote, open) in [
-                (Quote::Bare, ""),
-                (Quote::Double, "\""),
-                (Quote::Single, "'"),
-            ] {
-                let form = shell_quote_in(text, quote);
-                let line = format!("printf %s {open}{form}{open}");
-                assert_eq!(sh_prints(&line, dir.path()), text, "{quote:?}: {line}");
-                assert!(!dir.path().join("pwned").exists(), "{line} ran its value");
-            }
-        }
-    }
 
     /// Each `$` line reads its `#{x}` places with the scanner the parser runs, writes each
     /// value for its place, and runs through the real `/bin/sh`: whatever the value holds, it

@@ -560,6 +560,19 @@ mod tests {
                 TimeZone::UTC,
                 "1969-12-31 23:59:59 -1",
             ),
+            // Both ends of the range, the far one in the zone furthest west.
+            (
+                Timestamp::MIN,
+                "%F %T",
+                TimeZone::UTC,
+                "-9999-01-02 01:59:59",
+            ),
+            (
+                Timestamp::MAX,
+                "%F %T",
+                east(-(25 * 3600 + 59 * 60 + 59)),
+                "9999-12-29 20:00:01",
+            ),
         ] {
             assert_eq!(
                 format_at(instant, layout, &zone),
@@ -567,17 +580,6 @@ mod tests {
                 "{instant} {layout:?}"
             );
         }
-    }
-
-    #[test]
-    fn format_writes_both_ends_of_the_range() {
-        let (min, max) = (Timestamp::MIN, Timestamp::MAX);
-        let far_west = east(-(25 * 3600 + 59 * 60 + 59));
-        assert_eq!(
-            format_at(min, "%F %T", &TimeZone::UTC),
-            "-9999-01-02 01:59:59"
-        );
-        assert_eq!(format_at(max, "%F %T", &far_west), "9999-12-29 20:00:01");
     }
 
     #[test]

@@ -96,22 +96,24 @@ mod tests {
     #[test]
     fn which_finds_the_first_executable_in_path_order() {
         let root = tempfile::tempdir().unwrap();
-        let (first, second) = (root.path().join("first"), root.path().join("second"));
-        program(&first, "deploy", 0o755);
-        let later = program(&second, "deploy", 0o755);
+        // The first directory's name holds spaces and non-ASCII characters, and the name of the
+        // program in both directories holds non-ASCII ones.
+        let (first, second) = (
+            root.path().join("my tools — 日本"),
+            root.path().join("second"),
+        );
+        let sooner = program(&first, "déploy-✓", 0o755);
+        let later = program(&second, "déploy-✓", 0o755);
         let only_later = program(&second, "rsync", 0o700);
         let path = path_of(&[&first, &second]);
-        assert_eq!(
-            which("deploy", &path).as_deref(),
-            first.join("deploy").to_str()
-        );
+        assert_eq!(which("déploy-✓", &path).as_deref(), sooner.to_str());
         assert_eq!(which("rsync", &path).as_deref(), only_later.to_str());
         assert_eq!(
-            which("deploy", &path_of(&[&second, &first])).as_deref(),
+            which("déploy-✓", &path_of(&[&second, &first])).as_deref(),
             later.to_str()
         );
         assert_eq!(which("missing", &path), None);
-        assert_eq!(which("deploy", ""), None, "an empty PATH holds nothing");
+        assert_eq!(which("déploy-✓", ""), None, "an empty PATH holds nothing");
     }
 
     #[test]
@@ -171,17 +173,6 @@ mod tests {
         assert_eq!(
             which("tool", &format!("::{relative}:{}", absolute.display())).as_deref(),
             here.to_str()
-        );
-    }
-
-    #[test]
-    fn which_finds_a_program_under_spaces_and_non_ascii() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("my tools — 日本");
-        let found = program(&dir, "déploy-✓", 0o755);
-        assert_eq!(
-            which("déploy-✓", &path_of(&[&dir])).as_deref(),
-            found.to_str()
         );
     }
 

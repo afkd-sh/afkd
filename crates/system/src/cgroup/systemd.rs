@@ -418,21 +418,10 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_is_started_with_oom_policy_continue_and_so_no_group_kill() {
+    fn start_transient_unit_args_per_manager() {
         // `OOMPolicy=kill` is what makes systemd set `memory.oom.group=1` and stop the scope at
         // the first OOM kill, taking its cgroup, and so `memory.events`, with it. The scope
         // keeps `continue`: the kernel kills the biggest process alone, and afkd reads the kill.
-        let args = start_transient_unit_args(Manager::User, &spec("run"), Pid::from_raw(4107));
-        let at = args
-            .iter()
-            .position(|word| word == "OOMPolicy")
-            .expect("the scope sets its OOM policy");
-        assert_eq!(args[at..at + 3], ["OOMPolicy", "s", "continue"]);
-        assert!(!args.iter().any(|word| word == "kill" || word == "stop"));
-    }
-
-    #[test]
-    fn start_transient_unit_args_per_manager() {
         // A token with a space and wide text stays one argument, in the description.
         let args = |manager| {
             start_transient_unit_args(

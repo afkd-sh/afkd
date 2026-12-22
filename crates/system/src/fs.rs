@@ -1165,16 +1165,6 @@ mod tests {
     }
 
     #[test]
-    fn free_bytes_reads_an_existing_dir_and_walks_up_from_a_missing_one() {
-        let dir = TempDir::new().unwrap();
-        assert!(free_bytes(dir.path()).unwrap() > 0);
-        assert!(
-            free_bytes(&dir.path().join("not/yet/made")).unwrap() > 0,
-            "a path not created yet is measured at its nearest existing ancestor",
-        );
-    }
-
-    #[test]
     fn disk_use_reads_the_free_bytes_within_the_size() {
         let dir = TempDir::new().unwrap();
         let disk = disk_use(dir.path()).unwrap();
@@ -1187,6 +1177,10 @@ mod tests {
             disk_use(&dir.path().join("not/yet/made")).unwrap().total,
             disk.total,
             "a missing path is measured at the dir above it"
+        );
+        assert!(
+            free_bytes(&dir.path().join("not/yet/made")).unwrap() > 0,
+            "a path not created yet is measured at its nearest existing ancestor",
         );
     }
 }

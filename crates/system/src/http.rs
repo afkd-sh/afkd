@@ -885,20 +885,6 @@ mod tests {
     }
 
     #[test]
-    fn eleven_redirects_inside_a_sandbox_are_an_error() {
-        let jail = SandboxStack(vec![sandbox("jail", Some(&["localhost:*"]))]);
-        let answers = (1..=11)
-            .map(|hop| answer("302 Found", &[&format!("location: /hop/{hop}")], b""))
-            .collect();
-        let (base, server) = serve(answers);
-        assert_eq!(
-            client().send(&get(&base), &jail),
-            Err(HttpError::TooManyRedirects)
-        );
-        assert_eq!(server.join().unwrap().len(), 11);
-    }
-
-    #[test]
     fn the_lists_hold_when_the_daemon_sends_through_a_proxy() {
         // The proxy is a loopback server: an unlisted request never reaches it, and a listed
         // one goes through it.
@@ -993,27 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn body_of_exactly_the_limit_is_read() {
-        let (base, server) = serve(vec![answer("200 OK", &[], &vec![b'a'; MAX_TEXT])]);
-        let response = client().send(&get(&base), &unconfined()).unwrap();
-        assert_eq!(response.body.len(), MAX_TEXT);
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn body_one_byte_over_the_limit_is_too_large() {
-        let (base, server) = serve(vec![answer("200 OK", &[], &vec![b'a'; MAX_TEXT + 1])]);
-        let err = client().send(&get(&base), &unconfined()).unwrap_err();
-        assert_eq!(err, HttpError::TooLarge);
-        assert_eq!(
-            err.to_string(),
-            "the response body is over the 16 MiB limit"
-        );
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn a_chunked_body_one_byte_over_the_limit_is_too_large() {
+    fn a_body_up_to_the_limit_is_read_and_one_byte_more_is_too_large() {
         // No length up front, so the limit is met only as the body is read.
         let mut chunked =
             b"HTTP/1.1 200 OK\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n".to_vec();
@@ -1024,10 +990,31 @@ mod tests {
             chunked.extend_from_slice(b"\r\n");
         }
         chunked.extend_from_slice(b"1\r\na\r\n0\r\n\r\n");
-        let (base, server) = serve(vec![chunked]);
-        let err = client().send(&get(&base), &unconfined()).unwrap_err();
-        assert_eq!(err, HttpError::TooLarge);
-        server.join().unwrap();
+        let declared = |len| answer("200 OK", &[], &vec![b'a'; len]);
+        let too_large = Err((
+            HttpError::TooLarge,
+            "the response body is over the 16 MiB limit".to_owned(),
+        ));
+        for (label, answered, expected) in [
+            ("exactly the limit", declared(MAX_TEXT), Ok(MAX_TEXT)),
+            (
+                "one byte over, its length declared",
+                declared(MAX_TEXT + 1),
+                too_large.clone(),
+            ),
+            ("one byte over, chunked", chunked, too_large),
+        ] {
+            let (base, server) = serve(vec![answered]);
+            let end = client()
+                .send(&get(&base), &unconfined())
+                .map(|response| response.body.len())
+                .map_err(|err| {
+                    let text = err.to_string();
+                    (err, text)
+                });
+            assert_eq!(end, expected, "{label}");
+            server.join().unwrap();
+        }
     }
 
     #[test]

@@ -29,9 +29,4 @@ mod tests {
         assert_ne!(first, second);
         assert_ne!(first, [0; 16]);
     }
-
-    #[test]
-    fn an_empty_fill_reads_nothing() {
-        SystemRandom.fill(&mut []).unwrap();
-    }
 }

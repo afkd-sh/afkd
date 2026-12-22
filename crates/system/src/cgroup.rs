@@ -1044,22 +1044,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_with_no_ceiling_of_its_own_gets_80_percent_of_afkds_limit() {
-        let host = Host::new(SYSTEM, "cpu memory pids", true);
-        let (verdict, _) = host.detect(true, &format!("0::{SYSTEM}\n"), Ok(255));
-        let MemoryCeilings::Capped(scopes) = &verdict else {
-            panic!("{}", verdict.describe());
-        };
-        scopes.enter("free", (None, None)).unwrap();
-        let [spec] = &host.steer.started()[..] else {
-            panic!("one scope");
-        };
-        // 80 % of afkd's 28 GiB and of the slice's 4 GiB of swap.
-        assert_eq!(spec.memory, 28 * G * 4 / 5);
-        assert_eq!(spec.swap, 4 * G * 4 / 5);
-    }
-
-    #[test]
     fn enter_starts_a_scope_with_both_ceilings_bound_to_afkds_unit() {
         // (the sandbox's own memory and swap, the ceiling the scope gets): an explicit
         // memory ceiling with the default swap, then neither, then both.

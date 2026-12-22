@@ -1332,144 +1332,109 @@ mod tests {
         }
     }
 
+    /// The scope source of a chokepoint: the `daemon`'s own, or, for one inside a jail of
+    /// ceilings `jail`, the daemon asked for each scope through its [`JailLeaves`].
+    ///
+    /// [`JailLeaves`]: crate::cgroup::JailLeaves
+    fn scope_source(
+        daemon: Arc<MemoryCeilings>,
+        jail: Option<(Option<u64>, Option<u64>)>,
+    ) -> Arc<MemoryCeilings> {
+        match jail {
+            None => daemon,
+            Some(ceiling) => {
+                let leaves = crate::cgroup::JailLeaves::new(daemon, ceiling);
+                Arc::new(MemoryCeilings::Remote(Arc::new(leaves)))
+            }
+        }
+    }
+
     /// Under capped scopes every spawn gets a scope of its own, capped at its sandbox's
     /// ceiling or the default, and the child itself joined it before it exec'd: the
     /// `pre_exec` hook wrote `0` to the scope's `cgroup.procs`. A scope whose `memory.events`
-    /// counts a kill reports it on deregister, and every scope ends with its child.
+    /// counts a kill reports it on deregister, and every scope ends with its child. The same
+    /// holds when a jail's chokepoint asks the daemon for each scope, its ceiling lowered to
+    /// the jail's.
     #[test]
     fn a_capped_spawn_enters_its_own_scope_and_reports_an_oom() {
         use crate::cgroup::{fake, Ceiling};
-        let dir = tempfile::TempDir::new().unwrap();
-        let (scopes, runs, steer) = fake::capped(
-            dir.path(),
-            Ceiling {
-                memory: 2 << 30,
-                swap: 256 << 20,
-            },
-        )
-        .unwrap();
-        let groups = ChildProcessGroups::build(
-            Some(Box::new(Passing(Arc::default()))),
-            Arc::new(MemoryCeilings::Capped(scopes)),
-        );
-        // Two children at once: the hog, which waits to be marked killed, and a calm one.
-        let hold = SpawnSpec::new("sh")
-            .arg("-c")
-            .arg("read -r _ || true")
-            .stdio(SpawnStdio::PipedDuplex);
-        let (mut hog, hog_pgid) = groups
-            .spawn_in_group("hog/run+1", &hold, &ceiling_stack("memory", "64M"))
+        // (the jail's ceilings if the chokepoint is inside one, the hog's scope's memory
+        // ceiling, the calm child's)
+        for (jail, hog_memory, calm_memory) in [
+            // The stack's 64M, and the default for a child that asks for none.
+            (None, 64 << 20, 2 << 30),
+            // The 64M is lowered to the jail's 32M, which a child that asks for none gets too.
+            (Some((Some(32 << 20), None)), 32 << 20, 32 << 20),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let (scopes, runs, steer) = fake::capped(
+                dir.path(),
+                Ceiling {
+                    memory: 2 << 30,
+                    swap: 256 << 20,
+                },
+            )
             .unwrap();
-        let (mut calm, calm_pgid) = groups
-            .spawn_in_group("calm/run", &hold, &SandboxStack::default())
+            let groups = ChildProcessGroups::build(
+                Some(Box::new(Passing(Arc::default()))),
+                scope_source(Arc::new(MemoryCeilings::Capped(scopes)), jail),
+            );
+            // Two children at once: the hog, which waits to be marked killed, and a calm one.
+            let hold = SpawnSpec::new("sh")
+                .arg("-c")
+                .arg("read -r _ || true")
+                .stdio(SpawnStdio::PipedDuplex);
+            let (mut hog, hog_pgid) = groups
+                .spawn_in_group("hog/run+1", &hold, &ceiling_stack("memory", "64M"))
+                .unwrap();
+            let (mut calm, calm_pgid) = groups
+                .spawn_in_group("calm/run", &hold, &SandboxStack::default())
+                .unwrap();
+            let (hog_scope, calm_scope) =
+                ("afkd-4100-1-hog_run_1.scope", "afkd-4100-2-calm_run.scope");
+            let specs = steer.started();
+            let ceilings: Vec<_> = specs
+                .iter()
+                .map(|spec| (spec.name.as_str(), spec.memory, spec.swap))
+                .collect();
+            assert_eq!(
+                ceilings,
+                [
+                    (hog_scope, hog_memory, 256 << 20),
+                    (calm_scope, calm_memory, 256 << 20)
+                ],
+                "{jail:?}"
+            );
+            // Written by each child, not by afkd.
+            for name in [hog_scope, calm_scope] {
+                let procs = std::fs::read_to_string(runs.join(name).join("cgroup.procs")).unwrap();
+                assert_eq!(procs, "0", "{jail:?}: {name}");
+            }
+
+            std::fs::write(
+                runs.join(hog_scope).join("memory.events"),
+                "low 0\nhigh 0\nmax 7\noom 1\noom_kill 1\noom_group_kill 1\n",
+            )
             .unwrap();
-        let (hog_scope, calm_scope) = ("afkd-4100-1-hog_run_1.scope", "afkd-4100-2-calm_run.scope");
-        let specs = steer.started();
-        let ceilings: Vec<_> = specs
-            .iter()
-            .map(|spec| (spec.name.as_str(), spec.memory, spec.swap))
-            .collect();
-        assert_eq!(
-            ceilings,
-            [
-                (hog_scope, 64 << 20, 256 << 20),
-                (calm_scope, 2 << 30, 256 << 20)
-            ]
-        );
-        assert!(specs.iter().all(|spec| spec.unit == "afkd.service"));
-        // Written by each child, not by afkd.
-        for name in [hog_scope, calm_scope] {
-            let procs = std::fs::read_to_string(runs.join(name).join("cgroup.procs")).unwrap();
-            assert_eq!(procs, "0", "{name}");
+            drop(hog.stdin.take());
+            drop(calm.stdin.take());
+            hog.wait().unwrap();
+            calm.wait().unwrap();
+            assert_eq!(
+                groups.deregister(hog_pgid),
+                Some(OomKill {
+                    ceiling: hog_memory
+                }),
+                "{jail:?}"
+            );
+            assert_eq!(groups.deregister(calm_pgid), None, "{jail:?}");
+            if jail.is_none() {
+                assert!(specs.iter().all(|spec| spec.unit == "afkd.service"));
+                assert_eq!(steer.ended(), [hog_scope, calm_scope]);
+            }
+            assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0, "{jail:?}");
+            assert!(lock(&groups.leaves).is_empty(), "{jail:?}");
         }
-
-        std::fs::write(
-            runs.join(hog_scope).join("memory.events"),
-            "low 0\nhigh 0\nmax 7\noom 1\noom_kill 1\noom_group_kill 1\n",
-        )
-        .unwrap();
-        drop(hog.stdin.take());
-        drop(calm.stdin.take());
-        hog.wait().unwrap();
-        calm.wait().unwrap();
-        assert_eq!(
-            groups.deregister(hog_pgid),
-            Some(OomKill { ceiling: 64 << 20 })
-        );
-        assert_eq!(groups.deregister(calm_pgid), None);
-        assert_eq!(steer.ended(), [hog_scope, calm_scope]);
-        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
-        assert!(lock(&groups.leaves).is_empty());
-    }
-
-    /// A jail's chokepoint asks the daemon for each scope, through a [`JailLeaves`] here over
-    /// run scopes of its own: a child's ceiling is lowered to the jail's, each child writes
-    /// `0` to the scope's `cgroup.procs` itself, an OOM is reported on deregister, and every
-    /// scope ends.
-    #[test]
-    fn a_remote_spawn_enters_the_daemons_scope_lowered_to_the_jails_and_reports_an_oom() {
-        use crate::cgroup::{fake, Ceiling, JailLeaves};
-        let dir = tempfile::TempDir::new().unwrap();
-        let (scopes, runs, steer) = fake::capped(
-            dir.path(),
-            Ceiling {
-                memory: 2 << 30,
-                swap: 256 << 20,
-            },
-        )
-        .unwrap();
-        let daemon = Arc::new(MemoryCeilings::Capped(scopes));
-        let jail = JailLeaves::new(Arc::clone(&daemon), (Some(32 << 20), None));
-        let groups = ChildProcessGroups::build(
-            Some(Box::new(Passing(Arc::default()))),
-            Arc::new(MemoryCeilings::Remote(Arc::new(jail))),
-        );
-        let hold = SpawnSpec::new("sh")
-            .arg("-c")
-            .arg("read -r _ || true")
-            .stdio(SpawnStdio::PipedDuplex);
-        let (mut hog, hog_pgid) = groups
-            .spawn_in_group("hog/run+1", &hold, &ceiling_stack("memory", "64M"))
-            .unwrap();
-        let (mut calm, calm_pgid) = groups
-            .spawn_in_group("calm/run", &hold, &SandboxStack::default())
-            .unwrap();
-        let (hog_scope, calm_scope) = ("afkd-4100-1-hog_run_1.scope", "afkd-4100-2-calm_run.scope");
-        // The 64M the stack asks for is lowered to the jail's 32M; a child that asks for no
-        // ceiling gets the jail's, and the swap is the daemon's default.
-        let ceilings: Vec<_> = steer
-            .started()
-            .iter()
-            .map(|spec| (spec.name.clone(), spec.memory, spec.swap))
-            .collect();
-        assert_eq!(
-            ceilings,
-            [
-                (hog_scope.to_owned(), 33_554_432, 268_435_456),
-                (calm_scope.to_owned(), 33_554_432, 268_435_456)
-            ]
-        );
-        for name in [hog_scope, calm_scope] {
-            let procs = std::fs::read_to_string(runs.join(name).join("cgroup.procs")).unwrap();
-            assert_eq!(procs, "0", "{name}");
-        }
-
-        std::fs::write(
-            runs.join(hog_scope).join("memory.events"),
-            "low 0\nhigh 0\nmax 7\noom 1\noom_kill 1\noom_group_kill 1\n",
-        )
-        .unwrap();
-        drop(hog.stdin.take());
-        drop(calm.stdin.take());
-        hog.wait().unwrap();
-        calm.wait().unwrap();
-        assert_eq!(
-            groups.deregister(hog_pgid),
-            Some(OomKill { ceiling: 32 << 20 })
-        );
-        assert_eq!(groups.deregister(calm_pgid), None);
-        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
-        assert!(lock(&groups.leaves).is_empty());
     }
 
     /// A [`RemoteLeaves`] whose grant's `cgroup.procs` is open read-only, so the child's write
@@ -1816,70 +1781,59 @@ mod tests {
         }
     }
 
-    /// A detached child is never reaped, so only its holder is let go: its scope lives on
+    /// A detached child is never reaped, so only its holder is let go: its scope is released,
+    /// not ended, so what the child runs is not killed the moment it is detached, whether the
+    /// chokepoint made the scope or a jail's asked the daemon for it. A local one lives on
     /// through every reap after, while a reaped child's scope ends.
     #[test]
     fn a_detached_spawn_keeps_its_scope_and_lets_its_holder_go() {
         use crate::cgroup::{fake, Ceiling};
-        let dir = tempfile::TempDir::new().unwrap();
-        let (scopes, runs, steer) = fake::capped(
-            dir.path(),
-            Ceiling {
-                memory: 1 << 30,
-                swap: 0,
-            },
-        )
-        .unwrap();
-        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(scopes)));
-        let spec = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
-        let (mut server, pgid) = groups
-            .spawn_in_group("web/serve", &spec, &SandboxStack::default())
+        // Outside a jail, then inside one with no ceilings of its own.
+        for jail in [None, Some((None, None))] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let (scopes, runs, steer) = fake::capped(
+                dir.path(),
+                Ceiling {
+                    memory: 1 << 30,
+                    swap: 0,
+                },
+            )
             .unwrap();
-        let server_scope = "afkd-4100-1-web_serve.scope";
-        groups.mark_detached(Some("web"), pgid);
-        assert!(lock(&groups.leaves).is_empty(), "the scope left the record");
-        assert_eq!(steer.released(), [server_scope]);
-        assert_eq!(steer.ended(), Vec::<String>::new());
+            let groups = ChildProcessGroups::build(
+                None,
+                scope_source(Arc::new(MemoryCeilings::Capped(scopes)), jail),
+            );
+            let spec = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
+            let (mut server, pgid) = groups
+                .spawn_in_group("web/serve", &spec, &SandboxStack::default())
+                .unwrap();
+            let server_scope = "afkd-4100-1-web_serve.scope";
+            groups.mark_detached(Some("web"), pgid);
+            server.wait().unwrap();
+            assert!(
+                lock(&groups.leaves).is_empty(),
+                "{jail:?}: the scope left the record"
+            );
+            assert_eq!(steer.released(), [server_scope], "{jail:?}");
+            assert_eq!(
+                steer.ended(),
+                Vec::<String>::new(),
+                "{jail:?}: a release ends none"
+            );
+            assert!(
+                runs.join(server_scope).exists(),
+                "{jail:?}: the detached scope stays"
+            );
 
-        groups
-            .run_tracked("web/build", &spec, &SandboxStack::default())
-            .unwrap();
-        server.wait().unwrap();
-        assert_eq!(steer.ended(), ["afkd-4100-2-web_build.scope"]);
-        assert!(runs.join(server_scope).exists(), "the detached scope stays");
-        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 1);
-    }
-
-    /// A jail's detached child keeps its scope, as a local one does: the jail's chokepoint
-    /// asks the daemon to release the scope, not to end it, so what the child runs is not
-    /// killed the moment it is detached.
-    #[test]
-    fn a_detached_remote_spawn_has_its_scope_released_and_not_ended() {
-        use crate::cgroup::{fake, Ceiling, JailLeaves};
-        let dir = tempfile::TempDir::new().unwrap();
-        let (scopes, runs, steer) = fake::capped(
-            dir.path(),
-            Ceiling {
-                memory: 1 << 30,
-                swap: 0,
-            },
-        )
-        .unwrap();
-        let daemon = Arc::new(MemoryCeilings::Capped(scopes));
-        let jail = JailLeaves::new(Arc::clone(&daemon), (None, None));
-        let groups =
-            ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Remote(Arc::new(jail))));
-        let spec = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
-        let (mut server, pgid) = groups
-            .spawn_in_group("web/serve", &spec, &SandboxStack::default())
-            .unwrap();
-        let server_scope = "afkd-4100-1-web_serve.scope";
-        groups.mark_detached(Some("web"), pgid);
-        server.wait().unwrap();
-        assert!(lock(&groups.leaves).is_empty(), "the scope left the record");
-        assert_eq!(steer.released(), [server_scope]);
-        assert_eq!(steer.ended(), Vec::<String>::new(), "a release ends none");
-        assert!(runs.join(server_scope).exists(), "the detached scope stays");
+            if jail.is_none() {
+                groups
+                    .run_tracked("web/build", &spec, &SandboxStack::default())
+                    .unwrap();
+                assert_eq!(steer.ended(), ["afkd-4100-2-web_build.scope"]);
+                assert!(runs.join(server_scope).exists(), "the detached scope stays");
+                assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 1);
+            }
+        }
     }
 
     /// A fake [`EscalationOps`] recording every signal sent and every grace asked

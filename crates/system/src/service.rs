@@ -3285,29 +3285,27 @@ $ touch never"#;
 
     /// A child of a jail inside a jail that ends with bwrap's refusal of a namespace fails the
     /// scope saying the host refuses it, then bwrap's line: when it ends at once, so the Start
-    /// frame may not be sent, and when it lives to be sent it.
+    /// frame may not be sent, and when it lives to be sent it. The same child of a jail that is
+    /// not nested gives its status, with no explanation.
     #[test]
-    fn a_nested_child_that_bwrap_refused_a_namespace_fails_the_scope_saying_the_host_refuses_it() {
-        let says = format!("echo '{BWRAP_REFUSAL}' >&2; exit 1");
-        for script in [says.clone(), format!("sleep 0.3; {says}")] {
-            let reason = fault_of_a_child_that_says(&script, true);
-            assert!(
-                reason.contains(&format!("{NESTING_REFUSED}: {BWRAP_REFUSAL}")),
+    fn a_child_that_bwrap_refused_a_namespace_is_explained_only_when_the_jail_is_nested() {
+        let at_once = format!("echo '{BWRAP_REFUSAL}' >&2; exit 1");
+        let later = format!("sleep 0.3; {at_once}");
+        let explained = format!("{NESTING_REFUSED}: {BWRAP_REFUSAL}");
+        let status = "the jail's process ended: exit status: 1";
+        for (script, nested, expected) in [
+            (&at_once, true, explained.as_str()),
+            (&later, true, explained.as_str()),
+            (&at_once, false, status),
+        ] {
+            let reason = fault_of_a_child_that_says(script, nested);
+            assert!(reason.contains(expected), "{script}: {reason}");
+            assert_eq!(
+                reason.contains(NESTING_REFUSED),
+                nested,
                 "{script}: {reason}"
             );
         }
-    }
-
-    /// The same child as the host of an ordinary jail has it: its status, with no explanation.
-    #[test]
-    fn a_child_that_bwrap_refused_a_namespace_gives_its_status_when_the_jail_is_not_nested() {
-        let reason =
-            fault_of_a_child_that_says(&format!("echo '{BWRAP_REFUSAL}' >&2; exit 1"), false);
-        assert!(
-            reason.contains("the jail's process ended: exit status: 1"),
-            "{reason}"
-        );
-        assert!(!reason.contains(NESTING_REFUSED), "{reason}");
     }
 
     /// Runs the jail whose child is `/bin/sh -c script`, and `after` the child's group is

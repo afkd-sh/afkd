@@ -1067,7 +1067,9 @@ mod tests {
             setup().with_own(Some(own_policy("", "--own-env/"))),
         ] {
             let args = original.to_args();
-            assert_eq!(JailSetup::from_args(&args).unwrap(), original, "{args:?}");
+            let read = JailSetup::from_args(&args).unwrap();
+            assert_eq!(read, original, "{args:?}");
+            assert_eq!(read.line_prefix().as_str(), original.prefix, "{args:?}");
         }
     }
 
@@ -1096,17 +1098,6 @@ mod tests {
         }
         let unreadable = args(&["--repo", "/r", "--own-network", "--list a.example"]);
         assert!(JailSetup::from_args(&unreadable).is_err());
-    }
-
-    #[test]
-    fn a_prefix_with_padding_brackets_and_wide_characters_is_one_argument() {
-        let args = setup().to_args();
-        assert_eq!(args[0], PREFIX_FLAG);
-        assert_eq!(args[1], "[日本]    ");
-        assert_eq!(
-            JailSetup::from_args(&args).unwrap().line_prefix().as_str(),
-            "[日本]    "
-        );
     }
 
     #[test]

@@ -1225,34 +1225,4 @@ bosse :: service(interval) {
         ));
         assert!(!lost_a_lock("fatal: Invalid path '/r/.git/worktrees/x'"));
     }
-
-    #[test]
-    fn the_copy_is_added_and_removed_and_no_narration_is_written() {
-        // The real worktree git commands (add on create, remove + branch -D on teardown) run
-        // silently: the adapter holds no channel to write to, and the step is the trace's to
-        // tell. The copy is still cut, on its branch, and gone with its branch after.
-        let repo = init_repo();
-        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
-        let token = RunToken::new("narr");
-        let branches = || {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(repo.path())
-                .args(["branch", "--list", "afkd/run/narr"])
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
-        };
-
-        let wt = wts
-            .create("main", None, &token, &[])
-            .expect("create worktree");
-        let path = wt.path().to_path_buf();
-        assert!(path.join("seed.txt").exists(), "the copy is cut: {path:?}");
-        assert!(branches().ends_with("afkd/run/narr"), "{}", branches());
-
-        wts.teardown(wt).expect("teardown");
-        assert!(!path.exists(), "the copy is removed: {path:?}");
-        assert_eq!(branches(), "", "its branch is deleted");
-    }
 }

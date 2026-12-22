@@ -1195,68 +1195,45 @@ mod tests {
     }
 
     #[test]
-    fn a_panicking_accept_thread_is_reported_dead() {
-        // The vendored server's actual failure mode, reproduced at our own seam: the accept
-        // thread dies mid-accept and records nothing. The liveness signal must NOT depend on
-        // the loop exiting cleanly — a thread that vanished is a death too. (The panic's
-        // message on the spawned thread is expected test output.)
-        let registry = WebhookRegistry::new("127.0.0.1:1".parse().unwrap());
-        let source = Arc::new(registry.register("panicky-long-secret"));
-        let server = registry.arm_on(
-            ScriptedListener::new(vec![
-                ScriptedAccept::Idle(Duration::from_millis(200)),
-                ScriptedAccept::Panic,
-            ]),
-            TEST_BUDGET,
-        );
-        let stop = StopToken::new();
-        assert_eq!(server.death(), None, "the endpoint starts out alive");
-
-        let outcome = next_delivery_within(&source, &stop, Duration::from_secs(5));
-        let DeliveryOutcome::Failed(reason) = outcome else {
-            panic!("a blocked registration must fault on a dead endpoint, got {outcome:?}");
-        };
-        assert!(
-            reason.contains("the endpoint on 127.0.0.1:1 stopped"),
-            "{reason:?}"
-        );
-        assert!(
-            reason.contains("stopped unexpectedly"),
-            "a loop that never spoke is still a death: {reason:?}"
-        );
-    }
-
-    #[test]
     fn a_dead_endpoint_faults_a_blocked_registration() {
-        // A listener that is genuinely gone: the loop ends, records why, and a registration
-        // already blocked in `next_delivery` faults within a small multiple of STOP_POLL —
-        // the service is parked `crashed` with the reason rather than left reading `armed`.
-        let registry = WebhookRegistry::new("127.0.0.1:1".parse().unwrap());
-        let source = Arc::new(registry.register("dead-long-secret"));
-        // An idle window first, so the registration is provably armed and blocked on a LIVE
-        // endpoint before the listener goes: without it `arm` can meet the death itself and
-        // answer with a rebind rather than the loss this test is about.
-        registry.arm_on(
-            ScriptedListener::new(vec![
-                ScriptedAccept::Idle(Duration::from_millis(200)),
-                ScriptedAccept::Err(libc::EBADF),
-            ]),
-            TEST_BUDGET,
-        );
-        let stop = StopToken::new();
+        // The endpoint goes: the loop ends, and a registration already blocked in
+        // `next_delivery` faults within a small multiple of STOP_POLL — the service is parked
+        // `crashed` with the reason rather than left reading `armed`.
+        for (end, cause) in [
+            // The vendored server's actual failure mode, reproduced at our own seam: the
+            // accept thread dies mid-accept and records nothing. The liveness signal must NOT
+            // depend on the loop exiting cleanly — a thread that vanished is a death too. (The
+            // panic's message on the spawned thread is expected test output.)
+            (ScriptedAccept::Panic, "stopped unexpectedly"),
+            // A listener that is genuinely gone: the loop records the OS's error.
+            (ScriptedAccept::Err(libc::EBADF), "Bad file descriptor"),
+        ] {
+            let registry = WebhookRegistry::new("127.0.0.1:1".parse().unwrap());
+            let source = Arc::new(registry.register("dead-long-secret"));
+            // An idle window first, so the registration is provably armed and blocked on a
+            // LIVE endpoint before it goes: without it `arm` can meet the death itself and
+            // answer with a rebind rather than the loss this test is about.
+            let server = registry.arm_on(
+                ScriptedListener::new(vec![ScriptedAccept::Idle(Duration::from_millis(200)), end]),
+                TEST_BUDGET,
+            );
+            let stop = StopToken::new();
+            assert_eq!(
+                server.death(),
+                None,
+                "{cause}: the endpoint starts out alive"
+            );
 
-        let outcome = next_delivery_within(&source, &stop, Duration::from_secs(5));
-        let DeliveryOutcome::Failed(reason) = outcome else {
-            panic!("a dead endpoint must fault the service, got {outcome:?}");
-        };
-        assert!(
-            reason.contains("webhook: the endpoint on 127.0.0.1:1 stopped:"),
-            "the reason names the address: {reason:?}"
-        );
-        assert!(
-            reason.contains("Bad file descriptor"),
-            "and the OS error: {reason:?}"
-        );
+            let outcome = next_delivery_within(&source, &stop, Duration::from_secs(5));
+            let DeliveryOutcome::Failed(reason) = outcome else {
+                panic!("{cause}: a dead endpoint must fault the service, got {outcome:?}");
+            };
+            assert!(
+                reason.contains("webhook: the endpoint on 127.0.0.1:1 stopped:"),
+                "the reason names the address: {reason:?}"
+            );
+            assert!(reason.contains(cause), "and {cause:?}: {reason:?}");
+        }
     }
 
     #[test]
