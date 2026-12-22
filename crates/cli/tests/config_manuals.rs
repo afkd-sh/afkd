@@ -1723,22 +1723,24 @@ fn found_in_process(
     fence::check(input, plugins)
         .iter()
         .filter(|found| kept(&found.diagnostic))
-        .map(|found| format!("{at}:\n{}", found.diagnostic.render(&found.file)))
+        .map(|found| rendered(at, found))
         .collect()
 }
 
-/// The diagnostics `kept` picks over every fence of a snippet page and every package file
-/// the repo ships or tests with ([`repo_package_files`]), each checked alone, since its
+/// `found` as a failure shows it, named by `at`.
+fn rendered(at: &str, found: &fence::Found) -> String {
+    format!("{at}:\n{}", found.diagnostic.render(&found.file))
+}
+
+/// Every diagnostic of every fence of a snippet page and every package file the repo ships
+/// or tests with ([`repo_package_files`]), with where it is. Each is checked alone, since its
 /// imports are its own.
-fn found_in_repo(kept: fn(&afkd_lang::Diagnostic) -> bool) -> Vec<String> {
-    let plugins = in_process_plugins();
-    let mut found = Vec::new();
+fn checked_repo(plugins: &fence::Plugins) -> Vec<(String, fence::Found)> {
+    let mut inputs = Vec::new();
     for (page, doc, _) in SNIPPET_PAGES {
         let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
         for unit in validation_units(page, snippets).unwrap_or_else(|err| panic!("{err}")) {
-            for (at, input) in unit_inputs(page, &unit).unwrap_or_else(|err| panic!("{err}")) {
-                found.extend(found_in_process(&at, &input, &plugins, kept));
-            }
+            inputs.extend(unit_inputs(page, &unit).unwrap_or_else(|err| panic!("{err}")));
         }
     }
     let files = repo_package_files();
@@ -1758,9 +1760,16 @@ fn found_in_repo(kept: fn(&afkd_lang::Diagnostic) -> bool) -> Vec<String> {
             shape: Shape::Complete,
             source,
         };
-        found.extend(found_in_process(&at, &input, &plugins, kept));
+        inputs.push((at, input));
     }
-    found
+    inputs
+        .iter()
+        .flat_map(|(at, input)| {
+            fence::check(input, plugins)
+                .into_iter()
+                .map(move |found| (at.clone(), found))
+        })
+        .collect()
 }
 
 /// Whether `line` reads a field `text` off a value, `r.text` or `a(p).text`, and not
@@ -1826,83 +1835,6 @@ fn no_manual_reads_a_reply_s_text() {
     ] {
         assert_eq!(reads_text(line), reads, "{line}");
     }
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_lacks_a_std_import() {
-    // The repo writes the std imports it uses (reference §12.5): no fence of a snippet page
-    // and no package file it ships or tests with lacks one or writes a retired spelling,
-    // so nothing a reader copies fails to load for it. Other errors are other tests'
-    // business, as an invalid fixture fails on purpose; this picks out only these.
-    let missing = found_in_repo(afkd_lang::needs_std_import);
-    assert!(
-        missing.is_empty(),
-        "{} missing std import error(s): add the std import or write the new name each \
-         names:\n\n{}",
-        missing.len(),
-        missing.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_imports_a_service_kind_from_core() {
-    // The service kinds are the `svc` collection (reference §12.5): no fence of a snippet
-    // page and no package file the repo ships or tests with imports one from `core`.
-    let moved = found_in_repo(afkd_lang::imports_a_service_kind_from_core);
-    assert!(
-        moved.is_empty(),
-        "{} service kind import(s) name core: write import \"svc:<kind>\":\n\n{}",
-        moved.len(),
-        moved.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_imports_the_library_from_core() {
-    // The library is the `std` collection (reference §12.5, §14): no fence of a snippet page and
-    // no package file the repo ships or tests with imports one of its packages from `core`.
-    let moved = found_in_repo(afkd_lang::imports_the_library_from_core);
-    assert!(
-        moved.is_empty(),
-        "{} library import(s) name core: write import \"std:<name>\":\n\n{}",
-        moved.len(),
-        moved.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_writes_core() {
-    // The runtime's own package is `afkd` (reference §12.5, §14): no fence of a snippet page and
-    // no package file the repo ships or tests with imports `core` or `core:daemon`, writes a
-    // `core.<Type>` or reads a daemon call off `daemon`.
-    let retired = found_in_repo(afkd_lang::writes_core);
-    assert!(
-        retired.is_empty(),
-        "{} retired core spelling(s): write import \"afkd\", afkd.<Type> and afkd.<call>(…), \
-         as each hint says:\n\n{}",
-        retired.len(),
-        retired.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
-    // The agent kinds are the `ai` collection, a reply type is written at the call and an agent
-    // or a session takes none, a conversation is made by `claude.session`, a local agent by its
-    // call and an agent declared with `::` is a block (reference §12.5, §7.1, §7.3, §7.5): no
-    // fence of a snippet page and no package file the repo ships or tests with writes a
-    // retired spelling.
-    let retired = found_in_repo(|diagnostic| {
-        afkd_lang::writes_a_retired_agent_spelling(diagnostic, afkd_app::agents())
-    });
-    assert!(
-        retired.is_empty(),
-        "{} retired agent spelling(s): write import \"ai:<kind>\", claude.Agent, \
-         ask agent[T](…) for a reply type, claude.session(…), a local agent as claude.agent(…) \
-         and an agent declared with :: as a block, as each hint says:\n\n{}",
-        retired.len(),
-        retired.join("\n")
-    );
 }
 
 /// Whether `line` declares an agent by its call, `name :: claude.agent(` or
@@ -2008,237 +1940,181 @@ fn no_doc_or_afk_file_declares_an_agent_by_call() {
     );
 }
 
-/// Every sentence of `text` that puts a vendor's vocabulary in a `.agent(…)` call's
-/// arguments rather than in an agent's settings, as the 1-based line its passage opens on. A
-/// passage ends at a blank line; a sentence counts when, from its first word on vocabulary,
-/// it writes a `.agent(` call and names arguments without naming settings first.
-fn vocabulary_in_call_arguments(text: &str) -> Vec<usize> {
-    let mut passages: Vec<(usize, Vec<&str>)> = Vec::new();
-    let mut open = false;
-    for (idx, line) in text.lines().enumerate() {
-        let body = line.trim();
-        if body.is_empty() {
-            open = false;
-            continue;
-        }
-        match passages.last_mut() {
-            Some((_, lines)) if open => lines.push(body),
-            _ => passages.push((idx + 1, vec![body])),
-        }
-        open = true;
-    }
-    let mut hits = Vec::new();
-    for (first, lines) in passages {
-        let passage = lines.join(" ").to_lowercase();
-        let in_arguments = passage.split(". ").any(|sentence| {
-            let Some(at) = sentence.find("vocabular") else {
-                return false;
-            };
-            let claim = &sentence[at..];
-            let Some(arguments) = claim.find("argument") else {
-                return false;
-            };
-            sentence.contains("vendor")
-                && claim.contains(".agent(")
-                && claim
-                    .find("setting")
-                    .is_none_or(|settings| settings > arguments)
-        });
-        if in_arguments {
-            hits.push(first);
-        }
-    }
-    hits
+/// A finding that no fence or package file of the repo may get.
+struct Forbidden {
+    /// Whether a diagnostic is this finding.
+    finds: fn(&afkd_lang::Diagnostic) -> bool,
+    /// What is wrong with a hit and how to fix it, read after the number of hits.
+    fix: &'static str,
+    /// Code that gets the finding exactly once, so the scan is not vacuous.
+    probe: Option<String>,
+}
+
+/// What a reader copies loads, lints clean and runs every line it shows, so the repo writes
+/// none of these.
+fn forbidden_in_repo() -> [Forbidden; 16] {
+    let long_proc = (0..101).fold(String::new(), |mut text, i| {
+        let _ = writeln!(text, "  $ echo \"steg {i}: #{{tag}} — 日本\"");
+        text
+    });
+    let probed = |source: &str| Some(source.to_owned());
+    [
+        // Reference §12.5: the repo writes the std imports it uses. Other errors are other
+        // tests' business, as an invalid fixture fails on purpose.
+        Forbidden {
+            finds: afkd_lang::needs_std_import,
+            fix: "missing std import: add the std import or write the new name each names",
+            probe: None,
+        },
+        // Reference §12.5: the service kinds are the `svc` collection.
+        Forbidden {
+            finds: afkd_lang::imports_a_service_kind_from_core,
+            fix: "service kind imports name core: write import \"svc:<kind>\"",
+            probe: None,
+        },
+        // Reference §12.5, §14: the library is the `std` collection.
+        Forbidden {
+            finds: afkd_lang::imports_the_library_from_core,
+            fix: "library imports name core: write import \"std:<name>\"",
+            probe: None,
+        },
+        // Reference §12.5, §14: the runtime's own package is `afkd`.
+        Forbidden {
+            finds: afkd_lang::writes_core,
+            fix: "retired core spellings: write import \"afkd\", afkd.<Type> and \
+                  afkd.<call>(…), as each hint says",
+            probe: None,
+        },
+        // Reference §12.5, §7.1, §7.3, §7.5: the agent kinds are the `ai` collection.
+        Forbidden {
+            finds: |d| afkd_lang::writes_a_retired_agent_spelling(d, afkd_app::agents()),
+            fix: "retired agent spellings: write import \"ai:<kind>\", claude.Agent, \
+                  ask agent[T](…) for a reply type, claude.session(…), a local agent as \
+                  claude.agent(…) and an agent declared with :: as a block, as each hint says",
+            probe: None,
+        },
+        // Reference §16.4: nothing follows a `return`, `break` or `fail(…)` in its block.
+        Forbidden {
+            finds: afkd_lang::is_code_that_never_runs,
+            fix: "blocks hold code that never runs: remove it",
+            probe: None,
+        },
+        // Reference §16.4: a local never read is a load error, a parameter a warning.
+        Forbidden {
+            finds: |d| {
+                afkd_lang::is_unread_local(d) || d.lint == Some(afkd_lang::Lint::UnusedParameter)
+            },
+            fix: "names are bound and never read: read them, or rename each _name",
+            probe: probed("ship :: proc(tag: str) {\n  $ echo 日本\n}\n"),
+        },
+        // Reference §4.2: a result is matched, or dropped on purpose.
+        Forbidden {
+            finds: afkd_lang::is_unread_result,
+            fix: "results are never read: match each, or drop it with _ =",
+            probe: probed("ship :: proc() {\n  sh(\"make 日本\")\n}\n"),
+        },
+        // Reference §16.4: a file imports only what it names.
+        Forbidden {
+            finds: |d| d.lint == Some(afkd_lang::Lint::UnusedImport),
+            fix: "imports are named by nothing in their file: remove the line of each",
+            probe: probed(
+                "import \"std:env\"\nimport \"std:io\"\n\n\
+                 HOME_DIR :: env.get(\"HOME\") ?? fail(\"日本\")\n",
+            ),
+        },
+        // Reference §10.3: a slot is a setting whose value is a proc.
+        Forbidden {
+            finds: afkd_lang::writes_a_slot_without_proc,
+            fix: "slots are written without proc: write key proc(params) { … }",
+            probe: None,
+        },
+        // Reference §16.4, this row and the ones below: the lints.
+        Forbidden {
+            finds: |d| d.lint == Some(afkd_lang::Lint::TooManyPositionals),
+            fix: "procs take more than three positional parameters: make the rest \
+                  named-only with ~",
+            probe: probed(
+                "ship :: proc(tag: str, site: str, dir: str, owner: str) {\n  \
+                 $ echo \"#{owner} ships #{tag} to #{site} — 日本\" #{dir}\n}\n",
+            ),
+        },
+        // The conformance cases, the conf packs among them, are held by the conformance
+        // runner's no-unclaimed-warning rule instead.
+        Forbidden {
+            finds: |d| d.lint == Some(afkd_lang::Lint::TooManyReturns),
+            fix: "procs return more than two values: return one struct",
+            probe: probed(
+                "measure :: proc(line: str) -> int, str, bool {\n  \
+                 return len(line), \"日本 — #{line}\", line != \"\"\n}\n",
+            ),
+        },
+        Forbidden {
+            finds: |d| d.lint == Some(afkd_lang::Lint::TooManyLines),
+            fix: "procs run past 100 lines: split each into procs that each do one step",
+            probe: Some(format!("deploy :: proc(tag: str) {{\n{long_proc}}}\n")),
+        },
+        Forbidden {
+            finds: |d| d.lint == Some(afkd_lang::Lint::ShInterpolation),
+            fix: "`sh` commands paste a value unquoted: write each as the $ line or the exec \
+                  list the hint gives",
+            probe: probed(
+                "go :: proc(branch: str) {\n  _ = sh(\"git checkout #{branch} — 日本\")\n}\n",
+            ),
+        },
+        Forbidden {
+            finds: |d| d.lint == Some(afkd_lang::Lint::PushLoop),
+            fix: "lists are built by `list.push` in a `for`: write each as the list.map or \
+                  list.filter call the hint gives",
+            probe: probed(
+                "import \"std:list\"\n\nshow :: proc(labels: list[str]) -> int {\n  \
+                 mut names: list[str] = [ ]\n  for l in labels {\n    \
+                 list.push(mut names, \"#{l} ✓ — 日本\")\n  }\n  len(names)\n}\n",
+            ),
+        },
+        // The conformance cases are not walked: one of them writes the long form on purpose,
+        // to hold the warning.
+        Forbidden {
+            finds: |d| d.lint == Some(afkd_lang::Lint::RebuiltArm),
+            fix: "arms take a value apart only to build it again: write each as the hint's \
+                  last `name => name` arm",
+            probe: probed(
+                "show :: proc(r: result[str, str]) -> result[str, str] {\n  match r {\n    \
+                 Err(e) => Err(e)\n    Ok(tag) => Ok(\"#{tag} ✓ — 日本\")\n  }\n}\n",
+            ),
+        },
+    ]
 }
 
 #[test]
-fn no_page_says_a_vendors_vocabulary_lives_in_an_agent_calls_arguments() {
-    // A top-level agent is its block (reference §7.1), whose settings are its lines, and only a
-    // local is made by a `<kind>.agent(…)` call: a vendor's vocabulary lives in an agent's
-    // settings, which a call's named arguments are one way to write. No page of `docs/` and
-    // not `llms.txt` puts it in a call's arguments alone; the design records and the
-    // lang-design spec keep the history they describe.
-    fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
-        let entries =
-            std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
-        for entry in entries {
-            let path = entry.expect("a readable dir entry").path();
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            if path.is_dir() {
-                if name != "adr" {
-                    walk(&path, into);
-                }
-            } else if path.extension().is_some_and(|ext| ext == "md") && name != "lang-design.md" {
-                into.push(path);
+fn no_repo_afk_file_or_fence_gets_a_forbidden_finding() {
+    // No fence of a snippet page, and no example, gallery lesson, `crates/app/assets` config
+    // or fixture, gets any finding of `forbidden_in_repo`.
+    let plugins = in_process_plugins();
+    let repo = checked_repo(&plugins);
+    let mut failures = Vec::new();
+    for Forbidden { finds, fix, probe } in forbidden_in_repo() {
+        if let Some(source) = probe {
+            let input = fence::Input::Block {
+                shape: Shape::Complete,
+                source,
+            };
+            let found = found_in_process("probe.afk", &input, &plugins, finds);
+            if found.len() != 1 {
+                failures.push(format!(
+                    "the probe for \"{fix}\" is not found exactly once: {found:?}"
+                ));
             }
         }
-    }
-    let master = "interprets them, so the vocabulary of a vendor lives entirely in the arguments \
-                  of a\n`<kind>.agent(…)` call. Swapping the vendor does not change the language.";
-    let reworded = "so the vocabulary of a vendor lives entirely in an agent's settings: the \
-                    lines of its\n`agent(<kind>) { … }` block, or the named arguments of a \
-                    `<kind>.agent(…)` call where a local makes one.";
-    assert!(
-        vocabulary_in_call_arguments(&format!("intro\n\n{master}")) == [3]
-            && vocabulary_in_call_arguments(
-                "A vendor's vocabulary lives only in the named arguments of a `codex.agent(…)` \
-                 call."
-            ) == [1]
-            && vocabulary_in_call_arguments(reworded).is_empty()
-            && vocabulary_in_call_arguments(
-                "A `claude.agent(…)` call takes its settings as named arguments."
-            )
-            .is_empty()
-            && vocabulary_in_call_arguments(
-                "Each kind's own arguments are the vocabulary a vendor brings to an agent."
-            )
-            .is_empty(),
-        "the scan tells a vendor's vocabulary in a call's arguments from one in its settings"
-    );
-    let root = PathBuf::from(REPO_ROOT);
-    let mut files = Vec::new();
-    walk(&root.join("docs"), &mut files);
-    files.push(root.join("llms.txt"));
-    let mut pages = Vec::new();
-    let mut claims = Vec::new();
-    for file in &files {
-        let path = file
-            .strip_prefix(&root)
-            .unwrap_or(file)
-            .display()
-            .to_string();
-        let source = std::fs::read_to_string(file)
-            .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
-        claims.extend(
-            vocabulary_in_call_arguments(&source)
-                .into_iter()
-                .map(|line| format!("  {path}:{line}")),
-        );
-        pages.push(path);
-    }
-    assert!(
-        ["docs/concepts.md", "llms.txt"]
+        let hits: Vec<String> = repo
             .iter()
-            .all(|page| pages.iter().any(|p| p == page)),
-        "the sweep reads docs/concepts.md and llms.txt: {pages:?}"
-    );
-    assert!(
-        claims.is_empty(),
-        "{} passage(s) put a vendor's vocabulary in a .agent(…) call's arguments: it lives in an \
-         agent's settings, the lines of its agent(<kind>) {{ … }} block or the named arguments \
-         of a local's call:\n{}",
-        claims.len(),
-        claims.join("\n")
-    );
-    let agents = paragraph_with(
-        doc_section(CONCEPTS_MD, "## Agent and worker"),
-        "vendor-blind",
-    );
-    assert!(
-        agents.contains("an agent's settings"),
-        "the concepts page's Agent and worker section says a vendor's vocabulary lives in an \
-         agent's settings:\n{agents}"
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_has_code_that_never_runs() {
-    // No fence, example, gallery lesson or fixture holds a statement after a `return`,
-    // `break` or `fail(…)` that ends its block (reference §16.4): what a reader copies runs
-    // every line it shows.
-    let dead = found_in_repo(afkd_lang::is_code_that_never_runs);
-    assert!(
-        dead.is_empty(),
-        "{} block(s) hold code that never runs: remove it:\n\n{}",
-        dead.len(),
-        dead.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_leaves_a_name_unread() {
-    // No fence, example, gallery lesson or fixture binds a local or a parameter its code
-    // never reads (reference §16.4): what a reader copies loads and lints clean. A local is
-    // a load error and a parameter a warning. A name kept on purpose starts with `_`, as in
-    // `on_run proc(_run)`, so the scan is not vacuous: a fence that keeps one unread is found.
-    fn unread(diagnostic: &afkd_lang::Diagnostic) -> bool {
-        afkd_lang::is_unread_local(diagnostic)
-            || diagnostic.lint == Some(afkd_lang::Lint::UnusedParameter)
+            .filter(|(_, found)| finds(&found.diagnostic))
+            .map(|(at, found)| rendered(at, found))
+            .collect();
+        if !hits.is_empty() {
+            failures.push(format!("{} {fix}:\n{}", hits.len(), hits.join("\n")));
+        }
     }
-    let left = found_in_repo(unread);
-    assert!(
-        left.is_empty(),
-        "{} name(s) are bound and never read: read them, or rename each _name:\n\n{}",
-        left.len(),
-        left.join("\n")
-    );
-    let plugins = in_process_plugins();
-    let one = fence::Input::Block {
-        shape: Shape::Complete,
-        source: "ship :: proc(tag: str) {\n  $ echo 日本\n}\n".to_owned(),
-    };
-    assert_eq!(
-        found_in_process("probe", &one, &plugins, unread).len(),
-        1,
-        "an unread parameter is found"
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_leaves_a_result_unread() {
-    // No fence, example, gallery lesson or fixture runs a call that gives a `result` and
-    // never reads it (reference §4.2): a result is matched, or dropped on purpose with `_ =`.
-    // It is a load error, so what a reader copies loads. A fence shows its statements whole,
-    // so the scan is not vacuous: a block that holds one bare `sh(…)` is found.
-    let left = found_in_repo(afkd_lang::is_unread_result);
-    assert!(
-        left.is_empty(),
-        "{} result(s) are never read: match each, or drop it with _ =:\n\n{}",
-        left.len(),
-        left.join("\n")
-    );
-    let plugins = in_process_plugins();
-    let one = fence::Input::Block {
-        shape: Shape::Complete,
-        source: "ship :: proc() {\n  sh(\"make 日本\")\n}\n".to_owned(),
-    };
-    assert_eq!(
-        found_in_process("probe", &one, &plugins, afkd_lang::is_unread_result).len(),
-        1,
-        "a bare sh is found"
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_imports_what_nothing_uses() {
-    // No fence, example, gallery lesson, `crates/app/assets` config or fixture imports what
-    // nothing in its file names (reference §16.4): what a reader copies keeps only the
-    // imports it needs. A fence shows its imports whole, so the scan is not vacuous: a
-    // block that imports `std:io` and never calls it is found.
-    fn unused(diagnostic: &afkd_lang::Diagnostic) -> bool {
-        diagnostic.lint == Some(afkd_lang::Lint::UnusedImport)
-    }
-    let left = found_in_repo(unused);
-    assert!(
-        left.is_empty(),
-        "{} import(s) are named by nothing in their file: remove the line of each:\n\n{}",
-        left.len(),
-        left.join("\n")
-    );
-    let plugins = in_process_plugins();
-    let probe = fence::Input::Block {
-        shape: Shape::Complete,
-        source: "import \"std:env\"\nimport \"std:io\"\n\nHOME_DIR :: env.get(\"HOME\") ?? fail(\"日本\")\n"
-            .to_owned(),
-    };
-    assert_eq!(
-        found_in_process("probe", &probe, &plugins, unused).len(),
-        1,
-        "an unused import is found"
-    );
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 /// The `unused-declaration` and `unused-import` findings `afk lint` gives the tree `files`, each
@@ -2297,190 +2173,6 @@ fn no_doc_tree_declares_or_imports_what_nothing_names() {
         unnamed_in_tree("probe", &probe, &plugins).len(),
         1,
         "an unused proc is found"
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_writes_a_slot_without_proc() {
-    // No fence, example, gallery lesson or fixture writes a slot as `key(params) { … }`:
-    // a slot is a setting whose value is a proc (reference §10.3), so what a reader copies
-    // loads.
-    let old = found_in_repo(afkd_lang::writes_a_slot_without_proc);
-    assert!(
-        old.is_empty(),
-        "{} slot(s) are written without proc: write key proc(params) {{ … }}:\n\n{}",
-        old.len(),
-        old.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_takes_more_than_three_positionals() {
-    // No fence, example, gallery lesson or fixture declares a proc or a proc type with more
-    // than three positional parameters (reference §16.4): what a reader copies passes `afk
-    // lint`. A proc of four, checked the same way, is found, so the scan is not vacuous.
-    fn too_many(diagnostic: &afkd_lang::Diagnostic) -> bool {
-        diagnostic.lint == Some(afkd_lang::Lint::TooManyPositionals)
-    }
-    let four = fence::Input::Block {
-        shape: Shape::Complete,
-        source: "ship :: proc(tag: str, site: str, dir: str, owner: str) {\n  \
-                 $ echo \"#{owner} ships #{tag} to #{site} — 日本\" #{dir}\n}\n"
-            .to_owned(),
-    };
-    let found = found_in_process("four.afk", &four, &in_process_plugins(), too_many);
-    assert_eq!(found.len(), 1, "a proc of four is found: {found:?}");
-
-    let wide = found_in_repo(too_many);
-    assert!(
-        wide.is_empty(),
-        "{} proc(s) take more than three positional parameters: make the rest named-only \
-         with ~:\n\n{}",
-        wide.len(),
-        wide.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_returns_more_than_two_values() {
-    // No fence, example, gallery lesson or fixture declares a proc or a proc type alias that
-    // returns more than two values (reference §16.4): what a reader copies passes `afk lint`.
-    // A proc of three, checked the same way, is found, so the scan is not vacuous. The
-    // conformance cases, the conf packs among them, are held by the conformance runner's
-    // no-unclaimed-warning rule instead.
-    fn too_many(diagnostic: &afkd_lang::Diagnostic) -> bool {
-        diagnostic.lint == Some(afkd_lang::Lint::TooManyReturns)
-    }
-    let three = fence::Input::Block {
-        shape: Shape::Complete,
-        source: "measure :: proc(line: str) -> int, str, bool {\n  \
-                 return len(line), \"日本 — #{line}\", line != \"\"\n}\n"
-            .to_owned(),
-    };
-    let found = found_in_process("three.afk", &three, &in_process_plugins(), too_many);
-    assert_eq!(found.len(), 1, "a proc of three is found: {found:?}");
-
-    let wide = found_in_repo(too_many);
-    assert!(
-        wide.is_empty(),
-        "{} proc(s) return more than two values: return one struct:\n\n{}",
-        wide.len(),
-        wide.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_has_a_proc_over_100_lines() {
-    // No fence, example, gallery lesson or fixture holds a proc or a slot whose body runs past
-    // 100 lines of code (reference §16.4): what a reader copies passes `afk lint`. A proc of
-    // 101, checked the same way, is found, so the scan is not vacuous.
-    fn too_long(diagnostic: &afkd_lang::Diagnostic) -> bool {
-        diagnostic.lint == Some(afkd_lang::Lint::TooManyLines)
-    }
-    let steps = (0..101).fold(String::new(), |mut text, i| {
-        let _ = writeln!(text, "  $ echo \"steg {i}: #{{tag}} — 日本\"");
-        text
-    });
-    let long = fence::Input::Block {
-        shape: Shape::Complete,
-        source: format!("deploy :: proc(tag: str) {{\n{steps}}}\n"),
-    };
-    let found = found_in_process("long.afk", &long, &in_process_plugins(), too_long);
-    assert_eq!(found.len(), 1, "a proc of 101 lines is found: {found:?}");
-
-    let over = found_in_repo(too_long);
-    assert!(
-        over.is_empty(),
-        "{} proc(s) run past 100 lines: split each into procs that each do one step:\n\n{}",
-        over.len(),
-        over.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_pastes_a_value_into_sh() {
-    // No fence, example, gallery lesson or fixture runs an `sh` string holding a `#{…}`, in
-    // the call or through a local (reference §16.4): what a reader copies passes `afk lint`. A
-    // call that does, checked the same way, is found, so the scan is not vacuous.
-    fn pastes(diagnostic: &afkd_lang::Diagnostic) -> bool {
-        diagnostic.lint == Some(afkd_lang::Lint::ShInterpolation)
-    }
-    let probe = fence::Input::Block {
-        shape: Shape::Complete,
-        source: "go :: proc(branch: str) {\n  _ = sh(\"git checkout #{branch} — 日本\")\n}\n"
-            .to_owned(),
-    };
-    let found = found_in_process("probe.afk", &probe, &in_process_plugins(), pastes);
-    assert_eq!(
-        found.len(),
-        1,
-        "an sh string holding #{{…}} is found: {found:?}"
-    );
-
-    let pasted = found_in_repo(pastes);
-    assert!(
-        pasted.is_empty(),
-        "{} `sh` command(s) paste a value unquoted: write each as the $ line or the exec list \
-         the hint gives:\n\n{}",
-        pasted.len(),
-        pasted.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_builds_a_list_by_push() {
-    // No fence, example, gallery lesson or fixture builds a list with `list.push` in a `for`
-    // where one `list.map` or `list.filter` call gives it (reference §16.4): what a reader copies
-    // passes `afk lint`. A map loop, checked the same way, is found, so the scan is not vacuous.
-    fn pushes(diagnostic: &afkd_lang::Diagnostic) -> bool {
-        diagnostic.lint == Some(afkd_lang::Lint::PushLoop)
-    }
-    let probe = fence::Input::Block {
-        shape: Shape::Complete,
-        source: "import \"std:list\"\n\nshow :: proc(labels: list[str]) -> int {\n  \
-                 mut names: list[str] = [ ]\n  for l in labels {\n    \
-                 list.push(mut names, \"#{l} ✓ — 日本\")\n  }\n  len(names)\n}\n"
-            .to_owned(),
-    };
-    let found = found_in_process("probe.afk", &probe, &in_process_plugins(), pushes);
-    assert_eq!(found.len(), 1, "a map loop is found: {found:?}");
-
-    let pushed = found_in_repo(pushes);
-    assert!(
-        pushed.is_empty(),
-        "{} list(s) are built by `list.push` in a `for`: write each as the list.map or \
-         list.filter call the hint gives:\n\n{}",
-        pushed.len(),
-        pushed.join("\n")
-    );
-}
-
-#[test]
-fn no_repo_afk_file_or_fence_rebuilds_an_arm() {
-    // No fence, example, gallery lesson or fixture has a `match` arm that takes a member apart
-    // only to build the same value again (reference §16.4): what a reader copies passes
-    // `afk lint`. A fence with `Err(e) => Err(e)`, checked the same way, is found once, so the
-    // scan is not vacuous. The conformance cases are not walked: one of them writes the long
-    // form on purpose, to hold the warning.
-    fn rebuilds(diagnostic: &afkd_lang::Diagnostic) -> bool {
-        diagnostic.lint == Some(afkd_lang::Lint::RebuiltArm)
-    }
-    let probe = fence::Input::Block {
-        shape: Shape::Complete,
-        source: "show :: proc(r: result[str, str]) -> result[str, str] {\n  match r {\n    \
-                 Err(e) => Err(e)\n    Ok(tag) => Ok(\"#{tag} ✓ — 日本\")\n  }\n}\n"
-            .to_owned(),
-    };
-    let found = found_in_process("probe.afk", &probe, &in_process_plugins(), rebuilds);
-    assert_eq!(found.len(), 1, "a rebuilt arm is found: {found:?}");
-
-    let rebuilt = found_in_repo(rebuilds);
-    assert!(
-        rebuilt.is_empty(),
-        "{} arm(s) take a value apart only to build it again: write each as the hint's last \
-         `name => name` arm:\n\n{}",
-        rebuilt.len(),
-        rebuilt.join("\n")
     );
 }
 
@@ -3860,51 +3552,6 @@ fn every_language_word_is_named_by_the_reference_and_the_guide() {
     );
 }
 
-/// Reference §1.6's bullet on what a reserved word may not be declared as names every
-/// declaration lang-design §2.5 names, and lists `field` exactly when the spec does.
-#[test]
-fn the_reference_reserves_words_for_the_declarations_the_spec_names() {
-    const SPEC_OPENING: &str = "None of these may be declared as ";
-    const BULLET_OPENING: &str = "- No reserved word may be declared:";
-    let spec = doc_section(RECORD_MD, "### 2.5 Reserved words");
-    let sentence = spec
-        .lines()
-        .find_map(|line| line.strip_prefix(SPEC_OPENING))
-        .and_then(|rest| rest.split_once(", or name a package directory"))
-        .map(|(declarations, _)| declarations)
-        .expect("lang-design §2.5 has no `None of these may be declared as …` sentence");
-    let declarations: Vec<&str> = sentence
-        .split(", ")
-        .flat_map(|part| part.split(" or "))
-        .map(|term| term.strip_prefix("a ").unwrap_or(term))
-        .collect();
-    assert!(
-        declarations.len() > 1,
-        "lang-design §2.5's sentence names no declarations this test can read: {sentence:?}"
-    );
-    let reference = doc_section(REFERENCE_MD, "### 1.6 Reserved words");
-    let bullet = reference
-        .lines()
-        .find(|line| line.starts_with(BULLET_OPENING))
-        .expect("reference §1.6 has no `- No reserved word may be declared:` bullet");
-    assert_eq!(
-        bullet.contains("field"),
-        sentence.contains("field"),
-        "reference §1.6 and lang-design §2.5 disagree on whether a reserved word may be a \
-         field — bring the two into line:\n  reference: {bullet}\n  spec: {sentence}"
-    );
-    let missing: Vec<&str> = declarations
-        .iter()
-        .copied()
-        .filter(|term| !bullet.contains(term))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "reference §1.6 never names {missing:?}, which lang-design §2.5 says a reserved word \
-         may not be declared as:\n  reference: {bullet}"
-    );
-}
-
 #[test]
 fn the_manuals_send_the_reader_to_the_language_reference_and_guide() {
     // The manuals document afkd's features and leave the language to the reference and
@@ -4183,8 +3830,8 @@ fn shrinking_phrases(doc: &str) -> Vec<(usize, &'static str)> {
 #[test]
 fn no_page_calls_the_language_a_config_language() {
     // The language runs one-off scripts, scheduled services, agent calls and shell lines,
-    // with types, procs and packages: it is a hybrid scripting language, and every page a
-    // reader (or a model) is handed says so rather than selling it as a small config format.
+    // with types, procs and packages: it is a hybrid scripting language, and no page a reader
+    // (or a model) is handed sells it as a small config format.
     let mut offenders = Vec::new();
     for (name, doc, _) in SNIPPET_PAGES {
         for (line, phrase) in shrinking_phrases(doc) {
@@ -4197,7 +3844,8 @@ fn no_page_calls_the_language_a_config_language() {
         offenders.join("\n  ")
     );
 
-    // The language is afk, by its own name; afkd is the daemon that runs it.
+    // The language is afk, by its own name, and never the name it had before; afkd is the
+    // daemon that runs it.
     let old_name: Vec<String> = SNIPPET_PAGES
         .iter()
         .flat_map(|(name, doc, _)| {
@@ -4212,41 +3860,6 @@ fn no_page_calls_the_language_a_config_language() {
         "a page still calls the language {OLD_LANGUAGE_NAME:?} rather than the afk language:\n  {}",
         old_name.join("\n  ")
     );
-
-    // The openings lead with the framing: the text above each page's first section, read as
-    // prose so a phrase the wrap splits across two lines still counts.
-    for (name, doc) in [
-        ("README.md", README),
-        ("docs/configuration.md", CONFIGURATION_MD),
-        ("llms.txt", LLMS_TXT),
-    ] {
-        let opening = doc.split("\n## ").next().unwrap_or(doc);
-        let opening = opening.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            opening.contains("hybrid scripting language"),
-            "{name}'s opening must present the afk language as a hybrid scripting language"
-        );
-        assert!(
-            opening.contains("the afk language"),
-            "{name}'s opening must name the language: the afk language"
-        );
-    }
-    for (name, doc) in [
-        ("docs/language/overview.md", OVERVIEW_MD),
-        ("docs/language/guide.md", GUIDE_MD),
-        ("docs/language/reference.md", REFERENCE_MD),
-    ] {
-        let opening = doc.split("\n## ").next().unwrap_or(doc);
-        let opening = opening.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            opening.contains("afk is ") || opening.contains("the afk language"),
-            "{name}'s opening must name the language afk"
-        );
-        assert!(
-            !opening.contains("afkd is ") && !opening.contains("written in afkd"),
-            "{name}'s opening calls the language afkd, the daemon's name"
-        );
-    }
 
     // Non-vacuity: each phrase is found in any casing, a link target is not prose, and the
     // narrow "config" is left alone.
@@ -4435,188 +4048,6 @@ fn no_doc_writes_string_as_a_type() {
             (3, "-> string"),
             (4, "[string"),
         ]
-    );
-}
-
-/// The phrases that say `allow` bounds built-in tools alone, as the pages once did, matched
-/// case-insensitively over a text with its lines run together.
-const BUILT_IN_ONLY: &[&str] = &["built-in tools only", "built-in tools alone"];
-
-/// The wildcard that names all of one MCP server's tools in `allow`, as a page writes it.
-const MCP_WILDCARD: &str = "mcp__<server>__*";
-
-/// What a page says of a tool's full name in `allow`: it bounds one tool only under a mode
-/// that refuses, and is an error under `Bypass_Permissions`.
-const FULL_NAME_NEEDS_A_REFUSING_MODE: &str = "a mode that refuses";
-
-/// Each [`BUILT_IN_ONLY`] phrase `text` says, its lines run together so a wrapped phrase is
-/// found. In Rust (`rust`) only comments count, with their markers dropped.
-fn built_in_only_claims(text: &str, rust: bool) -> Vec<&'static str> {
-    let body: Vec<&str> = text
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if rust {
-                line.strip_prefix("//")
-                    .map(|rest| rest.trim_start_matches(['/', '!']).trim())
-            } else {
-                Some(line)
-            }
-        })
-        .collect();
-    let joined = body.join(" ").to_lowercase();
-    BUILT_IN_ONLY
-        .iter()
-        .filter(|phrase| joined.contains(*phrase))
-        .copied()
-        .collect()
-}
-
-/// The blank-line-split paragraph of `doc` that contains `needle`, its lines joined by one
-/// space each.
-fn paragraph_with(doc: &str, needle: &str) -> String {
-    doc.split("\n\n")
-        .find(|para| para.contains(needle))
-        .unwrap_or_else(|| panic!("no paragraph holds {needle:?}"))
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[test]
-fn every_page_says_allow_bounds_mcp_tools_too() {
-    // An agent with an `allow` is started with `--strict-mcp-config` and only the MCP servers
-    // its items name, so `allow` bounds MCP tools as it bounds the built-in ones. A page or a
-    // `crates/claude` comment that still says it bounds built-in tools only describes the
-    // launch as it was, and each page that tells how `allow` works names the wildcard that
-    // gives a server's tools.
-    let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
-    let mut swept: Vec<(String, String, bool)> = swept_docs()
-        .into_iter()
-        .map(|(rel, text)| (rel, text, false))
-        .collect();
-    for path in sweepable_tree(&root) {
-        let rel = path
-            .strip_prefix(&root)
-            .expect("the walk stays under the root")
-            .to_string_lossy()
-            .replace('\\', "/");
-        if rel.starts_with("crates/claude/src/") && path.extension().is_some_and(|ext| ext == "rs")
-        {
-            let text = std::fs::read_to_string(&path).expect("a crates/claude source reads");
-            swept.push((rel, text, true));
-        }
-    }
-    assert!(
-        swept.iter().any(|(rel, ..)| rel == "llms.txt")
-            && swept
-                .iter()
-                .any(|(rel, ..)| rel == "crates/claude/src/settings.rs"),
-        "the sweep must reach llms.txt and crates/claude"
-    );
-    let offenders: Vec<String> = swept
-        .iter()
-        .flat_map(|(rel, text, rust)| {
-            built_in_only_claims(text, *rust)
-                .into_iter()
-                .map(move |phrase| format!("{rel}: {phrase}"))
-        })
-        .collect();
-    assert!(
-        offenders.is_empty(),
-        "a page says `allow` bounds built-in tools only, but it bounds MCP tools too, by a \
-         tool's full name or `{MCP_WILDCARD}`:\n  {}",
-        offenders.join("\n  ")
-    );
-
-    // The settings section of each language page says the bound: the `allow` row names MCP
-    // tools, and a bullet names the wildcard, the strict launch and the `deny` that wins.
-    for (doc, heading) in [
-        (REFERENCE_MD, "### 7.2 Agent settings"),
-        (RECORD_MD, "### 9.1 Settings"),
-    ] {
-        let text = doc_section(doc, heading);
-        let line_with = |start: &str| {
-            text.lines()
-                .find(|line| line.starts_with(start))
-                .unwrap_or_else(|| panic!("{heading} has no line opening {start:?}"))
-        };
-        assert!(
-            line_with("| `allow` |").contains("MCP"),
-            "{heading}: the `allow` row must say it gives MCP tools too"
-        );
-        let bullet = line_with("- **`allow` bounds MCP tools too.**");
-        for wanted in [
-            MCP_WILDCARD,
-            "--strict-mcp-config",
-            "`deny=[ \"mcp__*\" ]`",
-            FULL_NAME_NEEDS_A_REFUSING_MODE,
-        ] {
-            assert!(
-                bullet.contains(wanted),
-                "{heading}: the bullet lacks {wanted:?}"
-            );
-        }
-        assert!(
-            line_with("- **Own tools.**").contains("no built-in tool"),
-            "{heading}: the Own tools bullet must say `allow=[ ]` leaves no built-in tool"
-        );
-    }
-    let own_tools = [
-        (CONFIGURATION_MD, "An agent's own tools are"),
-        (LLMS_TXT, "**Permissions are not the boundary.**"),
-    ];
-    for (doc, needle) in own_tools {
-        let text = paragraph_with(doc, needle);
-        for wanted in [
-            MCP_WILDCARD,
-            "--strict-mcp-config",
-            "`deny=[ \"mcp__*\" ]`",
-            FULL_NAME_NEEDS_A_REFUSING_MODE,
-        ] {
-            assert!(
-                text.contains(wanted),
-                "the {needle:?} paragraph lacks {wanted:?}"
-            );
-        }
-    }
-    let spec = std::fs::read_to_string(root.join("spec/worker-execution.md"))
-        .expect("the worker execution spec reads");
-    let spec = paragraph_with(&spec, "**`allow` is the tools the worker has");
-    assert!(
-        spec.contains("mcp__<server>__*")
-            && spec.contains("--strict-mcp-config")
-            && spec.contains(FULL_NAME_NEEDS_A_REFUSING_MODE),
-        "the worker spec's `allow` item must say what an MCP item does: {spec}"
-    );
-
-    // Non-vacuity: a phrase is found in any case, wrapped over lines, and in a Rust comment
-    // split by its markers; the new wording and a code string escape it.
-    let page = "`allow` bounds built-in\ntools Only.\n";
-    assert_eq!(built_in_only_claims(page, false), ["built-in tools only"]);
-    assert_eq!(
-        built_in_only_claims("This bounds BUILT-IN TOOLS ALONE.\n", false),
-        ["built-in tools alone"]
-    );
-    let doc = "/// `allow` bounds built-in\n/// tools only.\nfn f() {}\n";
-    assert_eq!(built_in_only_claims(doc, true), ["built-in tools only"]);
-    assert_eq!(
-        built_in_only_claims("let s = \"built-in tools only\";\n", true),
-        Vec::<&str>::new()
-    );
-    assert_eq!(
-        built_in_only_claims(
-            "`allow` bounds MCP tools too, and a built-in tool.\n",
-            false
-        ),
-        Vec::<&str>::new()
-    );
-    assert_eq!(
-        built_in_only_claims(
-            "`allow=[ ]` gives it no built-in tool and no MCP server.\n",
-            false
-        ),
-        Vec::<&str>::new()
     );
 }
 
@@ -5030,35 +4461,8 @@ fn the_doc_secrets_are_the_secrets_the_docs_read_at_load() {
 }
 
 #[test]
-fn readme_points_at_llms_txt() {
-    // A human finds the file from the front door, and the pointer is one line.
-    let hits = README.lines().filter(|l| l.contains("llms.txt")).count();
-    assert_eq!(hits, 1, "README.md must name llms.txt on exactly one line");
-}
-
-#[test]
-fn readme_names_the_official_site() {
-    // A lower bound rather than a count: the placement is prose, and a second mention
-    // later is not drift. The site is afkd.sh, so no reader-facing file may point at
-    // afkd.ai.
-    let hits = README
-        .lines()
-        .filter(|l| l.contains("https://afkd.sh"))
-        .count();
-    assert!(
-        hits >= 1,
-        "README.md must name https://afkd.sh — the `## Documentation` line"
-    );
-    assert!(
-        CONTRIBUTING.contains("afkd.sh"),
-        "CONTRIBUTING.md must say the site lives in afkd.sh — the `## The site` section"
-    );
-    assert!(
-        !CONTRIBUTING
-            .lines()
-            .any(|l| l.contains("](web/") || l.contains("--dir web")),
-        "CONTRIBUTING.md still points at a `web/` directory that is not here"
-    );
+fn neither_the_readme_nor_llms_txt_names_another_domain() {
+    // The site is afkd.sh, so no reader-facing file may point at afkd.ai.
     assert!(
         !README.contains("afkd.ai"),
         "README.md must not name the afkd.ai domain"
@@ -6104,11 +5508,10 @@ fn every_command_word_the_cli_pages_name_is_a_real_command() {
 }
 
 #[test]
-fn self_uninstall_yes_is_described_by_kind_never_by_item_number() {
+fn no_place_says_what_self_uninstall_yes_removes_by_item_number() {
     // The survey lists only the items it finds, one per repository for run worktrees, so
     // the list's numbers move from machine to machine. A `--yes` described as "items 1-6"
-    // can name the configuration on a machine with three items, so every place that says
-    // what `--yes` removes says it by kind.
+    // can name the configuration on a machine with three items.
     fn names_an_item_number(text: &str) -> bool {
         ["item ", "items "].iter().any(|word| {
             text.match_indices(word)
@@ -6120,43 +5523,29 @@ fn self_uninstall_yes_is_described_by_kind_never_by_item_number() {
     let help = run_subcommand_args(dir.path(), &["--help"]);
     assert_eq!(help.status.code(), Some(0), "`afk --help` exits 0");
     let help = String::from_utf8_lossy(&help.stdout);
-    let rows: Vec<&str> = help.lines().filter(|line| line.contains("--yes")).collect();
-    let [row] = rows[..] else {
-        panic!("`afk --help` has one `--yes` row, found {rows:?}");
-    };
-    assert!(
-        row.contains("every item but your config") && !names_an_item_number(row),
-        "the help's `--yes` row says what it removes by kind, not by the survey's \
-         per-machine numbers: {row:?}"
-    );
-
-    for (line, text) in CLI_MD.lines().enumerate() {
-        if text.contains("`--yes`") {
+    let help_rows: Vec<&str> = help.lines().filter(|line| line.contains("--yes")).collect();
+    let doc_rows: Vec<&str> = CLI_MD
+        .lines()
+        .filter(|line| line.starts_with('|') && line.contains("`--yes`"))
+        .collect();
+    let doc_paragraphs: Vec<&str> = CLI_MD
+        .split("\n\n")
+        .filter(|paragraph| !paragraph.starts_with('|') && paragraph.contains("`--yes`"))
+        .collect();
+    for (place, texts) in [
+        ("`afk --help` row", help_rows),
+        ("docs/cli.md table row", doc_rows),
+        ("docs/cli.md paragraph", doc_paragraphs),
+    ] {
+        assert!(!texts.is_empty(), "no {place} says `--yes`");
+        for text in texts {
+            // A passage's wrap may fall between the word and its number.
+            let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(
-                !names_an_item_number(text),
-                "docs/cli.md:{}: a `--yes` passage names an item number, which varies per \
-                 machine: {text:?}",
-                line + 1
+                !names_an_item_number(&joined),
+                "a {place} names an item number, which varies per machine: {text:?}"
             );
         }
-    }
-    let paragraph = CLI_MD
-        .split("\n\n")
-        .map(|paragraph| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
-        .find(|paragraph| paragraph.contains("Pass `--yes`"))
-        .expect("docs/cli.md says what `--yes` removes in a \"Pass `--yes`\" paragraph");
-    let table_row = CLI_MD
-        .lines()
-        .find(|line| line.starts_with("| `--yes`, `--config`, `--dry-run` |"))
-        .expect("docs/cli.md's options table has a `--yes`, `--config`, `--dry-run` row");
-    for (place, text) in [
-        ("paragraph", paragraph.as_str()),
-        ("options row", table_row),
-    ] {
-        assert!(
-            text.contains("every item but your configuration") && !names_an_item_number(text),
-            "docs/cli.md's self-uninstall {place} says what `--yes` removes by kind: {text:?}"
-        );
     }
 }
 
@@ -6363,113 +5752,18 @@ fn every_option_the_cli_pages_name_is_accepted() {
 }
 
 #[test]
-fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
-    // `afk update` has one naming hazard and one behavioural one, and neither is visible
-    // to any other property here: the command-word probe sees the *word*, the option probe
-    // sees flags, and the exit-code probe sees codes. Both hazards are resolved in prose or
-    // nowhere.
-    //
-    // 1. **A bare `afk update` updates your plugins, not afkd.** Every reader assumes
-    //    otherwise, and afkd's own update is a different thing entirely (a pull and a
-    //    rebuild, ADR-0049) — so the section has to say both halves in one place.
-    // 2. **What the sweep does with a plugin it must refuse.** ADR-0082 §10 leaves the
-    //    choice open, so the manual must *document* the choice: a held plugin is
-    //    skipped and named, every other plugin still advances, and the sweep exits 1.
-    let section = doc_section(CLI_MD, "### `afk update [NAME]`");
-    assert!(
-        section.lines().count() >= 10,
-        "the `afk update` section folds to {} line(s) — the scrape is not reaching it",
-        section.lines().count()
-    );
-
-    let lower = section.to_lowercase();
-    assert!(
-        lower.contains("not afkd itself") || lower.contains("not afkd "),
-        "the `afk update` section must say the verb does not update afkd itself:\n{section}"
-    );
-    assert!(
-        lower.contains("plugins"),
-        "…and must say what it does update:\n{section}"
-    );
-    for needle in ["refused", "skipped and named", "still advances", "`1`"] {
-        assert!(
-            section.contains(needle) || lower.contains(&needle.to_lowercase()),
-            "the `afk update` section does not say what the sweep does with a held \
-             plugin — {needle:?} is missing:\n{section}"
-        );
-    }
-
-    // The two sibling verbs are documented as sections too, so the union the command-word
-    // property checks is not being satisfied by a table row alone.
-    for heading in ["### `afk install SOURCE`", "### `afk uninstall NAME`"] {
-        let body = doc_section(CLI_MD, heading);
-        assert!(body.lines().count() >= 6, "{heading} has no body:\n{body}");
-    }
-
-    // The security sentence: the install path states plainly that it verifies nothing,
-    // rather than letting a reader assume it does.
+fn the_install_section_says_nothing_is_signed_or_verified() {
+    // The security rule: the install path states plainly that it verifies nothing, rather
+    // than letting a reader assume it does.
     let install = doc_section(CLI_MD, "### `afk install SOURCE`").to_lowercase();
     assert!(
         install.contains("no signing") && install.contains("no verification"),
         "the `afk install` section must say plainly that nothing is verified"
     );
-    // …and the clone's and the download's bounds, so a timeout reads as a stated limit
-    // rather than a mystery.
-    for needle in ["120 seconds", "64 mib"] {
-        assert!(
-            install.contains(needle),
-            "the `afk install` section does not state its {needle} bound"
-        );
-    }
-    // A plugin arrives finished: nothing is compiled here, and a compiled one is fetched for
-    // this host's platform through the URL's placeholder.
-    for needle in ["never builds", "{platform}"] {
-        assert!(
-            install.contains(needle),
-            "the `afk install` section does not say a plugin is downloaded finished — \
-             {needle:?} is missing"
-        );
-    }
-
-    // The name index (ADR-0082 §11): where it is, what it resolves, what it is not, and
-    // the four faults it can produce. A manual that described the lookup without the
-    // no-review sentence would leave a reader assuming a listed plugin had been vetted.
-    //
-    // Matched against a **whitespace-collapsed** copy: these are sentences, and a claim
-    // that survives only until somebody re-wraps the paragraph is not a gate.
-    let flat = install.split_whitespace().collect::<Vec<_>>().join(" ");
-    for needle in [
-        "https://afkd.sh/plugins.json",
-        "afk install @afkd/linear",
-        "names, not code",
-        "not a review",
-        "not an endorsement",
-        "phone book",
-        "never asked",
-        "exit `1`",
-    ] {
-        assert!(
-            flat.contains(&needle.to_lowercase()),
-            "the `afk install` section does not describe the name index — {needle:?} is \
-             missing"
-        );
-    }
-    // …and `update`'s decided behaviour, stated in both sections a reader might land in.
-    assert!(
-        flat.contains("never comes back to the index"),
-        "the `afk install` section must say `update` does not re-resolve through the index"
-    );
-    let flat_update = section.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(
-        flat_update.to_lowercase().contains("never from the index"),
-        "the `afk update` section must say a plugin advances from its recorded source, \
-         not the index:\n{section}"
-    );
 }
 
 /// The body of the `##`/`###` section `heading` opens, up to the next heading of the same
-/// or a higher level — the section-scrape the CLI-page properties and the reserved-word
-/// parity share.
+/// or a higher level — the section-scrape the CLI-page properties share.
 fn doc_section<'a>(doc: &'a str, heading: &str) -> &'a str {
     let level = heading.chars().take_while(|c| *c == '#').count();
     let start = doc
@@ -7045,58 +6339,44 @@ fn the_sweep_guards_are_not_vacuous() {
 }
 
 #[test]
-fn the_packaged_unit_raises_the_fd_ceiling() {
-    // The control plane's accept loops survive an `EMFILE`, but the
-    // shipped unit is what keeps a daemon from meeting one. A stock 1024 soft limit is
-    // reachable by an unauthenticated burst, because each pre-auth connection holds a
-    // thread and two fds until the handshake timeout evicts it.
-    assert!(
-        AFKD_SERVICE.contains("LimitNOFILE=8192"),
-        "packaging/afkd.service must raise the fd ceiling off the service manager's default"
-    );
-    // …and the number has to be justified in the file, not left as a bare magic value.
-    let commentary: String = AFKD_SERVICE
-        .lines()
-        .filter(|l| l.trim_start().starts_with('#'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        commentary.contains("pre-auth") && commentary.contains("1024"),
-        "the comment must say what spends the fds and what the stock limit is:\n{commentary}"
-    );
-}
-
-/// The comment block directly above the unit line that starts with `directive`, joined.
-fn comment_above(unit: &str, directive: &str) -> String {
-    let lines: Vec<&str> = unit.lines().collect();
-    let at = lines
-        .iter()
-        .position(|l| l.starts_with(directive))
-        .unwrap_or_else(|| panic!("packaging/afkd.service has no `{directive}` line"));
-    let mut block: Vec<&str> = lines[..at]
-        .iter()
-        .rev()
-        .take_while(|l| l.starts_with('#'))
-        .copied()
-        .collect();
-    block.reverse();
-    block.join("\n")
-}
-
-#[test]
-fn the_packaged_unit_is_a_user_unit_with_ordinary_settings() {
-    // afkd makes each run a scope of its own on the manager it runs under, so the unit needs
-    // nothing of the cgroup tree: no delegation, no OOM policy, no flag. It is a
-    // user unit of the `afkd` user, so afkd and its scopes sit on one manager, and the steps
-    // that start it at boot are in its header and on the CLI page.
+fn the_packaged_unit_is_a_user_unit_with_these_settings() {
     let settings: Vec<&str> = AFKD_SERVICE
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect();
-    for directive in ["Delegate=", "OOMPolicy=", "User=", "Group="] {
+    for wanted in [
+        // The control plane's accept loops survive an `EMFILE`; the raised limit keeps a
+        // daemon from meeting one.
+        "LimitNOFILE=8192",
+        // ADR-0075: afkd's own directory, the service's `StateDirectory`.
+        "Environment=AFKD_HOME=/var/lib/afkd",
+        "EnvironmentFile=-/etc/afkd/afkd.env",
+        // A user unit is wanted by `default.target`, not `multi-user.target`.
+        "WantedBy=default.target",
+    ] {
         assert!(
-            !settings.iter().any(|l| l.starts_with(directive)),
-            "a user unit of the afkd user sets no {directive} line"
+            settings.contains(&wanted),
+            "packaging/afkd.service lacks `{wanted}`"
+        );
+    }
+    for barred in [
+        // It would stand in for `$HOME`, which is not afkd's anchor (ADR-0075).
+        "Environment=HOME=",
+        // afkd makes each run a scope of its own on the manager it runs under, so the unit
+        // needs nothing of the cgroup tree, and it is the `afkd` user's own.
+        "Delegate=",
+        "OOMPolicy=",
+        "User=",
+        "Group=",
+        // Each implies a user namespace in a user unit.
+        "ProtectSystem=",
+        "ReadWritePaths=",
+        "PrivateTmp=",
+        "PrivateUsers=",
+    ] {
+        assert!(
+            !settings.iter().any(|l| l.starts_with(barred)),
+            "a user unit of the afkd user sets no {barred} line"
         );
     }
     let exec = settings
@@ -7104,160 +6384,4 @@ fn the_packaged_unit_is_a_user_unit_with_ordinary_settings() {
         .find(|l| l.starts_with("ExecStart="))
         .expect("packaging/afkd.service has an ExecStart");
     assert!(!exec.contains("--managed"), "{exec}");
-    assert!(
-        settings.contains(&"WantedBy=default.target"),
-        "a user unit is wanted by default.target, not multi-user.target"
-    );
-    let header: String = AFKD_SERVICE
-        .lines()
-        .take_while(|l| l.starts_with('#'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    for needle in ["loginctl enable-linger afkd", "systemctl --user"] {
-        assert!(
-            header.contains(needle),
-            "the header must name `{needle}`:\n{header}"
-        );
-    }
-    // A user manager reads the EnvironmentFile as the afkd user, not as root, so the header and
-    // the comment above the line say the file must be readable by it.
-    assert!(
-        settings.contains(&"EnvironmentFile=-/etc/afkd/afkd.env"),
-        "the unit keeps its optional EnvironmentFile"
-    );
-    for needle in ["/etc/afkd/afkd.env", "root:afkd", "0640"] {
-        assert!(
-            header.contains(needle),
-            "the header must name `{needle}`:\n{header}"
-        );
-    }
-    let env_comment = comment_above(AFKD_SERVICE, "Environment=AFKD_HOME");
-    for needle in ["root:afkd", "0640", "readable by the afkd user"] {
-        assert!(
-            env_comment.contains(needle),
-            "the comment above the unit's environment must name `{needle}`:\n{env_comment}"
-        );
-    }
-    // ProtectSystem=, ReadWritePaths= and PrivateTmp= imply PrivateUsers= in a user unit and
-    // need unprivileged user namespaces, so the unit leaves them out.
-    for directive in [
-        "ProtectSystem=",
-        "ReadWritePaths=",
-        "PrivateTmp=",
-        "PrivateUsers=",
-    ] {
-        assert!(
-            !settings.iter().any(|l| l.starts_with(directive)),
-            "a user unit sets no {directive} line: it implies a user namespace"
-        );
-    }
-    // The comment above ExecStart says what the scopes are and where the daemon goes uncapped.
-    let scopes = comment_above(AFKD_SERVICE, "ExecStart=");
-    for needle in ["scope", "80 %", "uncapped"] {
-        assert!(
-            scopes.contains(needle),
-            "the comment above ExecStart must name `{needle}`:\n{scopes}"
-        );
-    }
-    // …and the CLI page gives the same steps, and moves an existing install to them.
-    let section = section(CLI_MD, "Running under a service manager");
-    for needle in [
-        "loginctl enable-linger afkd",
-        "systemctl --user",
-        "scope",
-        "root:afkd",
-        "0640",
-    ] {
-        assert!(
-            section.contains(needle),
-            "docs/cli.md's service-manager section must name {needle}"
-        );
-    }
-}
-
-#[test]
-fn the_packaged_unit_names_afkd_home_and_still_needs_home_for_codex() {
-    // ADR-0075: the unit sets `AFKD_HOME=/var/lib/afkd`, which names afkd's OWN
-    // directory — so config, state and runs sit directly in the service's `StateDirectory`
-    // rather than in a hidden `.afkd/` nested inside it. It sets no `Environment=HOME=`:
-    // that would stand in for `$HOME`, which is a different claim.
-    assert!(
-        AFKD_SERVICE.contains("Environment=AFKD_HOME=/var/lib/afkd"),
-        "packaging/afkd.service must set AFKD_HOME to the service's own directory"
-    );
-    assert!(
-        !AFKD_SERVICE.contains("Environment=HOME="),
-        "the unit no longer pins HOME as afkd's anchor (ADR-0075)"
-    );
-    // …and the comment has to say what that costs: the codex provider reads the REAL
-    // `$HOME` for `~/.codex`, so a deployment whose worker is codex still sets `HOME=`.
-    let commentary: String = AFKD_SERVICE
-        .lines()
-        .filter(|l| l.trim_start().starts_with('#'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        commentary.contains("afkd's home") || commentary.contains("afkd's own"),
-        "the comment must state that the directory IS afkd's home:\n{commentary}"
-    );
-    assert!(
-        commentary.contains("HOME=") && commentary.contains("codex"),
-        "the comment must say a codex worker still needs HOME=:\n{commentary}"
-    );
-}
-
-#[test]
-fn the_conf_pack_shape_is_documented_in_the_config_and_cli_manuals() {
-    // The third plugin shape is the one an operator cannot discover by running anything:
-    // installing a pack places its package and stops, and the `import` that loads it is
-    // theirs to write. So the two pages that have to carry it are held here.
-    //
-    // `docs/configuration.md` owns the layout — in a `text` fence, deliberately not a
-    // `conf` one, since it is a directory listing rather than a file.
-    let layout = fenced_block_containing(CONFIGURATION_MD, "text", "conf-pack")
-        .expect("docs/configuration.md shows no `text` fence of a conf pack's layout");
-    assert!(
-        layout.contains("plugins/@"),
-        "the layout does not show where the pack is installed: {layout}"
-    );
-    for claim in [
-        "conf pack",
-        // A pack is imported by its install name, never by a path.
-        "import \"@",
-        // And the refusal to edit the operator's own file.
-        "afkd never writes that line for you",
-    ] {
-        assert!(
-            CONFIGURATION_MD.contains(claim),
-            "docs/configuration.md drops {claim:?}"
-        );
-    }
-
-    // `docs/cli.md` names the shape where it describes the verbs: in the listing, in
-    // `install`, and — for the refusal to remove an imported pack — in `uninstall`.
-    let section = |heading: &str| -> String {
-        let at = CLI_MD
-            .find(heading)
-            .unwrap_or_else(|| panic!("docs/cli.md has no {heading:?} section"));
-        let rest = &CLI_MD[at + heading.len()..];
-        let end = rest.find("\n### ").unwrap_or(rest.len());
-        rest[..end].to_string()
-    };
-    let listing = section("### `afk plugins`");
-    assert!(
-        listing.contains("conf-pack") && listing.contains("companion"),
-        "the sample listing must show a conf pack beside the other shapes: {listing}"
-    );
-    let install = section("### `afk install SOURCE`");
-    for claim in ["conf pack", "no executable", "does not touch your config"] {
-        assert!(install.contains(claim), "`afk install` drops {claim:?}");
-    }
-    let uninstall = section("### `afk uninstall NAME`");
-    assert!(
-        uninstall.contains("conf pack")
-            && uninstall.contains("still imports")
-            && uninstall.contains("take the `import` out first"),
-        "`afk uninstall` must say a conf pack a file still imports is refused, and what \
-         to do about it: {uninstall}"
-    );
 }

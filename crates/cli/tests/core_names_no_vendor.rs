@@ -348,31 +348,60 @@ fn hits(source: &str) -> Vec<(usize, String)> {
     scan(source).expect("the fixture lexes").hits
 }
 
-#[test]
-fn comments_name_a_vendor_freely() {
-    let source = "//! codex\n// claude\n/* codex /* nested claude */ */\n\
-                  /// Claude Code's `.claude/`\n/** claude */\nfn f() {}\n";
-    assert_eq!(hits(source), [], "a comment is not code");
-}
+/// A hit a fixture wants: its line and its token.
+type Wanted = (usize, &'static str);
 
 #[test]
-fn an_identifier_or_any_literal_names_a_vendor() {
-    let source = "fn claude_worker() {}\nconst K: &str = \"Codex CLI\";\n\
-                  const R: &str = r#\"a \"quoted\" CLAUDE\"#;\nconst B: &[u8] = b\"codex\";\n\
-                  fn f() { format!(\"{}\", \"claude\"); }\n";
-    let want = [
-        (1, "claude_worker"),
-        (2, "\"Codex CLI\""),
-        (3, "r#\"a \"quoted\" CLAUDE\"#"),
-        (4, "b\"codex\""),
-        (5, "\"claude\""),
-    ]
-    .map(|(line, text)| (line, text.to_owned()));
-    assert_eq!(
-        hits(source),
-        want,
-        "each token naming a vendor is a hit at its line"
-    );
+fn a_vendor_name_is_a_hit_in_code_and_nowhere_else() {
+    let rows: [(&str, &[Wanted], &str); 6] = [
+        (
+            "//! codex\n// claude\n/* codex /* nested claude */ */\n\
+             /// Claude Code's `.claude/`\n/** claude */\nfn f() {}\n",
+            &[],
+            "a comment is not code",
+        ),
+        (
+            "fn claude_worker() {}\nconst K: &str = \"Codex CLI\";\n\
+             const R: &str = r#\"a \"quoted\" CLAUDE\"#;\nconst B: &[u8] = b\"codex\";\n\
+             fn f() { format!(\"{}\", \"claude\"); }\n",
+            &[
+                (1, "claude_worker"),
+                (2, "\"Codex CLI\""),
+                (3, "r#\"a \"quoted\" CLAUDE\"#"),
+                (4, "b\"codex\""),
+                (5, "\"claude\""),
+            ],
+            "each token naming a vendor is a hit at its line",
+        ),
+        (
+            "#[cfg(not(test))]\nconst A: &str = \"claude\";\n\
+             #[cfg(target_os = \"linux\")]\nfn codex() {}\n",
+            &[(2, "\"claude\""), (4, "codex")],
+            "only the two test gates skip an item: another cfg is code",
+        ),
+        (
+            "#[cfg(test)]\nconst A: u8 = 1;\nconst claude: u8 = 2;\n",
+            &[(3, "claude")],
+            "the test item ends at its `;`, and the item after it is read",
+        ),
+        (
+            "#[expect(dead_code, reason = \"claude\")]\nfn f() {}\n",
+            &[(1, "\"claude\"")],
+            "an attribute other than a comment is code: its literal is read",
+        ),
+        (
+            "mod a {\n  #![cfg(test)]\n  const X: &str = \"claude\";\n}\nfn codex() {}\n",
+            &[(5, "codex")],
+            "an inner test gate covers the rest of its module only",
+        ),
+    ];
+    for (source, wanted, why) in rows {
+        let wanted: Vec<(usize, String)> = wanted
+            .iter()
+            .map(|&(line, text)| (line, text.to_owned()))
+            .collect();
+        assert_eq!(hits(source), wanted, "{why}");
+    }
 }
 
 #[test]
@@ -392,44 +421,6 @@ fn test_code_names_a_vendor_freely() {
             test_mods: vec!["testutil".to_owned(), "tests".to_owned()],
         },
         "every test item is skipped and its file modules listed"
-    );
-}
-
-#[test]
-fn only_the_two_test_gates_skip_an_item() {
-    let source = "#[cfg(not(test))]\nconst A: &str = \"claude\";\n\
-                  #[cfg(target_os = \"linux\")]\nfn codex() {}\n";
-    let want = [(2, "\"claude\""), (4, "codex")].map(|(line, text)| (line, text.to_owned()));
-    assert_eq!(hits(source), want, "another cfg is code");
-}
-
-#[test]
-fn the_item_after_a_test_item_is_read() {
-    let source = "#[cfg(test)]\nconst A: u8 = 1;\nconst claude: u8 = 2;\n";
-    assert_eq!(
-        hits(source),
-        [(3, "claude".to_owned())],
-        "the test item ends at its `;`"
-    );
-}
-
-#[test]
-fn an_attribute_other_than_a_comment_is_code() {
-    let source = "#[expect(dead_code, reason = \"claude\")]\nfn f() {}\n";
-    assert_eq!(
-        hits(source),
-        [(1, "\"claude\"".to_owned())],
-        "an attribute's literal is read"
-    );
-}
-
-#[test]
-fn an_inner_test_gate_makes_the_rest_of_its_module_test_code() {
-    let source = "mod a {\n  #![cfg(test)]\n  const X: &str = \"claude\";\n}\nfn codex() {}\n";
-    assert_eq!(
-        hits(source),
-        [(5, "codex".to_owned())],
-        "only the gated module is skipped"
     );
 }
 

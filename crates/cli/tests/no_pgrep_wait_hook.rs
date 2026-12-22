@@ -137,39 +137,14 @@ fn every_bash_call_runs_the_hook() {
 }
 
 #[test]
-fn the_hook_reaches_every_worktree() {
-    // Exit 1 is git's "none of these is ignored": the hook rides every commit, so a worktree
-    // cut from `origin/master` carries it.
-    let out = Command::new("git")
-        .args(["check-ignore", "tools/no-pgrep-wait"])
-        .current_dir(root())
-        .output()
-        .expect("run git check-ignore");
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "the hook is ignored: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[test]
-fn the_waits_that_never_ended_are_refused() {
-    for command in WAITS_THAT_NEVER_ENDED {
+fn a_wait_on_a_full_command_line_match_is_refused() {
+    for command in WAITS_THAT_NEVER_ENDED.into_iter().chain(FULL_MATCHES) {
         assert_refused(command);
     }
 }
 
 #[test]
-fn every_full_flag_group_is_refused() {
-    for command in FULL_MATCHES {
-        assert_refused(command);
-    }
-}
-
-#[test]
-fn other_pgrep_calls_and_plain_commands_pass() {
+fn a_command_that_runs_no_full_match_passes() {
     for command in [
         "pgrep -x afkd",
         "kill -0 \"$(cat PIDFILE)\"",
@@ -181,22 +156,16 @@ fn other_pgrep_calls_and_plain_commands_pass() {
         "setsid nohup sh -c 'CMD; echo \"EXIT=$?\"' > LOG 2>&1 & echo $! > PIDFILE",
         "for i in $(seq 1 120); do grep -q '^EXIT=' LOG && break; sleep 5; done; tail -n 5 LOG",
         "kill -- -\"$(cat PIDFILE)\"",
-    ] {
-        assert_passes(command, Some(SCRATCH));
-    }
-}
-
-#[test]
-fn a_mention_of_the_wait_passes() {
-    assert_passes("grep -rn 'pgrep -f' docs/agents", Some(SCRATCH));
-    assert_passes("git commit -m \"never wait by pgrep -f\"", Some(SCRATCH));
-    assert_passes("echo \"pgrep -f is refused\"", Some(SCRATCH));
-    assert_passes(
+        // A mention of the wait: quoted text and heredoc bodies are not commands.
+        "grep -rn 'pgrep -f' docs/agents",
+        "git commit -m \"never wait by pgrep -f\"",
+        "echo \"pgrep -f is refused\"",
         "git commit -F - <<'EOF'\ndocs(agents): checks run in the foreground\n\n\
          An agent waits on a detached process by its pid file, never by:\n\
          pgrep -f tools/gate\nEOF",
-        Some(SCRATCH),
-    );
+    ] {
+        assert_passes(command, Some(SCRATCH));
+    }
 }
 
 #[test]

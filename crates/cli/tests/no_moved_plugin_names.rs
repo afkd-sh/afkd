@@ -205,13 +205,18 @@ fn a_name_inside_an_identifier_is_not_a_word() {
         let title = name[..1].to_ascii_uppercase() + &name[1..];
         let upper = name.to_ascii_uppercase();
         // Joined by a hyphen or a dot, or alone in a path segment, it is a word (`.io`,
-        // since one name's `.com` is a hosting form).
+        // since one name's `.com` is a hosting form). So is it in the forms an operator
+        // installs a plugin by, and a fixture would name one by: the scope prefix ends in
+        // `/`, so the name after it is a whole word, for the hyphenated one too.
         for hit in [
             format!("afkd-{name}"),
             format!("{name}.io"),
             format!("skills/{name}/SKILL.md"),
+            format!("afk install @afkd/{name}"),
+            format!("  \"@afkd/{name}\" = {{ version = \"1\" }}"),
+            format!("plugins/@afkd/{name}/afkd-plugin.toml"),
         ] {
-            assert_eq!(mentions(&hit).len(), 1, "{hit}");
+            assert_eq!(mentions(&hit), vec![(1, hit.trim().to_owned())], "{hit}");
         }
         // Inside a longer identifier it is not — the limit of a whole-word match.
         for miss in [
@@ -220,21 +225,6 @@ fn a_name_inside_an_identifier_is_not_a_word() {
             format!("{name}2"),
         ] {
             assert!(mentions(&miss).is_empty(), "{miss}");
-        }
-    }
-}
-
-#[test]
-fn the_install_form_of_every_name_is_a_mention() {
-    // How an operator installs a plugin, and how a fixture would name one: the scope
-    // prefix ends in `/`, so the name after it is a whole word, for the hyphenated one too.
-    for name in names() {
-        for hit in [
-            format!("afk install @afkd/{name}"),
-            format!("  \"@afkd/{name}\" = {{ version = \"1\" }}"),
-            format!("plugins/@afkd/{name}/afkd-plugin.toml"),
-        ] {
-            assert_eq!(mentions(&hit), vec![(1, hit.trim().to_owned())], "{hit}");
         }
     }
 }

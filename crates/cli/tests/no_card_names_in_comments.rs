@@ -30,7 +30,7 @@
 //! A short link mixes case or carries a digit (`MuLCI5WK`), while the domain word reads as
 //! prose (`card metadata`). An all-lowercase token is therefore taken for prose, and an
 //! all-lowercase short link is missed, about one in a thousand
-//! ([`a_domain_card_word_a_string_url_and_a_lowercase_token_are_not_hits`] pins that limit).
+//! ([`prose_strings_and_near_misses_are_not_hits`] pins that limit).
 
 use std::path::Path;
 use std::process::Command;
@@ -269,104 +269,90 @@ fn no_comment_in_crates_or_tools_names_a_card_or_an_issue() {
 }
 
 #[test]
-fn every_shape_is_found_in_any_case_at_its_line() {
+fn every_shape_of_a_card_or_issue_name_is_found_at_its_line() {
     let card = card();
-    let title = card[..1].to_ascii_uppercase() + &card[1..];
-    let upper = card.to_ascii_uppercase();
+    let card_title = card[..1].to_ascii_uppercase() + &card[1..];
+    let card_upper = card.to_ascii_uppercase();
     let url = format!("https://{}AbCd1234/some-title", tracker_url());
-    let text = format!(
-        "fn clean() {{}}\n/// This {title} keeps the lane\n\n//! the {upper} MuLCI5WK \
-         rule\n    // a reset ({card} yZlEvcym).\nlet n = 1; // {card} 6M9aGUpK's total\n\n// \
-         日本語 — this\t{card}\n/// see {url}\n"
-    );
-    assert_eq!(
-        tracker_names("crates/x.rs", &text),
-        vec![
-            (2, format!("/// This {title} keeps the lane")),
-            (4, format!("//! the {upper} MuLCI5WK rule")),
-            (5, format!("// a reset ({card} yZlEvcym).")),
-            (6, format!("let n = 1; // {card} 6M9aGUpK's total")),
-            (8, format!("// 日本語 — this\t{card}")),
-            (9, format!("/// see {url}")),
-        ]
-    );
-}
-
-#[test]
-fn a_domain_card_word_a_string_url_and_a_lowercase_token_are_not_hits() {
-    let url = format!("let u = \"https://{}AbCd1234\";", tracker_url());
-    for miss in [
-        "// the config-derived card metadata",
-        "// a card carries its lane",
-        url.as_str(),
-        "// this cards table",
-        "// card abcdefgh",
-        "// scorecard AbCd1234",
-        "// card AbCd12345",
-        "let card = this; card AbCd1234",
-        "",
+    let key = TEAM_KEYS[0];
+    let issue = issue();
+    let issue_title = issue[..1].to_ascii_uppercase() + &issue[1..];
+    let issue_upper = issue.to_ascii_uppercase();
+    let host = linear_host().to_ascii_uppercase().replace("AR.", "ar.");
+    for (text, wanted) in [
+        // The card shapes, in any case.
+        (
+            format!(
+                "fn clean() {{}}\n/// This {card_title} keeps the lane\n\n//! the {card_upper} \
+                 MuLCI5WK rule\n    // a reset ({card} yZlEvcym).\nlet n = 1; // {card} \
+                 6M9aGUpK's total\n\n// 日本語 — this\t{card}\n/// see {url}\n"
+            ),
+            vec![
+                (2, format!("/// This {card_title} keeps the lane")),
+                (4, format!("//! the {card_upper} MuLCI5WK rule")),
+                (5, format!("// a reset ({card} yZlEvcym).")),
+                (6, format!("let n = 1; // {card} 6M9aGUpK's total")),
+                (8, format!("// 日本語 — this\t{card}")),
+                (9, format!("/// see {url}")),
+            ],
+        ),
+        // An issue id of an afkd team.
+        (
+            format!(
+                "fn total() {{}}\n// {key}-412: the total resets on reconnect\n    /// see \
+                 ({key}-7).\nlet id = \"{key}-9\";\nlet n = 1; // {key}-1500's total\n\n//! \
+                 日本語 — {key}-3\n"
+            ),
+            vec![
+                (2, format!("// {key}-412: the total resets on reconnect")),
+                (3, format!("/// see ({key}-7).")),
+                (5, format!("let n = 1; // {key}-1500's total")),
+                (7, format!("//! 日本語 — {key}-3")),
+            ],
+        ),
+        // The issue words side by side, in any case.
+        (
+            format!(
+                "/// This {issue_title} keeps the lane\nlet this = 1;\n// \
+                 this\t{issue_upper}\n\n    // across this  {issue}.\n"
+            ),
+            vec![
+                (1, format!("/// This {issue_title} keeps the lane")),
+                (3, format!("// this\t{issue_upper}")),
+                (5, format!("// across this  {issue}.")),
+            ],
+        ),
+        // A Linear issue URL.
+        (
+            format!("fn f() {{}}\n/// see https://{host}acme/issue/ENG-7/the-title\n"),
+            vec![(
+                2,
+                format!("/// see https://{host}acme/issue/ENG-7/the-title"),
+            )],
+        ),
     ] {
-        assert!(tracker_names("crates/x.rs", miss).is_empty(), "{miss}");
+        assert_eq!(tracker_names("crates/x.rs", &text), wanted, "{text:?}");
     }
 }
 
 #[test]
-fn an_issue_id_of_an_afkd_team_is_found_at_its_line() {
-    let key = TEAM_KEYS[0];
-    let text = format!(
-        "fn total() {{}}\n// {key}-412: the total resets on reconnect\n    /// see ({key}-7).\n\
-         let id = \"{key}-9\";\nlet n = 1; // {key}-1500's total\n\n//! 日本語 — {key}-3\n"
-    );
-    assert_eq!(
-        tracker_names("crates/x.rs", &text),
-        vec![
-            (2, format!("// {key}-412: the total resets on reconnect")),
-            (3, format!("/// see ({key}-7).")),
-            (5, format!("let n = 1; // {key}-1500's total")),
-            (7, format!("//! 日本語 — {key}-3")),
-        ]
-    );
-}
-
-#[test]
-fn this_and_issue_side_by_side_are_found_in_any_case() {
-    let issue = issue();
-    let title = issue[..1].to_ascii_uppercase() + &issue[1..];
-    let upper = issue.to_ascii_uppercase();
-    let text = format!(
-        "/// This {title} keeps the lane\nlet this = 1;\n// this\t{upper}\n\n    // across this  \
-         {issue}.\n"
-    );
-    assert_eq!(
-        tracker_names("crates/x.rs", &text),
-        vec![
-            (1, format!("/// This {title} keeps the lane")),
-            (3, format!("// this\t{upper}")),
-            (5, format!("// across this  {issue}.")),
-        ]
-    );
-}
-
-#[test]
-fn a_linear_issue_url_is_found() {
-    let host = linear_host().to_ascii_uppercase().replace("AR.", "ar.");
-    let text = format!("fn f() {{}}\n/// see https://{host}acme/issue/ENG-7/the-title\n");
-    assert_eq!(
-        tracker_names("crates/x.rs", &text),
-        vec![(
-            2,
-            format!("/// see https://{host}acme/issue/ENG-7/the-title")
-        )]
-    );
-}
-
-#[test]
-fn adr_utf_and_sha_numbers_and_near_misses_are_not_issue_hits() {
+fn prose_strings_and_near_misses_are_not_hits() {
     let key = TEAM_KEYS[0];
     let lower = key.to_ascii_lowercase();
     let issue = issue();
     let host = linear_host();
     for miss in [
+        // The domain word, a URL in a string and an all-lowercase token.
+        "// the config-derived card metadata".to_owned(),
+        "// a card carries its lane".to_owned(),
+        format!("let u = \"https://{}AbCd1234\";", tracker_url()),
+        "// this cards table".to_owned(),
+        "// card abcdefgh".to_owned(),
+        "// scorecard AbCd1234".to_owned(),
+        "// card AbCd12345".to_owned(),
+        "let card = this; card AbCd1234".to_owned(),
+        String::new(),
+        // Numbers that name no issue, and near misses of the issue shapes.
         "// ADR-0069 says so".to_owned(),
         "// UTF-8 text".to_owned(),
         "// a SHA-256 digest".to_owned(),

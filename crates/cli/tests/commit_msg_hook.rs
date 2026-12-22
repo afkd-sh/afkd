@@ -31,123 +31,73 @@ fn check(message: &str) -> Output {
         .expect("run tools/commit-msg")
 }
 
-fn assert_passes(message: &str) {
-    let out = check(message);
-    assert!(
-        out.status.success(),
-        "{message:?} was refused: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// Asserts the hook refuses `message` and says `why` about it.
-fn assert_refused(message: &str, why: &str) {
-    let out = check(message);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{message:?} passed");
-    assert!(
-        stderr.contains(why),
-        "{message:?} was refused without {why:?}: {stderr}"
-    );
-}
-
 #[test]
-fn a_subject_alone_passes() {
-    assert_passes("fix: a lane is freed when its run is stopped\n");
-}
-
-#[test]
-fn a_scope_of_several_crates_and_a_breaking_mark_pass() {
-    assert_passes("feat(app,tui): the queue band reads the daemon's lanes\n");
-    assert_passes("refactor(lang)!: a block's hold is a word of its own\n");
-}
-
-#[test]
-fn a_body_and_trailers_after_blank_lines_pass() {
-    assert_passes("docs: how a commit is laid out\n\nThe hook reads it.\n\nRefs: ENG-12\n");
-}
-
-#[test]
-fn a_subject_of_exactly_72_characters_passes() {
-    let subject = format!("fix: {}", "a".repeat(67));
-    assert_eq!(subject.chars().count(), 72);
-    assert_passes(&subject);
-}
-
-#[test]
-fn length_is_counted_in_characters_not_bytes() {
-    let subject = format!("fix: {}", "…".repeat(67));
-    assert_passes(&subject);
-}
-
-#[test]
-fn git_comments_and_a_verbose_diff_are_not_read() {
-    assert_passes("fix: a lane is freed\n# Please enter the commit message\n# On branch x\n");
-    assert_passes(
+fn a_message_laid_out_by_the_rule_or_left_to_git_passes() {
+    let longest = format!("fix: {}", "a".repeat(67));
+    assert_eq!(longest.chars().count(), 72);
+    // 72 characters in more than 72 bytes: the length is counted in characters.
+    let wide = format!("fix: {}", "…".repeat(67));
+    for message in [
+        "fix: a lane is freed when its run is stopped\n",
+        // A scope of several crates, and a breaking mark.
+        "feat(app,tui): the queue band reads the daemon's lanes\n",
+        "refactor(lang)!: a block's hold is a word of its own\n",
+        // A body and trailers after blank lines.
+        "docs: how a commit is laid out\n\nThe hook reads it.\n\nRefs: ENG-12\n",
+        &longest,
+        &wide,
+        // Git's comments and a verbose diff are not read.
+        "fix: a lane is freed\n# Please enter the commit message\n# On branch x\n",
         "fix: a lane is freed\n\n# ------------------------ >8 ------------------------\n\
          # Do not modify or remove the line above.\ndiff --git a/x b/x\n+An unwrapped body.\n",
-    );
+        // Messages git writes for work in progress.
+        "Merge branch 'lanes'\n",
+        "fixup! fix: a lane is freed\n",
+        "squash! fix: a lane is freed\n",
+        "amend! fix: a lane is freed\n",
+        // An empty message is left to git.
+        "# Please enter the commit message\n\n",
+    ] {
+        let out = check(message);
+        assert!(
+            out.status.success(),
+            "{message:?} was refused: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[test]
-fn messages_git_writes_for_work_in_progress_pass() {
-    assert_passes("Merge branch 'lanes'\n");
-    assert_passes("fixup! fix: a lane is freed\n");
-    assert_passes("squash! fix: a lane is freed\n");
-    assert_passes("amend! fix: a lane is freed\n");
-}
-
-#[test]
-fn a_subject_with_no_type_is_refused() {
-    assert_refused("Update the README\n", "not a Conventional Commit");
-    assert_refused(
-        "Revert \"fix: a lane is freed\"\n",
-        "not a Conventional Commit",
-    );
-}
-
-#[test]
-fn a_type_or_scope_out_of_lower_case_is_refused() {
-    assert_refused("Fix: a lane is freed\n", "not a Conventional Commit");
-    assert_refused("fix(App): a lane is freed\n", "not a Conventional Commit");
-}
-
-#[test]
-fn an_unknown_type_is_refused() {
-    assert_refused("update: a lane is freed\n", "not a Conventional Commit");
-}
-
-#[test]
-fn a_subject_with_no_space_or_nothing_after_the_colon_is_refused() {
-    assert_refused("fix:a lane is freed\n", "not a Conventional Commit");
-    assert_refused("fix: \n", "not a Conventional Commit");
-}
-
-#[test]
-fn a_subject_over_72_characters_is_refused() {
-    let subject = format!("fix: {}", "a".repeat(68));
-    assert_refused(&subject, "73 characters");
-}
-
-#[test]
-fn a_subject_ending_in_a_full_stop_is_refused() {
-    assert_refused("fix: a lane is freed.\n", "full stop");
-}
-
-#[test]
-fn a_body_with_no_blank_line_before_it_is_refused() {
-    assert_refused(
-        "fix: a lane is freed\nwhen its run is stopped\n",
-        "blank line",
-    );
-}
-
-#[test]
-fn a_refusal_points_at_the_rule() {
-    assert_refused("Update the README\n", "CONTRIBUTING.md");
-}
-
-#[test]
-fn an_empty_message_is_left_to_git() {
-    assert_passes("# Please enter the commit message\n\n");
+fn a_message_that_breaks_the_rule_is_refused_with_why() {
+    const NOT_CONVENTIONAL: &str = "not a Conventional Commit";
+    let too_long = format!("fix: {}", "a".repeat(68));
+    for (message, why) in [
+        // No type.
+        ("Update the README\n", NOT_CONVENTIONAL),
+        ("Revert \"fix: a lane is freed\"\n", NOT_CONVENTIONAL),
+        // A type or scope out of lower case.
+        ("Fix: a lane is freed\n", NOT_CONVENTIONAL),
+        ("fix(App): a lane is freed\n", NOT_CONVENTIONAL),
+        // An unknown type.
+        ("update: a lane is freed\n", NOT_CONVENTIONAL),
+        // No space, or nothing, after the colon.
+        ("fix:a lane is freed\n", NOT_CONVENTIONAL),
+        ("fix: \n", NOT_CONVENTIONAL),
+        (&too_long, "73 characters"),
+        ("fix: a lane is freed.\n", "full stop"),
+        (
+            "fix: a lane is freed\nwhen its run is stopped\n",
+            "blank line",
+        ),
+        // A refusal points at the rule.
+        ("Update the README\n", "CONTRIBUTING.md"),
+    ] {
+        let out = check(message);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{message:?} passed");
+        assert!(
+            stderr.contains(why),
+            "{message:?} was refused without {why:?}: {stderr}"
+        );
+    }
 }

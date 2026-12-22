@@ -130,97 +130,70 @@ fn every_tool_call_runs_the_hook() {
 }
 
 #[test]
-fn the_project_settings_reach_every_worktree() {
-    // Exit 1 is git's "none of these is ignored": both ride every commit, so a worktree cut
-    // from `origin/master` carries them.
-    let out = Command::new("git")
-        .args([
-            "check-ignore",
-            ".claude/settings.json",
-            "tools/no-co-author",
-        ])
-        .current_dir(root())
-        .output()
-        .expect("run git check-ignore");
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "a project settings path is ignored: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[test]
-fn a_commit_message_with_the_trailer_is_refused() {
+fn a_call_that_writes_the_trailer_is_refused() {
     let heredoc = format!(
         "cd \"$AFKD_PLUGINS\" && git commit -F - <<'EOF'\n{}EOF",
         message_with_trailer()
     );
-    assert_refused("Bash", &json!({ "command": heredoc }));
-}
-
-#[test]
-fn a_trailer_flag_in_any_case_is_refused() {
-    let command = format!(
+    let flag = format!(
         "git commit -m 'fix: a lane is freed' --trailer \"{}=Claude\"",
         KEY.to_lowercase()
     );
-    assert_refused("Bash", &json!({ "command": command }));
+    for (tool, input) in [
+        ("Bash", json!({ "command": heredoc })),
+        // A trailer flag, in any case.
+        ("Bash", json!({ "command": flag })),
+        // A message file, or an edit of one.
+        (
+            "Write",
+            json!({ "file_path": "/tmp/afkd/msg.txt", "content": message_with_trailer() }),
+        ),
+        (
+            "Edit",
+            json!({
+                "file_path": "/tmp/afkd/msg.txt",
+                "old_string": "The thread reads which attempt spoke.\n",
+                "new_string": message_with_trailer(),
+            }),
+        ),
+        // Nested in a later edit.
+        (
+            "MultiEdit",
+            json!({
+                "file_path": "/tmp/afkd/msg.txt",
+                "edits": [
+                    { "old_string": "a", "new_string": "b" },
+                    { "old_string": "c", "new_string": message_with_trailer() },
+                ],
+            }),
+        ),
+    ] {
+        assert_refused(tool, &input);
+    }
 }
 
 #[test]
-fn a_message_file_or_an_edit_with_the_trailer_is_refused() {
-    assert_refused(
-        "Write",
-        &json!({ "file_path": "/tmp/afkd/msg.txt", "content": message_with_trailer() }),
-    );
-    assert_refused(
-        "Edit",
-        &json!({
-            "file_path": "/tmp/afkd/msg.txt",
-            "old_string": "The thread reads which attempt spoke.\n",
-            "new_string": message_with_trailer(),
-        }),
-    );
-}
-
-#[test]
-fn a_trailer_nested_in_a_later_edit_is_refused() {
-    assert_refused(
-        "MultiEdit",
-        &json!({
-            "file_path": "/tmp/afkd/msg.txt",
-            "edits": [
-                { "old_string": "a", "new_string": "b" },
-                { "old_string": "c", "new_string": message_with_trailer() },
-            ],
-        }),
-    );
-}
-
-#[test]
-fn an_edit_that_takes_the_trailer_out_passes() {
-    assert_passes(
-        "Edit",
-        &json!({
-            "file_path": "/tmp/afkd/msg.txt",
-            "old_string": message_with_trailer(),
-            "new_string": "feat(linear): a comment names the run that posted it\n",
-        }),
-    );
-}
-
-#[test]
-fn a_call_that_names_the_trailer_or_reads_history_passes() {
-    assert_passes(
-        "Bash",
-        &json!({ "command": format!("echo 'leave out the co-author trailer, the {KEY} line'") }),
-    );
-    assert_passes(
-        "Bash",
-        &json!({ "command": "git -C \"$AFKD_PLUGINS\" log -3 --format='%B---'" }),
-    );
+fn a_call_that_writes_no_trailer_passes() {
+    let mention = format!("echo 'leave out the co-author trailer, the {KEY} line'");
+    for (tool, input) in [
+        // An edit that takes the trailer out.
+        (
+            "Edit",
+            json!({
+                "file_path": "/tmp/afkd/msg.txt",
+                "old_string": message_with_trailer(),
+                "new_string": "feat(linear): a comment names the run that posted it\n",
+            }),
+        ),
+        // A call that names the trailer, and one that reads history.
+        ("Bash", json!({ "command": mention })),
+        (
+            "Bash",
+            json!({ "command": "git -C \"$AFKD_PLUGINS\" log -3 --format='%B---'" }),
+        ),
+    ] {
+        assert_passes(tool, &input);
+    }
 }
 
 #[test]

@@ -61,17 +61,8 @@ const RECORD_READS: &[(&str, &str)] = &[
     // The tests that read one section's example off the record.
     ("crates/lang/tests/naming.rs", "as a load reports it"),
     ("crates/lang/tests/diag.rs", "and the JSON form read back"),
-    // `config_manuals.rs`: the reserved-words comparison, the tools comparison, the page
-    // walk that skips the record, the bare-fence scan and the allow list of lines that
-    // write `string` as a type.
-    (
-        "crates/cli/tests/config_manuals.rs",
-        "names, and lists `field` exactly when the spec does",
-    ),
-    (
-        "crates/cli/tests/config_manuals.rs",
-        "spec keep the history they describe",
-    ),
+    // `config_manuals.rs`: the bare-fence scan and the allow list of lines that write
+    // `string` as a type.
     (
         "crates/cli/tests/config_manuals.rs",
         "bare fences and a file no fence test",

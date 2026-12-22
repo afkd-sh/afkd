@@ -640,86 +640,48 @@ fn an_unstamped_clippy_of_the_pinned_release_passes() {
 }
 
 #[test]
-fn a_rustc_of_another_release_is_refused_before_any_step() {
-    let rig = Rig::new();
-    let other = RUSTC_VV.replace("release: 1.100.0", "release: 1.99.1");
-
-    let out = rig
-        .command(&[], ROOMY_KB)
-        .env("BCX_STUB_RUSTC_VV", &other)
-        .output()
-        .expect("run bcx");
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "bcx did not refuse the toolchain:\n{}",
-        describe(&out)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr).trim_end(),
-        "bcx: `rustc -vV` printed release `1.99.1`, not the pin 1.100.0: install 1.100.0, or \
-         move the pin in rust-toolchain.toml",
-        "the refusal's text changed"
-    );
-    assert_eq!(
-        rig.calls(),
-        [],
-        "bcx ran a cargo step on a refused toolchain"
-    );
-}
-
-#[test]
-fn a_warm_bcx_with_another_rustc_is_refused_before_any_step() {
-    let rig = Rig::new();
-    let other = RUSTC_VV.replace("release: 1.100.0", "release: 1.98.0");
-
-    assert_refused(
-        &rig,
-        &["--warm"],
-        &other,
-        CLIPPY_VERSION,
-        &["rustc -vV", "1.98.0", PIN],
-    );
-}
-
-#[test]
-fn a_clippy_of_another_minor_is_refused_before_any_step() {
-    let rig = Rig::new();
-
-    assert_refused(
-        &rig,
-        &[],
-        RUSTC_VV,
-        "clippy 0.1.99 (4a7e0b3d1c 2026-11-19)",
-        &["cargo clippy --version", "clippy 0.1.99", PIN],
-    );
-}
-
-#[test]
-fn a_clippy_whose_hash_diverges_from_rustcs_is_refused_before_any_step() {
-    let rig = Rig::new();
-
-    // The first nine characters are rustc's short hash, the tenth is not rustc's.
-    assert_refused(
-        &rig,
-        &[],
-        RUSTC_VV,
-        "clippy 0.1.100 (4a7e0b3d10 2026-11-19)",
-        &["cargo clippy --version", "4a7e0b3d10", PIN],
-    );
-}
-
-#[test]
-fn a_clippy_of_another_date_is_refused_before_any_step() {
-    let rig = Rig::new();
-
-    assert_refused(
-        &rig,
-        &[],
-        RUSTC_VV,
-        "clippy 0.1.100 (4a7e0b3d1c 2026-11-20)",
-        &["cargo clippy --version", "2026-11-20", PIN],
-    );
+fn a_toolchain_off_the_pin_is_refused_before_any_step() {
+    let rustc =
+        |release: &str| RUSTC_VV.replace("release: 1.100.0", &format!("release: {release}"));
+    // What bcx is given, the stub rustc's and clippy's versions, and what the refusal
+    // mentions beside the pin: the command and the version found.
+    let rows: [(&[&str], String, &str, [&str; 2]); 5] = [
+        (
+            &[],
+            rustc("1.99.1"),
+            CLIPPY_VERSION,
+            ["rustc -vV", "1.99.1"],
+        ),
+        (
+            &["--warm"],
+            rustc("1.98.0"),
+            CLIPPY_VERSION,
+            ["rustc -vV", "1.98.0"],
+        ),
+        (
+            &[],
+            RUSTC_VV.to_owned(),
+            "clippy 0.1.99 (4a7e0b3d1c 2026-11-19)",
+            ["cargo clippy --version", "clippy 0.1.99"],
+        ),
+        // The first nine characters are rustc's short hash, the tenth is not rustc's.
+        (
+            &[],
+            RUSTC_VV.to_owned(),
+            "clippy 0.1.100 (4a7e0b3d10 2026-11-19)",
+            ["cargo clippy --version", "4a7e0b3d10"],
+        ),
+        (
+            &[],
+            RUSTC_VV.to_owned(),
+            "clippy 0.1.100 (4a7e0b3d1c 2026-11-20)",
+            ["cargo clippy --version", "2026-11-20"],
+        ),
+    ];
+    for (args, rustc_vv, clippy, [command, found]) in rows {
+        let rig = Rig::new();
+        assert_refused(&rig, args, &rustc_vv, clippy, &[command, found, PIN]);
+    }
 }
 
 #[test]

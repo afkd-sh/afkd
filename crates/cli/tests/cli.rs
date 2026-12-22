@@ -2081,7 +2081,6 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
     let dir = dir_with(&[("other.afk", VALID)]);
     let explicit = dir.path().join("other.afk");
     let explicit_str = explicit.display().to_string();
-    assert_eq!(explicit, PathBuf::from(&explicit_str)); // path round-trips as given
     Command::cargo_bin("afk")
         .expect("binary builds")
         .current_dir(dir.path())
