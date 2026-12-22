@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"; import "std:int"; import "std:bool"
 site :: service(manual) {
   on_run proc(_run: afkd.Run) {
     parsed: result[int, int.Error] = int.from_str("42")
-    if result.is_err(parsed) { // error: result is not imported in this file
+    if result.is_err(parsed) { // error: result is not imported in this file // hint: add import "std:result" at the top of the file // note: a name from a std collection needs its import in each file that uses it
       $ echo not a number
     }
     $ echo #{bool.to_str(result.is_ok(parsed))}

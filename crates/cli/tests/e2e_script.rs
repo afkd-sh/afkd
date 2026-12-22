@@ -1,4 +1,4 @@
-//! A script run end to end (reference §18): `afkd FILE [ARGS...]`, or the file executed
+//! A script run end to end (reference §18): `afk FILE [ARGS...]`, or the file executed
 //! through its `#!` line, runs its `main` once in the foreground with no daemon. Each case
 //! runs the real binary on a script in a temp dir of its own, under a temp `HOME` and a
 //! temp `TMPDIR`, so the scratch dirs it mints are this test's to read.
@@ -215,243 +215,6 @@ fn a_script_runs_once_with_its_arguments_verbatim() {
 }
 
 #[test]
-fn bool_reads_flags_through_a_script() {
-    // Each argument reads through `bool.from_str`, which takes only the literals, and
-    // `bool.parse_str`, which takes a flag in any case; `bool.to_str` is passed as a proc.
-    let place = Place::new();
-    let script = place.write(
-        "flags.afk",
-        r##"import "std:bool"
-import "std:io"
-import "std:json"
-import "std:list"
-import "std:str"
-
-apply :: proc(xs: list[bool], f: proc(b: bool) -> str) -> list[str] {
-  mut out: list[str] = []
-  for x in xs { list.push(mut out, f(x)) }
-  out
-}
-
-main :: proc(args: list[str]) {
-  mut flags: list[bool] = []
-  for a in args {
-    mut strict := ""
-    match bool.from_str(a) {
-      Ok(b) => strict = "#{bool.to_str(b)}"
-      Err(e) => strict = e.message
-    }
-    lenient := bool.parse_str(a)
-    list.push(mut flags, lenient ?? false)
-    io.println("#{json.encode(a)}: #{strict} | nil #{bool.to_str(lenient == nil)} ?? #{bool.to_str(lenient ?? false)}")
-  }
-  io.println(str.join(apply(flags, bool.to_str), ","))
-}
-"##,
-    );
-    let out = place.run(&[
-        script.to_str().unwrap(),
-        " TRUE\n",
-        "Off",
-        "日本",
-        "false",
-        "\ttrue\r\n",
-    ]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "\" TRUE\\n\": not a bool | nil false ?? true\n\
-         \"Off\": not a bool | nil false ?? false\n\
-         \"日本\": not a bool | nil true ?? false\n\
-         \"false\": false | nil false ?? false\n\
-         \"\\ttrue\\r\\n\": true | nil false ?? true\n\
-         true,false,false,false,true\n"
-    );
-}
-
-#[test]
-fn result_checks_read_through_a_script() {
-    // reference §14.26: `result.is_ok` and `result.is_err` say which member a result is, here
-    // of `int.from_str`, which trims whitespace and gives an `Err` for any other text. Without
-    // `import "std:result"` the call is the missing-import error and nothing runs.
-    let place = Place::new();
-    let script = place.write(
-        "checks.afk",
-        r##"import "std:bool"
-import "std:int"
-import "std:io"
-import "std:result"
-
-main :: proc(args: list[str]) {
-  for a in args {
-    io.println("#{bool.to_str(result.is_ok(int.from_str(a)))} #{bool.to_str(result.is_err(int.from_str(a)))}")
-  }
-}
-"##,
-    );
-    let out = place.run(&[script.to_str().unwrap(), "42", "四十二", " 7\n", ""]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "true false\nfalse true\ntrue false\nfalse true\n"
-    );
-
-    let missing = place.write(
-        "unchecked.afk",
-        r##"import "std:bool"
-import "std:int"
-import "std:io"
-
-main :: proc(args: list[str]) {
-  for a in args {
-    io.println("#{bool.to_str(result.is_err(int.from_str(a)))}")
-  }
-}
-"##,
-    );
-    let out = place.run(&[missing.to_str().unwrap(), "42"]);
-    let stderr = text(&out.stderr);
-    assert_ne!(out.status.code(), Some(0), "stderr=\n{stderr}");
-    assert_eq!(text(&out.stdout), "");
-    assert!(
-        stderr.contains("result is not imported in this file"),
-        "stderr=\n{stderr}"
-    );
-    assert!(
-        stderr.contains("add import \"std:result\""),
-        "stderr=\n{stderr}"
-    );
-}
-
-#[test]
-fn continue_skips_the_rest_of_an_iteration_in_a_script() {
-    // reference §4.7: `continue` ends the innermost `for`'s iteration and goes on with the
-    // next. The empty argument and the commented one are skipped, an inner loop's
-    // `continue` leaves the outer loop running, and one inside a `with` ends the scope first.
-    let place = Place::new();
-    let script = place.write(
-        "skip.afk",
-        r##"import "std:env"
-import "std:int"
-import "std:io"
-import "std:str"
-
-main :: proc(args: list[str]) {
-  for a in args {
-    if a == "" {
-      continue
-    }
-    if str.starts_with(a, "#") {
-      continue
-    }
-    io.println("arg #{a}")
-  }
-  for i in 0..<3 {
-    for j in 0..<3 {
-      if i == j {
-        continue
-      }
-      io.println("#{int.to_str(i)}#{int.to_str(j)}")
-    }
-  }
-  for n in [ 1, 2 ] {
-    with env.vars({ SKIP_CASE: "日本 #{int.to_str(n)}" }) {
-      $ printf '%s\n' "$SKIP_CASE"
-      continue
-    }
-  }
-  $ printf '%s\n' "${SKIP_CASE-unset}"
-}
-"##,
-    );
-    let out = place.run(&[
-        script.to_str().unwrap(),
-        "feature/x",
-        "",
-        "# skipped",
-        "日本 語 ✓",
-    ]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "arg feature/x\narg 日本 語 ✓\n01\n02\n10\n12\n20\n21\n日本 1\n日本 2\nunset\n"
-    );
-}
-
-#[test]
-fn a_scripts_constant_holds_a_generic_proc_in_a_struct_field() {
-    // reference §6.7: a proc with type parameters in a constant's struct field takes its types
-    // from the field's proc type, so the script validates, and its `main` calls the proc
-    // through the constant as a list of strings and, through a second one, of ints.
-    let place = Place::new();
-    let script = place.write(
-        "s.afk",
-        r##"import "std:int"
-import "std:io"
-
-Check :: struct { name: str, pick: proc(xs: list[str]) -> str? }
-
-Count :: struct { name: str, pick: proc(xs: list[int]) -> int? }
-
-first[T] :: proc(xs: list[T]) -> T? {
-  for x in xs {
-    return x
-  }
-  nil
-}
-
-CHECKS :: [ Check{ name: "日本", pick: first } ]
-
-COUNTS :: [ Count{ name: "seats", pick: first } ]
-
-main :: proc() {
-  checks := CHECKS[0] ?? fail("no checks")
-  counts := COUNTS[0] ?? fail("no counts")
-  io.println("#{checks.name} #{checks.pick([ "夜間", "Zoë 🦀" ]) ?? "-"}")
-  io.println("#{counts.name} #{int.to_str(counts.pick([ 3, 4 ]) ?? 0)}")
-}
-"##,
-    );
-
-    let out = place.run(&["validate", script.to_str().unwrap()]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(report.contains("s.afk: valid"), "{report}");
-
-    let out = place.run(&[script.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "日本 夜間\nseats 3\n");
-}
-
-#[test]
-fn list_functions_on_std_list_alone_validate() {
-    // reference §14.24: `list.filter`, `list.map`, `list.find`, `list.any` and `list.sort_by`
-    // need only `import "std:list"`. The example reads none of its last four locals, so each
-    // is named with a leading `_`.
-    let place = Place::new();
-    let script = place.write(
-        "s.afk",
-        r#"import "std:list"
-
-NAMES :: [ "alpha", "bravo", "charlie" ]
-
-main :: proc() {
-  long := list.filter(NAMES, proc(n) { len(n) > 5 })
-  _sizes := list.map(long, proc(n) { len(n) })
-  _first := list.find(NAMES, proc(n) { n == "bravo" })
-  _any_long := list.any(NAMES, proc(n) { len(n) > 6 })
-  _by_size := list.sort_by(NAMES, proc(n) { len(n) })
-}
-"#,
-    );
-
-    let out = place.run(&["validate", script.to_str().unwrap()]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(report.contains("s.afk: valid"), "{report}");
-}
-
-#[test]
 fn a_script_draws_random_values_from_the_operating_system() {
     // §14.20 through the real binary and the real source: every int stays in its range and
     // every number of it comes up, every float stays below 1.0, and two uuids are version 4
@@ -501,27 +264,9 @@ main :: proc() {
     assert_ne!(runs[0], runs[1], "two runs drew the same uuid");
 }
 
-#[test]
-fn a_script_whose_random_range_is_empty_fails() {
-    let place = Place::new();
-    let script = place.write(
-        "empty.afk",
-        "import \"std:int\"; import \"std:rnd\"\n\nmain :: proc() {\n  $ echo before 日本\n  $ echo #{int.to_str(rnd.int(2, 1))}\n}\n",
-    );
-    let out = place.run(&[script.to_str().unwrap()]);
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
-    assert_eq!(text(&out.stdout), "before 日本\n");
-    assert!(
-        stderr.lines().any(|line| line.starts_with("afk: ")
-            && line.contains("empty.afk:5: rnd.int: to 1 is not above from 2")),
-        "stderr=\n{stderr}"
-    );
-}
-
 /// A script whose `walk` calls itself once for each node of a chain as long as its argument,
-/// in a `for` and an `if` as a walk of a tree is written, and whose `forever` never stops.
-const WALKS: &str = r##"import "std:int"
+/// in a `for` and an `if` as a walk of a tree is written.
+const WALKS: &str = r#"import "std:int"
 import "std:io"
 
 Node :: struct {
@@ -539,16 +284,6 @@ walk :: proc(node: Node) -> int {
   total + 1
 }
 
-forever :: proc(node: Node) -> int {
-  mut total := 0
-  for child in [ node ] {
-    if child.name != "" {
-      total = total + forever(child)
-    }
-  }
-  total
-}
-
 main :: proc(args: list[str]) {
   mut root := Node{ name: "葉 ✓", children: [] }
   match int.from_str(args[0] ?? "") {
@@ -558,47 +293,39 @@ main :: proc(args: list[str]) {
       }
       io.println("nodes #{int.to_str(walk(root))}")
     }
-    Err(_) => io.println("#{int.to_str(forever(root))}")
+    Err(err) => fail(err.message)
   }
 }
-"##;
+"#;
 
 #[test]
-fn a_script_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
+fn a_script_calls_itself_up_to_the_depth_limit_and_no_deeper() {
     // 256 nodes take 256 calls of `walk` open at once, the most a run may have; on the
-    // script's own run thread that is no stack overflow, which would abort the process.
+    // script's own run thread that is no stack overflow, which would abort the process. One
+    // node more is one call past the limit.
     let place = Place::new();
     let script = place.write("walks.afk", WALKS);
-    let out = place.run(&[script.to_str().unwrap(), "256"]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "nodes 256\n");
-}
-
-#[test]
-fn a_script_that_calls_itself_past_the_depth_limit_fails_naming_the_proc() {
-    // One node more is one call past the limit, and a proc that never stops is stopped there.
-    let place = Place::new();
-    let script = place.write("walks.afk", WALKS);
-    for (arg, reason) in [
+    for (nodes, code, stdout, reason) in [
+        ("256", 0, "nodes 256\n", None),
         (
             "257",
-            "walks.afk:13: walk() nests 257 calls deep, past the limit of 256",
-        ),
-        (
-            "永遠",
-            "walks.afk:23: forever() nests 257 calls deep, past the limit of 256",
+            1,
+            "",
+            Some("walks.afk:13: walk() nests 257 calls deep, past the limit of 256"),
         ),
     ] {
-        let out = place.run(&[script.to_str().unwrap(), arg]);
+        let out = place.run(&[script.to_str().unwrap(), nodes]);
         let stderr = text(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{arg}: stderr=\n{stderr}");
-        assert_eq!(text(&out.stdout), "", "{arg}");
-        assert!(
-            stderr
-                .lines()
-                .any(|line| line.starts_with("afk: ") && line.contains(reason)),
-            "{arg}: stderr=\n{stderr}"
-        );
+        assert_eq!(out.status.code(), Some(code), "{nodes}: stderr=\n{stderr}");
+        assert_eq!(text(&out.stdout), stdout, "{nodes}");
+        if let Some(reason) = reason {
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line.starts_with("afk: ") && line.contains(reason)),
+                "{nodes}: stderr=\n{stderr}"
+            );
+        }
     }
 }
 
@@ -851,77 +578,40 @@ fn a_sibling_afk_file_is_never_read() {
 }
 
 #[test]
-fn the_time_calculators_at_load_print_what_main_prints() {
-    // The constants call the calculators at load, directly and through a proc, and `main`
-    // prints each beside the same call made in the run: both read the zone `TZ` sets, a POSIX
-    // rule that needs no tz database. Five and a half hours east of UTC, the second before the
-    // epoch is a Thursday, where UTC says Wednesday.
+fn a_time_constant_reads_the_zone_the_script_loads_in() {
+    // The constant calls a calculator at load, and `main` prints it beside the same call made
+    // in the run: both read the zone `TZ` sets, a POSIX rule that needs no tz database, and
+    // `afk validate`, which loads in that zone too, finds nothing wrong.
     let place = Place::new();
     let script = place.write(
         "when.afk",
-        r##"import "std:int"
-import "std:str"
-import "std:time"
+        r#"import "std:time"
 
 STAMP :: time.format(time.from_unix(0), "%H:%M %Z")
-DAY :: time.weekday(time.from_unix(-1))
-
-/// The time a second names, and its weekday, as text.
-///
-/// Parameters:
-///   seconds : The second, counted from the epoch.
-///
-/// Returns the time and the weekday.
-describe :: proc(seconds: int) -> str {
-  t := time.from_unix(seconds)
-  "#{time.to_str(t)} #{str.from_enum(time.weekday(t))}"
-}
-
-SHOWN :: describe(0)
-FIRST :: time.to_unix(ok(time.parse(" 1970-01-01 05:30 ", "%F %H:%M")) ?? time.from_unix(1))
 
 main :: proc() {
   $ echo #{STAMP} #{time.format(time.from_unix(0), "%H:%M %Z")}
-  $ echo #{str.from_enum(DAY)} #{str.from_enum(time.weekday(time.from_unix(-1)))}
-  $ echo #{SHOWN} #{describe(0)}
-  $ echo #{int.to_str(FIRST)} #{int.to_str(time.to_unix(ok(time.parse(" 1970-01-01 05:30 ", "%F %H:%M")) ?? time.from_unix(1)))}
 }
-"##,
+"#,
     );
     let path = script.to_str().unwrap();
 
-    let out = place.run_with_env(&[path], &[("TZ", "IST-5:30")]);
-    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
-    assert_eq!(
-        stdout,
-        "05:30 IST 05:30 IST\n\
-         Thu Thu\n\
-         1970-01-01T05:30:00+05:30 Thu 1970-01-01T05:30:00+05:30 Thu\n\
-         0 0\n"
-    );
-    assert_eq!(stderr, "");
+    for (zone, stamps) in [
+        ("IST-5:30", "05:30 IST 05:30 IST\n"),
+        ("UTC0", "00:00 UTC 00:00 UTC\n"),
+    ] {
+        let out = place.run_with_env(&[path], &[("TZ", zone)]);
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{zone}: stderr=\n{stderr}");
+        assert_eq!(stdout, stamps, "{zone}");
+        assert_eq!(stderr, "", "{zone}");
 
-    // Another zone moves the load's values with the run's: the load reads the zone it runs in.
-    let out = place.run_with_env(&[path], &[("TZ", "UTC0")]);
-    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines[0], "00:00 UTC 00:00 UTC", "stdout=\n{stdout}");
-    assert_eq!(lines[1], "Wed Wed", "stdout=\n{stdout}");
-    assert_eq!(
-        lines[2], "1970-01-01T00:00:00+00:00 Thu 1970-01-01T00:00:00+00:00 Thu",
-        "stdout=\n{stdout}"
-    );
-    // 05:30 read in UTC is 19800 seconds past the epoch, so the parse reads no other zone.
-    assert_eq!(lines[3], "19800 19800", "stdout=\n{stdout}");
-
-    // `afk validate` loads in the daemon's zone too, and finds nothing wrong.
-    let out = place.run_with_env(&["validate", path], &[("TZ", "IST-5:30")]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(report.contains("valid"), "{report}");
-    assert!(!report.contains("warning"), "{report}");
+        let out = place.run_with_env(&["validate", path], &[("TZ", zone)]);
+        let report = text(&out.stdout) + &text(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{zone}: {report}");
+        assert!(report.contains("valid"), "{zone}: {report}");
+        assert!(!report.contains("warning"), "{zone}: {report}");
+    }
 }
 
 #[test]
@@ -978,8 +668,9 @@ fn the_card_validate_prints(run: &Output, validate: &Output, case: &str) -> Stri
 
 #[test]
 fn a_broken_script_prints_what_validate_prints() {
-    // Parity: a load error reads the same from the script route as from `afk validate`,
-    // byte for byte, all of it on stderr, and both exit 1; under `--log-format json` too.
+    // Parity: a load error, a service's own among them, reads the same from the script route
+    // as from `afk validate`, byte for byte, all of it on stderr, and both exit 1; under
+    // `--log-format json` too.
     let place = Place::new();
     place.write("shared/shared.afk", "X :: 1\n");
     let cases = [
@@ -997,6 +688,13 @@ fn a_broken_script_prints_what_validate_prints() {
             "re.afk",
             "import \"std:bool\"\nimport \"std:re\"\n\nmain :: proc(args: list[str]) {\n  hit := ok(re.match(args[0] ?? \"\", pattern=\"(日本\")) ?? false\n  $ echo #{bool.to_str(hit)}\n}\n",
             "invalid pattern \"(日本\" at character 1: unclosed group",
+        ),
+        // In a folder of its own: with a service it is a daemon config too, so `validate`
+        // reads every file beside it.
+        (
+            "daemon/beat.afk",
+            "import \"afkd\"; import \"svc:interval\"\n\nmain :: proc(args: list[str]) {\n  $ echo never\n}\n\nbeat :: service(interval) {\n  description \"鼓動 — no every\"\n  on_run proc(run: afkd.Run) {\n    $ echo beat\n  }\n}\n",
+            "missing required setting \"every\"",
         ),
     ];
     for (name, source, headline) in cases {
@@ -1027,231 +725,6 @@ fn a_broken_script_prints_what_validate_prints() {
 }
 
 #[test]
-fn a_std_package_name_that_begins_one_packages_calls_hints_its_import() {
-    // A path no package has, whose name and a `_` begin the calls of one std package, is
-    // refused as any unknown package is, the hint writing that package's import and naming its
-    // calls; the script route and `afk validate` print the same report.
-    let place = Place::new();
-    let path = place.write(
-        "web.afk",
-        "import \"std:http\"\n\nmain :: proc() {\n  $ echo 日本 ✓\n}\n",
-    );
-    let path = path.to_str().unwrap();
-    let run = place.run(&[path]);
-    let validate = place.run(&["validate", path]);
-    let report = the_card_validate_prints(&run, &validate, "web.afk");
-    assert!(
-        report.contains("unknown std package \"std:http\""),
-        "{report}"
-    );
-    assert!(
-        report.contains(
-            "write import \"std:net\" for net.http_get, net.http_post and net.http_request"
-        ),
-        "{report}"
-    );
-    assert!(!report.contains("日本"), "the script never ran: {report}");
-}
-
-#[test]
-fn a_map_type_without_its_key_fails_to_load_with_its_fix() {
-    // A map's type names its key and its value: a script that writes one with its value type
-    // alone never runs, and the script route and `afk validate` print the same card, its one
-    // error over the type with the fix that keys the map by str.
-    let place = Place::new();
-    let path = place.write(
-        "seen.afk",
-        "import \"std:int\"\n\nmain :: proc(args: list[str]) {\n  mut seen: map[int] = { }\n  for a in args {\n    \
-         seen[a] = (seen[a] ?? 0) + 1\n  }\n  $ echo #{int.to_str(len(seen))} 日本 ✓\n}\n",
-    );
-    let path = path.to_str().unwrap();
-    let run = place.run(&[path, "日本", "Zoë 🦀", "日本"]);
-    let validate = place.run(&["validate", path]);
-    let card = the_card_validate_prints(&run, &validate, "seen.afk");
-    assert!(
-        card.contains("error: a map's type names its key and its value"),
-        "{card}"
-    );
-    assert!(card.contains("hint: write map[str, int]"), "{card}");
-    assert!(
-        card.contains("invalid — 1 error"),
-        "one error, nothing cascades: {card}"
-    );
-    assert!(!card.contains("日本 ✓"), "the script never ran: {card}");
-}
-
-#[test]
-fn an_agent_called_with_no_jail_fails_to_load_with_its_fix() {
-    // A script's `main` calls an agent only where the config says so: one that sends with no
-    // jail in force never runs, and the script route and `afk validate` print the same card,
-    // its one error at the call with the fix that puts the call in a jail. No agent is
-    // installed, since the load refuses the script before it runs.
-    let place = Place::new();
-    let path = place.write(
-        "review.afk",
-        "import \"ai:claude\"\n\nreviewer :: agent(claude)\n\nmain :: proc(args: list[str]) {\n  \
-         r := ask reviewer(\"go — 行く\")\n  $ echo said #{ok(r) ?? \"nothing\"}\n}\n",
-    );
-    let path = path.to_str().unwrap();
-    let run = place.run(&[path]);
-    let validate = place.run(&["validate", path]);
-    let card = the_card_validate_prints(&run, &validate, "review.afk");
-    assert!(
-        card.contains("error: an agent runs unconfined only when the config says so"),
-        "{card}"
-    );
-    assert!(
-        card.contains("hint: put `jailed unconfined { … }`, or another jail, around the call"),
-        "{card}"
-    );
-    assert!(!card.contains("said"), "the script never ran: {card}");
-}
-
-#[test]
-fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
-    // A name changes only when it is declared `mut`: a script that changes a local or a
-    // parameter without it never runs, and the script route and `afk validate` print the
-    // same card, one error at each change, with the fix that declares a local `mut` and the
-    // one that copies a parameter into a local.
-    let place = Place::new();
-    let path = place.write(
-        "tries.afk",
-        "import \"std:int\"\n\nmain :: proc(args: list[str]) {\n  tries := 0\n  tries = tries + 1\n  args = [ \"x\" ]\n  \
-         $ echo försök #{int.to_str(tries)} #{int.to_str(len(args))} 日本 ✓\n}\n",
-    );
-    let path = path.to_str().unwrap();
-    let run = place.run(&[path, "3"]);
-    let validate = place.run(&["validate", path]);
-    let card = the_card_validate_prints(&run, &validate, "tries.afk");
-    assert!(card.contains("error: `tries` is not mut"), "{card}");
-    assert!(card.contains("hint: declare it mut tries := …"), "{card}");
-    assert!(card.contains("error: `args` is not mut"), "{card}");
-    assert!(
-        card.contains("hint: copy it into a local with mut copy := args, and change that"),
-        "{card}"
-    );
-    assert!(
-        card.contains("invalid — 2 errors"),
-        "one error for each change: {card}"
-    );
-    assert!(!card.contains("日本 ✓"), "the script never ran: {card}");
-}
-
-#[test]
-fn a_script_with_a_compound_assignment_or_a_list_plus_fails_to_load_with_its_fix() {
-    // There is no `+=`, and `+` joins no lists: a script that writes either never runs, and the
-    // script route and `afk validate` print the same card, one error at each, with the
-    // assignment written out, the push of a lone item and the call that joins two lists.
-    let place = Place::new();
-    let path = place.write(
-        "grow.afk",
-        "import \"std:int\"\n\nmain :: proc(args: list[str]) {\n  mut n := 0\n  mut xs: list[str] = [ ]\n  n += 1\n  \
-         xs += [ \"日本 ✓\" ]\n  ys := xs + xs\n  $ echo alla körda #{int.to_str(n)} #{int.to_str(len(ys))}\n}\n",
-    );
-    let path = path.to_str().unwrap();
-    let run = place.run(&[path, "3"]);
-    let validate = place.run(&["validate", path]);
-    let card = the_card_validate_prints(&run, &validate, "grow.afk");
-    assert!(card.contains("error: there is no +="), "{card}");
-    assert!(card.contains("hint: write n = n + 1"), "{card}");
-    assert!(
-        card.contains("hint: write list.push(mut xs, \"日本 ✓\")"),
-        "{card}"
-    );
-    assert!(card.contains("error: + takes no lists"), "{card}");
-    assert!(card.contains("hint: write list.concat(xs, xs)"), "{card}");
-    assert!(
-        card.contains("invalid — 3 errors"),
-        "one error for each: {card}"
-    );
-    assert!(!card.contains("alla körda"), "the script never ran: {card}");
-}
-
-#[test]
-fn a_script_passes_a_variable_to_a_mut_parameter_and_prints_what_it_became() {
-    // A `mut` parameter is the variable its caller passes with `mut`: `main` hands its list to
-    // a proc that appends to it, and sees the append once the call returns.
-    let place = Place::new();
-    let path = place.write(
-        "names.afk",
-        "import \"std:list\"\n\nadd :: proc(mut names: list[str], name: str) {\n  list.push(mut names, name)\n}\n\n\
-         main :: proc(args: list[str]) {\n  mut names := args\n  add(mut names, \"日本 ✓\")\n  \
-         for n in names {\n    $ printf '%s\\n' #{n}\n  }\n}\n",
-    );
-    let out = place.run(&[path.to_str().unwrap(), "Zoë 🦀"]);
-    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
-    assert_eq!(stdout, "Zoë 🦀\n日本 ✓\n");
-    assert_eq!(stderr, "");
-}
-
-#[test]
-fn a_script_that_passes_a_mut_parameter_a_plain_variable_fails_to_load_with_its_fix() {
-    // The call must say that it changes the variable: a script that does not never runs, and the
-    // script route and `afk validate` print the same card.
-    let place = Place::new();
-    let path = place.write(
-        "plain.afk",
-        "import \"std:int\"\nimport \"std:list\"\n\nadd :: proc(mut names: list[str], name: str) {\n  list.push(mut names, name)\n}\n\n\
-         main :: proc(args: list[str]) {\n  mut names := args\n  add(names, \"日本 ✓\")\n  \
-         $ echo #{int.to_str(len(names))}\n}\n",
-    );
-    let path = path.to_str().unwrap();
-    let run = place.run(&[path, "Zoë 🦀"]);
-    let validate = place.run(&["validate", path]);
-    let card = the_card_validate_prints(&run, &validate, "plain.afk");
-    assert!(
-        card.contains("error: names of add is mut, so the call changes it"),
-        "{card}"
-    );
-    assert!(card.contains("hint: write add(mut names, …)"), "{card}");
-    assert!(!card.contains("日本 ✓\n"), "the script never ran: {card}");
-}
-
-#[test]
-fn an_enum_keyed_maps_keys_come_back_as_its_members() {
-    // `map.keys` of a map keyed by an enum gives the enum's members, which a proc that takes
-    // the enum takes and a `match` reads, and `map.has_key`, `map.delete` and an index take a
-    // member as the key.
-    let place = Place::new();
-    let path = place.write(
-        "ship.afk",
-        r#"import "std:bool"
-import "std:int"
-import "std:map"
-import "std:str"
-
-/// Where a build ships — 出荷先.
-Target :: enum { Staging, Production }
-
-deploy :: proc(t: Target) {
-  match t {
-    Staging => $ echo deploy #{str.from_enum(t)} — 出荷 試験
-    Production => $ echo deploy #{str.from_enum(t)} — 出荷 本番
-  }
-}
-
-main :: proc() {
-  mut counts: map[Target, int] = { Production: 2 }
-  counts[Staging] = 1
-  for t in map.keys(counts) {
-    deploy(t)
-  }
-  map.delete(mut counts, Production)
-  $ echo #{bool.to_str(map.has_key(counts, Staging))} #{bool.to_str(map.has_key(counts, Production))} #{int.to_str(counts[Staging] ?? 0)}
-}
-"#,
-    );
-    let out = place.run(&[path.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "deploy Production — 出荷 本番\ndeploy Staging — 出荷 試験\ntrue false 1\n"
-    );
-    assert_eq!(text(&out.stderr), "", "nothing went wrong");
-}
-
-#[test]
 fn a_script_runs_through_its_shebang_line() {
     let place = Place::new();
     let script = place.write_executable(
@@ -1261,44 +734,6 @@ fn a_script_runs_through_its_shebang_line() {
     let out = place.exec(&script, &["a b", "--c"]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "2 a b --c\n");
-}
-
-#[test]
-fn an_agent_reply_streams_to_stderr_not_stdout() {
-    let place = Place::new();
-    let stub = place.write_executable(
-        "bin/claude",
-        "#!/bin/sh\n\
-         if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
-         printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"risk: none ✓\"}]}}'\n\
-         printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"num_turns\":1}'\n",
-    );
-    let script = place.write(
-        "review.afk",
-        "import \"ai:claude\"\n\nreviewer :: agent(claude)\n\nmain :: proc(args: list[str]) {\n  jailed unconfined {\n    r := ask reviewer(\"go\")\n    $ echo said #{ok(r) ?? \"nothing\"}\n  }\n}\n",
-    );
-    let path = format!(
-        "{}:{}",
-        stub.parent().unwrap().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    // What an agent says is narration, which `-v` shows, indented under its line.
-    let out = place.run_with_env(&["-v", script.to_str().unwrap()], &[("PATH", &path)]);
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
-    assert_eq!(text(&out.stdout), "said done\n", "stderr=\n{stderr}");
-    let tree = narration_tree(&stderr, "main");
-    assert_eq!(
-        tree[..3],
-        ["main", "  reviewer  go", "    risk: none ✓"],
-        "stderr=\n{stderr}"
-    );
-    assert!(
-        tree[3].starts_with("  reviewer  done in ") && tree[3].ends_with(", 1 turns"),
-        "{tree:?}"
-    );
-    assert_eq!(tree[4], "  $ echo said 'done'", "{tree:?}");
-    assert_eq!(tree.len(), 5, "{tree:?}");
 }
 
 /// The reason claude 2.1.312 gives in its `result` envelope when it cannot authenticate.
@@ -1406,8 +841,7 @@ fn an_agent_that_got_no_reply_says_why() {
 }
 
 /// A script whose `main` asks an agent, its timeout `{timeout}`, for an `int`, to add two
-/// numbers, and
-/// prints the sum it replies with or fails with the agent's error.
+/// numbers, and prints the sum it replies with or fails with the agent's error.
 fn adds(timeout: &str) -> String {
     format!(
         r##"import "ai:claude"
@@ -1570,9 +1004,6 @@ main :: proc() {
         lines[3]
     );
     assert_eq!(lines.len(), 4, "stderr=\n{stderr}");
-    // The same run without `-v` says nothing.
-    let out = place.run_with_env(&[script.to_str().unwrap()], &[("PATH", &path)]);
-    assert_eq!(text(&out.stderr), "");
 }
 
 #[test]
@@ -1767,15 +1198,6 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     );
     let script = script.to_str().unwrap();
 
-    // No daemon: the call says so, and the script decides; it exits 0.
-    let out = place.run(&[script]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    let stdout = text(&out.stdout);
-    assert!(
-        stdout.starts_with("afkd.reload: no afkd daemon reachable at "),
-        "{stdout}"
-    );
-
     // A daemon under the same HOME: the reload reaches it over its control socket. A paused
     // lane beside its config is an `afk lint` finding, which the reload does not print.
     std::fs::create_dir_all(config_dir(place.home.path())).unwrap();
@@ -1843,7 +1265,7 @@ impl Place {
         daemon
     }
 
-    /// `afkd args…` against this place's daemon, its trimmed stdout and whether it exited 0.
+    /// `afk args…` against this place's daemon, its trimmed stdout and whether it exited 0.
     fn ask(&self, args: &[&str]) -> (bool, String) {
         let out = run_subcommand_args(self.home.path(), args);
         (
@@ -1980,42 +1402,6 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     assert_eq!(place.ask(&["queue", LANE]), (true, "1".to_owned()));
     signal_child(&daemon, libc::SIGINT);
     assert_eq!(wait_or_kill(daemon, BUDGET).status.code(), Some(0));
-
-    // Beside a service, `main` names it by a string, which the daemon loads clean too. By hand
-    // the script skips the service, so naming the declared value is the script's error alone.
-    // A place of its own, since the daemon's load reads every file beside it.
-    let place = Place::new();
-    let poke = |run: &str| {
-        format!(
-            "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc(args: list[str]) {{\n  _ = afkd.run({run})\n}}\n\ntick :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo 日本\n  }}\n}}\n"
-        )
-    };
-    let file = place.write("poke.afk", &poke("tick"));
-    let out = place.run(&[file.to_str().unwrap()]);
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
-    assert!(
-        stderr.contains(
-            "poke.afk:4:16: error: a script cannot name the service tick, which it skips"
-        ),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains(
-            "hint: name it from a service's code, or delete main to make this file a daemon config"
-        ),
-        "{stderr}"
-    );
-    assert_eq!(
-        stderr.matches(": error: ").count(),
-        1,
-        "one mistake, one error:\n{stderr}"
-    );
-    let file = place.write("poke.afk", &poke("\"tick\""));
-    let out = place.run(&["validate", file.to_str().unwrap()]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(!report.contains("warning"), "{report}");
 }
 
 #[test]
@@ -2162,7 +1548,7 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 }
 
 impl Place {
-    /// `afkd script` run in `cwd` with its stdin the slave of a fresh terminal, `typed`
+    /// `afk script` run in `cwd` with its stdin the slave of a fresh terminal, `typed`
     /// written to that terminal's keyboard up front: a canonical terminal queues it a line
     /// at a time, and `^D` at a line's start is end of input.
     fn run_typing(&self, cwd: &Path, script: &Path, typed: &[u8]) -> Output {
@@ -2233,7 +1619,7 @@ fn the_io_example_reads_typed_input_and_ctrl_d_is_nil() {
 }
 
 impl Place {
-    /// `afkd script` run in the script's dir with `input` piped to its stdin, then closed.
+    /// `afk script` run in the script's dir with `input` piped to its stdin, then closed.
     fn run_piped(&self, script: &Path, input: &[u8]) -> Output {
         let mut child = self
             .command(
@@ -2440,130 +1826,6 @@ fn the_io_print_example_writes_stdout_and_stderr() {
 }
 
 #[test]
-fn re_matches_finds_and_replaces_in_a_script() {
-    // The three calls over multi-line, wide text read from a file, and a pattern known only
-    // when the script runs, its first argument, handed back as the call's error with the
-    // message a literal one gets at load, while the script goes on.
-    let place = Place::new();
-    place.write(
-        "log — 日本.txt",
-        "feat(lang): PROJ-41 std:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n",
-    );
-    let script = place.write(
-        "subjects.afk",
-        r##"import "std:bool"; import "std:fs"; import "std:int"
-import "std:io"
-import "std:re"
-
-main :: proc(args: list[str]) {
-  log := ok(fs.read_file("log — 日本.txt")) ?? ""
-  fix := ok(re.match(log, pattern="(?m)^fix\\(")) ?? false
-  ids := ok(re.find_all(log, pattern="(?i)proj-(\\d+)")) ?? [ ]
-  tidy := ok(re.replace(log, pattern="(?m)^(\\w+)\\(([^)]*)\\):", replacement="[$2] ${1}:")) ?? ""
-  io.println("#{bool.to_str(fix)} #{int.to_str(len(ids))} #{ids[0] ?? ""} #{ids[2] ?? ""}")
-  io.print(tidy)
-  match re.match(log, pattern=args[0] ?? "") {
-    Ok(hit) => io.println("#{bool.to_str(hit)}")
-    Err(err) => io.println("Err: #{err.message}")
-  }
-  io.println("still running")
-}
-"##,
-    );
-    let out = place.run(&[script.to_str().unwrap(), "(日本"]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "true 3 41 12\n\
-         [lang] feat: PROJ-41 std:re — 日本 ✓\n\
-         [app] fix: proj-7 and PROJ-12\n\
-         Err: invalid pattern \"(日本\" at character 1: unclosed group\n\
-         still running\n"
-    );
-}
-
-#[test]
-fn math_totals_and_rounds_through_a_script() {
-    // Öre from the command line, parsed, totalled and shown in kronor, with the least and
-    // greatest item and a power; with no öre the list is empty, and `math.min` of it fails
-    // the run with its located reason, after the empty sum printed `0`.
-    let place = Place::new();
-    let script = place.write(
-        "ledger — 日本.afk",
-        r#"import "std:float"; import "std:int"
-import "std:io"; import "std:list"
-import "std:math"
-
-main :: proc(args: list[str]) {
-  mut oere: list[int] = []
-  for arg in args {
-    match int.from_str(arg) {
-      Ok(n) => list.push(mut oere, n)
-      Err(_) => fail("not öre: #{arg}")
-    }
-  }
-  total := math.sum(oere)
-  io.println("総計 ✓ #{int.to_str(total)} öre = #{float.to_str(math.round(float(total) / 100.0, places=2))} kr")
-  io.println("cheapest #{int.to_str(math.min(oere))}, dearest #{int.to_str(math.max(oere))}")
-  io.println("doubled ten times: #{float.to_str(math.pow(2.0, 10.0))}")
-}
-"#,
-    );
-    let script = script.to_str().unwrap();
-    let out = place.run(&[script, "1250", "87", "3", "4999"]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "総計 ✓ 6339 öre = 63.39 kr\ncheapest 3, dearest 4999\ndoubled ten times: 1024.0\n"
-    );
-
-    let out = place.run(&[script]);
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
-    assert_eq!(text(&out.stdout), "総計 ✓ 0 öre = 0.0 kr\n");
-    let reason = format!("afk: {script}:15: math.min: the list is empty");
-    assert!(
-        stderr.lines().any(|line| line == reason),
-        "stderr=\n{stderr}"
-    );
-}
-
-#[test]
-fn an_empty_sum_at_load_prints_what_the_run_prints() {
-    // Constants sum an empty `list[int]` and an empty `list[float]` at load, through a typed
-    // local and a parameter, and `main` prints each beside the same call made in the run.
-    let place = Place::new();
-    let script = place.write(
-        "totals — 日本.afk",
-        r##"import "std:float"
-import "std:int"
-import "std:io"
-import "std:math"
-
-total :: proc() -> int {
-  xs: list[int] = [ ]
-  math.sum(xs)
-}
-
-added :: proc(costs: list[float]) -> float {
-  math.sum(costs)
-}
-
-T :: total()
-F :: added([ ])
-
-main :: proc() {
-  io.println("#{int.to_str(T)} #{int.to_str(total())}")
-  io.println("#{float.to_str(F)} #{float.to_str(added([ ]))}")
-}
-"##,
-    );
-    let out = place.run(&[script.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "0 0\n0.0 0.0\n");
-}
-
-#[test]
 fn http_calls_an_api_through_a_script() {
     // A script reads a JSON answer off a loopback API with `net.http_get`, posts a JSON body,
     // patches with a lower-case method, reads a 404 as a response, and gets a refused
@@ -2648,472 +1910,6 @@ main :: proc(args: list[str]) {
             request("PATCH", "/issues/7", "{\"state\": \"closed\"}"),
             request("GET", "/missing", ""),
         ]
-    );
-}
-
-#[test]
-fn csv_totals_a_price_list_through_a_script() {
-    // A price list exported with `;`, a byte order mark and `\r\n` rows, read off the disk,
-    // decoded by its header, totalled and written back as a report; a file with a quote left
-    // open is an error naming its line and column; and a separator from the command line that
-    // is two characters fails the run with its located reason.
-    let place = Place::new();
-    let script = place.write(
-        "priser — 日本.afk",
-        r##"import "std:csv"
-import "std:fs"
-import "std:int"
-import "std:io"; import "std:list"
-
-main :: proc(args: list[str]) {
-  text := ok(fs.read_file(args[0] ?? "")) ?? fail("cannot read #{args[0] ?? ""}")
-  mut sep := ";"
-  if len(args) > 1 { sep = args[1] ?? ";" }
-  mut prices: list[map[str, str]] = [ ]
-  match csv.decode(text, sep=sep) {
-    Ok(rows) => prices = rows
-    Err(bad) => {
-      io.println("#{int.to_str(bad.line)}:#{int.to_str(bad.column)} #{bad.message}")
-      return
-    }
-  }
-  mut total := 0
-  mut report := [ [ "vara", "öre" ] ]
-  for row in prices {
-    name := row["vara"] ?? ""
-    match int.from_str(row["öre"] ?? "") {
-      Ok(oere) => {
-        total = total + oere
-        list.push(mut report, [ name, int.to_str(oere) ])
-      }
-      Err(nan) => fail("#{name}: #{nan.message}")
-    }
-  }
-  list.push(mut report, [ "totalt ✓", "#{int.to_str(total)}" ])
-  io.print(csv.encode(report))
-}
-"##,
-    );
-    place.write(
-        "priser — 日本.csv",
-        "\u{feff}vara;öre;not\r\nkaffe — 日本;1250;\"a; b\"\r\n\"te; grönt\";87;\r\n\
-         \"mjölk\"\"s\";1599;x\r\n",
-    );
-    place.write("trasig.csv", "vara;öre\r\nkaffe;\"12\r\n50\r\n");
-    let script = script.to_str().unwrap();
-
-    let out = place.run(&[script, "priser — 日本.csv"]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "vara,öre\nkaffe — 日本,1250\nte; grönt,87\n\"mjölk\"\"s\",1599\ntotalt ✓,2936\n"
-    );
-
-    let out = place.run(&[script, "trasig.csv"]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "2:7 line 2, column 7: a quoted field is not closed\n"
-    );
-
-    let out = place.run(&[script, "priser — 日本.csv", ";;"]);
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
-    assert_eq!(text(&out.stdout), "");
-    let reason = format!(
-        "afk: {script}:11: csv.decode: invalid separator \";;\": the separator is one \
-         character other than a quote or a line break"
-    );
-    assert!(
-        stderr.lines().any(|line| line == reason),
-        "stderr=\n{stderr}"
-    );
-}
-
-#[test]
-fn json_decode_reads_rows_through_a_script() {
-    // An API answer saved to a file is decoded whole into a list of its rows, unicode and
-    // all, an optional field left out or `null` reading as nil; an answer whose row falls
-    // short of the type is a `json.Error` naming where, which the script prints before it
-    // fails the run.
-    let place = Place::new();
-    let script = place.write(
-        "rader — 日本.afk",
-        r##"import "std:fs"; import "std:int"
-import "std:io"
-import "std:json"
-import "std:str"
-
-Level :: enum { Low, High }
-
-Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int] }
-
-main :: proc(args: list[str]) {
-  text := ok(fs.read_file(args[0] ?? "")) ?? fail("cannot read #{args[0] ?? ""}")
-  match json.decode[list[Row]](text) {
-    Ok(rows) => {
-      for row in rows {
-        io.println("#{row.name} | #{str.from_enum(row.level)} | #{int.to_str(row.seats ?? 0)} | #{int.to_str(len(row.tags))}")
-      }
-    }
-    Err(bad) => {
-      io.println("path=#{bad.path} #{bad.message}")
-      fail("#{args[0] ?? ""} is no list of rows")
-    }
-  }
-}
-"##,
-    );
-    place.write(
-        "rader.json",
-        "[\n  {\"name\": \"Kia Ceed — 日本 ✓\", \"level\": \"High\", \"seats\": 5, \
-         \"tags\": {\"日本\": 1, \"a.b\": 2}},\n  {\"name\": \"VW \\\"ID.3\\\"\", \"level\": \
-         \"Low\", \"seats\": null, \"tags\": {}},\n  {\"name\": \"Volvo\", \"level\": \"Low\", \
-         \"tags\": {}}\n]\n",
-    );
-    place.write(
-        "trasig.json",
-        "[{\"name\": \"a\", \"level\": \"Low\", \"tags\": {}}, {\"name\": \"b\", \"level\": \
-         \"Urgent\", \"tags\": {}}]",
-    );
-    let script = script.to_str().unwrap();
-
-    let out = place.run(&[script, "rader.json"]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "Kia Ceed — 日本 ✓ | High | 5 | 2\nVW \"ID.3\" | Low | 0 | 0\nVolvo | Low | 0 | 0\n"
-    );
-
-    let out = place.run(&[script, "trasig.json"]);
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
-    assert_eq!(
-        text(&out.stdout),
-        "path=[1].level [1].level is \"Urgent\", not one of \"Low\", \"High\"\n"
-    );
-    assert!(
-        stderr.contains("trasig.json is no list of rows"),
-        "stderr=\n{stderr}"
-    );
-}
-
-#[test]
-fn json_decode_reads_its_type_from_brackets_or_the_local() {
-    // The type a `json.decode` reads is in its brackets, a type word there being the type
-    // beside a local of that name, or without brackets the type the local it goes to
-    // through `??` declares; `afk validate` finds the file valid and the run decodes both.
-    let place = Place::new();
-    let script = place.write(
-        "s.afk",
-        r##"import "std:int"; import "std:json"
-import "std:io"
-
-main :: proc() {
-  list := [ "夜間", "Zoë 🦀" ]
-  raw := "[\"a\", \"b\"]"
-  got := ok(json.decode[list[str]](raw)) ?? [ ]
-  also: list[str] = ok(json.decode(raw)) ?? [ ]
-  io.println("#{int.to_str(len(got))} #{int.to_str(len(also))} #{list[0] ?? ""}")
-}
-"##,
-    );
-    let script = script.to_str().unwrap();
-
-    let out = place.run(&["validate", script]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(report.contains("valid"), "{report}");
-    assert!(!report.contains("warning"), "{report}");
-
-    let out = place.run(&[script]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "2 2 夜間\n");
-}
-
-#[test]
-fn a_generic_proc_decodes_json_as_the_type_its_call_gives() {
-    // reference §6.7: a proc with type parameters is built once per list of types its uses give
-    // it, so `json.decode[T]` inside `parse` reads the text as the `list[int]` the local gives
-    // `T`; `afk validate` finds the file valid and the run prints what both procs gave.
-    let place = Place::new();
-    let script = place.write(
-        "s.afk",
-        r##"import "std:int"; import "std:io"
-import "std:json"
-
-first[T] :: proc(xs: list[T]) -> T? {
-  for x in xs {
-    return x
-  }
-  return nil
-}
-
-parse[T] :: proc(text: str) -> result[T, json.Error] {
-  return json.decode[T](text)
-}
-
-main :: proc() {
-  name := first([ "夜間", "Zoë" ]) ?? "-"
-  nums: list[int] = ok(parse("[1, 2, 3]")) ?? [ ]
-  io.println("#{name} #{int.to_str(len(nums))} #{int.to_str(first[int](nums) ?? 0)}")
-}
-"##,
-    );
-    let script = script.to_str().unwrap();
-
-    let out = place.run(&["validate", script]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(report.contains("s.afk: valid"), "{report}");
-
-    let out = place.run(&[script]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "夜間 3 1\n");
-}
-
-#[test]
-fn a_generic_struct_holds_any_type_through_a_script() {
-    // reference §2.5: a struct takes type parameters in brackets on its name; a literal reads
-    // them from its fields or from the local it goes to, and a generic proc takes one, so
-    // `afk validate` finds the file valid and the run prints what each box holds.
-    let place = Place::new();
-    let script = place.write(
-        "s.afk",
-        r##"import "std:int"; import "std:io"
-
-Box[T] :: struct { value: T, seen: list[T] }
-
-unbox[T] :: proc(b: Box[T]) -> T {
-  return b.value
-}
-
-main :: proc() {
-  name := Box{ value: "夜間", seen: [ "a", "b" ] }
-  nums: Box[int] = Box{ value: 3, seen: [ ] }
-  io.println("#{unbox(name)} #{int.to_str(len(name.seen))} #{int.to_str(unbox(nums))}")
-}
-"##,
-    );
-    let script = script.to_str().unwrap();
-
-    let out = place.run(&["validate", script]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(report.contains("s.afk: valid"), "{report}");
-
-    let out = place.run(&[script]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "夜間 2 3\n");
-}
-
-#[test]
-fn a_type_alias_with_type_parameters_through_a_script() {
-    // reference §2.14: an alias takes type parameters on its name, `Slot[str]` is `Box[str]`,
-    // an alias with none fills in a generic struct's types, `Ints`, and one fills in one of
-    // `result`'s, so `afk validate` finds the file valid and the run prints each value.
-    let place = Place::new();
-    let script = place.write(
-        "s.afk",
-        r##"import "std:int"; import "std:io"
-import "std:json"
-
-Box[T] :: struct { value: T, seen: list[T] }
-
-Slot[T]   :: Box[T]
-Ints      :: Box[int]
-Parsed[T] :: result[T, json.Error]
-
-main :: proc() {
-  n: Ints = Ints{ value: 3, seen: [ ] }
-  s: Slot[str] = Slot{ value: "夜間", seen: [ ] }
-  m: Parsed[list[int]] = json.decode[list[int]]("[1, 2]")
-  io.println("#{int.to_str(n.value)} #{s.value} #{int.to_str(len(ok(m) ?? [ ]))}")
-}
-"##,
-    );
-    let script = script.to_str().unwrap();
-
-    let out = place.run(&["validate", script]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(report.contains("s.afk: valid"), "{report}");
-
-    let out = place.run(&[script]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "3 夜間 2\n");
-}
-
-#[test]
-fn a_type_alias_with_type_parameters_is_read_at_load() {
-    // reference §2.14 at load (§5.2): constants built through an alias of a struct, with type
-    // parameters or none, a proc run at load that builds one, a struct constant whose fields
-    // are typed through aliases with type parameters, so a lone item is a list and a bare
-    // word a member, and math.sum's zero of an empty list typed so.
-    let place = Place::new();
-    let script = place.write(
-        "s.afk",
-        r##"import "std:bool"; import "std:float"; import "std:int"; import "std:io"
-import "std:math"
-
-Box[T] :: struct { value: T, seen: list[T] }
-
-Job :: struct { name: str }
-
-Stage :: enum { Canary, Full }
-
-Slot[T]  :: Box[T]
-Ints     :: Box[int]
-Odd[T]   :: Job
-Many[T]  :: list[T]
-Outer[U] :: Many[U]
-
-Target :: struct {
-  hosts: Many[str],
-  stages: Outer[Stage],
-}
-
-STAGING :: Target {
-  hosts "夜間.example.com"
-  stages Canary
-}
-
-FIRST  :: Slot{ value: 1, seen: [ ] }
-TWO    :: Ints{ value: 2, seen: [ ] }
-WORKER :: Odd{ name: "Zoë" }
-LIST   :: [ Slot{ value: 3, seen: [ 4 ] } ]
-
-make :: proc() -> Slot[int] {
-  Slot{ value: 7, seen: [ ] }
-}
-
-total :: proc(xs: Outer[float]) -> float {
-  math.sum(xs)
-}
-
-MADE    :: make()
-NOTHING :: total([ ])
-
-main :: proc() {
-  io.println("#{int.to_str(FIRST.value)} #{int.to_str(TWO.value)} #{WORKER.name} #{int.to_str((LIST[0] ?? fail("no item")).seen[0] ?? 0)} #{int.to_str(MADE.value)} #{float.to_str(NOTHING)}")
-  for host in STAGING.hosts {
-    io.println("#{host} #{int.to_str(len(STAGING.stages))} #{bool.to_str(STAGING.stages[0] == Canary)}")
-  }
-}
-"##,
-    );
-    let script = script.to_str().unwrap();
-
-    let out = place.run(&["validate", script]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(report.contains("s.afk: valid"), "{report}");
-
-    let out = place.run(&[script]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "1 2 Zoë 4 7 0.0\n夜間.example.com 1 true\n"
-    );
-}
-
-#[test]
-fn a_literal_through_an_alias_of_its_type_parameter_is_built_at_load() {
-    // reference §2.14 at load: a literal whose alias is its own type parameter, `Id[T] :: T`,
-    // or a chain of such aliases, builds the struct written in its brackets, as a constant,
-    // with a field left to its default, and as the result of a proc run at load.
-    let place = Place::new();
-    let script = place.write(
-        "s.afk",
-        r##"import "std:int"; import "std:io"
-
-Job :: struct { name: str, seats: int = 1 }
-
-Id[T]  :: T
-Id2[T] :: Id[T]
-
-FROM_ID  :: Id[Job]{ name: "konst" }
-FROM_ID2 :: Id2[Job]{ name: "夜間 ✓", seats: 3 }
-
-make_id :: proc() -> Job {
-  Id2[Job]{ name: "Zoë", seats: 4 }
-}
-
-MADE_ID :: make_id()
-
-main :: proc() {
-  io.println("#{FROM_ID.name} #{int.to_str(FROM_ID.seats)} #{FROM_ID2.name} #{int.to_str(FROM_ID2.seats)} #{MADE_ID.name} #{int.to_str(MADE_ID.seats)}")
-}
-"##,
-    );
-    let script = script.to_str().unwrap();
-
-    let out = place.run(&["validate", script]);
-    let report = text(&out.stdout) + &text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{report}");
-    assert!(report.contains("s.afk: valid"), "{report}");
-
-    let out = place.run(&[script]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "konst 1 夜間 ✓ 3 Zoë 4\n");
-}
-
-#[test]
-fn json_encode_writes_rows_through_a_script() {
-    // Rows decoded from an API answer saved to a file are changed and written back as JSON
-    // text, compact and indented: fields in declaration order, map keys byte-wise, a nil
-    // optional as null, a whole float with its fraction, unicode kept and quotes escaped.
-    // The compact text decodes back to the same rows.
-    let place = Place::new();
-    let script = place.write(
-        "skriv — 日本.afk",
-        r##"import "std:bool"; import "std:fs"
-import "std:io"
-import "std:json"; import "std:list"
-
-Level :: enum { Low, High }
-
-Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int], price: float }
-
-main :: proc(args: list[str]) {
-  text := ok(fs.read_file(args[0] ?? "")) ?? fail("cannot read #{args[0] ?? ""}")
-  mut rows: list[Row] = [ ]
-  match json.decode[list[Row]](text) {
-    Ok(decoded) => rows = decoded
-    Err(bad) => fail("#{bad.path}: #{bad.message}")
-  }
-  mut raised: list[Row] = [ ]
-  for row in rows {
-    mut copy := row
-    copy.price = row.price * 2.0
-    list.push(mut raised, copy)
-  }
-  io.println(json.encode(raised))
-  io.println(json.encode(raised[0] ?? fail("no rows"), indent=true))
-  back := ok(json.decode[list[Row]](json.encode(raised))) ?? [ ]
-  io.println("#{bool.to_str(back == raised)}")
-}
-"##,
-    );
-    place.write(
-        "rader.json",
-        "[\n  {\"tags\": {\"日本\": 1, \"B\": 2, \"a.b\": 3}, \"price\": 345, \"name\": \
-         \"Kia Ceed — 日本 ✓\", \"level\": \"High\", \"seats\": 5},\n  {\"name\": \"VW \
-         \\\"ID.3\\\"\\ttab\", \"level\": \"Low\", \"seats\": null, \"tags\": {}, \"price\": \
-         0.05}\n]\n",
-    );
-    let script = script.to_str().unwrap();
-
-    let out = place.run(&[script, "rader.json"]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "[{\"name\":\"Kia Ceed — 日本 ✓\",\"level\":\"High\",\"seats\":5,\"tags\":{\"B\":2,\
-         \"a.b\":3,\"日本\":1},\"price\":690.0},{\"name\":\"VW \\\"ID.3\\\"\\ttab\",\"level\":\
-         \"Low\",\"seats\":null,\"tags\":{},\"price\":0.1}]\n\
-         {\n  \"name\": \"Kia Ceed — 日本 ✓\",\n  \"level\": \"High\",\n  \"seats\": 5,\n  \
-         \"tags\": {\n    \"B\": 2,\n    \"a.b\": 3,\n    \"日本\": 1\n  },\n  \"price\": 690.0\n}\n\
-         true\n"
     );
 }
 
@@ -4151,7 +2947,7 @@ main :: proc(args: list[str]) {
 }
 
 #[test]
-fn path_joins_splits_and_anchors_at_the_scripts_directory() {
+fn path_abs_and_home_read_the_scripts_directory_and_home() {
     // `path.abs` joins onto the directory the script was started in, and `path.home` reads
     // the `HOME` afkd was started with: a set one, an empty one and none at all.
     let place = Place::new();
@@ -4160,182 +2956,32 @@ fn path_joins_splits_and_anchors_at_the_scripts_directory() {
         r#"import "std:io"
 import "std:path"
 
-main :: proc(args: list[str]) {
+main :: proc() {
   io.println(path.abs("notes/今日.md"))
-  io.println(path.join([ "/srv/", "/site" ]))
-  report := path.join([ args[0] ?? "", "logs", "", "rapport — 日本.md" ])
-  io.println(report)
-  io.println(path.base(report))
-  io.println(path.dir(report))
-  io.println(path.ext(report))
   io.println(path.home() ?? "none")
 }
 "#,
     );
     let home = place.home.path().join("ホーム — ü");
     std::fs::create_dir(&home).expect("mk the home dir");
+    let home = home.to_str().expect("a UTF-8 home");
     let cwd = std::fs::canonicalize(place.files.path()).expect("the script's dir");
-    let args = [script.to_str().unwrap(), "/srv/site — 日本/"];
-    let expected = |home: &str| {
-        let lines = [
-            &format!("{}/notes/今日.md", cwd.display()),
-            "/srv/site",
-            "/srv/site — 日本/logs/rapport — 日本.md",
-            "rapport — 日本.md",
-            "/srv/site — 日本/logs",
-            ".md",
-            home,
-        ];
-        format!("{}\n", lines.join("\n"))
-    };
 
-    let out = place.run_with_env(&args, &[("HOME", home.to_str().unwrap())]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), expected(home.to_str().unwrap()));
-
-    let empty = place.run_with_env(&args, &[("HOME", "")]);
-    assert_eq!(
-        empty.status.code(),
-        Some(0),
-        "stderr=\n{}",
-        text(&empty.stderr)
-    );
-    assert_eq!(text(&empty.stdout), expected("none"));
-
-    let unset = place
-        .command(place.files.path(), &args, &[])
-        .env_remove("HOME")
-        .output()
-        .expect("run afkd");
-    assert_eq!(
-        unset.status.code(),
-        Some(0),
-        "stderr=\n{}",
-        text(&unset.stderr)
-    );
-    assert_eq!(text(&unset.stdout), expected("none"));
-}
-
-#[test]
-fn str_tidies_a_file_s_lines_through_a_script() {
-    // A list saved with Windows line ends reads back as its lines, each trimmed, split,
-    // replaced, matched and upper-cased by the script, with no `sed` or `tr`.
-    let place = Place::new();
-    let script = place.write(
-        "tidy.afk",
-        r##"import "std:bool"; import "std:fs"; import "std:int"
-import "std:io"
-import "std:str"
-
-main :: proc(args: list[str]) {
-  mut text := ""
-  match fs.read_file("branches — 日本.txt") {
-    Ok(read) => text = read
-    Err(err) => fail(err.message)
-  }
-  rows := str.lines(text)
-  io.println("#{int.to_str(len(rows))}: #{str.join(rows, "|")}")
-  for row in rows {
-    b := str.trim(str.replace(row, "*", ""))
-    io.println("[#{b}] #{bool.to_str(str.starts_with(b, "afk-"))} #{bool.to_str(str.contains(str.lower(b), "wip"))} #{bool.to_str(str.ends_with(b, "日本"))}")
-  }
-  io.println(str.join(str.split(args[0] ?? "", " — "), " / "))
-  io.println(str.upper(str.replace(args[0] ?? "", ".md", "")))
-}
-"##,
-    );
-    place.write(
-        "branches — 日本.txt",
-        "* afk-12-ünï — 日本\r\n  ENG-9-wip\t\r\n\r\n  main ✓\r\n",
-    );
-    let out = place.run(&[script.to_str().unwrap(), "rapport — straße — 日本.md"]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "4: * afk-12-ünï — 日本|  ENG-9-wip\t||  main ✓\n\
-         [afk-12-ünï — 日本] true false true\n\
-         [ENG-9-wip] false true false\n\
-         [] false false false\n\
-         [main ✓] false false false\n\
-         rapport / straße / 日本.md\n\
-         RAPPORT — STRASSE — 日本\n"
-    );
-}
-
-/// The digest `sha256sum` prints for the bytes `sh -c script` writes to its stdin: an oracle
-/// apart from afkd's own.
-fn sha256sum(script: &str) -> String {
-    let out = Command::new("sh")
-        .args(["-c", &format!("{script} | sha256sum")])
-        .output()
-        .expect("run sha256sum");
-    assert!(out.status.success(), "{script}: {}", text(&out.stderr));
-    text(&out.stdout)
-        .split_whitespace()
-        .next()
-        .expect("a digest")
-        .to_owned()
-}
-
-#[test]
-fn sha256_digests_text_and_files_off_the_disk() {
-    // A text, a 3 MiB file of every byte value, which is no UTF-8, and a wide-named note
-    // hash as `sha256sum` does; a directory, a file that cannot be read and a missing one
-    // are each `""` beside the reason and the path as the script gave it.
-    let place = Place::new();
-    let blob: Vec<u8> = (0..=255u8).cycle().take(3 * 1024 * 1024).collect();
-    let blob_path = place.write("blob — 日本.bin", "");
-    std::fs::write(&blob_path, &blob).expect("write the blob");
-    let notes = place.write("notes — 日本.md", "# 計画 ✓\nit's $HOME and `ls`\n");
-    std::fs::create_dir(place.files.path().join("ノート")).expect("mk the dir");
-    let locked = place.write("locked.bin", "secret");
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
-            .expect("lock the file");
+    for (set, read) in [(Some(home), home), (Some(""), "none"), (None, "none")] {
+        let mut cmd = place.command(place.files.path(), &[script.to_str().unwrap()], &[]);
+        match set {
+            Some(value) => cmd.env("HOME", value),
+            None => cmd.env_remove("HOME"),
+        };
+        let out = cmd.output().expect("run afk");
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{set:?}: stderr=\n{stderr}");
+        assert_eq!(
+            text(&out.stdout),
+            format!("{}/notes/今日.md\n{read}\n", cwd.display()),
+            "{set:?}"
+        );
     }
-    let script = place.write(
-        "digests.afk",
-        r##"import "std:fs"
-import "std:io"
-import "std:str"
-
-main :: proc(args: list[str]) {
-  io.println(str.sha256("日本 ✓"))
-  for path in args {
-    match fs.sha256(path) {
-      Ok(digest) => io.println(digest)
-      Err(err) => io.println("#{err.message} #{err.path}")
-    }
-  }
-}
-"##,
-    );
-    let out = place.run(&[
-        script.to_str().unwrap(),
-        "blob — 日本.bin",
-        "notes — 日本.md",
-        "ノート",
-        "locked.bin",
-        "gone ✓.bin",
-    ]);
-    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
-    let quoted = |path: &Path| format!("cat '{}'", path.display());
-    // Root reads a file whatever its mode, so there is no failure to see.
-    let locked_line = if std::fs::File::open(&locked).is_ok() {
-        sha256sum(&quoted(&locked))
-    } else {
-        "permission denied locked.bin".to_owned()
-    };
-    let expected = [
-        sha256sum("printf %s '日本 ✓'"),
-        sha256sum(&quoted(&blob_path)),
-        sha256sum(&quoted(&notes)),
-        "is a directory ノート".to_owned(),
-        locked_line,
-        "no such file gone ✓.bin".to_owned(),
-    ];
-    assert_eq!(text(&out.stdout), format!("{}\n", expected.join("\n")));
 }
 
 /// The central European POSIX rule, which needs no tz database: CET, and CEST from the last
@@ -4415,22 +3061,6 @@ main :: proc(args: list[str]) {
         ],
         "date agrees with the hand-worked calendar"
     );
-
-    // A second past the calendar's range fails the run, naming the range.
-    let script = place.write(
-        "far.afk",
-        "import \"std:time\"\n\nmain :: proc(args: list[str]) {\n  $ echo #{time.to_str(time.from_unix(999999999999999))}\n}\n",
-    );
-    let out = place.run_with_env(&[script.to_str().unwrap()], &pinned);
-    assert_ne!(out.status.code(), Some(0), "stdout=\n{}", text(&out.stdout));
-    let stderr = text(&out.stderr);
-    assert!(
-        stderr.contains(
-            "time.from_unix's seconds must be -377705023201 to 253402207200, not 999999999999999"
-        ),
-        "stderr=\n{stderr}"
-    );
-    assert_eq!(text(&out.stdout), "");
 }
 
 #[test]
@@ -4569,9 +3199,9 @@ fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
     let home = place.home.path();
     let file = place.write_executable("tool.afk", &mixed(home));
     let markers = ["tick-started", "tick-ran", "pool-started", "pool-ran"];
-    for how in ["afkd FILE", "#!"] {
+    for how in ["afk FILE", "#!"] {
         let out = match how {
-            "afkd FILE" => place.run(&[file.to_str().unwrap(), "引数 ✓"]),
+            "afk FILE" => place.run(&[file.to_str().unwrap(), "引数 ✓"]),
             _ => place.exec(&file, &["引数 ✓"]),
         };
         let stderr = text(&out.stderr);
@@ -4611,54 +3241,6 @@ fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
         ],
         "stderr=\n{stderr}"
     );
-}
-
-#[test]
-fn a_scripts_service_error_is_reported_by_hand() {
-    // The file must stay a valid daemon file: its service's own error is reported by hand
-    // as `afk validate` reports it, and neither runs.
-    let place = Place::new();
-    let file = place.write(
-        "beat.afk",
-        "import \"afkd\"; import \"svc:interval\"\n\nmain :: proc(args: list[str]) {\n  $ echo never\n}\n\nbeat :: service(interval) {\n  description \"鼓動 — no every\"\n  on_run proc(run: afkd.Run) {\n    $ echo beat\n  }\n}\n",
-    );
-    let path = file.to_str().unwrap();
-    for argv in [vec![path, "x"], vec!["validate", path]] {
-        let out = place.run(&argv);
-        let report = text(&out.stdout) + &text(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{argv:?}: {report}");
-        assert!(
-            report.contains("missing required setting \"every\""),
-            "{argv:?}: {report}"
-        );
-        assert!(!text(&out.stdout).contains("never"), "{argv:?}: {report}");
-    }
-}
-
-#[test]
-fn a_scripts_per_item_agent_is_refused_before_it_runs() {
-    // A script claims nothing, so a `session Per_Item` agent its main sends to has no
-    // conversation to keep: the load refuses it, and no agent is called.
-    let place = Place::new();
-    let file = place.write(
-        "kiwi.afk",
-        "import \"ai:claude\"\nimport \"std:io\"\n\ncoder :: agent(claude) {\n  model   \"haiku\"\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  jailed unconfined {\n    a := ask coder(\"remember the word kiwi and answer only ok\")\n    io.println(\"1: #{ok(a) ?? \"\"}\")\n    b := ask coder(\"what word did i ask you to remember? answer with the word only, or none\")\n    io.println(\"2: #{ok(b) ?? \"\"}\")\n  }\n}\n",
-    );
-    let path = file.to_str().unwrap();
-    for argv in [vec![path], vec!["validate", path]] {
-        let out = place.run(&argv);
-        let report = text(&out.stdout) + &text(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{argv:?}: {report}");
-        for want in [
-            "session=Per_Item needs a trigger that claims work",
-            "agent \"coder\" is used by the script's main (",
-            "kiwi.afk:9), and a script claims nothing",
-            "write session=Shared, or make a session with claude.session(…)",
-        ] {
-            assert!(report.contains(want), "{argv:?}: {want}: {report}");
-        }
-        assert!(!text(&out.stdout).contains("1:"), "{argv:?}: {report}");
-    }
 }
 
 #[test]

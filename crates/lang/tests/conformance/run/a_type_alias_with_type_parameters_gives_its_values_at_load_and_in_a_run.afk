@@ -1,0 +1,77 @@
+// case: run
+// spec: 2.14, 5.2, 5.3, 14.15
+// An alias takes type parameters on its name, and its values are the type's it names. In a
+// run, a struct is built through an alias with its type given, `Slot[str]`, or with none,
+// `Ints`, and `Parsed` fills in one of `result`'s. At load, constants are built through such
+// aliases, one of them in a proc run at load, a struct constant's fields are typed through
+// them, so a lone item is a list and a bare word a member, math.sum gives an empty list typed
+// so its zero, and a literal whose alias is its own type parameter, `Id[T] :: T`, or a chain
+// of such aliases, builds the struct written in its brackets, a field left to its default.
+import "afkd"; import "svc:manual"; import "std:bool"; import "std:float"; import "std:int"
+import "std:io"; import "std:json"; import "std:math"
+
+Box[T] :: struct { value: T, seen: list[T] }
+
+Job :: struct { name: str, seats: int = 1 }
+
+Stage :: enum { Canary, Full }
+
+Slot[T]   :: Box[T]
+Ints      :: Box[int]
+Parsed[T] :: result[T, json.Error]
+Odd[T]    :: Job
+Many[T]   :: list[T]
+Outer[U]  :: Many[U]
+Id[T]     :: T
+Id2[T]    :: Id[T]
+
+Target :: struct {
+  hosts: Many[str],
+  stages: Outer[Stage],
+}
+
+STAGING :: Target {
+  hosts "夜間.example.com"
+  stages Canary
+}
+
+FIRST  :: Slot{ value: 1, seen: [ ] }
+TWO    :: Ints{ value: 2, seen: [ ] } // warning: write TWO as a settings body
+WORKER :: Odd{ name: "Zoë" }
+LIST   :: [ Slot{ value: 3, seen: [ 4 ] } ]
+
+make :: proc() -> Slot[int] {
+  Slot{ value: 7, seen: [ ] }
+}
+
+total :: proc(xs: Outer[float]) -> float {
+  math.sum(xs)
+}
+
+MADE    :: make()
+NOTHING :: total([ ])
+
+FROM_ID  :: Id[Job]{ name: "konst" }
+FROM_ID2 :: Id2[Job]{ name: "夜間 ✓", seats: 3 }
+
+make_id :: proc() -> Job {
+  Id2[Job]{ name: "Zoë", seats: 4 }
+}
+
+MADE_ID :: make_id()
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    n: Ints = Ints{ value: 3, seen: [ ] }
+    s: Slot[str] = Slot{ value: "夜間", seen: [ ] }
+    m: Parsed[list[int]] = json.decode[list[int]]("[1, 2]")
+    io.println("#{int.to_str(n.value)} #{s.value} #{int.to_str(len(ok(m) ?? [ ]))}")
+
+    io.println("#{int.to_str(FIRST.value)} #{int.to_str(TWO.value)} #{WORKER.name} #{int.to_str((LIST[0] ?? fail("no item")).seen[0] ?? 0)} #{int.to_str(MADE.value)} #{float.to_str(NOTHING)}")
+    for host in STAGING.hosts {
+      io.println("#{host} #{int.to_str(len(STAGING.stages))} #{bool.to_str(STAGING.stages[0] == Canary)}")
+    }
+
+    io.println("#{FROM_ID.name} #{int.to_str(FROM_ID.seats)} #{FROM_ID2.name} #{int.to_str(FROM_ID2.seats)} #{MADE_ID.name} #{int.to_str(MADE_ID.seats)}")
+  }
+}
