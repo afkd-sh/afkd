@@ -1184,41 +1184,30 @@ mod tests {
                 )],
                 "d=/x; \\ git -C $d fetch --quiet",
             ),
+            (
+                "a newline and a tab",
+                vec![node(NodeKind::Cmd, "a=1; \\\n\tb=2; echo $a $b", "")],
+                "a=1; \\ b=2; echo $a $b",
+            ),
         ];
         for (case, events, want) in cases {
             let mut tree = TraceTree::default();
             for event in events {
                 tree.apply(event);
             }
-            assert_eq!(node_line(tree.get(1).expect("node 1")), want, "{case}");
+            let node = tree.get(1).expect("node 1");
+            assert_eq!(node_line(node), want, "{case}");
             assert_eq!(
                 flatten(&tree, &none(), None)[0].label,
                 want,
                 "{case}: the row"
             );
+            assert_eq!(
+                PeekLine::from_node_at(node, Vec::new(), Connector::None).label,
+                format!("{} {want}", kind_glyph(node.kind)),
+                "{case}: the peek"
+            );
         }
-    }
-
-    #[test]
-    fn peek_and_tree_agree_on_multiline_label() {
-        // The shared test: from one tree with a `\n`-containing label, the tree row label and the
-        // peek label body must be byte-identical single lines. The peek prepends its own kind
-        // glyph, so strip that before comparing.
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "a=1; \\\n\tb=2; echo $a $b"));
-        let node = tree.get(1).unwrap();
-
-        let tree_label = flatten(&tree, &none(), None)[0].label.clone();
-        let peek = PeekLine::from_node_at(node, Vec::new(), Connector::None);
-        let glyph_prefix = format!("{} ", kind_glyph(node.kind));
-        let peek_body = peek.label.strip_prefix(&glyph_prefix).unwrap();
-
-        assert_eq!(tree_label, peek_body, "peek == tree for a multi-line label");
-        assert!(
-            !tree_label.contains('\n'),
-            "the shared label is single-line"
-        );
-        assert_eq!(tree_label, "a=1; \\ b=2; echo $a $b");
     }
 
     #[test]
@@ -1784,12 +1773,6 @@ mod tests {
 
     // --- The active-branch (hierarchy) peek selector (the card) ---
 
-    /// The `(label, guides, connector)` shape of a peek line — the facts the shell nests it
-    /// with, so a test reads the whole mini-tree row at once.
-    fn peek_shape(pl: &PeekLine) -> (&str, Vec<Guide>, Connector) {
-        (pl.label.as_str(), pl.guides.clone(), pl.connector)
-    }
-
     /// The peek's bar-less indent columns, spelled by width — the shape
     /// [`active_branch_peek`] emits (a linear ancestor chain draws no continuation bar), which
     /// is uniformly `PEEK_INDENT_W` per level.
@@ -1916,6 +1899,12 @@ mod tests {
                 "▏ ⚙\u{fe0e} touch 夜間.marker".into(),
             ),
             (
+                "a live run reads as it does once finished",
+                with_runs(&[(0, true)], vec![]),
+                Some(3),
+                SELFDEV_PEEK.into(),
+            ),
+            (
                 "a finished run descends past its trailing guard into the agent",
                 with_runs(&[(0, false)], vec![]),
                 Some(3),
@@ -1982,15 +1971,13 @@ mod tests {
     /// `wf task → wf commit → { agent(builder) → six tool leaves, then a trailing childless
     /// guard sibling of the agent }`. `live` leaves the run open (tools still `Running`, no
     /// guard yet); otherwise every node closes `Ok` and the trailing guard opens+closes after
-    /// the agent — the shape under test. Returns the agent's six tool-leaf labels
-    /// (glyph-prefixed) in open order.
+    /// the agent — the shape under test.
     ///
     /// `base` exists so a tree can hold several runs: ids are per-service monotonic and
     /// [`TraceTree::open`] wipes the tree when a re-opened id looks different, so each run must
     /// sit in its own id range. Runs are then told apart by **id**
     /// ([`TraceTree::peek_container`]), not by relabelled fixtures.
-    fn selfdev_commit_run(tree: &mut TraceTree, base: u64, live: bool) -> Vec<String> {
-        let g = kind_glyph;
+    fn selfdev_commit_run(tree: &mut TraceTree, base: u64, live: bool) {
         let tools = [
             ("Bash", "cat …/00-conventions.md"),
             ("Read", "…/crates/tui/src/layout.rs"),
@@ -2017,16 +2004,13 @@ mod tests {
             NodeKind::Agent,
             "selfdev_builder prompt_file=docs/agents/40-commit.md",
         ));
-        let mut leaf_labels = Vec::new();
         for (i, (tool, arg)) in tools.iter().enumerate() {
             let id = base + 4 + i as u64;
-            let label = format!("{tool} {arg}");
-            tree.apply(opened(id, Some(base + 3), &label));
-            leaf_labels.push(format!("{} {label}", g(NodeKind::Cmd)));
+            tree.apply(opened(id, Some(base + 3), &format!("{tool} {arg}")));
         }
         if live {
             // Growing edge: the tools stay open (the last one is the streaming call), no guard.
-            return leaf_labels;
+            return;
         }
         // Finished: close the tools + the agent, then the trailing guard opens and closes last.
         for id in base + 4..=base + 9 {
@@ -2042,39 +2026,6 @@ mod tests {
         tree.apply(closed(base + 10, EngineNodeStatus::Ok));
         tree.apply(closed(base + 2, EngineNodeStatus::Ok));
         tree.apply(closed(base + 1, EngineNodeStatus::Ok));
-        leaf_labels
-    }
-
-    /// A single-run [`selfdev_commit_run`] tree, based at id 0 — the one-run shape.
-    fn selfdev_commit_tree(live: bool) -> (TraceTree, Vec<String>) {
-        let mut tree = TraceTree::default();
-        let leaves = selfdev_commit_run(&mut tree, 0, live);
-        (tree, leaves)
-    }
-
-    #[test]
-    fn active_branch_peek_live_and_finished_agree_on_agent_leaves() {
-        // Conventions parity: the same fixture, peeked live (agent open, tools streaming)
-        // and after it finishes (tools+agent closed, trailing guard opened+closed), must surface
-        // the *same* agent-tool leaf window — proving the finished run reads like its live self
-        // and the growing edge holds. One shared fixture, not two hand-written strings.
-        let (live_tree, _) = selfdev_commit_tree(true);
-        let (finished_tree, _) = selfdev_commit_tree(false);
-
-        let shapes = |t: &TraceTree| -> Vec<(String, Vec<Guide>, Connector)> {
-            active_branch_peek(t, PEEK_LINES)
-                .iter()
-                .map(|p| {
-                    let (l, g, c) = peek_shape(p);
-                    (l.to_owned(), g, c)
-                })
-                .collect()
-        };
-        assert_eq!(
-            shapes(&live_tree),
-            shapes(&finished_tree),
-            "live and finished peeks read the same agent + rolling tool leaves"
-        );
     }
 
     /// The peek rendered the way the shell draws it — the service `▏ ` body bar, the shared
@@ -2207,7 +2158,8 @@ mod tests {
         tree.apply(closed(4, EngineNodeStatus::Ok));
 
         let pane_w = 80;
-        let lines: Vec<String> = active_branch_peek(&tree, PEEK_LINES)
+        let peek = active_branch_peek(&tree, PEEK_LINES);
+        let lines: Vec<String> = peek
             .iter()
             .map(|pl| {
                 let gutter = format!(
@@ -2218,11 +2170,15 @@ mod tests {
             })
             .collect();
         assert_eq!(lines.len(), 4, "three ancestors then the tool leaf");
-        for line in &lines {
+        for (pl, line) in peek.iter().zip(&lines) {
             assert_eq!(
                 UnicodeWidthStr::width(line.as_str()),
                 pane_w,
                 "every peek row fills the pane exactly, so ST lands on the last column: {line:?}"
+            );
+            assert!(
+                line.ends_with(status_glyph(pl.rail.status, false)),
+                "the row's ST is the rightmost content: {line:?}"
             );
         }
         // The deepest row's label shed to `…` rather than pushing the rail off its column.
@@ -2242,7 +2198,7 @@ mod tests {
         // connector width plus each width-2 ancestor's advance, then its own `└─`) — 6 cells
         // wider than the flat indent — and the very same `rail_line` shows strictly less of the
         // command, with `ST` on the identical column either way.
-        let deepest = &active_branch_peek(&tree, PEEK_LINES)[3];
+        let deepest = &peek[3];
         let flat_gutter = format!(
             "{TREE_BODY_BAR}{}",
             connector_prefix(&deepest.guides, deepest.connector)
@@ -2275,141 +2231,6 @@ mod tests {
             UnicodeWidthStr::width(boxed.as_str()),
             pane_w,
             "either gutter, ST still lands on the last column: {boxed:?}"
-        );
-    }
-
-    #[test]
-    fn a_times_loop_reads_the_cyclone_on_every_surface() {
-        // `Repeat`'s icon is a bare width-2 emoji, so a `times` row must read
-        // `🌀 times 1/3` on all three surfaces that share [`kind_glyph`] — the run tree's
-        // [`gutter`], the service-view activity peek, and the tree view's [`rail_line`] —
-        // with the rail still flush beside its width-2 (`🚀`/`🤖`) and text-forced width-1 (`⚙︎`)
-        // siblings. The loop is deliberately left **open** on its first pass, which is the state
-        // that matters: the one row a service shows for the better part of an hour.
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Workflow, "selfdev_task"));
-        tree.apply(opened_kind(
-            2,
-            Some(1),
-            NodeKind::Cmd,
-            "cargo test --locked --workspace",
-        ));
-        tree.apply(closed(2, EngineNodeStatus::Ok));
-        tree.apply(opened_kind(3, Some(1), NodeKind::Agent, "selfdev_builder"));
-        tree.apply(opened_kind(4, Some(1), NodeKind::Repeat, "times 3"));
-        // The real pass-start relabel the interpreter emits (`times {pass}/{times}`).
-        tree.apply(TraceEvent::Relabeled {
-            id: 4,
-            label: "times 1/3".into(),
-        });
-        // Loop body: a long multi-line unicode label that must elide, then a short one that must
-        // pad — the two ends of the width budget, both measured against the wide loop icon.
-        tree.apply(opened_kind(
-            5,
-            Some(4),
-            NodeKind::Cmd,
-            "git commit -m 'фикс: пересборка 🌿 после отката'\n  --no-verify --allow-empty",
-        ));
-        tree.apply(closed(5, EngineNodeStatus::Ok));
-        tree.apply(opened_kind(6, Some(4), NodeKind::Cmd, "cargo build"));
-
-        let pane_w = 80;
-
-        // 1. The live run tree row. `gutter` is the very string the shell's span assembler
-        //    paints, so this is the live surface rather than a proxy for it.
-        let rows = flatten(&tree, &none(), None);
-        let loop_row = rows
-            .iter()
-            .find(|r| r.id == 4)
-            .expect("the loop row renders");
-        let tree_text = format!("{}{}", gutter(loop_row), loop_row.label);
-        assert!(
-            tree_text.ends_with("🌀 times 1/3"),
-            "the tree row draws the cyclone then the relabelled pass: {tree_text:?}"
-        );
-
-        // 2. The list-view activity peek. `peek_container` anchors on the newest node *with*
-        //    children — the still-open loop — so the loop row sits in the peek beside the `🚀`
-        //    root, and its label is the *same* `{glyph} {node_line}` composition the tree row
-        //    ends with: parity read off the shared helpers, not two hand-written strings.
-        let peek = active_branch_peek(&tree, PEEK_LINES);
-        let loop_peek = peek
-            .iter()
-            .find(|pl| pl.rail.kind == NodeKind::Repeat)
-            .expect("the peek shows the open loop container");
-        assert_eq!(loop_peek.label, "🌀 times 1/3");
-        assert!(
-            tree_text.ends_with(&loop_peek.label),
-            "tree and peek compose one icon+label string: {tree_text:?} vs {:?}",
-            loop_peek.label
-        );
-        for pl in &peek {
-            let gutter = format!(
-                "{TREE_BODY_BAR}{}",
-                connector_prefix(&pl.guides, pl.connector)
-            );
-            let line = peek_row_line(pl, Some(stamp()), pane_w, &gutter);
-            assert_eq!(
-                UnicodeWidthStr::width(line.as_str()),
-                pane_w,
-                "the wide loop icon spends its cell out of the label, not out of ST: {line:?}"
-            );
-        }
-
-        // 3. The tree view's own full-width lines, one per row, carrying the same glyph as the
-        //    run tree's gutter through the shared `kind_glyph`.
-        let block: Vec<String> = rows
-            .iter()
-            .map(|row| {
-                rail_line(
-                    &gutter(row),
-                    &row.label,
-                    &row.rail(),
-                    row.recovered,
-                    pane_w,
-                    stamp(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            block.len(),
-            rows.len(),
-            "one line per rendered row: {block:?}"
-        );
-        assert_eq!(
-            block
-                .iter()
-                .filter(|l| l.contains(&loop_peek.label))
-                .count(),
-            1,
-            "the tree view's lines print the loop's `🌀 times 1/3` once: {block:?}"
-        );
-
-        // 4. The rail across mixed icon widths: every row of the block fills the pane exactly and
-        //    ends on its own ST glyph, so the loop row's rail lands on the same column as its
-        //    width-2 and text-forced siblings — whether its neighbour's label elided or padded.
-        for kind in [NodeKind::Workflow, NodeKind::Cmd, NodeKind::Agent] {
-            assert!(
-                block.iter().any(|l| l.contains(kind_glyph(kind))),
-                "the fixture keeps mixing {kind:?} in beside the loop: {block:?}"
-            );
-        }
-        for (row, line) in rows.iter().zip(&block) {
-            assert_eq!(
-                UnicodeWidthStr::width(line.as_str()),
-                pane_w,
-                "row {} fills the pane exactly: {line:?}",
-                row.id
-            );
-            assert!(
-                line.ends_with(status_glyph(row.status, row.recovered)),
-                "row {}'s ST is the rightmost content column: {line:?}",
-                row.id
-            );
-        }
-        assert!(
-            block.iter().any(|l| l.contains('…')),
-            "the long loop-body label elides rather than pushing the rail: {block:?}"
         );
     }
 
@@ -2497,12 +2318,6 @@ mod tests {
         // The body's `▏` bar sits at content depth — past the guide `│` column — never
         // reading as one thing (ADR-0068). A leaf with a sibling below (`Mid`) draws its own
         // `│` continuation, then the bar to its right.
-        let g = body_gutter(&[Guide::fixed(true)]);
-        assert!(g.contains('▏'), "the body bar is present: {g:?}");
-        assert!(g.starts_with('│'), "the guide continuation leads: {g:?}");
-        // The bar is strictly right of the guide column (not overlapping it).
-        let bar_col = g.find('▏').unwrap();
-        let bar_col = g[..bar_col].chars().count();
-        assert!(bar_col >= 3, "bar sits past the 3-cell guide column: {g:?}");
+        assert_eq!(body_gutter(&[Guide::fixed(true)]), "│  ▏ ");
     }
 }

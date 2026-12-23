@@ -647,20 +647,17 @@ second draws that run's cell and opens on the after-bar door like any barred lan
 `layout::tests::the_section_fills_the_content_width_it_is_given` (the header line
 measures the width it is given, and the last column opens 7 cells from the right edge, over
 long, wide-CJK and one-cell lane names),
-`layout::tests::the_stretch_lands_only_on_the_usage_column` (the four named widths, the number
-fields and every gutter, across the same widths),
+`layout::tests::the_stretch_lands_only_on_the_usage_column` (at every width to 400, over the
+same kinds of lane name, the name column is the content fit, `Usage` sits at its floor up to
+the board's content floor and takes every cell past it, and the three counts keep their
+labels' widths; the column origins at the floor and at 100 columns),
 `layout::tests::a_lane_moves_only_the_bar_and_a_service_moves_nothing` (a lane renamed, dropped
 or added moves only the `Usage` field's x, and a service renamed past every lane name moves
 nothing),
-`layout::tests::the_stretch_is_purely_additive_below_its_floor` (against a verbatim copy of the
-retired content-fit rule, swept over every width to 400),
 `layout::tests::every_lane_cell_starts_under_its_header_in_both_views` (one `queue_compose` for
-the header and the lanes, at the floor and stretched, in both views),
+the header and the lanes, at the floor and stretched, in both views) and
 `shell::tests::the_queues_section_renders_its_own_table` (the painted section, filling a
-110-column screen on its own ladder) and
-`layout::tests::the_section_fills_a_fixed_screen_through_a_lane_handover` (a fixed 97-cell
-screen, its header full width and every lane line inside it, through a one-wide lane's run,
-wait, release and grant).
+110-column screen on its own ladder).
 
 On a **narrow** terminal the list sheds whole columns **static configuration
 first, live clocks last** — `Trigger`, then `Next Run`, then `Last Activity`
@@ -871,17 +868,17 @@ receded badge by `e2e_top::top_draws_the_footer_as_five_key_badges`; the drop or
 `legend::tests::fit_badges_drops_from_the_right_and_keeps_help_last` and
 `shell::tests::a_narrow_terminal_drops_badges_and_keeps_help`; the one shape per card state
 by `shell::tests::a_badge_change_moves_no_footer_string`; the grid rule by
-`legend::tests::grid_rows_lays_the_categories_down_columns` and
+`legend::tests::grid_rows_lays_each_footer_shape` and
 `the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges`; the ceiling by
 `shell::tests::footer_rows_walks_the_ladder_then_hides` and
 `legend::tests::hidden_rows_keeps_only_the_help_key`; the two style axes by
 `shell::tests::hint_line_paints_two_axes` and
 `shell::tests::a_footer_row_lights_and_recedes_whole_cells_on_every_palette`; the hotkeys-only
 rule by
-`layout::tests::contextual_footer_opens_at_a_key_and_names_nothing` (a service row, over
-every badge and config state) and
-`layout::tests::group_selected_footer_opens_at_a_key_and_names_nothing` (a group header,
-which also rejects `⊞`/`⊟`, `▸` and the tree connectors); and the keys-only grid by
+`layout::tests::the_service_footer_lives_exactly_the_keys_its_state_can_take` (a service row's
+footer is exactly its five keys, in each card state it lists) and
+`layout::tests::the_group_footer_folds_its_members_gates` (a group header's likewise, over its
+members' states); and the keys-only grid by
 `legend::tests::no_categorised_footer_carries_a_bare`, which walks every categorised footer.
 
 ## 8. Dialogs (popups & panels)

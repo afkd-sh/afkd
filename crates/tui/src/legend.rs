@@ -588,15 +588,6 @@ mod tests {
         grid_rows(footer, width).map(|rows| rows.len())
     }
 
-    /// The rendered text of each grid row — what the shell paints, read back flat.
-    fn grid_text(hints: &[Hint], width: usize) -> Vec<String> {
-        grid_rows(hints, width)
-            .expect("the footer grids at this width")
-            .iter()
-            .map(|row| render_text(row))
-            .collect()
-    }
-
     /// The service-row info footer against `keys`: the one service, opened in the info view.
     fn info_footer_in(keys: Keys<'_>) -> Vec<Hint> {
         let mut m = DashboardModel::seed(
@@ -894,37 +885,65 @@ mod tests {
     }
 
     #[test]
-    fn canonical_glyph_guard_passes_on_title_case_and_ignores_bare() {
-        // The canonical key glyphs pass; a lowercase `(esc)` filter affordance is a `Bare`,
-        // not a `Hint::Key`, so it is (deliberately) ignored by the guard.
-        assert_canonical_key_glyphs(&[
-            Hint::key("Ctrl+U/D", "½page"),
-            Hint::key("o/Esc", "back"),
-            Hint::key("Enter/l", "expand"),
-            Hint::bare(" · /dep (esc)"),
-        ]);
-    }
-
-    #[test]
-    #[should_panic(expected = "lowercase")]
-    fn canonical_glyph_guard_fires_on_a_lowercase_key() {
-        assert_canonical_key_glyphs(&[Hint::key("ctrl-r", "reload")]);
-    }
-
-    #[test]
-    #[should_panic(expected = "bracket")]
-    fn canonical_glyph_guard_fires_on_a_bracketed_key() {
-        // A bracketed key cell such as `[y]` must trip the guard, so a re-bracketing (keys
-        // whiten structurally, not with `[…]`) fails a unit test.
-        assert_canonical_key_glyphs(&[Hint::key("[y]", "yes")]);
-    }
-
-    #[test]
-    fn title_case_guard_passes_status_labels_and_fires_on_lowercase() {
-        // The Title-case label sets (`Badge::label`, `Column::label`, info fields) pass; a
-        // slipped all-lowercase label trips the guard.
-        assert_title_case_labels(&["State", "Service", "Last Activity", "Total run time"]);
-        assert!(std::panic::catch_unwind(|| assert_title_case_labels(&["errors"])).is_err());
+    fn the_glyph_and_casing_guards_fire_only_on_what_they_forbid() {
+        // Each guard call, with a word of the message it panics with, or `None` where it
+        // passes. A lowercase `(esc)` filter affordance is a `Bare`, not a `Hint::Key`, so the
+        // glyph guard (deliberately) ignores it; a re-bracketed key cell trips it, since keys
+        // whiten structurally and not with `[…]`.
+        type Case = (&'static str, fn(), Option<&'static str>);
+        let cases: [Case; 5] = [
+            (
+                "canonical keys and a bare hint",
+                || {
+                    assert_canonical_key_glyphs(&[
+                        Hint::key("Ctrl+U/D", "½page"),
+                        Hint::key("o/Esc", "back"),
+                        Hint::key("Enter/l", "expand"),
+                        Hint::bare(" · /dep (esc)"),
+                    ]);
+                },
+                None,
+            ),
+            (
+                "Title-case labels",
+                || {
+                    assert_title_case_labels(&[
+                        "State",
+                        "Service",
+                        "Last Activity",
+                        "Total run time",
+                    ]);
+                },
+                None,
+            ),
+            (
+                "a lowercase key",
+                || assert_canonical_key_glyphs(&[Hint::key("ctrl-r", "reload")]),
+                Some("lowercase"),
+            ),
+            (
+                "a bracketed key",
+                || assert_canonical_key_glyphs(&[Hint::key("[y]", "yes")]),
+                Some("bracket"),
+            ),
+            (
+                "a lowercase label",
+                || assert_title_case_labels(&["errors"]),
+                Some("all-lowercase"),
+            ),
+        ];
+        for (case, guard, want) in cases {
+            let fired = std::panic::catch_unwind(guard)
+                .err()
+                .map(|panic| *panic.downcast::<String>().expect("a formatted message"));
+            match want {
+                None => assert_eq!(fired, None, "{case}"),
+                Some(word) => assert!(
+                    fired.as_ref().is_some_and(|message| message.contains(word)),
+                    "{case}: want {word:?}, got {fired:?}"
+                ),
+            }
+        }
     }
 
     #[test]
@@ -1006,44 +1025,6 @@ mod tests {
     }
 
     #[test]
-    fn grid_rows_lays_the_categories_down_columns() {
-        // The target shape, byte for byte, on the log pane's footer: navigate · frame · daemon
-        // down three columns, and nothing else. The nav category is five cells against a rung
-        // of three, so it spills its last two into a sibling column at the ordinary 2-space gap.
-        let log = crate::treeview::split_footer(Pane::Log, false, None, stock());
-        assert_eq!(
-            grid_text(&log, 55),
-            [
-                "k/j or ↑↓ scroll  g/G top/bot    Tab tree    o/Esc back",
-                "Ctrl+U/D ½page    f follow ○     s scope     ? help",
-                "PgUp/PgDn page                               q quit",
-            ]
-        );
-        // A middling terminal takes the two-row rung: the same categories, still read *down*
-        // then right, now spilling into more sibling columns.
-        assert_eq!(
-            grid_text(&log, 78),
-            [
-                "k/j or ↑↓ scroll  PgUp/PgDn page  f follow ○    Tab tree    o/Esc back  q quit",
-                "Ctrl+U/D ½page    g/G top/bot                   s scope     ? help",
-            ]
-        );
-        // A wide one collapses the whole legend onto a single line.
-        assert_eq!(
-            grid_text(&log, 124),
-            [
-                "k/j or ↑↓ scroll  Ctrl+U/D ½page  PgUp/PgDn page  g/G top/bot  f follow ○    Tab tree  s scope    o/Esc back  ? help  q quit",
-            ]
-        );
-        // No row pays for a trailing spacer, on any rung.
-        for width in [55, 78, 124] {
-            for row in grid_text(&log, width) {
-                assert_eq!(row, row.trim_end(), "no trailing whitespace: {row:?}");
-            }
-        }
-    }
-
-    #[test]
     fn the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges() {
         // Resizing moves nothing *within a band*: the gutters are constants, so the same grid
         // renders at 55 and at 77. It steps at the band edge — 78 is a different, shorter and
@@ -1108,12 +1089,14 @@ mod tests {
 
     #[test]
     fn grid_rows_lays_each_footer_shape() {
-        // One literal grid per shape the footer can take. A long category (the log pane's five
-        // nav hints) continues in a sibling column at the ordinary two-space gap, the
-        // four-space gutter kept for the next category's seam, and a short one leaves its
-        // column's lower cells blank, absorbed into the pad so every rail holds. A footer with
-        // no seam at all — the list's five keys, the info view's globals, a flash, the filter
-        // prompt — never grids; it keeps the flat wrap.
+        // One literal grid per shape the footer can take, with no trailing spacer on any rung.
+        // The categories (navigate · frame · daemon) read down then right: a long one (the log
+        // pane's five nav hints) continues in a sibling column at the ordinary two-space gap,
+        // the four-space gutter kept for the next category's seam, and a short one leaves its
+        // column's lower cells blank, absorbed into the pad so every rail holds. A wide
+        // terminal collapses the legend onto one line. A footer with no seam at all — the
+        // list's five keys, the info view's globals, a flash, the filter prompt — never grids;
+        // it keeps the flat wrap.
         type Case = (&'static str, Vec<Hint>, usize, Option<Vec<String>>);
         let idle = |rows: &[&str]| rows.iter().map(ToString::to_string).collect::<Vec<_>>();
         let log = crate::treeview::split_footer(Pane::Log, false, None, stock());
@@ -1136,7 +1119,7 @@ mod tests {
             (
                 "a long category spills",
                 log.clone(),
-                70,
+                55,
                 Some(idle(&[
                     "k/j or ↑↓ scroll  g/G top/bot    Tab tree    o/Esc back",
                     "Ctrl+U/D ½page    f follow ○     s scope     ? help",
@@ -1145,11 +1128,19 @@ mod tests {
             ),
             (
                 "it spills twice on two rows",
-                log,
+                log.clone(),
                 78,
                 Some(idle(&[
                     "k/j or ↑↓ scroll  PgUp/PgDn page  f follow ○    Tab tree    o/Esc back  q quit",
                     "Ctrl+U/D ½page    g/G top/bot                   s scope     ? help",
+                ])),
+            ),
+            (
+                "one row when wide",
+                log,
+                124,
+                Some(idle(&[
+                    "k/j or ↑↓ scroll  Ctrl+U/D ½page  PgUp/PgDn page  g/G top/bot  f follow ○    Tab tree  s scope    o/Esc back  ? help  q quit",
                 ])),
             ),
             (
