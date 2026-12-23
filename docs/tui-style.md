@@ -832,7 +832,7 @@ so a reload verdict or a refusal posted while the operator is in a log tail or a
 read there, not lost. The contextual (non-flash) footer stays hotkeys only; the flash is the
 only transient line, and the status-line grammar (§1) is its wording. *Enforced by*
 `shell::tests::a_flash_composes_one_footer_on_all_three_views` (parity over the whole notice
-census) and `shell::tests::a_flash_paints_and_expires_on_the_run_and_info_views`.
+census) and `shell::tests::a_flash_paints_and_expires_on_every_view`.
 
 **A toggle that has no destination to name reports its state in its own label**, as a
 trailing `●` (on) / `○` (off): the run view's `f follow ●`/`f follow ○`
@@ -867,12 +867,11 @@ affordance by `layout::tests::the_lens_affordance_names_each_lens_on` and
 receded badge by `e2e_top::top_draws_the_footer_as_five_key_badges`; the drop order by
 `legend::tests::fit_badges_drops_from_the_right_and_keeps_help_last` and
 `shell::tests::a_narrow_terminal_drops_badges_and_keeps_help`; the one shape per card state
-by `shell::tests::a_badge_change_moves_no_footer_string`; the grid rule by
+by `shell::tests::the_list_footer_draws_five_badges_on_each_palette`; the grid rule by
 `legend::tests::grid_rows_lays_each_footer_shape` and
 `the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges`; the ceiling by
 `shell::tests::footer_rows_walks_the_ladder_then_hides` and
 `legend::tests::hidden_rows_keeps_only_the_help_key`; the two style axes by
-`shell::tests::hint_line_paints_two_axes` and
 `shell::tests::a_footer_row_lights_and_recedes_whole_cells_on_every_palette`; the hotkeys-only
 rule by
 `layout::tests::the_service_footer_lives_exactly_the_keys_its_state_can_take` (a service row's
@@ -937,7 +936,9 @@ popup surfaces, over an adversarial long/wide-CJK/combining-mark fixture — a c
 site that re-pads either end fails), `dialog_list_items_share_one_indent`,
 `dialog_titles_are_sentence_case` (via `legend::assert_sentence_case_titles`, the
 Sentence-case sibling of the Title-case label guard),
-`confirm_accept_labels_are_the_bare_verb`,
+`fanout_confirm_modals_state_verb_count_and_skipped` and
+`force_confirm_modal_states_the_blast_radius_and_the_leak_warning` (each accept label the
+bare verb),
 `a_popup_recedes_the_backdrop_and_stays_bright_itself` (all three popups × both
 colour depths, differential at the buffer: the backdrop gains `DIM` and *nothing
 else*, the popup renders cell-for-cell as it does on a bare frame),
