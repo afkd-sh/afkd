@@ -5,8 +5,8 @@ you may already use, and says when each is the better pick.
 
 The tools are cron and systemd timers, GitHub Actions, n8n and Zapier, and agent frameworks,
 with LangGraph as the example. What the page says of each is taken from that tool's own docs,
-linked where it is said, as they read in November 2026. afkd is pre-1.0, runs on Linux only
-and is built from source ([Getting started](getting-started.md)).
+linked where it is said, as they read in November 2026. afkd is pre-1.0 and runs on Linux only
+([Getting started](getting-started.md)).
 
 ---
 

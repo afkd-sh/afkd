@@ -5579,40 +5579,52 @@ fn the_reference_run_tree_is_the_renderer_s_own_dump_of_the_steps_it_labels() {
 
 #[test]
 fn the_readme_reprints_the_install_lines_verbatim() {
-    // So the README holds a copy, and this is the keeper that makes it a copy rather than
-    // a paraphrase — a changed install that lands on one page alone reddens here. The
+    // The README is the repo's front door and has to show a stranger the install, but no
+    // datum is *its* to own: the site slices the install out of `docs/getting-started.md`. So
+    // the README holds copies, and this is the keeper that makes them copies rather than
+    // paraphrases — a changed install block that lands on one page alone reddens here. The
     // first config is the README's own, small and checked by
     // `every_conf_snippet_passes_afkd_validate`.
-    let (lang, needle, canon, canon_doc) = (
-        "sh",
-        "cargo install",
-        "docs/getting-started.md",
-        GETTING_STARTED_MD,
-    );
-    let of = |name: &str, doc: &str| {
-        fenced_block_containing(doc, lang, needle)
-            .unwrap_or_else(|| panic!("{name} holds no ```{lang} block containing {needle:?}"))
+    let canon = "docs/getting-started.md";
+    let reprinted = |needle: &str| {
+        let of = |name: &str, doc: &str| {
+            fenced_block_containing(doc, "sh", needle)
+                .unwrap_or_else(|| panic!("{name} holds no ```sh block containing {needle:?}"))
+        };
+        let readme = of("README.md", README);
+        assert_eq!(
+            readme,
+            of(canon, GETTING_STARTED_MD),
+            "README.md and {canon} have drifted on the ```sh block containing {needle:?}; \
+             {canon} is canonical and the README reprints it byte for byte, so both move \
+             together or neither does"
+        );
+        readme
     };
-    let readme = of("README.md", README);
-    let canonical = of(canon, canon_doc);
-    // Non-vacuity: an empty fence or a one-liner would satisfy the equality below while
-    // proving nothing. The floor is a constant rather than the canonical block's own
-    // length, which would make it tautological — `docs/getting-started.md`'s install is
-    // six lines (four commands, each `cargo install` onward preceded by its own comment
-    // line), so the block clears the floor with room; it is a floor and not the datum,
-    // and raising it to whatever the blocks happen to measure is what would make it
-    // tautological.
+    // Non-vacuity: each curl block is one line, so it is held to that very line.
+    for (needle, line) in [
+        (
+            "curl -fsSL https://afkd.sh/install.sh | sh",
+            "curl -fsSL https://afkd.sh/install.sh | sh",
+        ),
+        (
+            "AFKD_VERSION=nightly sh",
+            "curl -fsSL https://afkd.sh/install.sh | AFKD_VERSION=nightly sh",
+        ),
+    ] {
+        assert_eq!(reprinted(needle), line);
+    }
+    // An empty fence or a one-liner would satisfy the equality while proving nothing. The
+    // floor is a constant rather than the canonical block's own length, which would make
+    // it tautological — `docs/getting-started.md`'s source install is six lines (four
+    // commands, each `cargo install` onward preceded by its own comment line), so the
+    // block clears the floor with room; it is a floor and not the datum.
+    let source = reprinted("cargo install");
     assert!(
-        readme.lines().count() >= 4,
-        "the README's ```{lang} block containing {needle:?} folds to {} line(s) — it is \
-         not the block {canon} owns:\n{readme}",
-        readme.lines().count()
-    );
-    assert_eq!(
-        readme, canonical,
-        "README.md and {canon} have drifted on the ```{lang} block containing {needle:?}; \
-         {canon} is canonical and the README reprints it byte for byte, so both move \
-         together or neither does"
+        source.lines().count() >= 4,
+        "the README's ```sh block containing \"cargo install\" folds to {} line(s) — it is \
+         not the block {canon} owns:\n{source}",
+        source.lines().count()
     );
 }
 

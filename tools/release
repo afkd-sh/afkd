@@ -17,7 +17,7 @@ set -eu
 #
 # The release ships `afk` (every command) and `afkd` (the daemon) together at one version, as
 # four bare per-arch binaries `afk-<arch>-linux` and `afkd-<arch>-linux`, which self-update's
-# per-file sums and the external afkd.sh install script fetch, and as a tarball per arch.
+# per-file sums and the repo's `install.sh` fetch, and as a tarball per arch.
 #
 # A channel is `nightly`, or a stable tag `vX.Y.Z` that equals `v` and the workspace
 # version, as ADR-0077 gives every commit a version of its own.

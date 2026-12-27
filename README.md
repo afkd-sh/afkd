@@ -13,16 +13,33 @@ for anyone who wants an agent to do recurring work unattended, without handing i
 the whole machine.
 
 Before you read further: afkd is Linux-only (its confinement backend is Bubblewrap),
-it is built from source rather than installed from a package, it is pre-1.0
-(`0.2.x`) and still moving, and two agent workers are wired today — Claude Code and
-Codex.
+it is pre-1.0 (`0.2.x`) and still moving, and two agent workers are wired today —
+Claude Code and Codex.
 
 ## Install
 
-You need Linux, a Rust toolchain (`cargo`), and `git`. Everything else is
-per-feature rather than up front: the `claude` CLI only when a service actually
-calls a Claude agent, Bubblewrap (`bwrap`) only when code runs under a
-declared `jail`. `afk doctor` reports which of them *your* config wants.
+```sh
+curl -fsSL https://afkd.sh/install.sh | sh
+```
+
+This puts the newest release of `afk` and `afkd` in `~/.local/bin`, with no Rust
+toolchain and no sudo. If no stable release is published yet, take the nightly:
+
+```sh
+curl -fsSL https://afkd.sh/install.sh | AFKD_VERSION=nightly sh
+```
+
+`AFKD_VERSION=v0.3.0` pins a release and `AFKD_INSTALL_DIR` names another
+directory. Running the line again, or `afk self-update`, updates both. Then start
+`afkd`: with no config in place it writes one and starts supervising it. Config
+lives under `~/.config/afkd/`, state and the run corpus under `~/.local/state/afkd/`.
+
+The `claude` CLI and Bubblewrap (`bwrap`) are needed only by a config that calls a
+Claude agent or declares a `jail`. `afk doctor` reports which *your* config wants.
+
+### Build from source
+
+You need a Rust toolchain (`cargo`) and `git`.
 
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd
@@ -32,10 +49,6 @@ cargo install --path crates/cli
 # Seed ~/.config/afkd/daemon.afk, then supervise its services.
 afkd
 ```
-
-That last line is the whole first run: with no config in place afkd writes one and
-starts supervising it. Config lives under `~/.config/afkd/`, state and the run
-corpus under `~/.local/state/afkd/`.
 
 ## A first config
 

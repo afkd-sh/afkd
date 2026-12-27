@@ -56,6 +56,7 @@ use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -66,6 +67,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 pub(crate) mod loopback;
+
+pub(crate) mod releases;
 
 pub(crate) mod cloudlink;
 
@@ -2146,6 +2149,34 @@ pub(crate) fn write_executable(path: &Path, body: impl AsRef<[u8]>) {
         "planting {} failed: {status}",
         path.display()
     );
+}
+
+/// The permission bits of the file at `path`.
+pub(crate) fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .expect("stat the file")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// Accepts one connection on `listener` within 10 s, such as the one a tool proxy makes.
+pub(crate) fn accept_within(listener: &UnixListener) -> UnixStream {
+    listener
+        .set_nonblocking(true)
+        .expect("make the listener non-blocking");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "the tool proxy never connected");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => panic!("accept the tool proxy: {err}"),
+        }
+    }
 }
 
 /// Copies the executable `from` to `to` the way [`write_executable`] plants one.

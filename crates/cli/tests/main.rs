@@ -30,6 +30,7 @@ mod e2e_fs;
 mod e2e_headless;
 mod e2e_http;
 mod e2e_install;
+mod e2e_install_script;
 mod e2e_jail_process;
 mod e2e_jail_reach;
 mod e2e_language;

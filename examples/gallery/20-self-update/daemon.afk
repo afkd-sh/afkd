@@ -1,6 +1,6 @@
 // 20 — Self-update: pull, re-install, restart into the new binary
 //
-// afkd's supported install is a git clone plus a Rust toolchain, so keeping it
+// An afkd built from source is a git clone plus a Rust toolchain, so keeping it
 // current is `git pull --ff-only && cargo xtask install`. This pair of services
 // automates that and then quits afkd; the process manager (systemd `Restart=always`)
 // relaunches it into the freshly installed binary.

@@ -1719,9 +1719,9 @@ on GitHub unless `AFKD_RELEASES_URL` replaces it:
 | nightly | `<base>/download/nightly/SHA256SUMS` | `<base>/download/nightly/afk-<arch>-linux`, `<base>/download/nightly/afkd-<arch>-linux` | `<base>/download/nightly/afkd-<arch>-linux.tar.gz` |
 
 The archive holds both binaries at its top level, `afk` and `afkd`, each mode `0755`: it
-is the one file for the install script to fetch, and `SHA256SUMS` lists it beside the four
-bare binaries. `afk self-update` fetches the two binaries and checks each against its own
-sum; it never downloads the archive.
+is for fetching both by hand, and `SHA256SUMS` lists it beside the four bare binaries. The
+[install script](getting-started.md#install) and `afk self-update` each fetch the two bare
+binaries and check each against its own sum; neither downloads the archive.
 
 `<arch>` is `x86_64` or `aarch64`. `latest` is the release GitHub marks latest, which is
 never the nightly. Set `AFKD_RELEASES_URL` to replace the base, say to a folder of

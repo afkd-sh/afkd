@@ -16,14 +16,11 @@ first one running. [Concepts](concepts.md) explains the pieces, the
 
 ## Before you start
 
-afkd is **Linux-only** and is built from source — pre-1.0, with no release and no
-published crate. Three things have to be in place first:
+afkd is pre-1.0, and every way of installing it needs one thing:
 
 | You need | Why |
 |---|---|
 | **Linux** | the supervisor and its confinement backend are Linux-only |
-| **A Rust toolchain** (`cargo`) | afkd is a Cargo workspace you build yourself |
-| **`git`** | to clone the repo (and later, for `with git.worktree(…)`) |
 
 Everything else is **per-feature, not up front**. You need the `claude` CLI only
 when your config actually calls an agent, and Bubblewrap (`bwrap`) only
@@ -31,11 +28,45 @@ when code runs under a jail, a `jailed` block or a service's `jail` setting. A
 config that just runs shell commands needs neither, and neither does the `welcome`
 service you are about to run.
 `afk doctor` (below) reports which of them *your* config wants, so you never have
-to guess.
+to guess. A config that uses `with git.worktree(…)` needs `git` too.
 
 ---
 
 ## Install
+
+```sh
+curl -fsSL https://afkd.sh/install.sh | sh
+```
+
+That downloads the newest release of `afk` and `afkd` for an x86_64 or aarch64 machine,
+checks each against the release's checksums and puts both in `~/.local/bin`. It needs
+`curl` or `wget`, and `sha256sum`, but no Rust toolchain and no sudo. If that directory
+is not on your `PATH`, it prints the line to add.
+
+If no stable release is published yet, the script says so. Install the newest nightly
+instead:
+
+```sh
+curl -fsSL https://afkd.sh/install.sh | AFKD_VERSION=nightly sh
+```
+
+`AFKD_VERSION=v0.3.0` pins a release, and `AFKD_INSTALL_DIR` names another directory to
+install in; set either before `sh`, as above. Running the line again updates both
+binaries, and so does `afk self-update`.
+
+Then start the daemon:
+
+```sh
+afkd
+```
+
+That is the whole first run. With no config in place, afkd writes one for you and
+immediately starts supervising it; `Ctrl-C` stops it again, draining any work still in
+flight.
+
+### Build from source
+
+Building afkd yourself needs a Rust toolchain (`cargo`) and `git`.
 
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd
@@ -46,9 +77,8 @@ cargo install --path crates/cli
 afkd
 ```
 
-That last line is the whole first run. With no config in place, afkd writes one
-for you and immediately starts supervising it; `Ctrl-C` stops it again, draining
-any work still in flight.
+`afk self-update` does not replace a source build: pull the checkout and install it
+again.
 
 ---
 
