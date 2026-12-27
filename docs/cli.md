@@ -14,8 +14,8 @@ file called `validate` rather than validating. When that first word names a scri
 file with a `main` proc, afk runs it once and hands it every word after it. A config
 path is the daemon's: `afkd [PATH]`.
 
-New here? [Getting started](getting-started.md) walks the install and the first
-run; this page is the reference.
+New here? [Getting started](getting-started.md) walks the install, the first run and
+a service of your own; this page is the reference.
 
 ---
 
@@ -2756,7 +2756,8 @@ script's print that cannot write ends the script there with exit 0
 
 ## See also
 
-- [Getting started](getting-started.md) — install, first run, and where to go next.
+- [Getting started](getting-started.md) — install, first run, a service of your own, and
+  where to go next.
 - [Concepts](concepts.md) — service, trigger, run, agent, jail, daemon.
 - [Configuration reference](configuration.md) — the config vocabulary.
 - [Glossary](glossary.md) — one canonical word per concept.

@@ -85,6 +85,10 @@
 //! `secret` as a literal other than [`PLACEHOLDER`]: each reads it so that an unset variable
 //! fails the load, naming it.
 //!
+//! An eighth runs what a new reader runs: **the getting-started page's own service is run as
+//! the page shows it**, every command against a real daemon on a freshly seeded home, and
+//! every output is the page's, but for its digits and home directory.
+//!
 //! The inventory is read **live** off the schemas in `afkd_lang::schema`, so a key a
 //! schema gains reddens here until both manuals name it. What the schemas do not hold is
 //! listed by hand, each row naming its source: the language pages' §2.5 reserved words, each
@@ -93,7 +97,8 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use afkd_engine::trace::{NodeKind, NodeStatus};
 use afkd_lang::fence::{
@@ -104,9 +109,10 @@ use afkd_lang::schema::{self, ValueType};
 use afkd_lang::FormatError;
 
 use crate::common::{
-    config_dir, daemon_afk, dir_with_config, doc_secret_env, run_daemon_args, run_subcommand,
-    run_subcommand_args, run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE,
-    NEUTRAL,
+    afk_path, clear_layout_env, config_dir, daemon_afk, daemon_log, dir_with_config,
+    doc_secret_env, home_env, run_daemon_args, run_subcommand, run_subcommand_args,
+    run_subcommand_with_env, signal_child, spawn_headless, spawn_headless_streaming, wait_for,
+    wait_or_kill, Daemon, DRAIN_NOTICE, NEUTRAL,
 };
 
 /// The repo-root manual, read at compile time.
@@ -329,9 +335,10 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // The companion's settings file, where the page explains how a companion is armed, and
     // the `on({"*": n(1)})` pacer and build of several machines in one configuration.
     ("docs/cli.md", CLI_MD, 3),
-    // A floor of 0: the page carries no `conf` fence today, and any it grows is validated.
-    ("docs/getting-started.md", GETTING_STARTED_MD, 0),
-    // Likewise: none today, any it grows is validated.
+    // The service the reader adds, which
+    // `the_getting_started_page_s_own_service_runs_as_it_shows` runs.
+    ("docs/getting-started.md", GETTING_STARTED_MD, 1),
+    // A floor of 0: the page carries no fence of config, and any it grows is validated.
     ("docs/glossary.md", GLOSSARY_MD, 0),
     // The trigger service that imports the guide's own `inbox`, the agent naming its
     // skill, the worker config sending to the guide's own `echoer`, the interval service
@@ -5988,6 +5995,161 @@ fn doc_section<'a>(doc: &'a str, heading: &str) -> &'a str {
         })
         .unwrap_or(body.len());
     &body[..end]
+}
+
+/// The fences of `section` in page order, each as its tag and its body, every line of the
+/// body ended.
+fn fences(section: &str) -> Vec<(&str, String)> {
+    let mut closed = Vec::new();
+    let mut open: Option<(&str, String)> = None;
+    for line in section.lines() {
+        match (line.strip_prefix("```"), &mut open) {
+            (Some(tag), None) => open = Some((tag, String::new())),
+            (Some(_), Some(_)) => closed.extend(open.take()),
+            (None, Some((_, body))) => {
+                body.push_str(line);
+                body.push('\n');
+            }
+            (None, None) => {}
+        }
+    }
+    closed
+}
+
+/// Polls the file at `path` until it contains `needle`, up to `budget`. Returns whether it
+/// did.
+fn wait_for_text(path: &Path, needle: &str, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    loop {
+        if std::fs::read_to_string(path).is_ok_and(|text| text.contains(needle)) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_getting_started_page_s_own_service_runs_as_it_shows() {
+    // The page's own fences drive a real daemon on a home it seeds itself, so a command, an
+    // output or a config that drifts from the binary reddens here. Only digits (the stamps,
+    // the time and the count) and the home directory may differ.
+    const BUDGET: Duration = Duration::from_secs(10);
+    let fences = fences(doc_section(
+        GETTING_STARTED_MD,
+        "## Add a service of your own",
+    ));
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let home = home.path();
+    let daemon = spawn_headless(home, &[]);
+    let log = daemon_log(home);
+    assert!(
+        wait_for_text(&log, "service welcome: armed", BUDGET),
+        "the seeded `welcome` service never armed"
+    );
+
+    let config = daemon_afk(home);
+    let mut entry = std::fs::read_to_string(&config).expect("read the seeded daemon.afk");
+    let (_, service) = fences
+        .iter()
+        .find(|(tag, _)| *tag == "afk")
+        .expect("the section shows the service to add");
+    entry.push('\n');
+    entry.push_str(service);
+    std::fs::write(&config, entry).expect("add the service to daemon.afk");
+
+    let afk = afk_path();
+    let afk_dir = afk.parent().expect("`afk` sits in a directory").to_owned();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(afk_dir).chain(std::env::split_paths(&inherited)))
+            .expect("join PATH");
+    let home_str = home.to_str().expect("a UTF-8 home path");
+    let masked = |text: &str| {
+        text.replace(home_str, "/home/you")
+            .replace(|c: char| c.is_ascii_digit(), "0")
+    };
+
+    let mut commands = Vec::new();
+    let mut narration = Vec::new();
+    let mut shown = fences.iter().filter(|(tag, _)| *tag != "afk");
+    while let Some((tag, body)) = shown.next() {
+        if *tag != "sh" {
+            // Output no command answers with: what the daemon's terminal shows.
+            narration.push(body);
+            continue;
+        }
+        let command = body.trim_end();
+        if command == "cat ~/clock.txt" {
+            // `run started` comes before the run's command has written.
+            assert!(
+                wait_for_text(&home.join("clock.txt"), "\n", BUDGET),
+                "the run never wrote clock.txt"
+            );
+        }
+        let mut sh = Command::new("sh");
+        clear_layout_env(&mut sh)
+            .args(["-c", command])
+            .current_dir(home)
+            .envs(home_env(home))
+            .env("PATH", &path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let out = wait_or_kill(Daemon::new(sh.spawn().expect("spawn sh")), BUDGET);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "`{command}` failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let (_, answer) = shown
+            .next()
+            .filter(|(tag, _)| *tag == "text")
+            .unwrap_or_else(|| panic!("the page shows no output for `{command}`"));
+        assert_eq!(
+            masked(&String::from_utf8_lossy(&out.stdout)),
+            masked(answer),
+            "the page's output of `{command}` is not the binary's"
+        );
+        if command == "afk reload" {
+            // The reload answers before the daemon starts the service it added.
+            assert!(
+                wait_for_text(&log, "service clock: armed", BUDGET),
+                "the reload never armed `clock`"
+            );
+        }
+        commands.push(command);
+    }
+    assert_eq!(
+        commands,
+        [
+            "afk validate",
+            "afk reload",
+            "afk run clock",
+            "cat ~/clock.txt"
+        ],
+        "the section's commands, in order"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(out.status.code(), Some(0), "the daemon drains and exits 0");
+    let ran: String = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter(|line| line.contains("[clock]"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let [terminal] = narration[..] else {
+        panic!("the section shows the daemon's terminal once, not {narration:?}");
+    };
+    assert_eq!(
+        masked(&ran),
+        masked(terminal),
+        "the page's lines of the run are not the daemon's"
+    );
 }
 
 #[test]

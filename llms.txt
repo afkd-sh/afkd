@@ -1823,7 +1823,8 @@ says which: a **web** address is openable by anyone, and an entry with only a re
 needs the checkout — there is no public copy of it to fetch.
 
 - `docs/getting-started.md` — from a bare Linux box to a supervised service: install
-  afkd, watch the service it seeds, and find its files. Web: `https://afkd.sh/docs`.
+  afkd, watch the service it seeds, find its files, and add a service of your own. Web:
+  `https://afkd.sh/docs`.
 - `docs/concepts.md` — the words the afk language is built out of and how they fit
   together. Web: `https://afkd.sh/docs/concepts`.
 - `docs/language/guide.md` — the afk language taught task by task, each chapter but the

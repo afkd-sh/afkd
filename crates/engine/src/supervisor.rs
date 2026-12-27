@@ -9241,6 +9241,21 @@ mod tests {
                 set_flag(&gate);
             } else {
                 let waiter = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
+                // The stop must be dispatched before the gate opens: a `svc` that settles
+                // first ends the quit and drops it. Controls are FIFO, and a start is
+                // dropped on sight here, so its answer proves the stop ahead of it landed.
+                assert_eq!(
+                    awaited(
+                        &sender,
+                        ServiceControl::Start {
+                            name: "svc".into(),
+                            recipe: None,
+                        },
+                        &stop,
+                    ),
+                    LifecycleOutcome::Undelivered,
+                    "a start past the last stage is dropped",
+                );
                 set_flag(&gate);
                 assert_eq!(
                     settle(waiter, &stop),

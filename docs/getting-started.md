@@ -1,7 +1,8 @@
 # Getting started
 
-From a bare Linux box to a supervised service: install afkd, watch the `welcome`
-service it seeds for you, and find out where it keeps its files.
+From a bare Linux box to a service of your own: install afkd, watch the `welcome`
+service it seeds for you, find out where it keeps its files, and add a second
+service.
 
 afkd is a supervisor. You describe *what* should happen — triggers, procs,
 agents, jails — in a config, and afkd carries it out: on a clock, on a file
@@ -64,7 +65,7 @@ edits.
 works in `/tmp`, writes no files, needs no credentials, and cannot fail. Its `on_start`
 slot echoes one line at startup, and an `interval` trigger runs its `on_run`, a
 heartbeat echo, every hour after that. It exists to prove the supervisor is alive on a fresh box — once
-you have seen it, replace it with your own.
+you have seen it, add [a service of your own](#add-a-service-of-your-own).
 
 **It created two directories.** afkd splits its files across two XDG base
 directories: your **config** (`~/.config/afkd`, or `$XDG_CONFIG_HOME/afkd`) holds
@@ -134,8 +135,7 @@ named by an `@host[:port]` target, so `afk @orion top` watches the one on
 
 ### Check an edit before you trust it
 
-Now edit the config — uncomment a block, or add a service of your own — and check
-it **offline**, with no network and no daemon:
+Check every edit to the config **offline**, with no network and no daemon:
 
 ```sh
 afk validate                         # does it load and construct?
@@ -182,11 +182,81 @@ hook or a pre-commit script.
 
 ---
 
+## Add a service of your own
+
+Leave `afkd` running, or start it again, and work in a second terminal. Add this at
+the end of `~/.config/afkd/daemon.afk`, whose top already imports `svc:interval`:
+
+<!-- validate: decl -->
+```afk
+clock :: service(interval) {
+  every 1m
+
+  on_run proc(_run) {
+    $ date +%T >> ~/clock.txt
+  }
+}
+```
+
+Every minute, this service adds the time to `clock.txt` in your home directory.
+
+Check the edit:
+
+```sh
+afk validate
+```
+
+```text
+✓ /home/you/.config/afkd/daemon.afk: valid
+```
+
+Load it into the running daemon:
+
+```sh
+afk reload
+```
+
+```text
+Config reloaded · 1 added
+```
+
+Run it at once, without waiting out the minute:
+
+```sh
+afk run clock
+```
+
+```text
+clock: run started
+```
+
+The daemon's terminal shows the run:
+
+```text
+261227 17:02:11.482 [clock]   on_run
+261227 17:02:11.482 [clock]     $ date +%T >> ~/clock.txt
+```
+
+Then read what it wrote:
+
+```sh
+cat ~/clock.txt
+```
+
+```text
+17:02:11
+```
+
+The service now also runs by itself, a minute after each run ends, for as long as the
+daemon runs, so the file keeps growing.
+
+---
+
 ## Where next
 
 - **[Concepts](concepts.md)** — what a service, a trigger, a run, an agent and a
   jail actually are, and how they fit together. Read this before the grammar.
-- **[Language guide](language/guide.md)** — write your first service and grow it:
+- **[Language guide](language/guide.md)** — write a service and grow it:
   triggers, commands, agents, procs, structs, jails, parallel work, failures,
   packages, plugins and a tracker pipeline, and the conventions, one complete config per
   chapter, then scripts.
