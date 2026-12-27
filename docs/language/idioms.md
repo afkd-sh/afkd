@@ -2,7 +2,7 @@
 
 This page teaches an agent that writes the afk language to write afk, and not Rust or Go in afk's syntax. Where it disagrees with what you remember of another language, the page wins. It lists no signature, so it never falls behind the std: look every one up with `afk doc <package> [<name>]` (see [`afk doc`](../cli.md#afk-doc-path-package-name--look-a-name-up)) and never write one from memory. `afk doc str` lists the names of `str`, and `afk doc str join` shows one in full.
 
-Each wrong form below sits in a `text` fence and each right form in an `afk` fence that `afk validate` accepts and `afk lint` passes. The rules behind them are in the [language reference](reference.md).
+Each wrong form below sits in a `text` fence and each right form in an `afk` fence. A right form is a fragment, not a whole file: `afk validate` accepts it in a file that imports the packages it calls, and `afk lint` passes it there once something in the config names what it declares. The rules behind them are in the [language reference](reference.md).
 
 ## The habits agents bring
 

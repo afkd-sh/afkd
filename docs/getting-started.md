@@ -189,7 +189,7 @@ hook or a pre-commit script.
 - **[Language guide](language/guide.md)** — write your first service and grow it:
   triggers, commands, agents, procs, structs, jails, parallel work, failures,
   packages, plugins and a tracker pipeline, and the conventions, one complete config per
-  chapter.
+  chapter, then scripts.
 - **[Configuration reference](configuration.md)** — every key, trigger kind,
   jail axis and skill, with the defaults afkd assumes.
 - **[CLI reference](cli.md)** — the six commands, their arguments, the options,

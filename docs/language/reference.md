@@ -8573,7 +8573,7 @@ A script run with no argument fails at its first statement:
 
 ```text
 $ afk do_something.afk
-afk: do_something.afk:11: usage: do_something.afk <branch>
+afk: do_something.afk:8: usage: do_something.afk <branch>
 afk: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
 

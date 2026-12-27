@@ -2,7 +2,7 @@
 
 afk is one language for work you run now, services the daemon runs on a schedule, agents you call with a prompt, and the shell lines in between.
 
-This page tours the language by example, a feature per section. Every example is a complete config file that `afk validate` accepts as it stands, so any of them can be copied into `~/.config/afkd/daemon.afk` and run. Each section ends by naming the sections of the [language reference](reference.md) that hold its full rules.
+This page tours the language by example, a feature per section. Most examples are a complete config: copy one into `~/.config/afkd/daemon.afk`, check it with `afk validate`, put your own paths in place of those such as `/srv/app`, and run it. The exceptions: the example of [Files, packages and imports](#files-packages-and-imports) is two files; the second example of [Structs](#structs) and the second of [Making an agent](#making-an-agent) declare no service, so there is nothing to run; those that import the made-up plugin `@acme/kanban` load only where such a plugin is installed; and one whose settings read a secret, such as `PUSH_HOOK_SECRET`, loads only where that variable is set. Each section ends by naming the sections of the [language reference](reference.md) that hold its full rules.
 
 ## Contents
 
@@ -2852,4 +2852,4 @@ Full rules: [`afkd`: services](reference.md#146-afkd-services), [`afkd`: reload,
 
 ## Where to go next
 
-The [language guide](guide.md) teaches the language task by task, each chapter ending in a complete config. The [language reference](reference.md) holds every rule this page skips. The [configuration manual](../configuration.md) lists every setting, the `daemon` block included, and the [plugin guide](../plugins.md) shows how to write a plugin of your own. The [CLI reference](../cli.md) covers `afk run`, `afk validate` and the other commands.
+The [language guide](guide.md) teaches the language task by task: chapters 1 to 13 each end in a complete config, and chapter 14 is about scripts. The [language reference](reference.md) holds every rule this page skips. The [configuration manual](../configuration.md) lists every setting, the `daemon` block included, and the [plugin guide](../plugins.md) shows how to write a plugin of your own. The [CLI reference](../cli.md) covers `afk run`, `afk validate` and the other commands.

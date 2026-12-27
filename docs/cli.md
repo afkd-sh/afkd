@@ -253,7 +253,7 @@ Run with no branch, the script above fails at its first line:
 
 ```text
 $ afk do_something.afk
-afk: do_something.afk:11: usage: do_something.afk <branch>
+afk: do_something.afk:8: usage: do_something.afk <branch>
 afk: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
 

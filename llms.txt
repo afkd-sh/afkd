@@ -326,9 +326,9 @@ This file does not teach the afk language itself. Three pages do, each named her
 path, for an agent in a checkout, and by its web address, for one with network:
 
 - **The language guide**, `docs/language/guide.md`, web `https://afkd.sh/docs/guide`, teaches
-  it task by task, each chapter ending in a complete config: a first service, triggers, `$`
-  lines, agents, procs, structs, jails, scopes, parallel work, failures, packages, plugins
-  and a tracker pipeline, the conventions, and scripts.
+  it task by task, each chapter but the last ending in a complete config: a first service,
+  triggers, `$` lines, agents, procs, structs, jails, scopes, parallel work, failures,
+  packages, plugins and a tracker pipeline, the conventions, and last, scripts.
 - **The language reference**, `docs/language/reference.md`, web
   `https://afkd.sh/docs/reference`, describes every construct and quotes every error message.
   By topic: names, literals and comments are its chapter 1; types, 2; expressions, 3;
@@ -1826,8 +1826,8 @@ needs the checkout — there is no public copy of it to fetch.
   afkd, watch the service it seeds, and find its files. Web: `https://afkd.sh/docs`.
 - `docs/concepts.md` — the words the afk language is built out of and how they fit
   together. Web: `https://afkd.sh/docs/concepts`.
-- `docs/language/guide.md` — the afk language taught task by task, each chapter ending in
-  a complete config. Web: `https://afkd.sh/docs/guide`.
+- `docs/language/guide.md` — the afk language taught task by task, each chapter but the
+  last, on scripts, ending in a complete config. Web: `https://afkd.sh/docs/guide`.
 - `docs/language/reference.md` — the afk language's every construct and error message.
   Web: `https://afkd.sh/docs/reference`.
 - `docs/language/idioms.md` — how to write afk the way afk is written, not as Rust or Go in

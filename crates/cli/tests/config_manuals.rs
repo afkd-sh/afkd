@@ -48,6 +48,10 @@
 //!    is named in [`UNFORMATTED_FRAGMENTS`]. `AFKD_BLESS=1` writes `afk fmt`'s text back
 //!    over each fence that differs. The gallery and the tour under `examples/` are held to
 //!    the real `afk fmt --check` in the same run.
+//!    **A quoted position is the one `afk` prints**: where a page shows a whole file and
+//!    quotes in a `text` block what the binary says about it, or about it with a mistake the
+//!    page describes, the binary prints the same lines, line and column included. Guide 10.4
+//!    shows only the line at fault, so its quote is held to a file of the test's own.
 //! 2. **Every word is documented where it belongs.** Every key and kind of afkd's features
 //!    in each manual ([`feature_rows`] → each manual), so a key documented in one manual and
 //!    missing from the other is red; and every word of the language itself — its keywords,
@@ -172,8 +176,8 @@ const PLUGINS_MD: &str = include_str!(concat!(
     "/../../docs/plugins.md"
 ));
 
-/// The language overview, which tours the language one complete ```` ```afk ```` example
-/// per section.
+/// The language overview, which tours the language a feature per section, most of its
+/// ```` ```afk ```` examples a complete config.
 const OVERVIEW_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/language/overview.md"
@@ -186,8 +190,8 @@ const REFERENCE_MD: &str = include_str!(concat!(
     "/../../docs/language/reference.md"
 ));
 
-/// The language guide, which teaches the language task by task; each chapter ends in a
-/// complete file, and its other examples are `decl` and `steps` fences.
+/// The language guide, which teaches the language task by task; chapters 1 to 13 each end
+/// in a complete config, and their other examples are mostly `decl` and `steps` fences.
 const GUIDE_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/language/guide.md"
@@ -344,8 +348,9 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // The reference's examples, every one a fence that loads: a construct that does not
     // load is shown as a `text` diagnostic instead.
     ("docs/language/reference.md", REFERENCE_MD, 95),
-    // The guide's examples: each chapter's steps as `decl` and `steps` fences, and the
-    // complete config it ends in, two of them package trees of `file` fences.
+    // The guide's examples: the steps of chapters 1 to 13 as `decl` and `steps` fences, the
+    // complete config each ends in, two of them package trees of `file` fences, and chapter
+    // 14's scripts.
     ("docs/language/guide.md", GUIDE_MD, 69),
     // The idioms page's right forms: one `decl` fence for each of the seven habits and each of
     // the five calls no lint makes. Its wrong forms are `text` fences, which are not read.
@@ -1075,9 +1080,8 @@ fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
     verdict.map_err(|output| snippet_failure(at, shape, block, &text, &output))
 }
 
-/// Checks one package tree: every file written at its path, then one `afk validate`. A
-/// failure names the page and line of the tree's first fence and prints every file.
-fn check_tree(page: &str, files: &[Snippet]) -> Result<(), String> {
+/// [`validate_files`] on a package tree, each fence written at its path.
+fn validate_tree(files: &[Snippet]) -> (bool, String) {
     let written: Vec<(&str, &str)> = files
         .iter()
         .map(|file| {
@@ -1087,7 +1091,13 @@ fn check_tree(page: &str, files: &[Snippet]) -> Result<(), String> {
             )
         })
         .collect();
-    let (ok, output) = validate_files(&written);
+    validate_files(&written)
+}
+
+/// Checks one package tree: every file written at its path, then one `afk validate`. A
+/// failure names the page and line of the tree's first fence and prints every file.
+fn check_tree(page: &str, files: &[Snippet]) -> Result<(), String> {
+    let (ok, output) = validate_tree(files);
     if ok {
         return Ok(());
     }
@@ -2319,6 +2329,23 @@ fn every_conf_fence_is_in_afkd_fmt_style() {
 }
 
 #[test]
+fn the_guide_shows_what_afk_fmt_writes_for_its_unformatted_file() {
+    // Guide 13.6 shows a file before and after `afk fmt`: the one example that is out of
+    // style on purpose, and its pair, which no other test ties to it.
+    let fence = |lang, needle| {
+        fenced_block_containing(GUIDE_MD, lang, needle)
+            .unwrap_or_else(|| panic!("guide 13.6 has no `{lang}` fence holding {needle:?}"))
+            + "\n"
+    };
+    let before = fence("text", "timeout 20m; model");
+    let after = fence("afk", "reviewer :: agent(claude) {\n  timeout 20m\n");
+    assert_eq!(
+        fence::format_block(Shape::Complete, &before, afkd_app::agents()).expect("it parses"),
+        after
+    );
+}
+
+#[test]
 fn one_extra_space_in_any_fence_fails_the_format_leg() {
     // The gate is only as good as its smallest catch: one space put before the first line
     // of any fence of the corpus, or of any one alternative of an `each` fence, fails the
@@ -2499,6 +2526,187 @@ fn the_known_error_fence_reads_the_same_in_validate_and_in_process() {
         "the fixture's error line must carry a non-ASCII character before the span, so a \
          byte offset read as a column shows"
     );
+}
+
+/// A page's quote of what `afk` prints about a file that the page shows whole, or shows the
+/// one line at fault of.
+struct Quote {
+    page: &'static str,
+    doc: &'static str,
+    /// The message the quoted `text` block holds, which finds it.
+    message: &'static str,
+    /// What the real binary prints for that file.
+    output: String,
+}
+
+impl Quote {
+    /// The page's quoted block.
+    fn block(&self) -> String {
+        fenced_block_containing(self.doc, "text", self.message)
+            .unwrap_or_else(|| panic!("{} quotes no {:?}", self.page, self.message))
+    }
+
+    /// The lines of `quoted` that are no line of the output, but for those that name the
+    /// reader's own place: the command typed, the verdict on the file at fault and the
+    /// scratch directory.
+    fn unprinted<'a>(&self, quoted: &'a str) -> Vec<&'a str> {
+        quoted
+            .lines()
+            .filter(|line| {
+                !["$ ", "✗ ", "afk: the run's scratch dir"]
+                    .iter()
+                    .any(|own| line.starts_with(own))
+            })
+            .filter(|line| !self.output.lines().any(|printed| printed == *line))
+            .collect()
+    }
+}
+
+/// `headline` with a digit put before its line number, and then before its column where it
+/// has one.
+fn moved_positions(headline: &str) -> Vec<String> {
+    let line = headline.find(".afk:").expect("a headline names its file") + ".afk:".len();
+    let column = line
+        + headline[line..]
+            .find(':')
+            .expect("a colon ends the line number")
+        + 1;
+    let has_column = headline[column..].starts_with(|c: char| c.is_ascii_digit());
+    [Some(line), has_column.then_some(column)]
+        .into_iter()
+        .flatten()
+        .map(|at| format!("{}1{}", &headline[..at], &headline[at..]))
+        .collect()
+}
+
+/// The first complete fence of `page` that holds `needle`.
+fn complete_fence(page: &str, doc: &str, needle: &str) -> String {
+    conf_snippets(page, doc)
+        .unwrap_or_else(|err| panic!("{err}"))
+        .into_iter()
+        .find(|snippet| snippet.shape == Shape::Complete && snippet.body.contains(needle))
+        .unwrap_or_else(|| panic!("{page} shows no whole file holding {needle:?}"))
+        .body
+}
+
+/// `text` with `from` replaced by `to`, which must change it.
+fn edited(text: &str, from: &str, to: &str) -> String {
+    let edited = text.replace(from, to);
+    assert_ne!(edited, text, "the page's file holds no {from:?} to edit");
+    edited
+}
+
+/// What `afk validate` prints for guide 1.1's file with the setting section 1.2 misspells.
+fn misspelt_setting_output() -> String {
+    let service = "hello :: service(manual) {\n";
+    let file = complete_fence("docs/language/guide.md", GUIDE_MD, service);
+    let file = edited(&file, service, &format!("{service}  workdir \"/tmp\"\n"));
+    validate_files(&[(ENTRY_FILE, &file)]).1
+}
+
+/// What `afk validate` prints for guide 11.5's package tree with the lane section 11.4
+/// misspells.
+fn misspelt_lane_output() -> String {
+    let page = "docs/language/guide.md";
+    let snippets = conf_snippets(page, GUIDE_MD).unwrap_or_else(|err| panic!("{err}"));
+    let mut tree = validation_units(page, snippets)
+        .unwrap_or_else(|err| panic!("{err}"))
+        .into_iter()
+        .find_map(|unit| match unit {
+            Unit::Tree(files) if files.iter().any(|f| f.body.contains("shared.heavy")) => {
+                Some(files)
+            }
+            _ => None,
+        })
+        .expect("the guide shows a tree that joins `shared.heavy`");
+    let services = tree
+        .iter_mut()
+        .find(|file| file.path.as_deref() == Some("build/services.afk"))
+        .expect("the tree holds build/services.afk");
+    services.body = edited(&services.body, "shared.heavy", "shared.hevy");
+    validate_tree(&tree).1
+}
+
+/// A file whose line 9 is the one line guide 10.4 shows at fault.
+const TWO_VALUES_FILE: &str = r#"import "std:fs"
+import "svc:manual"
+
+// The guide shows only the line at fault, so this file holds it where its message says.
+report :: service(manual) {
+  work_dir "/tmp"
+
+  on_run proc(_run) {
+    notes, err := fs.read_file("NOTES.md")
+  }
+}
+"#;
+
+/// What `afk` prints on stderr for `page`'s script run with no argument.
+fn script_without_a_branch_output(page: &str, doc: &str) -> String {
+    let script = complete_fence(page, doc, r#"fail("usage: do_something.afk <branch>")"#);
+    let home = tempfile::TempDir::new().expect("tempdir");
+    std::fs::write(home.path().join("do_something.afk"), script).expect("write the script");
+    let out = run_subcommand_args(home.path(), &["do_something.afk"]);
+    assert_eq!(out.status.code(), Some(1), "{page}: {out:?}");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn every_quoted_position_is_the_one_afk_prints() {
+    // Where a page shows a whole file and quotes what `afk` says about it, the real binary
+    // says the same, line and column included, so an edit of the example cannot leave a wrong
+    // position behind. Guide 10.4 shows only the line at fault, which `TWO_VALUES_FILE` holds.
+    let guide = |message, output| Quote {
+        page: "docs/language/guide.md",
+        doc: GUIDE_MD,
+        message,
+        output,
+    };
+    let mut quotes = vec![
+        guide(r#"unknown setting "workdir""#, misspelt_setting_output()),
+        guide(
+            "gives one result[str, fs.Error], not 2 values",
+            validate_files(&[(ENTRY_FILE, TWO_VALUES_FILE)]).1,
+        ),
+        guide(
+            r#"package shared has no name "hevy""#,
+            misspelt_lane_output(),
+        ),
+    ];
+    quotes.extend(
+        [
+            ("docs/language/guide.md", GUIDE_MD),
+            ("docs/language/reference.md", REFERENCE_MD),
+            ("docs/cli.md", CLI_MD),
+        ]
+        .map(|(page, doc)| Quote {
+            page,
+            doc,
+            message: "usage: do_something.afk <branch>",
+            output: script_without_a_branch_output(page, doc),
+        }),
+    );
+
+    let mut failures = Vec::new();
+    for quote in &quotes {
+        let block = quote.block();
+        for line in quote.unprinted(&block) {
+            failures.push(format!(
+                "{} quotes\n{line}\nwhich afk does not print. It printed:\n{}",
+                quote.page, quote.output
+            ));
+        }
+
+        // The comparison is not vacuous: a moved line or column is not printed.
+        let headline = block
+            .lines()
+            .find(|line| line.contains(quote.message))
+            .expect("the block holds its message on one line");
+        for moved in moved_positions(headline) {
+            assert_eq!(quote.unprinted(&moved), [moved.as_str()], "{}", quote.page);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 /// A complete tracker fence, its settings run left as `{settings}`. `@acme/kanban` is the

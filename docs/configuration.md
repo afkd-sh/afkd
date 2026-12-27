@@ -40,10 +40,10 @@ config path if it is not the default.
 
 This page documents afkd's features. The language they are written in has pages of its own:
 
-- The [language guide](language/guide.md) teaches it task by task, each chapter ending in a
-  complete config: services and triggers, `$` lines, agents, procs and structs, jails,
-  scopes, parallel work, failures, packages, plugins and a tracker pipeline, the
-  conventions, and scripts.
+- The [language guide](language/guide.md) teaches it task by task, each chapter but
+  the last ending in a complete config: services and triggers, `$` lines, agents, procs and
+  structs, jails, scopes, parallel work, failures, packages, plugins and a tracker
+  pipeline, the conventions, and last, scripts.
 - The [language reference](language/reference.md) describes every construct and quotes every
   error message. By topic:
   - [lexical structure](language/reference.md#1-lexical-structure): comments, names and

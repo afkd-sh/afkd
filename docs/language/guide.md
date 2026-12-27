@@ -1,6 +1,6 @@
 # Language guide
 
-This guide teaches the afk language task by task. Each chapter builds one config a step at a time and ends with the whole of it, which you can save as `~/.config/afkd/daemon.afk` and run as it stands. Chapters 11 and 12 end in a tree of packages instead, saved under `~/.config/afkd/` file by file.
+This guide teaches the afk language task by task. Chapters 1 to 13 each end with a whole config, which all but chapter 13 build a step at a time, to save as `~/.config/afkd/daemon.afk` with your own paths in place of those under `/home/you`. Chapter 2's needs `PUBLISH_SECRET` set in the daemon's environment. Chapters 11 and 12 end in a tree of packages instead, saved under `~/.config/afkd/` file by file, and chapter 12's also needs `@afkd/trello` installed, your own board's address in `BOARD`, and `TRELLO_API_KEY` and `TRELLO_TOKEN` set. Chapter 14 is about scripts, which are kept anywhere, and ends in no config.
 
 The guide shows how to do things and leaves the full rules out. Each section ends with a `Full rules:` line that links the [language reference](reference.md), the normative description of every construct. The [language overview](overview.md) tours the same language one feature at a time, and the [CLI reference](../cli.md) documents the commands. To install afkd first, see [Getting started](../getting-started.md).
 
@@ -73,7 +73,7 @@ With no path, `afk validate` checks the entry file. It loads the config the way 
 Now make a mistake. Say you add the directory the service should run in (section 1.4), and spell its key `workdir` instead of `work_dir`. The check refuses the file:
 
 ```text
-daemon.afk:5:3: error: unknown setting "workdir" for service(manual)
+daemon.afk:4:3: error: unknown setting "workdir" for service(manual)
   workdir "/tmp"
   ^^^^^^^
   hint: did you mean "work_dir"?
@@ -82,7 +82,7 @@ daemon.afk:5:3: error: unknown setting "workdir" for service(manual)
 
 Each fault names the file, line and column, marks the code at fault, and usually carries a `hint:` that writes the fix. Every fault in the file is reported in one pass, and the command exits `1`, so a script or a commit hook can run it. The daemon refuses a config with an error in the same way, so a mistake never reaches a run.
 
-`afk fmt` rewrites a file in the language's one layout, aligning settings and spacing slots, and `afk fmt --check` only lists what it would change. Every example in this guide is in that layout.
+`afk fmt` rewrites a file in the language's one layout, aligning settings and spacing slots, and `afk fmt --check` only lists what it would change. Every example in this guide is in that layout, except the file [section 13.6](#136-afk-fmt) gives `afk fmt` to rewrite.
 
 Full rules: [`afk validate`](../cli.md#afk-validate-path--check-a-config-offline), [`afk fmt`](../cli.md#afk-fmt-path--format-config-files), [the diagnostic shape](reference.md#162-the-diagnostic-shape).
 
@@ -2551,7 +2551,7 @@ with env.vars({ GH_TOKEN: token }) {
 - On a call that returns a result, `ok(…)` gives the `Ok` value, or `nil` on an `Err`, so `ok(…) ??` takes a fallback: `ok(fs.read_file("NOTES.md")) ?? ""`. A result on the left of `??` itself is a load error, `?? takes a T?, found result[str, fs.Error]`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
 
 ```text
-daemon.afk:9:17: error: fs.read_file("NOTES.md") gives one result[str, fs.Error], not 2 values
+daemon.afk:9:19: error: fs.read_file("NOTES.md") gives one result[str, fs.Error], not 2 values
     notes, err := fs.read_file("NOTES.md")
                   ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it: match fs.read_file("NOTES.md") { Ok(notes) => …; Err(err) => … }
@@ -2762,7 +2762,7 @@ heavy :: queue { capacity 2 }
 That is the whole of `shared/queues.afk`. `nightly`, in `build/services.afk`, imports `"shared"` and joins the lane as `queue shared.heavy`. A misspelt name off a package is caught at load, with the nearest name the package has:
 
 ```text
-build/services.afk:44:19: error: package shared has no name "hevy"
+build/services.afk:43:19: error: package shared has no name "hevy"
   queue    shared.hevy
                   ^^^^
   hint: did you mean "heavy" (shared/queues.afk:2)?
@@ -3643,16 +3643,13 @@ CHANNELS :: { ops: "#ops", "web-ui": "#web — ウェブ" }
 
 publish :: service(manual) {
   work_dir "/home/you/src/app"
-
   // Run every slot on the host, with no jail.
   jail unconfined
 
   on_run proc(_run) {
     status := $ git status --porcelain
     match status {
-      Ok(s) => {
-        if s.stdout != "" { fail("the tree is dirty") }
-      }
+      Ok(s) => { if s.stdout != "" { fail("the tree is dirty") } }
       Err(e) => fail(e.message)
     }
     match ask reviewer(
@@ -3876,7 +3873,7 @@ Run without a branch, it fails at its first line, exits 1, and says where its sc
 
 ```text
 $ afk do_something.afk
-afk: do_something.afk:11: usage: do_something.afk <branch>
+afk: do_something.afk:8: usage: do_something.afk <branch>
 afk: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
 
