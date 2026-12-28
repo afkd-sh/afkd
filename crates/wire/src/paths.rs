@@ -200,7 +200,7 @@ fn user_unit_dir_from(xdg_config: Option<PathBuf>, home: Option<PathBuf>) -> Opt
 
 /// The temp-dir leaf for a `persist_runs false` service's ephemeral scratch base, under
 /// [`ephemeral_runs_base`]. Un-dotted: nothing under temp is a project tree.
-pub const TEMP_RUNS_SUBDIR: &str = "afkd/runs";
+const TEMP_RUNS_SUBDIR: &str = "afkd/runs";
 
 /// The shared parent of every service's ephemeral scratch base, `<temp>/afkd/runs`, which the
 /// daemon mints `persist_runs false` runs under, and `self-uninstall` and the run readers read.

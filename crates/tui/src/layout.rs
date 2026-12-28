@@ -3832,8 +3832,8 @@ mod tests {
 
     /// A one-card model whose single service is a top-level (bare, un-namespaced) row, so the
     /// service row is `v.rows[0]` — the fixture for the `Next`-cell tests, which set the
-    /// card's badge / `next_run_at` / `is_poller` by hand (the same posture as the
-    /// `in_flight_since` tests above).
+    /// card's badge / `next_run_at` by hand (the same posture as the `in_flight_since` tests
+    /// above).
     fn next_model(badge: Badge) -> DashboardModel {
         let mut m = DashboardModel::seed(
             "daemon.afk",
@@ -3852,33 +3852,30 @@ mod tests {
 
     #[test]
     fn the_next_cell_counts_down_only_for_a_parked_scheduled_row() {
-        // ADR-0070: an `Idle` row with a next-run deadline reads its bare countdown — a poller's
-        // exactly like a scheduler's — in the board's two-largest-unit form, an overdue one
-        // saturating to `0s`. Every other row is blank, never a `—`: one running a run (which
-        // carries the live elapsed instead, so exactly one timing cell is live, even under a
-        // stale deadline), a stopped or crashed one, and an idle one nothing schedules. Past
-        // `NEXT_SOON_WINDOW` (strictly) the cell recedes; a blank or due one never does.
-        // (case, badge, poller, deadline in seconds from now → text, far).
-        type Case = (&'static str, Badge, bool, Option<i64>, &'static str, bool);
+        // ADR-0070: an `Idle` row with a next-run deadline reads its bare countdown, in the
+        // board's two-largest-unit form, an overdue one saturating to `0s`. Every other row is
+        // blank, never a `—`: one running a run (which carries the live elapsed instead, so
+        // exactly one timing cell is live, even under a stale deadline), a stopped or crashed
+        // one, and an idle one nothing schedules. Past `NEXT_SOON_WINDOW` (strictly) the cell
+        // recedes; a blank or due one never does.
+        // (case, badge, deadline in seconds from now → text, far).
+        type Case = (&'static str, Badge, Option<i64>, &'static str, bool);
         let window = NEXT_SOON_WINDOW.as_secs();
-        let cases: [Case; 17] = [
-            ("now", Badge::Idle, false, Some(0), "0s", false),
-            ("under a minute", Badge::Idle, false, Some(40), "40s", false),
+        let cases: [Case; 16] = [
+            ("now", Badge::Idle, Some(0), "0s", false),
+            ("under a minute", Badge::Idle, Some(40), "40s", false),
             (
                 "the sub-minute ceiling",
                 Badge::Idle,
-                false,
                 Some(59),
                 "59s",
                 false,
             ),
-            ("a whole minute", Badge::Idle, false, Some(60), "1m", false),
-            ("two units", Badge::Idle, false, Some(100), "1m 40s", false),
-            ("a poller", Badge::Idle, true, Some(100), "1m 40s", false),
+            ("a whole minute", Badge::Idle, Some(60), "1m", false),
+            ("two units", Badge::Idle, Some(100), "1m 40s", false),
             (
                 "the window's edge",
                 Badge::Idle,
-                false,
                 Some(window as i64),
                 "10m",
                 false,
@@ -3886,7 +3883,6 @@ mod tests {
             (
                 "just past it",
                 Badge::Idle,
-                false,
                 Some(window as i64 + 1),
                 "10m 1s",
                 true,
@@ -3894,38 +3890,34 @@ mod tests {
             (
                 "the minutes ceiling",
                 Badge::Idle,
-                false,
                 Some(3_599),
                 "59m 59s",
                 true,
             ),
-            ("hours", Badge::Idle, false, Some(6_000), "1h 40m", true),
+            ("hours", Badge::Idle, Some(6_000), "1h 40m", true),
             (
                 "the hours ceiling",
                 Badge::Idle,
-                false,
                 Some(86_340),
                 "23h 59m",
                 true,
             ),
-            ("days", Badge::Idle, false, Some(169_200), "1d 23h", true),
-            ("overdue", Badge::Idle, false, Some(-5), "0s", false),
-            ("nothing scheduled", Badge::Idle, false, None, "", false),
+            ("days", Badge::Idle, Some(169_200), "1d 23h", true),
+            ("overdue", Badge::Idle, Some(-5), "0s", false),
+            ("nothing scheduled", Badge::Idle, None, "", false),
             (
                 "running, a stale deadline",
                 Badge::Busy,
-                false,
                 Some(600),
                 "",
                 false,
             ),
-            ("stopped", Badge::Stopped, false, None, "", false),
-            ("crashed", Badge::Crashed, false, None, "", false),
+            ("stopped", Badge::Stopped, None, "", false),
+            ("crashed", Badge::Crashed, None, "", false),
         ];
-        for (case, badge, poller, deadline, text, far) in cases {
+        for (case, badge, deadline, text, far) in cases {
             let mut m = next_model(badge);
             let now = m.started + Duration::from_secs(60);
-            m.cards[0].is_poller = poller;
             m.cards[0].next_run_at = deadline.map(|secs| {
                 let offset = Duration::from_secs(secs.unsigned_abs());
                 if secs < 0 {

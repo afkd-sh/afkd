@@ -746,10 +746,6 @@ pub struct ServiceState {
     /// attach reads the true dwell; `None` falls back to the attach instant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_ms: Option<u64>,
-    /// Whether the trigger is a poller rather than a scheduler. Render-unused since the `~`
-    /// sigil went; carried for a possible future view.
-    #[serde(default)]
-    pub is_poller: bool,
     /// The service's cumulative tokens across the daemon's session, so a late attach seeds
     /// the header and info usage from the real totals.
     #[serde(default)]
@@ -1092,12 +1088,11 @@ mod tests {
             trigger_label: "Kanban".to_owned(),
             trigger_detail: "poll 30s".to_owned(),
             group: "媒体".to_owned(),
-            is_poller: true,
             ..bare
         };
         let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox.develop","state":"busy","runs":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_run":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"run_started_ms":1756907000000},{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_run":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"run_started_ms":null}]}"#;
         let reloaded = "config reloaded (1 change(s) applied)";
-        let spawned = r#"{"type":"meta","meta":"spawned","service":{"name":"媒体.ingest.1","state":"starting","trigger_label":"Kanban","trigger_detail":"poll 30s","trigger_fields":[],"confined":false,"busy_ms":0,"group":"媒体","description":"","queue":"","queue_priority":"","orphan":false,"stale":false,"is_poller":true,"tokens":0,"cost":0.0,"turns":0,"poisoned":false,"faulted_since_arm":false,"runs_total":0,"run_failures_total":0,"run_time_total_ms":0,"ok_run_time_total_ms":0},"order":["媒体.ingest","媒体.ingest.1","zulu"]}"#;
+        let spawned = r#"{"type":"meta","meta":"spawned","service":{"name":"媒体.ingest.1","state":"starting","trigger_label":"Kanban","trigger_detail":"poll 30s","trigger_fields":[],"confined":false,"busy_ms":0,"group":"媒体","description":"","queue":"","queue_priority":"","orphan":false,"stale":false,"tokens":0,"cost":0.0,"turns":0,"poisoned":false,"faulted_since_arm":false,"runs_total":0,"run_failures_total":0,"run_time_total_ms":0,"ok_run_time_total_ms":0},"order":["媒体.ingest","媒体.ingest.1","zulu"]}"#;
         for (label, frame, pinned) in [
             (
                 "the drain announcement",
@@ -1747,7 +1742,6 @@ mod tests {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
-            is_poller: false,
             tokens: 0,
             cost: 0.0,
             turns: 0,
@@ -1849,7 +1843,6 @@ mod tests {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
-            is_poller: false,
             tokens: 20_078,
             cost: 0.05,
             turns: 3,
@@ -1869,7 +1862,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","description":"","queue":"","queue_priority":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"faulted_since_arm":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","description":"","queue":"","queue_priority":"","orphan":true,"stale":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"faulted_since_arm":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1907,7 +1900,9 @@ mod tests {
         });
         let line = to_line(&present);
         assert!(
-            line.contains(r#""stale":false,"next_ms":3600000,"last_activity_ms":300000,"state_ms":6780000,"is_poller":false"#),
+            line.contains(
+                r#""stale":false,"next_ms":3600000,"last_activity_ms":300000,"state_ms":6780000"#
+            ),
             "{line}"
         );
         assert!(
@@ -2098,7 +2093,6 @@ mod tests {
                     next_ms: None,
                     last_activity_ms: None,
                     state_ms: None,
-                    is_poller: false,
                     tokens: 0,
                     cost: 0.0,
                     turns: 0,

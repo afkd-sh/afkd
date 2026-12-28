@@ -711,7 +711,6 @@ impl SocketHost {
                     entry.description = svc.description;
                     entry.queue = svc.queue;
                     entry.queue_priority = svc.queue_priority;
-                    entry.is_poller = svc.is_poller;
                 }
                 None => inner.services.push(svc),
             }
@@ -2532,7 +2531,6 @@ mod tests {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
-            is_poller: false,
             tokens: 0,
             cost: 0.0,
             turns: 0,
@@ -3387,26 +3385,30 @@ mod tests {
     /// behind for the *next* daemon to seed from. The shared `parity::run_history_events`
     /// fixture, so the host's expectations cannot drift from the fold's own tests.
     fn planted_history_runs_base(home: &tempfile::TempDir, service: &str) -> PathBuf {
+        use afkd_engine::step::RunVerdict;
         use afkd_engine::trace::NodeStatus;
-        for (run, events, mtime) in [
+        for (run, events, end, mtime) in [
             (
                 "260819-093015-card-70qVKLzs-1",
                 afkd_wire::testutil::run_history_events(NodeStatus::Ok, 90_000),
+                Some((RunVerdict::Ok, 90_000)),
                 1_000,
             ),
             (
                 "260819-101500-card-70qVKLzs-2",
                 afkd_wire::testutil::run_history_events(NodeStatus::Failed, 60_000),
+                Some((RunVerdict::Failed, 60_000)),
                 2_000,
             ),
             (
                 "260819-110000-card-70qVKLzs-3",
                 afkd_wire::testutil::run_history_events(NodeStatus::Ok, 30_000)[..2].to_vec(),
+                None,
                 3_000,
             ),
         ] {
             let dir = afkd_wire::testutil::run_dir(home.path(), service, run);
-            afkd_wire::testutil::write_trace_jsonl(&dir, &events);
+            afkd_wire::testutil::write_recorded_trace(&dir, &events, end);
             afkd_wire::testutil::set_mtime(&dir, mtime);
         }
         home.path().join(afkd_wire::paths::RUNS_LEAF)
@@ -3765,7 +3767,6 @@ mod tests {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
-            is_poller: false,
             tokens: 0,
             cost: 0.0,
             turns: 0,
@@ -3868,7 +3869,6 @@ mod tests {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
-            is_poller: false,
             tokens: 0,
             cost: 0.0,
             turns: 0,
@@ -5146,7 +5146,6 @@ mod tests {
                 next_ms: None,
                 last_activity_ms: None,
                 state_ms: None,
-                is_poller: false,
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,

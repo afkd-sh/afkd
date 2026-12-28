@@ -13,6 +13,7 @@
 
 use afkd_engine::log::{JsonlTraceSink, RUN_LOG_FILE, TRACE_FILE};
 use afkd_engine::logclock::StampTime;
+use afkd_engine::step::RunVerdict;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode, TraceSink};
 use afkd_system::{ProbeFinding, ProbeOutcome, ReadinessReport};
 
@@ -177,6 +178,42 @@ pub fn parity_events() -> Vec<TraceEvent> {
     reason = "it writes a run dir, and the path it returns is a convenience a caller may drop"
 )]
 pub fn write_trace_jsonl(dir: &std::path::Path, events: &[TraceEvent]) -> std::path::PathBuf {
+    write_through_sink(dir, |sink| {
+        for ev in events {
+            sink.emit(ev.clone());
+        }
+    })
+}
+
+/// [`write_trace_jsonl`] with the run's own records, as the runner writes them: begun before
+/// `events`, and ended after them when `end` is `Some((verdict, elapsed_ms))`. `None` leaves a
+/// run that has not ended.
+#[expect(
+    clippy::must_use_candidate,
+    reason = "it writes a run dir, and the path it returns is a convenience a caller may drop"
+)]
+pub fn write_recorded_trace(
+    dir: &std::path::Path,
+    events: &[TraceEvent],
+    end: Option<(RunVerdict, u64)>,
+) -> std::path::PathBuf {
+    write_through_sink(dir, |sink| {
+        sink.run_began("main");
+        for ev in events {
+            sink.emit(ev.clone());
+        }
+        if let Some((verdict, elapsed_ms)) = end {
+            sink.run_ended(verdict, elapsed_ms);
+        }
+    })
+}
+
+/// Arms a [`JsonlTraceSink`] on `dir`'s `trace.jsonl`, lets `write` fill it, and returns the
+/// file path.
+fn write_through_sink(
+    dir: &std::path::Path,
+    write: impl FnOnce(&JsonlTraceSink),
+) -> std::path::PathBuf {
     let path = dir.join(TRACE_FILE);
     let sink = JsonlTraceSink::new();
     let target = path.clone();
@@ -185,21 +222,17 @@ pub fn write_trace_jsonl(dir: &std::path::Path, events: &[TraceEvent]) -> std::p
             .ok()
             .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
     }));
-    for ev in events {
-        sink.emit(ev.clone());
-    }
+    write(&sink);
     sink.clear();
     path
 }
 
 /// One **completed run**'s events as a sandboxed service persists them: an `in_sandbox` scope
 /// root (id 1) wrapping one `cmd` work node (id 2), the root closing with `status` after
-/// `elapsed_ms`. The shape the run-history fold reads a verdict and a wall time off — the root's
-/// close — with a work node under it so the dir reads as a run at all, and a child close whose
-/// own elapsed differs, so a fold that summed every close rather than the roots would read
-/// differently. Shared by [`crate::backfill`]'s and the daemon host's run-history tests and by
-/// the parity module's criterion 14, so no two of them can disagree about what a run on disk
-/// looks like.
+/// `elapsed_ms`. The work node makes the dir read as a run at all; the run's verdict and wall
+/// time are its end record's, which [`write_recorded_trace`] writes after these. Shared by
+/// [`crate::backfill`]'s and the daemon host's run-history tests and by the parity module's
+/// criterion 14, so no two of them can disagree about what a run on disk looks like.
 #[must_use]
 pub fn run_history_events(status: NodeStatus, elapsed_ms: u64) -> Vec<TraceEvent> {
     vec![
@@ -272,7 +305,6 @@ pub fn orphan_group_snapshot() -> Vec<ServiceState> {
         waiting_on: None,
         orphan,
         stale: false,
-        is_poller: false,
         tokens: 0,
         cost: 0.0,
         turns: 0,
@@ -359,7 +391,7 @@ pub const CORPUS_NOW_MS: u64 = 1_757_000_000_000;
 
 /// One `run.log` line for a corpus fixture's run dir — enough to give the dir a second
 /// stattable file, which is what [`backfill::recorded_activity_at`](crate::backfill) reads.
-pub const RUN_LOG_LINE: &str = "260905 10:18:31.250 [lunchbox.develop] claim card\n";
+const RUN_LOG_LINE: &str = "260905 10:18:31.250 [lunchbox.develop] claim card\n";
 
 /// The corpus fixture's packaged service, as the daemon really knows one.
 pub const CORPUS_QUALIFIED: &str = "lunchbox.develop";
@@ -406,10 +438,10 @@ fn corpus_lifecycle() -> Vec<TraceEvent> {
     ]
 }
 
-/// Writes one run dir under `home/runs/<segment>/<run>` — a `trace.jsonl` through the **real**
-/// [`JsonlTraceSink`], a `run.log` beside it, and a stamped mtime so the ordering is
-/// deterministic without sleeps. `events` empty writes no trace at all: the **abandoned arming
-/// dir** a service that armed and never ran leaves behind.
+/// Writes one run dir under `home/runs/<segment>/<run>` — a `trace.jsonl` as
+/// [`write_recorded_trace`] writes it, ended as `end` says, a `run.log` beside it, and a stamped
+/// mtime so the ordering is deterministic without sleeps. `events` empty writes no trace at all:
+/// the **abandoned arming dir** a service that armed and never ran leaves behind.
 ///
 /// `age_secs` is how long **before** [`CORPUS_NOW_MS`] the run last wrote, and it is stamped on
 /// the dir *and* on both of its files: the dir's mtime is what `recent_run_dirs` orders on,
@@ -425,11 +457,12 @@ pub fn write_corpus_run(
     segment: &str,
     run: &str,
     events: &[TraceEvent],
+    end: Option<(RunVerdict, u64)>,
     age_secs: u64,
 ) -> std::path::PathBuf {
     let dir = run_dir(home, segment, run);
     if !events.is_empty() {
-        write_trace_jsonl(&dir, events);
+        write_recorded_trace(&dir, events, end);
     }
     std::fs::write(dir.join(RUN_LOG_FILE), RUN_LOG_LINE).expect("write run.log");
     let at = CORPUS_NOW_MS / 1000 - age_secs;
@@ -468,6 +501,7 @@ pub fn run_corpus() -> tempfile::TempDir {
         CORPUS_SEGMENT,
         "260905-071002-card-Ef1Xj2xH-1",
         &corpus_run(NodeStatus::Ok, 1_082_000),
+        Some((RunVerdict::Ok, 1_082_000)),
         6 * 3600 + 22 * 60,
     );
     write_corpus_run(
@@ -475,6 +509,7 @@ pub fn run_corpus() -> tempfile::TempDir {
         CORPUS_SEGMENT,
         "260905-074410-card-0uVBm0aV-1",
         &corpus_run(NodeStatus::Failed, 259_000),
+        Some((RunVerdict::Failed, 259_000)),
         5 * 3600 + 51 * 60,
     );
     write_corpus_run(
@@ -482,6 +517,7 @@ pub fn run_corpus() -> tempfile::TempDir {
         CORPUS_SEGMENT,
         "260905-101831-card-DW0mkCWQ-1",
         &corpus_unfinished(),
+        None,
         2 * 3600 + 14 * 60,
     );
     // Newer than every run above, and neither of them is one.
@@ -490,15 +526,24 @@ pub fn run_corpus() -> tempfile::TempDir {
         CORPUS_SEGMENT,
         "260905-110000-reload",
         &corpus_lifecycle(),
+        Some((RunVerdict::Ok, 4)),
         3600,
     );
-    write_corpus_run(root, CORPUS_SEGMENT, "260905-110500-armed", &[], 55 * 60);
+    write_corpus_run(
+        root,
+        CORPUS_SEGMENT,
+        "260905-110500-armed",
+        &[],
+        None,
+        55 * 60,
+    );
 
     write_corpus_run(
         root,
         CORPUS_POOL_COPY,
         "260904-235959-card-Zz9-1",
         &corpus_run(NodeStatus::Skipped, 12_000),
+        Some((RunVerdict::Ok, 12_000)),
         9 * 3600 + 60,
     );
     write_corpus_run(
@@ -506,6 +551,7 @@ pub fn run_corpus() -> tempfile::TempDir {
         "web",
         "260905-090000-i",
         &corpus_run(NodeStatus::Ok, 900),
+        Some((RunVerdict::Ok, 900)),
         4 * 3600 + 30 * 60,
     );
     home
@@ -565,6 +611,7 @@ pub fn split_corpus() -> (tempfile::TempDir, tempfile::TempDir, RunBases) {
         CORPUS_SEGMENT,
         "260905-074410-card-0uVBm0aV-1",
         &split_root(1, NodeStatus::Failed, 259_000),
+        Some((RunVerdict::Failed, 259_000)),
         5 * 3600 + 51 * 60,
     );
     for home in [state.path(), live_home.as_path()] {
@@ -573,6 +620,7 @@ pub fn split_corpus() -> (tempfile::TempDir, tempfile::TempDir, RunBases) {
             CORPUS_SEGMENT,
             SPLIT_COPIED_RUN,
             &split_root(2, NodeStatus::Failed, 61_000),
+            Some((RunVerdict::Failed, 61_000)),
             3 * 3600,
         );
     }
@@ -583,6 +631,7 @@ pub fn split_corpus() -> (tempfile::TempDir, tempfile::TempDir, RunBases) {
         CORPUS_SEGMENT,
         SPLIT_LIVE_RUN,
         &waiting,
+        None,
         2 * 3600 + 14 * 60,
     );
     std::fs::write(live.join(RUN_LOG_FILE), SPLIT_LIVE_LOG).expect("write run.log");
@@ -595,6 +644,7 @@ pub fn split_corpus() -> (tempfile::TempDir, tempfile::TempDir, RunBases) {
         SPLIT_LIVE_ONLY,
         "260905-120000-i",
         &corpus_unfinished(),
+        None,
         10 * 60,
     );
     let bases = RunBases {

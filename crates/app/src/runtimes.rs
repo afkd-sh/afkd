@@ -56,6 +56,7 @@ mod tests {
     use afkd_engine::log::JsonlTraceSink;
     use afkd_engine::logclock::StampTime;
     use afkd_engine::report::Reporter;
+    use afkd_engine::step::RunVerdict;
     use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent, TraceNode, TraceSink};
     use afkd_system::SignalListener;
 
@@ -64,8 +65,9 @@ mod tests {
     use crate::status::StatusHandle;
     use afkd_engine::log::TRACE_FILE;
 
-    /// Plants one run dir under `runs/<segment>/<run>` holding a single `cmd` root that closed
-    /// after `elapsed_ms` — or never closed, a run still in flight — through the real writer.
+    /// Plants one run dir under `runs/<segment>/<run>` holding a run of a single `cmd` root that
+    /// closed and ended after `elapsed_ms` — or neither, a run still in flight — through the real
+    /// writer.
     fn plant_run(runs: &std::path::Path, segment: &str, run: &str, elapsed_ms: Option<u64>) {
         let dir = runs.join(segment).join(run);
         std::fs::create_dir_all(&dir).expect("mkdir run");
@@ -76,6 +78,7 @@ mod tests {
                 .ok()
                 .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
         }));
+        sink.run_began("main");
         sink.emit(TraceEvent::Opened {
             node: TraceNode {
                 id: 1,
@@ -104,6 +107,7 @@ mod tests {
                 turns: None,
                 tokens: None,
             });
+            sink.run_ended(RunVerdict::Ok, elapsed_ms);
         }
         sink.clear();
     }

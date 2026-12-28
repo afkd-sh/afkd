@@ -331,8 +331,6 @@ pub struct CardModel {
     /// The local next-run deadline, converted from the wire's remaining `next_ms` so it
     /// counts down on the client's own clock. Cleared on every off-`Idle` transition.
     pub next_run_at: Option<Instant>,
-    /// Whether this service's trigger is a poller. Carried, but not rendered.
-    pub is_poller: bool,
     /// Whether this service was force-abandoned: a poisoned `Crashed` card cannot re-arm,
     /// since its leaked thread may still hold the trigger's claim. Re-seeded from the
     /// snapshot, and cleared by the `Paused(true)` reclaim once the thread joins.
@@ -401,7 +399,6 @@ impl CardModel {
             queue,
             queue_priority,
             queue_capacity,
-            is_poller,
         } = spec;
         self.trigger_label = trigger_label;
         self.trigger_detail = trigger_detail;
@@ -412,7 +409,6 @@ impl CardModel {
         self.queue = queue;
         self.queue_priority = queue_priority;
         self.queue_capacity = queue_capacity;
-        self.is_poller = is_poller;
     }
 
     /// Seeds a card from config, `Starting` until `service_armed` lifts it.
@@ -456,7 +452,6 @@ impl CardModel {
             turns_total: 0,
             cost_total: 0.0,
             next_run_at: None,
-            is_poller: false,
             poisoned: false,
             last_activity_at: None,
             family: None,

@@ -241,7 +241,6 @@ mod tests {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
-            is_poller: false,
             tokens: 0,
             cost: 0.0,
             turns: 0,

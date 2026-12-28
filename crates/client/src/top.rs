@@ -769,7 +769,6 @@ macro_rules! card_event {
                 queue: svc.queue,
                 queue_priority: svc.queue_priority,
                 queue_capacity: svc.queue_capacity,
-                is_poller: svc.is_poller,
             },
         }
     }};
@@ -1558,8 +1557,6 @@ pub(crate) fn seed_from_snapshot(
             // So a client attaching after a failed run wears the troubled mark until the next
             // arm, not only one attached at the failure.
             card.faulted_since_arm = svc.faulted_since_arm;
-            // Render-unused since the `~` sigil went; kept plumbed for a poller view.
-            card.is_poller = svc.is_poller;
             // The daemon's session totals, re-stamped on every re-attach. The daemon only
             // broadcasts a finish or completion after the client registered (host `emit`'s
             // lock), so the live folds add on top with no double-count. The ok-run count is
@@ -1810,7 +1807,6 @@ mod tests {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
-            is_poller: false,
             tokens: 0,
             cost: 0.0,
             turns: 0,
@@ -3589,12 +3585,10 @@ mod tests {
                 state: "busy".into(),
                 ..seed_service()
             },
-            // ADR-0070: the remaining `next_ms` becomes a **local** deadline, and the
-            // additive `is_poller` bit rides onto the card.
+            // ADR-0070: the remaining `next_ms` becomes a **local** deadline.
             ServiceState {
                 name: "poll".into(),
                 next_ms: Some(40_000),
-                is_poller: true,
                 ..seed_service()
             },
             ServiceState {
@@ -3670,9 +3664,7 @@ mod tests {
             "the rollup reads the busy member, not the stale idle one"
         );
 
-        let poll = card("poll");
-        assert!(poll.is_poller, "the poller bit crosses the wire");
-        let remaining = poll
+        let remaining = card("poll")
             .next_run_at
             .expect("an armed poller carries a deadline")
             .saturating_duration_since(model.started);
@@ -3680,10 +3672,7 @@ mod tests {
             remaining >= Duration::from_secs(39) && remaining <= Duration::from_secs(41),
             "{remaining:?}"
         );
-        assert_eq!(
-            (card("tick").is_poller, card("tick").next_run_at),
-            (false, None)
-        );
+        assert_eq!(card("tick").next_run_at, None);
 
         // A daemon draining at attach seeds `Quitting`, and the header counts the **drain's**
         // age, not this connection's, nor the 12h uptime — two anchors that must stay

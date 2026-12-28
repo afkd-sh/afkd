@@ -10,6 +10,7 @@ use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode, T
 
 use crate::paths::RUNS_LEAF;
 use crate::proto::ServiceState;
+use crate::testutil::{run_dir, write_trace_jsonl};
 
 /// A fixed civil stamp for the fixtures.
 #[must_use]
@@ -44,7 +45,6 @@ pub fn service_state(service: &str, busy_ms: u64) -> ServiceState {
         waiting_on: None,
         orphan: false,
         stale: false,
-        is_poller: false,
         tokens: 0,
         cost: 0.0,
         turns: 0,
@@ -236,27 +236,9 @@ pub fn in_progress_events() -> Vec<TraceEvent> {
     reason = "it writes a run dir, and the path it returns is a convenience a caller may drop"
 )]
 pub fn write_trace_run(home: &Path, service: &str, run: &str, events: &[TraceEvent]) -> PathBuf {
-    let (run_dir, sink) = trace_sink_at(home, service, run);
-    for ev in events {
-        sink.emit(ev.clone());
-    }
-    sink.clear();
-    run_dir
-}
-
-/// Mints `home/runs/service/run` and a real `JsonlTraceSink` armed on its `trace.jsonl`.
-#[must_use]
-pub fn trace_sink_at(home: &Path, service: &str, run: &str) -> (PathBuf, JsonlTraceSink) {
-    let run_dir = home.join(RUNS_LEAF).join(service).join(run);
-    std::fs::create_dir_all(&run_dir).expect("mkdir run");
-    let sink = JsonlTraceSink::new();
-    let target = run_dir.join(TRACE_FILE);
-    sink.install(Box::new(move || {
-        std::fs::File::create(&target)
-            .ok()
-            .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
-    }));
-    (run_dir, sink)
+    let dir = run_dir(home, service, run);
+    write_trace_jsonl(&dir, events);
+    dir
 }
 
 /// Plants an **abandoned** forced-run dir: minted, a 0-byte `run.log`, no `trace.jsonl`.

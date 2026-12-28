@@ -135,6 +135,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use afkd_engine::log::{RUN_LOG_FILE, TRACE_FILE};
 use afkd_engine::logclock::StampTime;
+use afkd_engine::step::RunVerdict;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent};
 use afkd_tui::treeview::{flatten, kind_glyph, node_line, Connector, PeekLine};
 use afkd_tui::{CardModel, DashboardModel};
@@ -146,9 +147,9 @@ use afkd_wire::testutil::fold::{
 };
 use afkd_wire::testutil::{
     closed, opened, orphan_group_snapshot, parity_events, rebased_parity_events, run_corpus,
-    run_dir, run_history_events, set_mtime, split_corpus, stamp, write_trace_jsonl, CORPUS_NOW_MS,
-    CORPUS_POOL_COPY, CORPUS_SEGMENT, SPLIT_COPIED_RUN, SPLIT_LANE, SPLIT_LIVE_ONLY,
-    SPLIT_LIVE_RUN, STOPPED_ORPHAN,
+    run_dir, run_history_events, set_mtime, split_corpus, stamp, write_recorded_trace,
+    write_trace_jsonl, CORPUS_NOW_MS, CORPUS_POOL_COPY, CORPUS_SEGMENT, SPLIT_COPIED_RUN,
+    SPLIT_LANE, SPLIT_LIVE_ONLY, SPLIT_LIVE_RUN, STOPPED_ORPHAN,
 };
 use afkd_wire::tracefile::read_trace_events;
 
@@ -323,7 +324,6 @@ fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
         waiting_on: None,
         orphan: false,
         stale: false,
-        is_poller: false,
         tokens: 0,
         cost: 0.0,
         turns: 0,
@@ -971,7 +971,6 @@ fn orphan_group_model() -> DashboardModel {
                     confined: svc.confined,
                     group: svc.group,
                     description: svc.description,
-                    is_poller: svc.is_poller,
                     ..afkd_tui::ServiceSpec::default()
                 },
             },
@@ -1370,25 +1369,28 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
     let target = crate::top::Target::Uds("/tmp/s".into());
 
     let home = tempfile::tempdir().expect("tempdir");
-    let plant = |run: &str, events: &[TraceEvent], mtime: u64| {
+    let plant = |run: &str, events: &[TraceEvent], end: Option<(RunVerdict, u64)>, mtime: u64| {
         let dir = run_dir(home.path(), "lunchbox.develop", run);
-        write_trace_jsonl(&dir, events);
+        write_recorded_trace(&dir, events, end);
         set_mtime(&dir, mtime);
     };
     plant(
         "260819-093015-card-70qVKLzs-1",
         &run_history_events(NodeStatus::Ok, 90_000),
+        Some((RunVerdict::Ok, 90_000)),
         1_000,
     );
     plant(
         "260819-101500-card-70qVKLzs-2",
         &run_history_events(NodeStatus::Failed, 60_000),
+        Some((RunVerdict::Failed, 60_000)),
         2_000,
     );
-    // Killed mid-run: the root never closed, so it is no run at all.
+    // Killed mid-run: the run never ended, so it counts for nothing.
     plant(
         "260819-110000-card-70qVKLzs-3",
         &run_history_events(NodeStatus::Ok, 30_000)[..2],
+        None,
         3_000,
     );
     // A reload's empty `init` under `in_sandbox`: a lone scope wrapper, not a run.
@@ -1398,6 +1400,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
             opened(1, None, NodeKind::Sandbox, "lunchbox.sandbox", ""),
             closed(1, NodeStatus::Ok, 12, None, None, None, None),
         ],
+        Some((RunVerdict::Ok, 12)),
         4_000,
     );
     // The arming dir the daemon minted at its last restart: no trace at all, newest by mtime.
@@ -2029,7 +2032,6 @@ fn blank_state() -> ServiceState {
         waiting_on: None,
         orphan: false,
         stale: false,
-        is_poller: false,
         tokens: 0,
         cost: 0.0,
         turns: 0,

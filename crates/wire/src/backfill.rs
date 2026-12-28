@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime};
 use afkd_engine::log::{RUN_LOG_FILE, TRACE_FILE};
 use afkd_engine::logtext::sanitize_log_line;
 use afkd_engine::step::RunVerdict;
-use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent};
+use afkd_engine::trace::{NodeKind, TraceEvent};
 use afkd_tui::{LOG_RING_CAPACITY, TRACE_TREE_CAPACITY};
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,7 @@ use crate::convert::{stamp_to_wire, trace_event_to_wire};
 use crate::logfile;
 use crate::paths::{self, RUNS_LEAF};
 use crate::proto::{BackfillLog, Frame, ServiceState, Trace};
-use crate::tracefile::{self, RunSpan};
+use crate::tracefile;
 use crate::transport::framed;
 
 /// Where one daemon's run dirs sit: the kept base a finished run persists under, and the live
@@ -352,8 +352,8 @@ pub fn run_listing(service_runs: &ServiceRuns, n: usize) -> Vec<RunEntry> {
         .filter(|dir| records_a_run(dir))
         .take(n)
         .map(|dir| {
-            let (events, span, _) = tracefile::read_trace_and_span(&dir.join(TRACE_FILE));
-            let verdict = verdict_of(&events, span);
+            let (events, end, _) = tracefile::read_trace_and_end(&dir.join(TRACE_FILE));
+            let verdict = verdict_of(&events, end);
             RunEntry {
                 run: dir
                     .file_name()
@@ -482,7 +482,7 @@ pub struct RunCorpus {
 impl RunCorpus {
     /// The dirs that are `name`'s whole run history: its kept dir, for a service that keeps
     /// every run, and `None` for any other. A run in flight is not history yet.
-    pub(crate) fn history_runs(&self, name: &str) -> Option<ServiceRuns> {
+    fn history_runs(&self, name: &str) -> Option<ServiceRuns> {
         self.keeps_every_run.contains(name).then(|| ServiceRuns {
             live: None,
             ..self.service_runs(name)
@@ -553,65 +553,17 @@ pub fn run_history_seed(corpus: &RunCorpus, seed: &[ServiceState]) -> HashMap<St
 }
 
 /// One run dir's `(verdict, elapsed_ms)`, or `None` when it records no countable run: no
-/// run node, or a run begun and not ended (in flight, or its daemon went away; between two
-/// top-level steps every root is closed, so only the end record says it is over). An ended run
-/// takes its end record's verdict, mapped as the live edge maps it, so both halves agree. A
-/// trace from before the records falls back to its roots: their summed time, failed iff any
-/// failed or was killed, uncountable if any never closed.
+/// run node, or no end record (in flight, or its daemon went away; between two top-level steps
+/// every root is closed, so only the end record says it is over). An ended run takes its end
+/// record's verdict, mapped as the live edge maps it, so both halves agree.
 fn run_verdict(dir: &Path) -> Option<(RunVerdict, u64)> {
-    let (events, span, _) = tracefile::read_trace_and_span(&dir.join(TRACE_FILE));
-    verdict_of(&events, span)
+    let (events, end, _) = tracefile::read_trace_and_end(&dir.join(TRACE_FILE));
+    verdict_of(&events, end)
 }
 
 /// [`run_verdict`] over a run dir's trace already read.
-fn verdict_of(events: &[TraceEvent], span: RunSpan) -> Option<(RunVerdict, u64)> {
-    if !events.iter().any(is_run_node) {
-        return None;
-    }
-    match span {
-        RunSpan::Ended {
-            verdict,
-            elapsed_ms,
-        } => return Some((verdict, elapsed_ms)),
-        RunSpan::Begun => return None,
-        RunSpan::Unrecorded => {}
-    }
-    let mut roots: Vec<(u64, Option<(NodeStatus, u64)>)> = Vec::new();
-    for ev in events {
-        match ev {
-            TraceEvent::Opened { node, .. } if node.parent.is_none() => {
-                roots.push((node.id, None));
-            }
-            TraceEvent::Closed {
-                id,
-                status,
-                elapsed_ms,
-                ..
-            } => {
-                if let Some((_, close)) = roots.iter_mut().find(|(root, _)| root == id) {
-                    *close = Some((*status, *elapsed_ms));
-                }
-            }
-            _ => {}
-        }
-    }
-    if roots.is_empty() {
-        return None;
-    }
-    let mut elapsed_ms = 0;
-    let mut succeeded = true;
-    for (_, close) in &roots {
-        // One unclosed root and the whole run is uncountable.
-        let (status, root_ms) = (*close)?;
-        elapsed_ms += root_ms;
-        succeeded &= !matches!(status, NodeStatus::Failed | NodeStatus::Killed);
-    }
-    let verdict = if succeeded {
-        RunVerdict::Ok
-    } else {
-        RunVerdict::Failed
-    };
-    Some((verdict, elapsed_ms))
+fn verdict_of(events: &[TraceEvent], end: Option<(RunVerdict, u64)>) -> Option<(RunVerdict, u64)> {
+    end.filter(|_| events.iter().any(is_run_node))
 }
 
 /// The lane of the newest `QueueWait` node `events` opened and never closed: what a run that
@@ -634,23 +586,20 @@ fn waiting_lane(events: &[TraceEvent]) -> Option<String> {
 mod tests {
     use super::*;
 
-    use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent, TraceSink};
+    use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent};
 
     use crate::testutil::backfill::{
         close_ev, cmd_under_scope_events, in_progress_events, open_ev, open_kind_ev,
-        scope_wrapper_events, service_state, trace_sink_at, write_abandoned_dir, write_run,
-        write_trace_run,
+        scope_wrapper_events, service_state, write_abandoned_dir, write_run, write_trace_run,
     };
-    use crate::testutil::set_mtime;
+    use crate::testutil::{run_dir, set_mtime, write_recorded_trace};
 
-    /// How a fixture run is bracketed by the run's own records: `None` writes none (a trace
-    /// from before the records existed), `Some(end)` begins the run and, when `end` is
-    /// `Some((verdict, elapsed_ms))`, ends it — see [`write_bracketed_run`].
+    /// How a fixture run is bracketed by the run's own records: `None` writes none, `Some(end)`
+    /// begins the run and, when `end` is `Some((verdict, elapsed_ms))`, ends it — see
+    /// [`write_bracketed_run`].
     type Bracket = Option<Option<(RunVerdict, u64)>>;
 
-    /// [`write_trace_run`] with the run's own records, as the runner writes them: begun before
-    /// `events`, and ended after them when `ended` is `Some((verdict, elapsed_ms))` — `None`
-    /// leaves a run that has not ended.
+    /// [`write_trace_run`] with the run's own records, as [`write_recorded_trace`] writes them.
     fn write_bracketed_run(
         home: &Path,
         service: &str,
@@ -658,16 +607,9 @@ mod tests {
         events: &[TraceEvent],
         ended: Option<(RunVerdict, u64)>,
     ) -> PathBuf {
-        let (run_dir, sink) = trace_sink_at(home, service, run);
-        sink.run_began("main");
-        for ev in events {
-            sink.emit(ev.clone());
-        }
-        if let Some((verdict, elapsed_ms)) = ended {
-            sink.run_ended(verdict, elapsed_ms);
-        }
-        sink.clear();
-        run_dir
+        let dir = run_dir(home, service, run);
+        write_recorded_trace(&dir, events, ended);
+        dir
     }
 
     #[test]
@@ -916,9 +858,10 @@ mod tests {
             CORPUS_SEGMENT,
             half,
             &[open_ev(40, None, "./deploy.sh"), close_ev(40)],
+            Some((RunVerdict::Ok, 0)),
             60,
         );
-        write_corpus_run(state.path(), CORPUS_SEGMENT, half, &[], 60);
+        write_corpus_run(state.path(), CORPUS_SEGMENT, half, &[], None, 60);
         let dirs = recent_run_dirs(&service, 10);
         assert!(
             dirs.contains(&live.join(CORPUS_SEGMENT).join(half)),
@@ -1055,13 +998,13 @@ mod tests {
         // One packaged service's disk carrying every shape at once, so its `pkg.name`
         // segment is read by the same call the daemon makes. A failed run raises the run
         // count, the fault count **and** the wall time — the service really did spend it —
-        // but stays out of the total the average divides. A dir whose span nothing on disk
-        // knows contributes **nothing at all**, not a zero-length run that would drag the
-        // average toward zero: an in-progress run, a multi-root run whose second top-level
-        // step is still open, a begun run with no end, and a lone `sandbox`/`worktree` scope
-        // wrapper (what an **empty** `init`/`cleanup` persists on every reload). A parked run,
-        // and a stopped one, is a run, its time in both totals and no failure, whatever its
-        // root says: the live edge reports both as `RunOk`.
+        // but stays out of the total the average divides. A dir with no end record contributes
+        // **nothing at all**, not a zero-length run that would drag the average toward zero,
+        // even when every root on it closed: it is unfinished. Nor does an ended lone
+        // `sandbox`/`worktree` scope wrapper (what an **empty** `init`/`cleanup` persists on
+        // every reload), which is no run. A parked run, and a stopped one, is a run, its time
+        // in both totals and no failure, whatever its root says: the live edge reports both as
+        // `RunOk`.
         //
         // A **known limitation**, pinned so the next reader finds the choice instead of
         // re-deriving it: a *non-empty* `init`/`cleanup` body mints a run dir whose trace holds
@@ -1071,43 +1014,21 @@ mod tests {
         // one-step run, so the fold keeps **one** definition of a run across both readers.
         let scratch = tempfile::tempdir().expect("tempdir");
         let service = "lunchbox.develop";
-        let failed_root = |elapsed_ms| TraceEvent::Closed {
-            id: 2,
-            status: NodeStatus::Failed,
-            elapsed_ms,
-            out: None,
-            cost: None,
-            turns: None,
-            tokens: None,
-        };
         let shapes: Vec<(Vec<TraceEvent>, Bracket)> = vec![
+            // Every root closed and no end record, begun or not: unfinished.
             (
                 crate::testutil::run_history_events(NodeStatus::Ok, 240_000),
                 None,
             ),
             (
                 crate::testutil::run_history_events(NodeStatus::Failed, 60_000),
-                None,
-            ),
-            (
-                crate::testutil::run_history_events(NodeStatus::Killed, 900_000),
-                None,
-            ),
-            (
-                crate::testutil::run_history_events(NodeStatus::Skipped, 15),
-                None,
-            ),
-            // An unsandboxed body's top-level steps: one run, their summed 60s, failed.
-            (
-                vec![
-                    open_ev(1, None, "git fetch --all"),
-                    close_ev(1),
-                    open_ev(2, None, "./bin/digest --since \u{6628}\u{65e5}"),
-                    failed_root(60_000),
-                ],
-                None,
+                Some(None),
             ),
             // Ended: its end's verdict and time, not its roots'.
+            (
+                crate::testutil::run_history_events(NodeStatus::Ok, 59_000),
+                Some(Some((RunVerdict::Failed, 60_000))),
+            ),
             (
                 crate::testutil::run_history_events(NodeStatus::Ok, 89_990),
                 Some(Some((RunVerdict::Ok, 90_000))),
@@ -1120,19 +1041,20 @@ mod tests {
                 crate::testutil::run_history_events(NodeStatus::Killed, 900),
                 Some(Some((RunVerdict::Stopped, 950))),
             ),
-            (cmd_under_scope_events(NodeKind::Worktree), None),
-            (in_progress_events(), None),
+            // A non-empty lifecycle body, counted as a run.
             (
-                vec![
-                    open_ev(1, None, "git fetch --all"),
-                    close_ev(1),
-                    open_ev(2, None, "cat wedge.fifo"),
-                ],
-                None,
+                cmd_under_scope_events(NodeKind::Worktree),
+                Some(Some((RunVerdict::Ok, 1_200))),
             ),
-            (vec![open_ev(1, None, "echo one"), close_ev(1)], Some(None)),
-            (scope_wrapper_events(NodeKind::Sandbox), None),
-            (scope_wrapper_events(NodeKind::Worktree), None),
+            (in_progress_events(), Some(None)),
+            (
+                scope_wrapper_events(NodeKind::Sandbox),
+                Some(Some((RunVerdict::Ok, 4))),
+            ),
+            (
+                scope_wrapper_events(NodeKind::Worktree),
+                Some(Some((RunVerdict::Ok, 4))),
+            ),
         ];
         for (i, (events, bracket)) in shapes.into_iter().enumerate() {
             let run = format!("260819-0930{i:02}-card-70qVKLzs-{i}");
@@ -1145,24 +1067,19 @@ mod tests {
         assert_eq!(
             history_of(scratch.path(), service),
             RunHistory {
-                runs_total: 9,
-                run_failures_total: 3,
-                run_time_total_ms: 240_000 + 60_000 + 900_000 + 15 + 60_000 + 90_000 + 7_100 + 950,
-                ok_run_time_total_ms: 240_000 + 15 + 90_000 + 7_100 + 950,
+                runs_total: 5,
+                run_failures_total: 1,
+                run_time_total_ms: 60_000 + 90_000 + 7_100 + 950 + 1_200,
+                ok_run_time_total_ms: 90_000 + 7_100 + 950 + 1_200,
             },
         );
     }
 
     #[test]
     fn run_verdict_reads_each_run_shape() {
-        // A run dir's verdict and wall time. With its own records (`bracket` is `Some(end)`),
-        // the end decides, whatever the roots say — the end is what the runner saw the body
-        // return — and a begun run with no end has no verdict. A trace written before the
-        // records existed (`bracket` is `None`) follows its roots: their summed time, and an
-        // open root is unfinished. The roots' whole five-valued `NodeStatus` set maps as the
-        // daemon reported the run: `Failed`/`Killed` fault (a `run_agent` deadline `CutShort`
-        // still faults), `Ok`/`Skipped` proceeded (a false root guard closes `Skipped`) — the
-        // agreement that keeps `failures` a subset of `runs` on both halves of the fold.
+        // A run dir's verdict and wall time are its end record's alone. The end decides,
+        // whatever the roots say — it is what the runner saw the body return — and a trace with
+        // none has no verdict, begun or not, even with every root closed.
         let closed = |id: u64, status: NodeStatus, elapsed_ms: u64| TraceEvent::Closed {
             id,
             status,
@@ -1180,7 +1097,7 @@ mod tests {
                 closed(2, second, 40_000),
             ]
         };
-        let mut rows: Vec<(&str, Vec<TraceEvent>, Bracket, _)> = vec![
+        let rows: Vec<(&str, Vec<TraceEvent>, Bracket, _)> = vec![
             // An unsandboxed body between two top-level steps — its first root closed ok, the
             // second not opened yet. Every root on disk is closed, but the run has begun and not
             // ended.
@@ -1226,35 +1143,18 @@ mod tests {
                 Some((RunVerdict::Ok, 5_000)),
             ),
             (
-                "unrecorded, any faulted root fails the summed run",
+                "no records, two closed roots",
                 two_roots(NodeStatus::Failed),
                 None,
-                Some((RunVerdict::Failed, 60_000)),
+                None,
             ),
             (
-                "unrecorded, an open second root",
-                vec![
-                    open_ev(1, None, "git fetch --all"),
-                    close_ev(1),
-                    open_ev(2, None, "cat wedge.fifo"),
-                ],
+                "no records, one closed root",
+                crate::testutil::run_history_events(NodeStatus::Ok, 45_000),
                 None,
                 None,
             ),
         ];
-        for (status, verdict) in [
-            (NodeStatus::Ok, RunVerdict::Ok),
-            (NodeStatus::Skipped, RunVerdict::Ok),
-            (NodeStatus::Failed, RunVerdict::Failed),
-            (NodeStatus::Killed, RunVerdict::Failed),
-        ] {
-            rows.push((
-                "unrecorded, one root",
-                crate::testutil::run_history_events(status, 45_000),
-                None,
-                Some((verdict, 45_000)),
-            ));
-        }
         for (label, events, bracket, want) in rows {
             let scratch = tempfile::tempdir().expect("tempdir");
             let run = "261020-061502-k";

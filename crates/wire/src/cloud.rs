@@ -2,9 +2,9 @@
 //! `<state dir>/cloud.json`, that `afk cloud join` writes, `afk cloud leave` removes, and the
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
 //! never in a `.afk` file, readable by its owner alone. A joined daemon's link to the server,
-//! [`LINK_PATH`], carries the [`Assignment`] it runs, each [`ServiceFrame`] that asks it to start,
-//! stop or restart a service, each [`QueueCapacityFrame`] that asks it to set a queue's capacity
-//! and each [`PluginUpdateFrame`] that asks it to update a plugin, and back the machine's
+//! at [`link_url`], carries the [`Assignment`] it runs, each [`ServiceFrame`] that asks it to
+//! start, stop or restart a service, each [`QueueCapacityFrame`] that asks it to set a queue's
+//! capacity and each [`PluginUpdateFrame`] that asks it to update a plugin, and back the machine's
 //! [`Report`] of each [`Problem`] it has, the [`Instances`] frame that holds each instance's
 //! [`Line`], each run's [`TraceFrame`]s, the [`PluginsFrame`] of the version of each plugin its
 //! configurations import, the [`CapacitiesFrame`] of the capacity each of their queues admits
@@ -64,7 +64,7 @@ impl fmt::Debug for Membership {
 /// open in each run in flight, so the server knows where every run is without the events it
 /// missed, then its [`PluginsFrame`], which it sends again whenever a version in it changes, then
 /// its [`CapacitiesFrame`], which it sends again whenever a capacity in it changes.
-pub const LINK_PATH: &str = "/api/machine/link";
+const LINK_PATH: &str = "/api/machine/link";
 
 /// The environment variable that replaces afkd's server for a join. Test-only, not an operator
 /// knob: a join stores the server it used, so a leave and the daemon reach the same one.
@@ -555,7 +555,7 @@ pub struct LinkUrlError {
 }
 
 /// The link's URL on `server`, a base URL as [`Membership::server`] holds it: `https` becomes
-/// `wss`, `http` becomes `ws`, and [`LINK_PATH`] follows.
+/// `wss`, `http` becomes `ws`, and the link's path follows.
 ///
 /// # Errors
 ///

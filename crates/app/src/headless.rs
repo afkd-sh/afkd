@@ -257,7 +257,7 @@ pub fn run_headless(
     let seed: Vec<ServiceState> = config
         .services
         .iter()
-        .map(|svc| service_state(&config, svc, &registry, &providers))
+        .map(|svc| service_state(&config, svc, &registry))
         .collect();
     let base: Arc<dyn Reporter> = Arc::clone(&reporter) as Arc<dyn Reporter>;
     // Shared by the config of record a reload reconciles into and the broadcasting reporter,
@@ -1058,7 +1058,7 @@ fn headless_reload(
             // a `description` change or a respelled duration is invisible to the first and
             // visible to the second, so it falls through to the applied arm.
             if behaves_the_same(&new, &cor.config, &schema)
-                && wire_drift(&cor.config, &new, &[], &providers).is_empty()
+                && wire_drift(&cor.config, &new, &[]).is_empty()
             {
                 // `Applied`: the daemon demonstrably runs what is on disk.
                 narrate(
@@ -1116,7 +1116,7 @@ fn headless_reload(
             // one that starts with the daemon, parked otherwise. Built *before* `*new` moves
             // into the config-of-record.
             let added_registry = sandbox_registry(&new.sandboxes);
-            let added = added_service_states(&new, &result.added, &added_registry, &providers);
+            let added = added_service_states(&new, &result.added, &added_registry);
 
             // Added: inserted parked, and seeded in the status snapshot at the same state as
             // the wire, since a parked `Insert` emits no event to seed it. The ones that start
@@ -1210,7 +1210,7 @@ fn headless_reload(
 
             // The surviving services whose card drifted, read while `cor.config` is still the
             // old config.
-            let wire_changed = wire_drift(&cor.config, &new, &result.added, &providers);
+            let wire_changed = wire_drift(&cor.config, &new, &result.added);
             for svc in &wire_changed {
                 if result.changed.contains(&svc.name) {
                     continue;
@@ -1849,23 +1849,20 @@ fn added_service_states(
     new: &Config,
     added: &[String],
     registry: &[(String, SandboxPolicy)],
-    providers: &ProviderRegistry,
 ) -> Vec<ServiceState> {
     added
         .iter()
         .filter_map(|name| new.services.iter().find(|s| &s.name == name))
-        .map(|svc| service_state(new, svc, registry, providers))
+        .map(|svc| service_state(new, svc, registry))
         .collect()
 }
 
 /// One service's [`ServiceState`] seed from the config, never probed: the one path the attach
-/// snapshot and a reload-added service share. `providers` names a plugin kind's dashboard
-/// noun and info rows.
+/// snapshot and a reload-added service share.
 pub(crate) fn service_state(
     config: &Config,
     svc: &Service,
     registry: &[(String, SandboxPolicy)],
-    providers: &ProviderRegistry,
 ) -> ServiceState {
     ServiceState {
         name: svc.name.clone(),
@@ -1890,19 +1887,11 @@ pub(crate) fn service_state(
             .queue
             .as_ref()
             .map_or_default(|q| q.priority.word().to_owned()),
-        // A static property of the kind, so the tui never learns kinds exist.
-        is_poller: is_poller(&svc.trigger.kind, providers),
         // Everything else is live or disk state, folded in by the daemon. The lane's capacity
         // in particular must be the live one, stamped by the host on the way out, never this
         // config's.
         ..ServiceState::default()
     }
-}
-
-/// Whether a trigger `kind` is a poller, driven by `drive_poll_loop`: every plugin trigger
-/// kind, and no compiled-in one. Carried on the card, but not rendered.
-fn is_poller(kind: &str, providers: &ProviderRegistry) -> bool {
-    providers.plugins.trigger(kind).is_some()
 }
 
 /// A service's wire metadata: the config-derived fields a card renders. A reload's card drift
@@ -1924,21 +1913,16 @@ fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str) {
 /// the cards a reload must push. This is where the drift the reconcile cannot see lives: a
 /// re-wording, a respelled cadence. Call it while `old` is still the config of
 /// record. An add is not a drift; `exclude` skips the added names.
-fn wire_drift(
-    old: &Config,
-    new: &Config,
-    exclude: &[String],
-    providers: &ProviderRegistry,
-) -> Vec<ServiceState> {
+fn wire_drift(old: &Config, new: &Config, exclude: &[String]) -> Vec<ServiceState> {
     let new_registry = sandbox_registry(&new.sandboxes);
     let old_registry = sandbox_registry(&old.sandboxes);
     new.services
         .iter()
         .filter(|svc| !exclude.contains(&svc.name))
         .filter_map(|svc| {
-            let new_ss = service_state(new, svc, &new_registry, providers);
+            let new_ss = service_state(new, svc, &new_registry);
             let old_svc = old.services.iter().find(|s| s.name == svc.name)?;
-            let old_ss = service_state(old, old_svc, &old_registry, providers);
+            let old_ss = service_state(old, old_svc, &old_registry);
             (wire_meta(&old_ss) != wire_meta(&new_ss)).then_some(new_ss)
         })
         .collect()
@@ -2913,68 +2897,6 @@ mod tests {
         );
     }
 
-    /// A registry holding two installed trigger kinds under `root`: `helpdesk`'s main kind
-    /// and `ops_feed`'s, registered as `@local/helpdesk.helpdesk` and
-    /// `@local/ops_feed.ops_feed`.
-    fn presenting_registry(root: &Path) -> ProviderRegistry {
-        for name in ["helpdesk", "ops_feed"] {
-            let dir = root.join(name);
-            std::fs::create_dir_all(&dir).expect("mk the plugin dir");
-            std::fs::write(
-                dir.join(afkd_plugin_host::plugins::MANIFEST_FILENAME),
-                format!(
-                    "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
-                     source = \"https://example.com/{name}\"\nexec = \"bot\"\n\n\
-                     [[kind]]\nname = \"{name}\"\nrole = \"trigger\"\nmain = true\n\
-                     [[kind.setting]]\nname = \"board\"\ntype = \"str\"\n\
-                     [[kind.setting]]\nname = \"label\"\ntype = \"list[str]\"\n\
-                     [[kind.setting]]\nname = \"every\"\ntype = \"duration\"\n\
-                     [[kind.slot]]\nname = \"on_run\"\n\
-                     param = [ {{ name = \"run\", type = \"afkd.Run\" }} ]\n"
-                ),
-            )
-            .expect("manifest");
-        }
-        let (plugins, faults) = afkd_plugin_host::plugins::Plugins::load_from(root);
-        assert!(
-            faults.is_empty(),
-            "fixture manifests are broken: {faults:?}"
-        );
-        ProviderRegistry::with_plugins(plugins)
-    }
-
-    #[test]
-    fn is_poller_is_true_for_exactly_the_plugin_kinds() {
-        // ADR-0070 §4b: a `drive_poll_loop`-driven kind is a poller, and that is every
-        // plugin trigger kind; the built-in schedulers and run-on-event kinds are not.
-        // Pins the classification set (still carried on the wire, though render-unused
-        // since the `~` sigil was dropped), over one registry that carries both tiers.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let providers = presenting_registry(tmp.path());
-        for kind in ["@local/helpdesk.helpdesk", "@local/ops_feed.ops_feed"] {
-            assert!(is_poller(kind, &providers), "{kind} is a poller");
-        }
-        assert!(
-            !is_poller("helpdesk", &providers),
-            "a plugin kind is spelled `<install>.<kind>`, never bare"
-        );
-        assert!(
-            !is_poller("@local/helpdesk.helpdesk", &ProviderRegistry::builtin()),
-            "a kind no installed plugin provides is not a poller"
-        );
-        for kind in [
-            INTERVAL_KIND,
-            DAILY_KIND,
-            HOURLY_KIND,
-            MONTHLY_KIND,
-            FSWATCH_KIND,
-            MANUAL_KIND,
-            WEBHOOK_KIND,
-        ] {
-            assert!(!is_poller(kind, &providers), "{kind} is not a poller");
-        }
-    }
-
     #[test]
     fn wire_meta_drifts_on_card_metadata_not_live_state() {
         // A card edit is a `Changed` metadata drift (not an orphan+re-add): `wire_meta`
@@ -3004,7 +2926,6 @@ mod tests {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
-            is_poller: false,
             tokens: 0,
             cost: 0.0,
             turns: 0,
@@ -3177,7 +3098,7 @@ mod tests {
                 "{what} is cosmetic, so the behavioural half of the fast path must still \
                  say `unchanged` — the premise the no-restart repaint rests on",
             );
-            let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
+            let drift = wire_drift(&old, &new, &[]);
             assert_eq!(
                 drifted_names(&drift),
                 ["lun.refine"],
@@ -3189,7 +3110,7 @@ mod tests {
                 "{what}: the fresh card carries the value verbatim — untrimmed, with its \
                  doubled interior space intact",
             );
-            let reverse = wire_drift(&new, &old, &[], &ProviderRegistry::builtin());
+            let reverse = wire_drift(&new, &old, &[]);
             assert_eq!(
                 card(&reverse[0]),
                 back,
@@ -3307,7 +3228,7 @@ mod tests {
                 .iter()
                 .find(|s| s.name == name)
                 .unwrap_or_else(|| panic!("no service `{name}`"));
-            service_state(&config, svc, &registry, &ProviderRegistry::builtin())
+            service_state(&config, svc, &registry)
         };
         let seed_of = |name: &str| state_of(name).queue;
         assert_eq!(seed_of("ops.a"), "ops.heavy", "the bare reference resolves");
@@ -4746,7 +4667,7 @@ mod tests {
         let seed: Vec<ServiceState> = old
             .services
             .iter()
-            .map(|svc| service_state(&old, svc, &registry, &ProviderRegistry::builtin()))
+            .map(|svc| service_state(&old, svc, &registry))
             .collect();
         let sock = dir.path().join("sock");
         let host = SocketHost::start(
@@ -4882,7 +4803,7 @@ mod tests {
             let seed: Vec<ServiceState> = old
                 .services
                 .iter()
-                .map(|svc| service_state(&old, svc, &registry, &ProviderRegistry::builtin()))
+                .map(|svc| service_state(&old, svc, &registry))
                 .collect();
             let (control, control_rx) = control_channel();
             let host = SocketHost::start(
@@ -5100,7 +5021,7 @@ mod tests {
         let seed: Vec<ServiceState> = old
             .services
             .iter()
-            .map(|svc| service_state(&old, svc, &registry, &ProviderRegistry::builtin()))
+            .map(|svc| service_state(&old, svc, &registry))
             .collect();
         let host = SocketHost::start(
             &dir.path().join("sock"),
@@ -5235,7 +5156,7 @@ mod tests {
         let seed: Vec<ServiceState> = old
             .services
             .iter()
-            .map(|svc| service_state(&old, svc, &registry, &ProviderRegistry::builtin()))
+            .map(|svc| service_state(&old, svc, &registry))
             .collect();
         let host = SocketHost::start(
             &dir.path().join("sock"),
@@ -5291,12 +5212,7 @@ mod tests {
         let old_src = cosmetic_fixture(None);
         let new_src = cosmetic_fixture(Some(ADVERSARIAL_DESCRIPTION));
 
-        let broadcast = wire_drift(
-            &load_tree(&old_src),
-            &load_tree(&new_src),
-            &[],
-            &ProviderRegistry::builtin(),
-        );
+        let broadcast = wire_drift(&load_tree(&old_src), &load_tree(&new_src), &[]);
         let registry = reload_cards_with_a_live_host(&old_src, &new_src);
         let card = |cards: &[ServiceState], name: &str| {
             cards
@@ -5918,7 +5834,6 @@ mod tests {
                 &config,
                 &[name.to_owned()],
                 &sandbox_registry(&config.sandboxes),
-                &ProviderRegistry::builtin(),
             );
             let seed = wire.first().expect("added seed built");
             assert_eq!(

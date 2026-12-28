@@ -46,11 +46,11 @@ pub struct RunRow {
     /// When the run last wrote output, epoch ms in the producing daemon's clock; `0` when
     /// neither file could be stat'd.
     pub at_ms: u64,
-    /// The run's wall time, or `None` for a run whose spine never closed.
+    /// The run's wall time, or `None` for a run that has not ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
-    /// How the run ended (`ok`, `failed`, `parked` or `stopped`), or `None` for a run whose
-    /// spine never closed.
+    /// How the run ended (`ok`, `failed`, `parked` or `stopped`), or `None` for a run that has
+    /// not ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<RunVerdict>,
     /// The lane an unfinished run's `with queue(…)` block is waiting on, or `None`.
@@ -363,9 +363,10 @@ mod tests {
         let bare = "260905-101831-card-DW0mkCWQ-1";
         let half = "260905-101900-card-Up7Cr4Pl-1";
         let under = "261112-020603-unit-4AK7KNpS-1";
-        write_corpus_run(home.path(), "builder", bare, &ran, 60);
-        write_corpus_run(home.path(), "builder", half, &[], 50);
-        write_corpus_run(home.path(), "develop/builder", under, &ran, 40);
+        let ok = Some((RunVerdict::Ok, 40));
+        write_corpus_run(home.path(), "builder", bare, &ran, ok, 60);
+        write_corpus_run(home.path(), "builder", half, &[], None, 50);
+        write_corpus_run(home.path(), "develop/builder", under, &ran, ok, 40);
         std::fs::create_dir_all(base(&home).join("develop/.work/.afkd")).expect("a work dir");
         std::fs::create_dir_all(base(&home).join(".hidden/x")).expect("a dot dir");
         let bases = RunBases::kept(base(&home));
@@ -398,15 +399,24 @@ mod tests {
         let bare = "261128-080039-unit-4AK7KNpS-1";
         let under = "261128-080040-unit-Pbb7Krh9-1";
         let root = "261128-080041-unit-WbT7KXG4-1";
-        write_corpus_run(home.path(), "harbor/webapp.build_service", bare, &ran, 40);
+        let ok = Some((RunVerdict::Ok, 40));
+        write_corpus_run(
+            home.path(),
+            "harbor/webapp.build_service",
+            bare,
+            &ran,
+            ok,
+            40,
+        );
         write_corpus_run(
             home.path(),
             "develop/harbor/webapp.build_service",
             under,
             &ran,
+            ok,
             40,
         );
-        write_corpus_run(home.path(), "shared.cleanup", root, &ran, 40);
+        write_corpus_run(home.path(), "shared.cleanup", root, &ran, ok, 40);
         let bases = RunBases::kept(base(&home));
 
         assert_eq!(
@@ -495,9 +505,17 @@ mod tests {
             "parked",
             "260905-110000-reload",
             &lifecycle(),
+            Some((RunVerdict::Ok, 4)),
             3600,
         );
-        write_corpus_run(parked.path(), "parked", "260905-110500-armed", &[], 55 * 60);
+        write_corpus_run(
+            parked.path(),
+            "parked",
+            "260905-110500-armed",
+            &[],
+            None,
+            55 * 60,
+        );
         let parked = base(&parked);
         let bare = tempfile::tempdir().expect("tempdir");
         let bare = base(&bare);
@@ -562,6 +580,7 @@ mod tests {
             "lun.blocker",
             "261028-101500-1",
             &[opened(1, None, NodeKind::QueueWait, "ops.heavy", "")],
+            None,
             90,
         );
         let bases = RunBases {

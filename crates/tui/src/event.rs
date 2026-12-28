@@ -230,8 +230,6 @@ pub struct ServiceSpec {
     /// The lane's live capacity; `None` when the daemon sent none, and the row shows the
     /// bare lane.
     pub queue_capacity: Option<u32>,
-    /// Whether the service's trigger is a poller. Carried, but not rendered.
-    pub is_poller: bool,
 }
 
 impl ServiceEvent {
