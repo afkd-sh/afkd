@@ -1,7 +1,7 @@
 //! The package loader (reference §12, §13.10, §15): from an entry file to the packages it
-//! reaches. [`load`] reads the entry file's directory as package `main` and follows every
-//! file's imports, depth first in name and source order so a name clash reads the same on
-//! every load. Every file goes through a [`Tree`], the disk or memory for a browser, so
+//! reaches. [`load_from`] reads the entry file's directory as package `main` and follows
+//! every file's imports, depth first in name and source order so a name clash reads the same
+//! on every load. Every file goes through a [`Tree`], the disk or memory for a browser, so
 //! this module is the crate's only reach into the file system. Nothing is fatal, and a
 //! hostile tree stays bounded by [`MAX_FILE_BYTES`] and [`MAX_IMPORT_DEPTH`].
 
@@ -82,7 +82,7 @@ impl InstalledPlugin {
     }
 }
 
-/// What [`load`] needs besides the entry file.
+/// What [`load_from`] needs besides the entry file.
 #[derive(Debug, Clone, Copy)]
 pub struct LoadOptions<'a> {
     /// The installed plugins that plugin imports are checked against.
@@ -117,7 +117,7 @@ pub enum Tests<'a> {
     Update(&'a [String]),
 }
 
-/// A file [`load`] read, as an index into [`Program::sources`].
+/// A file [`load_from`] read, as an index into [`Program::sources`].
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -156,7 +156,7 @@ pub(crate) fn settle(diags: &mut Vec<FileDiagnostic>) {
     diags.sort_by_key(|d| (d.file, d.diagnostic.span.start));
 }
 
-/// What [`load`] returns: the loaded packages and every diagnostic of the load.
+/// What [`load_from`] returns: the loaded packages and every diagnostic of the load.
 #[derive(Debug, Clone)]
 pub struct Program {
     /// The config root, the entry file's directory.
@@ -190,6 +190,7 @@ impl Program {
     }
 
     /// Every diagnostic in the §18.1 text form, back to back.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn render_diagnostics(&self) -> String {
         self.diagnostics
@@ -235,22 +236,6 @@ pub struct LoadedPackage {
     /// Its files, in name order; for `main`, the entry file first. A load that reads test
     /// files ([`Tests`]) lists them after the package files, in name order.
     pub files: Vec<LoadedFile>,
-}
-
-impl LoadedPackage {
-    /// Each file of the package that has a description (reference §1.2), with its path and
-    /// the description, in file-name order; a file without one is left out. `main` lists its
-    /// entry file first in [`files`](Self::files), so this sorts again by name.
-    #[must_use]
-    pub fn file_descriptions(&self) -> Vec<(&Path, &str)> {
-        let mut described: Vec<(&Path, &str)> = self
-            .files
-            .iter()
-            .filter_map(|file| Some((file.path.as_path(), file.ast.description.as_deref()?)))
-            .collect();
-        described.sort_by_key(|(path, _)| path.file_name());
-        described
-    }
 }
 
 /// Where a package's files live.
@@ -424,68 +409,14 @@ pub struct StdImport {
 /// A settings-only file, a plugin's config file (§16.4), read and parsed.
 #[derive(Debug, Clone)]
 pub struct SettingsFile {
-    /// The file as one of a [`Program`]'s sources, when [`load`] read it as a plugin
-    /// config file; `None` from [`load_settings`].
-    pub file: Option<FileId>,
+    /// The file as one of the [`Program`]'s sources.
+    pub file: FileId,
     /// Its text and display path.
     pub source: SourceFile,
     /// Its settings.
     pub body: ast::Body,
     /// Its errors, ordered by where they start.
     pub diagnostics: Vec<Diagnostic>,
-}
-
-/// Reads the settings-only file at `path`, displayed in diagnostics as `display`, or
-/// `None` when there is no file there, in a load that knows the agent kinds `agents`. A file
-/// that cannot be read is an error at its start.
-#[must_use]
-pub fn load_settings(
-    path: &Path,
-    display: &str,
-    agents: &'static [AgentDecl],
-) -> Option<SettingsFile> {
-    load_settings_in(Tree::Disk, path, display, agents)
-}
-
-/// [`load_settings`] from `files`, in a load that knows the agent kinds `agents`.
-fn load_settings_in(
-    files: Tree<'_>,
-    path: &Path,
-    display: &str,
-    agents: &'static [AgentDecl],
-) -> Option<SettingsFile> {
-    let (source, body, diagnostics) = match files.read(path) {
-        Ok(text) => {
-            let source = SourceFile::new(display, text);
-            let parsed = parse_settings(source.text(), agents);
-            (source, parsed.body, parsed.diagnostics)
-        }
-        Err(unread) if unread.missing => return None,
-        Err(unread) => {
-            let body = ast::Body {
-                settings: Vec::new(),
-                span: Span::default(),
-                end: ast::Trivia::NONE,
-            };
-            (
-                SourceFile::new(display, ""),
-                body,
-                vec![unread.diagnostic()],
-            )
-        }
-    };
-    Some(SettingsFile {
-        file: None,
-        source,
-        body,
-        diagnostics,
-    })
-}
-
-/// Loads the packages the entry file `entry` reaches (§3).
-#[must_use]
-pub fn load(entry: &Path, opts: &LoadOptions<'_>) -> Program {
-    load_from(Tree::Disk, entry, opts)
 }
 
 /// Loads the packages the entry file `entry` reaches (§3), reading every file and
@@ -1606,17 +1537,9 @@ impl<'a> Loader<'a> {
             let Some(path) = paths.get(&plugin.name) else {
                 continue;
             };
-            let Some(mut settings) =
-                load_settings_in(self.files, path, &self.display(path), self.opts.agents)
-            else {
-                continue;
-            };
-            let id = self.add_source(settings.source.clone());
-            for diagnostic in &settings.diagnostics {
-                self.push(id, diagnostic.clone());
+            if let Some(settings) = self.load_settings(path) {
+                configs.insert(plugin.name.clone(), settings);
             }
-            settings.file = Some(id);
-            configs.insert(plugin.name.clone(), settings);
         }
         let strays = if self.script {
             Vec::new()
@@ -1638,6 +1561,43 @@ impl<'a> Loader<'a> {
             self.warn_ignored(&path, &why, hint);
         }
         configs
+    }
+
+    /// Reads the settings-only file at `path` into the program's sources, reporting its
+    /// errors, or `None` when there is no file there. A file that cannot be read is an error
+    /// at its start.
+    fn load_settings(&mut self, path: &Path) -> Option<SettingsFile> {
+        let display = self.display(path);
+        let (source, body, diagnostics) = match self.files.read(path) {
+            Ok(text) => {
+                let source = SourceFile::new(display, text);
+                let parsed = parse_settings(source.text(), self.opts.agents);
+                (source, parsed.body, parsed.diagnostics)
+            }
+            Err(unread) if unread.missing => return None,
+            Err(unread) => {
+                let body = ast::Body {
+                    settings: Vec::new(),
+                    span: Span::default(),
+                    end: ast::Trivia::NONE,
+                };
+                (
+                    SourceFile::new(display, ""),
+                    body,
+                    vec![unread.diagnostic()],
+                )
+            }
+        };
+        let file = self.add_source(source.clone());
+        for diagnostic in &diagnostics {
+            self.push(file, diagnostic.clone());
+        }
+        Some(SettingsFile {
+            file,
+            source,
+            body,
+            diagnostics,
+        })
     }
 
     /// Warns that nothing reads the file at `path`, because of `why`.

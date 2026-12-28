@@ -1326,11 +1326,9 @@ pub struct DashboardModel {
     /// The confirm modal, or `None` when none is up: `Some` iff the modal is up, and it takes
     /// precedence over every other surface. Quitting clears it.
     confirm: Option<PendingConfirm>,
-    /// The daemon host's last load reading, stamped with the client instant it landed on, so
-    /// the layout can blank a stale strip rather than freeze it.
-    host_load: Option<(HostLoad, Instant)>,
-    /// The recent readings, oldest first, for the trend lanes: the client's own memory, with
-    /// [`set_host_load`](Self::set_host_load) its one write site.
+    /// The daemon host's recent load readings, oldest first, each stamped with the client
+    /// instant it landed on, so the layout can blank a stale strip rather than freeze it.
+    /// [`set_host_load`](Self::set_host_load) is its one write site.
     host_load_history: Ring<(HostLoad, Instant)>,
     /// The daemon's declared lanes and its slot counts, the table the `Queues` section reads.
     /// Empty until the attach snapshot or a lanes broadcast sets it.
@@ -1378,7 +1376,6 @@ impl DashboardModel {
             flash: None,
             ui: UiState::default(),
             confirm: None,
-            host_load: None,
             host_load_history: Ring::new(crate::layout::TREND_MAX_CELLS),
             lanes: Vec::new(),
         };
@@ -1534,7 +1531,6 @@ impl DashboardModel {
     /// Stamps the daemon host's latest load reading and pushes it onto the trend ring. The app
     /// passes `Instant::now()`, so the core holds no clock.
     pub fn set_host_load(&mut self, load: HostLoad, at: Instant) {
-        self.host_load = Some((load, at));
         self.host_load_history.push((load, at));
     }
 
@@ -1543,14 +1539,8 @@ impl DashboardModel {
         self.lanes = lanes;
     }
 
-    /// The latest host-load reading and when it landed. Not the freshness gate: the layout
-    /// gates on the newest reading visible at the render instant.
-    #[must_use]
-    pub fn host_load(&self) -> Option<(HostLoad, Instant)> {
-        self.host_load
-    }
-
-    /// The retained readings, oldest first; the last is always [`host_load`](Self::host_load).
+    /// The retained host-load readings and when each landed, oldest first. The last is not of
+    /// itself fresh: the layout gates on the newest reading visible at the render instant.
     pub fn host_load_history(&self) -> impl DoubleEndedIterator<Item = (HostLoad, Instant)> + '_ {
         self.host_load_history.iter().copied()
     }
@@ -2063,12 +2053,6 @@ impl DashboardModel {
     /// Stamps the log content width, each frame, for the physical-row eviction.
     pub(crate) fn set_log_content_width(&mut self, width: usize) {
         self.ui.log_content_width = width;
-    }
-
-    /// The last log content width the shell stamped.
-    #[must_use]
-    pub fn log_content_width(&self) -> usize {
-        self.ui.log_content_width
     }
 
     /// Stamps the list's full content width, each frame, before the layout runs. Without it

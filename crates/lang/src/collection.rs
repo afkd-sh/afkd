@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::agent::{self, AgentDecl};
-use crate::diag::{Diagnostic, LabelKind, Severity, Span};
+use crate::diag::{Diagnostic, Span};
+#[cfg(any(test, feature = "testutil"))]
+use crate::diag::{LabelKind, Severity};
 use crate::manifest::KIND_TYPES;
 use crate::stdlib;
 use crate::suggest::nearest;
@@ -484,6 +486,7 @@ fn of_kind(kind: &str) -> Option<&'static StdPackage> {
 /// `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `re`, `math`, `csv`,
 /// `net`, `path`, `str`, `rnd`, `fn`, `list`, `map`, `result`, `interval`, `daily`,
 /// `hourly`, `monthly`, `manual`, `fswatch`, `webhook`, then the kinds `agents` declares.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn std_names(agents: &'static [AgentDecl]) -> Vec<&'static str> {
     all(agents).map(PackageRef::binds).collect()
@@ -691,6 +694,7 @@ pub(crate) fn kind_moved(span: Span, package: &StdPackage, alias: Option<&str>) 
 
 /// Whether `diagnostic` is an error headed `message` with a hint that starts with `hint`,
 /// which is how a recognised spelling is told from a misspelt one with the same headline.
+#[cfg(any(test, feature = "testutil"))]
 fn hints_at(diagnostic: &Diagnostic, message: &str, hint: &str) -> bool {
     diagnostic.severity == Severity::Error
         && diagnostic.message == message
@@ -702,6 +706,7 @@ fn hints_at(diagnostic: &Diagnostic, message: &str, hint: &str) -> bool {
 
 /// Whether `diagnostic` is the error for a service kind imported from `core`,
 /// `core:schedule` among them. The repo's own files and examples must give none.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn imports_a_service_kind_from_core(diagnostic: &Diagnostic) -> bool {
     hints_at(diagnostic, &unknown_path("core"), "write import \"svc:")
@@ -730,6 +735,7 @@ pub(crate) fn agent_moved(span: Span, decl: &AgentDecl, alias: Option<&str>) -> 
 /// a block, `x := agent(kind) { … }`, or an agent declared with `::` and made by its call,
 /// `name :: claude.agent(…)`, `agents` declaring the agent kinds. The repo's own files and
 /// examples must give none.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn writes_a_retired_agent_spelling(diagnostic: &Diagnostic, agents: &[AgentDecl]) -> bool {
     let session_open = format!("has no value \"{}\"", stdlib::SESSION_OPEN);
@@ -773,6 +779,7 @@ pub(crate) fn std_moved(span: Span, package: &StdPackage, alias: Option<&str>) -
 
 /// Whether `diagnostic` is the error for a library package imported from `core`,
 /// `core:strconv` among them. The repo's own files and examples must give none.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn imports_the_library_from_core(diagnostic: &Diagnostic) -> bool {
     hints_at(diagnostic, &unknown_path("core"), "write import \"std:")
@@ -795,6 +802,7 @@ pub(crate) fn runtime_moved(span: Span, path: &str, alias: Option<&str>) -> Diag
 /// checker recognises but the language does not have: an import of `core` or `core:daemon`, a
 /// `core.<Type>`, or a daemon call read off `daemon`. The repo's own files and examples must
 /// give none.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn writes_core(diagnostic: &Diagnostic) -> bool {
     let message = diagnostic.message.as_str();
@@ -1326,7 +1334,7 @@ pub(crate) enum StdFixKey {
     Rename(String),
 }
 
-/// What every missing-import or recognised-spelling error notes, and [`needs_std_import`] looks
+/// What every missing-import or recognised-spelling error notes, and `needs_std_import` looks
 /// for: of the runtime's own package `afkd` or of any collection, `std`, `svc` or
 /// `ai`.
 const IMPORT_NOTE: &str = "a name from a std collection needs its import in each file that uses it";
@@ -1358,6 +1366,7 @@ pub(crate) fn std_fix_error(span: Span, fix: &StdFix) -> Diagnostic {
 
 /// Whether `diagnostic` is a missing std import or a recognised spelling of a std name. The
 /// repo's own files and examples must give none.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn needs_std_import(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == Severity::Error

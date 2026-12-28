@@ -80,18 +80,6 @@ impl SettingsTree {
         &mut self.entries
     }
 
-    /// Whether the block has no entries.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// The number of entries in the block.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     /// The first entry with `key`, if any.
     fn find(&self, key: &str) -> Option<&SettingsEntry> {
         self.entries.iter().find(|e| e.key == key)
@@ -275,12 +263,6 @@ impl SettingsTree {
             }
         }
         out
-    }
-
-    /// The nested block of a setting, regardless of any value beside it.
-    #[must_use]
-    pub fn block(&self, key: &str) -> Option<&Self> {
-        self.find(key).and_then(|e| e.block.as_ref())
     }
 
     /// A boolean prop: absent is `false`, a scalar is parsed by [`parse_bool`], anything else
@@ -634,17 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_len_counts_entries() {
-        assert_eq!(SettingsTree::default().len(), 0);
-        let t = tree(vec![
-            ("a", Some(SettingsValue::Scalar("1".into()))),
-            ("b", None),
-        ]);
-        assert_eq!(t.len(), 2);
-        assert!(!t.is_empty());
-    }
-
-    #[test]
     fn typed_accessors_reject_a_non_scalar_value_shape() {
         // A key present but carrying a LIST (not a scalar) is the "expects a single
         // value" branch of each typed accessor — distinct from the parse-failure
@@ -683,20 +654,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_block_accessor() {
-        let inner = tree(vec![("at", Some(SettingsValue::Scalar("top".into())))]);
-        let t = SettingsTree::from_entries(vec![SettingsEntry {
-            key: "place".into(),
-            line: 0,
-            value: None,
-            block: Some(inner),
-        }]);
-        let blk = t.block("place").expect("place is a block");
-        assert_eq!(blk.scalar("at").unwrap(), "top");
-        assert!(t.block("missing").is_none());
-    }
-
-    #[test]
     fn settings_value_and_block_coexist_without_a_fold() {
         // ADR-0007 §2.3: `move_to "Done" { at Top }` keeps its scalar value AND its
         // block as separate parts — no `to` key is folded into the block.
@@ -708,7 +665,10 @@ mod tests {
             block: Some(inner),
         }]);
         assert_eq!(t.scalar("move_to").unwrap(), "Done");
-        let blk = t.block("move_to").expect("move_to carries a block");
+        let blk = t.entries()[0]
+            .block
+            .as_ref()
+            .expect("move_to carries a block");
         assert_eq!(blk.scalar("at").unwrap(), "top");
         assert!(blk.opt_scalar("to").is_none(), "no `to` key is folded in");
     }
@@ -788,7 +748,7 @@ mod tests {
         assert!(t
             .reject_unknown(&["network", "read_write"], &["read_write"])
             .is_ok());
-        assert_eq!(t.len(), 2, "both duplicate entries are kept");
+        assert_eq!(t.entries().len(), 2, "both duplicate entries are kept");
         assert_eq!(
             t.opt_scalar("read_write"),
             Some("@{run:scratch_dir}"),

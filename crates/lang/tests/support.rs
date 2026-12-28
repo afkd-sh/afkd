@@ -20,9 +20,9 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types;
 use afkd_lang::{
-    lex, load, manifest, parse, parse_settings, resolve, AgentDecl, CheckOptions, Evaluation,
+    lex, load_from, manifest, parse, parse_settings, resolve, AgentDecl, CheckOptions, Evaluation,
     FileDiagnostic, InstalledPlugin, LoadOptions, PluginShape, Program, ResolveOptions, Resolved,
-    Segment, SourceFile, Span, Token, TokenKind,
+    Segment, SourceFile, Span, Token, TokenKind, Tree,
 };
 use tempfile::TempDir;
 
@@ -1252,7 +1252,7 @@ pub(crate) fn load_dir_as(dir: &Path, installed: &[InstalledPlugin], by_hand: bo
         agents: agents(),
         tests: afkd_lang::Tests::Skip,
     };
-    load(&dir.join("daemon.afk"), &opts)
+    load_from(Tree::Disk, &dir.join("daemon.afk"), &opts)
 }
 
 /// Options that read `env` in place of the process environment, and the manifests of
@@ -1609,7 +1609,7 @@ pub(crate) fn load_dir_tests(dir: &Path, tests: afkd_lang::Tests<'_>) -> Program
         agents: agents(),
         tests,
     };
-    load(&dir.join("daemon.afk"), &opts)
+    load_from(Tree::Disk, &dir.join("daemon.afk"), &opts)
 }
 
 /// The loader's diagnostics for `dir`'s `daemon.afk` loaded as `tests` says (§3.8), then the

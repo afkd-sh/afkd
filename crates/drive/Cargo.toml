@@ -11,6 +11,11 @@ description = "afkd unit-drive base layer: the poll/claim/attempt spine a plugin
 [lints]
 workspace = true
 
+[features]
+# Compiles `UnitTrigger::with_renew_interval` into a non-test build so a downstream crate can
+# shorten a claim's renewal from its own `[dev-dependencies]`. Never a default.
+testutil = []
+
 [dependencies]
 afkd-lang.workspace = true
 afkd-engine.workspace = true

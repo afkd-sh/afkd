@@ -23,7 +23,8 @@ use crate::trace::TraceHandle;
 /// as its code ran or a call set settings of, which only the task carries
 /// ([`made`](Self::made)). `Debug` is hand-written because an `extra_env` value may carry a
 /// credential.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
+#[cfg_attr(any(test, feature = "testutil"), derive(PartialEq, Eq))]
 pub struct WorkerTask {
     /// The name of the agent this unit of work runs, which the provider keys its
     /// configuration by.
@@ -254,6 +255,7 @@ pub enum RunOutcome {
 impl RunOutcome {
     /// A [`RunOutcome::Finished`] with every field empty, for the call sites that only care
     /// that a run finished.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn finished() -> Self {
         Self::Finished {

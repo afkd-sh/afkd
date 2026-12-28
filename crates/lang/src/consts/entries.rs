@@ -1,7 +1,6 @@
 //! [`Entries`]: a map's entries, or a struct's fields, held as a sorted list.
 
 use std::fmt;
-use std::ops::Index;
 use std::slice;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -122,16 +121,6 @@ impl FromIterator<Entry> for Entries {
     }
 }
 
-/// The later of a key written twice wins, the added pair over the one already there, as
-/// `BTreeMap::extend` keeps it. The entries are collected again rather than inserted one by
-/// one, since each insert moves the entries after it.
-impl Extend<Entry> for Entries {
-    fn extend<I: IntoIterator<Item = Entry>>(&mut self, iter: I) {
-        let held = std::mem::take(&mut self.0);
-        *self = held.into_iter().chain(iter).collect();
-    }
-}
-
 impl<const N: usize> From<[Entry; N]> for Entries {
     fn from(pairs: [Entry; N]) -> Self {
         pairs.into_iter().collect()
@@ -153,15 +142,6 @@ impl<'a> IntoIterator for &'a Entries {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
-    }
-}
-
-/// The value at a key, which must have an entry, as a `BTreeMap` indexes.
-impl Index<&str> for Entries {
-    type Output = Value;
-
-    fn index(&self, index: &str) -> &Value {
-        self.get(index).expect("no entry found for key")
     }
 }
 
@@ -256,28 +236,8 @@ mod tests {
         );
         for (key, value) in &entries {
             assert_eq!(entries.get(key), Some(value));
-            assert_eq!(&entries[key.as_str()], value);
         }
         assert_eq!(entries.get("missing"), None);
-    }
-
-    #[test]
-    fn extend_keeps_the_later_of_a_key_as_a_btree_map_does() {
-        // Split the pairs so a key is written on both sides of the extend and twice after it.
-        let pairs = pairs();
-        let (held, added) = pairs.split_at(2);
-        let mut entries: Entries = held.iter().cloned().collect();
-        let mut map: BTreeMap<String, Value> = held.iter().cloned().collect();
-        let added = [added, &[("z".into(), int(9)), ("z".into(), int(10))]].concat();
-        entries.extend(added.iter().cloned());
-        map.extend(added.iter().cloned());
-        assert_eq!(entries, map.clone().into_iter().collect());
-        assert_eq!(format!("{entries:?}"), format!("{map:?}"));
-        assert_eq!(entries.get("a"), Some(&int(4)));
-        assert_eq!(entries.get("z"), Some(&int(10)));
-        let mut empty = Entries::new();
-        empty.extend([]);
-        assert!(empty.is_empty());
     }
 
     #[test]

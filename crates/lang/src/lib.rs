@@ -8,8 +8,8 @@
 //! three places only: the [`package`] loader's [`Tree::Disk`] (a browser uses
 //! [`Tree::Memory`]), the process environment `env.get(name)` reads by default
 //! ([`ResolveOptions::new`], [`CheckOptions::new`]), which a browser's caller replaces, and
-//! the [`load_config`] loader, compiled out of the wasm build. The check of a literal `re` pattern
-//! compiles it natively and only parses it in the wasm build ([`re`]).
+//! the [`load_config_from`] loader, compiled out of the wasm build. The check of a literal `re`
+//! pattern compiles it natively and only parses it in the wasm build ([`re`]).
 //!
 //! ```
 //! use afkd_lang::{lex, parse, Item, SourceFile, TokenKind};
@@ -45,12 +45,14 @@ pub use ast::{
     StmtKind, Trivia,
 };
 pub use canon::{canonicalize_durations, SettingsSchema};
-pub use check::{
-    check, check_with_const_types, is_code_that_never_runs, is_unread_result, CheckOptions, Checked,
-};
+pub use check::{check, check_with_const_types, CheckOptions, Checked};
+#[cfg(any(test, feature = "testutil"))]
+pub use check::{is_code_that_never_runs, is_unread_result};
+pub use collection::StdBindings;
+#[cfg(any(test, feature = "testutil"))]
 pub use collection::{
     imports_a_service_kind_from_core, imports_the_library_from_core, needs_std_import, std_names,
-    writes_a_retired_agent_spelling, writes_core, StdBindings,
+    writes_a_retired_agent_spelling, writes_core,
 };
 pub use consts::{Entries, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Lint, Position, Severity, SourceFile, Span};
@@ -68,7 +70,7 @@ pub use lexer::{
     is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,
 };
 #[cfg(not(target_family = "wasm"))]
-pub use loader::{load_config, load_config_from, load_docs_from, ConfigOptions};
+pub use loader::{load_config_from, load_docs_from, ConfigOptions};
 pub use lower::{agent_for_call, lower, lower_agent, written_trigger_key, LowerError};
 pub use model::{
     each_copies, instance_base, instance_family, instance_name, instance_split, machine_copies,
@@ -85,18 +87,19 @@ pub use network::{
     NetworkEntryError,
 };
 pub use package::{
-    declares_main, is_script, load, load_from, load_settings, service_names, FileDiagnostic,
-    FileId, FileImports, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport,
-    PackageOrigin, PluginImport, PluginShape, Program, SettingsFile, StdImport, Tests, Tree,
+    declares_main, is_script, load_from, service_names, FileDiagnostic, FileId, FileImports,
+    InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport, PackageOrigin,
+    PluginImport, PluginShape, Program, SettingsFile, StdImport, Tests, Tree,
 };
-pub use parser::{
-    parse, parse_settings, type_words, writes_a_slot_without_proc, Parsed, ParsedSettings,
-    IMPORT_AS,
-};
+pub use parser::{parse, parse_settings, Parsed, ParsedSettings, IMPORT_AS};
+#[cfg(any(test, feature = "testutil"))]
+pub use parser::{type_words, writes_a_slot_without_proc};
 pub use pkgdoc::{
     lookup, plugin_packages, render_package, std_packages, DocError, EntryDoc, PackageDoc,
 };
-pub use printer::{droppable_returns, fmt_markers, format, format_settings, FormatError};
+#[cfg(any(test, feature = "testutil"))]
+pub use printer::{droppable_returns, format};
+pub use printer::{fmt_markers, format_settings, FormatError};
 pub use reply::{
     ReplyEnum, ReplyShape, ReplyStruct, SchemaForm, Shape, ShapeField, ShapeMember, REPLY_KEY,
 };
@@ -104,18 +107,22 @@ pub use report::{
     Finding, ImportEdge, LintFinding, LoadOutcome, TestFailure, TestOutcome, WantEdit,
 };
 pub use resolve::{
-    is_inline_proc, is_reserved_word, is_unread_local, reserved_words, resolve, written_name,
-    written_owner, Declared, Evaluation, FileScope, ImportedPlugin, PackageNames, ResolveOptions,
-    Resolved, Snapshot, TestRan, TestStop, UNCONFINED,
+    is_inline_proc, is_reserved_word, resolve, written_name, written_owner, Declared, Evaluation,
+    FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved, Snapshot, TestRan, TestStop,
+    UNCONFINED,
 };
+#[cfg(any(test, feature = "testutil"))]
+pub use resolve::{is_unread_local, reserved_words};
 pub use schema::{
     CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,
     Schemas, Secrets, StructField, StructSchema, StructTable, StructType, ValueType,
 };
-pub use semantic::{semantically_eq, StripSpans};
+pub use semantic::StripSpans;
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 pub use size::{format_size, parse_size};
-pub use stdlib::{os_platform, std_at_load, std_functions, std_lexicon};
+pub use stdlib::{os_platform, std_lexicon};
+#[cfg(any(test, feature = "testutil"))]
+pub use stdlib::{std_at_load, std_functions};
 pub use suggest::find_name;
 pub use suggest::nearest as nearest_keyword;
 pub use tool::{by_name_fault, std_function_fault, two_tools_fault, ProcTool, Tool, ToolDef};

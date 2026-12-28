@@ -17,8 +17,8 @@ use std::path::Path;
 
 use afkd_lang::package::{MAX_FILE_BYTES, MAX_IMPORT_DEPTH};
 use afkd_lang::{
-    check, ir, load, needless_return_findings, resolve, unused_findings, CheckOptions, Diagnostic,
-    Evaluation, InstalledPlugin, LabelKind, LoadOptions, PluginShape, Severity,
+    check, ir, load_from, needless_return_findings, resolve, unused_findings, CheckOptions,
+    Diagnostic, Evaluation, InstalledPlugin, LabelKind, LoadOptions, PluginShape, Severity, Tree,
 };
 
 use crate::support::{self, config_dir, env_of, rendered, with_env, TestSchemas};
@@ -160,7 +160,8 @@ impl Case {
         } else {
             afkd_lang::Tests::Skip
         };
-        let program = load(
+        let program = load_from(
+            Tree::Disk,
             &dir.path().join(D),
             &LoadOptions {
                 installed: &installed,

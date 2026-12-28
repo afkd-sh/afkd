@@ -2517,7 +2517,10 @@ mod tests {
         );
         // A struct's optional field defaults to `nil`, or to the value its `default` writes; a
         // secret one may be optional.
-        let fields: Vec<(&str, &ValueType, Option<&Value>, bool)> = schema.structs["Window"]
+        let fields: Vec<(&str, &ValueType, Option<&Value>, bool)> = schema
+            .structs
+            .get("Window")
+            .expect("the plugin declares Window")
             .fields
             .iter()
             .map(|f| (f.name.as_str(), &f.ty, f.default.as_ref(), f.secret))

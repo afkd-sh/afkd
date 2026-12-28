@@ -212,7 +212,7 @@ fn ended() -> ActionEnd {
         error: String::new(),
         made: Made::Handle(Some(Item::new("カード-7", "kanban:カード-7"))),
         duration: Duration::from_millis(40),
-        secrets: ["tok-ü".to_owned()].into_iter().collect(),
+        secrets: secrets_of(&["tok-ü"]),
     }
 }
 

@@ -74,16 +74,6 @@ pub struct BwrapConfiner {
     jail: Option<JailNet>,
 }
 
-/// Two confiners are equal when they start sandboxes through the same paths and in the same
-/// jail, whether or not either has worked out its jail images.
-impl PartialEq for BwrapConfiner {
-    fn eq(&self, other: &Self) -> bool {
-        self.launcher == other.launcher && self.bwrap == other.bwrap && self.jail == other.jail
-    }
-}
-
-impl Eq for BwrapConfiner {}
-
 impl BwrapConfiner {
     /// A confiner whose sandboxes start through `launcher`, the afkd binary, which a sandbox
     /// with a network list also gets bound read-only, for `afkd jail-connect`, and then
@@ -111,7 +101,7 @@ impl BwrapConfiner {
 /// What a jail with a network list told its confined child (ADR-0084 §4): its own network,
 /// and the variables a spawn under it carries on, since the spawn chokepoint clears a
 /// confined child's environment.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct JailNet {
     /// The network the jail's own filter holds this process to.
     network: Network,
@@ -1229,22 +1219,6 @@ mod tests {
             message.contains(&missing.display().to_string()),
             "the error names the path: {message}"
         );
-    }
-
-    #[test]
-    fn confiners_with_the_same_paths_are_equal_whether_or_not_they_resolved_their_images() {
-        let (resolved, unresolved) = (confiner(), confiner());
-        resolved
-            .images
-            .set(Ok(vec![PathBuf::from(AFKD)]))
-            .expect("the images are not yet resolved");
-        assert_eq!(resolved, unresolved);
-        assert_eq!(resolved.clone(), unresolved);
-        assert_ne!(
-            resolved,
-            BwrapConfiner::new(Some(PathBuf::from(AFKD)), None)
-        );
-        assert_ne!(confiner(), confiner().with_jail_net(jail().0));
     }
 
     #[test]

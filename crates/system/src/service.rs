@@ -2016,7 +2016,8 @@ mod tests {
         // goes when it ends: the base and the next run never hold it, while the clones within
         // the run, its procs and `parallel` branches, share it (reference §13.3). The secrets a
         // config held at load are registered by each run anew.
-        let load: Secrets = ["tok-load".to_owned()].into_iter().collect();
+        let mut load = Secrets::new();
+        load.add("tok-load");
         for (label, scratch) in [
             ("per-run", ScratchPolicy::PerRunSubdir { manual: false }),
             ("caller-prepared", ScratchPolicy::CallerPrepared),
@@ -2050,7 +2051,7 @@ mod tests {
             // Two whole runs leave the base holding what it held before them.
             assert_eq!(runner.run_once(&base), Signal::Proceed, "{label}");
             assert_eq!(runner.run_once(&base), Signal::Proceed, "{label}");
-            assert_eq!(base.mask.len(), 1, "{label}: {:?}", base.mask);
+            assert_eq!(base.mask.held().len(), 1, "{label}: {:?}", base.mask);
         }
     }
 
@@ -2165,7 +2166,8 @@ mod tests {
             agents: afkd_engine::testutil::agents(),
             tests: afkd_lang::Tests::Skip,
         };
-        let program = afkd_lang::load(&conf.path().join("daemon.afk"), &load);
+        let entry = conf.path().join("daemon.afk");
+        let program = afkd_lang::load_from(afkd_lang::Tree::Disk, &entry, &load);
         let resolve = afkd_lang::ResolveOptions {
             installed: &[],
             schemas: &NoPlugins,

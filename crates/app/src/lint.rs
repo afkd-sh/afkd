@@ -591,7 +591,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                 config_check(rule.lint).is_some(),
                 rule.source() == Source::Config,
                 "{} has a config check iff it is a config rule",
-                rule.name()
+                rule.lint.name()
             );
         }
     }

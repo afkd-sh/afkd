@@ -172,19 +172,6 @@ pub enum LifecycleAction {
     Trigger,
 }
 
-impl LifecycleAction {
-    /// The verb's keyword, the single source of the four strings.
-    #[must_use]
-    pub fn keyword(self) -> &'static str {
-        match self {
-            Self::Start => "afkd_start",
-            Self::Stop => "afkd_stop",
-            Self::Restart => "afkd_restart",
-            Self::Trigger => "afkd_trigger",
-        }
-    }
-}
-
 /// One environment binding in an `env` baseline or scope: a name and its value.
 #[derive(Clone, PartialEq, Eq, StripSpans)]
 pub struct EnvBinding {

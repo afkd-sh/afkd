@@ -650,7 +650,6 @@ fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<Value> {
 mod tests {
     use super::*;
     use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
-    use afkd_lang::schema::wire::from_json;
     use afkd_lang::schema::{HandleSchema, MapKeys};
     use afkd_lang::{Entries, PluginShape};
     use serde_json::json;
@@ -1457,7 +1456,7 @@ mod tests {
         let ParamType::Value(ws) = &create.params[0].ty else {
             panic!("workspace is a value");
         };
-        assert_eq!(from_json(&bound["workspace"], ws), Some(workspace(KEY)));
+        assert_eq!(read_json(&bound["workspace"], ws), Ok(workspace(KEY)));
         // A member it lacks, or a struct holding a field it does not declare, binds to nothing,
         // and the fault never quotes the struct.
         let fault = bind(

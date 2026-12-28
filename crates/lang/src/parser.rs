@@ -16,7 +16,9 @@ use crate::ast::{
     Test, Trivia, Type, TypeKind, TypeParam, UnaryOp, WithExpr,
 };
 use crate::collection;
-use crate::diag::{Diagnostic, Severity, Span};
+#[cfg(any(test, feature = "testutil"))]
+use crate::diag::Severity;
+use crate::diag::{Diagnostic, Span};
 use crate::dollar::{self, Quote};
 use crate::lexer::{gap_lines, lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::{is_type_cased, Case};
@@ -119,6 +121,7 @@ pub(crate) fn result_member(name: &str) -> Option<bool> {
 pub const IMPORT_AS: &str = "as";
 
 /// Every word a type is spelled with: the primitives, then `list`, `map` and `result`.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn type_words() -> Vec<&'static str> {
     PRIMITIVE_TYPES
@@ -286,14 +289,14 @@ pub(crate) fn required_after_default(span: Span, name: &str, remedy: &str) -> Di
 }
 
 /// How the error for a slot written without its `proc` ends, which
-/// [`writes_a_slot_without_proc`] reads.
+/// `writes_a_slot_without_proc` reads.
 const SLOT_WITHOUT_PROC: &str = "needs proc before its parameters";
 
 /// How the error for a slot's `proc` with no parameter list ends.
 const SLOT_WITHOUT_PARENS: &str = "needs parentheses after proc";
 
 /// The error for a reply type written after `->` in a type, `claude.Agent -> T`, which
-/// [`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling) reads.
+/// `writes_a_retired_agent_spelling` reads.
 pub(crate) const REPLY_ARROW: &str = "a reply type is named at the call";
 
 /// The error for `!` written as a type anywhere but alone after the `->` of a proc or a
@@ -315,6 +318,7 @@ pub(crate) const NAMELESS_VALUES: &str = "the values a member carries have no na
 /// Whether `diagnostic` is the error for a slot written without its `proc`,
 /// `on_run(run: afkd.Run) { … }` (§10.3). The repo's own files and examples must give
 /// none.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn writes_a_slot_without_proc(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == Severity::Error && diagnostic.message.ends_with(SLOT_WITHOUT_PROC)

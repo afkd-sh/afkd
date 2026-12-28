@@ -1,8 +1,7 @@
 //! The `needless-return` rule (§16.4): a `return` that ends a proc's body, or a branch or
 //! arm that ends it, where `afk fmt` writes the value alone, or nothing for a declared proc
 //! that returns nothing (§4.8). The finding is lint's alone: the printer settles which
-//! `return`s those are ([`crate::droppable_returns`] tells the same places), and no load, nor
-//! a conformance case or a doc fence, raises it.
+//! `return`s those are, and no load, nor a conformance case or a doc fence, raises it.
 
 use crate::diag::{Diagnostic, Lint, Span};
 use crate::package::{settle, FileDiagnostic, PackageOrigin, Program};

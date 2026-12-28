@@ -1,7 +1,7 @@
 //! The fence scanner: the code of a doc block as tokens, read without the parser so a
 //! fragment that does not parse on its own is still read. Three readers sit on it: the
 //! [`frame_imports`] and [`frame_definitions`] a partial block's frame brings, and the
-//! [`define_before_use`] house-style scan the manuals test runs over `llms.txt` and
+//! `define_before_use` house-style scan the manuals test runs over `llms.txt` and
 //! `examples/`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +125,7 @@ fn declarations<'a>(tokens: &[Token<'a>]) -> BTreeMap<&'a str, usize> {
 /// field, a key or a parameter name that happens to share its spelling: not after a `.`
 /// (a field, or a member of a namespace), not before a single `:` (a map key or a struct
 /// field; `::` declares), and not before a single `=` (a named argument; `==` compares).
+#[cfg(any(test, feature = "testutil"))]
 fn is_use(tokens: &[Token<'_>], index: usize) -> bool {
     let before = index.checked_sub(1).map(|i| tokens[i].text);
     let after = tokens.get(index + 1).map(|t| t.text);
@@ -335,6 +336,7 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
 }
 
 /// What [`define_before_use`] found in one fence body.
+#[cfg(any(test, feature = "testutil"))]
 #[derive(Debug, Default)]
 pub struct DefineBeforeUse {
     /// One `(use line, name, declaration line)` per use of a name declared *lower* in the
@@ -353,6 +355,7 @@ pub struct DefineBeforeUse {
 /// but its declaration's, that `is_use` reads as one. A name the body does not declare is
 /// ignored: a fence is read on its own, and a name it never shows is illustrative rather
 /// than out of order.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn define_before_use(source: &str) -> DefineBeforeUse {
     let tokens = code_tokens(source);

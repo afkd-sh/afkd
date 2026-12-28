@@ -374,7 +374,7 @@ mod tests {
         for action in [Start, Stop, Restart, Trigger] {
             for wait in [false, true] {
                 let d = dispatched_resolving(action, "ghost", wait, LifecycleOutcome::Completed);
-                let label = format!("{} wait={wait}", action.keyword());
+                let label = format!("{action:?} wait={wait}");
                 assert!(d.sent.is_empty(), "{label}: sent {:?}", d.sent);
                 assert_eq!(d.outcome, Some(LifecycleOutcome::NoOp), "{label}");
             }
@@ -398,7 +398,7 @@ mod tests {
         ];
         for (action, wait, resolved, outcome) in rows {
             let d = dispatched_resolving(action, "db", wait, resolved);
-            assert_eq!(d.outcome, outcome, "{} wait={wait}", action.keyword());
+            assert_eq!(d.outcome, outcome, "{action:?} wait={wait}");
         }
 
         let p = Parts::new();
@@ -452,8 +452,7 @@ mod tests {
             assert_eq!(
                 d.scopes,
                 [ControlScope::Family],
-                "{} names a base: the family is the operand",
-                action.keyword()
+                "{action:?} names a base: the family is the operand"
             );
         }
         // `targets_self` reads the operand as a base, which includes its copies.

@@ -297,9 +297,10 @@ impl std::fmt::Debug for TraceHandle {
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl PartialEq for TraceHandle {
-    /// Compares by identity plus the bound service name, only so [`WorkerTask`]'s
-    /// derived `Eq` compiles; no production path equates two handles.
+    /// Compares by identity plus the bound service name, so a test can compare two
+    /// [`WorkerTask`]s.
     ///
     /// [`WorkerTask`]: crate::worker::WorkerTask
     fn eq(&self, other: &Self) -> bool {
@@ -310,6 +311,7 @@ impl PartialEq for TraceHandle {
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl Eq for TraceHandle {}
 
 impl TraceHandle {
@@ -452,12 +454,6 @@ impl TraceHandle {
             turns,
             tokens,
         });
-    }
-}
-
-impl Default for TraceHandle {
-    fn default() -> Self {
-        Self::noop()
     }
 }
 

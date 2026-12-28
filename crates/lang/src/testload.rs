@@ -1,12 +1,12 @@
 //! The crate's own tests load a config the way the app does: a tree written to disk
-//! and read through [`load_config`], with no plugin installed, every skill resolving and
+//! and read through [`load_config_from`], with no plugin installed, every skill resolving and
 //! claude's and codex's agent kinds declared.
 
 use std::fs;
 
-use crate::loader::{load_config, ConfigOptions};
+use crate::loader::{load_config_from, ConfigOptions};
 use crate::model::Config;
-use crate::{AgentDecl, PluginSchema, Schemas};
+use crate::{AgentDecl, PluginSchema, Schemas, Tree};
 
 /// No plugin is installed; every skill resolves; the agent kinds are the fixture's.
 struct NoPlugins;
@@ -35,7 +35,8 @@ pub(crate) fn config(files: &[(&str, &str)]) -> Config {
         fs::write(path, text).expect("write a config file");
     }
     let env = |_: &str| None;
-    let outcome = load_config(
+    let outcome = load_config_from(
+        Tree::Disk,
         &dir.path().join("daemon.afk"),
         &ConfigOptions {
             installed: &[],

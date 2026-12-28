@@ -318,7 +318,8 @@ mod tests {
         )
         .expect("write the config");
         let env = |_: &str| None;
-        let outcome = afkd_lang::load_config(
+        let outcome = afkd_lang::load_config_from(
+            afkd_lang::Tree::Disk,
             &entry,
             &afkd_lang::ConfigOptions {
                 installed: &[],

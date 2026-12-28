@@ -530,9 +530,9 @@ fn the_roadmap_task_is_a_resolved_statement_tree() {
     );
     assert_eq!(
         stmts[2].kind,
-        StmtKind::Shell(ShellLine::new(vec![ShellPart::Text(
-            "git commit -am 'automated change'".into()
-        )]))
+        StmtKind::Shell(ShellLine {
+            parts: vec![ShellPart::Text("git commit -am 'automated change'".into())]
+        })
     );
     assert_eq!(stmts[2].line, 42);
 
@@ -852,18 +852,20 @@ groom :: service(kanban) {
     );
     assert_eq!(
         body[4].kind,
-        StmtKind::Shell(ShellLine::new(vec![
-            ShellPart::Text("echo ".into()),
-            ShellPart::Interp {
-                value: Expr::Local("label".into()),
-                quote: Quote::Bare,
-            },
-            ShellPart::Text(" ".into()),
-            ShellPart::Interp {
-                value: Expr::Local("other".into()),
-                quote: Quote::Bare,
-            },
-        ]))
+        StmtKind::Shell(ShellLine {
+            parts: vec![
+                ShellPart::Text("echo ".into()),
+                ShellPart::Interp {
+                    value: Expr::Local("label".into()),
+                    quote: Quote::Bare,
+                },
+                ShellPart::Text(" ".into()),
+                ShellPart::Interp {
+                    value: Expr::Local("other".into()),
+                    quote: Quote::Bare,
+                },
+            ]
+        })
     );
 }
 
@@ -1702,12 +1704,12 @@ site :: service(manual) {
     };
     let set = ir_of(src, &[("AFKD_A", "ウェブ ✓ 日本"), ("AFKD_E", "")]);
     let env = greeting(&set);
-    assert_eq!(env["GREETING"], text("ウェブ ✓ 日本"));
-    assert_eq!(env["EMPTY"], text(""));
+    assert_eq!(env.get("GREETING"), Some(&text("ウェブ ✓ 日本")));
+    assert_eq!(env.get("EMPTY"), Some(&text("")));
     let unset = ir_of(src, &[]);
     let env = greeting(&unset);
-    assert_eq!(env["GREETING"], text("d"));
-    assert_eq!(env["EMPTY"], text("d"));
+    assert_eq!(env.get("GREETING"), Some(&text("d")));
+    assert_eq!(env.get("EMPTY"), Some(&text("d")));
 
     let notify = &unset.procs[0].code;
     assert_eq!(notify.params[1].default, Some(text("x")));
@@ -1850,19 +1852,21 @@ w :: service(fswatch) {
     assert_eq!(each.iter, Iter::Expr(Expr::Local("changes".into())));
     assert_eq!(
         each.body.stmts[0].kind,
-        StmtKind::Shell(ShellLine::new(vec![
-            ShellPart::Text("echo ".into()),
-            ShellPart::Interp {
-                value: field("run", "id"),
-                quote: Quote::Bare,
-            },
-            ShellPart::Text(" ".into()),
-            ShellPart::Interp {
-                value: Expr::Local("c".into()),
-                quote: Quote::Bare,
-            },
-            ShellPart::Text(" → 本番".into()),
-        ]))
+        StmtKind::Shell(ShellLine {
+            parts: vec![
+                ShellPart::Text("echo ".into()),
+                ShellPart::Interp {
+                    value: field("run", "id"),
+                    quote: Quote::Bare,
+                },
+                ShellPart::Text(" ".into()),
+                ShellPart::Interp {
+                    value: Expr::Local("c".into()),
+                    quote: Quote::Bare,
+                },
+                ShellPart::Text(" → 本番".into()),
+            ]
+        })
     );
     assert!(matches!(
         w.get("on_stop"),
@@ -2715,30 +2719,32 @@ site :: service(manual) {
     );
     assert_eq!(
         program.procs[0].code.body.stmts[0].kind,
-        StmtKind::Return(vec![Expr::Shell(ShellLine::new(vec![ShellPart::Text(
-            "cargo test \\\n    --workspace".into()
-        )]))])
+        StmtKind::Return(vec![Expr::Shell(ShellLine {
+            parts: vec![ShellPart::Text("cargo test \\\n    --workspace".into())]
+        })])
     );
     let body = slot(service(&program, "site"), "on_run");
     assert_eq!(
         body[1].kind,
         StmtKind::Let {
             name: "_r".into(),
-            value: Expr::Shell(ShellLine::new(vec![
-                ShellPart::Text("echo ".into()),
-                ShellPart::Interp {
-                    value: Expr::Local("x".into()),
-                    quote: Quote::Bare,
-                },
-                ShellPart::Text(" → 本番 // the shell's".into()),
-            ])),
+            value: Expr::Shell(ShellLine {
+                parts: vec![
+                    ShellPart::Text("echo ".into()),
+                    ShellPart::Interp {
+                        value: Expr::Local("x".into()),
+                        quote: Quote::Bare,
+                    },
+                    ShellPart::Text(" → 本番 // the shell's".into()),
+                ]
+            }),
         }
     );
     assert_eq!(
         body[2].kind,
-        StmtKind::Discard(Expr::Shell(ShellLine::new(vec![ShellPart::Text(
-            "false".into()
-        )])))
+        StmtKind::Discard(Expr::Shell(ShellLine {
+            parts: vec![ShellPart::Text("false".into())]
+        }))
     );
     // A `#{…}` inside quotes of the author's own carries that quote.
     let x = |quote| ShellPart::Interp {
@@ -2747,13 +2753,15 @@ site :: service(manual) {
     };
     assert_eq!(
         body[4].kind,
-        StmtKind::Shell(ShellLine::new(vec![
-            ShellPart::Text("echo \"a ".into()),
-            x(Quote::Double),
-            ShellPart::Text("\" '日本 ".into()),
-            x(Quote::Single),
-            ShellPart::Text("'".into()),
-        ]))
+        StmtKind::Shell(ShellLine {
+            parts: vec![
+                ShellPart::Text("echo \"a ".into()),
+                x(Quote::Double),
+                ShellPart::Text("\" '日本 ".into()),
+                x(Quote::Single),
+                ShellPart::Text("'".into()),
+            ]
+        })
     );
 }
 

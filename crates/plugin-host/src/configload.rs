@@ -79,6 +79,7 @@ pub fn strict_script(
 /// # Errors
 ///
 /// Returns the [`ConfigError`] of the first fault that stops the load.
+#[cfg(any(test, feature = "testutil"))]
 pub fn strict_with_env(
     path: &Path,
     plugins: &Plugins,
@@ -95,30 +96,7 @@ pub fn strict_with_env(
     ))
 }
 
-/// The strict load of a config held in memory, `files` keyed by their `/`-separated path from
-/// the config root, whose entry is `daemon.afk`: a configuration's files as the server sends
-/// them. Its imports resolve among `files` alone, and nothing is read from disk but the
-/// installed plugins.
-///
-/// # Errors
-///
-/// Returns the [`ConfigError`] of the first fault that stops the load.
-pub fn strict_memory(
-    files: &BTreeMap<String, String>,
-    plugins: &Plugins,
-    agents: &'static [AgentDecl],
-) -> Result<Config, ConfigError> {
-    first_fault(collect(
-        Tree::Memory(files),
-        Path::new(ENTRY_FILENAME),
-        plugins,
-        agents,
-        Reading::Daemon,
-        &process_env,
-    ))
-}
-
-/// The plugins `files`, a configuration's files as [`strict_memory`] takes them, import that
+/// The plugins `files`, a configuration's files as [`collecting_memory`] takes them, import that
 /// `plugins` does not hold, sorted and each once: what a joined machine installs before it
 /// loads them. A file that does not load still names its imports.
 #[must_use]
@@ -133,7 +111,7 @@ pub fn missing_plugins(
         .collect()
 }
 
-/// Each plugin `files`, a configuration's files as [`strict_memory`] takes them, import, by the
+/// Each plugin `files`, a configuration's files as [`collecting_memory`] takes them, import, by the
 /// name they import it by, with the version `plugins` holds of it as `afk plugins` shows it,
 /// `None` for one it does not hold: what a joined machine tells its server of each configuration.
 /// A file that does not load still names its imports.
@@ -199,7 +177,7 @@ pub fn headline(finding: &Finding) -> String {
     }
 }
 
-/// The process's own environment, which every load but [`strict_with_env`]'s reads.
+/// The process's own environment, which every load but `strict_with_env`'s reads.
 fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
@@ -239,8 +217,10 @@ pub fn collecting_tests(
     )
 }
 
-/// [`collecting`] over a config held in memory, `files` as [`strict_memory`] takes them: every
-/// fault rather than the first.
+/// [`collecting`] over a config held in memory, `files` keyed by their `/`-separated path from
+/// the config root, whose entry is `daemon.afk`: a configuration's files as the server sends
+/// them. Its imports resolve among `files` alone, and nothing is read from disk but the
+/// installed plugins.
 #[must_use]
 pub fn collecting_memory(
     files: &BTreeMap<String, String>,
@@ -572,13 +552,6 @@ mod tests {
             headlines[1].starts_with("tools/tools.afk:7:5: error: "),
             "{headlines:#?}"
         );
-        assert_eq!(
-            strict_memory(&files, &plugins, agents())
-                .expect_err("the tree is broken")
-                .to_string(),
-            headlines[0],
-            "the strict load's fault is the first one collected"
-        );
 
         let mut good = files;
         good.insert(
@@ -586,7 +559,9 @@ mod tests {
             "import \"afkd\"; import \"svc:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n"
                 .to_owned(),
         );
-        let config = strict_memory(&good, &plugins, agents()).expect("the tree loads");
+        let config = collecting_memory(&good, &plugins, agents())
+            .config
+            .expect("the tree loads");
         let services: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(services, ["tools.beat"]);
     }
@@ -616,7 +591,9 @@ mod tests {
                 "token \"develop — 開発 \\\"q\\\"\"\n".to_owned(),
             ),
         ]);
-        let config = strict_memory(&files, &plugins, agents()).expect("the tree loads");
+        let config = collecting_memory(&files, &plugins, agents())
+            .config
+            .expect("the tree loads");
         let [kanban] = config.provider_configs.as_slice() else {
             panic!("one provider config, not {:?}", config.provider_configs);
         };
@@ -630,7 +607,8 @@ mod tests {
         );
 
         files.remove("plugins/@acme/kanban.afk");
-        let refused = strict_memory(&files, &plugins, agents()).expect_err("no token is set");
+        let outcome = collecting_memory(&files, &plugins, agents());
+        let refused = &outcome.errors.first().expect("no token is set").error;
         let ConfigError::Lang { rendered, .. } = refused else {
             panic!("a language error, not {refused:?}");
         };

@@ -682,11 +682,12 @@ struct MutName {
     changed: bool,
 }
 
-/// How the message of a name that is never read ends, which [`is_unread_local`] reads.
+/// How the message of a name that is never read ends, which `is_unread_local` reads.
 const UNREAD_TAIL: &str = "is never read";
 
 /// Whether `diagnostic` is the error for a local, loop variable or arm binding that is
 /// never read (§4.3). The repo's own files and examples must give none.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn is_unread_local(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == Severity::Error
@@ -5354,6 +5355,7 @@ fn is_prelude_function(name: &str) -> bool {
 }
 
 /// §2.5's reserved words, in the spec's order.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn reserved_words() -> &'static [&'static str] {
     &RESERVED

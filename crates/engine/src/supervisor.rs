@@ -1899,6 +1899,11 @@ mod tests {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
     }
 
+    /// An interval trigger running every second.
+    fn every_second() -> IntervalTrigger {
+        IntervalTrigger::new(DurationSpec::Fixed(Duration::from_secs(1)), base())
+    }
+
     /// Spins until `runner` has observed at least `n` runs, up to a generous deadline —
     /// the [`CountingRunner`] sibling of [`wait_for`] for a run that lands on the
     /// supervisor thread (a manual `Run` routed into the drive loop).
@@ -1922,7 +1927,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::new(ticks)),
             // Run no lifecycle body unless a test sets one.
@@ -2045,7 +2050,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
             init,
@@ -2586,7 +2591,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             runner,
             clock: Arc::new(FakeClock::new(ticks)),
             init,
@@ -3576,7 +3581,7 @@ mod tests {
             autostart: true,
             stop_on_error,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
             init: RecordingRunner::body("init"),
@@ -3858,7 +3863,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             init: Body::default(),
@@ -4689,7 +4694,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             // One Elapsed → exactly one run (which then hangs on the gate); the loop
             // never reaches a second tick.
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed])),
@@ -4775,7 +4780,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner_a),
             init: Body::default(),
@@ -4961,7 +4966,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner_a),
             init: Body::default(),
@@ -5183,10 +5188,8 @@ mod tests {
                 service.clock = Arc::new(FakeClock::new([Tick::Elapsed, Tick::UntilStop]));
             }
             Drive::Ticking(reporter) => {
-                service.trigger = Arc::new(
-                    IntervalTrigger::with_default_interval(base())
-                        .with_report(ReportHandle::new(reporter, name)),
-                );
+                service.trigger =
+                    Arc::new(every_second().with_report(ReportHandle::new(reporter, name)));
                 service.clock = Arc::new(TickingClock);
             }
         }
@@ -5883,7 +5886,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
             init: Body::default(),
@@ -6166,7 +6169,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             // Arm 1 runs once (gated), then parks; every later re-arm has an exhausted
             // script and simply parks on `UntilStop` (no run), so only arm 1 gates.
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
@@ -6327,7 +6330,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
             init: Body::default(),
@@ -8558,7 +8561,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             runner,
             // One run, then park until this service's stop.
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
@@ -8689,7 +8692,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             runner: Arc::new(SelfStoppingRunner),
             // Park in the drive until the self-sent Stop flips this loop's token.
             clock: Arc::new(FakeClock::new(vec![Tick::UntilStop])),
@@ -10401,7 +10404,7 @@ mod tests {
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            trigger: Arc::new(every_second()),
             runner,
             clock: Arc::new(FakeClock::new(ticks)),
             init,

@@ -15,8 +15,9 @@ autotests = false
 workspace = true
 
 [features]
-# Compiles `Keymap::rebound` into a non-test build so a downstream crate can build a rebound
-# keymap from its own `[dev-dependencies]`. Never a default.
+# Compiles the seams only tests reach, `Keymap::rebound` and the predicates that recognise a
+# diagnostic among them, into a non-test build so this crate's `tests/` and a downstream
+# crate's tests can reach them from their own `[dev-dependencies]`. Never a default.
 testutil = []
 
 # The crate must stay buildable for `wasm32-unknown-unknown`: the site builds
@@ -39,6 +40,8 @@ toml.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
+# Itself, for `tests/`, which compile against the library without `cfg(test)`.
+afkd-lang = { workspace = true, features = ["testutil"] }
 # The fuzzer's thread CPU clock (tests/fuzz.rs).
 libc.workspace = true
 proptest = "1"

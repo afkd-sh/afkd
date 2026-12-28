@@ -31,18 +31,20 @@ pub struct SignalListener {
 }
 
 impl SignalListener {
-    /// Installs the shutdown and reload handlers and starts forwarding. While installed none of
-    /// these signals takes its default disposition, so a second SIGINT escalates through the
-    /// supervisor rather than killing the process.
+    /// [`install_with_observer`](Self::install_with_observer) observing nothing, for a test.
     ///
     /// # Errors
     ///
     /// Returns the [`std::io::Error`] of a handler that cannot be registered.
+    #[cfg(any(test, feature = "testutil"))]
     pub fn install() -> std::io::Result<Self> {
         Self::install_with_observer(Arc::new(|_| {}))
     }
 
-    /// [`install`](Self::install), naming each delivered signal to `observer` first.
+    /// Installs the shutdown and reload handlers and starts forwarding, naming each delivered
+    /// signal to `observer` first. While installed none of these signals takes its default
+    /// disposition, so a second SIGINT escalates through the supervisor rather than killing
+    /// the process.
     ///
     /// # Errors
     ///

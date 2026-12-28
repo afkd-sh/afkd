@@ -137,7 +137,8 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afk lint` prints their findings within a file.
-    pub const ALL: [Self; 33] = [
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 33] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::DigitGrouping,

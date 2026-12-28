@@ -144,9 +144,6 @@ impl std::fmt::Debug for WatchTrigger {
 }
 
 impl WatchTrigger {
-    /// The default quiet window when the config names none.
-    pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(500);
-
     /// A watch trigger over `source`, filtering with `filter`, collapsing bursts over a
     /// `debounce` window timed on `clock`, building each run from `base`.
     pub fn new(

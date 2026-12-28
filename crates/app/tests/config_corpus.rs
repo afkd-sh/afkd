@@ -13,8 +13,8 @@
 //! every case is a real config reusable verbatim. **Adding a case is just adding a
 //! directory**: the header is the case, no new Rust is needed.
 //!
-//! This binds only to the public surface — `afkd_app::{load, validate,
-//! validate_report, service_plan}` and the re-exported config types — so the corpus
+//! This binds only to the public surface — `afkd_app::{load, validate_report,
+//! service_plan}` and the re-exported config types — so the corpus
 //! stays an independent integration test, but for one test, which also loads a config it
 //! writes to a temp dir and composes its lowered sandboxes through
 //! `afkd_sandbox::compose`.
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use afkd_app::afkd_lang::ir::Code;
 use afkd_app::afkd_lang::{Config, ConfigError, Sandbox, Service, SettingsValue, SCRATCH_BIND};
-use afkd_app::{load, service_plan, validate, validate_report, ProviderRegistry};
+use afkd_app::{load, service_plan, validate_report, ProviderRegistry};
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
 use afkd_sandbox::{compose, FsMode, ResolvedPolicy};
 use serde::de::DeserializeOwned;
@@ -299,8 +299,12 @@ fn round_trips(config: &Config, name: &str) {
 fn run_valid_case(entry: &Path, header: &Header, name: &str) {
     let config = load(entry, &ProviderRegistry::builtin())
         .unwrap_or_else(|e| panic!("{name}: expected to load, got {e}"));
-    validate(entry, &ProviderRegistry::builtin())
-        .unwrap_or_else(|e| panic!("{name}: expected to validate, got {e}"));
+    let report = validate_report(entry, &ProviderRegistry::builtin());
+    assert!(
+        report.errors.is_empty(),
+        "{name}: expected to validate, got {:?}",
+        report.errors
+    );
     round_trips(&config, name);
 
     assert!(

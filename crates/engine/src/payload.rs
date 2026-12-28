@@ -43,6 +43,7 @@ pub struct Item {
     pub handle: String,
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl Item {
     /// The handle `id` and `key` name, of a type that declares no fields. Its `plugin` and
     /// `handle` are empty: with no field declared, no read ever asks who left one out.

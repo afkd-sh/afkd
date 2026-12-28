@@ -12,8 +12,9 @@ description = "afkd agentic engine: pure control flow (evaluator, triggers, supe
 workspace = true
 
 [features]
-# Compiles `engine::testutil` into a non-test build so a downstream crate can reach
-# the shared test doubles from its own `[dev-dependencies]`. Never a default.
+# Compiles `engine::testutil` and the seams only tests reach, the lane seams of `QueueSlot`
+# and the `RunContext` builders among them, into a non-test build, so a downstream crate can
+# reach them from its own `[dev-dependencies]`. Never a default.
 testutil = []
 
 [dependencies]
@@ -30,4 +31,5 @@ thiserror.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
+afkd-lang = { workspace = true, features = ["testutil"] }
 tempfile.workspace = true

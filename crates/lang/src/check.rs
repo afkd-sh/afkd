@@ -23,7 +23,9 @@ use crate::ast::{
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
 use crate::csv;
-use crate::diag::{Diagnostic, Lint, Severity, Span};
+#[cfg(any(test, feature = "testutil"))]
+use crate::diag::Severity;
+use crate::diag::{Diagnostic, Lint, Span};
 use crate::doc::ProcDoc;
 use crate::endpoint::daemon_endpoint;
 use crate::frames::{Frames, Named};
@@ -62,9 +64,12 @@ use crate::types::{
 use generic::{type_param_hint, Reading};
 use instance::GenericSites;
 pub(crate) use instance::{names_proc, ProcInstances};
+#[cfg(any(test, feature = "testutil"))]
 pub(crate) use reply::TAKES_NO_REPLY_TYPE;
 use settings::call_sig;
-pub(crate) use settings::{find_kind, FoundKind, CONSTANT_AGENT_CALL, LOCAL_AGENT_BLOCK};
+pub(crate) use settings::{find_kind, FoundKind};
+#[cfg(any(test, feature = "testutil"))]
+pub(crate) use settings::{CONSTANT_AGENT_CALL, LOCAL_AGENT_BLOCK};
 use shown::ShownTypes;
 pub(crate) use tools::ToolsGiven;
 use value::{Gives, Joined, Want};
@@ -11263,12 +11268,13 @@ enum EndKind {
 const NEVER_ENDS_HINT: &str = "end every path with fail(…) or a call to a proc that returns !";
 
 /// How the message of a value a statement never uses starts and ends, which
-/// [`is_unread_result`] reads.
+/// `is_unread_result` reads.
 const UNUSED_HEAD: &str = "the ";
 const UNUSED_TAIL: &str = " is never used";
 
 /// Whether `diagnostic` is the error for a `result` a statement never reads (§4.2). The
 /// repo's own files, fences and examples must give none.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn is_unread_result(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == Severity::Error
@@ -11279,12 +11285,13 @@ pub fn is_unread_result(diagnostic: &Diagnostic) -> bool {
 }
 
 /// How [`Checker::never_runs`]'s warning starts and ends, which
-/// [`is_code_that_never_runs`] reads.
+/// `is_code_that_never_runs` reads.
 const NEVER_RUNS_HEAD: &str = "code after ";
 const NEVER_RUNS_TAIL: &str = " never runs";
 
 /// Whether `diagnostic` is the warning for code that never runs (§18.3). The repo's own
 /// files and examples must give none.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn is_code_that_never_runs(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == Severity::Warning

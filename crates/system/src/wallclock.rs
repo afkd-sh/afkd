@@ -66,11 +66,13 @@ impl UnixClock for SystemWallClock {
 /// A [`UnixClock`] whose calendar is one fixed zone, in place of the system's: what a
 /// conformance case with a `// zone:` line loads and runs in, so its output is the same on
 /// every machine. The clock itself is the real one, as [`SystemWallClock`]'s.
+#[cfg(any(test, feature = "testutil"))]
 #[derive(Debug, Clone)]
 pub struct FixedZoneClock {
     zone: TimeZone,
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl FixedZoneClock {
     /// A clock in the zone the POSIX `TZ` rule `rule` names, `IST-5:30` or
     /// `CET-1CEST,M3.5.0,M10.5.0/3`, which needs no zone database; failing that, the IANA
@@ -87,6 +89,7 @@ impl FixedZoneClock {
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl UnixClock for FixedZoneClock {
     fn unix_now(&self) -> UnixTime {
         unix_at(now_instant(), &self.zone)

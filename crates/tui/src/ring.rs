@@ -66,16 +66,6 @@ impl<'a, T> IntoIterator for &'a Ring<T> {
     }
 }
 
-/// Pushes each value in turn, so values past capacity evict the oldest exactly as
-/// [`Ring::push`] does.
-impl<T> Extend<T> for Ring<T> {
-    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        for value in iter {
-            self.push(value);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,16 +104,17 @@ mod tests {
     }
 
     #[test]
-    fn extend_evicts_the_oldest_and_a_for_loop_reads_what_iter_reads() {
-        // Four values extended into three places evict the oldest and leave a wrapped deque,
-        // so the loop crosses the seam between its two halves.
+    fn a_for_loop_reads_oldest_first_across_the_seam() {
+        // Four values pushed into three places leave a wrapped deque, so the loop crosses
+        // the seam between its two halves.
         let mut ring: Ring<String> = Ring::new(3);
-        ring.extend(["α", "日本語", "", "a\nb"].map(String::from));
+        for value in ["α", "日本語", "", "a\nb"] {
+            ring.push(value.to_owned());
+        }
         let mut looped = Vec::new();
         for value in &ring {
             looped.push(value.clone());
         }
-        assert_eq!(looped, vals(&ring));
         assert_eq!(looped, ["日本語", "", "a\nb"]);
     }
 }

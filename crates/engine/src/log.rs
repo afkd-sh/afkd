@@ -735,14 +735,16 @@ impl std::fmt::Debug for CapturedOutput {
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl PartialEq for CapturedOutput {
-    /// Compares by sink identity plus prefix bytes, only so the `WorkerTask` derive and the
-    /// test double compile; no production path equates two captures.
+    /// Compares by sink identity plus prefix bytes, so a test can compare two
+    /// `WorkerTask`s.
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.sink, &other.sink) && self.prefix == other.prefix
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl Eq for CapturedOutput {}
 
 #[cfg(test)]

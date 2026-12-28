@@ -1374,8 +1374,8 @@ mod tests {
             assert_eq!(read("session"), Some("shared"), "{kind}");
             assert_eq!(called.timeout, Duration::from_millis(50), "{kind}");
             assert_eq!(
-                called.settings.len(),
-                agent.settings.len(),
+                called.settings.entries().len(),
+                agent.settings.entries().len(),
                 "one entry per key"
             );
             assert_eq!((&called.name, &called.skills), (&agent.name, &agent.skills));

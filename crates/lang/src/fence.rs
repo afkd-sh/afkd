@@ -25,12 +25,15 @@ use crate::needless_return::needless_return_findings;
 use crate::package::{
     load_from, settle, FileDiagnostic, FileId, LoadOptions, Program, Tests, Tree,
 };
+#[cfg(any(test, feature = "testutil"))]
 use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, Evaluation, ResolveOptions};
 use crate::schema::Schemas;
 use crate::unused::{unused_declaration_findings, unused_import_findings};
 
-pub use scan::{define_before_use, frame_definitions, frame_imports, DefineBeforeUse};
+#[cfg(any(test, feature = "testutil"))]
+pub use scan::{define_before_use, DefineBeforeUse};
+pub use scan::{frame_definitions, frame_imports};
 pub use stand_in::{doc_example, stand_ins, Plugins, StandIn};
 
 mod scan;
@@ -42,9 +45,6 @@ pub const ENTRY_FILE: &str = "daemon.afk";
 
 /// The companion whose config file a `companion` block is: the repo's example plugin.
 pub const COMPANION: &str = "@examples/web_ui";
-
-/// The value a doc writes for every credential: a doc never needs a real secret.
-pub const PLACEHOLDER: &str = "REPLACE_ME";
 
 /// What `env.get("HOME")` reads in a check. Every other name is unset, as on a reader's
 /// machine, except the [`DOC_SECRETS`], which a machine that runs the examples sets.
@@ -87,6 +87,7 @@ const STEPS_OPEN: &str =
 const STEPS_CLOSE: &str = "\n  }\n}\n";
 
 /// The indent the printer gives a `steps` block's statements in the frame's slot.
+#[cfg(any(test, feature = "testutil"))]
 const STEPS_INDENT: &str = "    ";
 
 /// The directory under the config root that holds installed plugins.
@@ -136,6 +137,7 @@ impl Shape {
     /// The shape a directive word names, or `None` for a word that is not one — which
     /// every caller turns into a hard failure, so the vocabulary cannot be extended by
     /// typo.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn parse(word: &str) -> Option<Self> {
         Self::NAMED
@@ -295,6 +297,7 @@ impl Frame {
 ///
 /// Returns [`FormatError::Syntax`], spanned in the framed text, when the block does not parse, and
 /// [`FormatError::Unsound`] when the printed text fails the check that guards the printer.
+#[cfg(any(test, feature = "testutil"))]
 pub fn format_block(
     shape: Shape,
     block: &str,
@@ -308,6 +311,7 @@ pub fn format_block(
 }
 
 /// [`format_block`] for a `steps` block.
+#[cfg(any(test, feature = "testutil"))]
 fn format_steps(block: &str, agents: &'static [AgentDecl]) -> Result<String, FormatError> {
     if block.trim().is_empty() {
         return Ok(String::new());
@@ -516,6 +520,9 @@ pub fn build_tree(
 /// config. Every name is unset in the environment the options are handed, which is never
 /// read. An import nothing in its file names is an `unused-import` warning, as in
 /// [`build_tree`].
+///
+/// It is for a server that checks other people's configurations, app.afkd.sh, which must
+/// never run their code.
 #[must_use]
 pub fn check_types(files: &[(String, String)], plugins: &Plugins) -> Vec<Found> {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();

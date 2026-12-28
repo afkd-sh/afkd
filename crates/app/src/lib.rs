@@ -267,28 +267,12 @@ pub(crate) fn setting_stamp(
     format!("{}:{line}: {problem}", config_path.display())
 }
 
-/// Loads and validates the configuration at `path` through both layers, the load-time check
-/// and the wiring (`build_services`), then discards the built runtime: the run path minus
-/// the supervisor, so a fault start-up would hit is caught here first.
-///
-/// Hermetic by contract: no network, spawn, credential or mutation. It holds because every
-/// factory is pure at construction and confinement selection lives in `build_first`, never
-/// reached here; the skill-executable collection only reads manifests.
+/// The `validate` surface: load in collecting mode and, only on a config that lowered
+/// cleanly, run the wiring pass too, so a wiring fault on a broken structure is never
+/// noise. A missing main file is a finding.
 ///
 /// `providers` is passed explicitly by every caller, so no build reads the plugins root
 /// and a test is never steered by what is installed.
-///
-/// # Errors
-///
-/// Returns the [`ConfigError`] of the first fault the load or the wiring meets.
-pub fn validate(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<(), ConfigError> {
-    load_and_build(providers, path)?;
-    Ok(())
-}
-
-/// The `validate` surface: load in collecting mode and, only on a config that lowered
-/// cleanly, run the wiring pass too, so a wiring fault on a broken structure is never
-/// noise. Unlike [`validate`], a missing main file is a finding.
 pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> ValidationReport {
     validate_report_as(path.as_ref(), providers, Reading::Daemon).0
 }
@@ -608,19 +592,13 @@ fn collect_claim_refs(
     }
 }
 
-/// The front half of [`validate`], and of [`doctor`], which also keeps the config it loads: load
-/// without emitting and build the services. Hermetic, as [`validate`] says.
-fn load_and_build(
-    providers: &ProviderRegistry,
-    path: impl AsRef<Path>,
-) -> Result<Vec<SupervisedService>, ConfigError> {
-    let config = configload::strict(path.as_ref(), &providers.plugins, agents())?;
-    build_hermetic(providers, &config)
-}
-
 /// Builds `config`'s services and drops nothing into the world: no confiner, and throwaway
-/// registries, so nothing is taken or called. What `validate` builds, and what a joined
+/// registries, so nothing is taken or called. What `doctor` builds, and what a joined
 /// daemon tries a configuration with before it runs it.
+///
+/// Hermetic by contract: no network, spawn, credential or mutation. It holds because every
+/// factory is pure at construction and confinement selection lives in `build_first`, never
+/// reached here; the skill-executable collection only reads manifests.
 pub(crate) fn build_hermetic(
     providers: &ProviderRegistry,
     config: &Config,
@@ -2180,7 +2158,6 @@ mod tests {
         let providers = ProviderRegistry::builtin();
         let config = load(&entry, &providers).expect("the daemon's load skips tests");
         assert_eq!(config.services.len(), 1);
-        validate(&entry, &providers).expect("validate skips tests");
         let report = validate_report(&entry, &providers);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(report.files, std::slice::from_ref(&entry));
@@ -3897,7 +3874,8 @@ mod tests {
             CONFIG_TEMPLATE,
             "the seeded config is the embedded template verbatim"
         );
-        validate(&config, &ProviderRegistry::builtin()).expect("the seeded template validates");
+        let report = validate_report(&config, &ProviderRegistry::builtin());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
         for absent in [
             skills.clone(),
             config_dir.join("skills_system"),
@@ -4395,8 +4373,8 @@ role = "worker"
         // each fault at its manifest path (the `Finding` shape the CLI splices ahead of
         // `validate_report`'s own errors), path-located so the card renders the bare path and
         // never a `:0`, and the plugins that DID load still resolve beside it.
-        // `installed_strict()` is the same walk, first-fault: daemon start, `doctor` and the
-        // run path refuse where `validate` cards them all.
+        // `from_root_strict` is the same walk, first-fault: the daemon's start, its reload
+        // and its `doctor` refuse where `validate` cards them all.
         let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let home = tempfile::tempdir().expect("tempdir");
         let root = config_dir_in(home.path()).join(paths::PLUGINS_SUBDIR_LEAF);
@@ -4413,7 +4391,7 @@ role = "worker"
         }
         let prior = swap_home(Some(&home.path().display().to_string()));
         let (providers, findings) = ProviderRegistry::installed();
-        let strict = ProviderRegistry::installed_strict();
+        let strict = ProviderRegistry::from_root_strict(&PluginsRoot::installed());
         restore_home(prior);
 
         let manifest = |name: &str| {
@@ -4446,7 +4424,7 @@ role = "worker"
                 );
             }
             Err(other) => panic!("expected a PluginManifest fault, got {other:?}"),
-            Ok(_) => panic!("installed_strict must refuse a broken manifest"),
+            Ok(_) => panic!("from_root_strict must refuse a broken manifest"),
         }
     }
 

@@ -23,7 +23,7 @@ const REPLY_LEAD: &str = "a reply is";
 
 /// How the errors for a reply type written on an agent or a session end: `an agent takes no
 /// reply type`, `claude.Agent takes no reply type`. The retired-spelling check reads it
-/// ([`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling)).
+/// (`writes_a_retired_agent_spelling`).
 pub(crate) const TAKES_NO_REPLY_TYPE: &str = " takes no reply type";
 
 /// Why a reply type has no shape.

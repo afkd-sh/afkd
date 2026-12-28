@@ -440,7 +440,7 @@ mod tests {
         // ADR-0015 §5/§6: the handle carries the copy's backing store.
         let store = wt.backing_store();
         assert!(
-            !store.is_empty(),
+            !store.read_write.is_empty(),
             "a real worktree contributes a backing store"
         );
         // The read-write grant includes the shared commondir (the real `.git`),
@@ -787,7 +787,8 @@ mod tests {
         std::fs::write(dir.path().join("selfdev").join("selfdev.afk"), src)
             .expect("write the package");
         let env = |_: &str| None;
-        let outcome = afkd_lang::load_config(
+        let outcome = afkd_lang::load_config_from(
+            afkd_lang::Tree::Disk,
             &dir.path().join("daemon.afk"),
             &afkd_lang::ConfigOptions {
                 installed: &[],
@@ -955,7 +956,7 @@ bosse :: service(interval) {
 
         let store = wts.backing_store_for(tmp.path());
         assert!(
-            store.is_empty(),
+            store.read_write.is_empty(),
             "a non-repo dir contributes no backing store: {store:?}"
         );
 

@@ -41,8 +41,8 @@ fn reconcile(old: &ConfigOfRecord, new: &Config, running: &HashSet<String>) -> R
 
 /// [`super::behaves_the_same`] under the production schema — the reload's "Config unchanged"
 /// notion, which canonicalizes provider-declared durations. The matrix asserts equality
-/// through this rather than the narrower [`afkd_lang::semantically_eq`], so a row holds the
-/// verdict the reload itself reaches.
+/// through this rather than comparing span-stripped configs, which is narrower, so a row
+/// holds the verdict the reload itself reaches.
 fn behaves_the_same(a: &Config, b: &Config) -> bool {
     super::behaves_the_same(a, b, &BuiltinSchema)
 }

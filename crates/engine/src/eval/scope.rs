@@ -1047,7 +1047,7 @@ mod tests {
         );
         assert_eq!(stores[0], expected, "body spawn carries the backing store");
         assert!(
-            stores[1].is_empty(),
+            stores[1].read_write.is_empty(),
             "a spawn outside the worktree body carries no backing store"
         );
     }

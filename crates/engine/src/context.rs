@@ -504,6 +504,7 @@ impl RunContext {
     }
 
     /// A copy of this context carrying `control` as the run's write-side control handle.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn with_control(mut self, control: ControlHandle) -> Self {
         self.control = control;
@@ -520,6 +521,7 @@ impl RunContext {
 
     /// A copy of this context carrying `configuration` as the configuration its service is
     /// declared under.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn with_configuration(mut self, configuration: impl Into<String>) -> Self {
         self.configuration = Some(configuration.into());
@@ -535,6 +537,7 @@ impl RunContext {
     }
 
     /// A copy of this context carrying `service` as the name of the service it belongs to.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn with_service(mut self, service: impl Into<String>) -> Self {
         self.service = Some(service.into());
@@ -557,6 +560,7 @@ impl RunContext {
     }
 
     /// A copy of this context carrying `sandbox` as its confinement stack.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn with_sandbox(mut self, sandbox: SandboxStack) -> Self {
         self.sandbox = sandbox;

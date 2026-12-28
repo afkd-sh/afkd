@@ -181,6 +181,8 @@ pub fn is_settings_path(path: &Path) -> bool {
 /// root, by its path's printer, with `agents` the agent kinds the parser knows. A file that
 /// faults is left as it was, and the rest are formatted all the same. The tree's own
 /// declarations say which struct literal constants become settings bodies.
+///
+/// app.afkd.sh's MCP tools, which hold a configuration and no disk, format it with this.
 #[must_use]
 pub fn format_tree(files: &[(String, String)], agents: &'static [AgentDecl]) -> FormattedTree {
     let decls = TreeDecls::new(files);

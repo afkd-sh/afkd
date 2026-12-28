@@ -3287,6 +3287,7 @@ pub fn os_platform() -> &'static str {
 
 /// The std functions a call at load runs (§5.2), each by its namespace, `None` for the
 /// prelude, and its name, in the order the reference lists them.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn std_at_load() -> Vec<(Option<&'static str>, &'static str)> {
     FUNCTIONS
@@ -3298,6 +3299,7 @@ pub fn std_at_load() -> Vec<(Option<&'static str>, &'static str)> {
 
 /// Every std function, each by its namespace, `None` for the prelude, and its name, in the
 /// order the reference lists them.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn std_functions() -> Vec<(Option<&'static str>, &'static str)> {
     FUNCTIONS.iter().map(|f| (f.ns, f.name)).collect()

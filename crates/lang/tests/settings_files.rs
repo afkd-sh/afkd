@@ -1,10 +1,13 @@
 //! Settings-only files (reference §13.9): a plugin config file parses as top-level `key value`
-//! settings, read here as the body `parse_settings` builds and the file `load_settings`
-//! finds. That a `package` line, an import, a declaration or code in one is an error is the
-//! conformance cases in `tests/conformance/config_files/`.
+//! settings, read here as the body `parse_settings` builds and the file a load finds. That
+//! a `package` line, an import, a declaration or code in one is an error is the conformance
+//! cases in `tests/conformance/config_files/`.
 
 use afkd_lang::ast::{ExprKind, SettingValue};
-use afkd_lang::{load_settings, parse_settings, Diagnostic, SourceFile};
+use afkd_lang::{
+    load_from, parse_settings, Diagnostic, InstalledPlugin, LoadOptions, PluginShape, SourceFile,
+    Tests, Tree,
+};
 
 use crate::support;
 
@@ -70,19 +73,39 @@ fn a_plugin_config_file_parses_clean() {
 }
 
 #[test]
-fn load_settings_reads_a_file_or_finds_none() {
+fn a_load_reads_a_plugin_config_file_or_finds_none() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("web_ui.afk");
-    assert!(load_settings(&path, PATH, support::agents()).is_none());
+    let entry = dir.path().join("daemon.afk");
+    std::fs::write(&entry, "").unwrap();
+    let plugin_dir = dir.path().join("plugins/@examples/web_ui");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    let installed = [InstalledPlugin {
+        name: "@examples/web_ui".to_owned(),
+        dir: plugin_dir,
+        shape: PluginShape::Companion,
+    }];
+    let options = LoadOptions {
+        installed: &installed,
+        by_hand: false,
+        agents: support::agents(),
+        tests: Tests::Skip,
+    };
+    let config = || {
+        load_from(Tree::Disk, &entry, &options)
+            .plugin_configs
+            .remove("@examples/web_ui")
+    };
+    assert!(config().is_none());
 
+    let path = dir.path().join(PATH);
     std::fs::write(&path, WEB_UI).unwrap();
-    let file = load_settings(&path, PATH, support::agents()).expect("the file is there");
+    let file = config().expect("the file is there");
     assert_eq!(file.source.path(), PATH);
     assert_eq!(file.diagnostics, Vec::<Diagnostic>::new());
     assert_eq!(file.body.settings.len(), 4);
 
     std::fs::write(&path, b"theme Dark\n// caf\xe9\n").unwrap();
-    let file = load_settings(&path, PATH, support::agents()).expect("the file is there");
+    let file = config().expect("the file is there");
     let rendered: Vec<String> = file
         .diagnostics
         .iter()

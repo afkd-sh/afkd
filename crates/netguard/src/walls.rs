@@ -47,7 +47,7 @@ struct NetPortAttr {
 ///
 /// What is missing: Landlock below ABI 6, and under a list, a pidfd for one thread or
 /// seccomp's notifications.
-pub fn check_floor(listed: bool) -> Result<(), String> {
+pub(crate) fn check_floor(listed: bool) -> Result<(), String> {
     // SAFETY: with a null attribute, a size of 0 and the version flag the syscall only
     // answers the ABI it supports, or an errno.
     let abi = unsafe {

@@ -303,7 +303,7 @@ pub(crate) fn admit(providers: &ProviderRegistry, candidates: Vec<Candidate>) ->
 }
 
 /// Why `candidate` does not fit beside the configurations `admitted` holds, or `None` when it
-/// does: the build `validate` makes, over the merge of them all, so a clash between two
+/// does: the build `doctor` makes, over the merge of them all, so a clash between two
 /// configurations, such as two agents a worker cannot hold at once, is caught as well as a
 /// fault of its own; then its webhook routes.
 fn fits(providers: &ProviderRegistry, admitted: &Admitted, candidate: &Config) -> Option<String> {

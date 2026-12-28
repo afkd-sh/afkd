@@ -45,9 +45,10 @@ impl std::fmt::Debug for Inbox {
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl PartialEq for Inbox {
-    /// Compares by identity, only so [`WorkerTask`](crate::worker::WorkerTask)'s derived `Eq`
-    /// compiles.
+    /// Compares by identity, so a test can compare two
+    /// [`WorkerTask`](crate::worker::WorkerTask)s.
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Source::Detached, Source::Detached) => true,
@@ -58,6 +59,7 @@ impl PartialEq for Inbox {
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl Eq for Inbox {}
 
 impl Inbox {

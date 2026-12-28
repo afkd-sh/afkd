@@ -38,11 +38,11 @@ pub enum Row {
     Pair([(String, String); 2]),
 }
 
+#[cfg(test)]
 impl Row {
     /// This row's one or two cells, in display order, so a `Pair`'s scalars are found by
     /// label exactly like a `Field`.
-    #[must_use]
-    pub fn cells(&self) -> &[(String, String)] {
+    pub(crate) fn cells(&self) -> &[(String, String)] {
         match self {
             Self::Field(cell) => std::slice::from_ref(cell),
             Self::Pair(cells) => cells,
@@ -67,9 +67,10 @@ pub struct InfoView {
     pub footer: Vec<Hint>,
 }
 
+#[cfg(test)]
 impl InfoView {
     /// Every section's rows as one label→value stream, for lookup regardless of section.
-    pub fn rows(&self) -> impl Iterator<Item = &(String, String)> {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &(String, String)> {
         self.sections
             .iter()
             .flat_map(|s| s.rows.iter().flat_map(Row::cells))

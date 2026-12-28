@@ -23,12 +23,6 @@ pub struct CommandStatus {
 }
 
 impl CommandStatus {
-    /// A clean exit (code 0).
-    #[must_use]
-    pub fn ok() -> Self {
-        Self::code(0)
-    }
-
     /// An exit carrying `code`.
     #[must_use]
     pub fn code(code: i32) -> Self {
@@ -100,12 +94,12 @@ pub struct CommandOutcome {
 }
 
 impl CommandOutcome {
-    /// A clean, instant, silent outcome: the mock default and the neutral value for paths
-    /// that measure nothing.
+    /// A clean, instant, silent outcome: the mock default.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn ok() -> Self {
         Self {
-            status: CommandStatus::ok(),
+            status: CommandStatus::code(0),
             elapsed: Duration::ZERO,
             out: OutSize::Lines(0),
             error: None,
@@ -173,6 +167,7 @@ impl From<String> for ShellCommand {
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl From<&str> for ShellCommand {
     fn from(line: &str) -> Self {
         Self::Line(line.to_owned())
@@ -286,7 +281,7 @@ mod tests {
     #[test]
     fn a_command_status_reads_how_it_ended() {
         let rows = [
-            ("ok", CommandStatus::ok(), (true, false, false, Some(0))),
+            ("ok", CommandStatus::code(0), (true, false, false, Some(0))),
             (
                 "code 1",
                 CommandStatus::code(1),

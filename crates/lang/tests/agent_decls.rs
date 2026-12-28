@@ -9,7 +9,9 @@ use std::sync::LazyLock;
 
 use afkd_lang::agent::AgentDecl;
 use afkd_lang::manifest::read_agent;
-use afkd_lang::{load_config, ConfigError, ConfigOptions, LoadOutcome, PluginSchema, Schemas};
+use afkd_lang::{
+    load_config_from, ConfigError, ConfigOptions, LoadOutcome, PluginSchema, Schemas, Tree,
+};
 
 /// A kind with a session, a reply, rules, a bypass word, tools and a word its worker spells
 /// otherwise.
@@ -129,7 +131,8 @@ fn load_in(schemas: &dyn Schemas, src: &str) -> LoadOutcome {
     let entry = dir.path().join("daemon.afk");
     fs::write(&entry, src).expect("write the config");
     let env = |_: &str| None;
-    load_config(
+    load_config_from(
+        Tree::Disk,
         &entry,
         &ConfigOptions {
             installed: &[],

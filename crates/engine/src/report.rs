@@ -462,12 +462,6 @@ impl ReportHandle {
     }
 }
 
-impl Default for ReportHandle {
-    fn default() -> Self {
-        Self::noop()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

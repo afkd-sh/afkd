@@ -545,6 +545,7 @@ impl<U: UnitsHalf> UnitTrigger<U> {
 
     /// Sets how often the run re-asserts its claim; a test injects milliseconds, since the
     /// wait is the stop token's own and no fake clock can shorten it.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn with_renew_interval(mut self, interval: Duration) -> Self {
         self.renew_interval = interval;

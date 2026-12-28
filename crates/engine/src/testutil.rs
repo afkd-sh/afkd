@@ -2778,9 +2778,9 @@ pub fn code_body(stmts: Vec<ir::Stmt>) -> Body {
 /// The `$` line `cmd`, verbatim, at line 1.
 #[must_use]
 pub fn shell_stmt(cmd: &str) -> ir::Stmt {
-    stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
-        ir::ShellPart::Text(cmd.to_owned()),
-    ])))
+    stmt(ir::StmtKind::Shell(ir::ShellLine {
+        parts: vec![ir::ShellPart::Text(cmd.to_owned())],
+    }))
 }
 
 /// A body of the one `$` line `cmd`.

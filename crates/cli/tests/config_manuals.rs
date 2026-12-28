@@ -103,7 +103,7 @@ use std::time::{Duration, Instant};
 use afkd_engine::trace::{NodeKind, NodeStatus};
 use afkd_lang::fence::{
     self, define_before_use, frame_definitions, stand_ins, tree_path_fault, Frame, Shape,
-    DOC_SECRETS, ENTRY_FILE, PLACEHOLDER,
+    DOC_SECRETS, ENTRY_FILE,
 };
 use afkd_lang::schema::{self, ValueType};
 use afkd_lang::FormatError;
@@ -114,6 +114,9 @@ use crate::common::{
     run_subcommand_with_env, signal_child, spawn_headless, spawn_headless_streaming, wait_for,
     wait_or_kill, Daemon, DRAIN_NOTICE, NEUTRAL,
 };
+
+/// The value a doc writes for every credential: a doc never needs a real secret.
+const PLACEHOLDER: &str = "REPLACE_ME";
 
 /// The repo-root manual, read at compile time.
 const LLMS_TXT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../llms.txt"));
@@ -6279,7 +6282,7 @@ fn the_cli_page_lists_every_lint_rule() {
         .collect();
     let rules: Vec<String> = afkd_app::LINT_RULES
         .iter()
-        .map(|rule| format!("| `{}` | {} |", rule.name(), rule.description))
+        .map(|rule| format!("| `{}` | {} |", rule.lint.name(), rule.description))
         .collect();
     assert_eq!(
         documented, rules,

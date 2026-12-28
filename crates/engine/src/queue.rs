@@ -75,8 +75,9 @@ impl Place {
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl Default for Place {
-    /// The place a bare `queue NAME` takes: `normal`, weight 1.
+    /// The place a bare `queue NAME` takes: `normal`, weight 1, for a test.
     fn default() -> Self {
         Self::new(QueuePriority::Normal, NonZeroU32::MIN)
     }
@@ -160,23 +161,24 @@ impl QueueSlot {
         &self.name
     }
 
-    /// Takes the lane for `member` at `place`, abandoning the wait if `stop` flips first:
-    /// `Some(guard)` once this caller is the best waiter on a free lane, `None` when the stop
-    /// won.
-    ///
-    /// The wait parks in [`STOP_POLL`] slices, so a drain is never held up by a queue. The
-    /// stop cuts the wait, not the acquire: a free lane is taken even under a flipped token,
-    /// so an uncontended queued run behaves exactly like an unqueued one.
+    /// [`acquire_notifying`](Self::acquire_notifying) announcing nothing, for a test.
+    #[cfg(any(test, feature = "testutil"))]
     pub fn acquire(&self, member: &str, place: Place, stop: &StopToken) -> Option<QueueGuard<'_>> {
         self.acquire_notifying(member, place, stop, || {})
     }
 
-    /// [`acquire`](Self::acquire), calling `on_wait` once if this caller actually has to
-    /// wait, so a wait is never silent.
+    /// Takes the lane for `member` at `place`, abandoning the wait if `stop` flips first:
+    /// `Some(guard)` once this caller is the best waiter on a free lane, `None` when the stop
+    /// won. Calls `on_wait` once if this caller actually has to wait, so a wait is never
+    /// silent.
     ///
-    /// The decision is taken under the slot lock, so a caller that waits always notifies;
-    /// `on_wait` runs with the lock dropped, so a lane freed in that gap may narrate a wait
-    /// of microseconds. A free lane and a re-entrant acquire notify nothing.
+    /// The wait parks in [`STOP_POLL`] slices, so a drain is never held up by a queue. The
+    /// stop cuts the wait, not the acquire: a free lane is taken even under a flipped token,
+    /// so an uncontended queued run behaves exactly like an unqueued one.
+    ///
+    /// The decision to wait is taken under the slot lock, so a caller that waits always
+    /// notifies; `on_wait` runs with the lock dropped, so a lane freed in that gap may narrate
+    /// a wait of microseconds. A free lane and a re-entrant acquire notify nothing.
     pub fn acquire_notifying(
         &self,
         member: &str,
@@ -291,6 +293,7 @@ impl QueueSlot {
     ///
     /// If the lane admits nothing: every slot held by other threads, or paused at
     /// `capacity 0`.
+    #[cfg(any(test, feature = "testutil"))]
     pub fn hold(&self) -> QueueGuard<'_> {
         let stop = StopToken::new();
         stop.stop();
@@ -306,12 +309,14 @@ impl QueueSlot {
     /// How many callers are in the waiting line, so a test can assert a service is blocked
     /// as a fact rather than a sleep. Production reads the count through
     /// [`reading`](Self::reading).
+    #[cfg(any(test, feature = "testutil"))]
     pub fn waiting(&self) -> usize {
         lock(&self.state).waiting.len()
     }
 
     /// The pass of `member`, or `None` before it first joins the line, so a test can assert
     /// how much of the lane a member has had. Nothing in production reads it.
+    #[cfg(any(test, feature = "testutil"))]
     pub fn pass(&self, member: &str) -> Option<u64> {
         lock(&self.state).passes.get(member).copied()
     }
@@ -323,6 +328,7 @@ impl QueueSlot {
 
     /// How many guards are out; may exceed [`capacity`](Self::capacity) while a narrowing
     /// drains.
+    #[cfg(any(test, feature = "testutil"))]
     pub fn held(&self) -> usize {
         lock(&self.state).held
     }
@@ -720,12 +726,6 @@ impl Lane {
         self.slot.name()
     }
 
-    /// Takes the lane at this service's own place.
-    #[must_use]
-    pub fn acquire(&self, stop: &StopToken) -> Option<QueueGuard<'_>> {
-        self.slot.acquire(&self.member, self.place, stop)
-    }
-
     /// Takes the lane at this service's own place, announcing a real wait.
     pub fn acquire_notifying(
         &self,
@@ -737,8 +737,9 @@ impl Lane {
     }
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl From<Arc<QueueSlot>> for Lane {
-    /// A place on `slot` for the unnamed member at the default place.
+    /// A place on `slot` for the unnamed member at the default place, for a test.
     fn from(slot: Arc<QueueSlot>) -> Self {
         Self::new(slot, "", Place::default())
     }

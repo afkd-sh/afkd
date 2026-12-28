@@ -178,22 +178,6 @@ impl Decl {
     }
 }
 
-impl DeclValue {
-    /// The value's span.
-    #[must_use]
-    pub fn span(&self) -> Span {
-        match self {
-            Self::Const(expr) => expr.span,
-            Self::Def(def) => def.span,
-            Self::Proc(proc) => proc.span,
-            Self::Struct(decl) => decl.span,
-            Self::Enum(decl) => decl.span,
-            Self::StructBody(decl) => decl.span,
-            Self::Alias(decl) => decl.ty.span,
-        }
-    }
-}
-
 /// `Name :: type` (reference §2.14): a second name for exactly the type written, or
 /// `Name[T] :: type`, the type written with the types it is given in place of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -711,15 +695,6 @@ impl ForIter {
         match self {
             Self::Expr(value) => vec![value],
             Self::Range { lo, hi } => vec![lo, hi],
-        }
-    }
-
-    /// From the expression's, or the range's `lo`, start to its end.
-    #[must_use]
-    pub fn span(&self) -> Span {
-        match self {
-            Self::Expr(expr) => expr.span,
-            Self::Range { lo, hi } => Span::new(lo.span.start, hi.span.end),
         }
     }
 }

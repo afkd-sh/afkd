@@ -474,7 +474,7 @@ fn seeded(case: &Case) -> tempfile::TempDir {
 fn every_rule_is_found_by_lint_and_passed_by_validate() {
     let cases = cases();
     let rules: Vec<&str> = cases.iter().map(|case| case.rule).collect();
-    let named: Vec<&str> = LINT_RULES.iter().map(afkd_app::LintRule::name).collect();
+    let named: Vec<&str> = LINT_RULES.iter().map(|rule| rule.lint.name()).collect();
     assert_eq!(rules, named, "one row per rule, in LINT_RULES' order");
 
     for case in &cases {

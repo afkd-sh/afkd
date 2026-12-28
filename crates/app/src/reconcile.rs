@@ -1,6 +1,6 @@
 //! The reload reconcile model: what a reloaded config means for the services already
-//! running. [`reconcile`] sorts the service ids into `added`, `replaced`, `orphaned`,
-//! `dropped` and `adopted`, and answers which `changed` and which running ones went `stale`.
+//! running. [`reconcile`] sorts the service ids into `added`, `orphaned`, `dropped` and
+//! `adopted`, and answers which `changed` and which running ones went `stale`.
 //! [`effective_def`] is what those compare: the service block, every shared definition it
 //! reaches, and the global `runs_dir`, span-stripped, so drift means semantic drift and a
 //! reflowed comment costs no restart. The `reconcile_matrix` child is the specification.
@@ -225,27 +225,19 @@ fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -
 
 /// The result of reconciling a reloaded config against the running set:
 /// - `added`: a new id, inserted as Stopped;
-/// - `replaced`: an id in both, its recipe replaced;
 /// - `orphaned`: a removed id still running, kept and flagged;
 /// - `dropped`: a removed id not running (or stopped by the stash install), its card dropped;
 /// - `adopted`: a returning id whose orphan still runs, re-bound, compared against the stash;
-/// - `stale`: the running ids of `replaced ∪ adopted` whose instance would behave
-///   differently, by the autostart-blind def: the 🕸️ marker;
-/// - `changed`: the ids of `replaced ∪ adopted` whose definition differs at all, whatever
-///   their run state: the reload summary's count;
+/// - `stale`: the running ids, kept or adopted, whose instance would behave differently, by
+///   the autostart-blind def: the 🕸️ marker;
+/// - `changed`: the ids, kept or adopted, whose definition differs at all, whatever their
+///   run state: the reload summary's count;
 /// - `orphan_defs`: the stash for the next config-of-record.
+///
+/// An id in both configs is *kept*: the config-of-record is swapped whole, so the reload
+/// needs no per-id action for it.
 pub(crate) struct Reconcile {
     pub added: Vec<String>,
-    /// Ids present in both configs. The reload needs no per-id action for them, since the
-    /// config-of-record is swapped whole.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read only by this module's tests and its `reconcile_matrix` child"
-        )
-    )]
-    pub replaced: Vec<String>,
     pub orphaned: Vec<String>,
     /// A removed id that is not running at the reload's read of the running set, or whose stop
     /// edge settled before the stash install; its card dropped on apply.
@@ -294,20 +286,16 @@ pub(crate) fn reconcile(
     // Read once, so a concurrent `release` cannot change the verdicts mid-computation.
     let stashed = old.orphan_defs.snapshot();
 
-    let old_names: HashSet<&str> = old_config
-        .services
-        .iter()
-        .map(|s| s.name.as_str())
-        .collect();
     let new_names: HashSet<&str> = new.services.iter().map(|s| s.name.as_str()).collect();
 
     let mut added = Vec::new();
-    let mut replaced = Vec::new();
+    // Each id in both configs, as its old and new service.
+    let mut kept = Vec::new();
     let mut adopted = Vec::new();
     for svc in &new.services {
         let name = &svc.name;
-        if old_names.contains(name.as_str()) {
-            replaced.push(name.clone());
+        if let Some(old_svc) = old_config.services.iter().find(|s| &s.name == name) {
+            kept.push((old_svc, svc));
         } else if running.contains(name) {
             adopted.push(name.clone());
         } else {
@@ -329,21 +317,18 @@ pub(crate) fn reconcile(
         }
     }
 
-    // `changed` is every replaced id whose def differs; `stale` the running ones whose
+    // `changed` is every kept id whose def differs; `stale` the running ones whose
     // autostart-blind projection differs.
     let mut changed = Vec::new();
     let mut stale = Vec::new();
-    for name in &replaced {
-        let old_svc = old_config.services.iter().find(|s| &s.name == name);
-        let new_svc = new.services.iter().find(|s| &s.name == name);
-        if let (Some(o), Some(n)) = (old_svc, new_svc) {
-            let (old_def, new_def) = (effective_def(&old_config, o), effective_def(new, n));
-            if old_def != new_def {
-                changed.push(name.clone());
-                if running.contains(name) && old_def.autostart_blind() != new_def.autostart_blind()
-                {
-                    stale.push(name.clone());
-                }
+    for (old_svc, new_svc) in kept {
+        let name = &new_svc.name;
+        let old_def = effective_def(&old_config, old_svc);
+        let new_def = effective_def(new, new_svc);
+        if old_def != new_def {
+            changed.push(name.clone());
+            if running.contains(name) && old_def.autostart_blind() != new_def.autostart_blind() {
+                stale.push(name.clone());
             }
         }
     }
@@ -386,7 +371,6 @@ pub(crate) fn reconcile(
 
     Reconcile {
         added,
-        replaced,
         orphaned,
         dropped,
         adopted,
@@ -582,18 +566,18 @@ mod tests {
     #[test]
     fn reconcile_puts_each_id_in_its_bucket() {
         // ADR-0028's four cases by membership — in old, in new, running — plus the drift
-        // verdicts. A brand-new id is `added` (inserted as Stopped); one present in both is
-        // `replaced`. A removed id splits on whether it runs: running (a Starting/Stopping
-        // badge included, by membership) is `orphaned` and kept running, not running is
-        // `dropped` — the two are the mutually-exclusive split of "removed". A returning id
-        // still running as an orphan is `adopted`, never `added`, so no duplicate is
-        // inserted. An edit to a service's body is `changed` whatever its run state, and
+        // verdicts. A brand-new id is `added` (inserted as Stopped); one present in both and
+        // unedited lands in no bucket. A removed id splits on whether it runs: running (a
+        // Starting/Stopping badge included, by membership) is `orphaned` and kept running, not
+        // running is `dropped` — the two are the mutually-exclusive split of "removed". A
+        // returning id still running as an orphan is `adopted`, never `added`, so no duplicate
+        // is inserted. An edit to a service's body is `changed` whatever its run state, and
         // `stale` only while it runs. ADR-0047: a changed `instances` count is a change to the
         // one service it is on, `bosse.0` — no reconcile code knows `instances`, and the pool's
         // copies are the controller's — and since the count is part of its definition the
         // service is `changed`; `1→2` is the one count change that renames (reference §10.6).
         // ADR-0043: `autostart` is initial-state-only, so flipping it on a running service is a
-        // `changed` replace that is not stale and issues no stop.
+        // `changed` edit that is not stale and issues no stop.
         let count = |n: usize| program(&[service("bosse", &format!("  instances n({n})\n"), "x")]);
         let autostart = |on: bool| program(&[service("web", &format!("  autostart {on}\n"), "x")]);
         let names =
@@ -603,7 +587,6 @@ mod tests {
         let buckets = |r: Reconcile| {
             let mut all = [
                 ("added", r.added),
-                ("replaced", r.replaced),
                 ("orphaned", r.orphaned),
                 ("dropped", r.dropped),
                 ("adopted", r.adopted),
@@ -616,9 +599,8 @@ mod tests {
             all
         };
         let want = |set: Vec<(&'static str, Vec<String>)>| {
-            let mut all: [(&str, Vec<String>); 7] = [
+            let mut all: [(&str, Vec<String>); 6] = [
                 ("added", vec![]),
-                ("replaced", vec![]),
                 ("orphaned", vec![]),
                 ("dropped", vec![]),
                 ("adopted", vec![]),
@@ -641,55 +623,42 @@ mod tests {
                 a.clone(),
                 ab.clone(),
                 &["a"][..],
-                want(vec![("added", names(&["b"])), ("replaced", names(&["a"]))]),
+                want(vec![("added", names(&["b"]))]),
             ),
             (
                 "an unchanged running id",
                 a.clone(),
                 a.clone(),
                 &["a"],
-                want(vec![("replaced", names(&["a"]))]),
+                want(vec![]),
             ),
             (
                 "an edited running id",
                 a.clone(),
                 services(&[("a", "EDITED")]),
                 &["a"],
-                want(vec![
-                    ("replaced", names(&["a"])),
-                    ("changed", names(&["a"])),
-                    ("stale", names(&["a"])),
-                ]),
+                want(vec![("changed", names(&["a"])), ("stale", names(&["a"]))]),
             ),
             (
                 "an edited stopped id",
                 a.clone(),
                 services(&[("a", "EDITED")]),
                 &[],
-                want(vec![
-                    ("replaced", names(&["a"])),
-                    ("changed", names(&["a"])),
-                ]),
+                want(vec![("changed", names(&["a"]))]),
             ),
             (
                 "a removed running id",
                 ab.clone(),
                 a.clone(),
                 &["a", "b"],
-                want(vec![
-                    ("replaced", names(&["a"])),
-                    ("orphaned", names(&["b"])),
-                ]),
+                want(vec![("orphaned", names(&["b"]))]),
             ),
             (
                 "a removed stopped id",
                 ab.clone(),
                 a.clone(),
                 &["a"],
-                want(vec![
-                    ("replaced", names(&["a"])),
-                    ("dropped", names(&["b"])),
-                ]),
+                want(vec![("dropped", names(&["b"]))]),
             ),
             (
                 "a removed id mid-transition",
@@ -706,7 +675,6 @@ mod tests {
                 ab.clone(),
                 &["a", "b"],
                 want(vec![
-                    ("replaced", names(&["a"])),
                     ("adopted", names(&["b"])),
                     ("changed", names(&["b"])),
                     ("stale", names(&["b"])),
@@ -717,20 +685,14 @@ mod tests {
                 count(4),
                 count(6),
                 &[],
-                want(vec![
-                    ("replaced", names(&["bosse.0"])),
-                    ("changed", names(&["bosse.0"])),
-                ]),
+                want(vec![("changed", names(&["bosse.0"]))]),
             ),
             (
                 "instances n(6) → n(3)",
                 count(6),
                 count(3),
                 &[],
-                want(vec![
-                    ("replaced", names(&["bosse.0"])),
-                    ("changed", names(&["bosse.0"])),
-                ]),
+                want(vec![("changed", names(&["bosse.0"]))]),
             ),
             (
                 "instances n(1) → n(2)",
@@ -757,10 +719,7 @@ mod tests {
                 autostart(true),
                 autostart(false),
                 &["web"],
-                want(vec![
-                    ("replaced", names(&["web"])),
-                    ("changed", names(&["web"])),
-                ]),
+                want(vec![("changed", names(&["web"]))]),
             ),
         ] {
             let r = reconcile(&cor(&old), &load_src(&new), &running(live));
@@ -794,7 +753,6 @@ mod tests {
             ("adopted", &r.adopted),
             ("stale", &r.stale),
             ("changed", &r.changed),
-            ("replaced", &r.replaced),
         ] {
             assert!(
                 !names.iter().any(|n| n == "bosse.1"),
@@ -926,7 +884,6 @@ mod tests {
         let r = reconcile(&mid, &load_src(&only_a()), &running(&["a"]));
         for (bucket, names) in [
             ("added", &r.added),
-            ("replaced", &r.replaced),
             ("orphaned", &r.orphaned),
             ("dropped", &r.dropped),
             ("adopted", &r.adopted),

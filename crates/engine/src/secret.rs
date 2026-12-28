@@ -113,22 +113,6 @@ impl Mask {
             .clone()
     }
 
-    /// How many texts it masks: each secret, and each form of it afkd writes that differs
-    /// from it.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.held
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
-
-    /// Whether it holds none.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     /// `text` with every occurrence of every secret shown as [`MASKED`]; borrowed when it
     /// holds none.
     #[must_use]
@@ -190,7 +174,7 @@ impl Mask {
 impl std::fmt::Debug for Mask {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Mask")
-            .field("len", &self.len())
+            .field("len", &self.held().len())
             .finish_non_exhaustive()
     }
 }
@@ -267,13 +251,13 @@ mod tests {
     #[test]
     fn an_empty_secret_is_never_registered_and_an_empty_mask_masks_nothing() {
         let mask = mask_of(&["", ""]);
-        assert!(mask.is_empty(), "{mask:?}");
+        assert!(mask.held().is_empty(), "{mask:?}");
         assert_eq!(mask.mask("a line"), "a line");
         let mut secrets = Secrets::default();
         secrets.add("");
         secrets.add("tok");
         mask.extend(&secrets);
-        assert_eq!(mask.len(), 1);
+        assert_eq!(mask.held().len(), 1);
         // Its Debug tells how many, never which.
         assert!(!format!("{mask:?}").contains("tok"), "{mask:?}");
     }
@@ -366,7 +350,7 @@ mod tests {
         let sent = serde_json::json!("tok#{x}\u{1}\ty").to_string();
         assert_eq!(odd.mask(&sent), r#""***""#, "{sent}");
         // A text no form of which differs is one entry; its Debug still names none.
-        assert_eq!(mask_of(&["plain-秘密"]).len(), 1);
+        assert_eq!(mask_of(&["plain-秘密"]).held().len(), 1);
         assert!(!format!("{mask:?}").contains("wo"), "{mask:?}");
     }
 

@@ -158,9 +158,6 @@ pub struct IntervalTrigger {
 }
 
 impl IntervalTrigger {
-    /// The interval [`Self::with_default_interval`] uses.
-    pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
-
     /// An interval trigger running every `every`, building each run from `base`.
     #[must_use]
     pub fn new(every: DurationSpec, base: RunContext) -> Self {
@@ -176,12 +173,6 @@ impl IntervalTrigger {
     observer_builders! {
         /// Attaches the durable next-due record (`run_missed`), so the countdown survives a
         /// restart and one period missed while afkd was down is made up.
-    }
-
-    /// An interval trigger using [`Self::DEFAULT_INTERVAL`].
-    #[must_use]
-    pub fn with_default_interval(base: RunContext) -> Self {
-        Self::new(DurationSpec::Fixed(Self::DEFAULT_INTERVAL), base)
     }
 }
 
@@ -566,9 +557,14 @@ mod tests {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
     }
 
+    /// An interval trigger running every second.
+    fn every_second() -> IntervalTrigger {
+        IntervalTrigger::new(DurationSpec::Fixed(Duration::from_secs(1)), base())
+    }
+
     #[test]
     fn runs_once_per_elapsed_then_stops_on_interrupt() {
-        let trigger = IntervalTrigger::with_default_interval(base());
+        let trigger = every_second();
         let runner = CountingRunner::new();
         // Two gaps elapse (two runs), then a stop ends the loop.
         let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
@@ -922,7 +918,7 @@ mod tests {
         // `UntilStop` wakes on the gate's flipped child (the forced run), then two native
         // `Elapsed` ticks each run, then a stop drains. Three runs = one forced + two
         // native, proving the forced run rides alongside the schedule.
-        let trigger = IntervalTrigger::with_default_interval(base());
+        let trigger = every_second();
         trigger.run_now(); // operator pressed `t` before the loop parks
         let runner = CountingRunner::new();
         let clock = FakeClock::new([
@@ -1013,7 +1009,7 @@ mod tests {
         // second concurrent run — the synchronous drive loop only takes the pending run
         // on its next beat, after the current run returns. The runner runs the trigger
         // during its first run; the forced follow-up therefore runs strictly afterward.
-        let trigger = Arc::new(IntervalTrigger::with_default_interval(base()));
+        let trigger = Arc::new(every_second());
         let t = Arc::clone(&trigger);
         let runner = ReentrantRunner::new(move || t.run_now());
         // First beat elapses natively (run #1, which runs the trigger mid-run); the
@@ -2299,10 +2295,7 @@ mod tests {
         // guard is the one that would catch a copy-paste `Faulted` on a shutdown path —
         // which would park a healthy service `Crashed` on every graceful quit.
         let mut kinds: Vec<(String, Box<dyn Trigger>)> = vec![
-            (
-                "interval".into(),
-                Box::new(IntervalTrigger::with_default_interval(base())),
-            ),
+            ("interval".into(), Box::new(every_second())),
             ("manual".into(), Box::new(ManualTrigger::new(base()))),
         ];
         kinds.extend(
@@ -2318,7 +2311,7 @@ mod tests {
         let due = tracker(&journal);
         kinds.push((
             "interval + overdue run_missed".into(),
-            Box::new(IntervalTrigger::with_default_interval(base()).with_due(due.clone())),
+            Box::new(every_second().with_due(due.clone())),
         ));
         kinds.extend(
             wall_clock_triggers(&ReportHandle::noop(), Some(&due))

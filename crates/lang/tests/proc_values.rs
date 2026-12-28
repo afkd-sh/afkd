@@ -84,7 +84,7 @@ fn the_checks_example_loads_and_lowers() {
     let runs: Vec<&Value> = items
         .iter()
         .map(|item| match item {
-            Value::Struct { fields, .. } => &fields["run"],
+            Value::Struct { fields, .. } => fields.get("run").expect("a Check has run"),
             other => panic!("a Check: {other:?}"),
         })
         .collect();

@@ -1,6 +1,6 @@
 //! The canonical printer (`afk fmt`): a file that parses clean, back as the
 //! one style afkd writes, but for the lines between a `// fmt: off` and a `// fmt: on`
-//! (`verbatim`), which it keeps as written. [`fn@format`] settles the spellings the spec
+//! (`verbatim`), which it keeps as written. The printer settles the spellings the spec
 //! leaves to the formatter (`canon`), prints the tree with its comments and blank lines
 //! (`print`, over the document IR of `doc`), then checks the result: it must reparse to the
 //! same tree, print to itself again and keep every comment, or it is
@@ -29,8 +29,8 @@
 //!
 //! A `return` that ends a proc's body, or a block, `match` arm or branch that ends it, is
 //! written as the value alone in a proc that writes its one `-> T`, and taken out in a
-//! declared proc that returns nothing (§4.8). [`droppable_returns`] and `needless_returns`
-//! tell where, which is what `afk lint`'s `needless-return` reports.
+//! declared proc that returns nothing (§4.8). `needless_returns` tells where, which is what
+//! `afk lint`'s `needless-return` reports.
 
 use std::fmt;
 
@@ -78,17 +78,19 @@ impl std::error::Error for FormatError {}
 ///
 /// Returns [`FormatError::Syntax`] when `src` does not parse, and [`FormatError::Unsound`] when the
 /// printed text fails the check that guards the printer.
+#[cfg(any(test, feature = "testutil"))]
 pub fn format(src: &str, agents: &'static [AgentDecl]) -> Result<String, FormatError> {
     // The one file is the whole tree it can see.
     let decls = TreeDecls::new(&[(ALONE.to_owned(), src.to_owned())]);
     format_in(src, agents, false, &|name| decls.body_may_name(ALONE, name))
 }
 
-/// The path [`fn@format`] indexes its one file at.
+/// The path `format` indexes its one file at.
+#[cfg(any(test, feature = "testutil"))]
 const ALONE: &str = "main.afk";
 
-/// [`fn@format`] of package file `src`, a test file when `test`, whose constants it leaves as
-/// written: a test file may hold no settings body. A struct literal becomes a settings body
+/// The canonical text of package file `src`, a test file when `test`, whose constants are left
+/// as written: a test file may hold no settings body. A struct literal becomes a settings body
 /// only where `body_may_name` says its struct's name may head one.
 pub(crate) fn format_in(
     src: &str,
@@ -121,7 +123,7 @@ pub(crate) fn format_in(
 }
 
 /// The lines of the expression statement of a test block in package file `src` that starts at
-/// `at.start`, as [`fn@format`] prints them: the first line indented as the statement is, and
+/// `at.start`, as `format` prints them: the first line indented as the statement is, and
 /// no line break after the last. `None` when `src` does not parse, when no such statement is
 /// in a test, and when it is between a `// fmt: off` and its `// fmt: on`, whose lines `format`
 /// keeps as written.
@@ -156,20 +158,20 @@ pub(crate) fn format_stmt(src: &str, at: Span, agents: &'static [AgentDecl]) -> 
     Some(print::statement(stmt, src, at.start - line))
 }
 
-/// Where each `return` [`fn@format`] drops from package file `src` is written: one that
-/// ends the body of a proc of one return type, whose value the body returns without it, or
-/// a bare one that ends a declared proc that returns nothing (reference §4.8). A file that
-/// does not parse, which `format` refuses, is read off the tree the parser recovers, so its
-/// procs are found all the same.
+/// What `needless_returns` reports for package file `src`. A file that does not parse,
+/// which [`fn@format`] refuses, is read off the tree the parser recovers, so its procs are
+/// found all the same.
+#[cfg(any(test, feature = "testutil"))]
 #[must_use]
 pub fn droppable_returns(src: &str) -> Vec<Span> {
     // Only the tree is read, and the agent kinds feed only a syntax error's hint.
     needless_returns(&parse(src, &[]).file, src)
 }
 
-/// What [`droppable_returns`] reports, for `file`, the tree of package file `src`: where
-/// each `return` [`fn@format`] drops is written. `file` is left as it is; the printer's
-/// own pass runs on a copy.
+/// Where each `return` `format` drops is written, in `file`, the tree of package file
+/// `src`: one that ends the body of a proc of one return type, whose value the body returns
+/// without it, or a bare one that ends a declared proc that returns nothing (reference
+/// §4.8). `file` is left as it is; the printer's own pass runs on a copy.
 pub(crate) fn needless_returns(file: &ast::File, src: &str) -> Vec<Span> {
     // The pass drops only a `return` statement, so a file that never writes the word has
     // none to find; the copy below, of every literal the file holds, is not made for it.
@@ -181,7 +183,7 @@ pub(crate) fn needless_returns(file: &ast::File, src: &str) -> Vec<Span> {
 }
 
 /// `afk lint`'s `fmt-marker` findings in package file `src`: each `// fmt: off` and
-/// `// fmt: on` [`fn@format`] reads as a plain comment, in source order. That is a
+/// `// fmt: on` `format` reads as a plain comment, in source order. That is a
 /// `// fmt: on` with no stretch open in its container, a marker among the imports, which
 /// `format` sorts, and one inside an expression. A marker between a `// fmt: off` and its
 /// `// fmt: on` is kept text, which `format` does not read, and a file that does not parse,
@@ -256,7 +258,7 @@ pub fn fmt_markers(src: &str) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// What `afk lint` reads of one package file to report only the constants [`fn@format`]
+/// What `afk lint` reads of one package file to report only the constants `format`
 /// rewrites as a settings body (§5.3): the file's `// fmt: off` and `// fmt: on` markers, and
 /// which of its items lie between a pair. Read once per file, so judging each of its
 /// constants costs no more than a look.
@@ -274,7 +276,7 @@ impl BodyRewrites {
         Self { markers, kept }
     }
 
-    /// Whether [`fn@format`] rewrites `decl`, a top-level constant of `file`, as a settings
+    /// Whether `format` rewrites `decl`, a top-level constant of `file`, as a settings
     /// body when it can name the struct its literal does: the constant's item is not inside
     /// a `// fmt: off` stretch, and its value is a struct literal that reads back as a body,
     /// with no `// fmt: off` or `// fmt: on` inside it and no code for a field value.

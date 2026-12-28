@@ -1657,8 +1657,11 @@ main = true
         let Value::Map(read) = &fields["thread"] else {
             panic!("a thread is a map: {:?}", fields["thread"]);
         };
-        assert!(matches!(&read["parent"], Value::Map(parent) if parent["parent"] == Value::Nil));
-        assert!(matches!(&read["replies"], Value::List(rows) if rows.len() == 1));
+        assert!(matches!(
+            read.get("parent"),
+            Some(Value::Map(parent)) if parent.get("parent") == Some(&Value::Nil)
+        ));
+        assert!(matches!(read.get("replies"), Some(Value::List(rows)) if rows.len() == 1));
         for (reply, path) in [
             (
                 thread(&thread("null", "[]", "\"old\""), "[]", "1"),

@@ -29,7 +29,6 @@
 pub use afkd_sandbox::{NET_CONNECTOR, NET_LAUNCHER};
 pub use connect::connect;
 pub use launch::launch;
-pub use walls::check_floor;
 
 mod admit;
 mod connect;

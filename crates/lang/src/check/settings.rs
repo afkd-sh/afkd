@@ -43,13 +43,11 @@ use crate::types::{
 };
 
 /// How the error for an agent's block written as a local's value, `x := agent(kind) { … }`,
-/// opens, which [`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling)
-/// reads.
+/// opens, which `writes_a_retired_agent_spelling` reads.
 pub(crate) const LOCAL_AGENT_BLOCK: &str = "a local agent is made by a call";
 
 /// How the error for a constant agent written as the call, `name :: claude.agent(…)`, at
-/// the top level or in a block, opens, which
-/// [`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling) reads.
+/// the top level or in a block, opens, which `writes_a_retired_agent_spelling` reads.
 pub(crate) const CONSTANT_AGENT_CALL: &str = "an agent declared with :: is a block";
 
 /// The body of a definition written without one: `name :: queue`.
@@ -2648,22 +2646,19 @@ impl<'a> Checker<'a> {
             }
             match (config, schema) {
                 (Some(file), None) => {
-                    if let Some(id) = file.file {
-                        self.push(
-                            id,
-                            Diagnostic::warning(
-                                Lint::UnreadFile,
-                                Span::default(),
-                                format!("plugin {name} has no config schema, so this file is ignored"),
-                            )
-                            .hint("delete the file, or check the plugin's docs for where its settings go"),
-                        );
-                    }
+                    self.push(
+                        file.file,
+                        Diagnostic::warning(
+                            Lint::UnreadFile,
+                            Span::default(),
+                            format!("plugin {name} has no config schema, so this file is ignored"),
+                        )
+                        .hint(
+                            "delete the file, or check the plugin's docs for where its settings go",
+                        ),
+                    );
                 }
                 (Some(file), Some(schema)) => {
-                    let Some(id) = file.file else {
-                        continue;
-                    };
                     let site = BodySite {
                         what: format!("plugin {name}"),
                         span: Span::default(),
@@ -2672,7 +2667,7 @@ impl<'a> Checker<'a> {
                     let env = self.opts.evaluation.computes().then_some(self.opts.env);
                     for diagnostic in check_file(file, schema, &site, env) {
                         self.diags.push(FileDiagnostic {
-                            file: id,
+                            file: file.file,
                             diagnostic,
                         });
                     }

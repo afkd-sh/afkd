@@ -612,17 +612,6 @@ pub enum ReadMembershipError {
     },
 }
 
-impl ReadMembershipError {
-    /// The file that could not be read, `None` when no state directory could be named.
-    #[must_use]
-    pub fn path(&self) -> Option<&Path> {
-        match self {
-            Self::NoStateDir(_) => None,
-            Self::Unreadable { path, .. } | Self::Malformed { path, .. } => Some(path),
-        }
-    }
-}
-
 /// The credential file's path, `<state dir>/cloud.json`.
 ///
 /// # Errors
@@ -773,10 +762,9 @@ mod tests {
             fs::write(&path, text).unwrap();
             let err = read_at(&path).unwrap_err();
             assert!(
-                matches!(err, ReadMembershipError::Malformed { .. }),
+                matches!(&err, ReadMembershipError::Malformed { path: named, .. } if *named == path),
                 "{text:?}: {err:?}"
             );
-            assert_eq!(err.path(), Some(path.as_path()), "{text:?}");
             assert!(
                 err.to_string().contains(&path.display().to_string()),
                 "{text:?}: {err}"

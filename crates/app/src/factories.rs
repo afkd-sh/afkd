@@ -196,15 +196,6 @@ impl ProviderRegistry {
         Self::from_root(&PluginsRoot::installed())
     }
 
-    /// [`Self::installed`]'s first-fault twin, for `doctor`, the run and the daemon.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first [`ConfigError`] the discovery of the installed plugins raised.
-    pub fn installed_strict() -> Result<Self, ConfigError> {
-        Self::from_root_strict(&PluginsRoot::installed())
-    }
-
     /// Discovers what is under `root`, every manifest fault a located [`Finding`]. Every
     /// plugin that did load is held.
     #[must_use]
@@ -220,7 +211,8 @@ impl ProviderRegistry {
         (Self::with_plugins(plugins), findings)
     }
 
-    /// [`Self::from_root`]'s first-fault twin.
+    /// [`Self::from_root`]'s first-fault twin, for the daemon: its start, each reload and the
+    /// `doctor` it answers.
     ///
     /// # Errors
     ///

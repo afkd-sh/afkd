@@ -202,12 +202,6 @@ pub fn to_json(value: &Value, ty: &ValueType) -> Option<Json> {
     })
 }
 
-/// `json` read back as a value of type `ty`, [`to_json`]'s inverse.
-#[must_use]
-pub fn from_json(json: &Json, ty: &ValueType) -> Option<Value> {
-    read_json(json, ty).ok()
-}
-
 /// `json` read back as a value of type `ty`, [`to_json`]'s inverse, typed at every depth.
 ///
 /// # Errors
@@ -306,6 +300,11 @@ mod tests {
 
     fn text(t: &str) -> Value {
         Value::Str(t.into())
+    }
+
+    /// What [`read_json`] reads, or `None` where it faults.
+    fn from_json(json: &Json, ty: &ValueType) -> Option<Value> {
+        read_json(json, ty).ok()
     }
 
     /// A time a plugin sent: whole seconds, no text.

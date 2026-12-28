@@ -16,12 +16,17 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types::Type;
 use afkd_lang::{
-    lower, semantically_eq, CheckOptions, Config, Copies, Evaluation, InstalledPlugin, LoadOptions,
-    PluginConfig, PluginShape, PoolSpec, QueuePriority, ResolveOptions, SettingsEntry,
-    SettingsTree, SettingsValue, StripSpans,
+    lower, CheckOptions, Config, Copies, Evaluation, InstalledPlugin, LoadOptions, PluginConfig,
+    PluginShape, PoolSpec, QueuePriority, ResolveOptions, SettingsEntry, SettingsTree,
+    SettingsValue, StripSpans,
 };
 
 use crate::support;
+
+/// Whether `a` and `b` are the same once their spans are stripped.
+fn semantically_eq(a: &Config, b: &Config) -> bool {
+    a.clone().stripped() == b.clone().stripped()
+}
 
 /// §20.5's program, the fixture `tests/fixtures.rs` type-checks: one copy of it.
 const ROADMAP: &str = include_str!("fixtures/roadmap.afk");
@@ -209,7 +214,8 @@ fn lower_on(
         agents: support::agents(),
         tests: afkd_lang::Tests::Skip,
     };
-    let program = afkd_lang::load(&dir.join("daemon.afk"), &load);
+    let entry = dir.join("daemon.afk");
+    let program = afkd_lang::load_from(afkd_lang::Tree::Disk, &entry, &load);
     let vars: BTreeMap<String, String> = vars
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))

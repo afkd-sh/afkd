@@ -35,12 +35,6 @@ pub struct LintRule {
 }
 
 impl LintRule {
-    /// The rule's kebab-case name.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        self.lint.name()
-    }
-
     /// Where the rule's findings come from.
     #[must_use]
     pub const fn source(&self) -> Source {
@@ -91,8 +85,7 @@ pub struct ConfigFinding {
     pub hint: Option<String>,
 }
 
-/// Every rule `afk lint` runs, in [`Lint::ALL`]'s order, which is the order its findings
-/// print within a file.
+/// Every rule `afk lint` runs, in the order its findings print within a file.
 pub const LINT_RULES: &[LintRule] = &[
     LintRule {
         lint: Lint::LineLength,
@@ -310,6 +303,8 @@ pub fn lint_verdict(root: &str, findings: usize, files: usize) -> String {
 ///
 /// No config rule runs, since each reads what this crate does not hold, and the tree's errors
 /// are not among the findings: `afk lint` lints a tree that loads.
+///
+/// app.afkd.sh's MCP tools, which hold a configuration and no disk, lint it with this.
 #[must_use]
 pub fn lint_tree(
     files: &[(String, String)],
@@ -626,14 +621,15 @@ mod tests {
         let lints: Vec<Lint> = LINT_RULES.iter().map(|rule| rule.lint).collect();
         assert_eq!(lints, Lint::ALL, "one rule per lint, in its order");
         for rule in LINT_RULES {
-            assert_eq!(rule.name(), rule.lint.name());
             assert!(
                 !rule.description.contains('\n') && rule.description.ends_with('.'),
                 "{}'s description is one sentence on one line",
-                rule.name()
+                rule.lint.name()
             );
         }
-        let line_length = LINT_RULES.iter().find(|rule| rule.name() == "line-length");
+        let line_length = LINT_RULES
+            .iter()
+            .find(|rule| rule.lint.name() == "line-length");
         assert!(
             line_length.is_some_and(|rule| rule.description.contains(&MAX_LINE_CHARS.to_string())),
             "line-length's description names the limit"

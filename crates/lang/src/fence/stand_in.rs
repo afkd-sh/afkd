@@ -465,6 +465,7 @@ pub struct Plugins {
     schemas: BTreeMap<String, PluginSchema>,
     /// Each plugin's skills, named `@scope/name/skill`.
     skills: Vec<String>,
+    #[cfg(any(test, feature = "testutil"))]
     time_zones: Option<Vec<String>>,
     /// The agent kinds a load knows.
     agents: &'static [AgentDecl],
@@ -481,6 +482,7 @@ impl Plugins {
             installed: Vec::new(),
             schemas: BTreeMap::new(),
             skills: Vec::new(),
+            #[cfg(any(test, feature = "testutil"))]
             time_zones: None,
             agents,
         };
@@ -509,6 +511,7 @@ impl Plugins {
     /// These plugins under a host whose zone database holds `zones`: the names a check
     /// judges `timezone` against, for a caller that stands in for such a host (the
     /// conformance runner). The browser gives none.
+    #[cfg(any(test, feature = "testutil"))]
     #[must_use]
     pub fn with_time_zones(mut self, zones: &[&str]) -> Self {
         self.time_zones = Some(zones.iter().map(ToString::to_string).collect());
@@ -531,6 +534,7 @@ impl Schemas for Plugins {
         self.skills.iter().any(|skill| skill == name)
     }
 
+    #[cfg(any(test, feature = "testutil"))]
     fn time_zones(&self) -> Option<&[String]> {
         self.time_zones.as_deref()
     }

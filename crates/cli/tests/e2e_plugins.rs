@@ -186,8 +186,8 @@ fn validate_and_doctor_never_spawn_the_plugin() {
         "doctor never reached the readiness probe: {doctor_out}{doctor_err}"
     );
 
-    // …and a refused config, which `doctor` reaches through `load_and_build` rather than
-    // through `validate`'s collecting path — the two seams the check is wired at.
+    // …and a refused config, which `doctor` judges as `validate` does before it probes the
+    // host, so neither verb gets as far as a spawn.
     std::fs::write(
         daemon_afk(dir.path()),
         hook_config("_ = linear.comment(issue)"),

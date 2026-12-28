@@ -15,9 +15,11 @@ autotests = false
 workspace = true
 
 [features]
-# Compiles `cgroup::fake` and `fs::fork_hold` into a non-test build so a downstream crate can
-# cap a spawn in a plain directory, or hold a lock through a forked child, from its own
-# `[dev-dependencies]`. Never a default.
+# Compiles `cgroup::fake`, `fs::fork_hold`, `ChildProcessGroups::tracked_groups`,
+# `wallclock::FixedZoneClock` and `SignalListener::install` into a non-test build so a
+# downstream crate, or this crate's `tests/`, can cap a spawn in a plain directory, hold a
+# lock through a forked child, count the groups still tracked, run in a fixed zone, or listen
+# for signals unobserved, from its own `[dev-dependencies]`. Never a default.
 testutil = []
 
 [dependencies]
@@ -38,7 +40,11 @@ tempfile.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+# The zone database a conformance case stands in (tests/conformance_run.rs).
+afkd-lang = { workspace = true, features = ["testutil"] }
 afkd-engine = { workspace = true, features = ["testutil"] }
+# Itself, for `tests/`.
+afkd-system = { workspace = true, features = ["testutil"] }
 # A loopback port held bound but never listening, for `http`'s refused-connect test.
 nix = { version = "0.31", features = ["net"] }
 # The fields a run case's stand-in plugin sends, as JSON (tests/conformance_run.rs).

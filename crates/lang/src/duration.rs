@@ -21,15 +21,6 @@ pub enum DurationSpec {
     },
 }
 
-/// A zero fixed duration, mirroring `Duration::default()` so a struct holding a
-/// [`DurationSpec`] can still derive `Default` (the field is always overwritten by
-/// the reader before use).
-impl Default for DurationSpec {
-    fn default() -> Self {
-        Self::Fixed(Duration::ZERO)
-    }
-}
-
 impl DurationSpec {
     /// Draws a concrete duration for one read. A [`Self::Fixed`] returns itself; a
     /// [`Self::Range`] maps `entropy` uniformly onto `[lo, hi]` inclusive. The

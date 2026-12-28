@@ -281,6 +281,7 @@ pub struct Settings {
     pub entries: Vec<Setting>,
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl Settings {
     /// The value of the setting `key`, if it was written.
     #[must_use]
@@ -1009,12 +1010,6 @@ pub struct ShellLine {
 }
 
 impl ShellLine {
-    /// A line of these parts.
-    #[must_use]
-    pub fn new(parts: Vec<ShellPart>) -> Self {
-        Self { parts }
-    }
-
     fn strip_lines(&mut self) {
         for part in &mut self.parts {
             if let ShellPart::Interp { value, .. } = part {
@@ -1177,13 +1172,15 @@ mod tests {
             })
             .collect();
         stmts.push(Stmt {
-            kind: StmtKind::Shell(ShellLine::new(vec![
-                ShellPart::Text("echo ".to_owned()),
-                ShellPart::Interp {
-                    value: local(),
-                    quote: Quote::Bare,
-                },
-            ])),
+            kind: StmtKind::Shell(ShellLine {
+                parts: vec![
+                    ShellPart::Text("echo ".to_owned()),
+                    ShellPart::Interp {
+                        value: local(),
+                        quote: Quote::Bare,
+                    },
+                ],
+            }),
             line: 5,
         });
         let code = Code {

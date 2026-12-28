@@ -32,7 +32,7 @@ termcolor.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
-afkd-lang.workspace = true
+afkd-lang = { workspace = true, features = ["testutil"] }
 afkd-engine.workspace = true
 afkd-sandbox.workspace = true
 afkd-system.workspace = true

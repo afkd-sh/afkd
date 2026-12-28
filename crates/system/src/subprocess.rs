@@ -555,6 +555,7 @@ impl ChildProcessGroups {
 
     /// How many child groups are tracked, so a test can assert a per-call child leaves the
     /// record as it found it on every path; a count, not a handle.
+    #[cfg(any(test, feature = "testutil"))]
     pub fn tracked_groups(&self) -> usize {
         lock(&self.groups).len()
     }

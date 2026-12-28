@@ -12,13 +12,15 @@ description = "The installed-plugin tier: install, update and uninstall, the plu
 workspace = true
 
 [features]
-# Compiles `plugin_host::testutil` into a non-test build so a downstream crate can reach the
-# shared manifest and config-tree fixtures from its own `[dev-dependencies]`. Never a default.
+# Compiles `plugin_host::testutil`, `PluginsRoot::at` and `configload::strict_with_env` into a
+# non-test build so a downstream crate can reach the shared manifest and config-tree fixtures,
+# a plugins root it planted, and a load under an environment it names, from its own
+# `[dev-dependencies]`. Never a default.
 testutil = ["dep:tempfile"]
 
 [dependencies]
 # The afk language (ADR-0083): the plugin host answers its plugin `Schemas` seam from the
-# installed manifests and drives the config load through `afkd_lang::load_config`.
+# installed manifests and drives the config load through `afkd_lang::load_config_from`.
 afkd-lang.workspace = true
 afkd-engine.workspace = true
 # The stack a jailed body's request runs under is composed against the daemon's own record
@@ -52,6 +54,7 @@ ureq.workspace = true
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }
 afkd-system = { workspace = true, features = ["testutil"] }
+afkd-drive = { workspace = true, features = ["testutil"] }
 libc.workspace = true
 tempfile.workspace = true
 unicode-width.workspace = true

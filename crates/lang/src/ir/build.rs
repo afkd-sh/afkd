@@ -548,12 +548,10 @@ impl<'a> Builder<'a> {
                     match schema::file_settings(file, schema, self.opts.env) {
                         Ok(settings) => settings,
                         Err(diagnostic) => {
-                            if let Some(id) = file.file {
-                                self.diags.push(FileDiagnostic {
-                                    file: id,
-                                    diagnostic,
-                                });
-                            }
+                            self.diags.push(FileDiagnostic {
+                                file: file.file,
+                                diagnostic,
+                            });
                             Settings::default()
                         }
                     }
@@ -3204,7 +3202,8 @@ mod tests {
     use crate::reply::Shape;
     use crate::schema::PluginSchema;
     use crate::{
-        check, load, resolve, CheckOptions, Checked, LoadOptions, ResolveOptions, Schemas,
+        check, load_from, resolve, CheckOptions, Checked, LoadOptions, ResolveOptions, Schemas,
+        Tree,
     };
 
     /// No plugin is installed.
@@ -3233,7 +3232,8 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let program = load(
+        let program = load_from(
+            Tree::Disk,
             &dir.path().join("daemon.afk"),
             &LoadOptions {
                 installed: &[],

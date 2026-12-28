@@ -326,7 +326,8 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
         shape: PluginShape::Provider,
     });
     let env = |_: &str| None;
-    let program = afkd_lang::load(
+    let program = afkd_lang::load_from(
+        afkd_lang::Tree::Disk,
         &dir.join("daemon.afk"),
         &LoadOptions {
             installed: &installed,
@@ -2595,13 +2596,15 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
     let ctx = h.ctx();
     let stmt = |kind| ir::Stmt { kind, line: 3 };
     let echo = |name: &str| {
-        stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
-            ir::ShellPart::Text("echo ".into()),
-            ir::ShellPart::Interp {
-                value: ir::Expr::Local(name.into()),
-                quote: ir::Quote::Bare,
-            },
-        ])))
+        stmt(ir::StmtKind::Shell(ir::ShellLine {
+            parts: vec![
+                ir::ShellPart::Text("echo ".into()),
+                ir::ShellPart::Interp {
+                    value: ir::Expr::Local(name.into()),
+                    quote: ir::Quote::Bare,
+                },
+            ],
+        }))
     };
     let arm = |pattern, stmts| ir::MatchArm {
         pattern,
@@ -2670,9 +2673,9 @@ fn a_literal_place_takes_only_the_value_equal_to_it() {
     let ctx = h.ctx();
     let stmt = |kind| ir::Stmt { kind, line: 3 };
     let said = |text: &str| {
-        stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
-            ir::ShellPart::Text(format!("echo {text}")),
-        ])))
+        stmt(ir::StmtKind::Shell(ir::ShellLine {
+            parts: vec![ir::ShellPart::Text(format!("echo {text}"))],
+        }))
     };
     let arm = |pattern, stmts| ir::MatchArm {
         pattern,
@@ -2764,13 +2767,15 @@ fn a_name_binds_the_whole_value_and_the_arm_may_change_it() {
     let ctx = h.ctx();
     let stmt = |kind| ir::Stmt { kind, line: 3 };
     let echo = |name: &str| {
-        stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
-            ir::ShellPart::Text("echo ".into()),
-            ir::ShellPart::Interp {
-                value: ir::Expr::Local(name.into()),
-                quote: ir::Quote::Bare,
-            },
-        ])))
+        stmt(ir::StmtKind::Shell(ir::ShellLine {
+            parts: vec![
+                ir::ShellPart::Text("echo ".into()),
+                ir::ShellPart::Interp {
+                    value: ir::Expr::Local(name.into()),
+                    quote: ir::Quote::Bare,
+                },
+            ],
+        }))
     };
     let arm = |pattern, stmts| ir::MatchArm {
         pattern,
@@ -2868,9 +2873,9 @@ fn a_false_guard_falls_through_to_the_next_arm() {
     let ctx = h.ctx();
     let stmt = |kind| ir::Stmt { kind, line: 3 };
     let said = |text: &str| {
-        stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
-            ir::ShellPart::Text(format!("echo {text}")),
-        ])))
+        stmt(ir::StmtKind::Shell(ir::ShellLine {
+            parts: vec![ir::ShellPart::Text(format!("echo {text}"))],
+        }))
     };
     let guarded = |pattern, guard, stmts| ir::MatchArm {
         pattern,
@@ -2940,12 +2945,12 @@ fn a_false_guard_falls_through_to_the_next_arm() {
         ran.err().map(|fault| fault.reason),
         Some("daemon.afk:3: a condition must be a bool, not an int".to_owned())
     );
-    let read = stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
-        ir::ShellPart::Interp {
+    let read = stmt(ir::StmtKind::Shell(ir::ShellLine {
+        parts: vec![ir::ShellPart::Interp {
             value: ir::Expr::Local("v".into()),
             quote: ir::Quote::Bare,
-        },
-    ])));
+        }],
+    }));
     let ran = evaluator.stmts(&mut frame, &[read], &ctx);
     assert_eq!(
         ran.err().map(|fault| fault.reason),
@@ -2984,7 +2989,7 @@ fn a_failing_dollar_line_closes_its_node_failed_or_killed() {
     );
 
     let killed = Harness::case(run_case!("a_killed_dollar_line_fails_the_run"));
-    killed.commands.push(CommandStatus::ok());
+    killed.commands.push(CommandStatus::code(0));
     killed.commands.push(CommandStatus::signalled());
     assert!(matches!(killed.run(), Signal::Fault(_)));
     assert_eq!(killed.closed("kill -9 $$").0, NodeStatus::Killed);
@@ -3917,11 +3922,11 @@ impl CommandRunner for GatedCommands {
                     state.generation += 1;
                     state.arrived = 0;
                     self.gate.changed.notify_all();
-                    (state, CommandStatus::ok())
+                    (state, CommandStatus::code(0))
                 } else {
                     let (state, met) = self.gate.wait(state, |s| s.generation != generation);
                     let status = if met {
-                        CommandStatus::ok()
+                        CommandStatus::code(0)
                     } else {
                         CommandStatus::code(124)
                     };
@@ -3947,13 +3952,13 @@ impl CommandRunner for GatedCommands {
             Some("trail") => {
                 drop(state);
                 let status = if self.branch_closed() {
-                    CommandStatus::ok()
+                    CommandStatus::code(0)
                 } else {
                     CommandStatus::code(124)
                 };
                 (self.gate.lock(), status)
             }
-            _ => (state, CommandStatus::ok()),
+            _ => (state, CommandStatus::code(0)),
         };
         state.in_flight -= 1;
         CommandOutcome {

@@ -1,4 +1,4 @@
-//! `load_config`: a tree loaded into the collecting load's outcome, each
+//! `load_config_from`: a tree loaded into the collecting load's outcome, each
 //! diagnostic carried rendered in the §16.2 shape — the load's and the checker's, and a
 //! lowering error too — and the files it read listed `main` first, with every plugin import
 //! they write. An entry that is missing or not named `.afk` is refused before anything
@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use afkd_lang::{
-    load_config, load_config_from, AgentDecl, ConfigError, ConfigOptions, ImportEdge, Lint,
-    LintFinding, LoadOutcome, PluginSchema, Schemas, Span, Tests, Tree, WantEdit,
+    load_config_from, AgentDecl, ConfigError, ConfigOptions, ImportEdge, Lint, LintFinding,
+    LoadOutcome, PluginSchema, Schemas, Span, Tests, Tree, WantEdit,
 };
 
 use crate::support;
@@ -57,7 +57,8 @@ fn load_entry_as(
         fs::write(path, text).expect("write a config file");
     }
     let env = |_: &str| None;
-    let outcome = load_config(
+    let outcome = load_config_from(
+        Tree::Disk,
         &dir.path().join(entry),
         &ConfigOptions {
             installed: &[],
@@ -329,7 +330,8 @@ fn a_loaded_config_lists_each_imported_plugin_once_sorted() {
         support::provider(dir.path(), "@acme/bare"),
     ];
     let env = |_: &str| None;
-    let outcome = load_config(
+    let outcome = load_config_from(
+        Tree::Disk,
         &dir.path().join("daemon.afk"),
         &ConfigOptions {
             installed: &installed,
@@ -1058,7 +1060,8 @@ fn write_tree(files: &[(&str, &str)]) -> tempfile::TempDir {
 /// `dir`'s `daemon.afk` loaded as `tests` says (§3.8).
 fn load_in(dir: &tempfile::TempDir, tests: Tests<'_>) -> LoadOutcome {
     let env = |_: &str| None;
-    load_config(
+    load_config_from(
+        Tree::Disk,
         &dir.path().join("daemon.afk"),
         &ConfigOptions {
             installed: &[],

@@ -1,5 +1,5 @@
 //! Cross-module **real-world config → plan** integration coverage on the public
-//! `afkd_app::{load, validate, service_plan}` surface. Unlike the
+//! `afkd_app::{load, validate_report, service_plan}` surface. Unlike the
 //! `config_corpus.rs` table walker (which asserts a header verdict per fixture), these
 //! load a real package tree **from disk** through the whole loader — including an
 //! imported package — and assert the resulting multi-service plan, so a mix of
@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use afkd_app::{load, service_plan, validate, ProviderRegistry};
+use afkd_app::{load, service_plan, validate_report, ProviderRegistry};
 
 /// Writes `main` as `daemon.afk` (plus any `(relative path, body)` package files) into a
 /// fresh tempdir and returns the dir handle and the path to the entry file. A package file
@@ -103,11 +103,8 @@ rootless :: service(interval) {
         &[],
     );
     let registry = ProviderRegistry::builtin();
-    assert!(
-        validate(&path, &registry).is_ok(),
-        "{:?}",
-        validate(&path, &registry)
-    );
+    let report = validate_report(&path, &registry);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
     let config = load(&path, &registry).expect("config loads");
     let plan: Vec<_> = service_plan(&config).collect();
     let planned: Vec<(&str, &str)> = plan

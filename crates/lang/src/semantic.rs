@@ -30,13 +30,6 @@ pub trait StripSpans {
     }
 }
 
-/// Whether `a` and `b` denote the same behaviour, ignoring where they were written. An
-/// opaque setting's spelling is still its identity (`60s` is not `1m`) unless the reload
-/// first canonicalizes the provider-declared duration keys.
-pub fn semantically_eq<T: StripSpans + Clone + PartialEq>(a: &T, b: &T) -> bool {
-    a.clone().stripped() == b.clone().stripped()
-}
-
 impl<T: StripSpans> StripSpans for Vec<T> {
     fn strip_spans(&mut self) {
         for item in self {
@@ -177,6 +170,11 @@ mod tests {
     use super::*;
     use crate::model::Config;
     use crate::testload;
+
+    /// Whether `a` and `b` are the same once their spans are stripped.
+    fn semantically_eq<T: StripSpans + Clone + PartialEq>(a: &T, b: &T) -> bool {
+        a.clone().stripped() == b.clone().stripped()
+    }
 
     /// A one-file config.
     fn load_src(src: &str) -> Config {

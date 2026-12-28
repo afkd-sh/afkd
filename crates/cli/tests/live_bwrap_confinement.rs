@@ -568,7 +568,7 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
         .expect("create worktree");
     let store = wt.backing_store();
     assert!(
-        !store.is_empty(),
+        !store.read_write.is_empty(),
         "the worktree must contribute a backing store"
     );
 

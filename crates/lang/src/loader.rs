@@ -1,5 +1,5 @@
 //! Loading a config tree into the one [`LoadOutcome`] every surface renders.
-//! [`load_config`] runs the pipeline over the entry file and lowers the result, every finding
+//! [`load_config_from`] runs the pipeline over the entry file and lowers the result, every finding
 //! carrying its §16.2 rendering, since the source text is gone once the load returns.
 //! Load, resolve and check report together; build and lowering run only over a clean
 //! program, so a construct the model cannot hold is reported only once nothing else is
@@ -26,7 +26,7 @@ use crate::{
 /// The extension every config file ends in (reference §1.1).
 const AFK_EXT: &str = "afk";
 
-/// What [`load_config`] needs besides the entry file.
+/// What [`load_config_from`] needs besides the tree and the entry file.
 pub struct ConfigOptions<'a> {
     /// The installed plugins, for plugin imports.
     pub installed: &'a [InstalledPlugin],
@@ -64,15 +64,18 @@ impl std::fmt::Debug for ConfigOptions<'_> {
 /// `main`'s first (the entry file leading), then the other packages by name, and `imports`
 /// every plugin import those files write, errors or not.
 ///
+/// Every file and directory is read from `files`: [`Tree::Disk`], or a [`Tree::Memory`], whose
+/// load reads nothing of the config from the disk. There the entry is a key of the map, such as
+/// `daemon.afk`, and its packages are the map's directories. An installed conf pack whose
+/// directory is absolute is read from the disk.
+///
 /// Two pre-checks run before anything is read: an `entry` that is not a file is
 /// [`ConfigError::ReadMainConfig`], and one not named `.afk` is
 /// [`ConfigError::NotAfkFile`]. Either is the load's one finding, with `stopped_early`
 /// set.
 ///
-/// It reads the disk; [`load_config_from`] reads another [`Tree`].
-///
 /// ```
-/// use afkd_lang::{load_config, AgentDecl, ConfigOptions, PluginSchema, Schemas, Tests};
+/// use afkd_lang::{load_config_from, AgentDecl, ConfigOptions, PluginSchema, Schemas, Tests, Tree};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// struct NoPlugins;
@@ -109,21 +112,12 @@ impl std::fmt::Debug for ConfigOptions<'_> {
 ///     by_hand: false,
 ///     tests: Tests::Skip,
 /// };
-/// let outcome = load_config(&entry, &opts);
+/// let outcome = load_config_from(Tree::Disk, &entry, &opts);
 /// assert!(outcome.errors.is_empty());
 /// assert_eq!(outcome.config.map(|c| c.services.len()), Some(1));
 /// # Ok(())
 /// # }
 /// ```
-#[must_use]
-pub fn load_config(entry: &Path, opts: &ConfigOptions<'_>) -> LoadOutcome {
-    load_config_from(Tree::Disk, entry, opts)
-}
-
-/// Loads the config tree whose entry file is `entry` as [`load_config`] does, reading every file
-/// and directory from `files`. A [`Tree::Memory`] load reads nothing of the config from the
-/// disk: its entry is a key of the map, such as `daemon.afk`, and its packages are the map's
-/// directories. An installed conf pack whose directory is absolute is read from the disk.
 #[must_use]
 pub fn load_config_from(files: Tree<'_>, entry: &Path, opts: &ConfigOptions<'_>) -> LoadOutcome {
     let refusal = if !files.is_file(entry) {

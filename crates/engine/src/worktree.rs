@@ -32,12 +32,6 @@ impl BackingStore {
             read_only,
         }
     }
-
-    /// Whether this store contributes nothing.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.read_write.is_empty()
-    }
 }
 
 /// An isolated working copy produced by [`Worktrees::create`].

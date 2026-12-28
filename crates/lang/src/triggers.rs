@@ -75,13 +75,6 @@ pub enum OrdinalToken {
     Last,
 }
 
-impl OrdinalToken {
-    /// The ordinal word as written.
-    fn token(self) -> &'static str {
-        ORDINAL_TOKENS[self as usize]
-    }
-}
-
 /// The second half of an `<ordinal>_<half>` token: one named weekday or the Mon–Fri
 /// class. Its declaration order keeps a named-only list sorting as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,16 +85,6 @@ pub enum DayTargetToken {
     Business,
 }
 
-impl DayTargetToken {
-    /// The half's word as written.
-    fn token(self) -> &'static str {
-        match self {
-            Self::Named(weekday) => WEEKDAY_TOKENS[usize::from(weekday)],
-            Self::Business => DAY_CLASS_TOKENS[0],
-        }
-    }
-}
-
 /// A `monthly` `day` list's ordinal weekday token, `First_Mon` or `Last_Weekday`, which
 /// the engine lowers to its own calendar type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -110,14 +93,6 @@ pub struct OrdinalDayToken {
     pub ordinal: OrdinalToken,
     /// Which days the occurrence is counted over: one weekday, or the Mon–Fri class.
     pub target: DayTargetToken,
-}
-
-impl OrdinalDayToken {
-    /// The canonical `First_Mon` spelling, the one place it is rendered.
-    #[must_use]
-    pub fn token(self) -> String {
-        format!("{}_{}", self.ordinal.token(), self.target.token())
-    }
 }
 
 /// A validated `monthly` trigger: times of day, on the union of numeric days, `Last` and
@@ -818,8 +793,7 @@ mod tests {
         }
     }
 
-    /// Every ordinal word × a weekday round-trips through the parser and back out
-    /// through the canonical `token()` spelling.
+    /// Every ordinal word × a weekday parses to its token.
     #[test]
     fn monthly_parses_every_ordinal_weekday() {
         let cfg = monthly_config(&tree(vec![
@@ -848,24 +822,7 @@ mod tests {
                 ord(OrdinalToken::Last, 5),
             ]
         );
-        let spelled: Vec<String> = cfg
-            .ordinals
-            .iter()
-            .copied()
-            .map(OrdinalDayToken::token)
-            .collect();
-        assert_eq!(
-            spelled,
-            vec![
-                "First_Mon",
-                "Second_Tue",
-                "Third_Wed",
-                "Fourth_Thu",
-                "Fifth_Fri",
-                "Last_Sat",
-            ]
-        );
-        // `Sun` is the one weekday the round-trip above misses (six ordinals, seven days).
+        // `Sun` is the one weekday the list above misses (six ordinals, seven days).
         let sunday = monthly_config(&tree(vec![
             scalar("day", "First_Sun"),
             scalar("at", "09:00"),
@@ -921,9 +878,7 @@ mod tests {
 
     // --- monthly weekday class (ADR-0078) ----------------------------------
 
-    /// Every ordinal word × the `Weekday` class parses, and each round-trips back
-    /// out through the canonical `token()` spelling — the one seam the overshoot warning
-    /// renders through.
+    /// Every ordinal word × the `Weekday` class parses to its token.
     #[test]
     fn monthly_parses_the_weekday_class() {
         let cfg = monthly_config(&tree(vec![
@@ -950,23 +905,6 @@ mod tests {
                 ord_class(OrdinalToken::Fourth),
                 ord_class(OrdinalToken::Fifth),
                 ord_class(OrdinalToken::Last),
-            ]
-        );
-        let spelled: Vec<String> = cfg
-            .ordinals
-            .iter()
-            .copied()
-            .map(OrdinalDayToken::token)
-            .collect();
-        assert_eq!(
-            spelled,
-            vec![
-                "First_Weekday",
-                "Second_Weekday",
-                "Third_Weekday",
-                "Fourth_Weekday",
-                "Fifth_Weekday",
-                "Last_Weekday",
             ]
         );
     }

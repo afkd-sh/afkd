@@ -602,14 +602,6 @@ impl StructTable {
     }
 }
 
-impl std::ops::Index<&str> for StructTable {
-    type Output = StructSchema;
-
-    fn index(&self, index: &str) -> &StructSchema {
-        &self.structs[index]
-    }
-}
-
 impl<'a> IntoIterator for &'a StructTable {
     type Item = (&'a String, &'a StructSchema);
     type IntoIter = std::collections::btree_map::Iter<'a, String, StructSchema>;
@@ -891,30 +883,6 @@ impl Secrets {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-}
-
-impl Extend<String> for Secrets {
-    fn extend<I: IntoIterator<Item = String>>(&mut self, iter: I) {
-        for text in iter {
-            self.add(&text);
-        }
-    }
-}
-
-impl<'a> Extend<&'a str> for Secrets {
-    fn extend<I: IntoIterator<Item = &'a str>>(&mut self, iter: I) {
-        for text in iter {
-            self.add(text);
-        }
-    }
-}
-
-impl FromIterator<String> for Secrets {
-    fn from_iter<I: IntoIterator<Item = String>>(iter: I) -> Self {
-        let mut secrets = Self::default();
-        secrets.extend(iter);
-        secrets
     }
 }
 

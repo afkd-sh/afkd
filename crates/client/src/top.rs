@@ -2248,7 +2248,11 @@ mod tests {
         // 8 TiB box moving 3 GiB/s) land on the model exactly as sent. It rides the
         // heartbeat rather than buying a paint of its own, and is stamped on the client's
         // own monotonic clock at fold time — no wall clock crosses the wire.
-        assert_eq!(model.host_load(), None, "nothing before the first frame");
+        assert_eq!(
+            model.host_load_history().next_back(),
+            None,
+            "nothing before the first frame"
+        );
         assert_eq!(
             fold(
                 Frame::Meta(Meta::HostLoad {
@@ -2262,7 +2266,10 @@ mod tests {
             ),
             Repaint::Coalesced
         );
-        let (load, at) = model.host_load().expect("the frame folded");
+        let (load, at) = model
+            .host_load_history()
+            .next_back()
+            .expect("the frame folded");
         assert_eq!(
             load,
             HostLoad {

@@ -671,7 +671,8 @@ builder :: service(interval) {
     fn a_walk_within_a_configuration_names_what_it_reaches_under_it() {
         let files = BTreeMap::from([("daemon.afk".to_owned(), HELPER.to_owned())]);
         let agents = crate::testutil::agents();
-        let config = crate::configload::strict_memory(&files, &Plugins::default(), agents)
+        let config = crate::configload::collecting_memory(&files, &Plugins::default(), agents)
+            .config
             .expect("the config loads");
 
         let plain = reached(&config, None);
@@ -712,7 +713,8 @@ builder :: service(interval) {
             ("harbor/webapp/app.afk".to_owned(), HELPER.to_owned()),
         ]);
         let agents = crate::testutil::agents();
-        let config = crate::configload::strict_memory(&files, &Plugins::default(), agents)
+        let config = crate::configload::collecting_memory(&files, &Plugins::default(), agents)
+            .config
             .expect("the config loads");
         assert_eq!(config.services[0].name, "harbor/webapp.builder");
 
@@ -763,7 +765,8 @@ builder :: service(interval) {
 "#;
         let files = BTreeMap::from([("daemon.afk".to_owned(), source.to_owned())]);
         let agents = crate::testutil::agents();
-        let config = crate::configload::strict_memory(&files, &Plugins::default(), agents)
+        let config = crate::configload::collecting_memory(&files, &Plugins::default(), agents)
+            .config
             .expect("the config loads");
         let refs = reached(&config, None);
         assert_eq!(refs.agents, ["reviewer"]);
