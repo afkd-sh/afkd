@@ -197,7 +197,6 @@ mod tests {
     use crate::logring::LogRing;
     use crate::logsink::LogLine;
     use crate::model::{CardModel, UiIntent, ViewMode};
-    use afkd_engine::log::LogStream;
     use std::time::Instant;
     use unicode_width::UnicodeWidthStr;
 
@@ -261,7 +260,6 @@ mod tests {
     fn push(m: &mut DashboardModel, name: &str, line: &str) {
         m.apply_log(LogLine {
             service: name.into(),
-            stream: LogStream::Stdout,
             stamp: stamp(),
             line: line.into(),
             node: None,
@@ -348,14 +346,18 @@ mod tests {
         let expanded: std::collections::BTreeSet<u64> = [2].into_iter().collect();
         let node_rows =
             crate::treeview::flatten(&tree, &std::collections::BTreeMap::default(), None);
+        // A body row belongs to the node row it follows.
         let body: Vec<String> = with_bodies(node_rows, &ring, &expanded)
             .into_iter()
-            .filter_map(|row| match row {
-                TreeVisibleRow::Body(b) if b.node == 2 => match b.kind {
-                    BodyKind::Line(t) => Some(t),
-                    BodyKind::More(_) => None,
-                },
-                _ => None,
+            .skip_while(|row| !matches!(row, TreeVisibleRow::Node(n) if n.id == 2))
+            .skip(1)
+            .map_while(|row| match row {
+                TreeVisibleRow::Body(b) => Some(b.kind),
+                TreeVisibleRow::Node(_) => None,
+            })
+            .filter_map(|kind| match kind {
+                BodyKind::Line(t) => Some(t),
+                BodyKind::More(_) => None,
             })
             .collect();
 
@@ -536,7 +538,7 @@ mod tests {
         let bar = v.scrollbar.expect("101 rows overflow 10");
         assert_eq!(
             bar.thumb_start + bar.thumb_len,
-            bar.track_len,
+            v.lines.len(),
             "pinned to the bottom"
         );
         // Five rows up: physical 86..96, lines 85..=94 under the marker.

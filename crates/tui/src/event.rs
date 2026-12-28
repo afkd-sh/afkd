@@ -51,13 +51,6 @@ pub enum ServiceEvent {
         /// The service whose run began.
         service: String,
     },
-    /// [`Reporter::step_entered`].
-    StepEntered {
-        /// The service the breadcrumb belongs to.
-        service: String,
-        /// The render-agnostic breadcrumb label.
-        breadcrumb: String,
-    },
     /// [`Reporter::run_queue_waiting`]: the running run has a `with queue(…)` block waiting
     /// for a place on a lane, until a [`RunQueueEntered`](ServiceEvent::RunQueueEntered).
     RunQueueWaiting {
@@ -92,8 +85,6 @@ pub enum ServiceEvent {
     AgentFinished {
         /// The service the agent run belongs to.
         service: String,
-        /// The agent turn count, when the envelope reported it.
-        turns: Option<u32>,
         /// The total tokens consumed (input + output + cache), when reported.
         tokens: Option<u64>,
         /// The run cost in USD, when the envelope reported it.
@@ -122,12 +113,6 @@ pub enum ServiceEvent {
     /// optimistic `Stopping`, this one is engine-transcribed.
     Draining {
         /// The service being drained to stopping.
-        service: String,
-    },
-    /// [`Reporter::quit_requested`]: an `afkd_quit` step raised daemon-wide quit intent,
-    /// which drains exactly as a `q` does.
-    QuitRequested {
-        /// The service whose body ran `afkd_quit`; the intent is process-wide.
         service: String,
     },
     // The optimistic group: when the dashboard sends a verb it folds one of these at once,
@@ -244,7 +229,6 @@ impl ServiceEvent {
             | Self::Checking { service }
             | Self::CheckDone { service }
             | Self::RunStarted { service }
-            | Self::StepEntered { service, .. }
             | Self::RunQueueWaiting { service, .. }
             | Self::RunQueueEntered { service }
             | Self::RunOk { service, .. }
@@ -253,7 +237,6 @@ impl ServiceEvent {
             | Self::Errored { service, .. }
             | Self::Crashed { service, .. }
             | Self::Draining { service }
-            | Self::QuitRequested { service }
             | Self::Starting { service }
             | Self::Stopping { service }
             | Self::ControlNoOp { service }

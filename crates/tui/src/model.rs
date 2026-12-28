@@ -267,8 +267,6 @@ pub struct CardModel {
     pub waiting_on: String,
     /// The current state badge.
     pub badge: Badge,
-    /// The most recent breadcrumb: the step last entered, or the last failure reason.
-    pub breadcrumb: String,
     /// Total runs observed (ok + fail).
     pub runs: u64,
     /// Runs that faulted.
@@ -287,7 +285,7 @@ pub struct CardModel {
     /// When the in-flight run started (cleared on completion).
     pub in_flight_since: Option<Instant>,
     /// The most recent fault's reason, from a failed run or a diagnostic, for the info
-    /// view's last error. `breadcrumb` is overloaded, so it cannot stand in.
+    /// view's last error.
     pub last_error: Option<String>,
     /// Cumulative wall time of completed runs, seeded from the daemon's history at attach.
     /// The info view adds an in-flight run's live remainder at render time.
@@ -324,8 +322,6 @@ pub struct CardModel {
     pub last_run: Option<LastRun>,
     /// Tokens consumed by this service's agent runs this session.
     pub tokens_total: u64,
-    /// Agent turns for this service this session.
-    pub turns_total: u64,
     /// Agent run cost in USD for this service this session.
     pub cost_total: f64,
     /// The local next-run deadline, converted from the wire's remaining `next_ms` so it
@@ -428,7 +424,6 @@ impl CardModel {
             queue_capacity: None,
             waiting_on: String::new(),
             badge: Badge::Starting,
-            breadcrumb: String::new(),
             runs: 0,
             fail: 0,
             faulted_since_arm: false,
@@ -449,7 +444,6 @@ impl CardModel {
             state_entered_at: None,
             last_run: None,
             tokens_total: 0,
-            turns_total: 0,
             cost_total: 0.0,
             next_run_at: None,
             poisoned: false,
@@ -585,9 +579,6 @@ pub enum VisibleRow<'a> {
         name: &'a str,
         /// How deep this header sits: always `0`, since packages are flat.
         depth: usize,
-        /// How many visible services the group holds, the one set its rollup, fan-out and
-        /// confirm modal describe.
-        members: usize,
         /// Whether the group is collapsed (its members hidden).
         collapsed: bool,
         /// Whether this is its parent's last visible child (`└─`).
@@ -603,16 +594,12 @@ pub enum VisibleRow<'a> {
         last: bool,
     },
     /// A non-selectable peek row beneath an expanded service: one line of recent activity,
-    /// or the [`PEEK_EMPTY`] placeholder. It carries its parent's tree position, so it indents
-    /// one level under it.
+    /// or the [`PEEK_EMPTY`] placeholder. It indents one level under the service row it
+    /// follows.
     Peek {
         /// The line, borrowed from the parent card's peek snapshot, or `None` for the
         /// placeholder.
         line: Option<&'a treeview::PeekLine>,
-        /// The parent service's depth.
-        depth: usize,
-        /// Whether the parent is its own parent's last visible child, which drops the `│`.
-        last: bool,
     },
     /// The non-selectable blank row above the `Queues` header, only when a tree row precedes
     /// it: without it the bold `Queues` word reads as one more tree row.
@@ -1772,7 +1759,7 @@ impl DashboardModel {
                     depth: 0,
                     last: true,
                 });
-                self.push_peek_rows(&mut rows, card, 0, true);
+                self.push_peek_rows(&mut rows, card);
             }
             self.push_queue_rows(&mut rows);
             return rows;
@@ -1806,14 +1793,13 @@ impl DashboardModel {
                         depth: 0,
                         last: true,
                     });
-                    self.push_peek_rows(&mut rows, card, 0, true);
+                    self.push_peek_rows(&mut rows, card);
                 }
                 Entry::Group { path, members } => {
                     let collapsed = !all_expanded && self.ui.is_collapsed(path);
                     rows.push(VisibleRow::Group {
                         name: path,
                         depth: 0,
-                        members: members.len(),
                         collapsed,
                         last: true,
                     });
@@ -1828,7 +1814,7 @@ impl DashboardModel {
                             depth: 1,
                             last,
                         });
-                        self.push_peek_rows(&mut rows, card, 1, last);
+                        self.push_peek_rows(&mut rows, card);
                     }
                 }
             }
@@ -1860,29 +1846,15 @@ impl DashboardModel {
 
     /// Emits the peek rows beneath `card`'s service row when its peek is open: one per cached
     /// line, or the [`PEEK_EMPTY`] placeholder, never an empty gap.
-    fn push_peek_rows<'a>(
-        &'a self,
-        rows: &mut Vec<VisibleRow<'a>>,
-        card: &'a CardModel,
-        depth: usize,
-        last: bool,
-    ) {
+    fn push_peek_rows<'a>(&'a self, rows: &mut Vec<VisibleRow<'a>>, card: &'a CardModel) {
         if !self.ui.is_peeked(&card.name) {
             return;
         }
         if card.peek.is_empty() {
-            rows.push(VisibleRow::Peek {
-                line: None,
-                depth,
-                last,
-            });
+            rows.push(VisibleRow::Peek { line: None });
         } else {
             for line in &card.peek {
-                rows.push(VisibleRow::Peek {
-                    line: Some(line),
-                    depth,
-                    last,
-                });
+                rows.push(VisibleRow::Peek { line: Some(line) });
             }
         }
     }
@@ -2859,10 +2831,9 @@ impl DashboardModel {
         busy: bool,
         last: bool,
     ) {
-        // A `run.log` is a flat transcript with no stream or node recorded.
+        // A `run.log` is a flat transcript with no node recorded.
         self.apply_log(LogLine {
             service: service.to_owned(),
-            stream: afkd_engine::log::LogStream::Stdout,
             stamp,
             line: text.clone(),
             node: None,
@@ -2931,37 +2902,34 @@ impl DashboardModel {
 
     /// Folds one observed event, arriving at `at`, into the card it names, then refolds the
     /// copy's family. An `Added` or `Dropped` regroups every family, and a lane-wide capacity
-    /// refolds them all. A copy's last error and breadcrumb carry no time to fold by, so they
-    /// write through to the row.
+    /// refolds them all. A copy's last error carries no time to fold by, so it writes through
+    /// to the row.
     pub fn apply(&mut self, event: ServiceEvent, at: Instant) {
         let service = event.service().map(str::to_owned);
         let regroup = matches!(
             event,
             ServiceEvent::Added { .. } | ServiceEvent::Dropped { .. }
         );
-        let faults = |m: &Self, service: &str| {
+        let last_error = |m: &Self, service: &str| {
             m.cards
                 .iter()
                 .find(|c| c.name == service)
-                .map(|c| (c.last_error.clone(), c.breadcrumb.clone()))
+                .map(|c| c.last_error.clone())
         };
-        let before = service.as_deref().and_then(|s| faults(self, s));
+        let before = service.as_deref().and_then(|s| last_error(self, s));
         self.fold_event(event, at);
         match service {
             _ if regroup => self.regroup_families(),
             Some(service) => {
-                let after = faults(self, &service);
+                let after = last_error(self, &service);
                 if let (Some((before, after)), Some(family)) = (
                     before.zip(after),
                     self.member_of
                         .get(&service)
                         .and_then(|base| self.families.get_mut(base)),
                 ) {
-                    if after.0 != before.0 {
-                        family.card.last_error = after.0;
-                    }
-                    if after.1 != before.1 {
-                        family.card.breadcrumb = after.1;
+                    if after != before {
+                        family.card.last_error = after;
                     }
                 }
                 self.refold_family_of(&service);
@@ -3040,7 +3008,6 @@ impl DashboardModel {
                 if let Some(card) = self.card_mut(&service) {
                     card.enter(Badge::Busy, at);
                     card.in_flight_since = Some(at);
-                    card.breadcrumb.clear();
                     card.waiting_on.clear();
                 }
             }
@@ -3063,14 +3030,6 @@ impl DashboardModel {
                         card.enter(Badge::Busy, at);
                         card.state_entered_at = card.in_flight_since;
                     }
-                }
-            }
-            ServiceEvent::StepEntered {
-                service,
-                breadcrumb,
-            } => {
-                if let Some(card) = self.card_mut(&service) {
-                    card.breadcrumb = breadcrumb;
                 }
             }
             ServiceEvent::RunOk { service, elapsed } => {
@@ -3100,13 +3059,11 @@ impl DashboardModel {
                     if card.badge == Badge::Busy || mid_wait {
                         card.enter(Badge::Idle, at);
                     }
-                    card.breadcrumb.clone_from(&reason);
                     card.last_error = Some(reason);
                 }
             }
             ServiceEvent::AgentFinished {
                 service,
-                turns,
                 tokens,
                 cost,
             } => {
@@ -3116,9 +3073,6 @@ impl DashboardModel {
                     // registered, so it is counted once.
                     if let Some(t) = tokens {
                         card.tokens_total += t;
-                    }
-                    if let Some(t) = turns {
-                        card.turns_total += u64::from(t);
                     }
                     if let Some(c) = cost {
                         card.cost_total += c;
@@ -3130,7 +3084,6 @@ impl DashboardModel {
                     // A swallowed diagnostic: not a run and not a crash, so neither the counts
                     // nor the state move.
                     card.errors += 1;
-                    card.breadcrumb.clone_from(&reason);
                     card.last_error = Some(reason);
                 }
             }
@@ -3155,7 +3108,6 @@ impl DashboardModel {
                     if poisoned {
                         card.poisoned = true;
                     }
-                    card.breadcrumb.clone_from(&reason);
                     card.last_error = Some(reason);
                 }
             }
@@ -3164,10 +3116,6 @@ impl DashboardModel {
                     // Engine-transcribed, but the same settle path as the optimistic edge.
                     card.enter(Badge::Stopping, at);
                 }
-            }
-            ServiceEvent::QuitRequested { .. } => {
-                // `afkd_quit` raised daemon-wide quit intent; the app drains as for `q`.
-                self.begin_quitting(at);
             }
             // The optimistic group, folded here so every transition stays in one reducer.
             ServiceEvent::Starting { service } => {
@@ -3607,7 +3555,6 @@ mod tests {
     use super::testkit::{ambiguous_leaves, grouped_board, namespaced_boot, queue_board};
     use super::*;
     use crate::logsink::LogLine;
-    use afkd_engine::log::LogStream;
     use afkd_engine::logclock::StampTime;
     use std::time::Duration;
 
@@ -3707,7 +3654,6 @@ mod tests {
     fn tpush(m: &mut DashboardModel, service: &str, node: Option<u64>, text: &str) {
         m.apply_log(LogLine {
             service: service.into(),
-            stream: LogStream::Stdout,
             stamp: tstamp(),
             line: text.into(),
             node,
@@ -4246,13 +4192,18 @@ mod tests {
         assert_eq!(m.ui.tree_cursor, Some(1), "g jumps to the first row");
     }
 
-    /// Counts the body (non-node) rows in a service's visible walk.
-    fn body_rows(m: &DashboardModel) -> Vec<treeview::BodyRow> {
+    /// The body (non-node) rows in a service's visible walk, each beside the id of the node
+    /// row it follows.
+    fn body_rows(m: &DashboardModel) -> Vec<(u64, treeview::BodyRow)> {
+        let mut leaf = 0;
         m.tree_rows()
             .into_iter()
             .filter_map(|r| match r {
-                treeview::TreeVisibleRow::Body(b) => Some(b),
-                treeview::TreeVisibleRow::Node(_) => None,
+                treeview::TreeVisibleRow::Body(b) => Some((leaf, b)),
+                treeview::TreeVisibleRow::Node(n) => {
+                    leaf = n.id;
+                    None
+                }
             })
             .collect()
     }
@@ -4281,12 +4232,12 @@ mod tests {
         m.apply_intent(UiIntent::TreeToggleCollapse);
         let bodies = body_rows(&m);
         assert_eq!(bodies.len(), 6, "5 lines + one elision row");
-        for (i, b) in bodies.iter().take(5).enumerate() {
-            assert_eq!(b.node, 2);
+        for (i, (leaf, b)) in bodies.iter().take(5).enumerate() {
+            assert_eq!(*leaf, 2);
             assert_eq!(b.kind, treeview::BodyKind::Line(format!("out {i}")));
         }
         assert_eq!(
-            bodies[5].kind,
+            bodies[5].1.kind,
             treeview::BodyKind::More(3),
             "the tail names the 3 elided lines"
         );
@@ -4602,7 +4553,6 @@ mod tests {
         m.apply(
             ServiceEvent::AgentFinished {
                 service: "a".into(),
-                turns: Some(2),
                 tokens: Some(1_000),
                 cost: Some(0.05),
             },
@@ -4611,7 +4561,6 @@ mod tests {
         m.apply(
             ServiceEvent::AgentFinished {
                 service: "a".into(),
-                turns: Some(3),
                 tokens: Some(500),
                 cost: Some(0.02),
             },
@@ -4620,7 +4569,6 @@ mod tests {
         m.apply(
             ServiceEvent::AgentFinished {
                 service: "b".into(),
-                turns: Some(1),
                 tokens: Some(250),
                 cost: Some(0.01),
             },
@@ -4628,7 +4576,6 @@ mod tests {
         );
         // Per service: `a` summed its two runs; `b` carries its one.
         assert_eq!(card(&m, "a").tokens_total, 1_500);
-        assert_eq!(card(&m, "a").turns_total, 5);
         assert!((card(&m, "a").cost_total - 0.07).abs() < 1e-9);
         assert_eq!(card(&m, "b").tokens_total, 250);
         // Session totals sum across every service.
@@ -4636,19 +4583,17 @@ mod tests {
         assert!((m.total_cost() - 0.08).abs() < 1e-9);
 
         // An unconfirmed field (`None`) adds nothing — never a fabricated 0 — so a run
-        // that reported only a cost leaves tokens/turns untouched.
+        // that reported only a cost leaves tokens untouched.
         let mut m = model();
         m.apply(
             ServiceEvent::AgentFinished {
                 service: "svc".into(),
-                turns: None,
                 tokens: None,
                 cost: Some(0.03),
             },
             m.started,
         );
         assert_eq!(card(&m, "svc").tokens_total, 0);
-        assert_eq!(card(&m, "svc").turns_total, 0);
         assert!((card(&m, "svc").cost_total - 0.03).abs() < 1e-9);
     }
 
@@ -4658,7 +4603,6 @@ mod tests {
     struct Folded {
         badge: Badge,
         counts: (u64, u64, u64),
-        breadcrumb: String,
         flags: (bool, bool),
         last_error: Option<String>,
         last_run: Option<(LastRunOutcome, Duration)>,
@@ -4672,7 +4616,6 @@ mod tests {
         Some(Folded {
             badge: c.badge,
             counts: (c.runs, c.fail, c.errors),
-            breadcrumb: c.breadcrumb.clone(),
             flags: (c.orphan, c.stale),
             last_error: c.last_error.clone(),
             last_run: c.last_run.map(|run| (run.outcome, run.duration)),
@@ -4687,19 +4630,17 @@ mod tests {
         // The fold, one `ServiceEvent` sequence per row (each event a second after the last)
         // over the seeded `svc`. A seeded card is `Starting` until armed. A run is `Busy` in
         // flight and back to `Idle` on its close, counting it, recording its outcome, carried
-        // duration and wall time — a failure too, with its reason as breadcrumb and last
-        // error — and a new run starts on a clean breadcrumb and adds nothing yet. A swallowed
-        // diagnostic counts an error and moves no state, not even a busy one. A crash (an init
-        // fault) is the terminal alarm, not a failed run. Orphaning and staling flag a card
-        // without touching its badge; adopting and re-arming clear them. A restart re-anchors
-        // the start. An event for a service the board never seeded folds to nothing, and a
-        // drop removes the card.
+        // duration and wall time — a failure too, with its reason as last error — and a new
+        // run keeps that error and adds nothing yet. A swallowed diagnostic counts an error
+        // and moves no state, not even a busy one. A crash (an init fault) is the terminal
+        // alarm, not a failed run. Orphaning and staling flag a card without touching its
+        // badge; adopting and re-arming clear them. A restart re-anchors the start. An event
+        // for a service the board never seeded folds to nothing, and a drop removes the card.
         let s = Duration::from_secs;
         let svc = || "svc".to_owned();
         let seed = Folded {
             badge: Badge::Starting,
             counts: (0, 0, 0),
-            breadcrumb: String::new(),
             flags: (false, false),
             last_error: None,
             last_run: None,
@@ -4752,17 +4693,6 @@ mod tests {
                 }),
             ),
             (
-                "a step",
-                vec![ServiceEvent::StepEntered {
-                    service: svc(),
-                    breadcrumb: "▶ coder".into(),
-                }],
-                Some(Folded {
-                    breadcrumb: "▶ coder".into(),
-                    ..seed.clone()
-                }),
-            ),
-            (
                 "a run ok",
                 vec![started.clone(), ok.clone()],
                 Some(Folded {
@@ -4779,7 +4709,6 @@ mod tests {
                 Some(Folded {
                     badge: Badge::Idle,
                     counts: (1, 1, 0),
-                    breadcrumb: "boom".into(),
                     last_error: Some("boom".into()),
                     last_run: Some((LastRunOutcome::Failed, s(3))),
                     busy_total: s(3),
@@ -4810,7 +4739,6 @@ mod tests {
                 vec![errored.clone()],
                 Some(Folded {
                     counts: (0, 0, 1),
-                    breadcrumb: "afkd: board unreachable".into(),
                     last_error: Some("afkd: board unreachable".into()),
                     ..seed.clone()
                 }),
@@ -4826,7 +4754,6 @@ mod tests {
                 Some(Folded {
                     badge: Badge::Busy,
                     counts: (1, 1, 1),
-                    breadcrumb: "afkd: board unreachable".into(),
                     last_error: Some("afkd: board unreachable".into()),
                     last_run: Some((LastRunOutcome::Failed, s(3))),
                     busy_total: s(3),
@@ -4844,7 +4771,6 @@ mod tests {
                 Some(Folded {
                     badge: Badge::Crashed,
                     counts: (0, 0, 1),
-                    breadcrumb: "init failed: boom".into(),
                     last_error: Some("init failed: boom".into()),
                     ..seed.clone()
                 }),
@@ -4893,7 +4819,6 @@ mod tests {
                 Some(Folded {
                     badge: Badge::Idle,
                     counts: (1, 1, 0),
-                    breadcrumb: "boom".into(),
                     last_error: Some("boom".into()),
                     last_run: Some((LastRunOutcome::Failed, s(3))),
                     busy_total: s(3),
@@ -5595,8 +5520,7 @@ mod tests {
     #[test]
     fn the_grouped_tree_flattens_in_config_order() {
         // ADR-0066: groups appear in first-member config order (a namespace-derived one like
-        // any other), members keep config order and the last carries `last`, and a header
-        // counts its members — the very set its rollup folds and a group op fans over. A card
+        // any other), and members keep config order, the last carrying `last`. A card
         // with no group is a top-level peer row at depth 0 with no header and no synthetic
         // bucket, in its own config slot: written between two groups' services, it lands
         // between their headers. The service rows of the open tree are `visible_cards()`,
@@ -5622,10 +5546,10 @@ mod tests {
                 "two groups",
                 grouped(),
                 vec![
-                    "G web d0 (2) last",
+                    "G web d0 last",
                     "S s1 d1",
                     "S s2 d1 last",
-                    "G workers d0 (1) last",
+                    "G workers d0 last",
                     "S s3 d1 last",
                 ],
             ),
@@ -5633,10 +5557,10 @@ mod tests {
                 "a top-level card",
                 loose,
                 vec![
-                    "G web d0 (2) last",
+                    "G web d0 last",
                     "S s1 d1",
                     "S s2 d1 last",
-                    "G workers d0 (1) last",
+                    "G workers d0 last",
                     "S s3 d1 last",
                     "S loose d0 last",
                 ],
@@ -5645,11 +5569,11 @@ mod tests {
                 "a top-level card between groups",
                 between,
                 vec![
-                    "G ops d0 (2) last",
+                    "G ops d0 last",
                     "S ops.a d1",
                     "S ops.b d1 last",
                     "S loose d0 last",
-                    "G web d0 (1) last",
+                    "G web d0 last",
                     "S web.c d1 last",
                 ],
             ),
@@ -5657,14 +5581,14 @@ mod tests {
                 "the grouped board",
                 board.clone(),
                 vec![
-                    "G afkd d0 (3) last",
+                    "G afkd d0 last",
                     "S afkd.builder d1",
                     "S afkd.critic d1",
                     "S afkd.top d1 last",
                     "S loose d0 last",
-                    "G backup d0 (1) last",
+                    "G backup d0 last",
                     "S backup.夜間 d1 last",
-                    "G selfdev d0 (1) last",
+                    "G selfdev d0 last",
                     "S selfdev.standalone d1 last",
                 ],
             ),
@@ -5684,20 +5608,19 @@ mod tests {
         assert_eq!(services, cards);
     }
 
-    /// A readable one-line shape per row — kind, name, depth, member count, collapse and
-    /// `last` flags — so a whole nested sequence is asserted as one value rather than a
-    /// hand-unrolled `match` per row.
+    /// A readable one-line shape per row — kind, name, depth, collapse and `last` flags, a
+    /// peek by its line alone — so a whole nested sequence is asserted as one value rather
+    /// than a hand-unrolled `match` per row.
     fn shape(rows: &[VisibleRow<'_>]) -> Vec<String> {
         rows.iter()
             .map(|row| match row {
                 VisibleRow::Group {
                     name,
                     depth,
-                    members,
                     collapsed,
                     last,
                 } => format!(
-                    "G {name} d{depth} ({members}){}{}",
+                    "G {name} d{depth}{}{}",
                     if *collapsed { " collapsed" } else { "" },
                     if *last { " last" } else { "" }
                 ),
@@ -5706,13 +5629,9 @@ mod tests {
                     card.name,
                     if *last { " last" } else { "" }
                 ),
-                VisibleRow::Peek {
-                    line, depth, last, ..
-                } => format!(
-                    "P {} d{depth}{}",
-                    line.map_or("<empty>", |l| l.label.as_str()),
-                    if *last { " last" } else { "" }
-                ),
+                VisibleRow::Peek { line } => {
+                    format!("P {}", line.map_or("<empty>", |l| l.label.as_str()))
+                }
                 VisibleRow::Spacer => "Q <spacer>".to_owned(),
                 VisibleRow::QueuesHeader => "Q <header>".to_owned(),
                 VisibleRow::Queue {
@@ -5749,11 +5668,11 @@ mod tests {
         assert_eq!(
             shape(&m.visible_rows()),
             [
-                "G afkd d0 (3) collapsed last",
+                "G afkd d0 collapsed last",
                 "S loose d0 last",
-                "G backup d0 (1) last",
+                "G backup d0 last",
                 "S backup.夜間 d1 last",
-                "G selfdev d0 (1) last",
+                "G selfdev d0 last",
                 "S selfdev.standalone d1 last",
             ],
             "a collapsed header hides its members and their peeks"
@@ -5779,24 +5698,21 @@ mod tests {
                 "H under a member",
                 "service s1 ",
                 &[GroupCollapseAll],
-                vec![
-                    "G web d0 (2) collapsed last",
-                    "G workers d0 (1) collapsed last",
-                ],
-                "G web d0 (2) collapsed last",
+                vec!["G web d0 collapsed last", "G workers d0 collapsed last"],
+                "G web d0 collapsed last",
             ),
             (
                 "H then L under a header",
                 "group workers ",
                 &[GroupCollapseAll, GroupExpandAll],
                 vec![
-                    "G web d0 (2) last",
+                    "G web d0 last",
                     "S s1 d1",
                     "S s2 d1 last",
-                    "G workers d0 (1) last",
+                    "G workers d0 last",
                     "S s3 d1 last",
                 ],
-                "G workers d0 (1) last",
+                "G workers d0 last",
             ),
         ];
         for (case, resting, folds, rows, cursor) in cases {
@@ -5825,7 +5741,7 @@ mod tests {
         m.apply_intent(GroupCollapseAll);
         assert_eq!(
             shape(&m.visible_rows())[m.selected_index()],
-            "G afkd d0 (3) collapsed last"
+            "G afkd d0 collapsed last"
         );
     }
 
@@ -6027,7 +5943,7 @@ mod tests {
         m.visible_rows()
             .iter()
             .filter_map(|r| match r {
-                VisibleRow::Peek { line, .. } => Some(match line {
+                VisibleRow::Peek { line } => Some(match line {
                     Some(pl) => pl.label.clone(),
                     None => PEEK_EMPTY.to_owned(),
                 }),
@@ -6529,8 +6445,8 @@ mod tests {
                 "service internal.refine d0 last=true",
                 "service standalone d0 last=true",
                 "service backup.夜間 d0 last=true",
-                "peek Some(\"⚙\\u{fe0e} 夜間 バックアップ\") d0",
-                "peek Some(\"⚙\\u{fe0e} vacuum --full\") d0",
+                "peek Some(\"⚙\\u{fe0e} 夜間 バックアップ\")",
+                "peek Some(\"⚙\\u{fe0e} vacuum --full\")",
             ]
         );
     }
@@ -6624,11 +6540,11 @@ mod tests {
         assert_eq!(
             shape(&m.visible_rows()),
             [
-                "G web d0 (2) last",
+                "G web d0 last",
                 "S s1 d1",
                 "S s2 d1 last",
-                "G workers d0 (1) collapsed last",
-                "G new d0 (1) collapsed last",
+                "G workers d0 collapsed last",
+                "G new d0 collapsed last",
             ],
             "web stays expanded and the reload-added group lands collapsed"
         );
@@ -6669,10 +6585,10 @@ mod tests {
     }
 
     /// The board's fold **shape**: one line per visible row, carrying exactly what the fold
-    /// decides (which headers are open, which members and peek rows are emitted, at what
-    /// depth). Derived from `visible_rows()` on both sides of a parity assertion, so neither
-    /// side is a hand-written expectation — and clock-free, so two separately-seeded models
-    /// compare equal when their folds agree.
+    /// decides (which headers are open, which members and peek rows are emitted, and each
+    /// header's and service's depth). Derived from `visible_rows()` on both sides of a parity
+    /// assertion, so neither side is a hand-written expectation — and clock-free, so two
+    /// separately-seeded models compare equal when their folds agree.
     fn fold_shape(m: &DashboardModel) -> Vec<String> {
         m.visible_rows()
             .iter()
@@ -6680,10 +6596,9 @@ mod tests {
                 VisibleRow::Group {
                     name,
                     depth,
-                    members,
                     collapsed,
                     last,
-                } => format!("group {name} d{depth} n{members} collapsed={collapsed} last={last}"),
+                } => format!("group {name} d{depth} collapsed={collapsed} last={last}"),
                 VisibleRow::Spacer => "spacer".to_owned(),
                 VisibleRow::QueuesHeader => "queues".to_owned(),
                 VisibleRow::Queue {
@@ -6695,8 +6610,8 @@ mod tests {
                 VisibleRow::Service { card, depth, last } => {
                     format!("service {} d{depth} last={last}", card.name)
                 }
-                VisibleRow::Peek { line, depth, .. } => {
-                    format!("peek {:?} d{depth}", line.map(|l| l.label.clone()))
+                VisibleRow::Peek { line } => {
+                    format!("peek {:?}", line.map(|l| l.label.clone()))
                 }
             })
             .collect()
@@ -7018,10 +6933,10 @@ mod tests {
         assert_eq!(
             fold_shape(&m),
             [
-                "group Afkd d0 n2 collapsed=false last=true",
+                "group Afkd d0 collapsed=false last=true",
                 "service Afkd.Develop d1 last=false",
                 "service Afkd.Discuss d1 last=true",
-                "group MÜNCHEN d0 n1 collapsed=false last=true",
+                "group MÜNCHEN d0 collapsed=false last=true",
                 "service MÜNCHEN.Bereitstellung d1 last=true",
             ]
         );
@@ -7480,38 +7395,38 @@ mod tests {
             m.apply_intent(UiIntent::ViewToggle);
             m
         }
-        let workers = ["G workers d0 (1) last", "S s3 d1 last"];
+        let workers = ["G workers d0 last", "S s3 d1 last"];
         let cases: Vec<Case> = vec![
             (
                 "a group name",
                 grouped,
                 typed("web"),
-                vec!["G web d0 (2) last", "S s1 d1", "S s2 d1 last"],
+                vec!["G web d0 last", "S s1 d1", "S s2 d1 last"],
             ),
             ("a service name", grouped, typed("s3"), workers.to_vec()),
             (
                 "inside a folded group",
                 folded,
                 typed("s1"),
-                vec!["G web d0 (1) last", "S s1 d1 last"],
+                vec!["G web d0 last", "S s1 d1 last"],
             ),
             (
                 "cleared",
                 folded,
                 [typed("s1"), vec![UiIntent::FilterClear]].concat(),
-                [&["G web d0 (2) collapsed last"][..], &workers].concat(),
+                [&["G web d0 collapsed last"][..], &workers].concat(),
             ),
             (
                 "an empty needle",
                 folded,
                 typed(""),
-                [&["G web d0 (2) collapsed last"][..], &workers].concat(),
+                [&["G web d0 collapsed last"][..], &workers].concat(),
             ),
             (
                 "matching twice",
                 webby,
                 typed("web"),
-                vec!["G web d0 (2) last", "S webby d1", "S s2 d1 last"],
+                vec!["G web d0 last", "S webby d1", "S s2 d1 last"],
             ),
             ("nothing", grouped, typed("zzz"), vec![]),
             (
@@ -7723,11 +7638,11 @@ mod tests {
             .iter()
             .filter_map(|row| match row {
                 VisibleRow::Group {
-                    name,
-                    members,
-                    collapsed,
-                    ..
-                } => Some((*name, *members, *collapsed)),
+                    name, collapsed, ..
+                } => {
+                    let members = m.visible_cards().filter(|c| c.group == *name).count();
+                    Some((*name, members, *collapsed))
+                }
                 _ => None,
             })
             .collect();
@@ -7854,11 +7769,10 @@ mod tests {
         }
     }
 
-    /// A stdout [`LogLine`] carrying `text` for `service` at the fixed [`stamp`].
+    /// A [`LogLine`] carrying `text` for `service` at the fixed [`stamp`].
     fn log_line(service: &str, text: &str) -> LogLine {
         LogLine {
             service: service.into(),
-            stream: LogStream::Stdout,
             stamp: stamp(),
             line: text.into(),
             node: None,
@@ -7931,7 +7845,6 @@ mod tests {
 
         let live = |text: &str| LogLine {
             service: "svc".into(),
-            stream: LogStream::Stdout,
             stamp: StampTime {
                 second: 59,
                 millis: 999,
@@ -8257,56 +8170,36 @@ mod tests {
 
     #[test]
     fn entering_quitting_clears_what_the_drain_frame_needs() {
-        // `q` and the daemon's `afkd_quit` (ADR-0049 §4, `QuitRequested`) fold onto the one
-        // drain (ADR-0026), and entering it clears everything between the operator and the
-        // drain frame: the run or info view (back to the list), filter typing and the needle
-        // (else the shell keeps routing keys into it), the confirm modal and the help overlay.
-        // The busy lens is a display choice and stays. Entering is idempotent and the first
-        // stamp wins, so a live `Meta::Quitting` landing after a seeded drain never rewinds its
-        // age. No card is touched: the drain frame reads the badges the fold set.
-        type Enter = (&'static str, fn(&mut DashboardModel, Instant));
-        let enter: [Enter; 2] = [
-            ("q", |m, at| m.begin_quitting(at)),
-            ("afkd_quit", |m, at| {
-                m.apply(
-                    ServiceEvent::QuitRequested {
-                        service: "deploy_stage".into(),
-                    },
-                    at,
-                );
-            }),
-        ];
-        for (how, quit) in enter {
-            let mut m = five();
-            m.apply(
-                ServiceEvent::RunStarted {
-                    service: "deploy_stage".into(),
-                },
-                m.started,
-            );
-            m.apply_intent(UiIntent::FilterBusyToggle);
-            m.apply_intent(UiIntent::TreeOpen);
-            m.apply_intent(UiIntent::HelpToggle);
-            m.request_confirm(ConfirmVerb::Force, vec!["deploy_stage".into()]);
-            m.apply_intent(UiIntent::FilterBegin);
-            m.apply_intent(UiIntent::FilterPush('d'));
-            assert!(
-                m.is_run_view() && m.is_help_open() && m.is_confirming() && m.is_filter_typing()
-            );
-            let at = m.started;
-            quit(&mut m, at);
-            quit(&mut m, at + Duration::from_secs(90));
-            assert_eq!(
-                m.run_state,
-                RunState::Quitting { since: m.started },
-                "{how}"
-            );
-            assert_eq!(*m.ui.view(), ViewMode::List, "{how}");
-            assert_eq!(m.ui.filter(), &Filter::Off, "{how}");
-            assert!(!m.is_help_open() && !m.is_confirming(), "{how}");
-            assert!(m.is_busy_only(), "{how}: the lens stays");
-            assert_eq!(card(&m, "deploy_stage").badge, Badge::Busy, "{how}");
-        }
+        // Entering the drain (ADR-0026), for `q` or for the daemon's quit, clears everything
+        // between the operator and the drain frame: the run or info view (back to the list),
+        // filter typing and the needle (else the shell keeps routing keys into it), the confirm
+        // modal and the help overlay. The busy lens is a display choice and stays. Entering is
+        // idempotent and the first stamp wins, so a live `Meta::Quitting` landing after a
+        // seeded drain never rewinds its age. No card is touched: the drain frame reads the
+        // badges the fold set.
+        let mut m = five();
+        m.apply(
+            ServiceEvent::RunStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::HelpToggle);
+        m.request_confirm(ConfirmVerb::Force, vec!["deploy_stage".into()]);
+        m.apply_intent(UiIntent::FilterBegin);
+        m.apply_intent(UiIntent::FilterPush('d'));
+        assert!(m.is_run_view() && m.is_help_open() && m.is_confirming() && m.is_filter_typing());
+        let at = m.started;
+        m.begin_quitting(at);
+        m.begin_quitting(at + Duration::from_secs(90));
+        assert_eq!(m.run_state, RunState::Quitting { since: m.started });
+        assert_eq!(*m.ui.view(), ViewMode::List);
+        assert_eq!(m.ui.filter(), &Filter::Off);
+        assert!(!m.is_help_open() && !m.is_confirming());
+        assert!(m.is_busy_only(), "the lens stays");
+        assert_eq!(card(&m, "deploy_stage").badge, Badge::Busy);
         // The lensed drain shows what has not settled: a card leaves the moment it does.
         let mut m = every_badge_board();
         m.apply_intent(UiIntent::FilterBusyToggle);
@@ -9370,15 +9263,8 @@ mod tests {
         assert_eq!(count.copies, 3);
         assert_eq!(count.states, [(Badge::Busy, 2), (Badge::Idle, 1)]);
         // The group header counts the family as one service.
-        let members = m.visible_rows().into_iter().find_map(|row| match row {
-            VisibleRow::Group {
-                name: "selfdev",
-                members,
-                ..
-            } => Some(members),
-            _ => None,
-        });
-        assert_eq!(members, Some(3));
+        let members = m.visible_cards().filter(|c| c.group == "selfdev").count();
+        assert_eq!(members, 3);
         // A service with `instances n(1)` is no family: its own card is its row.
         let single = DashboardModel::seed(
             "daemon.afk",
@@ -9544,14 +9430,6 @@ mod tests {
             },
             t + secs(320),
         );
-        // A later breadcrumb on another copy writes through, and leaves the last error alone.
-        m.apply(
-            ServiceEvent::StepEntered {
-                service: "selfdev.develop.0".into(),
-                breadcrumb: "review › lint".into(),
-            },
-            t + secs(330),
-        );
         m.stamp_next_run("selfdev.develop.0", Some(t + secs(900)));
         m.stamp_next_run("selfdev.develop.2", Some(t + secs(600)));
         let row = m.row_card("selfdev.develop").unwrap();
@@ -9564,7 +9442,6 @@ mod tests {
             (t + secs(310), LastRunOutcome::Failed)
         );
         assert_eq!(row.last_error.as_deref(), Some("poll: tracker unreachable"));
-        assert_eq!(row.breadcrumb, "review › lint");
         assert_eq!(row.next_run_at, Some(t + secs(600)), "the soonest copy's");
         assert_eq!(row.badge, Badge::Idle, "every copy settled");
         // The copies keep their own counts.

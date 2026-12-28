@@ -125,8 +125,6 @@ pub(crate) const BODY_ELIDE: usize = 5;
 /// One row of a leaf's own output, indented beneath its node row.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BodyRow {
-    /// The leaf node this output belongs to, also the jump-to-log anchor.
-    pub node: u64,
     /// The leaf's continuation guides plus its own level, so the body's `▏` bar lands at
     /// the leaf's content depth.
     pub guides: Vec<Guide>,
@@ -175,17 +173,16 @@ pub(crate) fn with_bodies(
         let shown = is_leaf
             && (matches!(row.status, NodeStatus::Failed | NodeStatus::Killed)
                 || expanded.contains(&row.id));
-        let node = row.id;
+        let id = row.id;
         let guides = child_guides(&row.guides, row.connector);
         out.push(TreeVisibleRow::Node(row));
         if !shown {
             continue;
         }
         // The shared filter the scoped log pane folds too.
-        let lines: Vec<&str> = log.node_entries(node).map(|e| e.text.as_str()).collect();
+        let lines: Vec<&str> = log.node_entries(id).map(|e| e.text.as_str()).collect();
         for text in lines.iter().take(BODY_ELIDE) {
             out.push(TreeVisibleRow::Body(BodyRow {
-                node,
                 guides: guides.clone(),
                 kind: BodyKind::Line((*text).to_owned()),
             }));
@@ -193,7 +190,6 @@ pub(crate) fn with_bodies(
         let rest = lines.len().saturating_sub(BODY_ELIDE);
         if rest > 0 {
             out.push(TreeVisibleRow::Body(BodyRow {
-                node,
                 guides: guides.clone(),
                 kind: BodyKind::More(rest),
             }));
@@ -2259,8 +2255,8 @@ mod tests {
                 .map(|row| match row {
                     TreeVisibleRow::Node(n) => format!("node {}", n.id),
                     TreeVisibleRow::Body(b) => match b.kind {
-                        BodyKind::Line(text) => format!("  {}: {text}", b.node),
-                        BodyKind::More(n) => format!("  {}: +{n}", b.node),
+                        BodyKind::Line(text) => format!("  {text}"),
+                        BodyKind::More(n) => format!("  +{n}"),
                     },
                 })
                 .collect()
@@ -2280,12 +2276,12 @@ mod tests {
             )),
             [
                 "node 1",
-                "  1: 错误 0",
-                "  1: 错误 1",
-                "  1: 错误 2",
-                "  1: 错误 3",
-                "  1: 错误 4",
-                "  1: +2",
+                "  错误 0",
+                "  错误 1",
+                "  错误 2",
+                "  错误 3",
+                "  错误 4",
+                "  +2",
             ],
             "a failed leaf"
         );
@@ -2300,7 +2296,7 @@ mod tests {
             (
                 "the ok leaf expanded",
                 BTreeSet::from([2]),
-                vec!["node 1", "node 2", "  2: leaf line"],
+                vec!["node 1", "node 2", "  leaf line"],
             ),
             (
                 "the container expanded",

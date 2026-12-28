@@ -3,17 +3,17 @@
 //! keeps no ring and the run files are the only source. It reuses the live readers and folds, so
 //! there is no parallel logic. The tree reads the newest daemon generation of run dirs, up to
 //! the tree's own [`TRACE_TREE_CAPACITY`]; the log the latest run only. Both run for a busy
-//! service too: the tree's same-id `Opened` no-op and the log's [`LogSeam`](afkd_tui::LogSeam) make
-//! the overlap with the live stream fold once. A TCP client has no path, so the daemon performs
-//! this same read and serves it as backfill frames ([`served_backfill_lines`]); only who reads
-//! the file differs, so the reads sit here, below both, and the client's fold is
-//! `afkd_client::backfill`. The daemon's two boot seeds live here as well, so the daemon and a
-//! client share one definition of a run ([`is_run_node`]). Each service's seeds have one
-//! source: a `keep_runs Always` service's kept dirs, which are its whole history, and any other
-//! service's [`RunTally`] entry, the durable count the daemon keeps, since its kept dirs hold
-//! only its failures. Best-effort throughout. Every reader reads a service's runs off its
-//! [`RunBases`]: the kept `<state dir>/runs`, and the live `<temp>/afkd/runs` a run that keeps
-//! no dir of its own runs under until it ends.
+//! service too: the tree's same-id `Opened` no-op and the log's
+//! [`LogSeam`](afkd_tui::logring::LogSeam) make the overlap with the live stream fold once. A TCP
+//! client has no path, so the daemon performs this same read and serves it as backfill frames
+//! ([`served_backfill_lines`]); only who reads the file differs, so the reads sit here, below
+//! both, and the client's fold is `afkd_client::backfill`. The daemon's two boot seeds live here
+//! as well, so the daemon and a client share one definition of a run ([`is_run_node`]). Each
+//! service's seeds have one source: a `keep_runs Always` service's kept dirs, which are its
+//! whole history, and any other service's [`RunTally`] entry, the durable count the daemon
+//! keeps, since its kept dirs hold only its failures. Best-effort throughout. Every reader reads
+//! a service's runs off its [`RunBases`]: the kept `<state dir>/runs`, and the live
+//! `<temp>/afkd/runs` a run that keeps no dir of its own runs under until it ends.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

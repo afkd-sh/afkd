@@ -985,14 +985,10 @@ fn orphan_group_model() -> DashboardModel {
     model
 }
 
-/// How many services the tree rolls up under `group`'s header — read out of the *rendered*
-/// row sequence, so the number is the one the header's rollup cells fold and a group key fans
-/// over (and the one the confirm modal titles as its blast radius), not a recount.
-fn group_members(model: &DashboardModel, group: &str) -> Option<usize> {
-    model.visible_rows().into_iter().find_map(|row| match row {
-        afkd_tui::model::VisibleRow::Group { name, members, .. } if name == group => Some(members),
-        _ => None,
-    })
+/// How many services the tree rolls up under `group`'s header: the visible cards of the
+/// group, which is the set the header's rollup cells fold.
+fn group_members(model: &DashboardModel, group: &str) -> usize {
+    model.visible_cards().filter(|c| c.group == group).count()
 }
 
 fn card_names(model: &DashboardModel) -> Vec<&str> {
@@ -1013,7 +1009,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     let before = orphan_group_model();
     assert_eq!(
         group_members(&before, "gamla"),
-        Some(3),
+        3,
         "the fixture's group rolls up all three of its members"
     );
 
@@ -1064,7 +1060,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     }
     assert_eq!(
         group_members(&stop_edge, "gamla"),
-        group_members(&before, "gamla").map(|n| n - 1),
+        group_members(&before, "gamla") - 1,
         "dropping a member decrements its group's count",
     );
     assert_eq!(

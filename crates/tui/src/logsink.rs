@@ -10,13 +10,11 @@ use afkd_engine::log::{LogSink, LogStream};
 use afkd_engine::logclock::{LogClock, StampTime};
 use afkd_engine::logtext::sanitize_log_line;
 
-/// One captured log line, tagged with the service it came from and its stream.
+/// One captured log line, tagged with the service it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogLine {
     /// The service whose output this line is.
     pub service: String,
-    /// Which standard stream the line came from.
-    pub stream: LogStream,
     /// The capture time, structured so the view can render the time-only stamp and derive
     /// day markers from adjacent entries' dates.
     pub stamp: StampTime,
@@ -63,12 +61,11 @@ impl ChannelLogSink {
 
     /// Transcribes one physical line: reads the clock once, decodes lossily, trims the
     /// trailing `\r?\n`, sanitizes, and sends best-effort.
-    fn send_one(&self, stream: LogStream, chunk: &[u8], node: Option<u64>) {
+    fn send_one(&self, chunk: &[u8], node: Option<u64>) {
         let text = String::from_utf8_lossy(chunk);
         let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
         let log = LogLine {
             service: self.service.clone(),
-            stream,
             stamp: self.clock.now_local(),
             line: sanitize_log_line(trimmed),
             node,
@@ -86,14 +83,14 @@ impl LogSink for ChannelLogSink {
     }
 
     /// The node-tagged transcription, so the run-tree view can scope a leaf's output.
-    fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
+    fn write_line_tagged(&self, _stream: LogStream, line: &[u8], node: Option<u64>) {
         // `split_inclusive` yields nothing for an empty slice; send one empty line.
         if line.is_empty() {
-            self.send_one(stream, b"", node);
+            self.send_one(b"", node);
             return;
         }
         for chunk in line.split_inclusive(|&b| b == b'\n') {
-            self.send_one(stream, chunk, node);
+            self.send_one(chunk, node);
         }
     }
 }
@@ -133,8 +130,8 @@ mod tests {
     #[test]
     fn a_write_becomes_one_tagged_line_per_physical_line() {
         // (case, stream, the bytes written, the node it is tagged with → the stored texts).
-        // Every physical line carries the bound service, the stream, the clock's structured
-        // stamp and the node; its text is date-free, label-free and sanitized.
+        // Every physical line carries the bound service, the clock's structured stamp and the
+        // node; its text is date-free, label-free and sanitized.
         type Case<'a> = (&'a str, LogStream, &'a [u8], Option<u64>, Vec<&'a str>);
         let hostile = "[kanban] \x1b[31m部署\x1b[0m foo\rbar \u{202e}EVIL\u{202c}\tdone\n";
         let cases: Vec<Case<'_>> = vec![
@@ -146,7 +143,7 @@ mod tests {
                 vec!["[cargo] running 42 tests"],
             ),
             (
-                "a stderr line keeps its stream",
+                "a stderr line is captured like any other",
                 LogStream::Stderr,
                 b"[deploy_stage] oops\n",
                 None,
@@ -213,7 +210,6 @@ mod tests {
                 .into_iter()
                 .map(|line| LogLine {
                     service: "deploy_stage".into(),
-                    stream,
                     stamp: fixed(),
                     line: line.into(),
                     node,

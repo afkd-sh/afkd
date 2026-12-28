@@ -536,7 +536,6 @@ mod tests {
                 m.apply(
                     ServiceEvent::AgentFinished {
                         service: "deploy_stage".into(),
-                        turns: Some(2),
                         tokens: Some(tokens),
                         cost: Some(cost),
                     },
@@ -1096,14 +1095,14 @@ i/Esc back  ? help  q quit",
 
     /// The list's badge elapsed for `name` at `now`, if its row draws one.
     fn badge_elapsed(m: &DashboardModel, name: &str, now: Instant) -> Option<String> {
-        crate::layout::list_view(m, now, stock())
-            .rows
-            .iter()
-            .find(|r| r.name == name)
-            .and_then(|r| match &r.kind {
+        let list = crate::layout::list_view(m, now, stock());
+        let elapsed = crate::layout::named_rows(m, &list)
+            .find(|(n, _)| *n == name)
+            .and_then(|(_, r)| match &r.kind {
                 crate::layout::RowKind::Service { elapsed, .. } => elapsed.clone(),
                 _ => None,
-            })
+            });
+        elapsed
     }
 
     #[test]
@@ -1380,14 +1379,18 @@ i/Esc back  ? help  q quit",
                 m.started,
             );
             // The list's reading: the lane row's own number.
-            let row = crate::layout::list_view(&m, m.started, stock())
-                .rows
-                .into_iter()
-                .find(|r| r.name == "ops.gpu")
+            let capacity = m
+                .visible_rows()
+                .iter()
+                .find_map(|r| match r {
+                    crate::model::VisibleRow::Queue {
+                        lane: "ops.gpu",
+                        capacity,
+                        ..
+                    } => Some(*capacity),
+                    _ => None,
+                })
                 .expect("the lane row");
-            let crate::layout::RowKind::Queue { capacity, .. } = row.kind else {
-                panic!("the lane row carries its capacity");
-            };
             assert_eq!(capacity, target);
             // The info view's reading, once per member of the lane.
             let members: Vec<String> = m

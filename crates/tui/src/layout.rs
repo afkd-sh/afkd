@@ -128,10 +128,6 @@ pub struct Row {
     /// The service cell: connector, mark and name, and a family's copy count; under a group
     /// header the name is the leaf.
     pub service: String,
-    /// The fully qualified name, or a group header's package: what selection, dispatch and
-    /// every `name ==` match read, so none has to strip the composed cell back apart. Empty
-    /// for a peek.
-    pub name: String,
     /// The byte range of the displayed name inside [`service`](Self::service), computed from
     /// the composed prefix's length rather than by searching the cell, so it always lands on a
     /// char boundary and never mistakes text in the prefix for the name. The shell elides a
@@ -160,11 +156,6 @@ pub enum RowKind {
     Service {
         /// The badge this row carries.
         badge: Badge,
-        /// Whether the service was removed from the config but is still running.
-        orphan: bool,
-        /// Whether the service's definition drifted across a reload but is still running on
-        /// the old recipe.
-        stale: bool,
         /// The state's elapsed, appended to the badge: a `Busy` run's age, or the dwell in
         /// `Starting`/`Stopping`; `None` for every other badge.
         elapsed: Option<String>,
@@ -197,8 +188,6 @@ pub enum RowKind {
     /// A queue lane row, its whole composed line in the service cell. A table cell would clip
     /// it, so the shell overpaints it across the list's full width, like the peek.
     Queue {
-        /// The lane's live capacity, which `h`/`l` compute their target from.
-        capacity: u32,
         /// How many runs hold the lane, the `Held` count.
         held: usize,
         /// How many runs wait outside the lane's door, the `Waiting` count.
@@ -970,10 +959,8 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 depth,
                 collapsed,
                 last,
-                ..
             } => {
-                // Re-derived from the model by path: `VisibleRow::Group` carries only the
-                // member count.
+                // Re-derived from the model by path: `VisibleRow::Group` carries no rollup.
                 let rollup = model.group_rollup(name);
                 // Through the run tree's shared `connector_prefix`: one box-drawing
                 // implementation.
@@ -989,8 +976,6 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 Row {
                     name_range: prefix.len() + name_range.start..prefix.len() + name_range.end,
                     service: format!("{prefix}{label}"),
-                    // The package: the row's identity, what every operator key dispatches off.
-                    name: name.to_owned(),
                     // The most recent member's last-output age. A header carries no badge, so
                     // the in-flight instant only gates the blank.
                     liveness: liveness.text,
@@ -1020,8 +1005,8 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 };
                 service_row(model, card, &connector, style, now)
             }
-            // `tree_guides` already folded `depth`/`last` into `guides`.
-            VisibleRow::Peek { line, .. } => {
+            // `tree_guides` already folded the parent's position into `guides`.
+            VisibleRow::Peek { line } => {
                 // A real peek line spans the full list content width like the run tree, rail
                 // right-flushed; a table cell would clip it, so the shell overpaints it. The
                 // `None` placeholder is a plain dim-italic `empty` within the `Service` column.
@@ -1083,10 +1068,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 Row {
                     name_range,
                     service,
-                    // The lane's canonical name, never the elided spelling.
-                    name: lane.to_owned(),
                     kind: RowKind::Queue {
-                        capacity,
                         held,
                         waiting,
                         usage,
@@ -1147,8 +1129,27 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     }
 }
 
-/// How [`service_row`] spells the name in the composed cell; [`Row::name`] is qualified
-/// either way.
+/// Each drawn row of `view`, a view of `model`, beside the name of the [`VisibleRow`] at its
+/// index: a service's qualified name, a group's package or a lane's name, and empty for a row
+/// that names nothing.
+#[cfg(test)]
+pub(crate) fn named_rows<'a>(
+    model: &'a DashboardModel,
+    view: &'a ListView,
+) -> impl Iterator<Item = (&'a str, &'a Row)> {
+    model
+        .visible_rows()
+        .into_iter()
+        .map(|row| match row {
+            VisibleRow::Group { name, .. } => name,
+            VisibleRow::Service { card, .. } => card.name.as_str(),
+            VisibleRow::Queue { lane, .. } => lane,
+            VisibleRow::Peek { .. } | VisibleRow::Spacer | VisibleRow::QueuesHeader => "",
+        })
+        .zip(&view.rows)
+}
+
+/// How [`service_row`] spells the name in the composed cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NameStyle {
     /// Just the leaf, under a group header that already spells the package.
@@ -1224,7 +1225,6 @@ pub(crate) fn service_row(
     Row {
         name_range: prefix.len()..prefix.len() + name.len(),
         service,
-        name: card.name.clone(),
         trigger: card.trigger_label.clone(),
         liveness: liveness.text,
         liveness_stale: liveness.stale,
@@ -1232,8 +1232,6 @@ pub(crate) fn service_row(
         next_far: next.far,
         kind: RowKind::Service {
             badge,
-            orphan,
-            stale,
             elapsed,
             mark,
             mark_range: connector.len()..connector.len() + mark.glyph().len(),
@@ -2100,32 +2098,6 @@ mod tests {
         }
     }
 
-    /// Whether a service row carries the orphan flag (panics on a group header).
-    #[track_caller]
-    fn orphan_of(row: &Row) -> bool {
-        match row.kind {
-            RowKind::Service { orphan, .. } => orphan,
-            RowKind::Group { .. }
-            | RowKind::Peek { .. }
-            | RowKind::Spacer
-            | RowKind::QueuesHeader
-            | RowKind::Queue { .. } => panic!("row has no orphan flag"),
-        }
-    }
-
-    /// Whether a service row carries the stale flag (panics on a group header).
-    #[track_caller]
-    fn stale_of(row: &Row) -> bool {
-        match &row.kind {
-            RowKind::Service { stale, .. } => *stale,
-            RowKind::Group { .. }
-            | RowKind::Peek { .. }
-            | RowKind::Spacer
-            | RowKind::QueuesHeader
-            | RowKind::Queue { .. } => panic!("row has no stale flag"),
-        }
-    }
-
     /// The in-flight run's elapsed a service row carries on its `▶ Busy` badge — `Some` only
     /// for a live `Busy` run, `None` otherwise (panics on a group header). The datum is
     /// rendered on the badge, not folded into the `Last Activity` cell.
@@ -2181,7 +2153,6 @@ mod tests {
             spent.apply(
                 ServiceEvent::AgentFinished {
                     service: service.into(),
-                    turns: Some(1),
                     tokens: Some(tokens),
                     cost: Some(cost),
                 },
@@ -2591,14 +2562,29 @@ mod tests {
 
     /// Each row's Service cell, `| trigger` when it has one, then `= identity` — the rendered
     /// tree and the name every selection and control dispatch matches on, side by side.
-    fn cells(v: &ListView) -> Vec<String> {
-        v.rows
-            .iter()
-            .map(|r| match r.trigger.as_str() {
-                "" => format!("{} = {}", r.service, r.name),
-                trigger => format!("{} | {trigger} = {}", r.service, r.name),
+    fn cells(m: &DashboardModel, v: &ListView) -> Vec<String> {
+        named_rows(m, v)
+            .map(|(name, r)| match r.trigger.as_str() {
+                "" => format!("{} = {name}", r.service),
+                trigger => format!("{} | {trigger} = {name}", r.service),
             })
             .collect()
+    }
+
+    /// The names of `v`'s service rows, in drawn order.
+    fn drawn_services<'a>(m: &'a DashboardModel, v: &'a ListView) -> Vec<&'a str> {
+        named_rows(m, v)
+            .filter(|(_, r)| matches!(r.kind, RowKind::Service { .. }))
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// The row of `v` named `name`.
+    #[track_caller]
+    fn row_named<'a>(m: &'a DashboardModel, v: &'a ListView, name: &str) -> &'a Row {
+        named_rows(m, v)
+            .find(|(n, _)| *n == name)
+            .map_or_else(|| panic!("no row named {name}"), |(_, row)| row)
     }
 
     #[test]
@@ -2727,7 +2713,7 @@ mod tests {
             ),
         ];
         for (case, m, want) in cases {
-            assert_eq!(cells(&view(&m, m.started)), want, "{case}");
+            assert_eq!(cells(&m, &view(&m, m.started)), want, "{case}");
         }
 
         let headers: Vec<String> = switched_off
@@ -2863,10 +2849,7 @@ mod tests {
                 m.cards[busy].badge = Badge::Busy;
                 m.cards[quiet].badge = Badge::Idle;
                 let lensed = view(&m, m.started);
-                let names: Vec<&str> = service_rows(&lensed)
-                    .iter()
-                    .map(|r| r.name.as_str())
-                    .collect();
+                let names = drawn_services(&m, &lensed);
                 assert_eq!(names, survivors, "grouped={grouped}");
                 assert_eq!(lensed.service_content_width, unlensed, "grouped={grouped}");
                 assert!(lensed.service_content_width >= widest_cell(&lensed.rows));
@@ -3075,10 +3058,7 @@ mod tests {
             for depth in [Palette::Ansi, Palette::Plain, Palette::Night, Palette::Day] {
                 m.set_depth(depth);
                 let v = view(&m, m.started);
-                let row = service_rows(&v)
-                    .into_iter()
-                    .find(|r| r.name == "s1")
-                    .expect("s1");
+                let row = row_named(&m, &v, "s1");
                 let RowKind::Service {
                     mark, mark_range, ..
                 } = &row.kind
@@ -3125,14 +3105,7 @@ mod tests {
                 m.cards[card].faulted_since_arm = faulted;
             }
             let v = view(&m, m.started);
-            let cell = |name: &str| {
-                service_rows(&v)
-                    .into_iter()
-                    .find(|r| r.name == name)
-                    .expect("rendered")
-                    .service
-                    .clone()
-            };
+            let cell = |name: &str| row_named(&m, &v, name).service.clone();
             let s1 = cell("s1");
             let mark = card_mark(&m.cards[0]).glyph();
             assert!(
@@ -3185,14 +3158,15 @@ mod tests {
         let v = view(&m, now);
         let sr = service_rows(&v);
         assert_eq!(sr.len(), 3, "all three members are visible");
-        for (row, connector) in
-            sr.iter()
-                .zip([TREE_CONNECTOR_MID, TREE_CONNECTOR_MID, TREE_CONNECTOR_LAST])
-        {
+        for ((name, row), connector) in drawn_services(&m, &v).into_iter().zip(&sr).zip([
+            TREE_CONNECTOR_MID,
+            TREE_CONNECTOR_MID,
+            TREE_CONNECTOR_LAST,
+        ]) {
             let card = m
                 .cards
                 .iter()
-                .find(|c| c.name == row.name)
+                .find(|c| c.name == name)
                 .expect("every row has its card");
             let marker = reconcile_marker(card.orphan, card.stale);
             assert_eq!(
@@ -3361,21 +3335,13 @@ mod tests {
         m
     }
 
-    /// Selects the row whose `Row::name` identity is `name` (a service's qualified name, or a
-    /// group header's package) by **driving the real cursor keys**, and
-    /// returns the fresh view.
+    /// Selects the row named `name` (a service's qualified name, or a group header's package)
+    /// by **driving the real cursor keys**, and returns the fresh view.
     fn select_named(m: &mut DashboardModel, name: &str) -> ListView {
-        let idx = view(m, m.started)
-            .rows
-            .iter()
-            .position(|r| r.name == name)
-            .unwrap_or_else(|| panic!("no row named {name}"));
-        m.apply_intent(crate::model::UiIntent::SelectFirst);
-        for _ in 0..idx {
-            m.apply_intent(crate::model::UiIntent::SelectDown);
-        }
+        assert!(try_select(m, name), "no row named {name}");
         let v = view(m, m.started);
-        assert_eq!(v.rows[m.selected_index()].name, name, "cursor landed off");
+        let landed = named_rows(m, &v).nth(m.selected_index()).map(|(n, _)| n);
+        assert_eq!(landed, Some(name), "cursor landed off");
         v
     }
 
@@ -3464,7 +3430,7 @@ mod tests {
             let v = view(&m, m.started);
             let mut services = 0;
             let mut headers = 0;
-            for row in &v.rows {
+            for (name, row) in named_rows(&m, &v) {
                 let displayed = &row.service[row.name_range.clone()];
                 match row.kind {
                     RowKind::Service { .. } => {
@@ -3472,7 +3438,7 @@ mod tests {
                         let card = m
                             .cards
                             .iter()
-                            .find(|c| c.name == row.name)
+                            .find(|c| c.name == name)
                             .expect("the row's card");
                         // Flat view spells every name in full; the grouped tree spells the leaf
                         // under a header and the whole name at top level — the same
@@ -3498,7 +3464,7 @@ mod tests {
                     RowKind::Group { .. } => {
                         headers += 1;
                         assert_eq!(
-                            displayed, row.name,
+                            displayed, name,
                             "flat={flat}: the header's range addresses its package: {:?}",
                             row.service
                         );
@@ -3523,7 +3489,7 @@ mod tests {
                     // below.
                     RowKind::Queue { .. } => {
                         assert_eq!(
-                            displayed, row.name,
+                            displayed, name,
                             "flat={flat}: the lane row's range addresses its lane: {:?}",
                             row.service
                         );
@@ -3551,16 +3517,13 @@ mod tests {
                 m.apply_intent(crate::model::UiIntent::ViewToggle);
             }
             let v = view(&m, m.started);
-            let lanes = v
-                .rows
-                .iter()
-                .filter(|r| matches!(r.kind, RowKind::Queue { .. }));
+            let lanes = named_rows(&m, &v).filter(|(_, r)| matches!(r.kind, RowKind::Queue { .. }));
             let mut seen = 0;
-            for row in lanes {
+            for (name, row) in lanes {
                 seen += 1;
                 assert_eq!(
                     &row.service[row.name_range.clone()],
-                    row.name,
+                    name,
                     "flat={flat}: the lane row's range addresses its lane: {:?}",
                     row.service
                 );
@@ -3587,7 +3550,7 @@ mod tests {
     /// Seats the cursor on the row named `name` with the real cursor keys, or `false` when the
     /// board shows no such row (the lens hid it, or the flat board has no header).
     fn try_select(m: &mut DashboardModel, name: &str) -> bool {
-        let Some(idx) = view(m, m.started).rows.iter().position(|r| r.name == name) else {
+        let Some(idx) = named_rows(m, &view(m, m.started)).position(|(n, _)| n == name) else {
             return false;
         };
         m.apply_intent(crate::model::UiIntent::SelectFirst);
@@ -3717,7 +3680,7 @@ mod tests {
             "{}",
             v.footer_text()
         );
-        let names: Vec<&str> = service_rows(&v).iter().map(|r| r.name.as_str()).collect();
+        let names = drawn_services(&m, &v);
         assert_eq!(names, ["lunchbox.refine", "internal.refine", "standalone"]);
     }
 
@@ -4266,10 +4229,7 @@ mod tests {
         m.cards[0].last_activity_at = Some(t0);
         let both = |m: &DashboardModel, now: Instant| {
             let v = view(m, now);
-            let member = service_rows(&v)
-                .into_iter()
-                .find(|r| r.name == "s1")
-                .expect("s1");
+            let member = row_named(m, &v, "s1");
             (v.rows[0].liveness.clone(), member.liveness.clone())
         };
         let quiet = t0 + Duration::from_secs(884);
@@ -4341,33 +4301,39 @@ mod tests {
 
     #[test]
     fn the_reconcile_flags_ride_the_row_and_hide_while_quitting() {
-        // ADR-0028: an orphaned or staled card surfaces its flag on its own row, whatever its
-        // badge (the shell draws the marker from it), and while quitting both are suppressed
-        // so the drain frame is not cluttered with config-state hints.
+        // ADR-0028: an orphaned or staled card surfaces its marker in its own row's cell,
+        // whatever its badge, and while quitting both are suppressed so the drain frame is not
+        // cluttered with config-state hints.
         let mut m = model();
         for event in [
             ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
-            ServiceEvent::Orphaned {
-                service: "nightly_docs".into(),
-            },
             ServiceEvent::Staled {
+                service: "deploy_stage".into(),
+            },
+            ServiceEvent::Orphaned {
                 service: "nightly_docs".into(),
             },
         ] {
             m.apply(event, m.started);
         }
-        let flags = |m: &DashboardModel| -> Vec<(bool, bool)> {
+        // Each service row's `(orphan, stale)` markers, as drawn.
+        let markers = |m: &DashboardModel| -> Vec<(bool, bool)> {
             let v = view(m, m.started);
             service_rows(&v)
                 .iter()
-                .map(|r| (orphan_of(r), stale_of(r)))
+                .map(|r| {
+                    (
+                        r.service.contains(ORPHAN_MARKER),
+                        r.service.contains(STALE_MARKER),
+                    )
+                })
                 .collect()
         };
-        assert_eq!(flags(&m), [(false, false), (true, true)]);
+        assert_eq!(markers(&m), [(false, true), (true, false)]);
         m.begin_quitting(m.started);
-        assert_eq!(flags(&m), [(false, false), (false, false)]);
+        assert_eq!(markers(&m), [(false, false), (false, false)]);
     }
 
     #[test]
@@ -5280,14 +5246,14 @@ mod tests {
         let now = m.started + Duration::from_secs(250);
         for name in ["selfdev.develop", "harbour.夜間_backup"] {
             let list = list_view_stock(&m, now);
-            let list_row = list.rows.iter().find(|r| r.name == name).expect("the row");
+            let list_row = row_named(&m, &list, name).clone();
             while m.selected_card().map(|c| c.name.as_str()) != Some(name) {
                 m.apply_intent(crate::model::UiIntent::SelectDown);
             }
             m.apply_intent(crate::model::UiIntent::TreeOpen);
             let card = m.tree_card().expect("the run view's row card");
             let header = service_row(&m, card, "", NameStyle::Qualified, now);
-            assert_eq!(&header, list_row, "{name}");
+            assert_eq!(header, list_row, "{name}");
             assert!(matches!(
                 header.kind,
                 RowKind::Service {
@@ -6475,11 +6441,10 @@ mod tests {
     /// The `Queues` section's lane rows off a rendered view, each as
     /// `(lane name, the whole composed line)` — the line is the row, so there is no second
     /// field to read.
-    fn queue_cells(v: &ListView) -> Vec<(String, String)> {
-        v.rows
-            .iter()
-            .filter_map(|row| match &row.kind {
-                RowKind::Queue { .. } => Some((row.name.clone(), row.service.clone())),
+    fn queue_cells(m: &DashboardModel, v: &ListView) -> Vec<(String, String)> {
+        named_rows(m, v)
+            .filter_map(|(name, row)| match &row.kind {
+                RowKind::Queue { .. } => Some((name.to_owned(), row.service.clone())),
                 _ => None,
             })
             .collect()
@@ -6658,7 +6623,7 @@ mod tests {
             queue_header(&v),
             "Queue       Usage              Capacity   Held   Waiting"
         );
-        let lines: Vec<String> = queue_cells(&v).into_iter().map(|(_, l)| l).collect();
+        let lines: Vec<String> = queue_cells(&m, &v).into_iter().map(|(_, l)| l).collect();
         assert_eq!(
             lines,
             [
@@ -6679,7 +6644,6 @@ mod tests {
             .find(|r| matches!(r.kind, RowKind::Spacer))
             .expect("the separator row");
         assert_eq!(spacer.service, "");
-        assert_eq!(spacer.name, "");
         assert_eq!(spacer.name_range, 0..0);
         for cell in [&spacer.trigger, &spacer.liveness, &spacer.next] {
             assert!(cell.is_empty(), "the separator fills no cell: {cell:?}");
@@ -6733,7 +6697,6 @@ mod tests {
             !header.service.contains(TREE_CHEVRON_COLLAPSED)
                 && !header.service.contains(TREE_CHEVRON_EXPANDED)
         );
-        assert_eq!(header.name, "");
         assert_eq!(header.name_range, 0..0);
         for cell in [&header.trigger, &header.liveness, &header.next] {
             assert!(cell.is_empty(), "the header fills no other cell: {cell:?}");
@@ -6895,7 +6858,7 @@ mod tests {
                     col.label()
                 );
             }
-            let lanes = queue_cells(&v);
+            let lanes = queue_cells(&m, &v);
             assert_eq!(lanes.len(), 3, "{view_name}: the fixture's three lanes");
             // The lanes' own numbers, read off the model rather than hand-written, so the
             // assertion is "each cell holds this lane's value at this column", not a literal.
@@ -7044,7 +7007,7 @@ mod tests {
                     w - 7,
                     "{w} cols/{lane}: the header's last label is off its column: {header:?}"
                 );
-                let lanes = queue_cells(&v);
+                let lanes = queue_cells(&m, &v);
                 assert_eq!(lanes.len(), 3, "{w} cols/{lane}: the fixture's three lanes");
                 for (name, line) in &lanes {
                     assert!(
@@ -7121,7 +7084,7 @@ mod tests {
                     let m = queue_board_named(w, lane);
                     let v = view(&m, m.started);
                     assert_eq!(queue_header(&v), queue_header_line(cols));
-                    for (name, line) in queue_cells(&v) {
+                    for (name, line) in queue_cells(&m, &v) {
                         let want = m
                             .queue_lanes()
                             .iter()
@@ -7193,7 +7156,7 @@ mod tests {
         let w = 200;
         let lines = |m: &DashboardModel| -> (String, Vec<(String, String)>) {
             let v = view(m, m.started);
-            (queue_header(&v), queue_cells(&v))
+            (queue_header(&v), queue_cells(m, &v))
         };
         let counted = [
             QueueColumn::Capacity,
@@ -7914,7 +7877,7 @@ mod tests {
             queue_header(&v),
             "Queue    Usage              Capacity   Held   Waiting"
         );
-        let lines: Vec<String> = queue_cells(&v).into_iter().map(|(_, l)| l).collect();
+        let lines: Vec<String> = queue_cells(&m, &v).into_iter().map(|(_, l)| l).collect();
         assert_eq!(
             lines,
             [
@@ -8072,7 +8035,7 @@ mod tests {
                 "at {width}: the header"
             );
             for lane in &ansi[1..] {
-                let at = format!("{} at {width}", lane.name);
+                let at = format!("{} at {width}", &lane.service[lane.name_range.clone()]);
                 assert!(
                     lane.service.starts_with(&format!("{QUEUE_LANE_GLYPH} ")),
                     "{at}: `≡` leads: {:?}",
@@ -8104,7 +8067,7 @@ mod tests {
         // other two lanes is byte-identical afterwards. A fold over the section's widest bar
         // would move every other lane's prose five columns right.
         let mut m = stamped_queue_board();
-        let before = queue_cells(&view(&m, m.started));
+        let before = queue_cells(&m, &view(&m, m.started));
         assert_eq!(before.len(), 3, "the fixture's three lanes");
         m.apply(
             ServiceEvent::QueueCapacity {
@@ -8113,7 +8076,7 @@ mod tests {
             },
             m.started,
         );
-        let after = queue_cells(&view(&m, m.started));
+        let after = queue_cells(&m, &view(&m, m.started));
         assert_ne!(
             after[0], before[0],
             "the widened lane's own row did not move"
@@ -8139,7 +8102,7 @@ mod tests {
             },
             m.started,
         );
-        let live = queue_cells(&view(&m, m.started));
+        let live = queue_cells(&m, &view(&m, m.started));
         assert_eq!(live[2], before[2], "the untouched lane moved: {live:?}");
         // …and every lane's counts still begin at their own columns' first cells, at the
         // origins the order folds — the queue and the admission reached the pips and nothing

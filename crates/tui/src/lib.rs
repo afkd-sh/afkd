@@ -19,21 +19,15 @@ use std::sync::Arc;
 
 pub use event::{ServiceEvent, ServiceSpec};
 pub use family::FamilyCount;
-pub use infoview::InfoView;
-pub use keys::Keys;
-pub use layout::{list_view, ListView, Row};
-pub use logring::{LogRing, LogSeam, LOG_RING_CAPACITY};
+pub use logring::LOG_RING_CAPACITY;
 pub use logsink::{ChannelLogSink, LogLine};
 pub use model::{
-    config_order_rank, Badge, CardModel, ConfirmVerb, DashboardModel, Filter, HostLoad, Pane,
-    PendingConfirm, RunState, UiIntent, UiState, ViewMode, ViewState,
+    config_order_rank, Badge, CardModel, ConfirmVerb, DashboardModel, HostLoad, PendingConfirm,
+    ViewState,
 };
 pub use notice::{Ack, Notice, Refusal, Verb};
-pub use palette::Palette;
-pub use scrollbar::Scrollbar;
 pub use shell::{quitting_refuses, Control, KeyContext, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
-pub use treeview::{Connector, Guide, TreeRow};
 
 pub mod event;
 pub(crate) mod family;
@@ -61,7 +55,7 @@ pub mod treeview;
 pub(crate) const LOG_CHANNEL_CAPACITY: usize = 4096;
 
 /// Builds the log-capture channel: the [`Receiver`] the shell drains into each service's
-/// [`LogRing`], and a `sink_for(name)` closure minting each
+/// [`LogRing`](logring::LogRing), and a `sink_for(name)` closure minting each
 /// service's [`ChannelLogSink`]. A full or closed channel drops the line, never blocking a
 /// run. The clock is injected so `tui` stays free of any OS dependency.
 pub fn log_channel(

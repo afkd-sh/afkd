@@ -27,7 +27,7 @@ pub fn fold_tree(events: &[TraceEvent]) -> TraceTree {
 /// A DFS pre-order dump of every node in `tree` (from its roots, children in open order),
 /// cloned. Two structurally-identical trees yield identical vectors, so a single
 /// `assert_eq!` over these vectors compares id/parent/kind/label/detail/at/children/status/
-/// out/cost/turns/tokens for the whole tree at once.
+/// out/cost for the whole tree at once.
 #[must_use]
 pub fn all_nodes(tree: &TraceTree) -> Vec<Node> {
     let mut out = Vec::new();

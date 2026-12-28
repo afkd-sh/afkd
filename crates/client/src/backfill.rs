@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use afkd_engine::log::{LogStream, RUN_LOG_FILE};
+use afkd_engine::log::RUN_LOG_FILE;
 use afkd_engine::logtext::sanitize_log_line;
 use afkd_tui::{DashboardModel, LogLine, LOG_RING_CAPACITY};
 use afkd_wire::backfill::{tree_backfill_window, RunBases};
@@ -43,7 +43,6 @@ pub(crate) fn backfill_latest_runs(
                 texts.push(line.clone());
                 model.apply_log(LogLine {
                     service: svc.name.clone(),
-                    stream: LogStream::Stdout,
                     stamp,
                     line,
                     node: None,
@@ -216,7 +215,6 @@ mod tests {
         // lines, then the run speaks again.
         let live = |text: &str| LogLine {
             service: "web".into(),
-            stream: LogStream::Stdout,
             stamp: StampTime {
                 second: 59,
                 millis: 999,
@@ -255,7 +253,6 @@ mod tests {
         );
         model.apply_log(LogLine {
             service: "web".into(),
-            stream: LogStream::Stdout,
             stamp: stamp(),
             line: "[web] hello".into(),
             node: None,

@@ -83,10 +83,6 @@ pub struct Node {
     pub out: Option<OutSize>,
     /// The subtree's agent cost in USD, or `None`.
     pub cost: Option<f64>,
-    /// The subtree's confirmed agent turn count, or `None`.
-    pub turns: Option<u32>,
-    /// The subtree's confirmed agent token total, or `None`.
-    pub tokens: Option<u64>,
 }
 
 /// A service's folded run tree: the nodes keyed by id, and the roots in open order.
@@ -113,8 +109,7 @@ impl TraceTree {
                 elapsed_ms,
                 out,
                 cost,
-                turns,
-                tokens,
+                ..
             } => {
                 // Rule 1.
                 if !self.nodes.contains_key(&id) {
@@ -127,8 +122,6 @@ impl TraceTree {
                     node.elapsed_ms = elapsed_ms;
                     node.out = out;
                     node.cost = cost;
-                    node.turns = turns;
-                    node.tokens = tokens;
                 }
             }
             // A relabel leaves the as-opened label alone, so the replay check keeps
@@ -354,8 +347,6 @@ impl TraceTree {
                 elapsed_ms: 0,
                 out: None,
                 cost: None,
-                turns: None,
-                tokens: None,
             },
         );
         self.evict_to_capacity();

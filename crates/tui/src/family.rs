@@ -141,8 +141,8 @@ impl Family {
 }
 
 /// Folds `members` (index order, non-empty) into the family's row card: config facts are
-/// copy 0's, live facts read across the family. `last_error` and `breadcrumb` carry no
-/// timestamp to compare, so the model writes them through as each event lands.
+/// copy 0's, live facts read across the family. `last_error` carries no timestamp to
+/// compare, so the model writes it through as each event lands.
 pub(crate) fn fold_row(row: &mut CardModel, members: &[&CardModel]) {
     let Some(anchor) = members.first() else {
         return;
@@ -188,7 +188,6 @@ pub(crate) fn fold_row(row: &mut CardModel, members: &[&CardModel]) {
     row.busy_total = members.iter().map(|c| c.busy_total).sum();
     row.ok_busy_total = members.iter().map(|c| c.ok_busy_total).sum();
     row.tokens_total = members.iter().map(|c| c.tokens_total).sum();
-    row.turns_total = members.iter().map(|c| c.turns_total).sum();
     row.cost_total = members.iter().map(|c| c.cost_total).sum();
 
     row.faulted_since_arm = members.iter().any(|c| c.faulted_since_arm);

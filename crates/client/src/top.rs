@@ -732,11 +732,12 @@ fn event_repaint(event: &Event) -> Repaint {
         | Event::ServiceError { .. }
         | Event::ServiceCrashed { .. } => Repaint::Now,
         // In-progress detail; the usage stamp's cells redraw with the rest of the row anyway.
-        Event::StepEntered { .. } | Event::AgentFinished { .. } => Repaint::Coalesced,
+        Event::AgentFinished { .. } => Repaint::Coalesced,
         // Unreachable through this arm, but it shares `apply_frame`'s classifier so the two
         // cannot disagree.
         Event::ServiceNextRun { next_ms, .. } => next_run_repaint(*next_ms),
-        Event::Unknown => Repaint::None,
+        // Nothing on screen reads the step a run entered.
+        Event::StepEntered { .. } | Event::Unknown => Repaint::None,
     }
 }
 
@@ -1560,7 +1561,6 @@ pub(crate) fn seed_from_snapshot(
             // `runs - fail`.
             card.tokens_total = svc.tokens;
             card.cost_total = svc.cost;
-            card.turns_total = svc.turns;
             card.runs = svc.runs_total;
             card.fail = svc.run_failures_total;
             card.busy_total = Duration::from_millis(svc.run_time_total_ms);
@@ -1673,8 +1673,9 @@ fn badge_from_state(state: &str) -> Badge {
     }
 }
 
-/// Maps a wire [`Event`] to the [`ServiceEvent`] the model folds; an unknown one decodes to
-/// nothing, so a newer daemon's event never faults an older client.
+/// Maps a wire [`Event`] to the [`ServiceEvent`] the model folds. A step entered moves
+/// nothing on the board, and an unknown event decodes to nothing, so a newer daemon's event
+/// never faults an older client.
 fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
     Some(match event {
         Event::ServiceArmed { service } => ServiceEvent::Armed { service },
@@ -1684,13 +1685,6 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
         Event::ServiceChecking { service } => ServiceEvent::Checking { service },
         Event::ServiceCheckDone { service } => ServiceEvent::CheckDone { service },
         Event::RunStarted { service } => ServiceEvent::RunStarted { service },
-        Event::StepEntered {
-            service,
-            breadcrumb,
-        } => ServiceEvent::StepEntered {
-            service,
-            breadcrumb,
-        },
         Event::RunQueueWaiting { service, queue } => {
             ServiceEvent::RunQueueWaiting { service, queue }
         }
@@ -1713,12 +1707,11 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
         },
         Event::AgentFinished {
             service,
-            turns,
             tokens,
             cost,
+            ..
         } => ServiceEvent::AgentFinished {
             service,
-            turns,
             tokens,
             cost,
         },
@@ -1733,7 +1726,7 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
             poisoned,
         },
         // `ServiceNextRun` is stamped directly in `apply_frame`.
-        Event::ServiceNextRun { .. } | Event::Unknown => return None,
+        Event::ServiceNextRun { .. } | Event::StepEntered { .. } | Event::Unknown => return None,
     })
 }
 
@@ -1766,7 +1759,9 @@ mod tests {
 
     use super::*;
     use afkd_engine::testutil::RecordingSink;
-    use afkd_tui::UiIntent;
+    use afkd_tui::keys::Keys;
+    use afkd_tui::layout::list_view;
+    use afkd_tui::model::{RunState, UiIntent};
     use afkd_wire::proto::{
         NodeKind, NodeStatus, OutSize, ReloadOutcome, Trace, TraceEvent, TraceNode, TraceStamp,
     };
@@ -2090,7 +2085,7 @@ mod tests {
     }
 
     /// One 100 ms window of a *busy* service's wire traffic: the frames a long-running run
-    /// actually streams — a deep trace node with a wide-glyph label, a unicode breadcrumb, a
+    /// actually streams — a deep trace node with a wide-glyph label, a unicode step, a
     /// long captured log line, and the countdown re-anchor a poller re-reports each beat.
     /// This is the burst that must not force ~10 repaints a second.
     fn busy_service_burst() -> Vec<Frame> {
@@ -2314,7 +2309,7 @@ mod tests {
             "and flashes nothing"
         );
 
-        // Telemetry: the trace node, the breadcrumb, the countdown re-anchor, the usage stamp.
+        // Telemetry: the trace node, the countdown re-anchor, the usage stamp.
         let burst = busy_service_burst();
         let (trace_open, step, log, next_run, trace_close) = (
             burst[0].clone(),
@@ -2324,7 +2319,11 @@ mod tests {
             burst[4].clone(),
         );
         assert_eq!(fold(trace_open, &mut model), Repaint::Coalesced);
-        assert_eq!(fold(step, &mut model), Repaint::Coalesced);
+        assert_eq!(
+            fold(step, &mut model),
+            Repaint::None,
+            "nothing on screen reads a step"
+        );
         assert_eq!(fold(next_run, &mut model), Repaint::Coalesced);
         assert_eq!(fold(trace_close, &mut model), Repaint::Coalesced);
         assert_eq!(
@@ -2349,11 +2348,7 @@ mod tests {
             &mut model,
         );
         assert_eq!(svc(&model).trace.len(), 1, "an unknown op folds to nothing");
-        assert_eq!(
-            svc(&model).breadcrumb,
-            "build › test › 単体テスト › cargo test --workspace",
-            "the breadcrumb still folded"
-        );
+        assert_eq!(svc(&model).tokens_total, 48_000, "the usage still folded");
         // A trace for a service the client was not seeded with is dropped silently.
         fold(
             Frame::Trace(Trace {
@@ -3295,10 +3290,7 @@ mod tests {
                 false,
             ),
         );
-        assert_eq!(
-            (web.tokens_total, web.turns_total, web.runs, web.fail),
-            (20_000, 3, 659, 36)
-        );
+        assert_eq!((web.tokens_total, web.runs, web.fail), (20_000, 659, 36));
         assert!((web.cost_total - 0.05).abs() < 1e-9);
         assert_eq!(
             (web.busy_total, web.ok_busy_total),
@@ -3329,13 +3321,8 @@ mod tests {
             ),
         );
         assert_eq!(
-            (
-                worker.tokens_total,
-                worker.turns_total,
-                worker.runs,
-                worker.fail
-            ),
-            (1_000, 2, 0, 0)
+            (worker.tokens_total, worker.runs, worker.fail),
+            (1_000, 0, 0)
         );
         assert_eq!(worker.busy_total, Duration::ZERO);
         // The busy card's run is back-dated by `busy_ms`, so the graph shows it from attach.
@@ -3674,7 +3661,7 @@ mod tests {
         // A daemon draining at attach seeds `Quitting`, and the header counts the **drain's**
         // age, not this connection's, nor the 12h uptime — two anchors that must stay
         // apart.
-        let afkd_tui::RunState::Quitting { since } = model.run_state else {
+        let RunState::Quitting { since } = model.run_state else {
             panic!("expected Quitting, got {:?}", model.run_state);
         };
         assert!(
@@ -3686,11 +3673,7 @@ mod tests {
                 && model.up_since <= after.checked_sub(UPTIME).unwrap()
         );
         let keymap = Keymap::default();
-        let view = afkd_tui::list_view(
-            &model,
-            since + Duration::from_secs(5),
-            afkd_tui::Keys::from(&keymap),
-        );
+        let view = list_view(&model, since + Duration::from_secs(5), Keys::from(&keymap));
         assert_eq!(
             (view.header.elapsed.as_str(), view.header.state_word),
             ("5s", "Quitting")
@@ -3885,7 +3868,7 @@ mod tests {
     fn footer_operator_cells(model: &DashboardModel) -> Vec<(String, String, bool)> {
         let keymap = Keymap::default();
         let afkd_tui::legend::ListFooter::Badges { keys, .. } =
-            afkd_tui::list_view(model, model.started, afkd_tui::Keys::from(&keymap)).footer
+            list_view(model, model.started, Keys::from(&keymap)).footer
         else {
             panic!("the footer is the contextual badges");
         };

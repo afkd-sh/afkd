@@ -1363,7 +1363,6 @@ fn render_queue_rows(
                 usage,
                 held,
                 waiting,
-                ..
             } => Some((usage, (*held, *waiting))),
             _ => continue,
         };
@@ -3052,6 +3051,7 @@ mod tests {
 
     use super::*;
     use crate::keys::testkit::{assert_no_literal_key_survives, stock, total_rebind};
+    use crate::layout::named_rows;
     use crate::palette::SELECTION_BG;
 
     fn key(c: char) -> KeyEvent {
@@ -4421,7 +4421,12 @@ mod tests {
         let lanes = stamped_queue_board(w);
         let lane_y = LIST_TITLE_ROWS
             + 1
-            + lane_row(&list_view(&lanes, lanes.started, stock()), "ops.gpu").0 as u16;
+            + lane_row(
+                &lanes,
+                &list_view(&lanes, lanes.started, stock()),
+                "ops.gpu",
+            )
+            .0 as u16;
         for palette in [Palette::Plain, Palette::Ansi] {
             let grouped_term = render_list_buf(&grouped, w, h, palette);
             let flat_term = render_list_buf(&flat, w, h, palette);
@@ -5966,7 +5971,6 @@ mod tests {
         let row = |service: &str, kind: RowKind| Row {
             name_range: 0..service.len(),
             service: service.to_owned(),
-            name: String::new(),
             trigger: String::new(),
             liveness: String::new(),
             liveness_stale: false,
@@ -5984,8 +5988,6 @@ mod tests {
             "◇ 🪦lunchbox_report",
             RowKind::Service {
                 badge: Badge::Idle,
-                orphan: true,
-                stale: false,
                 elapsed: None,
                 mark: Mark::Parked,
                 mark_range: 0.."◇".len(),
@@ -5999,7 +6001,7 @@ mod tests {
         // A lane row keeps no `Service` cell either, however long its name.
         let board = long_lane_board(120);
         let view = list_view(&board, board.started, stock());
-        let (_, lane) = lane_row(&view, "ops.an-extremely-long-lane-name-indeed-yes");
+        let (_, lane) = lane_row(&board, &view, "ops.an-extremely-long-lane-name-indeed-yes");
         assert_eq!(service_cell_content_width(lane), 0);
     }
 
@@ -8323,10 +8325,8 @@ mod tests {
             assert_cells(buf, (x, header_y), 1, muted, none, "a column header");
         }
         let cells_of = |name: &str| {
-            let found = view
-                .rows
-                .iter()
-                .find(|row| row.name == name)
+            let (_, found) = named_rows(&board, &view)
+                .find(|(n, _)| *n == name)
                 .expect("the row");
             (
                 found.liveness.clone(),
@@ -8439,11 +8439,7 @@ mod tests {
         assert_cells(buf, (col(y, "╎"), y), 1, faint, none, "the fence");
         assert_cells(buf, (col(y, "◇"), y), 1, pre_run, none, "the waiting run");
         let count_col = |y: u16, name: &str, pick: fn(&UsageRanges) -> Range<usize>| {
-            let lane = view
-                .rows
-                .iter()
-                .find(|row| row.name == name && matches!(row.kind, RowKind::Queue { .. }))
-                .expect("the lane row");
+            let (_, lane) = lane_row(&board, &view, name);
             let range = pick(lane_usage(lane));
             let x = lane.service[..range.start].width() as u16;
             assert_eq!(
@@ -9642,7 +9638,6 @@ mod tests {
         // behind the dim `▏` body bar — the whole point of the view.
         use crate::logsink::LogLine;
         use crate::model::{CardModel, DashboardModel, UiIntent};
-        use afkd_engine::log::LogStream;
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{
             NodeKind, NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode,
@@ -9678,7 +9673,6 @@ mod tests {
         m.apply_trace("svc", open(2, Some(1), NodeKind::Cmd, "false"));
         m.apply_log(LogLine {
             service: "svc".into(),
-            stream: LogStream::Stderr,
             stamp,
             line: "thread panicked at ConnectionRefused — 接続拒否".into(),
             node: Some(2),
@@ -10424,7 +10418,6 @@ mod tests {
         m.apply(
             ServiceEvent::AgentFinished {
                 service: "deploy_stage".into(),
-                turns: Some(3),
                 tokens: Some(15_800_000),
                 cost: Some(25.33),
             },
@@ -10499,10 +10492,8 @@ mod tests {
                 assert_eq!(x, 0, "the `{name}` row opens at column 0 at {w} cols");
                 // …and what it opens *on* is that row's own mark, read off the model's row
                 // rather than typed in — the buffer tied to what `list_view` composed.
-                let row = view
-                    .rows
-                    .iter()
-                    .find(|r| r.name == name)
+                let (_, row) = named_rows(&m, &view)
+                    .find(|(n, _)| *n == name)
                     .expect("the fixture's row");
                 assert_eq!(
                     painted,
@@ -10833,7 +10824,6 @@ mod tests {
         let view = LogView {
             lines: (0..body_h).map(|i| format!("line {i}")).collect(),
             scrollbar: Some(Scrollbar {
-                track_len: body_h,
                 thumb_start: 3,
                 thumb_len: 4,
             }),
@@ -11053,7 +11043,6 @@ mod tests {
     /// streaming multi-line log for one busy service, opened in the run view showing `focus`.
     fn split_fixture(focus: Pane) -> DashboardModel {
         use crate::logsink::LogLine;
-        use afkd_engine::log::LogStream;
         use afkd_engine::trace::NodeKind::{Cmd, Workflow};
         // A three-node tree (a root workflow + two command children) — the run tree the tree
         // pane shows.
@@ -11074,7 +11063,6 @@ mod tests {
         for i in 0..40u32 {
             m.apply_log(LogLine {
                 service: "svc".into(),
-                stream: LogStream::Stdout,
                 stamp: tree_stamp(),
                 line: format!("compiling crate №{i} — 宽字符 output that runs wide {i}"),
                 node: Some(2),
@@ -11858,12 +11846,14 @@ mod tests {
     /// The row index and row of `lane`'s **lane** row in `view` — matched by identity **and**
     /// kind, never `row_index_of`, whose `service.contains` would land on the `ops.gpu-render`
     /// *service* row first.
-    fn lane_row<'v>(view: &'v ListView, lane: &str) -> (usize, &'v Row) {
-        view.rows
-            .iter()
+    fn lane_row<'v>(model: &'v DashboardModel, view: &'v ListView, lane: &str) -> (usize, &'v Row) {
+        named_rows(model, view)
             .enumerate()
-            .find(|(_, r)| r.name == lane && matches!(r.kind, RowKind::Queue { .. }))
-            .unwrap_or_else(|| panic!("the `{lane}` lane row"))
+            .find(|(_, (n, r))| *n == lane && matches!(r.kind, RowKind::Queue { .. }))
+            .map_or_else(
+                || panic!("the `{lane}` lane row"),
+                |(at, (_, row))| (at, row),
+            )
     }
 
     /// The [`UsageRanges`] a lane row carries, for a test that has already matched its kind.
@@ -12026,7 +12016,7 @@ mod tests {
                 .find(|l| l.lane == lane)
                 .map(|l| (l.capacity, l.held));
             assert_eq!(fold, Some((capacity, holders)), "{at}: the fixture's fold");
-            let d = lane_row(&list_view(&m, m.started, stock()), lane).0;
+            let d = lane_row(&m, &list_view(&m, m.started, stock()), lane).0;
             if selected {
                 m.select_index(d);
             }
@@ -12232,7 +12222,7 @@ mod tests {
                 }
                 crate::model::testkit::set_lane(&mut m, "ops.gpu", 3, held, 0);
                 let view = list_view(&stamped_depth(&m, palette), m.started, stock());
-                let d = lane_row(&view, "ops.gpu").0;
+                let d = lane_row(&m, &view, "ops.gpu").0;
                 if selected {
                     m.select_index(d);
                 }
@@ -12243,11 +12233,9 @@ mod tests {
                 let model = board(held, selected);
                 // Each palette lays its own view: the 24-bit lead is one cell narrower.
                 let view = list_view(&stamped_depth(&model, palette), model.started, stock());
-                let (lane_at, row) = lane_row(&view, "ops.gpu");
-                let lonely = view
-                    .rows
-                    .iter()
-                    .position(|r| r.name == "lonely")
+                let (lane_at, row) = lane_row(&model, &view, "ops.gpu");
+                let lonely = named_rows(&model, &view)
+                    .position(|(n, _)| n == "lonely")
                     .expect("the `lonely` row");
                 assert_eq!(view.selected == Some(lane_at), selected, "{at}: the cursor");
                 assert_ne!(view.selected, Some(lonely), "{at}: the cursor is on lonely");
