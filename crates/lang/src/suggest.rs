@@ -44,7 +44,7 @@ pub fn nearest<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
 /// extends another with a suffix is a slip [`nearest`] alone misses, since `map_all` is
 /// four edits from `map` and from `all`.
 #[must_use]
-pub fn find_name<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
+pub(crate) fn find_name<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
     if input.is_empty() {
         return None;
     }

@@ -189,16 +189,6 @@ impl Program {
         &self.sources[id.0]
     }
 
-    /// Every diagnostic in the §18.1 text form, back to back.
-    #[cfg(any(test, feature = "testutil"))]
-    #[must_use]
-    pub fn render_diagnostics(&self) -> String {
-        self.diagnostics
-            .iter()
-            .map(|d| d.diagnostic.render(self.source(d.file)))
-            .collect()
-    }
-
     /// Whether any diagnostic is an error, so the config does not load.
     #[must_use]
     pub fn has_errors(&self) -> bool {

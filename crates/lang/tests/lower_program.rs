@@ -653,10 +653,7 @@ fn a_wide_program_lowers() {
         .map(|q| (q.name.as_str(), q.capacity))
         .collect();
     assert_eq!(queues, [("heavy", 2), ("light", 1)]);
-    assert_eq!(
-        after.runs_dir.as_ref().map(|r| r.value.as_str()),
-        Some("/var/lib/afkd/runs")
-    );
+    assert_eq!(after.runs_dir.as_deref(), Some("/var/lib/afkd/runs"));
 
     // The vendor spellings §20.2 renames: every claude `permission_mode` word, and the
     // tool lists' keys.
@@ -776,17 +773,14 @@ fn package_identities_name_the_model() {
         Some("shared.develop")
     );
     assert_eq!(config.queues[0].name, "shared.develop");
-    assert_eq!(config.queues[0].namespace, "shared");
     assert_eq!(config.queues[0].capacity, 3);
     assert_eq!(config.workflows[0].name, "apps.build");
-    assert_eq!(config.workflows[0].namespace, "apps");
 }
 
 #[test]
 fn local_definitions_lower_under_their_hidden_identities() {
     // A local agent, sandbox and proc (reference §5.4) are ordinary items of the model,
-    // named `<owner>::<name>` in the owner's namespace; the daemon's services are only
-    // the top-level one.
+    // named `<owner>::<name>`; the daemon's services are only the top-level one.
     let dir = tempfile::tempdir().expect("a temp dir");
     let write = |path: &str, text: &str| {
         let path = dir.path().join(path);
@@ -834,27 +828,12 @@ site :: service(interval) {
     );
     let config = lower_dir(dir.path(), &[])
         .unwrap_or_else(|errors| panic!("the program did not lower:\n{errors}"));
-    let agents: Vec<(&str, &str)> = config
-        .agents
-        .iter()
-        .map(|a| (a.name.as_str(), a.namespace.as_str()))
-        .collect();
-    assert_eq!(agents, [("apps.review::critic", "apps")]);
-    let sandboxes: Vec<(&str, &str)> = config
-        .sandboxes
-        .iter()
-        .map(|s| (s.name.as_str(), s.namespace.as_str()))
-        .collect();
-    assert_eq!(sandboxes, [("apps.review::work_jail", "apps")]);
-    let workflows: Vec<(&str, &str)> = config
-        .workflows
-        .iter()
-        .map(|w| (w.name.as_str(), w.namespace.as_str()))
-        .collect();
-    assert_eq!(
-        workflows,
-        [("apps.review::helper", "apps"), ("apps.review", "apps")]
-    );
+    let agents: Vec<&str> = config.agents.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(agents, ["apps.review::critic"]);
+    let sandboxes: Vec<&str> = config.sandboxes.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(sandboxes, ["apps.review::work_jail"]);
+    let workflows: Vec<&str> = config.workflows.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(workflows, ["apps.review::helper", "apps.review"]);
     let services: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(services, ["apps.site"]);
 }

@@ -2641,7 +2641,6 @@ mod tests {
         assert_eq!(copy.on_trigger, base.on_trigger);
         assert_eq!(copy.init, base.init);
         assert_eq!(copy.cleanup, base.cleanup);
-        assert_eq!(copy.line, base.line);
         assert_eq!(copy.root, base.root);
         assert_eq!(copy.env.len(), base.env.len());
     }

@@ -18,8 +18,8 @@ use crate::env::SCRATCH_BIND;
 use crate::ir::{self, Kind};
 use crate::model::{
     each_copies, instance_name, Agent, BindSetting, Config, Copies, EnvBinding, Instances,
-    PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service,
-    Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_QUEUE_WEIGHT,
+    PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef, Sandbox, Service, Trigger, TriggerHook,
+    Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_QUEUE_WEIGHT,
 };
 use crate::resolve::is_main_identity;
 use crate::schema;
@@ -123,14 +123,12 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
         sandboxes: program
             .sandboxes
             .iter()
-            .enumerate()
-            .map(|(order, sandbox)| lowering.sandbox(sandbox, order))
+            .map(|sandbox| lowering.sandbox(sandbox))
             .collect(),
         queues: program
             .queues
             .iter()
-            .enumerate()
-            .map(|(order, queue)| lowering.queue(queue, order))
+            .map(|queue| lowering.queue(queue))
             .collect(),
         companions: program.companions.iter().map(lower_plugin_config).collect(),
         provider_configs: program
@@ -236,8 +234,7 @@ pub fn agent_for_call(
 /// placement narrows to the count of the pattern the machine's name matches. No count is
 /// injected: a `hash % COUNT` shard cannot be sound over a pool whose size changes. The
 /// name is fixed here, by the largest entry (an N, or a list's length), rather than by the
-/// machine the service lands on. Every copy keeps the authored `line`, so all copies go
-/// stale on reload together.
+/// machine the service lands on.
 ///
 /// An `each(LIST)` is one service per string, by [`each_copies`], no pool: a fixed copy
 /// each, which a joined machine places as it does a single service. Under `on`, the service
@@ -291,7 +288,6 @@ fn expand_instances(
             svc.env.push(EnvBinding {
                 name: ENV_INSTANCE.to_owned(),
                 value: "0".to_owned(),
-                line: svc.line,
             });
         }
         if named {
@@ -327,7 +323,7 @@ fn kind_key(kind: &Kind) -> String {
     }
 }
 
-/// A definition's namespace: its package, or none for `main` (§3.6, §20.3).
+/// The namespace a service is grouped under: its package, or none for `main` (§3.6, §20.3).
 fn namespace(origin: &ir::Origin) -> String {
     if origin.package == "main" {
         String::new()
@@ -345,8 +341,6 @@ fn slot_code(code: &ir::Code) -> Option<Arc<ir::Code>> {
 fn lower_proc(proc: &ir::Proc) -> Workflow {
     Workflow {
         name: proc.origin.identity.clone(),
-        namespace: namespace(&proc.origin),
-        line: proc.origin.line,
         code: Arc::new(proc.code.clone()),
         tools: proc.tools.clone(),
     }
@@ -661,7 +655,7 @@ impl Lowering {
         Some(place)
     }
 
-    fn queue(&mut self, queue: &ir::Queue, order: usize) -> Queue {
+    fn queue(&mut self, queue: &ir::Queue) -> Queue {
         let origin = &queue.origin;
         let mut capacity = 1;
         for setting in &queue.settings.entries {
@@ -679,15 +673,11 @@ impl Lowering {
         }
         Queue {
             name: origin.identity.clone(),
-            namespace: namespace(origin),
             capacity,
-            line: origin.line,
-            file: origin.file.clone(),
-            order,
         }
     }
 
-    fn sandbox(&mut self, sandbox: &ir::Sandbox, order: usize) -> Sandbox {
+    fn sandbox(&mut self, sandbox: &ir::Sandbox) -> Sandbox {
         let origin = &sandbox.origin;
         let policy = self.tree(
             &origin.file,
@@ -697,11 +687,7 @@ impl Lowering {
         );
         Sandbox {
             name: origin.identity.clone(),
-            namespace: namespace(origin),
-            line: origin.line,
-            file: origin.file.clone(),
             policy: bind_scratch(&policy, origin.line),
-            order,
         }
     }
 
@@ -762,7 +748,6 @@ impl Lowering {
         Agent {
             name: origin.identity.clone(),
             configuration: None,
-            namespace: namespace(origin),
             line: origin.line,
             file: origin.file.clone(),
             worker_kind,
@@ -852,8 +837,6 @@ impl Lowering {
         let mut lowered = Service {
             name: origin.identity.clone(),
             configuration: None,
-            line: origin.line,
-            file: origin.file.clone(),
             root: PathBuf::from("."),
             trigger: Trigger {
                 kind: kind.clone(),
@@ -964,14 +947,13 @@ impl Lowering {
                 Some(EnvBinding {
                     name: name.clone(),
                     value,
-                    line: at.line,
                 })
             })
             .collect()
     }
 
     /// The `daemon` block (§17.1) as the model's `runs_dir` and `bind { listen; password }`.
-    fn daemon(&mut self, daemon: &ir::Daemon) -> (Option<RunsDirSetting>, Option<BindSetting>) {
+    fn daemon(&mut self, daemon: &ir::Daemon) -> (Option<String>, Option<BindSetting>) {
         let mut runs_dir = None;
         let mut bind = Vec::new();
         let mut password_none = false;
@@ -981,14 +963,7 @@ impl Lowering {
                 line: setting.line,
             };
             match (setting.key.as_str(), &setting.value) {
-                ("runs_dir", value) => {
-                    runs_dir = self
-                        .text(at, "runs_dir", value)
-                        .map(|value| RunsDirSetting {
-                            value,
-                            line: setting.line,
-                        });
-                }
+                ("runs_dir", value) => runs_dir = self.text(at, "runs_dir", value),
                 // A `nil` password is `password nil`: the endpoint is open, and no `password`
                 // entry is kept, so nothing downstream can mistake the sentinel.
                 ("password", ir::SettingValue::Value(Value::Nil)) => {
@@ -1566,40 +1541,22 @@ mod tests {
     }
 
     #[test]
-    fn a_definition_carries_the_file_it_was_declared_in() {
-        let service_src = |name: &str| {
-            format!(
-                "{name} :: service(interval) {{\n  every 1m\n  on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
-            )
-        };
-        let root = format!(
-            "import \"afkd\"; import \"svc:interval\"; import \"ai:claude\"; import \"workers\"\n\n\
-             lead :: agent(claude) {{ model \"opus\" }}\n\n{}",
-            service_src("watch")
-        );
-        let package = format!(
-            "import \"afkd\"; import \"svc:interval\"; import \"ai:claude\"\n\n\
-             helper :: agent(claude) {{ model \"sonnet\" }}\n\n{}",
-            service_src("batch")
-        );
+    fn an_agent_carries_the_file_it_was_declared_in() {
         let config = crate::testload::config(&[
-            ("daemon.afk", root.as_str()),
-            ("workers/workers.afk", package.as_str()),
+            (
+                "daemon.afk",
+                "import \"ai:claude\"; import \"workers\"\n\nlead :: agent(claude) { model \"opus\" }\n",
+            ),
+            (
+                "workers/workers.afk",
+                "import \"ai:claude\"\n\nhelper :: agent(claude) { model \"sonnet\" }\n",
+            ),
         ]);
         let agent_file = |name: &str| {
             let agent = config.agents.iter().find(|a| a.name == name);
             agent.unwrap_or_else(|| panic!("agent {name}")).file.clone()
         };
-        let service_file = |name: &str| {
-            let service = config.services.iter().find(|s| s.name == name);
-            service
-                .unwrap_or_else(|| panic!("service {name}"))
-                .file
-                .clone()
-        };
         assert!(agent_file("lead").ends_with("daemon.afk"));
-        assert!(service_file("watch").ends_with("daemon.afk"));
         assert!(agent_file("workers.helper").ends_with("workers/workers.afk"));
-        assert!(service_file("workers.batch").ends_with("workers/workers.afk"));
     }
 }

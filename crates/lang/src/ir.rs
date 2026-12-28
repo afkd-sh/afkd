@@ -281,18 +281,6 @@ pub struct Settings {
     pub entries: Vec<Setting>,
 }
 
-#[cfg(any(test, feature = "testutil"))]
-impl Settings {
-    /// The value of the setting `key`, if it was written.
-    #[must_use]
-    pub fn get(&self, key: &str) -> Option<&SettingValue> {
-        self.entries
-            .iter()
-            .find(|setting| setting.key == key)
-            .map(|setting| &setting.value)
-    }
-}
-
 /// `key value`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setting {

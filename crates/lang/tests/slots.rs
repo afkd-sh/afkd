@@ -5,7 +5,7 @@
 use afkd_lang::ir::SettingValue;
 use afkd_lang::Value;
 
-use crate::support::{build_ir, config_dir};
+use crate::support::{build_ir, config_dir, SettingsGet as _};
 
 /// The case whose jail lists the run's scratch dir in both of its binds.
 const SCRATCH_DIR: &str =

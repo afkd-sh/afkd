@@ -1026,9 +1026,18 @@ fn a_piece_is_cut_where_a_token_or_its_role_ends() {
         ]
     );
     assert_eq!(highlight(""), Vec::<(Span, Role)>::new());
-    let names: Vec<&str> = Role::ALL.iter().map(|role| role.as_str()).collect();
+    let roles = [
+        Role::Aside,
+        Role::Structure,
+        Role::Identity,
+        Role::String,
+        Role::Literal,
+        Role::Deferred,
+        Role::Operator,
+        Role::Plain,
+    ];
     assert_eq!(
-        names,
+        roles.map(Role::as_str),
         [
             "aside",
             "structure",

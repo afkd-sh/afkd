@@ -30,19 +30,19 @@ pub struct SettingsEntry {
     #[strip_spans(span)]
     pub line: usize,
     /// The inline value, if any.
+    #[strip_spans(keep)]
     pub value: Option<SettingsValue>,
     /// The nested block, if any.
     pub block: Option<SettingsTree>,
 }
 
 /// The inline value of a [`SettingsEntry`]: one atom is a scalar, many are a list.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SettingsValue {
     /// A key with one inline atom: `board "https://…"`, `model opus`.
-    // Span-free: an opaque scalar atom, kept wherever it was written.
-    Scalar(#[strip_spans(keep)] String),
+    Scalar(String),
     /// A key with many space-separated atoms: `skills code/review git/commit`.
-    List(#[strip_spans(keep)] Vec<String>),
+    List(Vec<String>),
     /// A plugin's optional setting, or a field of its struct, set to `nil` (reference §13.6),
     /// which its plugin is sent as `null`.
     Nil,
@@ -265,7 +265,7 @@ impl SettingsTree {
         out
     }
 
-    /// A boolean prop: absent is `false`, a scalar is parsed by [`parse_bool`], anything else
+    /// A boolean prop: absent is `false`, a scalar reads `true` or `false`, anything else
     /// is a "not a boolean" [`SettingsError`].
     ///
     /// # Errors
@@ -278,10 +278,7 @@ impl SettingsTree {
                 Some(SettingsValue::Scalar(s)) => parse_bool(s).ok_or_else(|| SettingsError {
                     key: key.to_owned(),
                     line: entry.line,
-                    problem: format!(
-                        "setting `{key}` is not a boolean \
-                         (try yes/no, true/false, 1/0, on/off): `{s}`"
-                    ),
+                    problem: format!("setting `{key}` is not a boolean (try true/false): `{s}`"),
                 }),
                 _ => Err(SettingsError {
                     key: key.to_owned(),
@@ -370,12 +367,12 @@ impl SettingsTree {
     }
 }
 
-/// Parses a boolean prop value: `yes`/`true`/`1`/`on` or `no`/`false`/`0`/`off`, else
-/// `None`. Case-sensitive, as strict as the duration literals.
-pub(crate) fn parse_bool(s: &str) -> Option<bool> {
+/// Parses a boolean prop value: `true` or `false`, else `None`. Case-sensitive, as strict
+/// as the duration literals.
+fn parse_bool(s: &str) -> Option<bool> {
     match s {
-        "yes" | "true" | "1" | "on" => Some(true),
-        "no" | "false" | "0" | "off" => Some(false),
+        "true" => Some(true),
+        "false" => Some(false),
         _ => None,
     }
 }
@@ -581,16 +578,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_bool_accepts_every_token_and_rejects_others() {
-        // Every accepted true/false token parses to the right value.
-        for t in ["yes", "true", "1", "on"] {
-            assert_eq!(parse_bool(t), Some(true), "{t}");
-        }
-        for t in ["no", "false", "0", "off"] {
-            assert_eq!(parse_bool(t), Some(false), "{t}");
-        }
+    fn parse_bool_reads_only_true_and_false() {
+        assert_eq!(parse_bool("true"), Some(true));
+        assert_eq!(parse_bool("false"), Some(false));
         // Anything else is not a boolean.
-        for t in ["maybe", "True", "YES", "2", "", "onoff"] {
+        for t in ["yes", "1", "on", "no", "0", "off", "maybe", "True", ""] {
             assert_eq!(parse_bool(t), None, "{t}");
         }
     }
@@ -601,7 +593,7 @@ mod tests {
         // bad value or a non-scalar shape ⇒ a SettingsError.
         let t = tree(vec![
             ("force", Some(SettingsValue::Scalar("true".into()))),
-            ("recurse", Some(SettingsValue::Scalar("off".into()))),
+            ("recurse", Some(SettingsValue::Scalar("false".into()))),
             ("bad", Some(SettingsValue::Scalar("maybe".into()))),
             ("flag", None),
         ]);
@@ -609,7 +601,10 @@ mod tests {
         assert!(t.bool("force").unwrap());
         assert!(!t.bool("recurse").unwrap());
         let err = t.bool("bad").unwrap_err();
-        assert!(err.problem.contains("not a boolean"), "{}", err.problem);
+        assert_eq!(
+            err.problem,
+            "setting `bad` is not a boolean (try true/false): `maybe`"
+        );
         assert_eq!(err.key, "bad");
         // A value-less flag is not a scalar boolean.
         assert!(t.bool("flag").is_err());

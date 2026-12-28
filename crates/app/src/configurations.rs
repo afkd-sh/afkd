@@ -374,7 +374,6 @@ mod tests {
     use afkd_engine::queue::QueueRegistry;
     use afkd_engine::report::Reporter;
     use afkd_engine::supervisor::{Shutdown, Supervisor};
-    use afkd_lang::RunsDirSetting;
     use afkd_system::cgroup::MemoryCeilings;
     use afkd_system::SignalListener;
 
@@ -544,10 +543,7 @@ kick :: service(manual) {
             assert!(admitted.faults.is_empty(), "{:?}", admitted.faults);
             let mut config = admitted.config;
             // The run dirs land in the temp home, as a joined daemon's land in its state dir.
-            config.runs_dir = Some(RunsDirSetting {
-                value: home.path().join(RUNS_LEAF).display().to_string(),
-                line: 0,
-            });
+            config.runs_dir = Some(home.path().join(RUNS_LEAF).display().to_string());
             let reporter = Arc::new(HeadlessReporter::new(
                 Arc::new(InterruptInbox::new()),
                 Arc::new(SignalListener::install().expect("install")),

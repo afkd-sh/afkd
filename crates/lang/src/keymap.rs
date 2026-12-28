@@ -128,21 +128,12 @@ pub struct KeyChord {
     pub key: KeyToken,
 }
 
-/// Why [`parse_chord`] rejected an atom.
-enum ChordError {
-    /// A quoted atom containing a space (`"g g"`), a sequence.
-    Sequence,
-    /// A `ctrl-` chord whose key is an uppercase ASCII letter (`ctrl-U`).
-    CtrlUppercase,
-    /// Not a named key, single printable char, or `ctrl-<key>` chord.
-    Unknown,
-}
-
 /// Parses one binding atom into a [`KeyChord`]: an optional `ctrl-` prefix, then a named
-/// key or one ASCII-printable char.
-fn parse_chord(atom: &str) -> Result<KeyChord, ChordError> {
+/// key or one ASCII-printable char. `None` for anything else, a sequence (`"g g"`) and a
+/// `ctrl-` chord of an uppercase letter included.
+fn parse_chord(atom: &str) -> Option<KeyChord> {
     if atom.chars().any(char::is_whitespace) {
-        return Err(ChordError::Sequence);
+        return None;
     }
     let (ctrl, rest) = match atom.strip_prefix("ctrl-") {
         Some(rest) => (true, rest),
@@ -150,24 +141,23 @@ fn parse_chord(atom: &str) -> Result<KeyChord, ChordError> {
     };
     let key = parse_key_token(rest)?;
     // `ctrl-U` is Ctrl+Shift+u, which no terminal tells from Ctrl+u, so no keystroke
-    // can match it. Checked after the token maps, so `ctrl-nope` still reports
-    // unknown, and only for letters, which alone carry case.
+    // can match it. Only letters carry case.
     if ctrl && matches!(key, KeyToken::Char(c) if c.is_ascii_uppercase()) {
-        return Err(ChordError::CtrlUppercase);
+        return None;
     }
-    Ok(KeyChord { ctrl, key })
+    Some(KeyChord { ctrl, key })
 }
 
 /// Maps the key part of an atom (after any `ctrl-` prefix) to a [`KeyToken`]: a
-/// named key first, else a lone ASCII-printable char, else unknown.
-fn parse_key_token(s: &str) -> Result<KeyToken, ChordError> {
+/// named key first, else a lone ASCII-printable char, else `None`.
+fn parse_key_token(s: &str) -> Option<KeyToken> {
     if let Some(named) = NamedKey::from_token(s) {
-        return Ok(KeyToken::Named(named));
+        return Some(KeyToken::Named(named));
     }
     let mut chars = s.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) if c.is_ascii_graphic() => Ok(KeyToken::Char(c)),
-        _ => Err(ChordError::Unknown),
+        (Some(c), None) if c.is_ascii_graphic() => Some(KeyToken::Char(c)),
+        _ => None,
     }
 }
 
@@ -251,7 +241,7 @@ impl Default for Keymap {
             let chords: Vec<KeyChord> = binding
                 .split_whitespace()
                 .map(|atom| {
-                    parse_chord(atom).unwrap_or_else(|_| {
+                    parse_chord(atom).unwrap_or_else(|| {
                         panic!("DEFAULT_KEYS binding `{binding}` has an unparseable atom `{atom}`")
                     })
                 })
@@ -307,7 +297,7 @@ impl Keymap {
                 .unwrap_or_else(|| panic!("{scope:?} has no action `{action}`"));
             let chords = atoms
                 .iter()
-                .map(|atom| parse_chord(atom).unwrap_or_else(|_| panic!("`{atom}` is not a chord")))
+                .map(|atom| parse_chord(atom).unwrap_or_else(|| panic!("`{atom}` is not a chord")))
                 .collect();
             keymap.bindings.insert((scope, action), chords);
         }
@@ -334,7 +324,7 @@ mod tests {
 
     /// Builds a chord for terse assertions: `chord("k")`, `chord("ctrl-u")`, `chord("enter")`.
     fn chord(atom: &str) -> KeyChord {
-        parse_chord(atom).unwrap_or_else(|_| panic!("`{atom}` is a valid chord"))
+        parse_chord(atom).unwrap_or_else(|| panic!("`{atom}` is a valid chord"))
     }
 
     /// The default keymap round-trips the whole `DEFAULT_KEYS` table: every
@@ -433,19 +423,20 @@ mod tests {
             }
         );
         // A non-ASCII printable char is not a valid single-char key.
-        assert!(matches!(parse_chord("£"), Err(ChordError::Unknown)));
+        assert_eq!(parse_chord("£"), None);
         // A bareword that is neither a named key nor a single char.
-        assert!(matches!(parse_chord("nope"), Err(ChordError::Unknown)));
-        assert!(matches!(parse_chord("ctrl-nope"), Err(ChordError::Unknown)));
+        assert_eq!(parse_chord("nope"), None);
+        assert_eq!(parse_chord("ctrl-nope"), None);
         // A space-containing atom is a (deferred) sequence.
-        assert!(matches!(parse_chord("g g"), Err(ChordError::Sequence)));
+        assert_eq!(parse_chord("g g"), None);
 
         // A `ctrl-` chord naming an uppercase letter is unpressable — the terminal
         // sends Ctrl+Shift+u as the byte it sends for Ctrl+u — so it is refused,
         // rather than silently lowered onto the working chord beside it.
         for atom in ["ctrl-U", "ctrl-Q", "ctrl-C", "ctrl-Z"] {
-            assert!(
-                matches!(parse_chord(atom), Err(ChordError::CtrlUppercase)),
+            assert_eq!(
+                parse_chord(atom),
+                None,
                 "`{atom}` should be refused as an unpressable chord"
             );
         }
@@ -455,7 +446,7 @@ mod tests {
         for atom in ["ctrl-u", "ctrl-c", "ctrl-r", "ctrl-x", "ctrl-?", "ctrl-1"] {
             let rest = atom.strip_prefix("ctrl-").unwrap();
             assert_eq!(
-                parse_chord(atom).ok(),
+                parse_chord(atom),
                 Some(KeyChord {
                     ctrl: true,
                     key: KeyToken::Char(rest.chars().next().unwrap()),
@@ -472,10 +463,7 @@ mod tests {
         );
         // A named key needs no case guard of its own: `NamedKey::from_token` matches
         // lowercase words only, so `ctrl-Enter` was already an unknown token.
-        assert!(matches!(
-            parse_chord("ctrl-Enter"),
-            Err(ChordError::Unknown)
-        ));
+        assert_eq!(parse_chord("ctrl-Enter"), None);
         // A bare uppercase char is a different physical key, not a modifier spelling —
         // it stays legal.
         assert_eq!(

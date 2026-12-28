@@ -6686,11 +6686,7 @@ mod tests {
         // whose snapshot read a table the last broadcast did not carry.
         let declared = |name: &str, capacity| afkd_lang::Queue {
             name: name.to_owned(),
-            namespace: String::new(),
             capacity,
-            line: 1,
-            file: PathBuf::new(),
-            order: 0,
         };
         let lane = |name: &str, capacity, held, waiting| LaneState {
             name: name.to_owned(),
@@ -7436,11 +7432,7 @@ mod tests {
         // hears no `Lanes` frame for it. A daemon with no registry says so.
         let declared = afkd_lang::Queue {
             name: "ops.heavy".to_owned(),
-            namespace: String::new(),
             capacity: 1,
-            line: 1,
-            file: PathBuf::new(),
-            order: 0,
         };
         let queues = QueueRegistry::new();
         queues.apply_capacity(&[declared]);

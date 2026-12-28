@@ -9,9 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use afkd_engine::sync::lock;
-use afkd_lang::{
-    Agent, Config, RunsDirSetting, Sandbox, Service, SettingsSchema, StripSpans, Workflow,
-};
+use afkd_lang::{Agent, Config, Sandbox, Service, SettingsSchema, StripSpans, Workflow};
 use afkd_plugin_host::reach::{collect_reachable_refs, push_unique, ReachableRefs, Within};
 
 // The reload-staleness spec, the Axis 1–6 matrix over `reconcile` and `effective_def`, in a
@@ -170,7 +168,7 @@ pub(crate) struct EffectiveDef {
     sandboxes: Vec<Sandbox>,
     /// The global run base, which no service block reaches but which decides where every
     /// next run is written: its edit drifts every service, running ones `stale` too.
-    runs_dir: Option<RunsDirSetting>,
+    runs_dir: Option<String>,
 }
 
 impl EffectiveDef {
@@ -208,8 +206,7 @@ pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef 
         workflows: resolve_sorted(&refs.workflows, &config.workflows, |w| &w.name).stripped(),
         agents: resolve_sorted(&refs.agents, &config.agents, |a| &a.name).stripped(),
         sandboxes: resolve_sorted(&refs.sandboxes, &config.sandboxes, |s| &s.name).stripped(),
-        // Stripped like the rest, for the callers that pass a non-canonical config.
-        runs_dir: config.runs_dir.clone().stripped(),
+        runs_dir: config.runs_dir.clone(),
     }
 }
 

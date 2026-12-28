@@ -2909,7 +2909,6 @@ pub fn agent(name: &str) -> Agent {
     Agent {
         name: name.to_owned(),
         configuration: None,
-        namespace: String::new(),
         line: 1,
         file: PathBuf::new(),
         worker_kind: "test-worker".into(),

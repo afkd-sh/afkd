@@ -181,7 +181,7 @@ fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
     }
     let mut found = Vec::new();
     for (path, first, src) in &sources {
-        for span in afkd_lang::droppable_returns(src) {
+        for span in support::needless_returns(src) {
             let before = &src[..span.start];
             let line = first + before.matches('\n').count() + 1;
             let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
@@ -3912,8 +3912,8 @@ STAGING :: Target {
 }
 "##;
     assert_format(before, after);
-    assert_eq!(afkd_lang::droppable_returns(before).len(), 11, "{before}");
-    assert_eq!(afkd_lang::droppable_returns(after), [], "{after}");
+    assert_eq!(support::needless_returns(before).len(), 11, "{before}");
+    assert_eq!(support::needless_returns(after), [], "{after}");
     // Either way the program checks clean and means the same.
     for src in [before, after] {
         let dir = config_dir(&[MAIN, ("apps/ship.afk", src)]);
@@ -4033,8 +4033,8 @@ stop :: proc() -> ! {
     assert_format(before, after);
     // The four that end a declared proc, one of them nested, in a branch and in an arm:
     // `note`, `inner`, `pick` and `on`.
-    assert_eq!(afkd_lang::droppable_returns(before).len(), 4, "{before}");
-    assert_eq!(afkd_lang::droppable_returns(after), [], "{after}");
+    assert_eq!(support::needless_returns(before).len(), 4, "{before}");
+    assert_eq!(support::needless_returns(after), [], "{after}");
 }
 
 #[test]
@@ -5022,7 +5022,7 @@ last :: proc(xs: list[str]) -> str {
 ";
     assert_format(before, after);
     // Only the `return` outside the markers is one `afk lint` reports.
-    let dropped = afkd_lang::droppable_returns(before);
+    let dropped = support::needless_returns(before);
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert!(
         before[dropped[0].start..].starts_with("return xs"),

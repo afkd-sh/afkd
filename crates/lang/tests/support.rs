@@ -20,9 +20,9 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types;
 use afkd_lang::{
-    lex, load_from, manifest, parse, parse_settings, resolve, AgentDecl, CheckOptions, Evaluation,
-    FileDiagnostic, InstalledPlugin, LoadOptions, PluginShape, Program, ResolveOptions, Resolved,
-    Segment, SourceFile, Span, Token, TokenKind, Tree,
+    lex, load_from, manifest, needless_return_findings, parse, parse_settings, resolve, AgentDecl,
+    CheckOptions, Evaluation, FileDiagnostic, InstalledPlugin, LoadOptions, PluginShape, Program,
+    ResolveOptions, Resolved, Segment, SourceFile, Span, Token, TokenKind, Tree,
 };
 use tempfile::TempDir;
 
@@ -45,6 +45,38 @@ pub(crate) fn agents() -> &'static [AgentDecl] {
         .collect()
     });
     &AGENTS
+}
+
+/// Reads a checked program's settings body by key.
+pub(crate) trait SettingsGet {
+    /// The value of the setting `key`, if it was written.
+    fn get(&self, key: &str) -> Option<&afkd_lang::ir::SettingValue>;
+}
+
+impl SettingsGet for afkd_lang::ir::Settings {
+    fn get(&self, key: &str) -> Option<&afkd_lang::ir::SettingValue> {
+        self.entries
+            .iter()
+            .find(|setting| setting.key == key)
+            .map(|setting| &setting.value)
+    }
+}
+
+/// Where `afk lint` finds a needless `return` (§16.4) in `src`, loaded as the entry file of
+/// a tree held in memory: each span covers the word.
+pub(crate) fn needless_returns(src: &str) -> Vec<Span> {
+    let files = BTreeMap::from([("daemon.afk".to_owned(), src.to_owned())]);
+    let opts = LoadOptions {
+        installed: &[],
+        by_hand: false,
+        agents: agents(),
+        tests: afkd_lang::Tests::Check,
+    };
+    let program = load_from(Tree::Memory(&files), Path::new("daemon.afk"), &opts);
+    needless_return_findings(&program)
+        .iter()
+        .map(|found| found.diagnostic.span)
+        .collect()
 }
 
 /// The path fixtures render their diagnostics against.
@@ -1293,7 +1325,7 @@ pub(crate) fn check(dir: &Path, installed: &[InstalledPlugin], vars: &[(&str, &s
     let program = load_dir(dir, installed);
     let env = env_of(vars);
     let resolved = resolve(&program, &with_env(installed, &env));
-    program.render_diagnostics() + &rendered(&program, &resolved.diagnostics)
+    rendered(&program, &program.diagnostics) + &rendered(&program, &resolved.diagnostics)
 }
 
 /// Asserts that `dir`'s config, resolved under the environment `vars`, reports exactly
@@ -1596,7 +1628,7 @@ pub(crate) fn typecheck(
         evaluation: Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
-    program.render_diagnostics()
+    rendered(&program, &program.diagnostics)
         + &rendered(&program, &resolved.diagnostics)
         + &rendered(&program, &checked.diagnostics)
 }
@@ -1643,7 +1675,7 @@ pub(crate) fn typecheck_snapshots(
         evaluation: Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
-    let report = program.render_diagnostics()
+    let report = rendered(&program, &program.diagnostics)
         + &rendered(&program, &resolved.diagnostics)
         + &rendered(&program, &checked.diagnostics);
     let ended = resolved

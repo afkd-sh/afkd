@@ -47,7 +47,7 @@ fn by_hand(dir: &std::path::Path, installed: &[InstalledPlugin]) -> String {
         evaluation: Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
-    program.render_diagnostics()
+    rendered(&program, &program.diagnostics)
         + &rendered(&program, &resolved.diagnostics)
         + &rendered(&program, &checked.diagnostics)
 }

@@ -1188,11 +1188,7 @@ mod tests {
     fn declared(name: &str, capacity: usize) -> afkd_lang::Queue {
         afkd_lang::Queue {
             name: name.to_owned(),
-            namespace: String::new(),
             capacity,
-            line: 1,
-            file: std::path::PathBuf::new(),
-            order: 0,
         }
     }
 

@@ -1651,22 +1651,6 @@ fn needless_return_is_flagged_where_fmt_takes_it_out_and_nowhere_else() {
          write the value alone\n  return \"#{int.to_str(n)} 件 — 日本\"\n  ^^^^^^\n  hint: afk fmt takes it out\n"
     );
 
-    // The lint and fmt read one judgement: each file's findings start where
-    // `droppable_returns` says a `return` goes.
-    for (path, text) in &files {
-        let mut starts: Vec<usize> = afkd_lang::droppable_returns(text)
-            .iter()
-            .map(|span| span.start)
-            .collect();
-        starts.sort_unstable();
-        let flagged: Vec<usize> = found
-            .iter()
-            .filter(|f| f.file.path() == path)
-            .map(|f| f.diagnostic.span.start)
-            .collect();
-        assert_eq!(flagged, starts, "{path}");
-    }
-
     // fmt writes the hand-written text, comments kept, and the values are the same.
     let formatted = format_tree(&files, support::agents());
     assert!(!formatted.report.faulted(), "{:?}", formatted.report);

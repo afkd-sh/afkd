@@ -673,7 +673,7 @@ fn two_files_of_main_each_declare_their_own_main() {
     let mut names: Vec<(&str, usize)> = config
         .workflows
         .iter()
-        .map(|w| (w.name.as_str(), w.line))
+        .map(|w| (w.name.as_str(), w.code.line))
         .collect();
     names.sort_unstable();
     assert_eq!(

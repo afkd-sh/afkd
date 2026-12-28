@@ -457,7 +457,11 @@ fn with_pack(daemon: &str, pack: &str) -> (tempfile::TempDir, [InstalledPlugin; 
 /// `rule: message`, after checking the load is clean and the pack loaded as a package.
 fn pack_findings(dir: &tempfile::TempDir, installed: &[InstalledPlugin]) -> Vec<String> {
     let program = support::load_dir(dir.path(), installed);
-    assert!(!program.has_errors(), "{}", program.render_diagnostics());
+    assert!(
+        !program.has_errors(),
+        "{}",
+        support::rendered(&program, &program.diagnostics)
+    );
     assert!(
         program
             .packages
@@ -531,7 +535,11 @@ fn a_conf_packs_needless_return_is_not_a_finding() {
          keep :: proc() {\n  $ echo 保持 ✓\n  return // 済み\n}\n",
     );
     let program = support::load_dir(dir.path(), &installed);
-    assert!(!program.has_errors(), "{}", program.render_diagnostics());
+    assert!(
+        !program.has_errors(),
+        "{}",
+        support::rendered(&program, &program.diagnostics)
+    );
     let found = needless_return_findings(&program);
     let files: Vec<(&str, usize)> = found
         .iter()

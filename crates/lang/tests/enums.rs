@@ -6,7 +6,9 @@
 use afkd_lang::ir::{Arg, Callee, Expr, StmtKind};
 use afkd_lang::{format, resolve, Value};
 
-use crate::support::{self, build_ir, config_dir, env_of, load_dir, provider, values, with_env};
+use crate::support::{
+    self, build_ir, config_dir, env_of, load_dir, provider, values, with_env, SettingsGet as _,
+};
 
 /// The case `enums_card`: a valid program, with every site a member takes its type from,
 /// in package `apps`, and package `shared`, whose enum it names as `shared.Stage`.

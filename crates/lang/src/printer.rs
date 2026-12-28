@@ -158,16 +158,6 @@ pub(crate) fn format_stmt(src: &str, at: Span, agents: &'static [AgentDecl]) -> 
     Some(print::statement(stmt, src, at.start - line))
 }
 
-/// What `needless_returns` reports for package file `src`. A file that does not parse,
-/// which [`fn@format`] refuses, is read off the tree the parser recovers, so its procs are
-/// found all the same.
-#[cfg(any(test, feature = "testutil"))]
-#[must_use]
-pub fn droppable_returns(src: &str) -> Vec<Span> {
-    // Only the tree is read, and the agent kinds feed only a syntax error's hint.
-    needless_returns(&parse(src, &[]).file, src)
-}
-
 /// Where each `return` `format` drops is written, in `file`, the tree of package file
 /// `src`: one that ends the body of a proc of one return type, whose value the body returns
 /// without it, or a bare one that ends a declared proc that returns nothing (reference

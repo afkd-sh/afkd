@@ -6,7 +6,7 @@
 
 use afkd_lang::ir::{Callee, Expr, SettingValue, StmtKind};
 
-use crate::support::{build_ir, config_dir};
+use crate::support::{build_ir, config_dir, SettingsGet as _};
 
 /// The case calling every `afkd.*` function from one slot.
 const EVERY_CALL: &str = include_str!("conformance/daemon/every_daemon_call_checks_and_lowers.afk");

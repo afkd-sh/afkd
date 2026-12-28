@@ -182,7 +182,6 @@ mod tests {
         Agent {
             name: "a".into(),
             configuration: None,
-            namespace: String::new(),
             line: 1,
             file: PathBuf::new(),
             worker_kind: super::super::WORKER_KIND.into(),

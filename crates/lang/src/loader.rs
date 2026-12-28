@@ -330,14 +330,12 @@ impl Paths<'_> {
         }
     }
 
-    /// Names each agent's and service's file in `config` as a finding names it, so a
-    /// diagnostic the wiring raises about one points where the load's own would.
+    /// Names each agent's file in `config` as a finding names it, so a diagnostic the wiring
+    /// raises about one points where the load's own would.
     fn name_definitions(&self, config: &mut Config) {
-        let agents = config.agents.iter_mut().map(|agent| &mut agent.file);
-        let services = config.services.iter_mut().map(|service| &mut service.file);
-        for file in agents.chain(services) {
-            if let Some(loaded) = self.read_from(file) {
-                *file = self.path(loaded.id);
+        for agent in &mut config.agents {
+            if let Some(loaded) = self.read_from(&agent.file) {
+                agent.file = self.path(loaded.id);
             }
         }
     }

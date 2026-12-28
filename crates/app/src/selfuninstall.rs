@@ -130,8 +130,8 @@ impl Layout {
             .iter()
             .map(|(segment, name)| (name.clone(), self.temp_runs.join(segment)))
             .collect();
-        if let Some(setting) = &config.runs_dir {
-            let root = PathBuf::from(&setting.value);
+        if let Some(runs_dir) = &config.runs_dir {
+            let root = PathBuf::from(runs_dir);
             self.runs_dir_trees = segments.keys().map(|segment| root.join(segment)).collect();
             self.runs_dir = Some(root);
         }

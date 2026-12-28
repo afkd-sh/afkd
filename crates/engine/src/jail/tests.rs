@@ -635,8 +635,6 @@ fn start() -> Start {
         program: Program {
             procs: vec![Workflow {
                 name: "helper".to_owned(),
-                namespace: String::new(),
-                line: 3,
                 code: Arc::new(code()),
                 tools: Vec::new(),
             }],
@@ -647,11 +645,7 @@ fn start() -> Start {
             )],
             queues: vec![Queue {
                 name: LANE.to_owned(),
-                namespace: "ops".to_owned(),
                 capacity: 2,
-                line: 5,
-                file: PathBuf::from("daemon.afk"),
-                order: 0,
             }],
             secrets,
             daemon_kinds: BTreeMap::from([(

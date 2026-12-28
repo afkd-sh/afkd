@@ -560,12 +560,6 @@ impl StructTable {
         }
     }
 
-    /// The plugin's install name, `@scope/name`.
-    #[must_use]
-    pub fn install(&self) -> &str {
-        &self.install
-    }
-
     /// Struct `name`, if the plugin declares it.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&StructSchema> {

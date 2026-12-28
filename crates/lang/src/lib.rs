@@ -75,9 +75,8 @@ pub use lower::{agent_for_call, lower, lower_agent, written_trigger_key, LowerEr
 pub use model::{
     each_copies, instance_base, instance_family, instance_name, instance_split, machine_copies,
     Agent, BindSetting, Config, Copies, EnvBinding, Instances, LifecycleAction, MachinePattern,
-    PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service,
-    Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_CAPACITY,
-    MAX_QUEUE_WEIGHT,
+    PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef, Sandbox, Service, Trigger, TriggerHook,
+    Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_CAPACITY, MAX_QUEUE_WEIGHT,
 };
 pub use namespace::{fold_name, name_segment, qualified, unqualified, CONFIGURATION_SEPARATOR};
 pub use naming::Case;
@@ -98,7 +97,7 @@ pub use pkgdoc::{
     lookup, plugin_packages, render_package, std_packages, DocError, EntryDoc, PackageDoc,
 };
 #[cfg(any(test, feature = "testutil"))]
-pub use printer::{droppable_returns, format};
+pub use printer::format;
 pub use printer::{fmt_markers, format_settings, FormatError};
 pub use reply::{
     ReplyEnum, ReplyShape, ReplyStruct, SchemaForm, Shape, ShapeField, ShapeMember, REPLY_KEY,
@@ -123,7 +122,6 @@ pub use size::{format_size, parse_size};
 pub use stdlib::{os_platform, std_lexicon};
 #[cfg(any(test, feature = "testutil"))]
 pub use stdlib::{std_at_load, std_functions};
-pub use suggest::find_name;
 pub use suggest::nearest as nearest_keyword;
 pub use tool::{by_name_fault, std_function_fault, two_tools_fault, ProcTool, Tool, ToolDef};
 pub use triggers::{

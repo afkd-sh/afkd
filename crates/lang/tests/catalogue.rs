@@ -213,7 +213,7 @@ impl Case {
             .map(|d| d.diagnostic.clone())
             .collect();
         Run {
-            text: program.render_diagnostics()
+            text: rendered(&program, &program.diagnostics)
                 + &rendered(&program, &resolved.diagnostics)
                 + &rendered(&program, &checked.diagnostics)
                 + &rendered(&program, &unused)

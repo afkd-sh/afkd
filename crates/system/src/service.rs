@@ -871,7 +871,6 @@ mod tests {
         Agent {
             name: name.into(),
             configuration: None,
-            namespace: String::new(),
             line: 1,
             file: PathBuf::new(),
             worker_kind: "test-worker".into(),
@@ -1748,7 +1747,6 @@ mod tests {
         let binding = |name: &str, value: &str| EnvBinding {
             name: name.into(),
             value: value.into(),
-            line: 0,
         };
         let env = vec![
             binding("SVC", "base-val"),

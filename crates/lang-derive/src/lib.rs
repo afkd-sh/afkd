@@ -2,12 +2,12 @@
 //! so a new field cannot escape it. An unattributed field recurses, and a scalar field
 //! fails to compile until classified: `#[strip_spans(span)]` resets a source span to its
 //! `Default`, `#[strip_spans(keep)]` leaves a semantic scalar alone. Two attributes are
-//! needed because a derive sees tokens, not types. Enums match every variant with no `_`
-//! arm, so a new variant breaks the build the same way.
+//! needed because a derive sees tokens, not types. Only a struct with named fields can derive
+//! it: an enum or a union is refused.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::{Data, DeriveInput, Fields, Ident};
 
 /// What the derive emits for one field (see the crate docs).
@@ -40,7 +40,7 @@ fn field_mode(attrs: &[syn::Attribute]) -> syn::Result<Mode> {
     Ok(Mode::Recurse)
 }
 
-/// Derives `StripSpans` for a struct or enum reachable from `Config`.
+/// Derives `StripSpans` for a struct reachable from `Config`.
 #[proc_macro_derive(StripSpans, attributes(strip_spans))]
 pub fn derive_strip_spans(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
@@ -54,11 +54,10 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let body = match &input.data {
         Data::Struct(data) => struct_body(&data.fields)?,
-        Data::Enum(data) => enum_body(name, data)?,
-        Data::Union(_) => {
+        Data::Enum(_) | Data::Union(_) => {
             return Err(syn::Error::new_spanned(
                 name,
-                "StripSpans cannot be derived for a union",
+                "StripSpans can be derived only for a struct",
             ))
         }
     };
@@ -93,64 +92,4 @@ fn struct_body(fields: &Fields) -> syn::Result<TokenStream2> {
         }
     }
     Ok(quote! { #(#stmts)* })
-}
-
-/// The `strip_spans` body for an enum: a `match` over every variant with no `_` arm, so a
-/// new variant is forced into the walk.
-fn enum_body(name: &Ident, data: &syn::DataEnum) -> syn::Result<TokenStream2> {
-    let mut arms = Vec::new();
-    for variant in &data.variants {
-        let vname = &variant.ident;
-        let arm = match &variant.fields {
-            Fields::Named(fields) => {
-                let mut binds = Vec::new();
-                let mut body = Vec::new();
-                for field in &fields.named {
-                    let ident = field.ident.as_ref().expect("named field");
-                    match field_mode(&field.attrs)? {
-                        Mode::Recurse => {
-                            binds.push(quote! { #ident });
-                            body.push(quote! {
-                                crate::semantic::StripSpans::strip_spans(#ident);
-                            });
-                        }
-                        Mode::Span => {
-                            binds.push(quote! { #ident });
-                            body.push(quote! { *#ident = ::core::default::Default::default(); });
-                        }
-                        Mode::Keep => binds.push(quote! { #ident: _ }),
-                    }
-                }
-                quote! { #name::#vname { #(#binds),* } => { #(#body)* } }
-            }
-            Fields::Unnamed(fields) => {
-                let mut binds = Vec::new();
-                let mut body = Vec::new();
-                for (i, field) in fields.unnamed.iter().enumerate() {
-                    let ident = format_ident!("__field{i}");
-                    match field_mode(&field.attrs)? {
-                        Mode::Recurse => {
-                            binds.push(quote! { #ident });
-                            body.push(quote! {
-                                crate::semantic::StripSpans::strip_spans(#ident);
-                            });
-                        }
-                        Mode::Span => {
-                            binds.push(quote! { #ident });
-                            body.push(quote! { *#ident = ::core::default::Default::default(); });
-                        }
-                        Mode::Keep => binds.push(quote! { _ }),
-                    }
-                }
-                quote! { #name::#vname ( #(#binds),* ) => { #(#body)* } }
-            }
-            Fields::Unit => quote! { #name::#vname => {} },
-        };
-        arms.push(arm);
-    }
-    Ok(quote! {
-        match self {
-            #(#arms)*
-        }
-    })
 }

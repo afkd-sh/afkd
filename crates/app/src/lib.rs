@@ -1537,8 +1537,8 @@ fn service_on_fail(service: &Service, providers: &ProviderRegistry) -> Body {
 /// verbatim, else `<state dir>/runs`, else, with no anchor at all, the project-relative
 /// `service_root/.afkd/runs`. Pure; the env read is [`scratch_root`]'s.
 fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> PathBuf {
-    if let Some(setting) = &config.runs_dir {
-        PathBuf::from(&setting.value)
+    if let Some(runs_dir) = &config.runs_dir {
+        PathBuf::from(runs_dir)
     } else if let Some(state) = state {
         state.join(paths::RUNS_LEAF)
     } else {
@@ -4479,7 +4479,6 @@ role = "worker"
         let agent = Agent {
             name: "reviewer".to_owned(),
             configuration: None,
-            namespace: String::new(),
             line: 2,
             file: PathBuf::new(),
             worker_kind: "claude".to_owned(),

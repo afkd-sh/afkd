@@ -14,6 +14,7 @@ use afkd_lang::{
 
 use crate::support::{
     assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck, with_env,
+    SettingsGet as _,
 };
 
 /// A daily service over `std:fs`, with `at [ "02:00" ]` and the blank line `afk fmt` puts before

@@ -860,7 +860,6 @@ mod tests {
         Agent {
             name: name.to_owned(),
             configuration: None,
-            namespace: String::new(),
             line,
             file: PathBuf::new(),
             worker_kind: worker_kind.to_owned(),

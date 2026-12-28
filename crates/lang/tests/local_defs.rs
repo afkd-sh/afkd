@@ -7,7 +7,7 @@ use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, Callee, DefRef, Expr, Iter, Program, SettingValue, StmtKind};
 use afkd_lang::Value;
 
-use crate::support::{build_ir, case_source, config_dir, provider};
+use crate::support::{build_ir, case_source, config_dir, provider, SettingsGet as _};
 
 /// The reference §5.4 example, with a service that calls it: the case that checks it clean.
 const EXAMPLE: &str = include_str!("conformance/procs/local_definitions_card_example.afk");

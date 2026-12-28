@@ -41,9 +41,10 @@ pub struct Config {
     /// beside others names each [`under`](Self::under) it, like a provider config.
     #[strip_spans(keep)]
     pub plugin_imports: Vec<String>,
-    /// The `runs_dir` root every service's run tree lives under; `None` anchors runs on the
-    /// afkd home.
-    pub runs_dir: Option<RunsDirSetting>,
+    /// The `runs_dir` root every service's run tree lives under, as written; `None` anchors
+    /// runs on the afkd home.
+    #[strip_spans(keep)]
+    pub runs_dir: Option<String>,
     /// The host-side `bind { … }` block, where the afkd server listens. Opaque here: the
     /// address parsing and binding are the wiring layer's.
     pub bind: Option<BindSetting>,
@@ -61,10 +62,10 @@ impl Config {
     /// config is named under it too, `develop/@acme/kanban`, so two configurations that set one
     /// plugin keep a settings entry and a companion each; whoever reads one finds the installed
     /// plugin by its [`unqualified`](crate::unqualified) name. A service whose working dir is
-    /// relative works under `work_root`. The code, the namespaces and a service's `sandbox`
-    /// keep the names the configuration wrote, which a run resolves within its own
-    /// configuration. `runs_dir` and `bind` are left as they are: a daemon refuses a
-    /// configuration that sets either before it gets here.
+    /// relative works under `work_root`. The code and a service's `sandbox` keep the names the
+    /// configuration wrote, which a run resolves within its own configuration. `runs_dir` and
+    /// `bind` are left as they are: a daemon refuses a configuration that sets either before
+    /// it gets here.
     #[must_use]
     pub fn under(mut self, configuration: &str, work_root: &Path) -> Self {
         let rename = |name: &mut String| *name = crate::qualified(Some(configuration), name);
@@ -124,31 +125,12 @@ pub struct BindSetting {
     pub line: usize,
 }
 
-/// A top-level `runs_dir` directive: the path as written, const-substituted, and its
-/// source line.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
-pub struct RunsDirSetting {
-    /// The run-root path as written.
-    #[strip_spans(keep)]
-    pub value: String,
-    /// Source line of the directive, for the duplicate diagnostic.
-    #[strip_spans(span)]
-    pub line: usize,
-}
-
 /// A proc (reference §6), lowered: its identity and its code.
 #[derive(Debug, Clone, PartialEq, Eq, StripSpans, Serialize, Deserialize)]
 pub struct Workflow {
     /// The workflow's unique top-level name.
     #[strip_spans(keep)]
     pub name: String,
-    /// The namespace split off `ns::name`; empty for a bare name.
-    // Kept, not a span: a pure function of the kept `name`.
-    #[strip_spans(keep)]
-    pub namespace: String,
-    /// Source line of the definition header.
-    #[strip_spans(span)]
-    pub line: usize,
     /// The proc's code, behind an `Arc` because it is cloned with every model clone and
     /// never mutated after lowering.
     pub code: Arc<crate::ir::Code>,
@@ -181,9 +163,6 @@ pub struct EnvBinding {
     /// The binding's value, used verbatim.
     #[strip_spans(keep)]
     pub value: String,
-    /// Source line of the binding.
-    #[strip_spans(span)]
-    pub line: usize,
 }
 
 // Leaves out the value, which may carry a credential.
@@ -191,7 +170,6 @@ impl std::fmt::Debug for EnvBinding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EnvBinding")
             .field("name", &self.name)
-            .field("line", &self.line)
             .finish_non_exhaustive()
     }
 }
@@ -206,11 +184,6 @@ pub struct Service {
     /// daemon running its own files. The name alone cannot say: a package path holds `/` too,
     /// so `harbor/webapp.build_service` is no configuration `harbor`'s.
     pub configuration: Option<String>,
-    /// Source line of the definition header.
-    pub line: usize,
-    /// The source file the service was defined in, named as the load's findings name it, so
-    /// a diagnostic can render `path:line`.
-    pub file: PathBuf,
     /// Working location (`work_dir`); defaults to `.`.
     pub root: PathBuf,
     /// The single trigger that runs this service.
@@ -401,7 +374,6 @@ pub fn each_copies(source: &Service, strings: &[String]) -> Vec<Service> {
                 None => copy.env.push(EnvBinding {
                     name: ENV_INSTANCE.to_owned(),
                     value: string.clone(),
-                    line: source.line,
                 }),
             }
             copy
@@ -507,23 +479,8 @@ pub struct Sandbox {
     /// The sandbox's unique top-level name.
     #[strip_spans(keep)]
     pub name: String,
-    /// The namespace split off `ns::name`; empty for a bare name.
-    // Kept, not a span: a pure function of the kept `name`.
-    #[strip_spans(keep)]
-    pub namespace: String,
-    /// Source line of the definition header.
-    #[strip_spans(span)]
-    pub line: usize,
-    /// The source file the sandbox was defined in, so a diagnostic can render `path:line`.
-    // A span too: the same policy written in a different file is the same policy.
-    #[strip_spans(span)]
-    pub file: PathBuf,
     /// The confinement policy, never inspected by the core.
     pub policy: SettingsTree,
-    /// The sandbox's merged order, which the const pass reads to tell a const declared
-    /// later from one declared earlier; a span, so it never affects equality.
-    #[strip_spans(span)]
-    pub order: usize,
 }
 
 /// One installed companion plugin a config runs, or provider plugin with a config schema,
@@ -556,24 +513,10 @@ pub struct Queue {
     /// The queue's unique top-level name.
     #[strip_spans(keep)]
     pub name: String,
-    /// The namespace split off `ns::name`; empty for a bare name.
-    // Kept, not a span: a pure function of the kept `name`.
-    #[strip_spans(keep)]
-    pub namespace: String,
     /// How many runs may hold this lane at once, `1` by default; `0` is a declared pause.
     /// Kept, not a span: the reload's span-blind fast path would otherwise swallow a widen.
     #[strip_spans(keep)]
     pub capacity: usize,
-    /// Source line of the declaration.
-    #[strip_spans(span)]
-    pub line: usize,
-    /// The source file the queue was declared in.
-    // A span too: the same lane declared in a different file is the same lane.
-    #[strip_spans(span)]
-    pub file: PathBuf,
-    /// The queue's declaration order; a span, so it never affects equality.
-    #[strip_spans(span)]
-    pub order: usize,
 }
 
 /// How badly a service wants a lane it shares. Three levels: a lane holds at most one
@@ -654,8 +597,6 @@ pub struct Agent {
     /// The configuration the name is declared under, set by [`Config::under`]; `None` for a
     /// daemon running its own files.
     pub configuration: Option<String>,
-    /// The namespace split off `ns::name`; empty for a bare name.
-    pub namespace: String,
     /// Source line of the definition header.
     pub line: usize,
     /// The source file the agent was defined in, named as the load's findings name it, so a
@@ -695,7 +636,6 @@ mod tests {
         let binding = EnvBinding {
             name: "LINEAR_TOKEN".into(),
             value: "lin_api_9fQ2vX7tR4kLmN8pZ3wY".into(),
-            line: 12,
         };
         let printed = format!("{binding:?}");
         assert!(printed.contains("\"LINEAR_TOKEN\""), "{printed}");
@@ -706,9 +646,9 @@ mod tests {
     }
 
     /// Every definition a configuration declares reads under its name, and the lane a service
-    /// takes with it. What its code wrote, its namespaces and a service's `sandbox` stay as
-    /// written, the default working dir moves under the configuration's own root, and an
-    /// absolute one stays.
+    /// takes with it. What its code wrote and a service's `sandbox` stay as written, the
+    /// default working dir moves under the configuration's own root, and an absolute one
+    /// stays.
     #[test]
     fn a_config_under_a_configuration_names_each_definition_under_it() {
         let src = r#"import "afkd"; import "svc:interval"; import "ai:claude"
@@ -775,7 +715,6 @@ nightly :: service(interval) {
         assert_eq!(nightly.root, Path::new("/srv/repo"));
         assert_eq!(nightly.group, config.services[1].group);
         assert_eq!(under.queues[0].name, "develop/heavy");
-        assert_eq!(under.queues[0].namespace, config.queues[0].namespace);
         assert_eq!(under.sandboxes[0].name, "develop/strict");
         assert_eq!(under.agents[0].name, "develop/reviewer");
         assert_eq!(under.agents[0].configuration.as_deref(), Some("develop"));
@@ -1026,8 +965,6 @@ nightly :: service(interval) {
         Service {
             name: name.to_owned(),
             configuration: None,
-            line: 7,
-            file: PathBuf::from("main.afk"),
             root: PathBuf::from("."),
             trigger: Trigger {
                 kind: "manual".to_owned(),
@@ -1080,8 +1017,6 @@ nightly :: service(interval) {
                 ("f.2", vec!["b"], None),
             ]
         );
-        assert!(copies.iter().all(|copy| copy.env[0].line == 7));
-
         // A list of one keeps the plain name.
         let copies = each_copies(&service_named("g"), &strings(&["solo"]));
         assert_eq!(copies.len(), 1);
@@ -1099,12 +1034,10 @@ nightly :: service(interval) {
         source.env.push(EnvBinding {
             name: ENV_INSTANCE.to_owned(),
             value: "0".to_owned(),
-            line: 3,
         });
         let copies = each_copies(&source, &strings(&["x", "y"]));
         assert_eq!(instance_of(&copies[0]), ["x"]);
         assert_eq!(instance_of(&copies[1]), ["y"]);
-        assert_eq!(copies[1].env[0].line, 3);
     }
 
     #[test]
@@ -1129,7 +1062,6 @@ nightly :: service(interval) {
         let agent = Agent {
             name: "reviewer".to_owned(),
             configuration: None,
-            namespace: "team".to_owned(),
             line: 4,
             file: PathBuf::from("team/agents.afk"),
             worker_kind: "claude".to_owned(),

@@ -15,7 +15,7 @@ use afkd_lang::ir::{
 };
 use afkd_lang::{Entries, Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 
-use crate::support::{self, build_ir, companion, config_dir, provider};
+use crate::support::{self, build_ir, companion, config_dir, provider, SettingsGet as _};
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [

@@ -396,7 +396,11 @@ fn a_conf_packs_struct_literal_is_not_asked_for_a_body() {
         shape: PluginShape::ConfPack,
     }];
     let program = load_dir(dir.path(), &installed);
-    assert!(!program.has_errors(), "{}", program.render_diagnostics());
+    assert!(
+        !program.has_errors(),
+        "{}",
+        support::rendered(&program, &program.diagnostics)
+    );
     let env = env_of(&[]);
     let resolved = resolve(&program, &with_env(&installed, &env));
     let flagged: Vec<&str> = resolved

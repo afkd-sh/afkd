@@ -58,8 +58,9 @@ fn load_tree(dir: &TempDir, installed: &[InstalledPlugin]) -> Program {
 
 #[track_caller]
 fn assert_rendered(dir: &TempDir, installed: &[InstalledPlugin], expected: &str) {
+    let program = load_tree(dir, installed);
     assert_eq!(
-        load_tree(dir, installed).render_diagnostics(),
+        rendered(&program, &program.diagnostics),
         expected,
         "the rendered diagnostics"
     );
@@ -106,7 +107,7 @@ fn the_selfdev_fixture_loads_clean() {
         tests: Tests::Skip,
     };
     let program = load_from(Tree::Disk, &entry, &opts);
-    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(rendered(&program, &program.diagnostics), "");
     assert_eq!(packages(&program), ["main", "selfdev", "shared"]);
 
     let selfdev = &program.packages["selfdev"];
@@ -140,7 +141,7 @@ fn the_selfdev_fixture_loads_clean() {
         },
     );
     assert_eq!(
-        program.render_diagnostics(),
+        rendered(&program, &program.diagnostics),
         r#"selfdev/selfdev.afk:12:8: error: plugin "@test/kanban" is not installed
 import "@test/kanban"
        ^^^^^^^^^^^^^^
@@ -171,7 +172,7 @@ fn a_tree_without_package_lines_loads() {
         ),
     ]);
     let program = load_tree(&dir, &[]);
-    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(rendered(&program, &program.diagnostics), "");
     assert_eq!(packages(&program), ["clients/acme", "main", "shared"]);
 
     let main = &program.packages["main"];
@@ -240,7 +241,7 @@ fn two_packages_ending_alike_load_each_under_its_whole_path() {
         ),
     ]);
     let program = load_tree(&dir, &[]);
-    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(rendered(&program, &program.diagnostics), "");
     assert_eq!(
         packages(&program),
         ["harbor/webapp", "main", "shared", "wharf/webapp"]
@@ -365,7 +366,7 @@ fn two_packages_named_alike_by_their_last_segment_both_load() {
         ("b/util/y.afk", "LIMIT :: 4\n"),
     ]);
     let program = load_tree(&dir, &[]);
-    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(rendered(&program, &program.diagnostics), "");
     assert_eq!(packages(&program), ["a/util", "b/util", "main"]);
     assert_eq!(program.packages["a/util"].path.as_deref(), Some("a/util"));
     assert_eq!(program.packages["b/util"].path.as_deref(), Some("b/util"));
@@ -408,7 +409,7 @@ fn an_unimported_directory_is_never_read() {
         let locked = dir.path().join("locked");
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(rendered(&program, &program.diagnostics), "");
     assert_eq!(packages(&program), ["main", "shared"]);
     assert_eq!(files(&program, &program.packages["main"]), ["daemon.afk"]);
     assert_eq!(
@@ -443,7 +444,7 @@ fn symlinks_are_followed() {
     .unwrap();
     symlink(outside.path().join("lib"), dir.path().join("lib")).unwrap();
     let program = load_tree(&dir, &[]);
-    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(rendered(&program, &program.diagnostics), "");
     assert_eq!(
         files(&program, &program.packages["main"]),
         ["daemon.afk", "extra.afk"]
@@ -470,7 +471,7 @@ fn imports_are_per_file() {
         plugin(&dir, "@acme/kanban", PluginShape::Provider),
     ];
     let program = load_tree(&dir, &installed);
-    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(rendered(&program, &program.diagnostics), "");
 
     let apps = &program.packages["apps"];
     let plugins_of = |file: usize| -> Vec<(&str, Option<&str>)> {
@@ -513,7 +514,7 @@ fn a_conf_pack_loads_through_its_import() {
     ]);
     let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
     let program = load_tree(&dir, &installed);
-    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(rendered(&program, &program.diagnostics), "");
     assert_eq!(packages(&program), ["main", "notes"]);
     let notes = &program.packages["notes"];
     assert_eq!(
@@ -539,7 +540,7 @@ fn a_conf_pack_loads_through_its_import() {
     ]);
     let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
     let program = load_tree(&dir, &installed);
-    assert_eq!(program.render_diagnostics(), "");
+    assert_eq!(rendered(&program, &program.diagnostics), "");
     assert_eq!(packages(&program), ["main"]);
 }
 
@@ -562,7 +563,7 @@ fn a_conf_pack_imported_under_as_keeps_its_identity() {
     let env = env_of(&[]);
     let resolved = resolve(&program, &with_env(&installed, &env));
     assert_eq!(
-        program.render_diagnostics() + &rendered(&program, &resolved.diagnostics),
+        rendered(&program, &program.diagnostics) + &rendered(&program, &resolved.diagnostics),
         ""
     );
     assert_eq!(packages(&program), ["main", "notes"]);
@@ -655,7 +656,7 @@ fn leftover_conf_settings_files_are_not_read() {
     let source = program.source(web_ui.file);
     assert_eq!(source.path(), "plugins/@examples/web_ui.afk");
     // No `.conf` is read, nor named: the load says nothing at all.
-    let rendered = program.render_diagnostics();
+    let rendered = rendered(&program, &program.diagnostics);
     assert!(rendered.is_empty(), "{rendered}");
 }
 
@@ -679,8 +680,7 @@ fn unreadable_files_are_errors() {
     // A missing entry file loads an empty `main` and stops there.
     let empty = tempfile::tempdir().unwrap();
     let program = load_tree(&empty, &[]);
-    assert!(program
-        .render_diagnostics()
+    assert!(rendered(&program, &program.diagnostics)
         .starts_with("daemon.afk:1:1: error: cannot read the file: No such file or directory"));
     assert_eq!(packages(&program), ["main"]);
     assert_eq!(program.packages["main"].files, Vec::<LoadedFile>::new());
@@ -695,7 +695,7 @@ fn unreadable_files_are_errors() {
         // Root reads it anyway; the check only means something without that.
         if fs::read_dir(&locked).is_err() {
             let program = load_tree(&dir, &[]);
-            let rendered = program.render_diagnostics();
+            let rendered = rendered(&program, &program.diagnostics);
             assert!(
                 rendered
                     .contains("locked/:1:1: error: cannot read the directory: Permission denied"),
@@ -771,8 +771,8 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
         },
     );
 
-    let rendered = disk.render_diagnostics();
-    assert_eq!(memory.render_diagnostics(), rendered);
+    let rendered = rendered(&disk, &disk.diagnostics);
+    assert_eq!(support::rendered(&memory, &memory.diagnostics), rendered);
     for needle in [
         "no package directory \"missing\"",
         "\"notes/\" holds no .afk file",
@@ -854,7 +854,11 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
             tests: Tests::Skip,
         },
     );
-    assert!(program.has_errors(), "{}", program.render_diagnostics());
+    assert!(
+        program.has_errors(),
+        "{}",
+        rendered(&program, &program.diagnostics)
+    );
     assert_eq!(packages(&program), ["main"]);
 
     let program = load_from(
@@ -867,9 +871,9 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
             tests: Tests::Skip,
         },
     );
-    assert!(program
-        .render_diagnostics()
-        .contains("cannot read the file: entity not found"));
+    assert!(
+        rendered(&program, &program.diagnostics).contains("cannot read the file: entity not found")
+    );
 }
 
 #[test]
@@ -899,7 +903,11 @@ fn a_memory_tree_reads_a_conf_pack_installed_on_disk() {
             tests: Tests::Skip,
         },
     );
-    assert!(!program.has_errors(), "{}", program.render_diagnostics());
+    assert!(
+        !program.has_errors(),
+        "{}",
+        rendered(&program, &program.diagnostics)
+    );
     assert_eq!(packages(&program), ["jobs", "main"]);
     let pack = &program.packages["jobs"];
     assert_eq!(pack.files.len(), 1);
@@ -953,10 +961,15 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
             tests: Tests::Skip,
         },
         );
-        assert_eq!(memory.render_diagnostics(), expected, "{bytes} bytes in memory");
-        let dir = tree(&written);
         assert_eq!(
-            load_tree(&dir, &[]).render_diagnostics(),
+            rendered(&memory, &memory.diagnostics),
+            expected,
+            "{bytes} bytes in memory"
+        );
+        let dir = tree(&written);
+        let disk = load_tree(&dir, &[]);
+        assert_eq!(
+            rendered(&disk, &disk.diagnostics),
             expected,
             "{bytes} bytes on disk"
         );
@@ -1122,7 +1135,7 @@ fn a_test_file_is_read_only_by_a_load_that_checks_or_runs_tests() {
         ("main_test.afk", BROKEN),
     ]);
     let skipped = load_tests(&dir, Tests::Skip);
-    assert_eq!(skipped.render_diagnostics(), "");
+    assert_eq!(rendered(&skipped, &skipped.diagnostics), "");
     assert_eq!(packages(&skipped), ["main", "shared"]);
     assert_eq!(files(&skipped, &skipped.packages["main"]), ["daemon.afk"]);
     assert_eq!(
@@ -1133,7 +1146,7 @@ fn a_test_file_is_read_only_by_a_load_that_checks_or_runs_tests() {
 
     for tests in [Tests::Check, Tests::Run(&[])] {
         let checked = load_tests(&dir, tests);
-        let rendered = checked.render_diagnostics();
+        let rendered = rendered(&checked, &checked.diagnostics);
         assert!(rendered.starts_with("main_test.afk:"), "{rendered}");
         assert_eq!(
             files(&checked, &checked.packages["main"]),
@@ -1173,7 +1186,7 @@ fn the_imports_of_a_test_file_load_their_packages_and_those_packages_test_files(
     ]);
     assert_eq!(packages(&load_tests(&dir, Tests::Skip)), ["main"]);
     let checked = load_tests(&dir, Tests::Check);
-    assert_eq!(checked.render_diagnostics(), "");
+    assert_eq!(rendered(&checked, &checked.diagnostics), "");
     assert_eq!(packages(&checked), ["extra", "main"]);
     assert_eq!(
         files(&checked, &checked.packages["extra"]),
@@ -1188,7 +1201,8 @@ fn a_directory_holding_only_a_test_file_is_not_a_package() {
         ("only/x_test.afk", COMMITS_TEST),
     ]);
     for tests in [Tests::Skip, Tests::Check] {
-        let rendered = load_tests(&dir, tests).render_diagnostics();
+        let program = load_tests(&dir, tests);
+        let rendered = rendered(&program, &program.diagnostics);
         assert!(
             rendered.contains("\"only/\" holds no .afk file, so it is not a package"),
             "{rendered}"
@@ -1214,7 +1228,7 @@ fn a_test_file_declares_only_tests_procs_and_constants() {
         daemon {\n}\n";
     let dir = tree(&[("daemon.afk", "\n"), ("daemon_test.afk", src)]);
     let program = load_tests(&dir, Tests::Check);
-    let rendered = program.render_diagnostics();
+    let rendered = rendered(&program, &program.diagnostics);
     let heading = "error: a test file declares only tests, procs and constants\n";
     let refused = [
         ("main", "a test file's procs help its tests; rename main"),

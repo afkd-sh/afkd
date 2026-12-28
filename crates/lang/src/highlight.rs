@@ -32,18 +32,6 @@ pub enum Role {
 }
 
 impl Role {
-    /// Every role.
-    pub const ALL: [Self; 8] = [
-        Self::Aside,
-        Self::Structure,
-        Self::Identity,
-        Self::String,
-        Self::Literal,
-        Self::Deferred,
-        Self::Operator,
-        Self::Plain,
-    ];
-
     /// The role's name: the theme's for the seven, `plain` for its ink.
     #[must_use]
     pub fn as_str(self) -> &'static str {

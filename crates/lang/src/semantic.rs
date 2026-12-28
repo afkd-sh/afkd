@@ -1,8 +1,8 @@
-//! Span-blind semantic identity over the loaded model. Every model struct carries source
-//! spans for diagnostics, so a plain `==` would make one inserted comment restart every
-//! service below it. [`StripSpans`] erases those fields and sorts the lists whose order
-//! means nothing, and the reload compares the results to decide what must restart.
-//! Stripping is one-way: a stripped value is only ever compared.
+//! Span-blind semantic identity over the loaded model. The model carries source spans for
+//! diagnostics, so a plain `==` would make one inserted comment restart every service below
+//! it. [`StripSpans`] erases those fields and sorts the lists whose order means nothing, and
+//! the reload compares the results to decide what must restart. Stripping is one-way: a
+//! stripped value is only ever compared.
 //!
 //! The walk is total by construction: every mechanical type derives `StripSpans`, and an
 //! unclassified new field does not build. [`Service`] and [`Agent`] are written by hand
@@ -46,12 +46,6 @@ impl<T: StripSpans> StripSpans for Option<T> {
     }
 }
 
-impl<T: StripSpans> StripSpans for Box<T> {
-    fn strip_spans(&mut self) {
-        (**self).strip_spans();
-    }
-}
-
 impl StripSpans for Service {
     fn strip_spans(&mut self) {
         #[expect(
@@ -63,10 +57,6 @@ impl StripSpans for Service {
             // Not a span: part of the identity, so a service moved to another configuration
             // is an orphan and an add.
             configuration: _,
-            line,
-            // A span too: the same service written in another file of its package is the
-            // same service.
-            file,
             root: _,
             trigger,
             autostart: _,
@@ -95,8 +85,6 @@ impl StripSpans for Service {
             // the copy, and how many it may have there.
             on: _,
         } = self;
-        *line = 0;
-        *file = PathBuf::new();
         *description = String::new();
         trigger.strip_spans();
         env.strip_spans();
@@ -120,8 +108,6 @@ impl StripSpans for Agent {
             name: _,
             // Not a span: part of the identity.
             configuration: _,
-            // Not a span: a pure function of the kept `name`.
-            namespace: _,
             line,
             // A span too: the same agent written in another file of its package is the same
             // agent.
@@ -181,8 +167,8 @@ mod tests {
         testload::config(&[("daemon.afk", src)])
     }
 
-    /// Every span-bearing construct the lowering reaches, across two packages: the daemon's
-    /// `runs_dir`, a sandbox, a queue with a capacity, an agent with settings and
+    /// The constructs the lowering reaches, with and without spans, across two packages: the
+    /// daemon's `runs_dir`, a sandbox, a queue with a capacity, an agent with settings and
     /// skills, a proc, services behind three trigger kinds with `instances`, `env` and
     /// every code slot, and an imported package's service.
     const KITCHEN_SINK: &str = r#"import "afkd"
@@ -313,13 +299,14 @@ watch :: service(fswatch) {
             0,
             "a span survived stripping: {debug}"
         );
-        // No source path survives (the `Sandbox.file` / `Code.file` spans).
+        // No source path survives (the `Agent.file` / `Code.file` spans).
         assert!(
             !debug.contains("daemon.afk") && !debug.contains("workers.afk"),
             "a source path survived stripping: {debug}"
         );
         // Semantic content is untouched: the sink still holds everything it loaded, the
         // pool `svc.0` included.
+        assert_eq!(stripped.runs_dir.as_deref(), Some("/tmp/runs"));
         assert_eq!(stripped.services.len(), 4);
         assert_eq!(stripped.agents[0].settings.scalar("model").unwrap(), "opus");
         let svc = service(&stripped, "svc.0");
@@ -370,17 +357,14 @@ watch :: service(fswatch) {
         let cfg = kitchen_sink().stripped();
 
         let svc = service(&cfg, "svc.0");
-        assert_eq!(svc.line, 0);
-        assert_eq!(svc.file, PathBuf::new());
         assert_eq!(svc.trigger.line, 0);
         assert_eq!(svc.trigger.kind, "interval");
         let token = svc.env.iter().find(|b| b.name == "TOKEN").expect("TOKEN");
-        assert_eq!((token.line, token.value.as_str()), (0, "t"));
+        assert_eq!(token.value, "t");
 
         let sandbox = &cfg.sandboxes[0];
-        assert_eq!(sandbox.line, 0);
-        assert_eq!(sandbox.file, PathBuf::new());
         assert_eq!(sandbox.name, "strict");
+        assert_eq!(sandbox.policy.entries()[0].line, 0);
 
         let agent = &cfg.agents[0];
         assert_eq!(agent.line, 0);
@@ -388,14 +372,10 @@ watch :: service(fswatch) {
         assert_eq!(agent.settings.entries()[0].line, 0);
 
         let wf = &cfg.workflows[0];
-        assert_eq!(wf.line, 0);
         assert_eq!(
             (wf.code.line, wf.code.file.as_path()),
             (0, PathBuf::new().as_path())
         );
-
-        assert_eq!(cfg.runs_dir.as_ref().unwrap().line, 0);
-        assert_eq!(cfg.runs_dir.as_ref().unwrap().value, "/tmp/runs");
     }
 
     /// An agent **definition**'s skill order is not semantic (ADR-0017 §3): the same
