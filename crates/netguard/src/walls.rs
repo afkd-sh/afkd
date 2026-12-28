@@ -280,13 +280,11 @@ fn port_rules(network: &Network, proxy_port: Option<u16>) -> Option<(Vec<u16>, V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_sandbox::parse_network_entry;
 
     fn network(entries: &[&str]) -> Network {
-        Network::of(vec![entries
-            .iter()
-            .map(|e| parse_network_entry(e).unwrap())
-            .collect()])
+        let mut args = vec!["--list".to_owned()];
+        args.extend(entries.iter().map(ToString::to_string));
+        Network::from_args(&args).unwrap()
     }
 
     #[test]

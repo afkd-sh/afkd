@@ -856,12 +856,12 @@ mod tests {
 
     #[test]
     fn a_network_list_goes_to_the_launcher_which_is_bound_after_every_grant() {
-        let entry = |text: &str| afkd_sandbox::parse_network_entry(text).expect(text);
+        let network = Network::from_env_value(
+            "--list localhost:* api.anthropic.com:443 --list localhost:5432",
+        )
+        .expect("a network");
         let policy = ResolvedPolicy {
-            network: Network::of(vec![
-                vec![entry("localhost:*"), entry("api.anthropic.com:443")],
-                vec![entry("localhost:5432")],
-            ]),
+            network,
             ..resolved(&[("/opt", FsMode::ReadWrite), ("/usr", FsMode::ReadOnly)])
         };
         let argv = launcher_for(&policy);
@@ -898,11 +898,8 @@ mod tests {
     /// A jail whose network lists `api.localhost:80` and `other.localhost:80`, and whose
     /// variables hold a proxy, as `afkd jail-net --nest` sets them for its child.
     fn jail() -> (JailNet, Network) {
-        let entry = |text: &str| afkd_sandbox::parse_network_entry(text).expect(text);
-        let network = Network::of(vec![vec![
-            entry("api.localhost:80"),
-            entry("other.localhost:80"),
-        ]]);
+        let network = Network::from_env_value("--list api.localhost:80 other.localhost:80")
+            .expect("a network");
         let vars = [
             (JAIL_NET_CONTROL, "7".to_owned()),
             (JAIL_NET, network.to_env_value()),
@@ -977,15 +974,8 @@ mod tests {
     #[test]
     fn a_child_spawn_with_a_narrower_list_gets_a_launcher_and_the_jail_variables() {
         let (jail, network) = jail();
-        let entry = |text: &str| afkd_sandbox::parse_network_entry(text).expect(text);
-        let narrower = Network::of(
-            network
-                .lists
-                .iter()
-                .cloned()
-                .chain([vec![entry("api.localhost:80")]])
-                .collect(),
-        );
+        let own = Network::from_env_value("--list api.localhost:80").expect("a network");
+        let narrower = Network::of(network.lists.iter().cloned().chain(own.lists).collect());
         let policy = listed(narrower);
         let plan = confiner()
             .with_jail_net(jail)

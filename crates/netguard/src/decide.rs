@@ -153,19 +153,14 @@ fn endpoint(ip: IpAddr, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_sandbox::parse_network_entry;
 
     fn network(lists: &[&[&str]]) -> Network {
-        Network::of(
-            lists
-                .iter()
-                .map(|list| {
-                    list.iter()
-                        .map(|e| parse_network_entry(e).unwrap())
-                        .collect()
-                })
-                .collect(),
-        )
+        let mut args = Vec::new();
+        for list in lists {
+            args.push("--list".to_owned());
+            args.extend(list.iter().map(ToString::to_string));
+        }
+        Network::from_args(&args).unwrap()
     }
 
     fn inet(text: &str) -> Address {

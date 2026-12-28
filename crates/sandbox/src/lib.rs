@@ -24,13 +24,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
-use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
+use afkd_lang::{parse_network_entry, NetworkEntry, SettingsEntry, SettingsTree, SettingsValue};
 
 // Re-exported so a backend gets the port's data types from one place.
 pub use afkd_engine::sandbox::{ConfinementError, LaunchPlan};
-pub use afkd_lang::{
-    is_loopback, parse_network_entry, Destination, EntryHost, EntryPort, NetworkEntry,
-};
+pub use afkd_lang::{is_loopback, Destination, EntryHost, EntryPort};
 
 /// The `network` intent key: a list of `name:port` entries.
 const KEY_NETWORK: &str = "network";
@@ -515,10 +513,10 @@ pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkLimit {
     /// Each attachment's list, with its index in the stack, outermost first.
-    pub lists: Vec<(usize, Vec<NetworkEntry>)>,
+    lists: Vec<(usize, Vec<NetworkEntry>)>,
     /// The index of the innermost attachment, which a refusal names when none sets
     /// `network`.
-    pub innermost: usize,
+    innermost: usize,
 }
 
 impl NetworkLimit {

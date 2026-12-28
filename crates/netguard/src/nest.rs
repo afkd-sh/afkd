@@ -76,15 +76,15 @@ pub(crate) struct Nests {
 
 /// A registered root, until it ends.
 #[derive(Debug)]
-pub(crate) struct Root {
+struct Root {
     /// Its pid, the one the nest is under.
-    pub(crate) pid: libc::pid_t,
+    pid: libc::pid_t,
     /// Its pidfd, readable once it ends.
-    pub(crate) pidfd: OwnedFd,
+    pidfd: OwnedFd,
     /// Its nest.
-    pub(crate) nest: Arc<Nest>,
+    nest: Arc<Nest>,
     /// Ends its proxy.
-    pub(crate) closer: ProxyCloser,
+    closer: ProxyCloser,
 }
 
 /// What a walk up from a thread found.
@@ -131,7 +131,7 @@ impl Nests {
     ///
     /// Why not, as a message: the cap is reached, the pid is a root already, it is outside
     /// the tree, or its proxy cannot open.
-    pub(crate) fn admit(
+    fn admit(
         &self,
         pid: libc::pid_t,
         requested: &Network,
@@ -179,7 +179,7 @@ impl Nests {
     }
 
     /// Forgets the root `pid`.
-    pub(crate) fn remove(&self, pid: libc::pid_t) {
+    fn remove(&self, pid: libc::pid_t) {
         lock(&self.roots).remove(&pid);
     }
 }
@@ -267,7 +267,7 @@ pub(crate) fn serve_control(control: &UnixStream, nests: &Arc<Nests>) {
 /// A descriptor that takes no timeouts is not a socket the registrant made for this, and a
 /// write to it need not end: a pipe it filled, say. It gets no reply and the registration is
 /// dropped at once, so a registrant cannot make the launcher wait on it.
-pub(crate) fn register(nests: &Nests, private: &UnixStream) -> Result<Root, String> {
+fn register(nests: &Nests, private: &UnixStream) -> Result<Root, String> {
     let deadline = Instant::now() + HANDSHAKE;
     private
         .set_write_timeout(Some(HANDSHAKE))
@@ -420,7 +420,7 @@ pub(crate) fn enroll(control: RawFd, network: &Network) -> Result<u16, String> {
 /// Waits until `root`'s process ends, then forgets its nest and closes its proxy. The meet
 /// holds until then, for the whole subtree: the program a nested launcher runs is `bwrap`
 /// with its own pid namespace, so the root's death takes everything under it with it.
-pub(crate) fn watch(nests: &Nests, root: &Root) {
+fn watch(nests: &Nests, root: &Root) {
     let mut poll = libc::pollfd {
         fd: root.pidfd.as_raw_fd(),
         events: libc::POLLIN,

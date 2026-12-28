@@ -40,7 +40,7 @@ const ADMIT_WAIT: Duration = Duration::from_secs(2);
 
 /// How the proxy turns a name and port into addresses: the system's resolver in a sandbox,
 /// a table in a test.
-pub(crate) type Resolve = fn(&str, u16) -> io::Result<Vec<SocketAddr>>;
+type Resolve = fn(&str, u16) -> io::Result<Vec<SocketAddr>>;
 
 /// The system's resolver.
 pub(crate) fn system_resolve(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
@@ -387,13 +387,11 @@ fn pipe(mut from: TcpStream, mut to: TcpStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_sandbox::parse_network_entry;
 
     fn network(entries: &[&str]) -> Network {
-        Network::of(vec![entries
-            .iter()
-            .map(|e| parse_network_entry(e).unwrap())
-            .collect()])
+        let mut args = vec!["--list".to_owned()];
+        args.extend(entries.iter().map(ToString::to_string));
+        Network::from_args(&args).unwrap()
     }
 
     /// `rebind.example` resolves to the loopback, and no other name to anything.

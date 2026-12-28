@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use afkd_app::bwrap_path;
 use afkd_bwrap::{BwrapConfiner, JailNet};
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
-use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
-use afkd_sandbox::{parse_network_entry, Confiner, FsMode, Network, ResolvedPolicy};
+use afkd_lang::{parse_network_entry, SettingsEntry, SettingsTree, SettingsValue};
+use afkd_sandbox::{Confiner, FsMode, Network, ResolvedPolicy};
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 /// The afkd binary under test.
