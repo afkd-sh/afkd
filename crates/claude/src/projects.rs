@@ -68,34 +68,24 @@ pub(crate) fn project_dir_name(dir: &Path) -> Option<String> {
     (name.len() <= MAX_NAME).then_some(name)
 }
 
-/// What [`relocate`] found and did.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Relocation {
-    /// No folder holds the conversation, so the call starts cold.
-    Absent,
-    /// The target folder already holds it.
-    InPlace,
-    /// It was moved from the folder `from`.
-    Moved { from: PathBuf },
-}
-
 /// Moves conversation `id` into `<projects>/<target>/` when another folder holds it: of
 /// several, the most recently written, with its `<id>/` folder when the target has none.
-/// Creates the target folder only to move one in.
+/// Creates the target folder only to move one in. A conversation the target already holds
+/// stays as it is. A missing root, or a conversation no folder holds, moves nothing and is
+/// no error: the call starts cold.
 ///
 /// # Errors
 ///
-/// Returns the [`std::io::Error`] of a read or a move that fails; a missing root is
-/// [`Relocation::Absent`].
-pub(crate) fn relocate(projects: &Path, target: &str, id: &str) -> std::io::Result<Relocation> {
+/// Returns the [`std::io::Error`] of a read or a move that fails.
+pub(crate) fn relocate(projects: &Path, target: &str, id: &str) -> std::io::Result<()> {
     let file = format!("{id}.jsonl");
     let target = projects.join(target);
     if target.join(&file).is_file() {
-        return Ok(Relocation::InPlace);
+        return Ok(());
     }
     let entries = match std::fs::read_dir(projects) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Relocation::Absent),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
     let mut newest: Option<(SystemTime, PathBuf)> = None;
@@ -113,7 +103,7 @@ pub(crate) fn relocate(projects: &Path, target: &str, id: &str) -> std::io::Resu
         }
     }
     let Some((_, from)) = newest else {
-        return Ok(Relocation::Absent);
+        return Ok(());
     };
     std::fs::create_dir_all(&target)?;
     std::fs::rename(from.join(&file), target.join(&file))?;
@@ -121,7 +111,7 @@ pub(crate) fn relocate(projects: &Path, target: &str, id: &str) -> std::io::Resu
     if folder.is_dir() && !moved.exists() {
         std::fs::rename(folder, moved)?;
     }
-    Ok(Relocation::Moved { from })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -349,12 +339,7 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let projects = temp.path().join("projects ✓");
         seed(&projects, old, id, Duration::ZERO);
-        assert_eq!(
-            relocate(&projects, new, id).unwrap(),
-            Relocation::Moved {
-                from: projects.join(old)
-            }
-        );
+        relocate(&projects, new, id).unwrap();
         assert!(projects.join(new).join(&file).is_file());
         assert!(projects.join(new).join(id).join("subagents").is_dir());
         assert!(!projects.join(old).join(&file).exists());
@@ -363,7 +348,7 @@ mod tests {
         // Already there, and left as it is.
         let before = std::fs::read_to_string(projects.join(new).join(&file)).unwrap();
         seed(&projects, old, id, Duration::ZERO);
-        assert_eq!(relocate(&projects, new, id).unwrap(), Relocation::InPlace);
+        relocate(&projects, new, id).unwrap();
         assert_eq!(
             std::fs::read_to_string(projects.join(new).join(&file)).unwrap(),
             before
@@ -372,13 +357,10 @@ mod tests {
 
         // Nowhere, and no folder made for it.
         let other = "0b5f6a1e-2c3d-5e4f-8a9b-0c1d2e3f4a5b";
-        assert_eq!(
-            relocate(&projects, "-tmp-wt-3", other).unwrap(),
-            Relocation::Absent
-        );
+        relocate(&projects, "-tmp-wt-3", other).unwrap();
         assert!(!projects.join("-tmp-wt-3").exists());
         let missing = temp.path().join("no projects");
-        assert_eq!(relocate(&missing, new, id).unwrap(), Relocation::Absent);
+        relocate(&missing, new, id).unwrap();
         assert!(!missing.exists());
 
         // In two folders: the newer one moves.
@@ -386,12 +368,7 @@ mod tests {
         let projects = temp.path();
         seed(projects, "-tmp-older", id, Duration::from_secs(3600));
         seed(projects, "-tmp-newer", id, Duration::from_secs(60));
-        assert_eq!(
-            relocate(projects, new, id).unwrap(),
-            Relocation::Moved {
-                from: projects.join("-tmp-newer")
-            }
-        );
+        relocate(projects, new, id).unwrap();
         assert_eq!(
             std::fs::read_to_string(projects.join(new).join(&file)).unwrap(),
             "{\"cwd\":\"-tmp-newer\"}\n"

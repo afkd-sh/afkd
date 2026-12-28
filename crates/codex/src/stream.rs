@@ -20,9 +20,8 @@ use serde_json::{Map, Value};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 
-/// One `codex exec --json` event, tagged on `type`; `Unknown` swallows a future event.
-/// The terminal frames are empty struct variants because an internally tagged map with
-/// extra fields fails to deserialize into a unit variant.
+/// One `codex exec --json` event, tagged on `type`; `Unknown` takes every other event, the
+/// terminal ones included, which [`terminal_event`] finds by their `type`.
 #[derive(Deserialize)]
 #[serde(tag = "type")]
 enum Frame {
@@ -37,12 +36,6 @@ enum Frame {
     ItemStarted { item: Item },
     #[serde(rename = "item.completed")]
     ItemCompleted { item: Item },
-    #[serde(rename = "turn.completed")]
-    TurnCompleted {},
-    #[serde(rename = "turn.failed")]
-    TurnFailed {},
-    #[serde(rename = "error")]
-    Error {},
     #[serde(other)]
     Unknown,
 }
@@ -307,6 +300,7 @@ mod tests {
             r#"{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"long private chain of thought"}}"#,
             r#"{"type":"turn.started","turn_id":"t1"}"#,
             r#"{"type":"turn.failed","error":{"message":"boom"}}"#,
+            r#"{"type":"error","message":"boom"}"#,
             r#"{"type":"item.started","item":{"id":"i","type":"file_change","kind":"update","path":"crates/codex/src/args.rs"}}"#,
             r#"{"type":"item.started","item":{"id":"i","type":"some_future_item","n":3}}"#,
             r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"completed","exit_code":0,"aggregated_output":"Cargo.toml\nsrc\n"}}"#,

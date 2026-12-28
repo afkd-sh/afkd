@@ -36,14 +36,12 @@ pub(crate) const KNOWN_MODELS: &[&str] = &[
     "claude-haiku-4-5",
 ];
 
-/// The permission modes the `claude` CLI accepts (`--permission-mode`, verified
-/// 2.1.220). `default` is deliberate: 2.1.220 renamed it `manual` but still accepts it as
-/// an undocumented alias for the same posture, so do not tidy it away.
-pub(crate) const PERMISSION_MODES: [&str; 7] = [
+/// The permission modes the `claude` CLI advertises (`--permission-mode`, verified
+/// 2.1.220).
+pub(crate) const PERMISSION_MODES: [&str; 6] = [
     "acceptEdits",
     "auto",
     "bypassPermissions",
-    "default",
     "dontAsk",
     "manual",
     "plan",
@@ -343,6 +341,10 @@ mod tests {
             (
                 vec![scalar("permission_mode", "yolo")],
                 "`yolo` is not a recognized permission mode".into(),
+            ),
+            (
+                vec![scalar("permission_mode", "default")],
+                "`default` is not a recognized permission mode".into(),
             ),
             (vec![scalar("modle", "opus")], "did you mean `model`".into()),
         ];

@@ -15,9 +15,8 @@ use serde_json::Value;
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 
-/// One `stream-json` envelope, tagged on `type`; `Unknown` swallows a future frame type.
-/// The noise frames are empty struct variants because an internally tagged map with extra
-/// fields fails to deserialize into a unit variant.
+/// One `stream-json` envelope, tagged on `type`; `Unknown` takes every frame the tree shows
+/// nothing of, a future type included.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Frame {
@@ -33,9 +32,6 @@ enum Frame {
         #[serde(default)]
         parent_tool_use_id: Option<String>,
     },
-    System {},
-    Result {},
-    RateLimitEvent {},
     #[serde(other)]
     Unknown,
 }
@@ -47,16 +43,14 @@ struct Message {
     content: Vec<Block>,
 }
 
-/// One content block, self-describing on its own `type`; thinking and unknown blocks
-/// render nothing.
+/// One content block, self-describing on its own `type`; `Unknown` takes every block the
+/// tree shows nothing of, a future type included.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Block {
     Text {
         text: String,
     },
-    Thinking {},
-    RedactedThinking {},
     ToolUse {
         /// The tool call's id: the join key its `tool_result` carries back, and the key a
         /// child frame's `parent_tool_use_id` points at.
@@ -465,11 +459,24 @@ mod tests {
             r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"AAAABBBB"}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"running"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
             r#"{"type":"some_new_frame","payload":{"a":1}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"redacted_thinking","data":"EmwKAhgB"}]}}"#,
         ];
         for line in frames {
             let (raw, _) = StreamState::new(None, ids()).feed(line, at(0, 0));
             assert_eq!(raw, None, "{line}");
         }
+        // A block of a type yet to come, extra fields and all, costs its frame nothing.
+        let future = r#"{"type":"assistant","message":{"content":[{"type":"some_new_block","payload":{"a":1}},{"type":"text","text":"still said"}]}}"#;
+        assert_eq!(
+            StreamState::new(None, ids()).feed(future, at(0, 0)),
+            (
+                None,
+                vec![TraceEvent::Said {
+                    parent: None,
+                    text: "still said".into(),
+                }]
+            )
+        );
         // The one fallback: a line that is not JSON survives, its newline off, and
         // correlates nothing.
         for (line, kept) in [
