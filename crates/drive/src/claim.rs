@@ -5,15 +5,15 @@
 use std::time::Duration;
 
 /// Marker prefix on a claim comment.
-pub const CLAIM_MARKER: &str = "[afkd-claim]";
+pub(crate) const CLAIM_MARKER: &str = "[afkd-claim]";
 
 /// How often the spine asks the plugin to re-assert the claim a run holds, so a rival
 /// reads it as still live however long the run takes.
-pub const CLAIM_RENEW: Duration = Duration::from_secs(300);
+pub(crate) const CLAIM_RENEW: Duration = Duration::from_secs(300);
 
 /// Whether a comment's text is a claim comment.
 #[must_use]
-pub fn is_claim(text: &str) -> bool {
+pub(crate) fn is_claim(text: &str) -> bool {
     text.trim_start().starts_with(CLAIM_MARKER)
 }
 

@@ -404,7 +404,7 @@ pub(crate) fn plugin_trigger_factory(
         process_groups,
     )
     .map_err(|e| invalid_setting(&decl.kind, e))?;
-    let trigger = UnitTrigger::<PluginUnits>::new((), &spine, &ctx.root, ctx.scratch_root.clone())
+    let trigger = UnitTrigger::<PluginUnits>::new(&spine, &ctx.root, ctx.scratch_root.clone())
         // The free-space floor gates this claim-bearing trigger only.
         .with_sink(Arc::clone(&ctx.sink))
         .with_report(ctx.report.clone())

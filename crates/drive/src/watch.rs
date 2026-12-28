@@ -1,10 +1,10 @@
 //! The mid-run watch: re-reading a claimed unit while its run is in flight, so a human
 //! who speaks after the brief was written is heard by the agent already working. A units
-//! half opens a [`UnitWatcher`]; [`run_watch`] polls it on a timer and pushes what it
+//! half opens a [`UnitWatcher`]; the spine polls it on a timer and pushes what it
 //! reports into the run's [`Inbox`] for the worker to deliver.
 //!
 //! When the agents stop the spine sweeps once more, and what that turns up, plus whatever
-//! is still undrained, is [`Unheard`]: it earns the unit another round of the same run,
+//! is still undrained, went unheard: it earns the unit another round of the same run,
 //! since on a unit whose lifecycle closes it there is no next run. The watch decides
 //! nothing; it reports text and the agent judges.
 
@@ -34,28 +34,26 @@ pub trait UnitWatcher: Send {
     fn poll(&mut self) -> Vec<String>;
 
     /// Everything said since the last poll, read once after the last agent stopped, so
-    /// nothing it returns was heard. A watcher may override it to say when they arrived.
-    fn sweep(&mut self) -> Vec<String> {
-        self.poll()
-    }
+    /// nothing it returns was heard.
+    fn sweep(&mut self) -> Vec<String>;
 }
 
 /// What reached afkd but no agent: the run is not finished, and the unit earns another
 /// round.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Unheard {
+pub(crate) struct Unheard {
     /// Messages the run-end sweep turned up: at most one per [`CommentWatcher`] read, since
     /// a read bundles its new comments into one message.
-    pub swept: usize,
+    swept: usize,
     /// Messages queued that no agent drained: an agent's stdin closes at a quiet turn
     /// boundary, and what arrives after sits in the inbox.
-    pub undrained: usize,
+    undrained: usize,
 }
 
 impl Unheard {
     /// Whether anything went unheard, and the run therefore is not finished.
     #[must_use]
-    pub fn any(self) -> bool {
+    pub(crate) fn any(self) -> bool {
         self.swept + self.undrained > 0
     }
 }
@@ -63,7 +61,7 @@ impl Unheard {
 /// One attempt's watch, from the run's side: the [`Inbox`] to hand the run and the handle
 /// that stops the polling thread. [`Watch::end`] runs on every path out of the attempt,
 /// since a poller left running would talk to the network for the daemon's life.
-pub struct Watch {
+pub(crate) struct Watch {
     inbox: Inbox,
     stop: StopToken,
     /// The poke handle, the [`RunGate`] a doorbell rings to wake this watch's wait.
@@ -74,21 +72,10 @@ pub struct Watch {
     watcher: Arc<Mutex<Box<dyn UnitWatcher>>>,
 }
 
-impl std::fmt::Debug for Watch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Watch")
-            .field("inbox", &self.inbox)
-            .field("stop", &self.stop)
-            .field("gate", &self.gate)
-            .field("thread", &self.thread)
-            .finish_non_exhaustive()
-    }
-}
-
 impl Watch {
     /// The inbox to stamp onto the attempt's [`RunContext`](afkd_engine::context::RunContext).
     #[must_use]
-    pub fn inbox(&self) -> Inbox {
+    pub(crate) fn inbox(&self) -> Inbox {
         self.inbox.clone()
     }
 
@@ -98,13 +85,13 @@ impl Watch {
     /// is read: it means only "look again". Handed out as the gate alone, so a ringer can wake
     /// the watch and nothing else.
     #[must_use]
-    pub fn poke_handle(&self) -> Arc<RunGate> {
+    pub(crate) fn poke_handle(&self) -> Arc<RunGate> {
         Arc::clone(&self.gate)
     }
 
     /// Stops the polling thread and waits for it; idempotent. The plain teardown, for a run
     /// that panicked; every ordinary path takes [`end_with_sweep`](Self::end_with_sweep).
-    pub fn end(mut self) {
+    pub(crate) fn end(mut self) {
         self.stop_thread();
     }
 
@@ -113,7 +100,7 @@ impl Watch {
     /// reach the upstream reports nothing, so a flaky network ends the run as before; a
     /// stopped run sweeps nothing, since the daemon is going down.
     #[must_use]
-    pub fn end_with_sweep(mut self, stop: &StopToken) -> Unheard {
+    pub(crate) fn end_with_sweep(mut self, stop: &StopToken) -> Unheard {
         self.stop_thread();
         if stop.is_stopped() {
             return Unheard::default();
@@ -139,7 +126,7 @@ impl Watch {
 /// before every wait so concurrent watches stay de-correlated. The first poll is after
 /// one interval: at t=0 the brief was just written from the same data.
 #[must_use]
-pub fn run_watch(
+pub(crate) fn run_watch(
     watcher: Box<dyn UnitWatcher>,
     interval: DurationSpec,
     stop: &StopToken,
@@ -235,7 +222,7 @@ impl std::fmt::Debug for CommentWatcher {
 /// delivering the backlog. A claim that read it and found no comments seeds the cursor
 /// with nothing: "empty" and "unseeded" are two things.
 #[derive(Debug, Default)]
-pub struct WatchCursor {
+struct WatchCursor {
     /// Every comment id already accounted for.
     seen: HashSet<String>,
     /// Whether the baseline is established.
@@ -248,9 +235,9 @@ pub struct WatchCursor {
 #[derive(Debug, Clone, Default)]
 pub struct ClaimMemory {
     /// Every message delivered on this **unit**, across attempts.
-    pub history: Arc<Mutex<Vec<String>>>,
+    history: Arc<Mutex<Vec<String>>>,
     /// The cursor every attempt's watcher shares.
-    pub cursor: Arc<Mutex<WatchCursor>>,
+    cursor: Arc<Mutex<WatchCursor>>,
 }
 
 /// What a [`CommentWatcher`] needs that is not the upstream's own: the spine supplies
@@ -429,6 +416,10 @@ mod tests {
             } else {
                 polls.remove(0)
             }
+        }
+
+        fn sweep(&mut self) -> Vec<String> {
+            self.poll()
         }
     }
 

@@ -11,15 +11,15 @@
     )
 )]
 pub mod brief;
-pub mod claim;
+mod claim;
 pub mod rfc3339;
 pub mod spine;
 pub mod watch;
 
-/// The brief's folder at the scratch directory's root: its [`TASK_FILE`] README and the
+/// The brief's folder at the scratch directory's root: its `task/README.md` and the
 /// files the README links beside it, each written byte for byte.
 pub const TASK_DIR: &str = "task";
 
 /// The brief's README inside [`TASK_DIR`], the one entry written under [`brief::framed`]
 /// since its contents are a third party's text.
-pub const TASK_FILE: &str = "task/README.md";
+pub(crate) const TASK_FILE: &str = "task/README.md";

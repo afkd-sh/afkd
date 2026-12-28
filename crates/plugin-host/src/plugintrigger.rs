@@ -52,8 +52,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use afkd_drive::spine::{
-    ClaimFault, Diagnostics, DisposeRunDir, ScratchFile, SpineSettings, UnitOutcome, UnitTrigger,
-    UnitsHalf,
+    Diagnostics, DisposeRunDir, ScratchFile, SpineSettings, UnitOutcome, UnitTrigger, UnitsHalf,
 };
 use afkd_drive::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
 use afkd_drive::TASK_DIR;
@@ -1079,8 +1078,8 @@ impl Wire {
     }
 
     /// Makes the plugin's state directory, spawns the child and completes `hello`, taking it
-    /// down if the handshake fails. Not `resolve_me`, which is transient by contract: a plugin
-    /// refusing `hello` or speaking another version must crash its service, not retry forever.
+    /// down if the handshake fails. A plugin refusing `hello` or speaking another version must
+    /// crash its service, not retry forever.
     fn spawn_and_greet(&self) -> Result<LiveChild, CallFailure> {
         let state_dir = ensure_state_dir(self.state_dir.as_deref()).map_err(CallFailure::Broken)?;
         let mut live = self.spawn().map_err(CallFailure::Broken)?;
@@ -1186,7 +1185,8 @@ impl Wire {
     }
 
     /// Whether the child answers the optional call `pick` selects. A broken wire answers
-    /// `false`, so the trait default runs and the next required call reports the fault.
+    /// `false`, so the member answers without the child and the next required call reports the
+    /// fault.
     fn offers(&self, pick: fn(&Calls) -> bool) -> bool {
         self.calls().is_ok_and(|calls| pick(&calls))
     }
@@ -1437,7 +1437,8 @@ fn decode_comments(reply: &str) -> Result<Option<Vec<WatchedComment>>, String> {
 }
 
 /// The units half of a plugin trigger, the only place this wire is named: each optional
-/// member forwards to one listed call, or keeps its [`UnitsHalf`] default.
+/// member forwards to one listed call, and answers without the child when the plugin does not
+/// list it.
 pub struct PluginUnits {
     wire: Arc<Wire>,
     /// The service's trigger hooks.
@@ -1674,21 +1675,14 @@ impl PluginScope for TriggerScope {
 }
 
 impl UnitsHalf for PluginUnits {
-    /// No client: the only peer is its own child.
-    type Client = ();
     type Config = PluginSpine;
-    /// No claim identity: the plugin resolves its own; the author afkd posts as rides each
-    /// unit's `self`.
-    type Identity = ();
     type Unit = PluginUnit;
-    /// The operator-facing problem clause.
-    type Error = String;
 
     /// The run-id word every plugin trigger's runs stamp.
     const RUN_KIND: &'static str = "unit";
     const VENDOR: &'static str = "plugin";
 
-    fn new(_client: (), cfg: &PluginSpine) -> Self {
+    fn new(cfg: &PluginSpine) -> Self {
         Self {
             wire: Arc::new(Wire {
                 plugin: cfg.plugin.clone(),
@@ -1731,29 +1725,21 @@ impl UnitsHalf for PluginUnits {
         SpineSettings {
             poll_interval: cfg.poll_interval,
             max_attempts: cfg.max_attempts,
-            creds_env: BTreeMap::new(),
-            watch_interval: Some(cfg.watch_interval),
+            watch_interval: cfg.watch_interval,
         }
     }
 
-    /// Nothing to resolve; the handshake is in [`spawn_and_greet`](Wire::spawn_and_greet).
-    fn resolve_me(&self) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// Polls the child for one unit. A broken wire is [`ClaimFault::Fatal`], which crashes the
-    /// service with its sentence; a missed reply idles the beat and restarts the child later.
+    /// Polls the child for one unit. A broken wire is an `Err`, which crashes the service with
+    /// its sentence; a missed reply idles the beat and restarts the child later.
     /// The plugin's claim race runs inside its `poll`, but it cannot see afkd's stop: a unit
     /// claimed while the stop tripped is handed straight back with `release`, marked
     /// `handed_back` since no `on_claim` and no attempt started on it, so a queue may keep the
     /// unit's place.
     fn try_claim_next(
         &self,
-        _me: &(),
         diag: &Diagnostics,
-        _clock: &dyn Clock,
         stop: &StopToken,
-    ) -> Result<Option<PluginUnit>, ClaimFault<String>> {
+    ) -> Result<Option<PluginUnit>, String> {
         if let Some(Restart::Waiting) = self.wire.restart(diag) {
             return Ok(None);
         }
@@ -1761,7 +1747,7 @@ impl UnitsHalf for PluginUnits {
             Ok(unit) => unit,
             // The poll, or a restarted child's `hello`, missed its reply.
             Err(_) if self.wire.restart(diag).is_some() => return Ok(None),
-            Err(problem) => return Err(ClaimFault::Fatal(self.wire.fault(problem))),
+            Err(problem) => return Err(self.wire.fault(problem)),
         };
         match unit {
             Some(unit) if stop.is_stopped() && self.asks(&unit, |c| c.release) => {
@@ -1783,7 +1769,7 @@ impl UnitsHalf for PluginUnits {
     /// Releases a leftover journal key with `release`: `true` clears it, `false` keeps it,
     /// `null` drops it. Without a listed `release` the key is dropped with one diagnostic
     /// rather than retried forever; a broken wire keeps it for a fresh child.
-    fn release_stale(&self, key: &str, _me: &(), diag: &Diagnostics) -> Option<bool> {
+    fn release_stale(&self, key: &str, diag: &Diagnostics) -> Option<bool> {
         match self.wire.calls() {
             Err(problem) => {
                 diag.diagnose(&format!(
@@ -1967,7 +1953,6 @@ impl UnitsHalf for PluginUnits {
     fn finish(
         &self,
         unit: &PluginUnit,
-        _me: &(),
         outcome: UnitOutcome,
         facts: &RunFacts,
         diag: &Diagnostics,
@@ -2039,7 +2024,7 @@ impl UnitsHalf for PluginUnits {
     /// Gives back the claim a failing `on_claim` ran no attempt under, with `release`. Nothing
     /// is sent for a bare unit, and without a listed `release` the claim stays on the remote,
     /// said once.
-    fn release_unrun(&self, unit: &PluginUnit, me: &(), diag: &Diagnostics) -> bool {
+    fn release_unrun(&self, unit: &PluginUnit, diag: &Diagnostics) -> bool {
         if unit.bare {
             return true;
         }
@@ -2053,7 +2038,7 @@ impl UnitsHalf for PluginUnits {
                 return true;
             }
         }
-        self.release_stale(&unit.key, me, diag) != Some(false)
+        self.release_stale(&unit.key, diag) != Some(false)
     }
 }
 
@@ -3047,7 +3032,7 @@ main = true
             .with_respawn_backoff(TEST_RESPAWN_BASE, TEST_RESPAWN_CEILING)
             .with_watch_interval(TEST_WATCH);
             let reporter = RecordingReporter::shared();
-            let mut inner = UnitTrigger::<PluginUnits>::new((), &spine, &root, scratch.clone())
+            let mut inner = UnitTrigger::<PluginUnits>::new(&spine, &root, scratch.clone())
                 .with_sink(Arc::clone(&sink) as Arc<dyn LogSink>)
                 .with_report(reporter.handle(service))
                 .with_claim_journal(journal)
@@ -3087,11 +3072,9 @@ main = true
 
         /// One beat's poll, straight through the spine's `poll` seam and the trigger's
         /// own diagnostics — so a respawn test drives single beats against the real clock
-        /// a backoff's `due` is measured on. `Err` is the [`ClaimFault::Fatal`] sentence.
+        /// a backoff's `due` is measured on. `Err` is the sentence that crashes the service.
         fn beat(&self) -> Result<Option<PluginUnit>, String> {
-            self.trigger
-                .inner
-                .poll(&(), &FakeClock::new([]), &StopToken::new())
+            self.trigger.inner.poll(&StopToken::new())
         }
 
         /// One beat that must idle — neither run nor fault.
@@ -4795,7 +4778,7 @@ main = true
         let polled = armed
             .trigger
             .inner
-            .poll(&(), one_beat().as_ref(), &stopped)
+            .poll(&stopped)
             .expect("a stop is not a fault");
         armed.trigger.inner.units().shutdown();
         assert!(polled.is_none(), "the unit is not handed to the spine");
@@ -4814,7 +4797,7 @@ main = true
         let polled = armed
             .trigger
             .inner
-            .poll(&(), one_beat().as_ref(), &stopped)
+            .poll(&stopped)
             .expect("a stop is not a fault");
         armed.trigger.inner.units().shutdown();
         assert_eq!(
@@ -5011,7 +4994,7 @@ main = true
             hi: Duration::from_secs(35),
         };
         assert_eq!(spine.watch_interval, every);
-        assert_eq!(PluginUnits::spine(&spine).watch_interval, Some(every));
+        assert_eq!(PluginUnits::spine(&spine).watch_interval, every);
     }
 
     #[test]
@@ -5591,7 +5574,7 @@ main = true
         armed
             .trigger
             .inner
-            .run_unit(runner, &StopToken::new(), &unit, &())
+            .run_unit(runner, &StopToken::new(), &unit)
     }
 
     #[test]

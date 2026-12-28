@@ -75,9 +75,10 @@ impl Diagnostics {
         self.diagnose(&format!("afkd: {err}"));
     }
 
-    /// Surfaces one of the units half's success lines, such as a claim won, on stdout and
-    /// with no `service_error`, so it never marks the card non-idle.
-    pub fn narrate(&self, line: &str) {
+    /// Writes one of the spine's or the watch's own progress lines, such as a wait for a
+    /// queue or a mid-run delivery, to stdout and with no `service_error`, so it never
+    /// marks the card non-idle.
+    pub(crate) fn narrate(&self, line: &str) {
         self.sink
             .write_line(LogStream::Stdout, format!("{line}\n").as_bytes());
     }
@@ -117,68 +118,26 @@ impl UnitOutcome {
 }
 
 /// What the spine reads off the units half's validated settings: the poll cadence, the
-/// attempt bound and the credentials; everything else stays with the [`UnitsHalf`] impl.
+/// attempt bound and the watch cadence; everything else stays with the [`UnitsHalf`] impl.
+#[derive(Debug)]
 pub struct SpineSettings {
     /// The (jittered) interval between polls.
     pub poll_interval: DurationSpec,
     /// How many attempts one unit gets before it is failed. The spine clamps to `1`.
     pub max_attempts: u32,
-    /// Credentials merged into every run's environment, under the per-unit keys.
-    pub creds_env: BTreeMap<String, String>,
     /// How often a claimed unit is re-read while its run is in flight, so a human who speaks
-    /// after the brief is heard by the agent already working. `None` runs no watcher. A range
-    /// de-correlates concurrent units' watches.
-    pub watch_interval: Option<DurationSpec>,
+    /// after the brief is heard by the agent already working. A range de-correlates
+    /// concurrent units' watches.
+    pub watch_interval: DurationSpec,
 }
-
-// Leaves out the credentials, which are secret.
-impl std::fmt::Debug for SpineSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SpineSettings")
-            .field("poll_interval", &self.poll_interval)
-            .field("max_attempts", &self.max_attempts)
-            .field("watch_interval", &self.watch_interval)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Why a claim attempt produced no unit. Only the claim site knows whether an error is
-/// [`Fatal`](Self::Fatal), a definite upstream answer that this trigger can never claim
-/// anything, which takes the service down, or [`Transient`](Self::Transient), retried next
-/// beat, since a flaky network must never take a service down. `?` gives `Transient`.
-#[derive(Debug)]
-pub enum ClaimFault<E> {
-    /// A retryable failure: swallowed into the service's diagnostics, retried next beat.
-    Transient(E),
-    /// An unrecoverable condition, as the operator-facing sentence the `crashed` alarm shows.
-    Fatal(String),
-}
-
-impl<E> From<E> for ClaimFault<E> {
-    fn from(e: E) -> Self {
-        Self::Transient(e)
-    }
-}
-
-/// A transient fault reads as its error, a fatal one as its sentence.
-impl<E: std::fmt::Display> std::fmt::Display for ClaimFault<E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Transient(e) => e.fmt(f),
-            Self::Fatal(sentence) => f.write_str(sentence),
-        }
-    }
-}
-
-impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for ClaimFault<E> {}
 
 /// Where one file of an attempt's scratch directory comes from. Either way the
-/// [`TASK_FILE`] entry is written under [`brief::framed`]; every other file byte for byte.
+/// `task/README.md` entry is written under [`brief::framed`]; every other file byte for byte.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScratchFile {
     /// The file's text, handed over inline.
     Text(String),
-    /// A file the units half can read, copied in afresh for each attempt; a [`TASK_FILE`]
+    /// A file the units half can read, copied in afresh for each attempt; a `task/README.md`
     /// handed over this way is read as UTF-8 so it can be framed.
     Copy(PathBuf),
 }
@@ -186,108 +145,84 @@ pub enum ScratchFile {
 /// The units half of a plugin trigger: everything [`UnitTrigger`] cannot know. It names
 /// its upstream only as data ([`VENDOR`](Self::VENDOR)); the spine never branches on it.
 pub trait UnitsHalf: Send + Sync {
-    /// The units half's client seam.
-    type Client;
     /// The units half's validated settings block.
     type Config;
-    /// The claim identity, resolved once per drive.
-    type Identity: Clone;
     /// One unit of work taken on. `Send + Sync` because the claim-renewal thread borrows it
     /// beside the run.
     type Unit: Send + Sync;
-    /// The units half's upstream error. Only its rendering reaches the spine.
-    type Error: std::fmt::Display;
 
     /// The kind label this trigger stamps into a run id.
     const RUN_KIND: &'static str;
     /// The units half's own word for itself, for the one diagnostic that names it.
     const VENDOR: &'static str;
 
-    /// Builds the units half for `cfg`, talking to its upstream through `client`.
-    fn new(client: Self::Client, cfg: &Self::Config) -> Self;
+    /// Builds the units half for `cfg`.
+    fn new(cfg: &Self::Config) -> Self;
 
     /// The slice of `cfg` the spine itself drives on.
     fn spine(cfg: &Self::Config) -> SpineSettings;
 
-    /// Resolves the claim identity, lazily at drive start so the factory stays network-free.
-    ///
-    /// # Errors
-    ///
-    /// Returns the units half's own error when the identity cannot be read upstream.
-    fn resolve_me(&self) -> Result<Self::Identity, Self::Error>;
-
     /// Finds the next eligible unit and claims it, or `None`: the units half's whole intake,
-    /// including its own claim transition. `clock` and `stop` are the beat's, for a claim
-    /// that must settle (post a marker, wait, re-read) and re-check `stop` before it commits.
+    /// including its own claim transition. A failure the next beat can retry is diagnosed on
+    /// `diag` and is `None` too. `stop` is the beat's, for a claim that must re-check it
+    /// before it commits.
     ///
     /// # Errors
     ///
-    /// Returns [`ClaimFault::Transient`] for a failure the next beat retries, and
-    /// [`ClaimFault::Fatal`] for a definite upstream answer that this trigger can never claim
-    /// anything.
+    /// Returns the operator-facing sentence, as the `crashed` alarm shows it, when this
+    /// trigger can never claim anything. It takes the service down.
     fn try_claim_next(
         &self,
-        me: &Self::Identity,
         diag: &Diagnostics,
-        clock: &dyn Clock,
         stop: &StopToken,
-    ) -> Result<Option<Self::Unit>, ClaimFault<Self::Error>>;
+    ) -> Result<Option<Self::Unit>, String>;
 
     /// Releases one stale claim named by its journal key. `None` drops the entry unreleased;
     /// `Some(false)` leaves it to retry on the next arm.
-    fn release_stale(&self, key: &str, me: &Self::Identity, diag: &Diagnostics) -> Option<bool>;
+    fn release_stale(&self, key: &str, diag: &Diagnostics) -> Option<bool>;
 
     /// Refreshes this unit's claim so a rival reads it as still live, every `renew_interval`
     /// while the run holds it; best-effort. `renewal` counts from 1 across the whole run and
     /// rides into the marker's body, which must change or the upstream need not move its
-    /// last-touched stamp. The default does nothing.
-    fn renew_claim(&self, _unit: &Self::Unit, _renewal: u64, _diag: &Diagnostics) {}
+    /// last-touched stamp.
+    fn renew_claim(&self, unit: &Self::Unit, renewal: u64, diag: &Diagnostics);
 
     /// The unit's in-flight journal key, `<location>#<number>`.
     fn unit_key(&self, unit: &Self::Unit) -> String;
 
-    /// The unit's stable claim; defaults to [`unit_key`](Self::unit_key), which a half whose
-    /// key changes per claim overrides.
-    fn unit_claim(&self, unit: &Self::Unit) -> String {
-        self.unit_key(unit)
-    }
+    /// The unit's stable claim: [`unit_key`](Self::unit_key), unless the half's key changes
+    /// per claim.
+    fn unit_claim(&self, unit: &Self::Unit) -> String;
 
     /// The id half of the unit's run id.
     fn unit_id(&self, unit: &Self::Unit) -> String;
 
-    /// The per-unit environment each run carries, merged over
-    /// [`SpineSettings::creds_env`].
+    /// The per-unit environment each run carries.
     fn unit_env(&self, unit: &Self::Unit) -> BTreeMap<String, String>;
 
     /// What the unit's run slots and hooks are passed after `run`: the claimed item's
     /// handle, for a kind whose slots name one.
-    fn unit_payload(&self, _unit: &Self::Unit) -> Option<Payload> {
-        None
-    }
+    fn unit_payload(&self, unit: &Self::Unit) -> Option<Payload>;
 
     /// The values the unit hands every slot of its kind between the run and the item, in
     /// the order the slots name them, with each secret they hold, which the unit's runs and
-    /// hooks mask (reference §11.9). None by default.
-    fn unit_values(&self, _unit: &Self::Unit) -> (Vec<Value>, Secrets) {
-        (Vec::new(), Secrets::default())
-    }
+    /// hooks mask (reference §11.9).
+    fn unit_values(&self, unit: &Self::Unit) -> (Vec<Value>, Secrets);
 
     /// The running trigger child its own plugin's actions go to, stamped on every attempt's
     /// and hook's context.
-    fn unit_actions(&self) -> ActionHandle {
-        ActionHandle::noop()
-    }
+    fn unit_actions(&self) -> ActionHandle;
 
     /// The files an attempt's scratch directory is minted with, as `(path, source)`, each
-    /// parent created first. The [`TASK_FILE`] entry is written under [`brief::framed`],
+    /// parent created first. The `task/README.md` entry is written under [`brief::framed`],
     /// which names the item's source and marks its text as data; the rest verbatim, so the
     /// files the brief links sit beside it in [`TASK_DIR`](crate::TASK_DIR).
     fn scratch_layout(&self, unit: &Self::Unit) -> Vec<(PathBuf, ScratchFile)>;
 
     /// Opens a watch on one claimed unit for an attempt's run: a live view reporting what has
-    /// been said on the unit since the last look, for the agent to read. The default yields
-    /// none. Called after the attempt's scratch is written, so it never re-delivers the
-    /// brief.
+    /// been said on the unit since the last look, for the agent to read, or `None` for a
+    /// unit with no watch. Called after the attempt's scratch is written, so it never
+    /// re-delivers the brief.
     ///
     /// `scratch` lets the watcher also record what it delivers into the brief: one run is
     /// often several agents, and the inbox hands each message to only one, so without the
@@ -296,32 +231,27 @@ pub trait UnitsHalf: Send + Sync {
     /// never earns the next a follow-up round.
     fn watch_unit(
         &self,
-        _unit: &Self::Unit,
-        _scratch: &Path,
-        _memory: ClaimMemory,
-    ) -> Option<Box<dyn crate::watch::UnitWatcher>> {
-        None
-    }
+        unit: &Self::Unit,
+        scratch: &Path,
+        memory: ClaimMemory,
+    ) -> Option<Box<dyn crate::watch::UnitWatcher>>;
 
     /// Reclassifies one finished attempt, given its scratch dir; a half with a clarification
     /// gate reads its own marker there. Called inside the run's bracket, before the run's end
     /// is reported and recorded, so a run this parks is reported and recorded as parked, not
     /// failed; the run's duration and run id are not yet stamped on the `facts` it gets.
-    fn classify(&self, _unit: &Self::Unit, _scratch: &Path, facts: &RunFacts) -> UnitOutcome {
-        UnitOutcome::from_facts(facts)
-    }
+    fn classify(&self, unit: &Self::Unit, scratch: &Path, facts: &RunFacts) -> UnitOutcome;
 
     /// One attempt out of `max` faulted, the last one included: the hook for a per-attempt
     /// mark on the unit. Failures are logged, never propagated.
     fn attempt_failed(
         &self,
-        _unit: &Self::Unit,
-        _n: u32,
-        _max: u32,
-        _facts: &RunFacts,
-        _diag: &Diagnostics,
-    ) {
-    }
+        unit: &Self::Unit,
+        n: u32,
+        max: u32,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    );
 
     /// One attempt faulted and was not parked, run after it, in its kept dir and once its
     /// transcripts are closed, so nothing the hook does is recorded in the attempt's own
@@ -330,12 +260,11 @@ pub trait UnitsHalf: Send + Sync {
     /// own `on_fail`; failures are logged, never propagated, and change nothing.
     fn after_fault(
         &self,
-        _unit: &Self::Unit,
-        _runner: &(dyn StepsRunner + Sync),
-        _ctx: &RunContext,
-        _diag: &Diagnostics,
-    ) {
-    }
+        unit: &Self::Unit,
+        runner: &(dyn StepsRunner + Sync),
+        ctx: &RunContext,
+        diag: &Diagnostics,
+    );
 
     /// The unit's terminal lifecycle for `outcome`, run once after the attempts; failures are
     /// logged, never propagated. Returns whether the terminal state reached the remote:
@@ -344,7 +273,6 @@ pub trait UnitsHalf: Send + Sync {
     fn finish(
         &self,
         unit: &Self::Unit,
-        me: &Self::Identity,
         outcome: UnitOutcome,
         facts: &RunFacts,
         diag: &Diagnostics,
@@ -359,34 +287,28 @@ pub trait UnitsHalf: Send + Sync {
     /// through [`release_unrun`](Self::release_unrun).
     fn before_run(
         &self,
-        _unit: &Self::Unit,
-        _runner: &(dyn StepsRunner + Sync),
-        _ctx: &RunContext,
-        _diag: &Diagnostics,
-    ) -> Result<(), String> {
-        Ok(())
-    }
+        unit: &Self::Unit,
+        runner: &(dyn StepsRunner + Sync),
+        ctx: &RunContext,
+        diag: &Diagnostics,
+    ) -> Result<(), String>;
 
     /// The unit's post-run hook for `outcome`, run once after [`finish`](Self::finish) under
     /// a live stop, with the deciding attempt's facts. Failures are logged and change neither
     /// the outcome nor the claim.
     fn after_finish(
         &self,
-        _unit: &Self::Unit,
-        _outcome: UnitOutcome,
-        _runner: &(dyn StepsRunner + Sync),
-        _ctx: &RunContext,
-        _diag: &Diagnostics,
-    ) {
-    }
+        unit: &Self::Unit,
+        outcome: UnitOutcome,
+        runner: &(dyn StepsRunner + Sync),
+        ctx: &RunContext,
+        diag: &Diagnostics,
+    );
 
     /// Gives back a claim no attempt ran under, or one a stop cut while its run waited for a
     /// lane or a lock, which leaves the item as the run left it. `true` clears the journal
-    /// entry; `false` holds it abandoned so the reaper retries. The default releases it as the
-    /// reaper would.
-    fn release_unrun(&self, unit: &Self::Unit, me: &Self::Identity, diag: &Diagnostics) -> bool {
-        self.release_stale(&self.unit_key(unit), me, diag) != Some(false)
-    }
+    /// entry; `false` holds it abandoned so the reaper retries.
+    fn release_unrun(&self, unit: &Self::Unit, diag: &Diagnostics) -> bool;
 }
 
 /// How a `persist_runs false` trigger disposes of an attempt's run dir, injected because
@@ -425,8 +347,8 @@ pub struct UnitTrigger<U: UnitsHalf> {
     units: U,
     poll_interval: DurationSpec,
     max_attempts: u32,
-    /// How often a claimed unit is re-read while its run is in flight; `None` runs no watch.
-    watch_interval: Option<DurationSpec>,
+    /// How often a claimed unit is re-read while its run is in flight.
+    watch_interval: DurationSpec,
     /// How often the run re-asserts its claim; a test shortens it, since no fake clock can,
     /// the wait being the stop token's own.
     renew_interval: Duration,
@@ -434,8 +356,6 @@ pub struct UnitTrigger<U: UnitsHalf> {
     scratch_root: PathBuf,
     /// Working directory each run uses.
     working_dir: PathBuf,
-    /// Credentials merged into every run's environment.
-    creds_env: BTreeMap<String, String>,
     /// Where this trigger's own diagnostics go.
     diag: Diagnostics,
     /// The civil-time clock per-attempt run ids are minted against.
@@ -471,7 +391,7 @@ pub struct UnitTrigger<U: UnitsHalf> {
     disk_low: AtomicBool,
 }
 
-// Leaves out the units, which need not be `Debug`, and the credentials, which are secret.
+// Leaves out the units, which need not be `Debug`, and most of the handles and run-time state.
 impl<U: UnitsHalf> std::fmt::Debug for UnitTrigger<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UnitTrigger")
@@ -488,24 +408,22 @@ impl<U: UnitsHalf> std::fmt::Debug for UnitTrigger<U> {
 }
 
 impl<U: UnitsHalf> UnitTrigger<U> {
-    /// Builds a trigger for `cfg`, talking to the upstream through `client`; `working_dir` is
-    /// the service root and `scratch_root` where attempt scratch directories are created.
+    /// Builds a trigger for `cfg`; `working_dir` is the service root and `scratch_root` where
+    /// attempt scratch directories are created.
     pub fn new(
-        client: U::Client,
         cfg: &U::Config,
         working_dir: impl Into<PathBuf>,
         scratch_root: impl Into<PathBuf>,
     ) -> Self {
         let settings = U::spine(cfg);
         Self {
-            units: U::new(client, cfg),
+            units: U::new(cfg),
             poll_interval: settings.poll_interval,
             max_attempts: settings.max_attempts.max(1),
             watch_interval: settings.watch_interval,
             renew_interval: CLAIM_RENEW,
             scratch_root: scratch_root.into(),
             working_dir: working_dir.into(),
-            creds_env: settings.creds_env,
             diag: Diagnostics::default(),
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
@@ -604,41 +522,21 @@ impl<U: UnitsHalf> UnitTrigger<U> {
         &self.units
     }
 
-    /// One beat under the lane: opens the check window, resolves the identity, reaps, polls
-    /// and runs the unit it claimed. Returns the beat and whether its poll claimed a unit,
-    /// started or not.
-    fn beat(
-        &self,
-        me: &mut Option<U::Identity>,
-        runner: &(dyn StepsRunner + Sync),
-        clock: &dyn Clock,
-        stop: &StopToken,
-    ) -> (PollBeat, bool) {
+    /// One beat under the lane: opens the check window, reaps, polls and runs the unit it
+    /// claimed. Returns the beat and whether its poll claimed a unit, started or not.
+    fn beat(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken) -> (PollBeat, bool) {
         // Everything from here is remote, so the beat is checking; opening the window also
         // closes the lane wait, so the row reads `Queued → Checking → Busy`. It drops as this
         // returns, inside the drive's lane guard, so the lane frees last.
         let _check = CheckWindow::open(self.diag.report());
-        if me.is_none() {
-            *me = match self.units.resolve_me() {
-                Ok(identity) => Some(identity),
-                Err(e) => {
-                    self.diag.err(&e);
-                    None
-                }
-            };
-        }
-        // Identity not resolved yet: take the interval and retry next beat.
-        let Some(me) = me.clone() else {
-            return (PollBeat::Idle, false);
-        };
         // Release claims nobody is finishing before the poll, every beat rather than once
         // per drive, so an entry abandoned mid-drive does not wait for the next arm. An
         // empty victim set is one journal read, and the frozen snapshot never touches a
         // live claim.
-        self.reap_stale_claims(&me);
-        match self.poll(&me, clock, stop) {
+        self.reap_stale_claims();
+        match self.poll(stop) {
             Ok(Some(unit)) => {
-                let beat = if self.run_unit(runner, stop, &unit, &me) {
+                let beat = if self.run_unit(runner, stop, &unit) {
                     PollBeat::Worked
                 } else {
                     PollBeat::Idle
@@ -653,30 +551,19 @@ impl<U: UnitsHalf> UnitTrigger<U> {
     }
 
     /// One poll's bookkeeping: claim the next eligible unit and record it in-flight.
-    /// Transient failures are logged and swallowed. Under the free-space floor nothing is
-    /// claimed, so a host fault spends no unit's attempts. `pub` as a test seam.
+    /// Under the free-space floor nothing is claimed, so a host fault spends no unit's
+    /// attempts. `pub` as a test seam.
     ///
     /// # Errors
     ///
     /// `Err` is the units half's fatal sentence, passed out untouched for the supervisor's single
     /// announcement rather than a second, softer `service_error`.
-    pub fn poll(
-        &self,
-        me: &U::Identity,
-        clock: &dyn Clock,
-        stop: &StopToken,
-    ) -> Result<Option<U::Unit>, String> {
+    pub fn poll(&self, stop: &StopToken) -> Result<Option<U::Unit>, String> {
         if !self.has_room() {
             return Ok(None);
         }
-        let unit = match self.units.try_claim_next(me, &self.diag, clock, stop) {
-            Ok(None) => return Ok(None),
-            Ok(Some(unit)) => unit,
-            Err(ClaimFault::Transient(e)) => {
-                self.diag.err(&e);
-                return Ok(None);
-            }
-            Err(ClaimFault::Fatal(reason)) => return Err(reason),
+        let Some(unit) = self.units.try_claim_next(&self.diag, stop)? else {
+            return Ok(None);
         };
         // Recorded before running, so a crash mid-run leaves an entry the next start
         // releases and retries.
@@ -719,13 +606,13 @@ impl<U: UnitsHalf> UnitTrigger<U> {
 
     /// Releases a crashed previous run's leftover claims on the remote so each unit is retried
     /// from the top, then clears the entries. Runs at the top of every beat, so a lifecycle
-    /// this process still owes lands before it claims anything new. `pub` as a test seam.
-    pub fn reap_stale_claims(&self, me: &U::Identity) {
+    /// this process still owes lands before it claims anything new.
+    fn reap_stale_claims(&self) {
         let Some(tracker) = &self.claim_journal else {
             return;
         };
         for key in tracker.in_flight() {
-            let Some(released) = self.units.release_stale(&key, me, &self.diag) else {
+            let Some(released) = self.units.release_stale(&key, &self.diag) else {
                 // A key naming nothing releasable is dropped so it is not retried.
                 tracker.release(&key);
                 continue;
@@ -753,7 +640,6 @@ impl<U: UnitsHalf> UnitTrigger<U> {
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &U::Unit,
-        me: &U::Identity,
     ) -> bool {
         // Owing the lifecycle until delivered, so a caught panic that skipped `finish` holds
         // the claim. Outside the `catch_unwind` so the verdict survives the unwind.
@@ -768,7 +654,7 @@ impl<U: UnitsHalf> UnitTrigger<U> {
             let outcome = {
                 let _recover = afkd_engine::recover::RecoveryScope::enter();
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.run_unit_inner(runner, stop, unit, me, &owed)
+                    self.run_unit_inner(runner, stop, unit, &owed)
                 }))
             };
             // Before the scope's join, so the thread is stopped on the panic path too.
@@ -866,7 +752,6 @@ impl<U: UnitsHalf> UnitTrigger<U> {
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &U::Unit,
-        me: &U::Identity,
         owed: &Mutex<Option<Owed>>,
     ) -> bool {
         let started = Instant::now();
@@ -884,7 +769,7 @@ impl<U: UnitsHalf> UnitTrigger<U> {
             report.run_started();
             report.run_failed(&reason, started.elapsed());
             self.diag.err(&reason);
-            let released = self.units.release_unrun(unit, me, &self.diag);
+            let released = self.units.release_unrun(unit, &self.diag);
             *lock(owed) = (!released).then_some(Owed::Release);
             return false;
         }
@@ -896,13 +781,13 @@ impl<U: UnitsHalf> UnitTrigger<U> {
                 "afkd: a stop cut the run of {} while it waited; giving the claim back",
                 self.units.unit_key(unit)
             ));
-            let released = self.units.release_unrun(unit, me, &self.diag);
+            let released = self.units.release_unrun(unit, &self.diag);
             *lock(owed) = (!released).then_some(Owed::Release);
             return false;
         }
         // Store the verdict for `run_unit`; nothing after this touches it, so a panicking
         // post-run hook costs the beat its `did_work`, never the claim its verdict.
-        let delivered = self.units.finish(unit, me, outcome, &facts, &self.diag);
+        let delivered = self.units.finish(unit, outcome, &facts, &self.diag);
         *lock(owed) = (!delivered).then_some(Owed::Lifecycle);
         // The deciding attempt's dir, whatever `keep_runs` left of it.
         let scratch = facts.run_id.as_ref().map_or_else(
@@ -924,8 +809,7 @@ impl<U: UnitsHalf> UnitTrigger<U> {
     /// that each caller stamps: the run's for an attempt, a live one for a hook.
     fn unit_context(&self, unit: &U::Unit, scratch: PathBuf, token: RunToken) -> RunContext {
         let mut ctx = RunContext::new(self.working_dir.clone(), scratch, token);
-        ctx.extra_env = self.creds_env.clone();
-        ctx.extra_env.extend(self.units.unit_env(unit));
+        ctx.extra_env = self.units.unit_env(unit);
         // Stable across every run of this unit and distinct across units.
         ctx.claim = Some(self.units.unit_claim(unit));
         ctx.payload = self.units.unit_payload(unit);
@@ -956,7 +840,7 @@ impl<U: UnitsHalf> UnitTrigger<U> {
     /// wound-down service, or past [`FOLLOW_UP_ROUNDS`], which is diagnosed. A wound-down
     /// service starts no further attempt either. An attempt a stop cut while it waited for a
     /// lane or a lock ends the attempts at once, whatever it was classified as.
-    pub fn run_attempts(
+    fn run_attempts(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
@@ -1014,9 +898,8 @@ impl<U: UnitsHalf> UnitTrigger<U> {
     /// Mints a fresh attempt scratch from the units half's layout, runs the service once
     /// against it, sweeps the watch one last time, and classifies. The third value is what the
     /// sweep found unheard. Under `persist_runs false` the dir lives in temp and is disposed
-    /// right after `classify`, its last reader; a panicking attempt stays in temp. `pub` as a
-    /// test seam.
-    pub fn run_one_attempt(
+    /// right after `classify`, its last reader; a panicking attempt stays in temp.
+    fn run_one_attempt(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
@@ -1055,11 +938,10 @@ impl<U: UnitsHalf> UnitTrigger<U> {
             .with_stop(stop.clone());
         // The watch's inbox rides the context to the worker, which delivers what arrives
         // into the live conversation.
-        let watch = self.watch_interval.as_ref().and_then(|interval| {
-            self.units
-                .watch_unit(unit, &scratch, memory.clone())
-                .map(|watcher| crate::watch::run_watch(watcher, *interval, stop, &self.diag))
-        });
+        let watch = self
+            .units
+            .watch_unit(unit, &scratch, memory.clone())
+            .map(|watcher| crate::watch::run_watch(watcher, self.watch_interval, stop, &self.diag));
         // A guard, since `run_unit` catches an unwind above this frame: a missed teardown
         // would leave the poller talking to the upstream for the life of the daemon.
         let mut watch_guard = match watch {
@@ -1194,10 +1076,10 @@ impl Drop for LiveWatch<'_> {
     }
 }
 
-/// Brackets one beat's upstream window, the identity resolve, reap, poll, claim and any
-/// run: `check_started` on open, `check_finished` on drop. A guard, because the beat has
-/// several exits and a panic path. The close lands after the run by construction, which
-/// is why its consumer folds it as a compare-and-set.
+/// Brackets one beat's upstream window, the reap, poll, claim and any run: `check_started`
+/// on open, `check_finished` on drop. A guard, because the beat has several exits and a
+/// panic path. The close lands after the run by construction, which is why its consumer
+/// folds it as a compare-and-set.
 ///
 /// [`Reporter::check_finished`]: afkd_engine::report::Reporter::check_finished
 struct CheckWindow<'a> {
@@ -1225,8 +1107,6 @@ impl<U: UnitsHalf> Trigger for UnitTrigger<U> {
         clock: &dyn Clock,
         stop: &StopToken,
     ) -> DriveOutcome {
-        // Resolved lazily, so the factory stays network-free.
-        let mut me: Option<U::Identity> = None;
         // Strictly serial: one unit per poll, run inline, so a service has one live unit at
         // a time; `drive_poll_loop` owns the cadence.
         drive_poll_loop(
@@ -1263,7 +1143,7 @@ impl<U: UnitsHalf> Trigger for UnitTrigger<U> {
                     }
                     return PollBeat::Idle;
                 };
-                let (beat, claimed) = self.beat(&mut me, runner, clock, stop);
+                let (beat, claimed) = self.beat(runner, stop);
                 // A beat that claimed nothing gives its turn back, so a service that polls often
                 // spends its share of the lane on work and not on empty checks.
                 if let (false, Some(lane)) = (claimed, &mut lane) {
@@ -1314,22 +1194,6 @@ mod tests {
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
 
-    #[test]
-    fn a_claim_fault_reads_as_its_error_or_its_sentence() {
-        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
-        let transient: ClaimFault<std::io::Error> =
-            std::io::Error::other("GET /cards: 502 Bad Gateway — 上流").into();
-        assert_eq!(transient.to_string(), "GET /cards: 502 Bad Gateway — 上流");
-        let fatal: ClaimFault<std::io::Error> =
-            ClaimFault::Fatal("the token cannot read board `夜間`; nothing will ever claim".into());
-        assert_eq!(
-            fatal.to_string(),
-            "the token cannot read board `夜間`; nothing will ever claim"
-        );
-        is_error::<ClaimFault<std::io::Error>>();
-        is_error::<ClaimFault<String>>();
-    }
-
     /// The double's nested scratch entry, `<NESTED_DIR>/<NESTED_FILE>`: a sub-location
     /// the spine has to mint itself.
     const NESTED_DIR: &str = "unit";
@@ -1343,15 +1207,6 @@ mod tests {
     /// different every renewal, so the upstream cannot leave its last-touched stamp.
     fn renewal_body(owner: &str, n: u64) -> String {
         format!("{CLAIM_MARKER} owner={owner} renewal={n}")
-    }
-
-    /// The scripted units half's claim identity: a **struct**, not a `String`, so the
-    /// associated-type seam is exercised rather than assumed (one upstream's identity
-    /// is a whole user record, another's a bare login).
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct Me {
-        id: u64,
-        login: String,
     }
 
     /// One scripted unit. Its brief carries what actually breaks a formatter — a
@@ -1396,12 +1251,8 @@ mod tests {
         /// Units handed out by successive polls, front first; an empty queue is an
         /// idle poll.
         queue: Mutex<VecDeque<ScriptUnit>>,
-        /// `resolve_me` fails while set.
-        no_identity: AtomicBool,
-        /// `try_claim_next` fails while set.
-        poll_error: AtomicBool,
-        /// `try_claim_next` returns this **fatal** verdict while set — the upstream has
-        /// answered definitively and no later beat can do better.
+        /// `try_claim_next` returns this verdict while set — the upstream has answered
+        /// definitively and no later beat can do better.
         claim_fatal: Mutex<Option<String>>,
         /// Locations whose stale claim the double can reconstruct and release.
         releasable: Mutex<Vec<String>>,
@@ -1430,7 +1281,7 @@ mod tests {
         timeline: Mutex<Vec<String>>,
         /// The double runs reference §11.9 hooks while set: `before_run` and
         /// `after_finish` each write a line into `timeline` and their context into
-        /// `hook_contexts`. Unset — the default — they are the trait's no-ops.
+        /// `hook_contexts`. Unset — the default — they do nothing.
         hooks: AtomicBool,
         /// `before_run` fails with this reason while set — a failing `on_claim`.
         claim_hook_fault: Mutex<Option<String>>,
@@ -1495,31 +1346,35 @@ mod tests {
     }
 
     /// The scripted units half's settings block.
+    #[derive(Clone, Copy)]
     struct ScriptCfg {
         poll_interval: DurationSpec,
         max_attempts: u32,
-        /// The watch interval, as the spine sees it. `None` — the default — is a spine
-        /// that asks for no watch, so it runs no watcher and no run-end sweep.
-        watch_interval: Option<DurationSpec>,
+        /// Whether the units half opens a watch on its unit. Unset — the default — it
+        /// opens none, so there is no watcher and no run-end sweep.
+        watched: bool,
     }
+
+    /// The watch interval every double's spine asks for: an **hour**, so the polling thread
+    /// provably cannot tick inside a test.
+    const HOURLY: DurationSpec = DurationSpec::Fixed(Duration::from_secs(3600));
 
     impl Default for ScriptCfg {
         fn default() -> Self {
             Self {
                 poll_interval: DurationSpec::Fixed(Duration::from_secs(180)),
                 max_attempts: 1,
-                watch_interval: None,
+                watched: false,
             }
         }
     }
 
-    /// A watched service, with `max_attempts` per round. The interval is an **hour**, so
-    /// the polling thread provably cannot tick inside a test and every comment read the
-    /// script counts is the run-end sweep's.
+    /// A watched service, with `max_attempts` per round. The interval is [`HOURLY`], so
+    /// every comment read the script counts is the run-end sweep's.
     fn watching(max_attempts: u32) -> ScriptCfg {
         ScriptCfg {
             max_attempts,
-            watch_interval: Some(DurationSpec::Fixed(Duration::from_secs(3600))),
+            watched: true,
             ..ScriptCfg::default()
         }
     }
@@ -1528,67 +1383,54 @@ mod tests {
     /// marker-reading `classify`, a recording `finish`) to drive every spine path.
     struct ScriptUnits {
         script: Arc<Script>,
+        watched: bool,
     }
 
     impl UnitsHalf for ScriptUnits {
-        type Client = Arc<Script>;
-        type Config = ScriptCfg;
-        type Identity = Me;
+        type Config = (Arc<Script>, ScriptCfg);
         type Unit = ScriptUnit;
-        type Error = String;
 
         const RUN_KIND: &'static str = "issue";
         const VENDOR: &'static str = "scriptunits";
 
-        fn new(client: Self::Client, _cfg: &Self::Config) -> Self {
-            Self { script: client }
+        fn new((script, cfg): &Self::Config) -> Self {
+            Self {
+                script: Arc::clone(script),
+                watched: cfg.watched,
+            }
         }
 
-        fn spine(cfg: &Self::Config) -> SpineSettings {
+        fn spine((_, cfg): &Self::Config) -> SpineSettings {
             SpineSettings {
                 poll_interval: cfg.poll_interval,
                 max_attempts: cfg.max_attempts,
-                creds_env: BTreeMap::from([("SCRIPT_TOKEN".to_owned(), "PAT".to_owned())]),
-                watch_interval: cfg.watch_interval,
+                watch_interval: HOURLY,
             }
-        }
-
-        fn resolve_me(&self) -> Result<Me, String> {
-            if self.script.no_identity.load(Ordering::SeqCst) {
-                return Err("current user: 401 unauthorized".into());
-            }
-            Ok(Me {
-                id: 7,
-                login: "afkd-bot".into(),
-            })
         }
 
         fn try_claim_next(
             &self,
-            me: &Me,
             diag: &Diagnostics,
-            _clock: &dyn Clock,
             _stop: &StopToken,
-        ) -> Result<Option<ScriptUnit>, ClaimFault<String>> {
+        ) -> Result<Option<ScriptUnit>, String> {
             // The poll witness, first thing: a beat that reaches the units half at all is
             // recorded here, whether or not anything is eligible.
             lock(&self.script.polls).push(self.script.tag.clone());
-            if self.script.poll_error.load(Ordering::SeqCst) {
-                return Err(ClaimFault::Transient("list issues: 502 bad gateway".into()));
-            }
             if let Some(reason) = lock(&self.script.claim_fatal).clone() {
-                return Err(ClaimFault::Fatal(reason));
+                return Err(reason);
             }
             let unit = lock(&self.script.queue).pop_front();
-            if unit.is_some() {
+            if let Some(unit) = &unit {
                 // The claim-time lifecycle moment the units half logs through the spine's
                 // diagnostics rather than propagating.
-                diag.diagnose(&format!("afkd: claimed for {}", me.login));
+                diag.diagnose(&format!("afkd: claimed {}", self.unit_key(unit)));
             }
             Ok(unit)
         }
 
-        fn release_stale(&self, key: &str, _me: &Me, _diag: &Diagnostics) -> Option<bool> {
+        fn renew_claim(&self, _unit: &ScriptUnit, _renewal: u64, _diag: &Diagnostics) {}
+
+        fn release_stale(&self, key: &str, _diag: &Diagnostics) -> Option<bool> {
             let (location, number) = key
                 .rsplit_once('#')
                 .filter(|(location, _)| !location.is_empty())?;
@@ -1604,8 +1446,16 @@ mod tests {
             format!("{}#{}", unit.location, unit.number)
         }
 
+        fn unit_claim(&self, unit: &ScriptUnit) -> String {
+            self.unit_key(unit)
+        }
+
         fn unit_id(&self, unit: &ScriptUnit) -> String {
             unit.number.to_string()
+        }
+
+        fn unit_values(&self, _unit: &ScriptUnit) -> (Vec<Value>, Secrets) {
+            (Vec::new(), Secrets::default())
         }
 
         fn unit_payload(&self, unit: &ScriptUnit) -> Option<Payload> {
@@ -1615,7 +1465,7 @@ mod tests {
             )))
         }
 
-        /// A trigger child serving `@acme/kanban` while hooks run, the trait's default
+        /// A trigger child serving `@acme/kanban` while hooks run, the no-op handle
         /// otherwise — so the test can tell the stamp from the context default.
         fn unit_actions(&self) -> ActionHandle {
             if self.script.hooks.load(Ordering::SeqCst) {
@@ -1669,6 +1519,9 @@ mod tests {
             scratch: &Path,
             memory: ClaimMemory,
         ) -> Option<Box<dyn crate::watch::UnitWatcher>> {
+            if !self.watched {
+                return None;
+            }
             let seen: Vec<String> = lock(&self.script.comments)
                 .iter()
                 .map(|c| c.id.clone())
@@ -1722,7 +1575,6 @@ mod tests {
         fn finish(
             &self,
             unit: &ScriptUnit,
-            _me: &Me,
             outcome: UnitOutcome,
             facts: &RunFacts,
             _diag: &Diagnostics,
@@ -1765,6 +1617,10 @@ mod tests {
             if let Some(reason) = lock(&self.script.finish_hook_fault).clone() {
                 diag.err(&reason);
             }
+        }
+
+        fn release_unrun(&self, unit: &ScriptUnit, diag: &Diagnostics) -> bool {
+            self.release_stale(&self.unit_key(unit), diag) != Some(false)
         }
     }
 
@@ -1917,8 +1773,7 @@ mod tests {
             let capture = RecordingSink::shared();
             let recorder = RecordingReporter::shared();
             let trigger = UnitTrigger::<ScriptUnits>::new(
-                Arc::clone(&script),
-                cfg,
+                &(Arc::clone(&script), *cfg),
                 tmp.path().join("work"),
                 &scratch_root,
             )
@@ -1972,13 +1827,6 @@ mod tests {
         }
     }
 
-    fn me() -> Me {
-        Me {
-            id: 7,
-            login: "afkd-bot".into(),
-        }
-    }
-
     /// A [`LogClock`] pinned to a fixed instant, so the §5 run id is deterministic.
     struct FixedClock;
     impl LogClock for FixedClock {
@@ -2026,7 +1874,6 @@ mod tests {
             &runner,
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
 
         assert_eq!(runner.attempts().len(), 2, "both attempts burned");
@@ -2060,7 +1907,6 @@ mod tests {
             &runner,
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
 
         assert_eq!(
@@ -2091,7 +1937,6 @@ mod tests {
             &runner,
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
 
         assert_eq!(
@@ -2125,7 +1970,7 @@ mod tests {
         // *under* the header rather than escaping it (ADR-0081 §2).
         let brief = std::fs::read_to_string(runner.attempts()[1].join(TASK_FILE)).unwrap();
         assert!(
-            brief.starts_with(&brief::header("scriptunits", "issue", "acme/widgets#7"))
+            brief.starts_with(&brief::framed("scriptunits", "issue", "acme/widgets#7", ""))
                 && brief.contains("修复 #7")
                 && brief.contains("max_backoff")
                 && brief.contains(LATE.trim_end()),
@@ -2150,7 +1995,6 @@ mod tests {
             &runner,
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
 
         assert_eq!(
@@ -2200,7 +2044,6 @@ mod tests {
             &runner,
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
 
         assert_eq!(
@@ -2229,7 +2072,7 @@ mod tests {
             flip(&stop);
 
             h.trigger
-                .run_unit(&runner, &stop, &ScriptUnit::new("acme/widgets", 7), &me());
+                .run_unit(&runner, &stop, &ScriptUnit::new("acme/widgets", 7));
 
             assert_eq!(runner.attempts().len(), 1, "no round on the way down");
             assert_eq!(h.script.sweeps(), 0, "and no upstream read either");
@@ -2254,7 +2097,6 @@ mod tests {
                 &runner,
                 &StopToken::new(),
                 &ScriptUnit::new("acme/widgets", 7),
-                &me(),
             );
 
             assert_eq!(
@@ -2310,7 +2152,7 @@ mod tests {
         let trigger = h.trigger.with_claim_journal(Some(tracker));
 
         let unit = trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&StopToken::new())
             .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(
@@ -2323,7 +2165,6 @@ mod tests {
             &ScriptRunner::new([Signal::Proceed]),
             &StopToken::new(),
             &unit,
-            &me(),
         );
         assert!(
             journal.in_flight("svc").is_empty(),
@@ -2396,7 +2237,6 @@ mod tests {
             &runner,
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
 
         let attempts = runner.attempts();
@@ -2439,7 +2279,6 @@ mod tests {
             &FactsRunner::new([RunFacts::of(Signal::Proceed)]),
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
         assert!(lock(&h.script.fail_contexts).is_empty(), "a clean attempt");
 
@@ -2448,7 +2287,6 @@ mod tests {
             &ParkingFaultRunner,
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
         assert_eq!(
             h.script.finished()[0].1,
@@ -2476,7 +2314,6 @@ mod tests {
             &runner,
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
         let attempts = runner.seen();
         assert_eq!(attempts.len(), 2);
@@ -2511,10 +2348,10 @@ mod tests {
         let runner = ScriptRunner::proceeding();
 
         let unit = trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&StopToken::new())
             .expect("no fatal claim verdict")
             .expect("claimed");
-        let did_work = trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
+        let did_work = trigger.run_unit(&runner, &StopToken::new(), &unit);
 
         assert!(!did_work, "a failed run takes the interval");
         assert!(runner.seen().is_empty(), "no attempt ran");
@@ -2524,7 +2361,7 @@ mod tests {
             "no finish and no post-run hook"
         );
         assert!(script.finished().is_empty());
-        // The default `release_unrun` asks the reaper's release, once, for the key.
+        // The double's `release_unrun` asks the reaper's release, once, for the key.
         assert_eq!(lock(&script.reaped).clone(), vec!["acme/widgets#7"]);
         assert!(
             journal.in_flight("svc").is_empty(),
@@ -2549,7 +2386,6 @@ mod tests {
         let ctx = lock(&script.hook_contexts)[0].clone();
         assert_eq!(ctx.claim.as_deref(), Some("acme/widgets#7"));
         assert_eq!(ctx.scratch_dir, h.scratch_root);
-        assert_eq!(ctx.extra_env["SCRIPT_TOKEN"], "PAT");
         assert_eq!(ctx.extra_env["SCRIPT_ISSUE_NUMBER"], "7");
         assert_eq!(ctx.post_run, None);
     }
@@ -2580,10 +2416,10 @@ mod tests {
         let runner = FactsRunner::new([stopped_facts(), stopped_facts()]);
 
         let unit = trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&StopToken::new())
             .expect("no fatal claim verdict")
             .expect("claimed");
-        let did_work = trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
+        let did_work = trigger.run_unit(&runner, &StopToken::new(), &unit);
 
         assert!(!did_work, "a stopped run takes the interval");
         assert_eq!(runner.attempts().len(), 1, "no second attempt");
@@ -2601,7 +2437,7 @@ mod tests {
             vec!["before_run issue-7-claim"],
             "no finish and no post-run hook"
         );
-        // The default `release_unrun` asks the reaper's release, once, for the key.
+        // The double's `release_unrun` asks the reaper's release, once, for the key.
         assert_eq!(lock(&script.reaped).clone(), vec!["acme/widgets#7"]);
         assert!(
             journal.in_flight("svc").is_empty(),
@@ -2638,10 +2474,10 @@ mod tests {
             let trigger = h.trigger.with_claim_journal(Some(tracker));
 
             let unit = trigger
-                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .poll(&StopToken::new())
                 .expect("no fatal claim verdict")
                 .expect("claimed");
-            trigger.run_unit(runner.as_ref(), &StopToken::new(), &unit, &me());
+            trigger.run_unit(runner.as_ref(), &StopToken::new(), &unit);
             assert_eq!(
                 journal.in_flight("svc"),
                 vec!["acme/gadgets#7".to_owned()],
@@ -2651,7 +2487,7 @@ mod tests {
             assert!(script.finished().is_empty(), "{row}");
 
             lock(&script.releasable).push("acme/gadgets".into());
-            trigger.reap_stale_claims(&me());
+            trigger.reap_stale_claims();
             assert_eq!(
                 lock(&script.reaped).clone(),
                 vec!["acme/gadgets#7"],
@@ -2691,7 +2527,6 @@ mod tests {
                 runner.as_ref(),
                 &StopToken::new(),
                 &ScriptUnit::new("acme/widgets", 7),
-                &me(),
             );
             assert_eq!(did_work, *outcome != UnitOutcome::Failed);
             let timeline = lock(&script.timeline).clone();
@@ -2736,11 +2571,10 @@ mod tests {
             let h = Harness::new(Arc::clone(&script));
             let trigger = h.trigger.with_claim_journal(Some(tracker));
             let unit = trigger
-                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .poll(&StopToken::new())
                 .expect("no fatal claim verdict")
                 .expect("claimed");
-            let did_work =
-                trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit, &me());
+            let did_work = trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit);
             let run_events: Vec<String> = h
                 .recorder
                 .snapshot()
@@ -2838,9 +2672,9 @@ mod tests {
             let stop = StopToken::new();
             let runner = FlippingRunner::new(&stop, flip, Signal::Fault(CUT.into()));
 
-            let did_work =
-                h.trigger
-                    .run_unit(&runner, &stop, &ScriptUnit::new("acme/widgets", 7), &me());
+            let did_work = h
+                .trigger
+                .run_unit(&runner, &stop, &ScriptUnit::new("acme/widgets", 7));
 
             assert!(!did_work);
             assert_eq!(runner.attempts().len(), 1, "no second attempt");
@@ -2887,7 +2721,7 @@ mod tests {
                 let h = Harness::new(Arc::clone(&script));
                 let stop = runner.stop.clone();
                 h.trigger
-                    .run_unit(runner, &stop, &ScriptUnit::new("acme/widgets", 7), &me());
+                    .run_unit(runner, &stop, &ScriptUnit::new("acme/widgets", 7));
 
                 assert!(stop.is_stopped(), "the attempt flipped the drive's stop");
                 assert_eq!(script.finished()[0].1, *outcome);
@@ -2910,7 +2744,6 @@ mod tests {
                 &ScriptRunner::proceeding(),
                 &stop,
                 &ScriptUnit::new("acme/widgets", 7),
-                &me(),
             );
             let on_claim = lock(&script.hook_contexts)[0].clone();
             assert_eq!(on_claim.run_token.to_string(), "issue-7-claim");
@@ -2932,14 +2765,13 @@ mod tests {
         let trigger = h.trigger.with_claim_journal(Some(tracker));
 
         let unit = trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&StopToken::new())
             .expect("no fatal claim verdict")
             .expect("claimed");
         trigger.run_unit(
             &ScriptRunner::panicking("boom in the unit body"),
             &StopToken::new(),
             &unit,
-            &me(),
         );
 
         assert_eq!(
@@ -2955,7 +2787,7 @@ mod tests {
         );
 
         // And the entry is one THIS process's reaper acts on, without a restart.
-        trigger.reap_stale_claims(&me());
+        trigger.reap_stale_claims();
         assert_eq!(lock(&h.script.reaped).clone(), vec!["acme/widgets#7"]);
         assert_eq!(journal.in_flight("svc"), [] as [String; 0]);
     }
@@ -2979,7 +2811,6 @@ mod tests {
             &ScriptRunner::new([Signal::Proceed]),
             &StopToken::new(),
             &unit,
-            &me(),
         );
         assert_eq!(
             journal.in_flight("svc"),
@@ -2993,7 +2824,6 @@ mod tests {
             &ScriptRunner::new([Signal::Proceed]),
             &StopToken::new(),
             &unit,
-            &me(),
         );
         assert!(
             journal.in_flight("svc").is_empty(),
@@ -3031,13 +2861,12 @@ mod tests {
                 &ScriptRunner::new([Signal::Proceed]),
                 &StopToken::new(),
                 &unit,
-                &me(),
             );
         };
 
         run(true);
         assert_eq!(journal.in_flight("svc"), vec!["acme/widgets#7".to_owned()]);
-        trigger.reap_stale_claims(&me());
+        trigger.reap_stale_claims();
         assert_eq!(journal.in_flight("svc"), [] as [String; 0], "reaped");
 
         run(false);
@@ -3065,10 +2894,10 @@ mod tests {
         let trigger = h.trigger.with_claim_journal(Some(tracker.clone()));
 
         let unit = trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&StopToken::new())
             .expect("no fatal claim verdict")
             .expect("claimed");
-        trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit, &me());
+        trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit);
         assert_eq!(
             journal.in_flight("svc"),
             vec!["acme/widgets#7".to_owned()],
@@ -3089,7 +2918,7 @@ mod tests {
         );
 
         tracker.claim("acme/widgets#7");
-        trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit, &me());
+        trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit);
         assert_eq!(
             journal.in_flight("svc"),
             [] as [String; 0],
@@ -3117,7 +2946,6 @@ mod tests {
             &runner,
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
-            &me(),
         );
 
         assert!(!did_work, "a caught panic is not work");
@@ -3150,7 +2978,7 @@ mod tests {
         let h = Harness::new(Script::shared());
         let trigger = h.trigger.with_claim_journal(Some(tracker));
 
-        trigger.reap_stale_claims(&me());
+        trigger.reap_stale_claims();
 
         assert_eq!(
             lock(&h.script.reaped).clone(),
@@ -3270,8 +3098,7 @@ mod tests {
         std::fs::write(&blocked, b"").unwrap();
         let capture = RecordingSink::shared();
         let trigger = UnitTrigger::<ScriptUnits>::new(
-            Script::shared(),
-            &ScriptCfg::default(),
+            &(Script::shared(), ScriptCfg::default()),
             tmp.path().join("work"),
             &blocked,
         )
@@ -3293,7 +3120,7 @@ mod tests {
     }
 
     #[test]
-    fn the_context_carries_creds_plus_unit_env_the_claim_and_the_stop() {
+    fn the_context_carries_the_unit_env_the_claim_and_the_stop() {
         let h = Harness::new(Script::shared());
         let runner = ScriptRunner::new([Signal::Proceed]);
         let stop = StopToken::new();
@@ -3307,11 +3134,7 @@ mod tests {
         );
 
         let base = &runner.seen()[0];
-        // The creds map and the per-unit keys are merged, neither losing the other.
-        assert_eq!(
-            base.extra_env.get("SCRIPT_TOKEN").map(String::as_str),
-            Some("PAT")
-        );
+        // The per-unit keys reach the run.
         assert_eq!(
             base.extra_env.get("SCRIPT_REPO").map(String::as_str),
             Some("acme/widgets")
@@ -3333,70 +3156,25 @@ mod tests {
         );
     }
 
-    // --- The two swallow paths ---
-
-    #[test]
-    fn an_unresolved_identity_never_polls() {
-        let script = Script::shared();
-        script.queue([ScriptUnit::new("acme/widgets", 7)]);
-        script.no_identity.store(true, Ordering::SeqCst);
-        let h = Harness::new(Arc::clone(&script));
-        let runner = ScriptRunner::new([Signal::Proceed]);
-
-        h.trigger.drive(
-            &runner,
-            &FakeClock::interrupting([Tick::Elapsed]),
-            &StopToken::new(),
-        );
-
-        assert!(runner.seen().is_empty(), "no identity ⇒ no poll ⇒ no run");
-        assert!(
-            lock(&script.queue).len() == 1,
-            "the eligible unit was never claimed"
-        );
-        assert!(h.capture.saw("current user: 401 unauthorized"));
-    }
-
     // --- The drive loop: forced run + the cadence contract ---
 
     #[test]
-    fn a_transient_claim_error_keeps_polling_but_a_fatal_ends_the_drive() {
-        // The distinction the spine exists to draw, both legs over the SAME tick script so
-        // the contrast is asserted rather than assumed: a flaky network must never take a
-        // service down, but an upstream that has answered *definitely* must not be polled
-        // forever behind a healthy-looking card.
+    fn a_claim_fault_ends_the_drive_with_its_sentence() {
+        // An upstream that has answered *definitely* must not be polled forever behind a
+        // healthy-looking card.
         let reason = "label “afkd/claimed” cannot be created on acme/widgets: 403 forbidden";
-        let ticks = || FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
-
-        // (a) transient: swallowed into the service's
-        // diagnostics with its stage, retried on the next beat, and the drive still drains.
-        let script = Script::shared();
-        script.poll_error.store(true, Ordering::SeqCst);
-        let h = Harness::new(Arc::clone(&script));
-        let outcome = h
-            .trigger
-            .drive(&ScriptRunner::new([]), &ticks(), &StopToken::new());
-        assert_eq!(outcome, DriveOutcome::Drained, "a 502 is not a crash");
-        assert_eq!(
-            lock(&script.polls).len(),
-            2,
-            "every scripted beat still reached the upstream"
-        );
-        assert!(
-            h.capture.saw("afkd: list issues: 502 bad gateway"),
-            "the transient error is logged with its stage: {:?}",
-            h.capture.texts()
-        );
-        assert!(h.recorder.saw("service_error:svc:"), "{:?}", h.events());
-
-        // (b) fatal — the same script, one beat: the verdict ends the drive and travels out
-        // verbatim for the supervisor to crash the service with.
         let script = Script::shared();
         *lock(&script.claim_fatal) = Some(reason.to_owned());
         let h = Harness::new(Arc::clone(&script));
-        let outcome = h
-            .trigger
-            .drive(&ScriptRunner::new([]), &ticks(), &StopToken::new());
+
+        let outcome = h.trigger.drive(
+            &ScriptRunner::new([]),
+            &FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]),
+            &StopToken::new(),
+        );
+
+        // The verdict ends the drive and travels out verbatim for the supervisor to crash
+        // the service with.
         assert_eq!(outcome, DriveOutcome::Faulted(reason.to_owned()));
         assert_eq!(
             lock(&script.polls).len(),
@@ -3404,7 +3182,7 @@ mod tests {
             "the fatal verdict ended the drive on its own beat"
         );
         // And it is announced ONCE, by the supervisor: the spine neither logs it to the
-        // service sink nor raises the transient `service_error` signal next to it.
+        // service sink nor raises a `service_error` signal next to it.
         assert_eq!(h.capture.texts(), Vec::<String>::new());
         assert!(!h.recorder.saw("service_error:svc:"), "{:?}", h.events());
     }
@@ -3974,30 +3752,25 @@ mod tests {
             "the empty re-poll spent a turn, or the worked beat did not"
         );
 
-        // A service that never claims spends nothing, whether its poll comes back empty or
-        // its identity never resolves.
-        for no_identity in [false, true] {
-            let idle = QueueSlot::new("ops.媒体-heavy");
-            let script = Script::shared();
-            script.no_identity.store(no_identity, Ordering::SeqCst);
-            let h = Harness::new(Arc::clone(&script));
-            let trigger = h.trigger.with_queue(Some(Lane::new(
-                Arc::clone(&idle),
-                "ops.triage",
-                Place::default(),
-            )));
-            trigger.drive(
-                &ScriptRunner::proceeding(),
-                &FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]),
-                &StopToken::new(),
-            );
-            assert_eq!(
-                idle.pass("ops.triage"),
-                Some(0),
-                "beats that claimed nothing spent turns (identity unresolved: {no_identity})"
-            );
-            assert_eq!(idle.held(), 0, "a given-back turn kept the lane");
-        }
+        // A service that never claims spends nothing.
+        let idle = QueueSlot::new("ops.媒体-heavy");
+        let h = Harness::new(Script::shared());
+        let trigger = h.trigger.with_queue(Some(Lane::new(
+            Arc::clone(&idle),
+            "ops.triage",
+            Place::default(),
+        )));
+        trigger.drive(
+            &ScriptRunner::proceeding(),
+            &FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]),
+            &StopToken::new(),
+        );
+        assert_eq!(
+            idle.pass("ops.triage"),
+            Some(0),
+            "beats that claimed nothing spent turns"
+        );
+        assert_eq!(idle.held(), 0, "a given-back turn kept the lane");
     }
 
     #[test]
@@ -4230,7 +4003,7 @@ mod tests {
     }
 
     /// What the renewing double was asked for, shared between the test, the units half
-    /// half and the scripted runner.
+    /// and the scripted runner.
     #[derive(Default)]
     struct RenewLog {
         /// Every **successful** renewal, as `(claim_id, body, renewal)` — what an
@@ -4292,52 +4065,43 @@ mod tests {
         }
     }
 
-    /// A units half that **implements** the renewal hook — deliberately not a
-    /// `ScriptUnits` override, so "a units half that does not implement it is untouched"
-    /// stays a real assertion over the default. Only `run_unit` drives it, so the
-    /// poll-side seams are `unreachable!()`.
+    /// A units half whose renewal hook records each call, where `ScriptUnits`' does
+    /// nothing. Only `run_unit` drives it, and no run here is given back unrun, so the poll
+    /// and give-back seams are `unreachable!()`.
     struct RenewUnits {
         log: Arc<RenewLog>,
     }
 
     impl UnitsHalf for RenewUnits {
-        type Client = Arc<RenewLog>;
-        type Config = ScriptCfg;
-        type Identity = Me;
+        type Config = (Arc<RenewLog>, ScriptCfg);
         type Unit = RenewUnit;
-        type Error = String;
 
         const RUN_KIND: &'static str = "issue";
         const VENDOR: &'static str = "renewunits";
 
-        fn new(client: Self::Client, _cfg: &Self::Config) -> Self {
-            Self { log: client }
-        }
-
-        fn spine(cfg: &Self::Config) -> SpineSettings {
-            SpineSettings {
-                poll_interval: cfg.poll_interval,
-                max_attempts: cfg.max_attempts,
-                creds_env: BTreeMap::new(),
-                watch_interval: cfg.watch_interval,
+        fn new((log, _): &Self::Config) -> Self {
+            Self {
+                log: Arc::clone(log),
             }
         }
 
-        fn resolve_me(&self) -> Result<Me, String> {
-            unreachable!("the renewal double is driven through run_unit alone")
+        fn spine((_, cfg): &Self::Config) -> SpineSettings {
+            SpineSettings {
+                poll_interval: cfg.poll_interval,
+                max_attempts: cfg.max_attempts,
+                watch_interval: HOURLY,
+            }
         }
 
         fn try_claim_next(
             &self,
-            _me: &Me,
             _diag: &Diagnostics,
-            _clock: &dyn Clock,
             _stop: &StopToken,
-        ) -> Result<Option<RenewUnit>, ClaimFault<String>> {
+        ) -> Result<Option<RenewUnit>, String> {
             unreachable!("the renewal double is driven through run_unit alone")
         }
 
-        fn release_stale(&self, _key: &str, _me: &Me, _diag: &Diagnostics) -> Option<bool> {
+        fn release_stale(&self, _key: &str, _diag: &Diagnostics) -> Option<bool> {
             unreachable!("the renewal double is driven through run_unit alone")
         }
 
@@ -4360,12 +4124,28 @@ mod tests {
             format!("{}#{}", unit.location, unit.number)
         }
 
+        fn unit_claim(&self, unit: &RenewUnit) -> String {
+            self.unit_key(unit)
+        }
+
         fn unit_id(&self, unit: &RenewUnit) -> String {
             unit.number.to_string()
         }
 
         fn unit_env(&self, _unit: &RenewUnit) -> BTreeMap<String, String> {
             BTreeMap::new()
+        }
+
+        fn unit_payload(&self, _unit: &RenewUnit) -> Option<Payload> {
+            None
+        }
+
+        fn unit_values(&self, _unit: &RenewUnit) -> (Vec<Value>, Secrets) {
+            (Vec::new(), Secrets::default())
+        }
+
+        fn unit_actions(&self) -> ActionHandle {
+            ActionHandle::noop()
         }
 
         fn scratch_layout(&self, unit: &RenewUnit) -> Vec<(PathBuf, ScratchFile)> {
@@ -4375,16 +4155,71 @@ mod tests {
             )]
         }
 
+        fn watch_unit(
+            &self,
+            _unit: &RenewUnit,
+            _scratch: &Path,
+            _memory: ClaimMemory,
+        ) -> Option<Box<dyn crate::watch::UnitWatcher>> {
+            None
+        }
+
+        fn classify(&self, _unit: &RenewUnit, _scratch: &Path, facts: &RunFacts) -> UnitOutcome {
+            UnitOutcome::from_facts(facts)
+        }
+
+        fn attempt_failed(
+            &self,
+            _unit: &RenewUnit,
+            _n: u32,
+            _max: u32,
+            _facts: &RunFacts,
+            _diag: &Diagnostics,
+        ) {
+        }
+
+        fn after_fault(
+            &self,
+            _unit: &RenewUnit,
+            _runner: &(dyn StepsRunner + Sync),
+            _ctx: &RunContext,
+            _diag: &Diagnostics,
+        ) {
+        }
+
         fn finish(
             &self,
             unit: &RenewUnit,
-            _me: &Me,
             _outcome: UnitOutcome,
             _facts: &RunFacts,
             _diag: &Diagnostics,
         ) -> bool {
             lock(&self.log.finished).push(self.unit_key(unit));
             true
+        }
+
+        fn before_run(
+            &self,
+            _unit: &RenewUnit,
+            _runner: &(dyn StepsRunner + Sync),
+            _ctx: &RunContext,
+            _diag: &Diagnostics,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn after_finish(
+            &self,
+            _unit: &RenewUnit,
+            _outcome: UnitOutcome,
+            _runner: &(dyn StepsRunner + Sync),
+            _ctx: &RunContext,
+            _diag: &Diagnostics,
+        ) {
+        }
+
+        fn release_unrun(&self, _unit: &RenewUnit, _diag: &Diagnostics) -> bool {
+            unreachable!("no run of the renewal double is given back unrun")
         }
     }
 
@@ -4432,8 +4267,7 @@ mod tests {
             let tmp = TempDir::new().unwrap();
             let capture = RecordingSink::shared();
             let trigger = UnitTrigger::<RenewUnits>::new(
-                Arc::clone(log),
-                &ScriptCfg::default(),
+                &(Arc::clone(log), ScriptCfg::default()),
                 tmp.path().join("work"),
                 tmp.path().join("scratch"),
             )
@@ -4461,7 +4295,7 @@ mod tests {
         let runner = RenewingRunner::new(&log, false);
         let unit = renew_unit();
 
-        let did_work = h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
+        let did_work = h.trigger.run_unit(&runner, &StopToken::new(), &unit);
 
         assert!(did_work, "the run ran cleanly");
         let renewals = log.renewals();
@@ -4539,7 +4373,7 @@ mod tests {
             renewed_after: AtomicBool::new(false),
         };
 
-        let did_work = h.trigger.run_unit(&runner, &stop, &renew_unit(), &me());
+        let did_work = h.trigger.run_unit(&runner, &stop, &renew_unit());
 
         assert!(did_work, "the run ran cleanly");
         assert!(
@@ -4565,7 +4399,7 @@ mod tests {
 
         let did_work = h
             .trigger
-            .run_unit(&runner, &StopToken::new(), &renew_unit(), &me());
+            .run_unit(&runner, &StopToken::new(), &renew_unit());
 
         assert!(!did_work, "a caught panic is not work");
         assert!(h.capture.saw("panicked"), "{:?}", h.capture.texts());
@@ -4592,7 +4426,7 @@ mod tests {
 
         let did_work = h
             .trigger
-            .run_unit(&runner, &StopToken::new(), &renew_unit(), &me());
+            .run_unit(&runner, &StopToken::new(), &renew_unit());
 
         assert!(
             did_work,
@@ -4926,7 +4760,7 @@ mod tests {
             .with_space_probe(Some(probe));
         let poll = || {
             trigger
-                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .poll(&StopToken::new())
                 .expect("a low disk is not a fatal verdict")
         };
 
@@ -4989,11 +4823,7 @@ mod tests {
         ]);
         let h = Harness::new(Arc::clone(&script));
         let trigger = h.trigger.with_space_probe(Some(probe));
-        let poll = || {
-            trigger
-                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
-                .unwrap()
-        };
+        let poll = || trigger.poll(&StopToken::new()).unwrap();
 
         *lock(&free) = None;
         assert!(poll().is_some(), "a failed probe counts as room");
