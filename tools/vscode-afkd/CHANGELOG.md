@@ -3,6 +3,11 @@
 Entries before 0.15.0 show the language's file extension and scope suffix as 0.15.0 spells
 them, `.afk`.
 
+## 0.20.0
+
+- A first line that is a `#!/usr/bin/env afk` shebang claims a file as afk, and an `afkd` one
+  no longer does.
+
 ## 0.19.0
 
 - A `(` right after a `$` paints as the line's shell text, as it does after a blank: a `$`

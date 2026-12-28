@@ -16,8 +16,6 @@
 #   readable with jq -r '"[\(.service)] \(.message)"'. Each run's *verbatim* agent/command
 #   transcript is not on the journal (ADR-0059); it lives complete in that run's run.log,
 #   under the service's run dir.
-# An install of the old system unit moves to this one: docs/cli.md, "Running under a
-# service manager".
 
 [Unit]
 Description=afkd, self-running AI agent supervisor

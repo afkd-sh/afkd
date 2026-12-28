@@ -19,7 +19,6 @@ testutil = []
 [dependencies]
 afkd-lang.workspace = true
 afkd-engine.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }

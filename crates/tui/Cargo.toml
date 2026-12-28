@@ -26,4 +26,3 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 afkd-lang = { workspace = true, features = ["testutil"] }
-tempfile.workspace = true

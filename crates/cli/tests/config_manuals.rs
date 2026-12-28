@@ -4774,8 +4774,8 @@ fn afkd_is_dual_licensed_mit_or_apache() {
 #[test]
 fn the_editor_extension_is_for_the_afk_language() {
     // The VS Code extension highlights the afk language: one language, `afk`, claiming the
-    // `.afk` files, painted by one grammar under `source.afk`, whose file is where the
-    // manifest says.
+    // `.afk` files and a `#!…afk` first line, painted by one grammar under `source.afk`, whose
+    // file is where the manifest says.
     let read = |path: &str| {
         std::fs::read_to_string(PathBuf::from(REPO_ROOT).join(path))
             .unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
@@ -4791,6 +4791,10 @@ fn the_editor_extension_is_for_the_afk_language() {
         languages[0]["extensions"],
         serde_json::json!([".afk"]),
         "the files it claims"
+    );
+    assert_eq!(
+        languages[0]["firstLine"], r"^#!.*\bafk\b",
+        "the first line it claims"
     );
     let grammars = manifest["contributes"]["grammars"]
         .as_array()

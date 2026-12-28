@@ -28,8 +28,8 @@ key is a bare lower-case word like any call or local, and so is a proc a slot na
 
 ## File association
 
-Bound to the language's extension, `*.afk`, and to a first line that is a `#!…afkd`
-shebang (`^#!.*\bafkd\b`), which the language allows on line 1 only. For a one-off file
+Bound to the language's extension, `*.afk`, and to a first line that is a `#!…afk`
+shebang (`^#!.*\bafk\b`), which the language allows on line 1 only. For a one-off file
 with neither, set the language manually via the VS Code status-bar language picker
 (bottom right), or add a `"files.associations"` entry in your workspace settings.
 

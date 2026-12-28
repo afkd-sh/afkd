@@ -1419,10 +1419,8 @@ git-style subcommand — the binary followed by the plugin's own name — is del
 available either: the first bare word afkd reads is a config path, so typing one would mean
 "supervise the file of that name".
 
-If an older afkd left an `afkd-*` symlink in your `~/.local/bin`, it is yours to delete —
-`uninstall` no longer looks there. What the settings file may carry, and what the daemon
-does when a companion will not stay up, is in
-[writing a plugin](plugins.md#companion-plugins-the-control-wire).
+What the settings file may carry, and what the daemon does when a companion will not stay
+up, is in [writing a plugin](plugins.md#companion-plugins-the-control-wire).
 
 **A conf pack** is the third shape, and the one that runs nothing at all: its whole
 payload is config files — a service recipe, a jail policy, a set of named agents —
@@ -2690,29 +2688,6 @@ once, in `daemon.log` and on the `memory` row of `afk doctor`. Runs go
 
 A jail that sets its own ceiling refuses its steps then, rather than run them
 uncapped.
-
-**An existing install** of the old system unit moves to the user unit, because a
-self-update replaces the binary, never the unit file. As root, stop and disable
-the system unit and delete its file:
-
-```sh
-systemctl disable --now afkd
-rm /etc/systemd/system/afkd.service
-systemctl daemon-reload
-```
-
-Then follow the steps above, with `/var/lib/afkd` as the state directory. Where
-the `afkd` user exists already, skip `useradd` and make that directory its home,
-which is where its manager reads the unit from:
-
-```sh
-usermod --home /var/lib/afkd afkd
-```
-
-The old file's `ExecStart` carries a switch the daemon no longer takes, so a
-copy left in place refuses to start. If the old unit read secrets from
-`/etc/afkd/afkd.env` as root, make the file readable by the `afkd` user as
-above: its own manager reads it now.
 
 Under a daemon, the live tail of afkd's own narration is the journal. As root,
 match the user unit by its field: journalctl's own user-unit filter would also
