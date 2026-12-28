@@ -22,7 +22,7 @@ pub use prefix::{drain_capturing, source_prefix, LinePrefix};
 pub use random::SystemRandom;
 pub use readiness::{memory_finding, probe_host, ProbeFinding, ProbeOutcome, ReadinessReport};
 pub use service::{ServiceDef, ServiceRunner};
-pub use signals::{Reload, SignalListener, SignalObserver};
+pub use signals::{SignalListener, SignalObserver};
 // Re-exported so a caller that holds the pgid `spawn_in_group` returns can name its type
 // without depending on `nix`.
 pub use subprocess::{ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};

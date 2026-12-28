@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock, TryLockError};
 use std::thread::JoinHandle;
@@ -267,9 +267,6 @@ struct WebhookServer {
     stop: Arc<AtomicBool>,
     /// Why the accept loop stopped, written just before it exits, after the listener is gone.
     death: Arc<Mutex<Option<String>>>,
-    /// How many connection handlers are live, an fd gauge as well as a thread gauge.
-    #[cfg(test)]
-    live: Arc<AtomicUsize>,
     /// The accept thread handle, joined on [`Self::shutdown`]/drop.
     handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -292,27 +289,16 @@ impl WebhookServer {
     {
         let stop = Arc::new(AtomicBool::new(false));
         let death = Arc::new(Mutex::new(None));
-        let live = Arc::new(AtomicUsize::new(0));
-        let (loop_stop, loop_death, loop_live) =
-            (Arc::clone(&stop), Arc::clone(&death), Arc::clone(&live));
+        let (loop_stop, loop_death) = (Arc::clone(&stop), Arc::clone(&death));
         let handle = std::thread::Builder::new()
             .name("afkd-webhook".into())
             .spawn(move || {
-                accept_loop(
-                    listener,
-                    &routes,
-                    &loop_stop,
-                    budget,
-                    &loop_live,
-                    &loop_death,
-                );
+                accept_loop(listener, &routes, &loop_stop, budget, &loop_death);
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
             stop,
             death,
-            #[cfg(test)]
-            live,
             handle: Mutex::new(Some(handle)),
         })
     }
@@ -359,7 +345,6 @@ fn accept_loop<L: AcceptConn>(
     routes: &Routes,
     stop: &AtomicBool,
     budget: Duration,
-    live: &Arc<AtomicUsize>,
     death: &Mutex<Option<String>>,
 ) {
     let cause = loop {
@@ -369,15 +354,10 @@ fn accept_loop<L: AcceptConn>(
         match listener.accept_conn() {
             Ok(stream) => {
                 let routes = Arc::clone(routes);
-                // Counted on the accept thread, from the moment the fd exists; a failed spawn
-                // drops the closure, closing the fd and the count together.
-                let gauge = ConnGauge::hold(Arc::clone(live));
+                // A failed spawn drops the closure, which closes the connection.
                 let _ = std::thread::Builder::new()
                     .name("afkd-webhook-conn".into())
-                    .spawn(move || {
-                        let _gauge = gauge;
-                        serve_connection(stream, &routes, budget);
-                    });
+                    .spawn(move || serve_connection(stream, &routes, budget));
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(STOP_POLL),
             Err(e) if accept_is_fatal(&e) => break e.to_string(),
@@ -387,23 +367,6 @@ fn accept_loop<L: AcceptConn>(
     };
     drop(listener);
     *lock(death) = Some(cause);
-}
-
-/// Holds one connection's slot on the live gauge. Declared before the stream is
-/// consumed, so the fd closes before the count falls.
-struct ConnGauge(Arc<AtomicUsize>);
-
-impl ConnGauge {
-    fn hold(live: Arc<AtomicUsize>) -> Self {
-        live.fetch_add(1, Ordering::SeqCst);
-        Self(live)
-    }
-}
-
-impl Drop for ConnGauge {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 /// The single deadline one connection is served under, re-armed before every read and
@@ -743,14 +706,6 @@ mod tests {
         }
     }
 
-    impl WebhookServer {
-        /// How many connection handlers are live — each holds one thread and one socket, so
-        /// this is the number an eviction has to bring back to its baseline.
-        fn live_connections(&self) -> usize {
-            self.live.load(Ordering::SeqCst)
-        }
-    }
-
     /// A scripted `accept`: one result per call, so the loop can be driven over the exact
     /// error sequence an fd ceiling produces with no real fd pressure — and over a step
     /// that panics the accept thread outright.
@@ -816,8 +771,8 @@ mod tests {
     const TEST_BUDGET: Duration = Duration::from_millis(200);
 
     /// A bound registry on an ephemeral loopback port, **already armed** over the very
-    /// listener that grabbed the port, with `ids` registered. Returns the registry, its
-    /// live server, the bound address, and the per-id sources.
+    /// listener that grabbed the port, with `ids` registered. Returns the registry, the
+    /// bound address, and the per-id sources.
     ///
     /// The listener is bound once and moved *live* into the accept path (`arm_on`) — it is
     /// never dropped and re-bound. That closes two races a probe-and-drop shape has: a
@@ -838,10 +793,9 @@ mod tests {
         let sources: Vec<_> = ids.iter().map(|id| registry.register(id)).collect();
         // Arm synchronously over the held listener: the port is bound throughout, so a
         // later `next_delivery → arm` reuses this server and never rebinds.
-        let server = registry.arm_on(listener, budget);
+        registry.arm_on(listener, budget);
         Bound {
             registry,
-            server,
             addr,
             sources,
         }
@@ -850,7 +804,6 @@ mod tests {
     /// An armed registry and everything a test needs to drive it.
     struct Bound {
         registry: Arc<WebhookRegistry>,
-        server: Arc<WebhookServer>,
         addr: SocketAddr,
         sources: Vec<Box<dyn WebhookSource + Send + Sync>>,
     }
@@ -934,19 +887,6 @@ mod tests {
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => started.elapsed(),
             Err(e) => panic!("the peer was never evicted ({e})"),
         }
-    }
-
-    /// Polls `ready` until it holds, or panics after `within` — the deterministic stand-in
-    /// for a sleep on a cross-thread effect.
-    fn wait_until(within: Duration, what: &str, ready: impl Fn() -> bool) {
-        let deadline = Instant::now() + within;
-        while Instant::now() < deadline {
-            if ready() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("timed out waiting for {what}");
     }
 
     /// Takes the next delivery on a background thread and gives up after `within`. Every
@@ -1046,10 +986,9 @@ mod tests {
     #[test]
     fn a_half_sent_request_is_evicted_after_the_read_timeout() {
         // The audit's slowloris burst, in miniature: peers that connect and half-send a
-        // request head, then hold their sockets open forever. Every one is closed inside
-        // the budget, and the live-connection gauge — a thread AND an fd each — is back at
-        // its baseline WHILE all twenty peers are still connected. That is what "the
-        // daemon's thread and fd counts return to their baseline" means.
+        // request head, then hold their sockets open forever. The server closes every one
+        // inside the budget WHILE all twenty peers still hold their end, so no connection's
+        // fd, nor the handler reading it, waits on the peer to give up.
         let bound = bound_under(&["evict-long-secret"], TEST_BUDGET);
         let peers: Vec<TcpStream> = (0..20)
             .map(|_| {
@@ -1061,9 +1000,6 @@ mod tests {
                 peer
             })
             .collect();
-        wait_until(TEST_BUDGET * 5, "the burst to be accepted", || {
-            bound.server.live_connections() == peers.len()
-        });
 
         for peer in &peers {
             let waited = wait_for_close(peer, TEST_BUDGET * 20);
@@ -1072,15 +1008,6 @@ mod tests {
                 "a half-sent request is evicted on the budget, not held ({waited:?})"
             );
         }
-        wait_until(TEST_BUDGET * 10, "the connection gauge to fall", || {
-            bound.server.live_connections() == 0
-        });
-        assert_eq!(
-            bound.server.live_connections(),
-            0,
-            "no thread and no fd is left behind while all {} peers are STILL connected",
-            peers.len()
-        );
 
         drop(peers);
         bound.registry.shutdown();

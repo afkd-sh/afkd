@@ -135,29 +135,30 @@ impl GitWorktrees {
         }
     }
 
-    /// Runs a `git` subcommand in `repo`, tracked, returning whether it succeeded, its exit
-    /// code and its stderr. Silent: the worktree's own node in the run's trace tells the step.
-    fn git(&self, token: &str, repo: &Path, args: &[&str]) -> (bool, Option<i32>, String) {
-        match self.git_output(token, repo, args) {
-            Ok(out) => (
-                out.status.success(),
-                out.status.code(),
-                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            ),
-            Err(err) => (false, None, err.to_string()),
+    /// Runs a `git` subcommand in `repo`, tracked; the error is git's trimmed stderr, or why
+    /// git could not be run. Silent: the worktree's own node in the run's trace tells the step.
+    fn git(&self, token: &str, repo: &Path, args: &[&str]) -> Result<(), String> {
+        let out = self
+            .git_output(token, repo, args)
+            .map_err(|err| err.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
         }
     }
 
     /// [`Self::git`] run again while it fails on a lock another process holds, up to
     /// [`LOCK_TRIES`] runs in all, waiting [`LOCK_FIRST_WAIT`] before the second and doubling
     /// the wait each time. Any other failure, and the last one, is returned as it is.
-    fn git_retrying(&self, repo: &Path, args: &[&str]) -> (bool, Option<i32>, String) {
+    fn git_retrying(&self, repo: &Path, args: &[&str]) -> Result<(), String> {
         let mut wait = LOCK_FIRST_WAIT;
         let mut tries = 1;
         loop {
             let result = self.git("", repo, args);
-            if result.0 || tries == LOCK_TRIES || !lost_a_lock(&result.2) {
-                return result;
+            match &result {
+                Err(stderr) if tries < LOCK_TRIES && lost_a_lock(stderr) => {}
+                _ => return result,
             }
             thread::sleep(wait);
             wait *= 2;
@@ -290,20 +291,17 @@ impl Worktrees for GitWorktrees {
 
         // `worktree add` makes the copy's leading dirs itself, and only once it has found the
         // repository, so a `repo` that is no checkout is left as it was.
-        let (ok, _, stderr) = self.git(
+        self.git(
             key,
             repo,
             &["worktree", "add", "--force", "-B", &branch, &dir_arg, from],
-        );
-        if ok {
-            // Before the store is computed, so its carve-out is always present.
-            self.touch_config_worktree(&dir);
-            // The copy's backing store, so a confined body can commit past teardown.
-            let backing_store = self.backing_store_for(&dir);
-            Ok(Worktree::new(repo, dir, branch).with_backing_store(backing_store))
-        } else {
-            Err(WorktreeError::new(from, stderr))
-        }
+        )
+        .map_err(|stderr| WorktreeError::new(from, stderr))?;
+        // Before the store is computed, so its carve-out is always present.
+        self.touch_config_worktree(&dir);
+        // The copy's backing store, so a confined body can commit past teardown.
+        let backing_store = self.backing_store_for(&dir);
+        Ok(Worktree::new(repo, dir, branch).with_backing_store(backing_store))
     }
 
     fn teardown(&self, worktree: Worktree) -> Result<(), String> {
@@ -316,22 +314,14 @@ impl Worktrees for GitWorktrees {
         // or lock file and leave a copy behind. Held across both git calls.
         let turn = repo_lock(repo);
         let _held = turn.lock().unwrap_or_else(PoisonError::into_inner);
-        let (ok, _, stderr) = self.git_retrying(repo, &["worktree", "remove", "--force", &dir]);
-        if !ok {
-            // Git keeps the branch checked out in the copy it kept, so it is not deleted.
-            return Err(format!(
-                "git.worktree teardown: could not remove {dir}: {stderr}"
-            ));
-        }
+        // Stop at a copy git kept: its branch is still checked out there, so it is not deleted.
+        self.git_retrying(repo, &["worktree", "remove", "--force", &dir])
+            .map_err(|stderr| format!("git.worktree teardown: could not remove {dir}: {stderr}"))?;
         let branch = worktree.branch();
-        let (ok, _, stderr) = self.git_retrying(repo, &["branch", "-D", branch]);
-        if ok {
-            Ok(())
-        } else {
-            Err(format!(
-                "git.worktree teardown: could not delete branch {branch}: {stderr}"
-            ))
-        }
+        self.git_retrying(repo, &["branch", "-D", branch])
+            .map_err(|stderr| {
+                format!("git.worktree teardown: could not delete branch {branch}: {stderr}")
+            })
     }
 }
 

@@ -1,6 +1,6 @@
 //! The real [`SignalSource`] adapter over `signal-hook`: SIGINT and SIGTERM each forward
 //! one [`Interrupt::Signal`], so `systemctl stop` drains as `Ctrl-C` does, and SIGHUP a
-//! [`Reload`] on a separate depth-one channel, so an unread flood coalesces to one.
+//! reload request on a separate depth-one channel, so an unread flood coalesces to one.
 
 use std::ffi::c_int;
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -15,19 +15,15 @@ use signal_hook::iterator::Signals;
 /// the daemon can log which signal arrived. Must not block or panic.
 pub type SignalObserver = Arc<dyn Fn(&'static str) + Send + Sync>;
 
-/// One reload request (a coalesced SIGHUP).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reload;
-
 /// A [`SignalSource`] delivering process shutdown interrupts (SIGINT/SIGTERM),
 /// one per call, plus coalesced reload requests (SIGHUP) on a side channel.
 #[derive(Debug)]
 pub struct SignalListener {
     rx: Mutex<Receiver<Interrupt>>,
-    reload_rx: Mutex<Receiver<Reload>>,
+    reload_rx: Mutex<Receiver<()>>,
     /// A retained reload sender, so a `reload` wire command feeds the same coalescing channel
     /// SIGHUP does.
-    reload_tx: SyncSender<Reload>,
+    reload_tx: SyncSender<()>,
 }
 
 impl SignalListener {
@@ -69,7 +65,7 @@ impl SignalListener {
         let (tx, rx) = mpsc::channel();
         // A depth-one channel with a dropping `try_send` coalesces SIGHUPs and caps memory
         // when nothing reads it.
-        let (reload_tx, reload_rx): (SyncSender<Reload>, Receiver<Reload>) = mpsc::sync_channel(1);
+        let (reload_tx, reload_rx) = mpsc::sync_channel(1);
         let request_tx = reload_tx.clone();
         thread::Builder::new()
             .name("afkd-signals".into())
@@ -78,7 +74,7 @@ impl SignalListener {
                     match signal {
                         SIGHUP => {
                             observer("SIGHUP");
-                            let _ = reload_tx.try_send(Reload);
+                            let _ = reload_tx.try_send(());
                         }
                         // SIGINT and SIGTERM both mean "shut down".
                         sig => {
@@ -100,17 +96,17 @@ impl SignalListener {
     /// Requests a config reload from within the process, through the same coalescing channel
     /// as SIGHUP, so the two are indistinguishable downstream.
     pub fn request_reload(&self) {
-        let _ = self.reload_tx.try_send(Reload);
+        let _ = self.reload_tx.try_send(());
     }
 
-    /// Blocks until the next reload request. Returns even if the forwarder has gone, so a loop
-    /// on this never blocks forever after teardown.
-    pub fn next_reload(&self) -> Reload {
+    /// Blocks until the next reload request.
+    pub fn next_reload(&self) {
         let reload_rx = self
             .reload_rx
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        reload_rx.recv().unwrap_or(Reload)
+        // This cannot fail: `reload_tx` keeps the channel open as long as `self` lives.
+        let _ = reload_rx.recv();
     }
 }
 
@@ -168,7 +164,7 @@ mod tests {
             );
         }
         raise(Signal::SIGHUP).expect("raise SIGHUP");
-        assert_eq!(listener.next_reload(), Reload);
+        listener.next_reload();
         assert!(
             listener
                 .rx
@@ -181,7 +177,7 @@ mod tests {
         // An in-process `request_reload` feeds the same channel a SIGHUP does — the seam
         // a `reload` wire command routes into (ADR-0060 §2).
         listener.request_reload();
-        assert_eq!(listener.next_reload(), Reload);
+        listener.next_reload();
         assert_eq!(
             *seen.lock().unwrap_or_else(PoisonError::into_inner),
             ["SIGINT", "SIGTERM", "SIGHUP"]

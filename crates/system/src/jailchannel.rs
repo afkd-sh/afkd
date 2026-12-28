@@ -58,12 +58,6 @@ impl SocketLink {
     }
 
     /// A link over `stream` that carries frames up to `limit` bytes.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_limit(stream: UnixStream, limit: usize) -> Self {
-        Self::bounded(stream, limit)
-    }
-
     fn bounded(stream: UnixStream, limit: usize) -> Self {
         Self {
             stream,
@@ -355,10 +349,7 @@ mod tests {
     /// Two connected links that carry frames up to `limit`.
     fn pair(limit: usize) -> (SocketLink, SocketLink) {
         let (a, b) = UnixStream::pair().expect("a socketpair");
-        (
-            SocketLink::with_limit(a, limit),
-            SocketLink::with_limit(b, limit),
-        )
+        (SocketLink::bounded(a, limit), SocketLink::bounded(b, limit))
     }
 
     /// A pipe's read end and its write end.
@@ -440,7 +431,7 @@ mod tests {
     #[test]
     fn a_header_over_the_limit_ends_the_link() {
         let (a, raw) = UnixStream::pair().expect("a socketpair");
-        let link = SocketLink::with_limit(a, 16);
+        let link = SocketLink::bounded(a, 16);
         (&raw).write_all(&17u32.to_be_bytes()).unwrap();
         assert!(link.recv().is_none());
         assert!(link.send(b"late").is_err(), "the link has ended");
@@ -455,14 +446,14 @@ mod tests {
     #[test]
     fn an_end_of_stream_mid_frame_ends_the_link_and_a_clean_one_gives_none() {
         let (a, raw) = UnixStream::pair().expect("a socketpair");
-        let link = SocketLink::with_limit(a, 16);
+        let link = SocketLink::bounded(a, 16);
         (&raw).write_all(&10u32.to_be_bytes()).unwrap();
         (&raw).write_all(b"abc").unwrap();
         drop(raw);
         assert!(link.recv().is_none(), "ten bytes were promised, three came");
 
         let (a, raw) = UnixStream::pair().expect("a socketpair");
-        let link = SocketLink::with_limit(a, 16);
+        let link = SocketLink::bounded(a, 16);
         (&raw).write_all(&1u32.to_be_bytes()).unwrap();
         (&raw).write_all(b"x").unwrap();
         drop(raw);
@@ -473,7 +464,7 @@ mod tests {
     #[test]
     fn more_descriptors_than_a_frame_carries_end_the_link() {
         let (a, raw) = UnixStream::pair().expect("a socketpair");
-        let link = SocketLink::with_limit(a, 16);
+        let link = SocketLink::bounded(a, 16);
         let (_read, write) = pipe();
         let fds = [write.as_raw_fd(); MAX_FDS + 1];
         sendmsg(raw.as_raw_fd(), [&0u32.to_be_bytes()[..], &[]], &fds).unwrap();
