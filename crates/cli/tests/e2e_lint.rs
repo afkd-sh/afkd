@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use afkd_app::LINT_RULES;
+use afkd_lang::lint::LINT_RULES;
 
 use crate::common::*;
 

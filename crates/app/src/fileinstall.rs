@@ -9,13 +9,13 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use afkd_lang::{instance_family, ConfigError, Finding};
+use afkd_lang::{instance_family, service_names, ConfigError, Finding};
 use afkd_plugin_host::configload;
 use afkd_wire::card::ValidationReport;
 use afkd_wire::paths::{default_config_path, DefaultConfigPathError, ENTRY_FILENAME};
 
 use crate::factories::ProviderRegistry;
-use crate::{service_names, splice_manifest_faults, validate_report};
+use crate::{splice_manifest_faults, validate_report};
 
 /// The extension every config file ends in (reference §1.1).
 const AFK_EXT: &str = "afk";

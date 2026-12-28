@@ -568,7 +568,6 @@ impl Autoscale {
             &build.active_runs,
             &build.queues,
             &build.provider_settings,
-            None,
             Some(me as Arc<dyn Reporter>),
             build.format,
         );
@@ -2787,7 +2786,6 @@ mod tests {
                 &QueueRegistry::new(),
                 &ProviderSettings::new(BTreeMap::new()),
                 None,
-                None,
                 LogFormat::Console,
             )
             .expect("the build is clean")
@@ -3259,7 +3257,6 @@ mod tests {
                     &providers,
                     config,
                     crate::select_confiner(config),
-                    None,
                     Some(Arc::clone(&observer)),
                     LogFormat::Console,
                     afkd_system::cgroup::MemoryCeilings::undetected(),

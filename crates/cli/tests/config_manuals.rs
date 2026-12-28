@@ -6284,7 +6284,7 @@ fn the_cli_page_lists_every_lint_rule() {
         .lines()
         .filter(|line| line.starts_with("| `"))
         .collect();
-    let rules: Vec<String> = afkd_app::LINT_RULES
+    let rules: Vec<String> = afkd_lang::lint::LINT_RULES
         .iter()
         .map(|rule| format!("| `{}` | {} |", rule.lint.name(), rule.description))
         .collect();

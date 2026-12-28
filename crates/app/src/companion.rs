@@ -35,7 +35,6 @@ use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
 use afkd_engine::sync::{lock, StopToken};
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
-use afkd_wire::millis_or;
 use afkd_wire::proto::MAX_LINE;
 
 use crate::DaemonLog;
@@ -75,22 +74,6 @@ impl Default for Limits {
             backoff_ceiling: Duration::from_secs(60),
             survival: Duration::from_secs(60),
             stdin_grace: Duration::from_secs(5),
-        }
-    }
-}
-
-impl Limits {
-    /// The production limits, each overridable from the environment for the tests only: not
-    /// operator knobs, so a malformed value falls back rather than refusing a daemon.
-    pub(crate) fn from_env() -> Self {
-        let base = Self::default();
-        let ms = |key: &str, fallback: Duration| millis_or(std::env::var(key).ok(), fallback);
-        Self {
-            call_deadline: ms("AFKD_COMPANION_CALL_MS", base.call_deadline),
-            backoff_base: ms("AFKD_COMPANION_BACKOFF_MS", base.backoff_base),
-            backoff_ceiling: ms("AFKD_COMPANION_CEILING_MS", base.backoff_ceiling),
-            survival: ms("AFKD_COMPANION_SURVIVAL_MS", base.survival),
-            stdin_grace: ms("AFKD_COMPANION_GRACE_MS", base.stdin_grace),
         }
     }
 }

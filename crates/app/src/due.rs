@@ -29,7 +29,7 @@ pub(crate) fn current_due_journal() -> Option<Arc<dyn DueJournal>> {
 
 /// A file-backed [`DueJournal`] persisting to a per-home JSON file.
 #[derive(Debug)]
-pub struct FileDueJournal {
+pub(crate) struct FileDueJournal {
     path: PathBuf,
     /// `owner` → the epoch-ms instant it is next due.
     due: Mutex<BTreeMap<String, u64>>,
@@ -39,7 +39,7 @@ impl FileDueJournal {
     /// Loads the journal at `path`, keeping only `known_owners`. A missing or garbled file is
     /// an empty journal, never a fault.
     #[must_use]
-    pub fn load(path: PathBuf, known_owners: &[String]) -> Self {
+    pub(crate) fn load(path: PathBuf, known_owners: &[String]) -> Self {
         let mut due = std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| parse(&s))

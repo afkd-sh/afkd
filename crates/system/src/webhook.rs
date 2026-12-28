@@ -925,7 +925,7 @@ mod tests {
 
     #[test]
     fn a_reload_rebuild_of_a_live_id_keeps_its_route_and_its_doorbell() {
-        // The reload shape: `build_reload` constructs EVERY service's trigger (so the
+        // The reload shape: `build_reload_config` constructs EVERY service's trigger (so the
         // running service's id is registered a second time) and then drops the builds it
         // does not hand the supervisor (an unchanged service). Neither half may disturb the
         // running registration: not the second `register` (evicting the live sender would

@@ -555,7 +555,6 @@ kick :: service(manual) {
                 &providers,
                 &Config::default(),
                 ConfinerSelection::Unconfined,
-                None,
                 Some(Arc::clone(&observer)),
                 LogFormat::Console,
                 MemoryCeilings::undetected(),
@@ -578,7 +577,6 @@ kick :: service(manual) {
                 &active_runs,
                 &queues,
                 &provider_settings,
-                None,
                 Some(Arc::clone(&observer)),
                 LogFormat::Console,
             );

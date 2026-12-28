@@ -365,7 +365,6 @@ pub fn run_headless(
         &providers,
         &config,
         confiner,
-        None,
         Some(Arc::clone(&observer)),
         format,
         Arc::clone(&ceilings),
@@ -420,7 +419,7 @@ pub fn run_headless(
     // supervisor runs. No socket, no companions, said by name in the log.
     let specs = companion_specs(&providers, &config);
     let companions = if let Some(socket) = &bound_socket {
-        let companions = Companions::new(socket, &process_groups, &daemon, Limits::from_env());
+        let companions = Companions::new(socket, &process_groups, &daemon, Limits::default());
         for spec in specs.iter().cloned() {
             companions.start(spec);
         }
@@ -861,7 +860,6 @@ fn headless_reload(
                 active_runs,
                 queues,
                 provider_settings,
-                None,
                 Some(Arc::clone(observer)),
                 format,
             )
@@ -3505,7 +3503,6 @@ mod tests {
             &ProviderRegistry::builtin(),
             &config,
             select_confiner(&config),
-            None,
             Some(Arc::clone(observer)),
             LogFormat::Console,
             afkd_system::cgroup::MemoryCeilings::undetected(),

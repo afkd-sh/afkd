@@ -29,7 +29,7 @@ pub(crate) fn current_claim_journal() -> Option<Arc<dyn ClaimJournal>> {
 
 /// A file-backed [`ClaimJournal`] persisting to a per-home JSON file.
 #[derive(Debug)]
-pub struct FileClaimJournal {
+pub(crate) struct FileClaimJournal {
     path: PathBuf,
     inner: Mutex<Inner>,
 }
@@ -47,7 +47,7 @@ impl FileClaimJournal {
     /// Loads the journal at `path`, freezing the loaded set as the victims. A missing or
     /// garbled file is an empty journal, never a fault.
     #[must_use]
-    pub fn load(path: PathBuf) -> Self {
+    pub(crate) fn load(path: PathBuf) -> Self {
         let live = std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| parse(&s))

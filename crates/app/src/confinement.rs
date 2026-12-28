@@ -19,7 +19,7 @@ const BWRAP: &str = "bwrap";
 /// Why a run was refused before it started: a sandbox this platform cannot honor. Not a
 /// [`afkd_lang::ConfigError`], which would couple well-formedness to the platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfinementUnavailable {
+pub(crate) struct ConfinementUnavailable {
     /// The service whose sandbox could not be honored.
     service: String,
     /// Why the platform cannot confine.
@@ -29,7 +29,7 @@ pub struct ConfinementUnavailable {
 impl ConfinementUnavailable {
     /// The fail-closed message printed to stderr.
     #[must_use]
-    pub fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         format!(
             "jail required but unavailable on this platform: \
              service `{}` declares a jail but {}. \
@@ -40,16 +40,8 @@ impl ConfinementUnavailable {
     }
 }
 
-impl std::fmt::Display for ConfinementUnavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message())
-    }
-}
-
-impl std::error::Error for ConfinementUnavailable {}
-
 /// The outcome of a run's confinement selection.
-pub enum ConfinerSelection {
+pub(crate) enum ConfinerSelection {
     /// No service applies a sandbox, so the chokepoint keeps its no-backend default.
     Unconfined,
     /// A backend serves every service: one stateless confiner maps any composed policy to a
@@ -59,20 +51,10 @@ pub enum ConfinerSelection {
     Refused(ConfinementUnavailable),
 }
 
-impl std::fmt::Debug for ConfinerSelection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unconfined => f.write_str("Unconfined"),
-            Self::Confiner(_) => f.debug_tuple("Confiner").finish_non_exhaustive(),
-            Self::Refused(why) => f.debug_tuple("Refused").field(why).finish(),
-        }
-    }
-}
-
 /// Selects the chokepoint confiner for `config`'s services at run time: finds the services
 /// whose reachable code applies a sandbox, probes for a backend, and maps the two.
 #[must_use]
-pub fn select_confiner(config: &Config) -> ConfinerSelection {
+pub(crate) fn select_confiner(config: &Config) -> ConfinerSelection {
     // One registry for every service, so the walk is O(services + sandboxes).
     let registry = sandbox_registry(&config.sandboxes);
 
@@ -262,10 +244,8 @@ s :: service(interval) {
     #[test]
     fn the_refusal_names_the_service_on_either_platform() {
         // The fail-closed message names the service and the backend, in plain-hyphen prose
-        // (the UI-string sweep), and `Display` renders the same message — the binary prints
-        // it through `Error`/`Display`, not only `message()`. Both platform wordings are
-        // exercised on one host through the pure helper, since the non-Linux arm is
-        // otherwise unreachable from a Linux box.
+        // (the UI-string sweep). Both platform wordings are exercised on one host through the
+        // pure helper, since the non-Linux arm is otherwise unreachable from a Linux box.
         for (linux, says) in [(true, "not installed"), (false, "Linux-only")] {
             let refusal = ConfinementUnavailable {
                 service: "build".to_owned(),
@@ -282,7 +262,6 @@ s :: service(interval) {
                 assert!(msg.contains(needle), "{needle}: {msg}");
             }
             assert!(!msg.contains('—'), "no em dash in the message: {msg}");
-            assert_eq!(refusal.to_string(), msg);
         }
     }
 

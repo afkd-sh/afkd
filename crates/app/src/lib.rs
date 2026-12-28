@@ -54,21 +54,17 @@ use afkd_system::{
 use afkd_wire::card::ValidationReport;
 use afkd_wire::paths::{ephemeral_runs_base, read_lock_pid};
 
-pub use afkd_lang::fmt::{FmtFault, FmtFile, FmtOutcome, FmtReport};
-pub use afkd_lang::lint::{lint_verdict, LintRule, LINT_RULES, MAX_LINE_CHARS};
-pub use afkd_lang::{declares_main, is_script, service_names, Lint, LintFinding};
+pub use afkd_lang::fmt::{FmtFault, FmtOutcome};
+pub use afkd_lang::lint::lint_verdict;
+pub use afkd_lang::{declares_main, is_script, LintFinding};
 pub use agents::agents;
 pub use bootstrap::{bootstrap_home, BootstrapError};
-pub(crate) use claims::set_claim_journal;
-pub use claims::FileClaimJournal;
-pub(crate) use confinement::joined_confiner;
-pub use confinement::{
-    bwrap_available, bwrap_path, select_confiner, ConfinementUnavailable, ConfinerSelection,
-};
+pub(crate) use claims::{set_claim_journal, FileClaimJournal};
+pub use confinement::{bwrap_available, bwrap_path};
+pub(crate) use confinement::{joined_confiner, select_confiner, ConfinerSelection};
 pub(crate) use daemonlog::DaemonLog;
 pub use doc::doc_installed;
-pub use due::FileDueJournal;
-pub(crate) use due::{current_due_journal, set_due_journal};
+pub(crate) use due::{current_due_journal, set_due_journal, FileDueJournal};
 pub use factories::ProviderRegistry;
 use factories::{build_worker_router, BuiltTrigger, ServiceCtx, TriggerProvision};
 pub use fileinstall::{install_file, InstallFileError, InstalledFile};
@@ -91,7 +87,6 @@ use afkd_wire::paths::{self, Family, SKILLS_SUBDIR_LEAF};
 // Injected as the engine's `PluginCalls` seam.
 use afkd_plugin_host::plugincall::ProviderSettings;
 
-pub use afkd_engine::worker;
 pub use afkd_lang;
 
 // Re-exported so the binary reaches the readiness types through this one façade.
@@ -170,7 +165,7 @@ const SKILL_PROBE_ARG: &str = "--version";
 
 /// The worker kind an agent naming none gets, sourced from the Claude provider so the
 /// core stores no vendor token.
-pub const DEFAULT_WORKER_KIND: &str = afkd_claude::WORKER_KIND;
+const DEFAULT_WORKER_KIND: &str = afkd_claude::WORKER_KIND;
 
 /// The display width the daemon cuts each line of a run's tree at: its console and its logs
 /// have no terminal to ask.
@@ -225,7 +220,7 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
 /// # Errors
 ///
 /// Returns the headline `afk validate` heads each fault's card with, one per fault, in order.
-pub fn load_memory(
+pub(crate) fn load_memory(
     files: &BTreeMap<String, String>,
     providers: &ProviderRegistry,
 ) -> Result<Config, Vec<String>> {
@@ -615,7 +610,6 @@ pub(crate) fn build_hermetic(
         &QueueRegistry::new(),
         &ProviderSettings::new(BTreeMap::new()),
         None,
-        None,
         LogFormat::Console,
     )
 }
@@ -746,10 +740,6 @@ pub fn plan_run(config: &Config) -> RunPlan {
     }
 }
 
-/// A per-service log-sink factory in place of the console default. No caller passes `Some`
-/// since the in-process front-end went.
-pub(crate) type SinkFor<'a> = &'a dyn Fn(&str) -> Arc<dyn afkd_engine::log::LogSink>;
-
 /// How afkd renders each of its own log lines (`--log-format`): a headless run's service
 /// lines, and a script run's narration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -795,7 +785,6 @@ pub(crate) fn build_first(
     providers: &ProviderRegistry,
     config: &Config,
     confiner: ConfinerSelection,
-    sink_for: Option<SinkFor<'_>>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
     ceilings: Arc<MemoryCeilings>,
@@ -823,7 +812,6 @@ pub(crate) fn build_first(
         &active_runs,
         &queues,
         &provider_settings,
-        sink_for,
         reporter,
         format,
     )?;
@@ -861,38 +849,6 @@ const RELOAD_NEEDS_CONFINER: &str =
      confiner installed; restart afkd to adopt it (a confiner cannot be hot-swapped \
      onto a running supervisor - keeping the previous configuration)";
 
-/// Builds a cold reload: loads the config at `path` and builds it as [`build_reload_config`]
-/// does.
-#[cfg(test)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one argument per daemon-wide registry the built services share"
-)]
-pub(crate) fn build_reload(
-    providers: &ProviderRegistry,
-    path: impl AsRef<Path>,
-    process_groups: &Arc<ChildProcessGroups>,
-    active_runs: &Arc<ActiveRuns>,
-    queues: &Arc<QueueRegistry>,
-    provider_settings: &Arc<ProviderSettings>,
-    sink_for: Option<SinkFor<'_>>,
-    reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
-    format: LogFormat,
-) -> Result<ReloadBuild, ConfigError> {
-    let config = configload::strict(path.as_ref(), &providers.plugins, agents())?;
-    build_reload_config(
-        providers,
-        config,
-        process_groups,
-        active_runs,
-        queues,
-        provider_settings,
-        sink_for,
-        reporter,
-        format,
-    )
-}
-
 /// Builds a cold reload of `config`: reconciles its confinement need against the running
 /// chokepoint, and builds through the start-up path against the retained `process_groups`,
 /// `active_runs` and `queues`: a reloaded service must spawn where `kill_all` reaches,
@@ -910,7 +866,6 @@ pub(crate) fn build_reload_config(
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
     provider_settings: &Arc<ProviderSettings>,
-    sink_for: Option<SinkFor<'_>>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
@@ -924,7 +879,6 @@ pub(crate) fn build_reload_config(
         active_runs,
         queues,
         provider_settings,
-        sink_for,
         reporter,
         format,
     )?;
@@ -975,7 +929,6 @@ fn build_services(
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
     provider_settings: &Arc<ProviderSettings>,
-    sink_for: Option<SinkFor<'_>>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
@@ -987,7 +940,6 @@ fn build_services(
         active_runs,
         queues,
         provider_settings,
-        sink_for,
         reporter,
         format,
     )
@@ -1008,7 +960,6 @@ fn build_selected(
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
     provider_settings: &Arc<ProviderSettings>,
-    sink_for: Option<SinkFor<'_>>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
@@ -1038,7 +989,6 @@ fn build_selected(
         fs: &fs,
         name_width,
         roster: service_roster(config).into(),
-        sink_for,
         reporter,
         format,
         // The one place the real system log clock is named.
@@ -1080,8 +1030,6 @@ struct ConfigWiring<'a> {
     name_width: usize,
     /// The daemon's [`service_roster`], computed once for the whole build.
     roster: Arc<[String]>,
-    /// The per-service log-sink factory; no caller passes one (see [`SinkFor`]).
-    sink_for: Option<SinkFor<'a>>,
     /// The run observer: `Some` mints each trigger a report handle bound to the same
     /// reporter the supervisor binds, so its diagnostics land on the right card; `None`
     /// on the hermetic build.
@@ -1150,62 +1098,45 @@ fn build_service(
         fs,
         name_width,
         roster,
-        sink_for,
         reporter,
         format,
         stamp_clock,
     } = shared;
     // The service's log sink, minted once so the trigger, the command runner and the
-    // supervisor's fault path share one seam. No caller passes `sink_for` (see `SinkFor`).
-    // `running` (a reporter is bound) is the run-vs-hermetic signal: it drives webhook
-    // binding and the run-log tee, not the surface.
-    let tui = sink_for.is_some();
+    // supervisor's fault path share one seam. `running` (a reporter is bound) is the
+    // run-vs-hermetic signal: it drives webhook binding and the run-log tee.
     let running = reporter.is_some();
-    let json = !tui && matches!(format, LogFormat::Json);
-    let drop_service_label = tui || json;
-    // Every supervised run writes its `run.log` whatever the surface; the hermetic build
-    // runs tee-less.
+    // JSON carries its own `ts`, so no outer `StampingSink`. The broadcast tap sits
+    // above the stamping, so the wire line carries no console date: the client stamps
+    // its own. Without a daemon registry the tap is a pass-through.
+    let base: Arc<dyn afkd_engine::log::LogSink> = match format {
+        LogFormat::Json => Arc::new(afkd_engine::log::JsonSink::new(
+            &service.name,
+            Arc::clone(stamp_clock),
+        )),
+        LogFormat::Console => Arc::new(afkd_engine::log::StampingSink::new(
+            Arc::clone(stamp_clock),
+            stdio_sink(),
+        )),
+    };
+    let tapped = host::tap_log_broadcast(&service.name, base);
+    // Every supervised run writes its `run.log` whatever the format; the hermetic build
+    // runs tee-less. The tap sees the raw `[name]` line first, then the base renders, then
+    // the tee's own `StampingSink` writes the stamped copy to `run.log`.
     let (sink, run_log): (
         Arc<dyn afkd_engine::log::LogSink>,
         Option<Arc<afkd_engine::log::RunFileTee>>,
-    ) = if let Some(make) = sink_for {
+    ) = if running {
         let tee = Arc::new(afkd_engine::log::RunFileTee::new(
             Arc::clone(stamp_clock),
-            make(&service.name),
+            tapped,
         ));
         (
             Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
             Some(tee),
         )
     } else {
-        // JSON carries its own `ts`, so no outer `StampingSink`. The broadcast tap sits
-        // above the stamping, so the wire line carries no console date: the client stamps
-        // its own. Without a daemon registry the tap is a pass-through.
-        let base: Arc<dyn afkd_engine::log::LogSink> = match format {
-            LogFormat::Json => Arc::new(afkd_engine::log::JsonSink::new(
-                &service.name,
-                Arc::clone(stamp_clock),
-            )),
-            LogFormat::Console => Arc::new(afkd_engine::log::StampingSink::new(
-                Arc::clone(stamp_clock),
-                stdio_sink(),
-            )),
-        };
-        let tapped = host::tap_log_broadcast(&service.name, base);
-        // The tap sees the raw `[name]` line first, then the base renders, then the
-        // tee's own `StampingSink` writes the stamped copy to `run.log`.
-        if running {
-            let tee = Arc::new(afkd_engine::log::RunFileTee::new(
-                Arc::clone(stamp_clock),
-                tapped,
-            ));
-            (
-                Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
-                Some(tee),
-            )
-        } else {
-            (tapped, None)
-        }
+        (tapped, None)
     };
 
     // afkd's own records keep riding `sink`; the child output goes where
@@ -1362,7 +1293,11 @@ fn build_service(
     }
 
     // The `[source]` tag of an output line is appended after this prefix either way.
-    let prefix = service_prefix(drop_service_label, &service.name, *name_width);
+    let prefix = service_prefix(
+        matches!(format, LogFormat::Json),
+        &service.name,
+        *name_width,
+    );
 
     // The agent's raw lines, the ones it wrote that are not events, on the child-output sink,
     // byte-aligned with the `run_cmd` drains.
@@ -2115,7 +2050,6 @@ mod tests {
             &QueueRegistry::new(),
             &ProviderSettings::new(BTreeMap::new()),
             None,
-            None,
             LogFormat::Console,
         )
         .expect("the welcome service constructs");
@@ -2268,45 +2202,6 @@ mod tests {
         assert_eq!(update_wants(&again.wants), Ok(Vec::new()));
         let (ran, _) = test_report_from_root(&entry, &root, Tests::Run(&[]));
         assert!(ran.tests[0].failure.is_none(), "{:?}", ran.tests);
-    }
-
-    #[test]
-    fn a_built_services_run_is_narrated_as_a_tree_on_its_sink() {
-        // The daemon's wiring hands the runner the narration channel over the service's own
-        // sink: a run of the built service writes the tree of its steps there, the root line
-        // first and each step indented beneath it, with the label the sink's lines wear
-        // (none here, as the TUI's and the JSON stream's carry none), and the command
-        // runner writes none of its own.
-        use afkd_engine::context::{RunContext, RunToken};
-        use afkd_engine::signal::Signal;
-        use afkd_engine::testutil::RecordingSink;
-
-        let config = load_src(&service_src("manual", ""));
-        let recording = RecordingSink::shared();
-        let for_service = {
-            let recording = Arc::clone(&recording);
-            move |_: &str| Arc::clone(&recording) as Arc<dyn afkd_engine::log::LogSink>
-        };
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &config,
-            &ChildProcessGroups::new(),
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            Some(&for_service),
-            None,
-            LogFormat::Console,
-        )
-        .expect("the service constructs");
-        let dir = tempfile::tempdir().unwrap();
-        let base = RunContext::new(
-            dir.path(),
-            dir.path().join("scratch"),
-            RunToken::new("base"),
-        );
-        assert_eq!(services[0].runner.run_once(&base), Signal::Proceed);
-        assert_eq!(recording.trimmed(), ["on_run", "  $ true"]);
     }
 
     /// The one-service program whose `s :: service(<kind>)` carries `settings`, with a
@@ -2531,7 +2426,6 @@ mod tests {
             &ActiveRuns::new(),
             &QueueRegistry::new(),
             &ProviderSettings::new(BTreeMap::new()),
-            None,
             None,
             LogFormat::Console,
         )
@@ -3115,7 +3009,6 @@ mod tests {
             &QueueRegistry::new(),
             &ProviderSettings::new(BTreeMap::new()),
             None,
-            None,
             LogFormat::Console,
         )
         .expect("constructs");
@@ -3492,7 +3385,6 @@ mod tests {
             &ActiveRuns::new(),
             &QueueRegistry::new(),
             &ProviderSettings::new(BTreeMap::new()),
-            None,
             None,
             LogFormat::Console,
         ) else {
@@ -3937,7 +3829,7 @@ mod tests {
         );
     }
 
-    // --- ADR-0028 cold reload: build_reload + confiner-presence guard ----------
+    // --- ADR-0028 cold reload: build_reload_config + confiner-presence guard ---
 
     /// A shared-lane config: one declaration reached three ways — bare from inside its
     /// own package, qualified from outside with a place, and qualified with none at all —
@@ -4021,7 +3913,6 @@ mod tests {
             &QueueRegistry::new(),
             &ProviderSettings::new(BTreeMap::new()),
             None,
-            None,
             LogFormat::Console,
         )
         .expect("builds");
@@ -4062,7 +3953,7 @@ mod tests {
     #[test]
     fn build_services_does_not_move_a_live_lane_but_build_first_applies_it() {
         // Where the declared capacity is applied, pinned as a seam rather than as a value.
-        // `build_reload` builds against the **retained** registry, so applying inside the
+        // `build_reload_config` builds against the **retained** registry, so applying inside the
         // build would move a live lane for a reload that is later refused or that fails
         // to load — which is exactly the "a failed or refused reload leaves the lane
         // alone" half of the contract, proved structurally: the only two appliers are
@@ -4081,7 +3972,6 @@ mod tests {
             &retained,
             &ProviderSettings::new(BTreeMap::new()),
             None,
-            None,
             LogFormat::Console,
         )
         .expect("builds");
@@ -4095,7 +3985,6 @@ mod tests {
             &ProviderRegistry::builtin(),
             &config,
             select_confiner(&config),
-            None,
             None,
             LogFormat::Console,
             MemoryCeilings::undetected(),
@@ -4130,7 +4019,6 @@ mod tests {
             &providers,
             &config,
             select_confiner(&config),
-            None,
             None,
             LogFormat::Console,
             MemoryCeilings::undetected(),
@@ -4189,7 +4077,6 @@ mod tests {
             &config,
             select_confiner(&config),
             None,
-            None,
             LogFormat::Console,
             MemoryCeilings::undetected(),
         )
@@ -4206,14 +4093,13 @@ mod tests {
             .and_then(|s| s.queue.clone())
             .expect("`ops.a` names a lane");
 
-        let reloaded = match build_reload(
+        let reloaded = match build_reload_config(
             &ProviderRegistry::builtin(),
-            &path,
+            config,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &queues,
             &ProviderSettings::new(BTreeMap::new()),
-            None,
             None,
             LogFormat::Console,
         )
@@ -4234,25 +4120,25 @@ mod tests {
     }
 
     #[test]
-    fn build_reload_builds_a_config_that_breaks_a_lint_rule() {
+    fn a_reload_builds_a_config_that_breaks_a_lint_rule() {
         // A lint finding never keeps a config from running: a queue paused at capacity 0, in
         // a file of main beside the entry file, builds Ready.
         let (_dir, path) = write_tree(&[
             ("daemon.afk", service_src("interval", "every 1s")),
             ("queues.afk", "hold :: queue { capacity 0 }\n".to_owned()),
         ]);
-        match build_reload(
+        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
+        match build_reload_config(
             &ProviderRegistry::builtin(),
-            &path,
+            config,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
             &ProviderSettings::new(BTreeMap::new()),
             None,
-            None,
             LogFormat::Console,
         )
-        .expect("loads + builds")
+        .expect("builds")
         {
             ReloadBuild::Ready { services, .. } => assert_eq!(services.len(), 1),
             ReloadBuild::Refused(why) => panic!("unexpected refusal: {why}"),
@@ -4260,7 +4146,7 @@ mod tests {
     }
 
     #[test]
-    fn build_reload_refuses_a_confinement_the_chokepoint_cannot_honour() {
+    fn a_reload_refuses_a_confinement_the_chokepoint_cannot_honour() {
         // The reload-time confiner-presence guard (ADR-0028 cold reload). A reload that newly
         // needs a confiner the running chokepoint was started without is REFUSED — either the
         // unhonourable-sandbox refusal (no bwrap) or the confiner-presence one — so last-good
@@ -4299,18 +4185,18 @@ mod tests {
             ),
         ] {
             let (_dir, path) = write_tree(&[("daemon.afk", src.clone())]);
-            let build = build_reload(
+            let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
+            let build = build_reload_config(
                 &ProviderRegistry::builtin(),
-                &path,
+                config,
                 &groups,
                 &ActiveRuns::new(),
                 &QueueRegistry::new(),
                 &ProviderSettings::new(BTreeMap::new()),
                 None,
-                None,
                 LogFormat::Console,
             )
-            .expect("loads");
+            .expect("builds");
             assert_eq!(matches!(build, ReloadBuild::Ready { .. }), ready, "{what}");
         }
     }
@@ -4790,7 +4676,6 @@ develop :: service(kanban) {
             &ActiveRuns::new(),
             &QueueRegistry::new(),
             &ProviderSettings::new(BTreeMap::new()),
-            None,
             None,
             LogFormat::Console,
         )
