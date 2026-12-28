@@ -23,15 +23,6 @@ pub fn with_default_port(addr: &str) -> Cow<'_, str> {
     }
 }
 
-/// Resolves the `<host[:port]>` arg to the TCP address `afk top` dials, or `None` for the
-/// local UDS. Normalized through [`with_default_port`] here, so the dial and every message name
-/// the same `host:port`. Shared by `afk top` and the one-shot verbs' dial, so the two cannot
-/// drift.
-#[must_use]
-pub fn resolve_target(arg: Option<String>) -> Option<String> {
-    arg.map(|addr| with_default_port(&addr).into_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,16 +81,9 @@ mod tests {
         // valid IPv6 address, so it is a bare host, not host:port. Degenerate input takes the
         // same rule rather than a special case: there is nothing better to dial or bind, and
         // the bind's error quotes the operator's original `listen`. Pinned so each reading is
-        // deliberate. `resolve_target` dials the same address, and no argument is the local
-        // socket.
-        assert_eq!(resolve_target(None), None);
+        // deliberate.
         for (spelling, want) in every_spelling() {
             let resolved = with_default_port(spelling);
-            assert_eq!(
-                resolve_target(Some(spelling.to_owned())).as_deref(),
-                Some(&*resolved),
-                "for `{spelling}`"
-            );
             assert_eq!(
                 matches!(resolved, Cow::Borrowed(_)),
                 resolved == spelling,

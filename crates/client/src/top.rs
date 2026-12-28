@@ -29,13 +29,14 @@ use afkd_tui::{
 };
 
 use afkd_wire::convert::{stamp_to_engine, trace_to_engine};
-use afkd_wire::endpoint::resolve_target;
 use afkd_wire::paths::{socket_path, DefaultConfigPathError};
 use afkd_wire::proto::{
     self, Command, Event, Frame, Handshake, LaneState, LogStream, Meta, ServiceState, PROTO_VERSION,
 };
 use afkd_wire::transport::{write_frame, ControlStream};
 use afkd_wire::Outcome;
+
+use crate::dial;
 
 /// Where `afk top` attaches, resolved once so a reconnect targets the same endpoint.
 pub(crate) enum Target {
@@ -99,7 +100,7 @@ pub(crate) struct Attached {
     pub(crate) services: Vec<ServiceState>,
     /// How long the daemon had been draining at attach, so a re-attach mid-drain reads it
     /// with its true age.
-    pub(crate) quitting_ms: Option<u64>,
+    quitting_ms: Option<u64>,
     /// The daemon's version from `Welcome`, so the header names the daemon, not the client.
     daemon: String,
     /// The daemon's uptime at attach, on its own clock, so `up` survives a re-attach. `0`
@@ -110,7 +111,7 @@ pub(crate) struct Attached {
     view: Option<proto::ViewState>,
     /// The daemon's declared lanes at attach, the one table `afk queue` and the Queues band
     /// read. `None` from an older daemon.
-    pub(crate) lanes: Option<Vec<LaneState>>,
+    lanes: Option<Vec<LaneState>>,
 }
 
 /// Why an [`attach`] failed: a retryable transport fault (the daemon is not up yet) or a
@@ -423,13 +424,10 @@ pub(crate) fn prompt_password() -> io::Result<String> {
 /// holds the local socket cannot be named.
 pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
     // coverage: effectful (live socket, raw-mode TTY); e2e covers it in crates/cli/tests.
-    let mut target = match resolve_target(endpoint) {
+    let mut target = match dial::remote(endpoint) {
         // Dial first, with no password: only the daemon knows whether the endpoint is gated,
         // so prompting up front would extract a secret it never wants.
-        Some(addr) => Target::Tcp {
-            addr,
-            password: None,
-        },
+        Some(target) => target,
         None => Target::Uds(socket_path()?),
     };
 
@@ -685,10 +683,9 @@ where
 /// How urgently a folded [`Frame`] wants the board repainted, ordered so a burst folds with
 /// `.max()`. Lifecycle edges paint now; in-progress detail is either 1 Hz-quantized already
 /// or off-screen outside the run view, so it rides the heartbeat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Repaint {
     /// Nothing on screen changed.
-    #[default]
     None,
     /// In-progress detail: paint in the run view, else let the heartbeat carry it.
     Coalesced,

@@ -32,11 +32,8 @@ pub enum DoctorAnswer {
 /// Asks the daemon at `host` whether its host can still run its config. The target is
 /// required. Needs a live daemon, so `e2e_doctor.rs` covers this body.
 #[must_use]
-pub fn query_doctor(host: String) -> DoctorAnswer {
-    // `None` is unreachable with an explicit target; kept truthful rather than `expect`-ed.
-    let Some(mut target) = dial::remote(Some(host)) else {
-        return DoctorAnswer::Unanswered("no daemon to ask: name one with @host[:port]".into());
-    };
+pub fn query_doctor(host: &str) -> DoctorAnswer {
+    let mut target = dial::named(host);
     let frames = match dial::ask(&mut target, Command::Doctor, "afkd-doctor-read") {
         Ok(frames) => frames,
         Err(message) => return DoctorAnswer::Unanswered(message),
@@ -67,7 +64,7 @@ mod tests {
     use afkd_wire::testutil::readiness_fixture;
 
     /// The endpoint every case reports against — a real `host:port`, the shape
-    /// `resolve_target` normalizes to.
+    /// `with_default_port` normalizes to.
     const ENDPOINT: &str = "orion:8788";
 
     /// The wait the deadline cases pay, short enough to cost milliseconds.

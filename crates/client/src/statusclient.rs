@@ -93,7 +93,7 @@ mod tests {
     use afkd_wire::proto::{Event, Log, LogStream, ServiceState, Trace, TraceEvent};
 
     /// The endpoint every case reports against — a real `host:port`, the shape
-    /// `resolve_target` normalizes to.
+    /// `with_default_port` normalizes to.
     const ENDPOINT: &str = "orion:8788";
 
     /// A status document as a *live* daemon really serves one: two packaged services,

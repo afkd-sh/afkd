@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use afkd_wire::endpoint::resolve_target;
+use afkd_wire::endpoint::with_default_port;
 use afkd_wire::proto::{Command, Frame};
 use afkd_wire::transport::{write_frame, ControlStream};
 
@@ -17,13 +17,19 @@ use crate::top::{
     Target,
 };
 
-/// The TCP endpoint `target` resolves to, or `None` for the local daemon. It carries no
-/// password yet: [`dial`] asks for one if the daemon wants it.
-pub(crate) fn remote(target: Option<String>) -> Option<Target> {
-    resolve_target(target).map(|addr| Target::Tcp {
-        addr,
+/// The TCP endpoint the operator named as `host`. The port is defaulted here, so the dial and
+/// every message name the same `host:port`. It carries no password yet: [`dial`] asks for one
+/// if the daemon wants it.
+pub(crate) fn named(host: &str) -> Target {
+    Target::Tcp {
+        addr: with_default_port(host).into_owned(),
         password: None,
-    })
+    }
+}
+
+/// The TCP endpoint [`named`] by `target`, or `None` for the local daemon.
+pub(crate) fn remote(target: Option<String>) -> Option<Target> {
+    target.map(|host| named(&host))
 }
 
 /// Dials `target` as a one-shot client, which the daemon sends no snapshot, or the sentence
@@ -112,4 +118,32 @@ pub(crate) fn await_frame<T>(
 /// that decoded it to `Command::Unknown` does.
 pub(crate) fn silent(endpoint: &str) -> String {
     format!("the daemon at {endpoint} did not answer")
+}
+
+#[cfg(test)]
+mod tests {
+    use afkd_wire::endpoint::DEFAULT_TOP_PORT;
+
+    use super::*;
+
+    #[test]
+    fn a_named_host_is_dialled_over_tcp_and_no_name_is_the_local_daemon() {
+        assert!(remote(None).is_none(), "no name is the local daemon");
+
+        for (spelling, expected) in [
+            ("orion", format!("orion:{DEFAULT_TOP_PORT}")),
+            ("orion:9000", "orion:9000".to_owned()),
+            ("::1", format!("[::1]:{DEFAULT_TOP_PORT}")),
+            ("[::1]:9000", "[::1]:9000".to_owned()),
+        ] {
+            let target = remote(Some(spelling.to_owned()));
+            assert!(
+                matches!(
+                    &target,
+                    Some(Target::Tcp { addr, password: None }) if *addr == expected
+                ),
+                "{spelling} dials {expected} with no password"
+            );
+        }
+    }
 }

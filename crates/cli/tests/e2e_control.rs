@@ -8,7 +8,7 @@
 //! transcript (`<state dir>/daemon.log`, ADR-0065) — which records every control it is
 //! handed **before** it acts, so the log is also how "no command was sent at all" is proved.
 //!
-//! ## The two waits, and why the suite overrides them
+//! ## The two waits, and why the suite overrides the second
 //!
 //! A control verb holds the daemon to two deadlines: **accept** (5s — something about this
 //! service must arrive) and **settle** (30s — the terminal edge, matching the daemon's own

@@ -89,7 +89,7 @@ mod tests {
     use afkd_wire::testutil::run_corpus;
 
     /// The endpoint every case reports against — a real `host:port`, the shape
-    /// `resolve_target` normalizes to.
+    /// `with_default_port` normalizes to.
     const ENDPOINT: &str = "orion:8788";
 
     /// The daemon's clock the fixture document is stamped in.

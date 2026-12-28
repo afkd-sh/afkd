@@ -163,7 +163,7 @@ fn lifecycle(
     };
     let label = endpoint.label();
     // The timeout bounds the whole wait, the daemon's first answer included.
-    let accept = control::accept_wait().min(timeout);
+    let accept = control::ACCEPT_WAIT.min(timeout);
     let Sent {
         mut members,
         frames,

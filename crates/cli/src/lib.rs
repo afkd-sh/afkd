@@ -704,7 +704,7 @@ fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Re
     // A daemon that could not be asked is exit 1 with its reason on stderr and nothing on
     // stdout, so a script never reads "could not ask" as "invalid".
     if let Some(host) = target {
-        return Ok(match afkd_client::query_validate(host) {
+        return Ok(match afkd_client::query_validate(&host) {
             afkd_client::ValidateAnswer::Card(card) => {
                 render::validate_card(&card, json, VerdictTo::Stdout);
                 verdict(card.n_errors == 0)
@@ -736,7 +736,7 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
     // A daemon that could not be asked is exit 1: "could not ask" and "not ready" are
     // different answers, and only the second may be a 3.
     if let Some(host) = target {
-        return Ok(match afkd_client::query_doctor(host) {
+        return Ok(match afkd_client::query_doctor(&host) {
             afkd_client::DoctorAnswer::Report(readiness) => {
                 render::report(&readiness);
                 readiness_outcome(&readiness)

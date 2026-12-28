@@ -29,8 +29,8 @@ use crate::top::{Attached, Connected, Target};
 
 /// How long the first frame about the service may take, for the pairs [`admission`] proves
 /// must produce one: nothing within it means the daemon is not answering, a different fault
-/// from slow work. `AFKD_CONTROL_ACCEPT_MS` overrides it for the tests only.
-const ACCEPT_WAIT: Duration = Duration::from_secs(5);
+/// from slow work.
+pub(crate) const ACCEPT_WAIT: Duration = Duration::from_secs(5);
 
 /// The longest a read waits before it looks at the caller's stop again.
 const STOP_POLL: Duration = Duration::from_millis(100);
@@ -39,8 +39,7 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// that outlives it is reported in flight and exits 0: the daemon took the command.
 const SETTLE_WAIT: Duration = Duration::from_secs(30);
 
-/// The test-only overrides of the two waits.
-const ACCEPT_WAIT_ENV: &str = "AFKD_CONTROL_ACCEPT_MS";
+/// The test-only override of the settle wait.
 const SETTLE_WAIT_ENV: &str = "AFKD_CONTROL_SETTLE_MS";
 
 /// The service's state when the daemon took the command, which its `ControlTaken` answer
@@ -508,9 +507,8 @@ pub fn run_control(
 /// addressed copy, in family order, or the one refusal, prefixed `afk <invocation>: `,
 /// when nothing was sent.
 pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Target) -> Vec<Report> {
-    let sent = dial::dial(target).and_then(|connected| {
-        send_family(verb, service, connected, &target.label(), accept_wait())
-    });
+    let sent = dial::dial(target)
+        .and_then(|connected| send_family(verb, service, connected, &target.label(), ACCEPT_WAIT));
     let Sent {
         mut members,
         frames,
@@ -527,17 +525,11 @@ pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Targ
     drive_family(
         &mut members,
         &frames,
-        accept_wait(),
+        ACCEPT_WAIT,
         settle_wait(),
         &StopToken::new(),
     )
     .reports(verb)
-}
-
-/// How long the first frame about an addressed service may take: [`ACCEPT_WAIT`], unless
-/// a test overrides it.
-pub(crate) fn accept_wait() -> Duration {
-    millis_or(std::env::var(ACCEPT_WAIT_ENV).ok(), ACCEPT_WAIT)
 }
 
 /// How long a settling edge may take: [`SETTLE_WAIT`], unless a test overrides it.

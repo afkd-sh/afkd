@@ -82,13 +82,13 @@ pub fn run_queue(
 pub(crate) struct Lanes {
     /// The daemon's declared lanes, sorted by name.
     pub(crate) table: Vec<LaneState>,
-    pub(crate) write_half: ControlStream,
+    write_half: ControlStream,
     pub(crate) frames: mpsc::Receiver<Frame>,
 }
 
 /// Dials `target` as a one-shot client and asks its lane table, or says why there is none: the
 /// daemon's own refusal, or the silence of one too old to know the question.
-pub(crate) fn request_lanes(target: &mut Target) -> Result<Lanes, String> {
+fn request_lanes(target: &mut Target) -> Result<Lanes, String> {
     request_lanes_over(dial::dial(target)?, &target.label())
 }
 
@@ -198,7 +198,7 @@ pub(crate) fn answered_capacity(frame: &Frame, queue: &str) -> Option<u32> {
 /// What one inbound frame means for the set in flight, `None` for everything else, a
 /// broadcast for another lane included. The success line is composed from the frame's own lane
 /// and [`answered_capacity`]; a refusal is the daemon's text, prefixed `afk queue:`.
-pub(crate) fn classify(frame: &Frame, queue: &str) -> Option<Report> {
+fn classify(frame: &Frame, queue: &str) -> Option<Report> {
     if let Some(capacity) = answered_capacity(frame, queue) {
         return Some(Report::ok(format!("{queue}: capacity {capacity}")));
     }
@@ -235,7 +235,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     /// The endpoint every case reports against — a real `host:port`, the shape
-    /// `resolve_target` normalizes to.
+    /// `with_default_port` normalizes to.
     const ENDPOINT: &str = "orion:8788";
 
     /// The wait the deadline cases pay, short enough to cost milliseconds.

@@ -2498,7 +2498,6 @@ mod tests {
     use afkd_engine::trace::{
         NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, TraceNode as EngineTraceNode,
     };
-    use afkd_wire::endpoint::resolve_target;
     use afkd_wire::proto::{BackfillLog, NodeKind, TraceEvent, TraceNode, TraceStamp};
     use afkd_wire::testutil::STOPPED_ORPHAN;
     use serde::Serialize;
@@ -8111,7 +8110,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("the bind side should accept `{addr}`: {e}"));
             assert_eq!(
                 bound.listen.to_string(),
-                resolve_target(Some(addr.into())).expect("an arg is a TCP address"),
+                with_default_port(addr),
                 "the bind and the client disagree about `{addr}`"
             );
         }
