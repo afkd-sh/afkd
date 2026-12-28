@@ -19,7 +19,7 @@ pub(crate) fn not_passed(name: &str) -> String {
 /// One step from a local into the collection it holds, its index or key already
 /// evaluated. The evaluator's own, not the IR's: it is what a target's `Field` and
 /// `Index` chain comes to once run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PathStep {
     /// `.name`, a literal map key.
     Field(String),
@@ -288,9 +288,9 @@ mod tests {
         frame
     }
 
-    /// A frame with nested scopes, an unpassed slot parameter and unicode in its file, its
-    /// locals and its path steps comes back from its JSON as the same frame. `Frame` has no
-    /// `PartialEq`, so the two are compared as `serde_json` values, and as what they read.
+    /// A frame with nested scopes, an unpassed slot parameter and unicode in its file and its
+    /// locals comes back from its JSON as the same frame. `Frame` has no `PartialEq`, so the
+    /// two are compared as `serde_json` values, and as what they read.
     #[test]
     fn a_frame_round_trips_through_serde_json() {
         let mut frame = Frame::slot(
@@ -321,13 +321,6 @@ mod tests {
         assert!(!back.is_unpassed("título"));
         assert_eq!(back.get("título"), Some(&Val::Str("Größe ✓".into())));
         assert_eq!(back.get("n"), Some(&Val::Int(-3)));
-        let steps = vec![
-            PathStep::Field("日本".into()),
-            PathStep::Key("clé".into()),
-            PathStep::Index(-1),
-        ];
-        let text = serde_json::to_string(&steps).unwrap();
-        assert_eq!(serde_json::from_str::<Vec<PathStep>>(&text).unwrap(), steps);
     }
 
     /// A read gives a copy of what is at the place, and faults where a write cannot land: a key

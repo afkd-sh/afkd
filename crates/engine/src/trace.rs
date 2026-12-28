@@ -16,7 +16,7 @@ use crate::secret::Mask;
 
 /// One node in a run tree: its identity, its place in the tree and the facts known when
 /// it opens; the outcome rides [`TraceEvent::Closed`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceNode {
     /// The node's per-service monotonic id.
     pub id: u64,
@@ -205,7 +205,7 @@ pub enum OutSize {
 
 /// One event on the trace seam: a node opening, closing, or being relabelled while open.
 /// They split on when a fact is known: the tree shape at open, the outcome at close.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TraceEvent {
     /// A node was opened.
     Opened {
@@ -594,59 +594,6 @@ mod tests {
             "".parse::<NodeStatus>(),
             Err(ParseNodeNameError(String::new()))
         );
-    }
-
-    #[test]
-    fn one_event_of_each_variant_round_trips_through_serde_json() {
-        let events = [
-            TraceEvent::Opened {
-                node: TraceNode {
-                    id: 4,
-                    parent: Some(1),
-                    kind: NodeKind::Cmd,
-                    label: "echo 日本".to_owned(),
-                    detail: String::new(),
-                },
-                at: StampTime {
-                    year: 2025,
-                    month: 11,
-                    day: 25,
-                    hour: 18,
-                    minute: 7,
-                    second: 11,
-                    millis: 250,
-                },
-            },
-            TraceEvent::Closed {
-                id: 4,
-                status: NodeStatus::Failed,
-                elapsed_ms: 1500,
-                out: Some(OutSize::Diff {
-                    added: 3,
-                    removed: 1,
-                }),
-                cost: Some(0.125),
-                turns: Some(2),
-                tokens: Some(900),
-            },
-            TraceEvent::Relabeled {
-                id: 4,
-                label: "pass 2".to_owned(),
-            },
-            TraceEvent::Said {
-                parent: None,
-                text: "done\nfor now".to_owned(),
-            },
-            TraceEvent::Failed {
-                id: Some(4),
-                error: "exit 1".to_owned(),
-            },
-        ];
-        for event in events {
-            let text = serde_json::to_string(&event).unwrap();
-            let read: TraceEvent = serde_json::from_str(&text).unwrap();
-            assert_eq!(read, event, "{text}");
-        }
     }
 
     /// A recording sink capturing every emitted event, standing in for the frontend's

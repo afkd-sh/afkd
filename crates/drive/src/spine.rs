@@ -1796,8 +1796,7 @@ mod tests {
     }
 
     /// A runner replaying one [`RunFacts`] per attempt — the shape that can tell the
-    /// *first* attempt's facts from the *last*, which the shared
-    /// `ScriptRunner::with_facts` (one crafted value for every run) cannot.
+    /// *first* attempt's facts from the *last*.
     struct FactsRunner {
         facts: Mutex<VecDeque<RunFacts>>,
         seen: Mutex<Vec<PathBuf>>,

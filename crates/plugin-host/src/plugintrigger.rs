@@ -4450,10 +4450,8 @@ main = true
     /// A [`StepsRunner`] that records every context and answers with `facts`, stamping the
     /// attempt's own run id onto them exactly as the production `ServiceRunner` does.
     ///
-    /// Local rather than [`ScriptRunner::with_facts`], which returns its facts verbatim
-    /// and records no context: the `finish` envelope's `run_name` has to be asserted
-    /// against the directory the trigger really minted, and a runner that cannot see the
-    /// context cannot stamp it.
+    /// It keeps each context because the `finish` envelope's `run_name` has to be
+    /// asserted against the directory the trigger really minted.
     struct FactsRunner {
         facts: RunFacts,
         seen: Mutex<Vec<RunContext>>,

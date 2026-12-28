@@ -278,9 +278,6 @@ impl RunOutcome {
 /// A fault raised while a [`Worker`] runs a task.
 #[derive(Debug, Error, Serialize, Deserialize)]
 pub enum WorkerError {
-    /// A scripted test worker ran out of scripted outcomes.
-    #[error("mock worker has no scripted outcome left for this task")]
-    MockExhausted,
     /// The provider routed for this task exists but cannot serve it on this build. The
     /// wiring composes the whole sentence; the engine names no vendor.
     #[error("{0}")]
@@ -301,8 +298,7 @@ pub trait Worker {
     /// # Errors
     ///
     /// Returns [`WorkerError::Unavailable`] when the provider routed for the task cannot serve it
-    /// on this build, and [`WorkerError::MockExhausted`] when a scripted test worker has no outcome
-    /// left.
+    /// on this build, and [`WorkerError::Prepare`] when it cannot set the task's run up.
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError>;
 
     /// [`run`](Self::run) for a task a jailed body sent over its channel: `task` is what the

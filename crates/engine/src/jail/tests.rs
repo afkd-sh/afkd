@@ -936,7 +936,7 @@ fn every_reply() -> Vec<Reply> {
         Reply::Exited(Ok(())),
         Reply::Ran(Ok(RunOutcome::finished())),
         Reply::Ran(Err(WorkerError::Unavailable("kein Anbieter".to_owned()))),
-        Reply::Ran(Err(WorkerError::MockExhausted)),
+        Reply::Ran(Err(WorkerError::Prepare("schéma illisible".to_owned()))),
         Reply::Daemon(Ok(Some(3))),
         Reply::Daemon(Err("afkd.stop: this run reaches no daemon".to_owned())),
         Reply::Lifecycle(None),

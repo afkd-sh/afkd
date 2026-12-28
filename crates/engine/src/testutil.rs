@@ -57,7 +57,7 @@ use crate::random::Random;
 use crate::report::{ReportHandle, Reporter};
 use crate::sandbox::SandboxStack;
 use crate::signal::Signal;
-use crate::step::{Body, RunFacts, StepsRunner};
+use crate::step::{Body, StepsRunner};
 use crate::sync::{lock, StopToken};
 use crate::tools::{ToolConnection, ToolHost, ToolListener, ToolMount};
 use crate::wallclock::{CivilMinute, CivilTime, UnixClock, UnixTime, WallClock, Weekday};
@@ -666,7 +666,7 @@ impl FileSystem for MockFs {
 }
 
 /// A [`Worker`] that replays scripted outcomes in order — an exhausted one yields
-/// [`WorkerError::MockExhausted`] — and records every task it was handed, so a test can
+/// [`WorkerError::Unavailable`] — and records every task it was handed, so a test can
 /// read back the prompt, working dir and run facts a send built.
 /// `Mutex`-backed so it is `Sync`, as every seam must be. Each run can be made to take
 /// real time ([`Self::set_dwell`]), so a test can see how many overlap
@@ -689,7 +689,7 @@ pub struct RecordingWorker {
 
 impl RecordingWorker {
     /// A worker with no scripted outcomes (every `run` is
-    /// [`WorkerError::MockExhausted`]).
+    /// [`WorkerError::Unavailable`]).
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -749,9 +749,11 @@ impl Worker for RecordingWorker {
         if !dwell.is_zero() {
             std::thread::sleep(dwell);
         }
-        let outcome = lock(&self.scripted)
-            .pop_front()
-            .unwrap_or(Err(WorkerError::MockExhausted));
+        let outcome = lock(&self.scripted).pop_front().unwrap_or_else(|| {
+            Err(WorkerError::Unavailable(
+                "mock worker has no scripted outcome left for this task".to_owned(),
+            ))
+        });
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         outcome
     }
@@ -2170,13 +2172,10 @@ impl StepsRunner for RecordingRunner {
 /// with barriers. A double that has to *act* during its run (run re-entrantly, seed a
 /// board, destroy the working dir) stays local to its test with a comment saying so.
 ///
-/// Three shapes fold into this one type:
+/// Two shapes fold into this one type:
 ///
 /// - **scripted signals** — [`new`](Self::new)/[`proceeding`](Self::proceeding): each
 ///   run pops the next [`Signal`], and an exhausted script proceeds forever.
-/// - **crafted facts** — [`with_facts`](Self::with_facts): the drive loop's
-///   [`run_once_facts`](StepsRunner::run_once_facts) returns them verbatim, which is
-///   how a test drives the terminal lifecycle dispatch off a known aggregate.
 /// - **a panicking body** — [`panicking`](Self::panicking): it samples
 ///   [`recover::recovering`](crate::recover::recovering) *before* it unwinds, so a test
 ///   can prove the body ran inside a `RecoveryScope`.
@@ -2186,8 +2185,6 @@ pub struct ScriptRunner {
     signals: Mutex<VecDeque<Signal>>,
     /// Every context handed to a run, in call order.
     seen: Mutex<Vec<RunContext>>,
-    /// `Some` ⇒ [`StepsRunner::run_once_facts`] returns these verbatim.
-    facts: Option<RunFacts>,
     /// `Some` ⇒ each run panics with this message instead of returning.
     panic: Option<String>,
     /// Whether the last run ran inside a panic `RecoveryScope`, sampled **on the
@@ -2203,7 +2200,6 @@ impl ScriptRunner {
         Self {
             signals: Mutex::new(signals.into_iter().collect()),
             seen: Mutex::new(Vec::new()),
-            facts: None,
             panic: None,
             recovering_at_run: AtomicBool::new(false),
         }
@@ -2213,16 +2209,6 @@ impl ScriptRunner {
     #[must_use]
     pub fn proceeding() -> Self {
         Self::new([])
-    }
-
-    /// A runner whose [`StepsRunner::run_once_facts`] returns `facts` verbatim — the
-    /// value the vendor drive loops thread to the terminal lifecycle dispatch.
-    #[must_use]
-    pub fn with_facts(facts: RunFacts) -> Self {
-        Self {
-            facts: Some(facts),
-            ..Self::new([])
-        }
     }
 
     /// A runner whose every run panics with `msg`, modelling a unit body that blows
@@ -2251,12 +2237,6 @@ impl ScriptRunner {
     }
 }
 
-impl Default for ScriptRunner {
-    fn default() -> Self {
-        Self::proceeding()
-    }
-}
-
 impl StepsRunner for ScriptRunner {
     fn run_once(&self, base: &RunContext) -> Signal {
         lock(&self.seen).push(base.clone());
@@ -2267,22 +2247,7 @@ impl StepsRunner for ScriptRunner {
                 .store(crate::recover::recovering(), Ordering::SeqCst);
             panic!("{msg}");
         }
-        if let Some(facts) = &self.facts {
-            return facts.outcome.clone();
-        }
         lock(&self.signals).pop_front().unwrap_or(Signal::Proceed)
-    }
-
-    fn run_once_facts(&self, base: &RunContext) -> RunFacts {
-        match &self.facts {
-            // Crafted facts are returned verbatim: no context recorded, no scripted
-            // signal consumed — the runner *is* the facts fixture.
-            Some(facts) => facts.clone(),
-            // Otherwise fall through to the trait default (`RunFacts::of(run_once(..))`),
-            // which does record the context and does pop one signal, exactly as a
-            // plain `run_once` caller would.
-            None => RunFacts::of(self.run_once(base)),
-        }
     }
 
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
